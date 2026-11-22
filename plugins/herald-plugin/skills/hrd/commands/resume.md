@@ -4,6 +4,7 @@ Continues from `state.json.stage` on the topic's local herald branch. Works for 
 runs and for preserved holds (`needs-human`, `stagnation`, `budget`).
 
 1. `printenv HRD_UNATTENDED`; `printenv HRD_RESUME_LIMITED`; `HRD lock acquire --cmd resume` — with
+   `--attended`: `--attended --topic <id>` (0.24.1, `atoms/_images.md` §2b); with
    `--ship`: `--ship --topic <id>` (plus `--attended` when given; only when the human wrote `--ship`,
    as `write.md` says) — keep the token; `HRD lock release --cmd resume --token <t>` on every exit path.
 2. `HRD status` → find the topic. Derived state must be `in-progress` (local branch) or a
@@ -34,7 +35,10 @@ runs and for preserved holds (`needs-human`, `stagnation`, `budget`).
    first; one whose current re-verify judges a narrowed text `contradicted` → `HRD trim --topic <id>
    --revert` first (`atoms/_stages.md` § verify). A `verify.json` without `verdicts` (made before 0.24.0) → verify runs again (`stage pass`
    refuses it). `stage` `research` with `research_fixes[-1]` `open` (a research
-   fix that was held or interrupted) → run the research fix (`atoms/_stages.md` § research).
+   fix that was held or interrupted) → run the research fix (`atoms/_stages.md` § research). `stage`
+   `draft` with `alt_fixes[-1]` `open` and its snapshot `.claude/herald/memory/alt-fix/<id>/` present
+   (0.24.1, interrupted) → spawn only the illustrator with the listed ids (`atoms/_stages.md` § verify
+   "Alt-only gap"), never the writer.
 5. With screenshots recorded, first `HRD shot status --topic <id>`: `resume_at_import` true →
    `atoms/_screenshots.md` §5 (no writer or illustrator: `HRD shot capture`, then `HRD shot
    import`; screens `captured` wait for a human's confirm or demote; a `capture` refusal for a

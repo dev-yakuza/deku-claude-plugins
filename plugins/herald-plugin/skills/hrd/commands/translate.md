@@ -37,8 +37,8 @@ defect with no refresh since). Show the list; attended → ask which to queue; t
 
 ## C. Run a tr- topic (`/hrd translate --resume <id>` — also what `batch`, `next`, `write` and `resume` route a `tr-` id to)
 
-Preflight as `write.md` §0 (`HRD lock acquire --cmd write` — with `--ship`: `--ship --topic <id>`
-(and `--attended` when given); `--token <t>` when `write`/`resume` routed a `tr-` id here, which
+Preflight as `write.md` §0 (`HRD lock acquire --cmd write` — attended: `--attended --topic <id>`
+(0.24.1); with `--ship`: `--ship --topic <id>` (and `--attended` when given); `--token <t>` when `write`/`resume` routed a `tr-` id here, which
 nests and keeps their mark; inherited from the batch runner
 when unattended; `HRD lock release --cmd write --token <t>` on every exit path; base clean; `HRD sync`; `HRD ahead`; budget baseline). Unattended runs never write
 base: every stop is `HRD result`.

@@ -230,6 +230,9 @@ def entry_check(root, cfg, st, stage):
         vr = st["stages"].get("verify", {}).get("research")
         if vr and vr != artifact_hash(root, cfg, st, "research.md"):
             problems.append("research.md changed since verify checked the article against it — rerun verify")
+        vrec = st["stages"].get("verify", {})
+        if "images" in vrec and vrec["images"] != file_hash(root, work_rel(st["topic_id"], "images.json")):
+            problems.append("images.json changed since verify judged its alts — rerun verify")
     return problems
 
 
@@ -346,6 +349,8 @@ def auto_exclusion(crit, st=None):
         reasons.append("trimmed")  # the agents changed the body after critique
     if any(t.get("narrowed") for t in done):
         reasons.append("narrowed")  # a listed sentence lost words: the re-verify judged before → after
+    if any(f.get("status") == "done" for f in alt_fixes_of(st)):
+        reasons.append("alt-fixed")  # 16 D3: an alt changed after critique — its verdict was carried (as a trim)
     for d in (crit or {}).get("decision_log") or []:
         if isinstance(d, dict) and d.get("kind") in ("dismissal", "assumption", "deferral"):
             reasons.append("decision:%s" % d.get("kind"))
@@ -389,7 +394,7 @@ def auto_exclusion(crit, st=None):
 # before/after re-verify and the revert are its safeguard
 CONSENT_ACCEPTS = ("decision:dismissal", "decision:assumption", "decision:deferral",
                    "audit-dismissed", "audit-log:deferred", "audit-log:out-of-scope", "trimmed", "narrowed", "images",
-                   "framed", "translated")
+                   "framed", "translated", "alt-fixed")
 
 
 # 0.20.0 (design/herald/11-ship-consent.md §2.4, §9 R2-5): a `--ship` run (the lock's ship mark for
@@ -670,25 +675,147 @@ _WITHDRAWN_RE = re.compile(r"(?mi)^[ \t]*(?:[-*+][ \t]+|[0-9]+[.)][ \t]+)?(?:\*\
 _WITHDRAWN_INLINE_RE = re.compile(r"(?i)(?:^|[\s|(—–-])(?:\*\*|__|\*|_)?withdrawn(?:\*\*|__|\*|_)?[ \t]*:")
 
 
+_HEADING_RE = re.compile(r"(?m)^#{1,6} ")
+
+
+def claim_blocks(text):
+    """[(id, definition match, end)]: a claim's block runs from its definition line (a heading-style
+    `### C9: …` included) to the line before the next definition or the next markdown heading after
+    it, whichever comes first (16 D1, review M5: `## Owner claims (…)` is no part of the claim above)."""
+    defs = list(_CLAIM_DEF_RE.finditer(text or ""))
+    out = []
+    for i, m in enumerate(defs):
+        end = defs[i + 1].start() if i + 1 < len(defs) else len(text)
+        nl = text.find("\n", m.end())
+        if 0 <= nl < end:
+            h = _HEADING_RE.search(text, nl + 1, end)
+            if h:
+                end = h.start()
+        out.append(("C%s" % m.group(1), m, end))
+    return out
+
+
+def _withdrawn_in(text, m, end):
+    nl = text.find("\n", m.end())
+    nl = end if nl < 0 or nl > end else nl
+    # on the definition line itself (a one-line claim, a table row) anywhere after the id; below it
+    # at the head of a line (review 28 m9)
+    return bool(_WITHDRAWN_INLINE_RE.search(text[m.end():nl]) or _WITHDRAWN_RE.search(text[nl:end]))
+
+
 def research_withdrawn_ids(root, tid):
     """Claims marked withdrawn (13 §R2-3, §R3-3): a block runs from a claim's definition line to the
-    line before the next definition."""
+    line before the next definition — or the next heading (16 D1)."""
     try:
         with open(os.path.join(root, work_rel(tid, "research.md")), encoding="utf-8") as f:
             text = f.read()
     except OSError:
         return []
-    defs = list(_CLAIM_DEF_RE.finditer(text))
-    out = set()
-    for i, m in enumerate(defs):
-        end = defs[i + 1].start() if i + 1 < len(defs) else len(text)
-        nl = text.find("\n", m.end())
-        nl = end if nl < 0 or nl > end else nl
-        # on the definition line itself (a one-line claim, a table row) anywhere after the id; below it
-        # at the head of a line (review 28 m9)
-        if _WITHDRAWN_INLINE_RE.search(text[m.end():nl]) or _WITHDRAWN_RE.search(text[nl:end]):
-            out.add("C%s" % m.group(1))
+    out = {cid for cid, m, end in claim_blocks(text) if _withdrawn_in(text, m, end)}
     return sorted(out, key=lambda c: int(c[1:]))
+
+
+# --- 16 D1: an owner claim when the brief has a CTA ------------------------------------------------
+
+PROMOTION = "docs/editorial/promotion.md"
+_CTA_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])CTA(?![A-Za-z0-9_])")  # never `\b`: `CTA와`, `CTA는` match
+_EMPH = r"(?:\*\*|__|\*|_)?"
+_CTA_NONE_RE = re.compile(r"(?mi)^[ \t]*(?:[-*+][ \t]+|[0-9]+[.)][ \t]+)?" + _EMPH + r"cta" + _EMPH + r"[ \t]*:" + _EMPH
+                          + r"[ \t]*" + _EMPH + r"none(?![A-Za-z0-9_])")
+_OWNER_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])owner(?![A-Za-z0-9_])")
+_URL_RE = re.compile(r"https://[^\s<>()\[\]\"'`]+")
+
+
+def _url_key(u):
+    """scheme + host + path, trailing `/` stripped (no query, fragment or trailing punctuation)."""
+    import urllib.parse
+    try:
+        p = urllib.parse.urlsplit(u.rstrip(".,;:!?、。）)"))
+    except ValueError:
+        return None
+    if not p.hostname:
+        return None
+    return ("https://%s%s" % (p.hostname.lower(), p.path)).rstrip("/")
+
+
+def brief_has_cta(brief, promotion):
+    """The brief has a CTA: the token `CTA`, or one of promotion.md's https URLs — unless a line
+    says `cta: none` (natural language such as "CTA 없음" is no opt-out)."""
+    if _CTA_NONE_RE.search(brief or ""):
+        return False
+    if _CTA_RE.search(brief or ""):
+        return True
+    promoted = {k for k in (_url_key(u) for u in _URL_RE.findall(promotion or "")) if k}
+    return bool(promoted & {k for k in (_url_key(u) for u in _URL_RE.findall(brief or "")) if k})
+
+
+def owner_claims(text):
+    """(live owner claim ids, ids citing promotion.md without the word owner): a block that names
+    `docs/editorial/promotion.md` and the word `owner`, not withdrawn."""
+    owners, near = [], []
+    for cid, m, end in claim_blocks(text):
+        block = text[m.start():end]
+        if PROMOTION not in block:
+            continue
+        if not _OWNER_RE.search(block):
+            near.append(cid)
+        elif not _withdrawn_in(text, m, end):
+            owners.append(cid)
+    return owners, near
+
+
+def owner_claim_problem(root, tid, text, fix=False):
+    """16 D1: the refusal at a research pass, or None. In a research fix the researcher touches only the
+    listed claims: it appends a new owner claim (never told to edit an unlisted one)."""
+    try:
+        with open(os.path.join(root, PROMOTION), encoding="utf-8") as f:
+            promotion = f.read()
+    except OSError:
+        return None  # no promotion.md: nothing to promote
+    try:
+        with open(os.path.join(root, work_rel(tid, "brief.md")), encoding="utf-8") as f:
+            brief = f.read()
+    except OSError:
+        return None
+    if not brief_has_cta(brief, promotion):
+        return None
+    owners, near = owner_claims(text)
+    if owners:
+        return None
+    msg = ("the brief has a CTA but research.md has no owner claim — %s from %s (source %s, the excerpt "
+           "quoted from it, confidence: owner) for what the CTA will say, under its own `## ` heading if it comes "
+           "after `## Image candidates`" % ("append a new claim" if fix else "add a claim", PROMOTION, PROMOTION))
+    if near and not fix:
+        msg += " [claims citing promotion.md without the word owner: %s — mark them confidence: owner]" % ", ".join(near)
+    return msg
+
+
+# --- 16 D4: `- claims:` lines of the image candidates ---------------------------------------------
+
+def candidate_claim_problems(text):
+    """Each `- claims:` line in `## Image candidates` names only claims defined outside that section
+    (review M6: a claim inside it is frozen by `candidates_hash`, so a research fix could never
+    correct it)."""
+    from .stand_in import candidates_section, parse_candidates
+    m = re.search(r"(?m)^##[ \t]+Image candidates[ \t]*$", text or "")
+    if not m:
+        return []
+    section = candidates_section(text)
+    outside = set(research_claim_ids_text(text[:m.start()] + "\n" + text[m.end() + len(section):]))
+    out = []
+    for ic, rec in parse_candidates(section).items():
+        if rec.get("unbound_claims"):
+            out.append("%s has a `- claims:` line before any `- image:` — put it after the image it describes" % ic)
+        for img, ids in sorted((rec.get("claims") or {}).items()):
+            for c in ids:
+                if c not in outside:
+                    out.append("%s names %s, which is not a claim outside ## Image candidates — define page claims "
+                               "with the other claims, before the candidates" % (ic, c))
+    return out
+
+
+def research_claim_ids_text(text):
+    return sorted({"C%s" % m for m in _CLAIM_DEF_RE.findall(text or "")}, key=lambda c: int(c[1:]))
 
 
 def current_verify(root, cfg, tid, st):
@@ -802,6 +929,8 @@ def record_gate_failure(root, st, tid, stage, gate, amend=False, lang=None):
         data = {"stage": stage, "errors": gate["errors"][:10], "loopbacks": n, "attempt": attempt}
         if lang:
             data["lang"] = lang
+        if open_alt_fix(st):  # 16 D3: a gate failure while the illustrator fixes an alt
+            data["alt_fix"] = len(alt_fixes_of(st))
         safe_signal(root, "gate-failure", tid, data)
 
 
@@ -886,6 +1015,17 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
         if odd and not fix:  # a fix keeps the file's layout; the first pass sets it
             raise HeraldError("research.md lines start with %s in a form the tools cannot read as a claim — %s "
                               "(an excerpt line starting with an id: rewrap it)" % (", ".join(odd[:5]), CLAIM_FORMAT))
+        try:
+            with open(os.path.join(root, work_rel(tid, "research.md")), encoding="utf-8") as f:
+                rtext = f.read()
+        except OSError:
+            rtext = ""
+        why = owner_claim_problem(root, tid, rtext, fix=bool(fix))  # 16 D1: every research pass, a fix's re-pass included
+        if why:
+            raise HeraldError(why)
+        bad = candidate_claim_problems(rtext)  # 16 D4
+        if bad:
+            raise HeraldError("; ".join(bad[:4]))
     if fix and fix.get("research_before") and fix["research_before"] == artifact_hash(root, cfg, st, "research.md"):
         raise HeraldError("research.md is unchanged since the research fix opened — the researcher marks each listed "
                           "claim corrected:, rechecked: or withdrawn:")
@@ -898,7 +1038,8 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
             ch = None
         if st.get("candidates_hash") and ch != st["candidates_hash"] and not rerun:
             raise HeraldError("image candidates are fixed after the first research pass — a research fix corrects "
-                              "claims only (put `## Image candidates` back as it was)")
+                              "claims only (put `## Image candidates` back as it was; append new claims under their "
+                              "own `## ` heading, e.g. `## Added claims`, or before `## Image candidates`)")
         if ch:
             st["candidates_hash"] = ch
     if fix:
@@ -909,7 +1050,11 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
                               "never delete or renumber" % ", ".join(gone))
         fix["status"] = "done"
         fix["done_at"] = now_iso()
+    alt_fx = alt_changes = None
     if stage == "draft":
+        alt_p, alt_fx, alt_changes = alt_fix_problems(root, cfg, tid, st)  # 16 D3 §3.2: before anything else
+        if alt_p:
+            raise HeraldError("; ".join(alt_p))
         from .shots import draft_problems
         problems = draft_problems(root, cfg, tid, st)
         gone, n = unplaced_entries(root, cfg, tid, st["slug"])
@@ -917,7 +1062,11 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
             problems.append("claims-map.json has %d of %d entries with no place of their own in the article (at most %d) "
                             "— copy each map text from the article as it stands, e.g. %r"
                             % (len(gone), n, unplaced_bound(n), gone[0][:80]))
-        from .images import draft_problems as image_problems, label_problems
+        from .images import draft_problems as image_problems, label_problems, manifest_alts
+        mapped = mapped_alts(_map_texts(root, tid, "claims-map.json") or [], manifest_alts(root, tid))
+        if mapped:  # 16 D3 (review R3 M3): the writer never maps an alt
+            problems.append("claims-map.json maps an image alt (%r) — remove it — an alt is judged under images"
+                            % mapped[0][:80])
         problems += image_problems(root, cfg, tid, st)  # diagrams, external images, OG (08-images.md §2.10)
         problems += label_problems(root, cfg, tid, st)  # every scene of the slug keeps its AI label (09 §2.8)
         if problems:  # every listed screenshot in place before the gate (design 06 §2.7)
@@ -955,6 +1104,13 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
         if prev.get("body_hash") and prev["body_hash"] != cur and prev.get("outputs", {}).get(name) == outputs[name]:
             raise HeraldError("%s is unchanged since the previous %s pass but the article changed — run %s again"
                               % (name, stage, stage))
+        if stage == "verify":  # 16 D3 (R3 minor): verify is bound to the manifest it judged the alts of
+            ih = file_hash(root, work_rel(tid, "images.json"))
+            last_alt = (alt_fixes_of(st) or [{}])[-1]
+            if ("images" in prev and prev["images"] != ih and prev.get("outputs", {}).get(name) == outputs[name]) or \
+                    (last_alt.get("status") == "done" and last_alt.get("verify_blob") == _verify_blob(root, tid)):
+                raise HeraldError("verify.json was judged against an older images.json (an alt or its claims changed "
+                                  "since) — run verify again")
     if stage == "critique":
         crit = load_machine(root, tid, "critique.json")
         rounds = _int(st.get("audit_rounds"))
@@ -978,6 +1134,9 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
         for tr in trims_of(st):  # an old `trim` dict is updated in place
             if tr.get("status") == "done" and tr.get("hash") != rec["body_hash"]:
                 tr["status"] = "superseded"  # a fresh critique evaluated a later body: the trim is history
+        for f in alt_fixes_of(st):  # the same for an alt fix (review round 2): `alt-fixed` ends here
+            if f.get("status") == "done" and f.get("hash") != rec["body_hash"]:
+                f["status"] = "superseded"
         # dismissals are recorded from the decision log, not from memory (abuse watch, auditor
         # prompt material); also on audit loopbacks, so a topic that never passes keeps them
         record_dismissals(root, tid, crit)
@@ -1009,6 +1168,7 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
                 rec["unplaced_warning"] = "%d of %d claims-map entries have no place in the article (bound %d)" \
                     % (len(cov["unplaced"]), n, unplaced_bound(n))
         rec["research"] = artifact_hash(root, cfg, st, "research.md")  # the evidence it checked against
+        rec["images"] = file_hash(root, work_rel(tid, "images.json"))  # the alts and their claims it judged (16 D3)
         st["verified_hash"] = bh
         last = (trims_of(st) or [{}])[-1]
         if last.get("status") == "done":  # its re-verify passed: nothing left to revert
@@ -1048,12 +1208,26 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
     if stage == "critique":
         from .translation import on_critique_pass
         nxt = on_critique_pass(st, rec["body_hash"])
+    if alt_fx:  # 16 D3 (R3 M1): critique's verdict carries to the new alt — no reader pass, no audit round
+        cur = worktree_hash(root, cfg, st["slug"])
+        st["stages"].setdefault("critique", {}).update(body_hash=cur, carried="alt-fix")
+        alt_fx.update(status="done", hash=cur, done_at=now_iso(), **(alt_changes or {}))  # ship.md reads them
+        nxt = "verify"
+    charged = []
+    if stage == "draft":  # review round 2: an alt fix closed outside the counted routes costs a loopback
+        charged = [f for f in alt_fixes_of(st) if f.get("charge") and not f.get("charged")]
+        for f in charged:
+            f["charged"] = True
+            st["loopbacks"] = _int(st.get("loopbacks")) + 1
     st["stage"] = nxt
     if stage == "draft" and st.get("screenshots"):
         st["screenshots"]["awaiting"] = False
     if stage == "draft" and st.get("images"):
         st["images"]["awaiting"] = False
     save_state(root, tid, st)
+    for f in charged:  # what a `--cause verify` loopback records
+        safe_signal(root, "verify-gap", tid, {"note": "alt fix closed outside a counted route (%s)" % f.get("note"),
+                                              "loopback": _int(st.get("loopbacks")), "alt_fix": True})
     if stage == "draft":
         from .shots import archive_inbox
         archive_inbox(root, tid, "imported")  # the branch holds the cleaned files now
@@ -1231,15 +1405,23 @@ def _overlaps(spans, others):
     return any(a < y and x < b for a, b in spans for x, y in others)
 
 
-def coverage(text, lo, entries, rec, framings=None, where="verify.json"):
+def mapped_alts(texts, alts):
+    """Map entries whose text equals or is contained in an external or scene item's alt (16 D3, review
+    R3 M3): an alt is judged under verify.json `images`, never as a sentence."""
+    return [t for t in texts if t and any(t == a or t in a for a in alts)]
+
+
+def coverage(text, lo, entries, rec, framings=None, where="verify.json", ignored=()):
     """D1 on one body and its claims map. `problems`: what this verify.json gets wrong (a missing
     or malformed verdict, a listed text not unique, counts). `unplaced`: map entries with no span
     of their own — not in the body (the frontmatter, a paraphrase), or only inside a longer entry —
     need no verdict, and a verdict on one is ignored (information for the PR, never a refusal).
-    `spans`/`dup`/`listed`: what the trim reads (D2)."""
+    `spans`/`dup`/`listed`: what the trim reads (D2). `ignored`: alt entries (16 D3) — no verdict
+    needed, a verdict on one counted but not placed."""
     out = {"problems": [], "unplaced": [], "dup": set(), "spans": {}, "listed": {}}
     p = out["problems"]
-    texts = [t for t in entries if t]
+    ignored = set(ignored)
+    texts = [t for t in entries if t and t not in ignored]
     body = _Body(text, lo)
     spans = map_spans(text, lo, texts, body)
     out["spans"] = spans
@@ -1278,8 +1460,8 @@ def coverage(text, lo, entries, rec, framings=None, where="verify.json"):
         n[kind] += 1
         if kind == "unsupported":
             uns_texts.append(t)
-        if t in spans and not spans[t]:
-            continue  # an unplaced entry: its verdict is counted, not placed
+        if (t in spans and not spans[t]) or t in ignored:
+            continue  # an unplaced entry or a mapped alt: its verdict is counted, not placed
         sp = resolve(t)
         if sp is None:
             continue
@@ -1376,6 +1558,8 @@ def verify_coverage(root, cfg, tid, st, ver):
     else:
         jobs.append((None, ver, cfg.body_path(slug), "claims-map.json"))
     framings = ver.get("framings")
+    from .images import manifest_alts
+    alts = manifest_alts(root, tid)
     for lang, rec, body_rel, map_rel in jobs:
         texts = _map_texts(root, tid, map_rel)
         if texts is None:
@@ -1403,7 +1587,9 @@ def verify_coverage(root, cfg, tid, st, ver):
             if lo is None:
                 out["problems"].append("the article's frontmatter does not close")
                 continue
-        part = coverage(text, lo, texts, rec, fr, where)
+        # a topic past draft whose map holds an alt (t0010 e2) is not stuck: that entry needs no verdict
+        ign = mapped_alts(texts, [nz(a) for a in alts] if norm else alts) if map_rel == "claims-map.json" else []
+        part = coverage(text, lo, texts, rec, fr, where, ignored=ign)
         out["problems"] += part["problems"]
         out["unplaced"] += part["unplaced"]
         out["parts"][lang] = part
@@ -1614,7 +1800,7 @@ def trim_begin(root, cfg, tid):
                           "(`HRD loopback --cause research --claims …`), never a trim")
     if isinstance(ver.get("images"), dict) and ver["images"].get("unsupported"):
         raise HeraldError("unsupported text in a diagram is never trimmed (trim deletes body sentences only) — "
-                          "`HRD loopback --cause verify` (08-images.md §2.12)")
+                          "`HRD loopback --cause verify` (08-images.md §2.12; an alt-only gap: `--cause alt`)")
     sents = ver.get("unsupported_sentences")
     if not 1 <= (len(sents) if isinstance(sents, list) else uns) <= TRIM_MAX_UNSUPPORTED:
         raise HeraldError("trim takes 1 to %d listed unsupported texts, not %d — loop back"
@@ -1976,6 +2162,234 @@ def trim_revert(root, cfg, tid, force=False):
     save_state(root, tid, st)
     shutil.rmtree(d, ignore_errors=True)
     return {"restored": True, "trim": tr}
+
+
+# --- alt fix: the uncounted repair of an alt-only verify gap (16 D3 §3.2) ------------------------
+
+ALT_FIX_CAP = 2  # alt fixes per article; past it `--cause verify` as before
+
+
+def _alt_fix_dir(root, tid):
+    return os.path.join(paths(root)["memory"], "alt-fix", tid)
+
+
+def alt_fixes_of(st):
+    return [f for f in (st or {}).get("alt_fixes") or [] if isinstance(f, dict)]
+
+
+def open_alt_fix(st):
+    fx = alt_fixes_of(st)
+    return fx[-1] if fx and fx[-1].get("status") == "open" else None
+
+
+def supersede_alt_fix(root, st, why, charge=False, hold=None):
+    """Another loopback, an image reject or a recorded hold closes an open alt fix: the draft then
+    passes by the normal rules and goes through critique (R3 M2). The caller saves the state. Closed any
+    other way (`charge` — a lost or changed snapshot), the writer's rewrite would ride an uncounted
+    loopback: the next draft pass counts it (review round 2)."""
+    fx = open_alt_fix(st)
+    if not fx:
+        return False
+    import shutil
+    fx.update(status="superseded", closed_at=now_iso(), note=why)
+    if hold:
+        fx["hold"] = hold
+    if charge:
+        fx["charge"] = True
+    shutil.rmtree(_alt_fix_dir(root, st.get("topic_id") or ""), ignore_errors=True)
+    return True
+
+
+def close_alt_fix(root, tid, hold):
+    """`HRD alt-fix --close --hold <reason>` — on the topic's branch, before a hold's wip commit (review
+    M1): the hold closes an open alt fix in the state the branch keeps; the reason is recorded."""
+    if hold not in HOLD_REASONS:
+        raise HeraldError("--hold names the hold this closes: one of %s" % ", ".join(HOLD_REASONS))
+    st = load_state(root, tid)
+    closed = supersede_alt_fix(root, st, "hold %s" % hold, hold=hold)
+    if closed:
+        save_state(root, tid, st)
+    return {"closed": closed, "alt_fix": (alt_fixes_of(st) or [{}])[-1].get("status")}
+
+
+def close_alt_fix_on_hold(root, tid, hold="hold"):
+    """A hold: the topic's work state, when this checkout has it (the batch runner's wip commit)."""
+    try:
+        st = read_json(state_path(root, tid))
+        if isinstance(st, dict) and supersede_alt_fix(root, st, "hold %s" % hold, hold=hold):
+            save_state(root, tid, st)
+    except Exception:  # noqa: BLE001 — a hold is recorded whatever happens here
+        pass
+
+
+def alt_gap(root, cfg, tid, st, ver):
+    """Why the current verify gap is not an alt-only one (None: it is) — counts.contradicted 0,
+    counts.unsupported 0, no research_suspects, no unsupported_qualifiers, images.unsupported all
+    `alt: true`, coverage clean (0.24.0 D1)."""
+    from .images import alt_entries
+    if not ver:
+        return "verify.json does not evaluate the current article — run verify first"
+    c = ver.get("counts") if isinstance(ver.get("counts"), dict) else {}
+    if _int(c.get("contradicted")) or _int(c.get("unsupported")):
+        return "verify.json has unsupported or contradicted sentences — `--cause verify` (or a trim)"
+    if research_suspects(ver):
+        return "verify.json lists research_suspects — `--cause research` first"
+    if ver.get("unsupported_qualifiers"):
+        return "verify.json lists unsupported_qualifiers — `--cause verify`"
+    vi = ver.get("images") if isinstance(ver.get("images"), dict) else {}
+    alts, only = alt_entries(vi.get("unsupported"))
+    if not only:
+        return ("verify.json images.unsupported %s — an alt fix answers alts only (`\"alt\": true`); `--cause verify`"
+                % ("is empty" if not vi.get("unsupported") else "lists other image text"))
+    cov = verify_coverage(root, cfg, tid, st, ver)
+    if cov["problems"]:
+        return "; ".join(cov["problems"][:4]) + " — run verify again"
+    # review MINOR 3: every other image check of the verify pass is clean — counts, attributions, labels,
+    # renders (an alt fix changes alts only)
+    from .images import label_problems, unsupported_images_text, verify_problems as image_problems
+    other = [p for p in image_problems(root, cfg, tid, st, ver) + label_problems(root, cfg, tid, st)
+             if p != unsupported_images_text(vi.get("unsupported"))]
+    if other:
+        return "; ".join(other[:3])
+    return None
+
+
+def _alt_snippet(cfg, it, rec, root, slug):
+    """The body text of one item: its attribution or AI label, else its plain reference."""
+    from .images import snippet_text
+    try:
+        if it.get("kind") == "external" and not rec.get("orientation"):
+            raise HeraldError("not fetched")
+        return snippet_text(cfg, it, rec.get("orientation") if it.get("kind") == "external" else None, root, slug)
+    except HeraldError:
+        return "![%s](%s)" % (it.get("alt") or "", it.get("ref") or "")
+
+
+def alt_fix_begin(root, cfg, tid, st):
+    """`HRD loopback --cause alt` (16 D3 §3.2): eligibility, then the snapshot of images.json, the
+    body and the claims map under memory/alt-fix/<tid>/ (gitignored, like a trim's). The state
+    change is the caller's (uncounted; `alt_fixes[-1]` open)."""
+    import shutil
+    from .images import alt_entries, load_manifest, _items, manifest_rel
+    from .translation import langs_of
+    if str(tid).startswith("tr-") or langs_of(st):
+        raise HeraldError("an alt fix is not for a translated topic (each language renders the alt) — `HRD loopback "
+                          "--cause verify`")
+    if st.get("stage") != "verify" or not st.get("slug"):
+        raise HeraldError("an alt fix answers a failed verify (stage is %s)" % st.get("stage"))
+    fixes = alt_fixes_of(st)
+    if len(fixes) >= ALT_FIX_CAP:
+        raise HeraldError("%s had %d alt fixes already — `HRD loopback --cause verify`" % (tid, len(fixes)))
+    ver = current_verify(root, cfg, tid, st)
+    why = alt_gap(root, cfg, tid, st, ver)
+    if why:
+        raise HeraldError("not an alt-only gap: %s" % why)
+    blob = _verify_blob(root, tid)
+    if any(f.get("verify_blob") == blob for f in fixes):
+        raise HeraldError("this verify.json was already answered by an alt fix — the same finding again: "
+                          "`HRD loopback --cause verify` or hold `stagnation`")
+    slug = st["slug"]
+    if (st["stages"].get("critique") or {}).get("body_hash") != worktree_hash(root, cfg, slug):
+        raise HeraldError("critique did not pass on the current article — `HRD loopback --cause verify`")
+    by = {i.get("id"): i for i in _items(load_manifest(root, tid))}
+    ids = list(dict.fromkeys(x["id"] for x in alt_entries(ver["images"]["unsupported"])[0]))
+    bad = [i for i in ids if (by.get(i) or {}).get("kind") not in ("external", "scene")]
+    if bad:
+        raise HeraldError("verify.json images.unsupported names %s, not an external or scene image of images.json — "
+                          "run verify again" % ", ".join(bad))
+    d = _alt_fix_dir(root, tid)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    shutil.copyfile(os.path.join(root, manifest_rel(tid)), os.path.join(d, "images.json"))
+    shutil.copyfile(os.path.join(root, cfg.body_path(slug)), os.path.join(d, "body"))
+    cm = os.path.join(root, work_rel(tid, "claims-map.json"))
+    if os.path.isfile(cm):
+        shutil.copyfile(cm, os.path.join(d, "claims-map.json"))
+    snap = {n: file_hash(root, os.path.relpath(os.path.join(d, n), root)) for n in ("images.json", "body",
+                                                                                   "claims-map.json")}
+    fx = {"status": "open", "ids": ids, "verify_blob": blob, "at": now_iso(), "snapshot": snap,
+          "images": _image_hash(root, cfg, slug)}
+    st.setdefault("alt_fixes", []).append(fx)
+    return fx
+
+
+def alt_fix_problems(root, cfg, tid, st):
+    """`stage pass --stage draft` with an open alt fix: relative to its snapshot only the listed
+    items' `alt`/`claims` changed, the body only by those items' snippets (old → new, computed from
+    the two manifests), the claims map at most by dropping an entry that was one of their alts, and
+    the pictures and critique files not at all. ([problems], fix) — a lost or changed snapshot (another
+    machine) closes the fix as superseded: (None, None), the normal rules apply."""
+    from .images import _items
+    fx = open_alt_fix(st)
+    if not fx:
+        return None, None, None
+    d = _alt_fix_dir(root, tid)
+    snap = fx.get("snapshot") or {}
+    if any(file_hash(root, os.path.relpath(os.path.join(d, n), root)) != h for n, h in snap.items()) or \
+            not os.path.isfile(os.path.join(d, "body")):
+        supersede_alt_fix(root, st, "snapshot lost", charge=True)
+        return None, None, None
+    slug = st["slug"]
+    try:
+        old_man = read_json(os.path.join(d, "images.json")) or {}
+        new_man = read_json(os.path.join(root, work_rel(tid, "images.json"))) or {}
+        with open(os.path.join(d, "body"), encoding="utf-8", newline="") as f:
+            old_body = f.read()
+        with open(os.path.join(root, cfg.body_path(slug)), encoding="utf-8", newline="") as f:
+            new_body = f.read()
+    except (OSError, UnicodeDecodeError, HeraldError) as e:
+        return ["cannot compare the alt fix with its snapshot: %s" % e], fx, None
+    listed = set(fx.get("ids") or [])
+    p, changes = [], {"alts": {}, "claims": {}}
+    olds, news = _items(old_man), _items(new_man)
+    rest = lambda m: {k: v for k, v in m.items() if k != "images"}  # noqa: E731
+    if [i.get("id") for i in olds] != [i.get("id") for i in news] or rest(old_man) != rest(new_man):
+        p.append("images.json lists other images than before")
+    rec = (st.get("images") or {}).get("items") or {}
+    expected = old_body
+    for o, n in zip(olds, news):
+        iid = o.get("id")
+        keys = ("alt", "claims") if o.get("kind") == "external" else ("alt",)
+        strip = lambda it: {k: v for k, v in it.items() if k not in keys}  # noqa: E731
+        if iid not in listed and o != n:
+            p.append("%s changed — an alt fix touches only %s" % (iid, ", ".join(sorted(listed))))
+        elif strip(o) != strip(n):
+            p.append("%s: more than its alt%s changed" % (iid, " and claims" if len(keys) == 2 else ""))
+        elif o != n:
+            if o.get("alt") != n.get("alt"):
+                changes["alts"][iid] = [o.get("alt"), n.get("alt")]
+            if o.get("claims") != n.get("claims"):
+                changes["claims"][iid] = [o.get("claims") or [], n.get("claims") or []]
+            r = rec.get(iid) or {}
+            a, b = _alt_snippet(cfg, o, r, root, slug), _alt_snippet(cfg, n, r, root, slug)
+            if expected.count(a) != 1:
+                p.append("%s: its old snippet is not in the article exactly once — loop back with --cause verify" % iid)
+            else:
+                expected = expected.replace(a, b)
+    if not p and new_body != expected:
+        p.append("the article differs by more than the listed snippets")
+    old_map = read_json(os.path.join(d, "claims-map.json")) if os.path.isfile(os.path.join(d, "claims-map.json")) else None
+    new_map = read_json(os.path.join(root, work_rel(tid, "claims-map.json")))
+    if old_map != new_map:
+        ents = lambda m: [e for e in (m or {}).get("sentences") or [] if isinstance(e, dict)]  # noqa: E731
+        # an entry that was any old item's alt may go (review MINOR 2: a legacy mapped alt, t0010 e2)
+        alts = [str(o.get("alt") or "").strip() for o in olds if str(o.get("alt") or "").strip()]
+        gone = [e for e in ents(old_map) if e not in ents(new_map)]
+        kept = [e for e in ents(old_map) if e in ents(new_map)]
+        if kept != ents(new_map) or {k: v for k, v in (old_map or {}).items() if k != "sentences"} != \
+                {k: v for k, v in (new_map or {}).items() if k != "sentences"} or \
+                mapped_alts([str(e.get("text") or "").strip() for e in gone], alts) != \
+                [str(e.get("text") or "").strip() for e in gone]:
+            p.append("claims-map.json changed — an alt fix only drops an entry that was an image alt")
+    if _image_hash(root, cfg, slug) != fx.get("images"):
+        p.append("the pictures changed — an alt fix changes no picture")
+    crit_out = (st["stages"].get("critique") or {}).get("outputs") or {}
+    for name in ("critique.md", "critique.json"):
+        if crit_out.get(name) and file_hash(root, work_rel(tid, name)) != crit_out[name]:
+            p.append("%s changed since critique passed" % name)
+    if p:
+        p = ["an alt fix changes only the listed alts — or loop back with --cause verify: " + "; ".join(p[:4])]
+    return p, fx, {k: v for k, v in changes.items() if v}
 
 
 # --- ledger ---------------------------------------------------------------------------------
@@ -2344,6 +2758,7 @@ SIGNAL_KINDS = (
     "social-gate-failure",  # a draft still failing the post checks after its retry (HRD social check --record)
     "social-final",         # the uploaded text differs from the approved draft (HRD social final)
     "out-of-scope-finding",  # 0.22.0: an auditor MAJOR a refresh left for the next one (13 §R2-1)
+    "alt-fix",  # 0.24.1: an uncounted alt fix (`loopback --cause alt`, 16 D3) — data ids, alt_fix
 )
 # listed for evolve but never counted toward the nudge: an escalation accompanies a loopback that
 # is already counted; an incomplete child is usually environment, not writing; an out-of-scope
@@ -2368,7 +2783,8 @@ THEMES = ("intro", "structure", "length", "depth", "clarity", "tone", "search", 
 SOCIAL_THEMES = ("tone", "length", "format", "persona", "hashtags", "disclosure", "fact", "other")
 SOCIAL_FINAL_BASELINE = 0.1  # an uploaded text changed by at most 10% of the draft's characters
 LOOPBACK_CAUSES = {"revise": "revise-weakness", "audit": "audit-finding", "verify": "verify-gap", "gate": None,
-                   "research": "research-error", "translation": "verify-gap"}
+                   "research": "research-error", "translation": "verify-gap",
+                   "alt": None}  # 16 D3: uncounted; `HRD loopback` records `alt-fix` itself
 
 
 def safe_signal(root, kind, tid=None, data=None):

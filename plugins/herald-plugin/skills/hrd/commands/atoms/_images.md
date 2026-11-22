@@ -5,7 +5,8 @@
 block). Design and reasons: design/herald/08-images.md (0.17.0), 09-scenes.md (0.18.0 scenes),
 11-ship-consent.md (0.20.0 — the agent review of a `--ship` run), 12-generated-fallback-and-decorative.md
 (0.21.0 — stand-ins and decorative pictures, §9), 14-section-images.md (0.23.0 — the brief's `guide:`
-lines, section images, `external (sign)`).
+lines, section images, `external (sign)`), 16-owner-claims-and-image-provenance.md (0.24.1 — a human's
+file for an external image §2b, alts judged under verify's `images`, `- claims:` on candidates).
 Without an `images` block nothing here applies and Herald behaves as 0.16.0 (screenshots:
 `atoms/_screenshots.md`); without `images.scenes` there are no scene images (0.17.0).
 
@@ -23,7 +24,13 @@ the body. Herald-made images (diagrams, the OG card) need no confirmation;
 all of them keep the article out of auto publish (`images`).
 
 `<w>` = `.claude/herald/work/<id>/`. Moved-away files go to
-`.claude/herald/memory/images/removed/<id>/<time>/` — Herald never deletes an image.
+`.claude/herald/memory/images/removed/<id>/<time>/` — Herald never deletes an image (an inbox file a
+human saved for an external image goes there too; screenshots go to `memory/shots/removed/`).
+
+Herald downloads an image only through `HRD image fetch` (its own User-Agent, never a browser's): no
+agent fetches one another way — no browser User-Agent, no curl/wget/WebFetch to a file, no header
+probes — and no `research.md` note recommends a User-Agent or Referer. Agents never write into
+`.claude/herald/inbox/` (the guard denies it); a site that refuses Herald is a human's to answer (§2b).
 
 ## 1. Planning
 
@@ -151,9 +158,18 @@ all of them keep the article out of auto publish (`images`).
   - credit: <author or rights holder>
   - license: CC BY-SA 3.0        (or) use: quotation — official: <why this is the rights holder's page>
   - title: <the work's title, when the source gives one>
+  - claims: C30[, C31]   (0.24.1 — when the page says what the image is)
   - size: <w>x<h>
   - accessed: <date>
   ```
+  0.24.1: when the candidate's page says what the image is (a Commons description, title or
+  author, the rights holder's caption, a product name or description), the researcher adds an
+  ordinary claim — source the page URL, excerpt those words — with the other claims, **outside**
+  `## Image candidates` (a claim inside it is frozen with the section), and names it on the
+  `- claims:` line after that `- image:`. `stage pass --stage research` refuses a `claims:` id not
+  defined outside the section ("IC2 names C30, which is not a claim outside ## Image candidates").
+  The claim states what the page says ("the official store page presents this picture as
+  '尾田栄一郎描き下ろし'") and backs an alt that says the same to the same degree, nothing more.
   Free licenses from the Commons API (`prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`:
   `thumburl`, `descriptionurl`, `Artist`, `LicenseShortName`); quotations only from the rights
   holder's own pages. Never fan art, re-edits, watermarked stock, subtitled stills, personal SNS
@@ -188,7 +204,19 @@ all of them keep the article out of auto publish (`images`).
     them) are readable when the image is scaled to 800 px wide, in the same script as written
     (kanji or kana) — else the next candidate; **the text is never changed to match a photo** (the
     photo is never evidence). Its `alt` describes the scene and names the words only when a claim
-    backs them (the fact-checker checks the alt as a sentence).
+    backs them.
+    **Every external alt** (0.24.1 — licensed and quotation; place, thing, work, person, sign,
+    decorative) describes what the picture shows. It names who made it, which work, product,
+    edition, place or person only when a claim says so: those claim ids go into the item's
+    `"claims": ["C30"]` (copied from the candidate's `- claims:` line; `image plan` refuses an
+    unknown or withdrawn id, and any `claims` on a scene). No claims-map entry for an alt — the
+    writer never maps one. The attribution (credit, title, license, link) is not a sentence:
+    never repeat it in the alt as a statement. The fact-checker judges every alt under
+    `verify.json` `images` (§ verify in `atoms/_stages.md`).
+    In an **attended** run (the editor-in-chief says so in the task), an `http-401` or `http-403`
+    fetch failure of a candidate returns `BLOCKED: NEEDS_HUMAN <e> <code> <image URL> <page
+    URL>` instead of moving to the next candidate (§2b). Every other run: the next candidate as
+    above.
   - **scene** (0.18.0): write the entry (`file` `<images>/<slug>/g1-<what>.png`, `ref`, `alt`,
     `purpose`, `size` `landscape|square|portrait`, `seed` — any integer, first pick 0–9999 —,
     `prompt` in English by §8; no `refs`), put `HRD image snippet --topic <id> --id g1` in the body
@@ -223,7 +251,7 @@ all of them keep the article out of auto publish (`images`).
     "<as in the body>", "alt": "…", "purpose": "…", "texts": [{"text": "…", "claims": ["C4"]}]},
     {"id": "e1", "kind": "external", "use": "licensed|quotation", "file": "<images>/<slug>/e1-<what>.<ext>",
     "ref": "…", "alt": "…", "purpose": "…", "source_url": "…", "page_url": "…", "credit": "…",
-    "license": "CC BY 4.0", "title": "…"?}, {"id": "g1", "kind": "scene", "file":
+    "license": "CC BY 4.0", "title": "…"?, "claims": ["C30"]?}, {"id": "g1", "kind": "scene", "file":
     "<images>/<slug>/g1-<what>.png", "ref": "…", "alt": "…", "purpose": "…", "size": "landscape",
     "seed": 41, "prompt": "<English, §8>"}]}`. `alt`, `credit`, `title`: at most 300 characters,
     no `< > " [ ] \` or line break. `file` is a new name — never a path on base.
@@ -240,7 +268,7 @@ all of them keep the article out of auto publish (`images`).
 
 After the writer and the illustrator return (an illustrator `BLOCKED: tooling images …` goes
 straight to the tooling hold of `atoms/_stages.md` § Holds, note `tooling: images <render|fetch>
-<code>` — no step below):
+<code>` — no step below; `BLOCKED: NEEDS_HUMAN …` in an attended run → §2b):
 
 1. `HRD shot plan --topic <id>` when `<w>screenshots.json` exists (`atoms/_screenshots.md` §2.1).
 2. `HRD image plan --topic <id>` when `<w>images.json` exists. Exit 1 (`errors`) → `HRD loopback
@@ -335,11 +363,50 @@ each (it lets `--agent` through only in such a run), and they are refused unatte
 ledger damaged line <n>`. "no fetch record on this machine" (another machine fetched it) →
 attended: `HRD image reject --topic <id> --id e1 --refetch --reason 'refetch on this machine'`,
 `HRD image fetch`, then confirm; otherwise hold `needs-human`, note `tooling: images fetch record
-missing <id>`. A scene's "no generation record of this picture on this machine" (`generate`
+missing <id>`. For a file a human supplied (§2b) the refetch would only meet the refusal again:
+attended → `HRD image fetch --topic <id> --id e1 --file --request` and ask the human for the file
+again (§2b); otherwise the same hold. A scene's "no generation record of this picture on this machine" (`generate`
 `record-missing`) → attended: resume on the machine that generated it, or `HRD image reject
 --topic <id> --id g1 --regenerate --reason 'regenerate on this machine'`, `HRD image generate`,
 then confirm (a machine that can generate), or go without it (`--drop`); otherwise hold
 `needs-human`, note `tooling: images generation record missing <id>`.
+
+## 2b. A file a human supplied (0.24.1, attended runs only)
+
+When a site refuses Herald's fetch (`http-401`/`http-403` — Herald never pretends to be a browser),
+only a human can hand the image over. Attended runs only (`write --attended`, `resume --attended`,
+`draft`, `refresh`/`translate` run attended): their lock carries `--attended --topic <id>`, and code
+refuses `--file`/`--request` without that mark, unattended, or in default in-session auto (where
+the illustrator just takes the next candidate).
+
+1. The illustrator returns `BLOCKED: NEEDS_HUMAN <e> <code> <image URL> <page URL>` (§1) — not a
+   tooling hold: the steps below.
+2. `HRD image fetch --topic <id> --id e1 --file --request` — records that a human was asked
+   (`file_requests`) and prints the inbox path and file name (`<inbox>/e1.<ext>`; `jpg` also takes
+   `jpeg`). It vouches for nothing.
+3. Ask (`AskUserQuestion`): "the site refuses Herald's fetch. Open <page URL>, save the image
+   <image URL> as `<inbox path>/<e>.<ext>`, then answer" — **done** / **use the next candidate** /
+   **go without this image**.
+4. done → `HRD image fetch --topic <id> --id e1 --file` (the guard asks: the human's permission
+   answer is the vouch that they saved the file there). It refuses a file older than the request
+   ("save it again after the request — or touch the file; a browser may keep the server's date"),
+   a request for another `source_url`, a missing file, and what `fetch` refuses (format = the
+   extension, animated, size, `max_bytes`); the original is copied to the originals, the inbox
+   file moves under `memory/images/removed/`, the FETCHES line says `via: human-file`. Then
+   re-spawn the illustrator to replace the reference with `HRD image snippet` (as §2 step 4).
+   next → re-spawn the illustrator to take the next candidate. without → the illustrator removes
+   the place (§4 "go without").
+5. A human confirms it like any external image (§4), shown as "a file a human supplied (after
+   <code>) — confirm it is the image at <source_url> on <page_url>". `confirm --agent` and `reject
+   --agent` refuse it: in a `--ship` run it is left out of the agent review (`HRD image status`
+   `pending.confirm_human`, never `review_external`) and the run holds `screenshots` with the note
+   `e1(human-file)` and the step `HRD image status` prints (`confirm_human_next`): "a human confirms
+   e1 (a file a human supplied): `/hrd resume <id>` without `--ship`, or with `--attended`". The PR
+   row says `via human file (after http-403)`.
+
+A request is cleared when the inbox is archived (a passed draft, a cleaned hold, requeue, drop),
+when the item is rejected and when its `source_url` changes. `HRD shot import` ignores inbox files
+named after an external id of `images.json` (`e1.jpg`).
 
 ## 2a. A `--ship` run: the agent review instead of the human's look (0.20.0)
 
@@ -349,7 +416,9 @@ without `--ship` stay at step 7 above. At step 7, instead of holding, while some
 
 1. **Scenes** `pending.confirm` that step 4b's review passed (`reviewed`) → `HRD image confirm
    --topic <id> --id g1[,…] --agent`. (A third `redo` still removes the place, as in §1.)
-2. **External images and quotations** under `pending.review_external`: spawn a **fresh** illustrator in
+2. **External images and quotations** under `pending.review_external` (never a file a human
+   supplied — `pending.confirm_human`: hold `screenshots` with the note `HRD image status` gives,
+   `e1(human-file)`, and end with its `confirm_human_next`, §2b): spawn a **fresh** illustrator in
    external review mode (§1; read list: those files, each item's `use`, `credit`, `license`,
    `page_url`, `alt`, `purpose`, the paragraph it serves, the snippet; with a quotation the
    category's `quotation_max`; with an `external (sign)` image the words its brief line's `<what
@@ -414,7 +483,9 @@ picture no fresh review passed, and never spawn the review from the spawn that p
   allows quotations; the text leads and the image follows (at most `quotation_max`, enough text
   per quotation); the quotation and source are shown; nothing but size was changed (Herald never
   changes pixels); **a quotation never becomes an OG card, an SNS image, a card news page or a
-  comic** — and ask "I checked these conditions". For an `external (sign)` image (0.23.0) also the
+  comic** — and ask "I checked these conditions". A file a human supplied (`HRD image status` item
+  `human_file: true`, §2b) also shows "a file a human supplied (after <its `after` code>) — confirm
+  it is the image at <source_url> on <page_url>". For an `external (sign)` image (0.23.0) also the
   words its brief line's `<what it shows>` quotes, next to the image: readable at 800 px wide, in the same script as
   written — else "Use another image".
 - Before a human confirms a scene, show what §2 step 7 lists. A confirmation follows the content:
@@ -473,7 +544,8 @@ picture no fresh review passed, and never spawn the review from the spawn that p
   missing fetch or generation record and a quotation at the OG path.
 - The PR body gets `## Images` from `HRD image status` `pr_rows` (one row per image: diagrams
   with their text count, claims and drawing language; external images with license or
-  **quotation — no OG/SNS use**, credit, source page, confirmation time; scenes as `scene
+  **quotation — no OG/SNS use**, credit, source page, confirmation time, `via human file (after
+  <code>)` for a file a human supplied; scenes as `scene
   (AI-generated)` with model, seed, size and confirmation time — an agent's confirmation shows
   `agent-reviewed (no human look): <note>` instead, and a place the agent review dropped gets a
   line of its own —, their prompts in a `<details>`
@@ -544,8 +616,9 @@ picture no fresh review passed, and never spawn the review from the spawn that p
 - **alt** describes the picture and asserts nothing: no proper names (places, facilities, people,
   brands), numbers or dates — "a traveler handing a passport at an immigration counter", never
   "Narita Terminal 1 immigration". The fact-checker reads a scene alt as a label when it has none
-  of these and as `unsupported` when it has (a scene is no depiction of reality — no claim may
-  back it) → `--cause verify` loopback, the illustrator fixes the alt.
+  of these and as an `images.unsupported` entry (`"alt": true`) when it has (a scene is no
+  depiction of reality — no claim may back it, and `image plan` refuses `claims` on a scene) →
+  `HRD loopback --cause alt`, the illustrator rewrites the alt.
 - The AI label (`{label}` in `images.figure.scene`, `words.scene` or the language's default) is
   never changed, moved away from the picture or translated by hand.
 - `HRD_TEST_ALLOW_FAKE_GENERATOR` is for Herald's tests only — never set it, and never

@@ -1775,6 +1775,124 @@ class EvolveReadinessTests(RepoCase):
         self.assertEqual(self.ready()["tier"], "sufficient")
 
 
+class OwnerClaimTests(Flow):
+    """0.24.1 (design/herald/16-owner-claims-and-image-provenance.md D1, D4): a brief with a CTA needs
+    an owner claim at the research pass; an image candidate's `- claims:` names claims outside the
+    candidates section."""
+    PROMO = "# Promotion\n\nThe app: https://app.example.test/ — learn 10 words a day.\n"
+    OWNER = "**C2.** The app teaches 10 words a day. (docs/editorial/promotion.md — \"learn 10 words a day\", confidence: owner)\n"
+    CANDS = ("\n## Image candidates\n\n### IC1 — the lobby\n- image: https://upload.wikimedia.org/a.jpg\n"
+             "- page: https://commons.wikimedia.org/wiki/File:A.jpg\n- license: CC BY 4.0\n")
+
+    def to_research(self, brief="## CTA 배치\nend of article\n", promotion=PROMO, tid="t0001"):
+        store.save_topics(self.root, {"version": 1, "topics": [{"id": tid, "title": "T", "state": "queued",
+                                                                 "history": [], "reverted_by": []}]})
+        self.commit("topics")
+        self.hrd("begin", "--topic", tid)
+        self.write(".claude/herald/work/%s/brief.md" % tid, brief)
+        self.hrd("branch", "--topic", tid, "--slug", "new-post")
+        self.hrd("stage", "pass", "--topic", tid, "--stage", "brief")
+        if promotion is not None:
+            self.write("docs/editorial/promotion.md", promotion)
+        return tid
+
+    def research(self, tid, text):
+        self.write(".claude/herald/work/%s/research.md" % tid, text)
+        return self.hrd("stage", "pass", "--topic", tid, "--stage", "research", check=False)[1]
+
+    def test_cta_detection(self):
+        has = store.brief_has_cta
+        for brief in ("## CTA 배치\n", "CTA와 내부 링크", "본문 끝에 CTA는 하나", "## CTA와 내부 링크\n", "a cta here"):
+            self.assertTrue(has(brief, self.PROMO), brief)
+        for brief in ("CTAS are loud", "OCTA", "no call to action", "CTA_x", "xCTA"):
+            self.assertFalse(has(brief, self.PROMO), brief)
+        self.assertTrue(has("link https://app.example.test at the end", self.PROMO))  # the promoted URL only
+        self.assertTrue(has("link https://app.example.test/?utm=x.", self.PROMO))
+        self.assertFalse(has("link https://app.example.test/other", self.PROMO))
+        for none in ("cta: none\n## CTA 배치", "- **cta:** none\nCTA", "**cta: none**\nCTA", "CTA: None"):
+            self.assertFalse(has(none, self.PROMO), none)
+        for words in ("CTA 없음", "CTA: 없음", "no cta: none here"):
+            self.assertTrue(has(words, self.PROMO), words)  # natural language is no opt-out
+
+    def test_a_cta_needs_a_live_owner_claim(self):
+        tid = self.to_research()
+        p = self.research(tid, "**C1.** A fact. (https://example.org/a)\n")
+        self.assertIn("the brief has a CTA but research.md has no owner claim", p.stderr)
+        self.assertIn("under its own `## ` heading", p.stderr)
+        p = self.research(tid, "**C1.** A fact. (https://example.org/a)\n" + self.OWNER.replace("owner)", "owner)\n"
+                          "- withdrawn: 2026-11-20 — gone"))
+        self.assertIn("no owner claim", p.stderr)
+        # the heading after a claim is no part of it (review M5)
+        p = self.research(tid, "**C1.** A fact. (https://example.org/a)\n\n## Owner claims (docs/editorial/promotion.md, "
+                          "owner)\n\nnone yet\n")
+        self.assertIn("no owner claim", p.stderr)
+        # promotion.md cited without the English word `owner`: refused, and named
+        p = self.research(tid, "**C1.** A fact.\n**C25.** 앱은 하루 10단어. (docs/editorial/promotion.md, 저장소 소유)\n")
+        self.assertIn("claims citing promotion.md without the word owner: C25", p.stderr)
+        self.assertEqual(self.research(tid, "**C1.** A fact. (https://example.org/a)\n" + self.OWNER).returncode, 0)
+
+    def test_opt_out_no_promotion_and_no_cta(self):
+        tid = self.to_research(brief="cta: none\n## CTA 배치 — 없음\n")
+        self.assertEqual(self.research(tid, "**C1.** A fact.\n").returncode, 0)
+        lock.force_unlock(self.root)
+        sh(self.root, "git", "switch", "-q", "main")
+        tid = self.to_research(brief="## CTA 배치\n", promotion=None, tid="t0002")
+        self.assertEqual(self.research(tid, "**C1.** A fact.\n").returncode, 0)
+
+    def test_natural_language_and_the_promoted_url_still_need_one(self):
+        tid = self.to_research(brief="CTA 없음\n")
+        self.assertIn("no owner claim", self.research(tid, "**C1.** A fact.\n").stderr)
+        sh(self.root, "git", "switch", "-q", "main")
+        tid = self.to_research(brief="end with https://app.example.test\n", tid="t0002")
+        self.assertIn("no owner claim", self.research(tid, "**C1.** A fact.\n").stderr)
+
+    def test_a_research_fix_appends_the_owner_claim_under_a_new_heading(self):
+        tid = self.to_research(promotion=None)
+        base = "**C1.** A fact. (https://example.org/a)\n" + self.CANDS
+        self.assertEqual(self.research(tid, base).returncode, 0)
+        self.write("docs/editorial/promotion.md", self.PROMO)
+        st = store.load_state(self.root, tid)
+        st["stage"] = "research"
+        st["research_fixes"] = [{"claims": ["C1"], "ids_before": ["C1"], "status": "open",
+                                 "research_before": store.artifact_hash(self.root, self.cfg, st, "research.md")}]
+        store.save_state(self.root, tid, st)
+        p = self.research(tid, base.replace("A fact.", "A fact, corrected.") + self.OWNER)  # inside the section
+        self.assertIn("image candidates are fixed", p.stderr)
+        self.assertIn("## Added claims", p.stderr)
+        p = self.research(tid, base.replace("A fact.", "A fact, corrected.") + "\n## Added claims\n\n**C2.** x "
+                          "(docs/editorial/promotion.md)\n")  # review MINOR 9: a fix appends, never edits others
+        self.assertIn("append a new claim", p.stderr)
+        self.assertNotIn("mark them confidence", p.stderr)
+        self.assertEqual(self.research(tid, base.replace("A fact.", "A fact, corrected.") + "\n## Added claims\n\n" +
+                                       self.OWNER).returncode, 0)
+        self.assertEqual(store.load_state(self.root, tid)["research_fixes"][-1]["status"], "done")
+
+    def test_candidate_claims_are_defined_outside_the_section(self):
+        tid = self.to_research(promotion=None)
+        cands = self.CANDS + "- claims: C9\n"
+        p = self.research(tid, "**C1.** A fact.\n" + cands)
+        self.assertIn("IC1 names C9, which is not a claim outside ## Image candidates", p.stderr)
+        p = self.research(tid, "**C1.** A fact.\n" + self.CANDS + "- claims: C3\n**C3.** The page says so.\n")
+        self.assertIn("IC1 names C3", p.stderr)
+        # review MINOR 7: only claim ids are read; a line before any image is refused
+        p = self.research(tid, "**C1.** A fact.\n**C9.** The page.\n" + self.CANDS.replace(
+            "- image:", "- claims: C9\n- image:"))
+        self.assertIn("before any `- image:`", p.stderr)
+        self.assertEqual(self.research(tid, "**C1.** A fact.\n**C9.** The store page calls it a lobby. "
+                                            "(https://commons.wikimedia.org/wiki/File:A.jpg)\n" + self.CANDS +
+                                            "- claims: **C9** (the page's caption)\n").returncode, 0)
+        from hrdlib.stand_in import candidates_section, parse_candidates
+        text = open(os.path.join(self.root, ".claude/herald/work/%s/research.md" % tid)).read()
+        self.assertEqual(parse_candidates(candidates_section(text))["IC1"]["claims"],
+                         {"https://upload.wikimedia.org/a.jpg": ["C9"]})  # `**C9** (…)` reads as C9
+
+    def test_withdrawn_blocks_stop_at_headings(self):
+        text = ("**C1.** a\n\n## Notes\n- withdrawn: not C1's\n### C2: b\n- withdrawn: 2026 — yes\n"
+                "| C3 | c withdrawn: inline |\n")
+        self.write(".claude/herald/work/t0001/research.md", text)
+        self.assertEqual(store.research_withdrawn_ids(self.root, "t0001"), ["C2", "C3"])
+
+
 class AutoSignalTests(Flow):
     def kinds(self):
         with open(os.path.join(self.root, ".claude/herald/signals.jsonl")) as f:

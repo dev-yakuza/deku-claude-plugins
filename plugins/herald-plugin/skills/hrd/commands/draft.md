@@ -3,7 +3,8 @@
 Runs only the **draft** stage of `atoms/_stages.md` for one topic, for repairs and reruns.
 The full flow is `/hrd write`; continuing a stopped flow is `/hrd resume`.
 
-1. `HRD lock acquire --cmd draft` (release on every exit).
+1. `HRD lock acquire --cmd draft --attended --topic <topic-id>` (attended by definition — the mark a
+   human's image file needs, `atoms/_images.md` §2b; release on every exit).
 2. The topic's work must exist on its herald branch: `git switch herald/<topic-id>--<slug>`
    (find it with `HRD status`), then the version check in `atoms/_stages.md` § Existing
    branches. For `brief` on a fresh topic use `/hrd write` instead.

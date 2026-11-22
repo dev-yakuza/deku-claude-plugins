@@ -41,7 +41,7 @@ MAX_BYTES = 10 * 1024 * 1024
 # external or scene image waiting for a human's look is `e1(confirm)`, `g1(confirm)`
 # (design/herald/08-images.md §2.9, 09-scenes.md §2.7.3)
 # 0.20.0: an automatic capture the agent review found a problem in (a `--ship` run) is `s1(review:privacy)`
-NOTE_RE = re.compile(r"^screenshots:( (s|e|g)[0-9]{1,3}(\((retake:(privacy|mismatch)|review:(privacy|mismatch)|confirm)\))?)+$")
+NOTE_RE = re.compile(r"^screenshots:( (s|e|g)[0-9]{1,3}(\((retake:(privacy|mismatch)|review:(privacy|mismatch)|confirm|human-file)\))?)+$")
 
 # --- automatic capture (design 07) ---
 CAPTURES = ".claude/herald/ledger/captures.jsonl"  # under the guard's LEDGER glob: ask attended, deny unattended
@@ -114,13 +114,21 @@ def removed_bytes(root, tid=None, area="shots"):
 def archive_inbox(root, tid, label="inbox"):
     """Move the topic's inbox under removed/ (requeue, drop, cleaned holds, draft pass)."""
     d = os.path.join(root, inbox_rel(tid))
-    if not os.path.isdir(d):
-        return []
-    rels = []
-    for dp, _, fns in os.walk(d):
-        rels += [os.path.relpath(os.path.join(dp, f), root) for f in fns]
-    moved = move_to_removed(root, tid, rels, label)
-    shutil.rmtree(d, ignore_errors=True)
+    moved = []
+    if os.path.isdir(d):
+        rels = []
+        for dp, _, fns in os.walk(d):
+            rels += [os.path.relpath(os.path.join(dp, f), root) for f in fns]
+        moved = move_to_removed(root, tid, rels, label)
+        shutil.rmtree(d, ignore_errors=True)
+    try:  # 16 D2: a request for a human's image file goes with the inbox
+        from .store import save_state, state_path
+        st = read_json(state_path(root, tid))
+        if isinstance(st, dict) and st.get("file_requests"):
+            st.pop("file_requests")
+            save_state(root, tid, st)
+    except Exception:  # noqa: BLE001 — the files are moved; a stale request only asks again
+        pass
     return moved
 
 
@@ -1035,9 +1043,14 @@ def import_(root, cfg, tid):
     move_to_removed(root, tid, done + stale, "imported")
     planned = {sid for sid in rec["shots"]}
     without = {str(d.get("id", ""))[5:] for d in st.get("shot_decisions") or [] if d.get("choice") == "without"}
+    try:  # 16 D2: a human's file for an external image (`HRD image fetch --file`) is not a screenshot
+        from .images import _items, load_manifest as image_manifest
+        externals = {i.get("id") for i in _items(image_manifest(root, tid)) if i.get("kind") == "external"}
+    except HeraldError:
+        externals = set()
     for n in names:
         stem = n.rsplit(".", 1)[0]
-        if n.startswith(".") or stem in planned:
+        if n.startswith(".") or stem in planned or stem in externals:
             continue
         if stem in without:
             warnings.append("%s: %s was left out by a human's choice — the file is not used" % (n, stem))

@@ -31,7 +31,7 @@ unattended: hold `needs-human`. Never infer a verdict from prose.
 |---|---|
 | `DONE` | `HRD stage pass`, next stage |
 | `DONE_WITH_CONCERNS` | record the concern in the stage artifact and the PR body; proceed |
-| `BLOCKED` | brief/research: hold with that stage's reason (a research fix: `needs-human`, branch kept); others: stop (attended) / `needs-human` (unattended) |
+| `BLOCKED` | brief/research: hold with that stage's reason (a research fix: `needs-human`, branch kept); the illustrator's `BLOCKED: NEEDS_HUMAN <e> <code> <image URL> <page URL>` in an attended run: `atoms/_images.md` §2b (ask the human, no stop); others: stop (attended) / `needs-human` (unattended) |
 | `NEEDS_CONTEXT` | supply the missing file from the stage's read list and re-invoke once |
 | `FAIL` | stop; report |
 
@@ -71,7 +71,8 @@ dismissal, assumption, deferral, human, agent}` (`human`: a human's decision on 
 with its `id` — `atoms/_stages.md` § critique 3; `agent`: a place a `--ship` run's agent review
 left out, `image:<id>` — no exclusion reason, listed in the PR body and the ship report). verify and publish make no judgments — they
 only hold — except the trims (§F), recorded in `state.json` `trims` and excluding the PR from
-auto publish as `trimmed` (a narrowing also as `narrowed`), and the fact-checker's framings (`verify.json` `framings`: sentences
+auto publish as `trimmed` (a narrowing also as `narrowed`), the alt fixes (0.24.1, `state.json`
+`alt_fixes`: critique's verdict carried to a rewritten alt) as `alt-fixed`, and the fact-checker's framings (`verify.json` `framings`: sentences
 treated as the article's own example), excluding it as `framed`. All are accepted by
 `--consent`.
 `dismissal`, `assumption` and `deferral` exclude a PR from auto publish. The PR body repeats the log under
@@ -159,6 +160,12 @@ tokens, code, paths and markers in English." Unattended runs add, immediately be
   them in place, then draft, critique and verify run again. Counted like any loopback (it
   records `research-error`); `--cause verify` and the trim refuse while suspects are listed,
   since rewriting from a wrong claim cannot fix it.
+- **Alt fix** (0.24.1, `_stages.md` § verify): a verify gap that is only alts (`images.unsupported`
+  entries `"alt": true`, nothing else) goes back with `HRD loopback --cause alt` — never counted,
+  at most 2 per article, never twice for one verify result, not in translated topics; the
+  illustrator alone rewrites those alts (or adds the claims that back them), code checks nothing
+  else changed, critique's verdict carries over and verify judges the alts again. Past the cap or
+  refused: `--cause verify`.
 - External-auditor rounds are capped separately at **3 per article**, human-requested
   revisions included (`HRD audit-round` counts them; round 1 full, then recheck, then skip).
   A fresh auditor always finds something new, so later rounds block only on BLOCKERs, unfixed
@@ -188,7 +195,8 @@ tokens, code, paths and markers in English." Unattended runs add, immediately be
 - `gate-failure` — `stage pass` refuses on the gate, or the pre-editor `HRD gate --record` fails.
 - `revise-weakness` / `audit-finding` / `verify-gap` / `research-error` — `HRD loopback --cause
   revise|audit|verify|research`; `verify-gap` also for `--cause translation` (data `cause:
-  translation`, `langs`). A translation gate refusal records `gate-failure` with `stage:
+  translation`, `langs`). `alt-fix` — `HRD loopback --cause alt` (0.24.1; data `ids`, `alt_fix`; a
+  gate failure during that draft carries `alt_fix` too). A translation gate refusal records `gate-failure` with `stage:
   translation` and `lang`.
 - `dismissal` — from `critique.json` `decision_log`, on `stage pass --stage critique` and on
   `loopback --cause audit`; a dismissal's `grounds` (research claims, 0.22.0) also counts it on the

@@ -19,7 +19,7 @@ from unittest import mock
 
 from helpers import HERE, SCRIPTS, RepoCase, sh
 
-from hrdlib import images, limner, shots, store
+from hrdlib import images, limner, shots, stand_in, store
 from hrdlib.config import Config
 
 TID, SLUG = "t0001", "new-post"
@@ -980,7 +980,7 @@ class StagePassTests(ImageCase):
         self.assertTrue(any("draw 2 texts" in p for p in probs), probs)
         ver = {"images": {"texts": 2, "unsupported": [{"id": "d1", "text": "Fee 3,000 yen", "why": "x"}]}}
         self.assertTrue(any("unsupported" in p for p in images.verify_problems(self.root, self.cfg, TID, st, ver)))
-        ver = {"images": {"texts": 2, "unsupported": []}}
+        ver = {"images": {"texts": 2, "alts": 1, "unsupported": []}}
         self.assertEqual(images.verify_problems(self.root, self.cfg, TID, st, ver), [])
         # another machine without limner: unchanged diagrams pass, --amend ignores settings
         os.remove(self.lmn)
@@ -1028,7 +1028,7 @@ class StagePassTests(ImageCase):
         self.assertEqual(images.cur_path(self.root, self.cfg, new, self.d1()["file"]),
                          "public/blog-images/%s/d1-steps.png" % new)
         self.assertEqual(images.texts(self.root, self.cfg, TID)["texts"][1]["text"], "Fee 3,000 yen")
-        ver = {"images": {"texts": 2, "unsupported": []}}
+        ver = {"images": {"texts": 2, "alts": 1, "unsupported": []}}
         # M3 (implementation review): the external attribution follows the move too
         self.assertEqual(images.verify_problems(self.root, self.cfg, TID, st, ver, amend=True), [])
         out = images.status(self.root, self.cfg, TID)
@@ -1079,7 +1079,7 @@ class StagePassTests(ImageCase):
         self.assertEqual(s["pending"]["render"], ["d1"])  # draft's strict view still sees the settings
         out = images.render(self.root, self.cfg, TID, after_push=True)
         self.assertEqual((out["skipped"], out["failed"]), (["d1"], []))
-        ver = {"images": {"texts": 2, "unsupported": []}}
+        ver = {"images": {"texts": 2, "alts": 1, "unsupported": []}}
         self.assertEqual(images.verify_problems(self.root, self.cfg, TID, self.state(), ver, amend=True), [])
         # the human edited the SVG: listed, and the render needs limner
         self.write(W + "/diagrams/d1.svg", SVG.replace("Apply", "Send"))
@@ -1461,6 +1461,68 @@ class GuardTests(ImageCase):
         self.assertEqual(self.guard("Write", {"file_path": os.path.join(self.root, shots.FETCHES), "content": "x"}), "ask")
 
 
+    def test_human_file_and_the_inbox(self):
+        """0.24.1 (16 D2 §2.1): `fetch --file` asks (unattended: deny), abbreviations too; `--file
+        --request` only records; nothing an agent runs writes into the inbox; reading and copying out do."""
+        un = {"HRD_UNATTENDED": "1"}
+        hrd_ = "python3 .claude/herald/scripts/hrd.py "
+        for cmd in ("image fetch --topic t0001 --id e1 --file", "image fetch --topic t0001 --id e1 --fil",
+                    "image fetch --file --topic=t0001 --id=e1", "image fetch --topic t0001 --note x --id e1 --f"):
+            self.assertEqual(self.guard("Bash", {"command": hrd_ + cmd}), "ask", cmd)
+            self.assertEqual(self.guard("Bash", {"command": hrd_ + cmd}, un), "deny", cmd)
+        for cmd in ("image fetch --topic t0001 --id e1 --file --request", "image fetch --topic t0001 --id e1",
+                    "image fetch --topic t0001 --note --file --id e1"):
+            self.assertEqual(self.guard("Bash", {"command": hrd_ + cmd}), "allow", cmd)
+        inbox = ".claude/herald/inbox/t0001"
+        for tool, ti in (("Write", {"file_path": os.path.join(self.root, inbox, "e1.jpg"), "content": "x"}),
+                         ("Edit", {"file_path": os.path.join(self.root, inbox, "s1.png")}),
+                         ("NotebookEdit", {"notebook_path": os.path.join(self.root, inbox, "x.ipynb")})):
+            self.assertEqual(self.guard(tool, ti), "deny", tool)
+        for cmd in ("curl -o %s/e1.jpg https://example.org/a.jpg" % inbox,
+                    "curl --output=%s/e1.jpg https://example.org/a.jpg" % inbox,
+                    "curl -A Mozilla -o%s/e1.jpg https://example.org/a.jpg" % inbox,
+                    "wget -O %s/e1.jpg https://example.org/a.jpg" % inbox,
+                    "wget -P %s https://example.org/a.jpg" % inbox,
+                    "cp /tmp/x.jpg %s/e1.jpg" % inbox, "mv %s/e1.jpg /tmp/x.jpg" % inbox,
+                    "echo x > %s/e1.jpg" % inbox, "rm -f %s/e1.jpg" % inbox,
+                    # review M2: idiomatic forms
+                    "curl -sSLo %s/e1.jpg https://example.org/a.jpg" % inbox,
+                    "curl -sLo %s/e1.jpg https://example.org/a.jpg" % inbox,
+                    "curl -L -o %s/e1.jpg -A 'Mozilla/5.0' https://example.org/a.jpg" % inbox,
+                    "curl --output-dir %s -O https://example.org/e1.jpg" % inbox,
+                    "wget -qO %s/e1.jpg https://example.org/a.jpg" % inbox,
+                    "cd %s && curl -O https://example.org/e1.jpg" % inbox,
+                    "cd %s; wget https://example.org/e1.jpg" % inbox,
+                    "python3 -c \"import shutil; shutil.copy('/tmp/x.jpg', '%s/e1.jpg')\"" % inbox,
+                    "python3 -c \"import urllib.request as u; u.urlretrieve('https://x/a.jpg', '%s/e1.jpg')\"" % inbox,
+                    "cp -t %s /tmp/e1.jpg" % inbox, "install -t %s /tmp/e1.jpg" % inbox,
+                    "ditto /tmp/x.jpg %s/e1.jpg" % inbox, "tar -xf /tmp/a.tar -C %s" % inbox,
+                    "sips -s format jpeg /tmp/x.png --out %s/e1.jpg" % inbox,
+                    "cp /tmp/x.jpg ./%s/e1.jpg" % inbox, "cp /tmp/x.jpg .claude/herald/../herald/inbox/t0001/e1.jpg",
+                    # review round 2: cwd-relative targets, cumulative cd, `(cd`, shell and stdin bodies
+                    "cd %s && cp /tmp/x.jpg e1.jpg" % inbox, "cd %s && mv e1.jpeg e1.jpg" % inbox,
+                    "cd .claude/herald && cd inbox/t0001 && curl -O https://e.org/e1.jpg",
+                    "(cd %s && curl -O https://e.org/e1.jpg)" % inbox, "bash -c 'cp /tmp/x.jpg %s/e1.jpg'" % inbox,
+                    "python3 - <<'PY'\nimport shutil; shutil.copy('/tmp/x.jpg', '%s/e1.jpg')\nPY" % inbox,
+                    "echo 'import shutil; shutil.copy(\"/tmp/x.jpg\", \"%s/e1.jpg\")' | python3" % inbox,
+                    "magick /tmp/x.png %s/e1.jpg" % inbox):
+            self.assertEqual(self.guard("Bash", {"command": cmd}), "deny", cmd)
+        for cmd in ("ls %s 2>/dev/null" % inbox, "cp %s/e1.jpg /tmp/look.jpg" % inbox,
+                    "file %s/e1.jpg" % inbox, "curl -o /tmp/x.jpg https://example.org/a.jpg",
+                    "cat %s/e1.jpg | head -c 10" % inbox, "curl -sSLo /tmp/x.jpg https://example.org/a.jpg",
+                    "python3 -c \"print(open('%s/e1.jpg','rb').read(4))\"" % inbox,
+                    "cd %s && ls" % inbox, "cd /tmp && curl -O https://example.org/e1.jpg",
+                    "tar -tf /tmp/a.tar",
+                    # review round 2: reads the old code took for writes; a head request; an outside target
+                    "python3 -c \"import os; print([f.replace('.jpeg','.jpg') for f in os.listdir('%s')])\"" % inbox,
+                    "python3 -c \"import json; d=json.load(open('x.json')); print(d)\" && ls %s" % inbox,
+                    "python3 .claude/herald/scripts/hrd.py image status --topic t0001 | python3 -c \"import json,sys; "
+                    "d=json.load(sys.stdin); print(d['note'].replace('x','y'))\" ; ls %s" % inbox,
+                    "cd %s && curl -sI https://e.org/a.jpg" % inbox, "cd %s && curl -o /tmp/x.jpg https://e.org/a.jpg" % inbox,
+                    "cd %s && ls; cd -" % inbox, "cd %s && cp e1.jpg /tmp/look.jpg" % inbox):
+            self.assertEqual(self.guard("Bash", {"command": cmd}), "allow", cmd)
+
+
 class ShotsIntegrationTests(ImageCase):
     def test_note_and_resume(self):
         self.fetched()
@@ -1642,6 +1704,557 @@ class RealLimnerTests(ImageCase):
 def setUpModule():
     if not os.environ.get("HRD_TEST_LIMNER"):
         sys.stderr.write("test_images: the real-limner test was not run (set HRD_TEST_LIMNER)\n")
+
+
+# --- 0.24.1 (design/herald/16-owner-claims-and-image-provenance.md) ------------------------------
+
+class HumanFileTests(ImageCase):
+    """D2: `HRD image fetch --file` takes the file a human saved after a site refused Herald."""
+
+    def setUp(self):
+        super().setUp()
+        self.plan()
+        self.route(SRC, (403, {}, b""))
+        self.assertEqual(self.fetch()["failed"][0]["code"], "http-403")
+
+    def attended(self, **kw):
+        from hrdlib import lock
+        lock.force_unlock(self.root)
+        kw.setdefault("attended", True)
+        kw.setdefault("topic", TID)
+        return lock.acquire(self.root, "write", **kw)
+
+    def ff(self, request=False, ids="e1"):
+        return images.fetch_file(self.root, self.cfg, TID, ids, request=request)
+
+    def inbox(self, data=None, name="e1.jpg", age=None):
+        p = os.path.join(self.root, ".claude/herald/inbox", TID, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data if data is not None else big_jpeg())
+        t = time.time() + (60 if age is None else -age)
+        os.utime(p, (t, t))
+        return p
+
+    def refused(self, msg, **kw):
+        with self.assertRaises(Exception) as cm:
+            self.ff(**kw)
+        self.assertIn(msg, str(cm.exception))
+
+    def test_only_an_attended_run_of_this_topic(self):
+        from hrdlib import lock
+        self.refused("attended run")  # no lock
+        lock.acquire(self.root, "write")  # default in-session auto (review B2)
+        self.refused("attended run", request=True)
+        self.attended(attended=False, ship=True)  # a `--ship` run that is not attended
+        self.refused("attended run")
+        self.attended(topic="t0002")  # another topic's mark
+        self.refused("attended run")
+        self.attended()
+        with mock.patch.dict(os.environ, {"HRD_UNATTENDED": "1"}):
+            self.refused("unattended", request=True)
+        self.refused("exactly one --id", ids="e1,d1")
+        self.refused("not external items", ids="d1")
+        _, p = self.hrd("image", "fetch", "--topic", TID, "--id", "e1", "--request", check=False)
+        self.assertIn("--request goes with --file", p.stderr)
+        _, p = self.hrd("image", "status", "--topic", TID, "--file", check=False)
+        self.assertIn("apply only to `image fetch`", p.stderr)
+
+    def test_request_then_file_is_taken_like_a_fetch(self):
+        self.attended()
+        self.refused("no request")
+        out = self.ff(request=True)
+        self.assertEqual((out["inbox"], out["file"]), (".claude/herald/inbox/%s" % TID, "e1.jpg"))
+        self.assertFalse(os.path.exists(os.path.join(self.root, shots.FETCHES)) and
+                         any(r.get("via") for r in shots.ledger_read(os.path.join(self.root, shots.FETCHES))[0]))
+        self.refused("no file at .claude/herald/inbox/%s/e1.jpg" % TID)
+        src = self.inbox()
+        raw = open(src, "rb").read()
+        out = self.ff()
+        self.assertEqual((out["fetched"][0]["via"], out["fetched"][0]["after"]), ("human-file", "http-403"))
+        recs, _ = shots.ledger_read(os.path.join(self.root, shots.FETCHES))
+        self.assertEqual((recs[-1]["via"], recs[-1]["final_url"], recs[-1]["source_url"], recs[-1]["page_url"]),
+                         ("human-file", None, SRC, PAGE))
+        self.assertEqual(recs[-1]["source_sha256"], hashlib.sha256(raw).hexdigest())
+        origs = os.listdir(os.path.join(self.root, ".claude/herald/memory/images/originals", TID))
+        self.assertEqual(origs, ["e1-%s.jpg" % hashlib.sha256(raw).hexdigest()[:12]])
+        self.assertFalse(os.path.exists(src))  # moved, never deleted
+        self.assertIn("e1.jpg", self.removed())
+        data = open(os.path.join(self.root, IMG, "e1-lobby.jpg"), "rb").read()
+        self.assertNotIn(b"GPS-HERE", data)
+        st = self.state()
+        self.assertEqual((st["images"]["items"]["e1"]["status"], st["images"]["items"]["e1"]["via"]),
+                         ("fetched", "human-file"))
+        self.assertIn(SRC, st["fetch_ok"])
+        self.assertNotIn("e1", st.get("file_requests") or {})
+        # review M2: the 403 no longer makes the place's candidates used up
+        b = {"images": [SRC], "licenses": {}, "place": None}
+        self.assertFalse(stand_in.used_up(st, b, ["CC BY-SA 3.0"]))
+        st2 = dict(st, fetch_ok=[])
+        self.assertTrue(stand_in.used_up(st2, b, ["CC BY-SA 3.0"]))
+        # the item waits for a human: never the agent review's
+        self.put_snippet()
+        self.plan()
+        out = images.status(self.root, self.cfg, TID)
+        self.assertEqual((out["pending"]["confirm_human"], out["pending"]["review_external"]), (["e1"], []))
+        self.assertIn("/hrd resume %s" % TID, out["confirm_human_next"])
+        self.assertEqual(out["note"], "screenshots: e1(human-file)")
+        shots.check_note(out["note"])
+        self.assertTrue(any("via human file (after http-403)" in r for r in out["pr_rows"]), out["pr_rows"])
+        row = next(i for i in out["items"] if i["id"] == "e1")
+        self.assertEqual((row["human_file"], row["after"]), (True, "http-403"))
+        # the mark lives in the protected ledger, not in state.json (review B2.4)
+        st = self.state()
+        st["images"]["items"]["e1"].pop("via")
+        store.save_state(self.root, TID, st)
+        self.assertEqual(images.status(self.root, self.cfg, TID)["pending"]["confirm_human"], ["e1"])
+        self.attended(attended=False, ship=True)
+        with self.assertRaises(Exception) as cm:
+            images.confirm(self.root, self.cfg, TID, "e1", agent=True)
+        self.assertIn("a file a human supplied", str(cm.exception))
+        with self.assertRaises(Exception) as cm:
+            images.reject(self.root, self.cfg, TID, "e1", reason="x", agent=True)
+        self.assertIn("a file a human supplied", str(cm.exception))
+        images.confirm(self.root, self.cfg, TID, "e1")  # a human's look
+        self.assertEqual(images.status(self.root, self.cfg, TID)["items"][1]["status"], "ready")
+
+    def test_freshness_source_and_the_same_checks_as_fetch(self):
+        self.attended()
+        self.ff(request=True)
+        self.inbox(age=3600)  # made before the request (a browser may keep the server's date)
+        self.refused("save it again after the request — or touch the file")
+        st = self.state()
+        st["file_requests"]["e1"]["source_url"] = SRC + "?other"
+        store.save_state(self.root, TID, st)
+        self.inbox()
+        self.refused("request it again")
+        self.ff(request=True)
+        self.inbox(name="e1.jpeg")  # jpg also takes jpeg
+        os.remove(os.path.join(self.root, ".claude/herald/inbox", TID, "e1.jpg"))
+        self.inbox(data=big_png(), name="e1.jpeg")
+        self.refused("bad-format")
+        self.inbox(data=big_jpeg(100, 100), name="e1.jpeg")
+        self.refused("too-small")
+        self.rules({"images": {"external": {"max_bytes": 2000}}})
+        self.inbox(data=big_jpeg() + b"\x00" * 3000, name="e1.jpeg")
+        self.refused("too-large")
+        self.rules({"images": {"external": {"max": 0, "per_category": {"guide": 0}}}})
+        self.refused("external images are off here")
+        self.rules({})
+        st = self.state()
+        st["image_rejects"] = [{"id": "e1", "source_url": SRC, "reason": "x", "drop": False, "at": "x"}]
+        store.save_state(self.root, TID, st)
+        self.refused("rejected-before")
+
+    def test_a_request_is_cleared_by_reject_plan_and_archive(self):
+        self.attended()
+        self.ff(request=True)
+        self.manifest([self.d1(), self.e1(source_url=SRC + "?2")])
+        self.write(W + "/research.md", RESEARCH.replace("- image: %s" % SRC, "- image: %s\n- image: %s?2" % (SRC, SRC)))
+        self.plan()
+        self.assertNotIn("e1", self.state().get("file_requests") or {})  # its source_url changed
+        self.manifest()
+        self.write(W + "/research.md", RESEARCH)
+        self.plan()
+        self.ff(request=True)
+        shots.archive_inbox(self.root, TID, "cleaned-hold")
+        self.assertFalse(self.state().get("file_requests"))
+        self.ff(request=True)
+        images.reject(self.root, self.cfg, TID, "e1", reason="no")
+        self.assertNotIn("e1", self.state().get("file_requests") or {})
+
+    def test_shot_import_ignores_external_ids_and_lost_record_asks_again(self):
+        self.write(W + "/screenshots.json", json.dumps({"shots": [{
+            "id": "s1", "file": "%s/s1-a.png" % IMG, "ref": "/blog-images/%s/s1-a.png" % SLUG, "alt": "x",
+            "purpose": "p", "how": [{"step": "open it", "source": "https://docs.example.test/"}],
+            "spec": {"viewport": "1280x800"}}]}))
+        self.body(d1="![The two renewal steps](/blog-images/%s/d1-steps.png)\n\n![x](/blog-images/%s/s1-a.png)"
+                  % (SLUG, SLUG))
+        shots.plan(self.root, self.cfg, TID)
+        self.inbox()
+        self.inbox(name="x9.png")
+        out = shots.import_(self.root, self.cfg, TID)
+        self.assertFalse(any("e1.jpg" in w for w in out["warnings"]), out["warnings"])
+        self.assertTrue(any("x9.png" in w for w in out["warnings"]))
+        # "no fetch record on this machine" for a human's file routes to --file --request, never --refetch
+        rec = {"fetched_at": "x", "key": "k", "via": "human-file"}
+        why = images.fail_closed(TID, "e1", rec, shots.Ledger(self.root))
+        self.assertIn("--file --request", why)
+        self.assertNotIn("--refetch", why)
+        self.assertIn("--refetch", images.fail_closed(TID, "e1", dict(rec, via=None), shots.Ledger(self.root)))
+
+
+class RefererTests(ImageCase):
+    """D2 §2.5: `Referer: <page_url>` — honest metadata, never a disguise."""
+
+    def headers(self, page=PAGE, routes=()):
+        seen = []
+
+        class Rec(FakeConn):
+            def request(self, method, path, headers=None):
+                seen.append((self.host, dict(headers or {})))
+                super().request(method, path, headers)
+        for url, resp in routes:
+            self.route(url, resp)
+        with mock.patch.object(images, "CONNECTION", Rec), mock.patch.object(images, "_resolve", return_value=GLOBAL):
+            images._get(SRC, 10 ** 7, time.monotonic() + 10, "Herald/0.24.1 (+https://example.test)", page)
+        return seen
+
+    def test_referer_rules(self):
+        seen = self.headers(routes=[(SRC, jpeg_route())])
+        self.assertEqual(seen[0][1].get("Referer"), PAGE)
+        self.assertTrue(seen[0][1]["User-Agent"].startswith("Herald/"))
+        same = "https://upload.wikimedia.org/other.jpg"
+        seen = self.headers(routes=[(SRC, (302, {"Location": same}, b"")), (same, jpeg_route())])
+        self.assertEqual([h.get("Referer") for _, h in seen], [PAGE, PAGE])  # kept on the same host
+        other = "https://cdn.example.org/lobby.jpg"
+        seen = self.headers(routes=[(SRC, (302, {"Location": other}, b"")), (other, jpeg_route())])
+        self.assertEqual([h.get("Referer") for _, h in seen], [PAGE, None])  # dropped on another host
+        for bad in ("http://commons.wikimedia.org/wiki/File:Lobby.jpg", "https://127.0.0.1/page", None):
+            seen = self.headers(page=bad, routes=[(SRC, jpeg_route())])
+            self.assertNotIn("Referer", seen[0][1], bad)
+        self.plan()  # fetch passes the item's page_url
+        seen = []
+        orig = FakeConn.request
+
+        def rec(conn, method, path, headers=None):
+            seen.append(headers)
+            orig(conn, method, path, headers)
+        self.route(SRC, jpeg_route())
+        with mock.patch.object(FakeConn, "request", rec):
+            self.fetch()
+        self.assertEqual(seen[0].get("Referer"), PAGE)
+
+
+class AltTests(ImageCase):
+    """D3: an alt is judged under verify.json `images`, with or without diagrams."""
+
+    def test_manifest_claims(self):
+        self.write(W + "/research.md", RESEARCH.replace("**C2.** withdrawn: the fee was 2,000 yen.",
+                                                        "**C2.** the fee was 2,000 yen.\n- withdrawn: 2026-11-20 — gone"))
+        for claims, msg in ((["C9"], "does not have"), (["C2"], "withdrawn"), ("C1", "list of claim ids")):
+            self.manifest([self.d1(), self.e1(claims=claims)])
+            errs = self.plan(check=True)["errors"]
+            self.assertTrue(any(msg in e for e in errs), (claims, errs))
+        self.manifest([self.d1(), self.e1(claims=["C1"])])
+        self.assertEqual(self.plan(check=True)["errors"], [])
+        self.assertEqual(images.research_claims(self.root, TID), {"C1": False, "C2": True})
+
+    def test_verify_checks_alts_without_diagrams(self):
+        self.manifest([self.e1()])
+        self.body(d1="")
+        self.plan()
+        self.route(SRC, jpeg_route())
+        self.fetch()
+        self.put_snippet()
+        self.plan()
+        images.confirm(self.root, self.cfg, TID, "e1")
+        st = self.state()
+        probs = images.verify_problems(self.root, self.cfg, TID, st, {"images": {"unsupported": []}})
+        self.assertTrue(any("images.alts is None" in p for p in probs), probs)
+        probs = images.verify_problems(self.root, self.cfg, TID, st, {"images": {"alts": 0, "unsupported": []}})
+        self.assertTrue(any("1 external and scene images" in p for p in probs), probs)
+        ver = {"images": {"alts": 1, "unsupported": [{"id": "e1", "alt": True, "text": "The office lobby", "why": "x"}]}}
+        probs = images.verify_problems(self.root, self.cfg, TID, st, ver)
+        self.assertTrue(any("--cause alt" in p for p in probs), probs)
+        self.assertEqual(images.verify_problems(self.root, self.cfg, TID, st, {"images": {"alts": 1}}), [])
+        ver = {"images": {"alts": 1}, "by_lang": {"ja": {"images": {"unsupported": [{"id": "e1", "alt": True}]}}}}
+        probs = images.verify_problems(self.root, self.cfg, TID, st, ver)
+        self.assertTrue(any("by_lang.ja.images.unsupported" in p for p in probs), probs)
+
+    def test_a_mapped_alt_is_refused_at_draft_and_ignored_by_coverage(self):
+        self.ready()
+        self.write(W + "/claims-map.json", json.dumps({"sentences": [{"text": "The office lobby", "claims": ["C1"]}]}))
+        with mock.patch.object(store, "run_gate", return_value={"ok": True, "errors": [], "warnings": [],
+                                                                 "prose": {"warnings": [], "stats": {}}}):
+            with self.assertRaises(Exception) as cm:
+                store.stage_pass(self.root, self.cfg, TID, "draft")
+        self.assertIn("maps an image alt", str(cm.exception))
+        from hrdlib.hashing import bundle_hash
+        ver = {"body_hash": bundle_hash(self.root, self.cfg, SLUG), "verdicts": [],
+               "counts": {"supported": 0, "unsupported": 0, "contradicted": 0, "unmapped": 0}}
+        self.assertEqual(store.verify_coverage(self.root, self.cfg, TID, self.state(), ver)["problems"], [])
+        self.write(W + "/claims-map.json", json.dumps({"sentences": [{"text": "That is all.", "claims": ["C1"]}]}))
+        self.assertTrue(store.verify_coverage(self.root, self.cfg, TID, self.state(), ver)["problems"])
+
+
+class AltFixTests(ImageCase):
+    """D3 §3.2: an alt-only verify gap — `HRD loopback --cause alt`, uncounted, checked at the draft pass."""
+
+    def gate_ok(self):
+        return mock.patch.object(store, "run_gate", return_value={"ok": True, "errors": [], "warnings": [],
+                                                                   "prose": {"warnings": [], "stats": {}}})
+
+    def call(self, *argv):
+        import contextlib
+        import io
+        sys.path.insert(0, SCRIPTS)
+        import hrd
+        buf, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err), self.gate_ok():
+            try:
+                hrd.main(list(argv))
+            except SystemExit as e:
+                if e.code:
+                    return None, err.getvalue()
+        return json.loads(buf.getvalue()), err.getvalue()
+
+    def verify(self, unsupported=None, **extra):
+        from hrdlib.hashing import bundle_hash
+        ver = {"body_hash": bundle_hash(self.root, self.cfg, SLUG), "verdicts": [],
+               "counts": {"supported": 0, "unsupported": 0, "contradicted": 0, "unmapped": 0},
+               "images": {"texts": 2, "alts": 1, "unsupported": unsupported if unsupported is not None else
+                          [{"id": "e1", "alt": True, "text": "The office lobby", "why": "a hall of a museum?"}]}}
+        ver.update(extra)
+        self.write(W + "/verify.json", json.dumps(ver))
+        self.write(W + "/verify.md", "alts")
+
+    def to_alt_gap(self):
+        from hrdlib.hashing import worktree_hash
+        self.ready()
+        with self.gate_ok():
+            store.stage_pass(self.root, self.cfg, TID, "draft")
+        rnd = store.audit_round(self.root, self.cfg, TID)["round"]
+        self.write(W + "/critique.md", "ok")
+        self.write(W + "/critique.json", json.dumps({"final_round": {
+            "round": 1, "verdict": "PASS", "audit": {"blocker": 0, "major": 0}, "dismissed": {"blocker": 0, "major": 0},
+            "audit_round": rnd, "body_hash": worktree_hash(self.root, self.cfg, SLUG)}, "decision_log": []}))
+        store.stage_pass(self.root, self.cfg, TID, "critique")
+        self.verify()
+        with self.assertRaises(Exception) as cm:
+            store.stage_pass(self.root, self.cfg, TID, "verify")
+        self.assertIn("--cause alt", str(cm.exception))
+
+    def new_alt(self, alt="A large hall with a ticket counter", **kw):
+        self.manifest([self.d1(), self.e1(alt=alt, **kw)])
+        self.put_snippet()
+        self.plan()
+
+    def signals(self, kind):
+        p = os.path.join(self.root, ".claude/herald/signals.jsonl")
+        if not os.path.exists(p):
+            return []
+        with open(p) as f:
+            return [json.loads(x) for x in f]
+
+    def test_uncounted_alt_fix_carries_critique_and_goes_to_verify(self):
+        self.to_alt_gap()
+        out, err = self.call("loopback", "--topic", TID, "--cause", "alt", "--note", "museum")
+        self.assertIsNotNone(out, err)
+        self.assertEqual((out["loopbacks"], out["counted"], out["alt_fix"], out["ids"], out["stage"]),
+                         (0, False, 1, ["e1"], "draft"))
+        st = self.state()
+        self.assertEqual((st.get("loopbacks"), st["alt_fixes"][-1]["status"]), (0, "open"))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, ".claude/herald/memory/alt-fix", TID, "images.json")))
+        kinds = [r["kind"] for r in self.signals("x")]
+        self.assertIn("alt-fix", kinds)
+        self.assertNotIn("verify-gap", kinds)
+        self.assertNotIn("escalation", kinds)
+        self.new_alt()
+        with self.gate_ok():
+            st = store.stage_pass(self.root, self.cfg, TID, "draft")
+        self.assertEqual(st["stage"], "verify")  # no critique, no audit round
+        self.assertEqual((st["alt_fixes"][-1]["status"], st["stages"]["critique"]["carried"]), ("done", "alt-fix"))
+        self.assertEqual(st.get("audit_rounds"), 1)
+        # review round 2: the entry keeps the alt before → after for the ship summary
+        self.assertEqual(st["alt_fixes"][-1]["alts"], {"e1": ["The office lobby", "A large hall with a ticket counter"]})
+        self.assertNotIn("claims", st["alt_fixes"][-1])
+        self.verify(unsupported=[])
+        store.stage_pass(self.root, self.cfg, TID, "verify")
+        self.assertEqual(store.entry_check(self.root, self.cfg, self.state(), "publish"), [])
+        # verify is bound to images.json: a manifest change after it blocks publish
+        self.manifest([self.d1(), self.e1(alt="A large hall with a ticket counter", claims=["C1"])])
+        self.assertTrue(any("images.json changed" in p for p in
+                            store.entry_check(self.root, self.cfg, self.state(), "publish")))
+
+    def test_claims_only_fix_needs_a_fresh_verify(self):
+        self.to_alt_gap()
+        self.call("loopback", "--topic", TID, "--cause", "alt")
+        self.manifest([self.d1(), self.e1(claims=["C1"])])
+        self.plan()
+        with self.gate_ok():
+            store.stage_pass(self.root, self.cfg, TID, "draft")
+        self.assertEqual(self.state()["alt_fixes"][-1]["claims"], {"e1": [[], ["C1"]]})
+        with self.assertRaises(Exception) as cm:  # the same verify.json judged the old manifest
+            store.stage_pass(self.root, self.cfg, TID, "verify")
+        self.assertIn("older images.json", str(cm.exception))
+        self.verify(unsupported=[])
+        store.stage_pass(self.root, self.cfg, TID, "verify")
+
+    def test_draft_pass_refuses_anything_but_the_listed_alts(self):
+        self.to_alt_gap()
+        self.call("loopback", "--topic", TID, "--cause", "alt")
+        # another field of the item
+        self.new_alt(purpose="changed")
+        with self.gate_ok(), self.assertRaises(Exception) as cm:
+            store.stage_pass(self.root, self.cfg, TID, "draft")
+        self.assertIn("an alt fix changes only the listed alts", str(cm.exception))
+        # another item's alt
+        self.manifest([self.d1(alt="Changed steps"), self.e1()])
+        self.body(d1="![Changed steps](/blog-images/%s/d1-steps.png)" % SLUG,
+                  e1=images.snippet(self.root, self.cfg, TID, "e1")["snippet"])
+        self.plan()
+        with self.gate_ok(), self.assertRaises(Exception) as cm:
+            store.stage_pass(self.root, self.cfg, TID, "draft")
+        self.assertIn("d1 changed", str(cm.exception))
+        # body text outside the snippet
+        self.manifest()
+        self.new_alt()
+        path = os.path.join(self.root, "src/content/blog/%s.md" % SLUG)
+        self.write("src/content/blog/%s.md" % SLUG, open(path).read().replace("That is all.", "That is it."))
+        self.plan()
+        with self.gate_ok(), self.assertRaises(Exception) as cm:
+            store.stage_pass(self.root, self.cfg, TID, "draft")
+        self.assertIn("more than the listed snippets", str(cm.exception))
+        self.write("src/content/blog/%s.md" % SLUG, open(path).read().replace("That is it.", "That is all."))
+        self.plan()
+        with self.gate_ok():
+            self.assertEqual(store.stage_pass(self.root, self.cfg, TID, "draft")["stage"], "verify")
+
+    def test_eligibility_cap_and_supersede(self):
+        self.to_alt_gap()
+        for unsupported, extra, msg in (
+                ([{"id": "d1", "text": "Fee 3,000 yen", "why": "x"}], {}, "other image text"),
+                (None, {"counts": {"supported": 0, "unsupported": 1, "contradicted": 0, "unmapped": 1},
+                        "unsupported_sentences": ["That is all."],
+                        "verdicts": [{"text": "That is all.", "verdict": "unsupported", "claims": [], "why": "x"}]},
+                 "unsupported or contradicted"),
+                (None, {"unsupported_qualifiers": ["That is all."]}, "unsupported_qualifiers"),
+                ([], {}, "is empty")):
+            self.verify(unsupported, **extra)
+            out, err = self.call("loopback", "--topic", TID, "--cause", "alt")
+            self.assertIsNone(out)
+            self.assertIn(msg, err)
+        self.verify()
+        st = self.state()
+        st["translation"] = {"langs": ["ja"]}
+        store.save_state(self.root, TID, st)
+        out, err = self.call("loopback", "--topic", TID, "--cause", "alt")
+        self.assertIn("not for a translated topic", err)
+        with self.assertRaises(Exception) as cm:  # a tr- topic: `--cause verify`
+            store.alt_fix_begin(self.root, self.cfg, "tr-new-post-20261122", {"stage": "verify", "slug": SLUG})
+        self.assertIn("not for a translated topic", str(cm.exception))
+        st.pop("translation")
+        store.save_state(self.root, TID, st)
+        self.assertIsNotNone(self.call("loopback", "--topic", TID, "--cause", "alt")[0])
+        # the same verify result again
+        st = self.state()
+        st["stage"] = "verify"
+        st["alt_fixes"][-1]["status"] = "done"
+        store.save_state(self.root, TID, st)
+        out, err = self.call("loopback", "--topic", TID, "--cause", "alt")
+        self.assertIn("already answered by an alt fix", err)
+        self.verify([{"id": "e1", "alt": True, "text": "The office lobby", "why": "again"}])
+        self.assertIsNotNone(self.call("loopback", "--topic", TID, "--cause", "alt")[0])
+        # another loopback closes the open fix (R3 M2)
+        out, _ = self.call("loopback", "--topic", TID, "--human")
+        self.assertEqual(self.state()["alt_fixes"][-1]["status"], "superseded")
+        self.assertFalse(os.path.isdir(os.path.join(self.root, ".claude/herald/memory/alt-fix", TID)))
+        # past the cap
+        st = self.state()
+        st["stage"] = "verify"
+        store.save_state(self.root, TID, st)
+        self.verify([{"id": "e1", "alt": True, "text": "The office lobby", "why": "third"}])
+        out, err = self.call("loopback", "--topic", TID, "--cause", "alt")
+        self.assertIn("2 alt fixes already", err)
+
+    def test_a_hold_closes_it_on_the_branch_and_an_interrupted_one_resumes(self):
+        """review M1: a preserved hold commits <w> on the branch and switches to base — the state is not
+        in the checkout there; the hold closes the fix on the branch first (`HRD alt-fix --close`, the
+        batch runner in its wip commit). An interrupted run resumes with the illustrator alone."""
+        from hrdlib import batch
+        self.to_alt_gap()
+        self.call("loopback", "--topic", TID, "--cause", "alt")
+        br = store.branch_name(TID, SLUG)
+        self.commit("wip", ".")
+        sh(self.root, "git", "switch", "-q", "main")
+        self.assertFalse(os.path.exists(os.path.join(self.root, W, "state.json")))
+        store.close_alt_fix_on_hold(self.root, TID)  # on base: nothing to read, never an error
+        out, err = self.call("state", "--topic", TID, "--state", "held", "--reason", "needs-human", "--note", "human: x")
+        self.assertIsNotNone(out, err)
+        sh(self.root, "git", "switch", "-q", br)
+        self.assertEqual(self.state()["alt_fixes"][-1]["status"], "open")  # resumed: the illustrator alone
+        self.new_alt()
+        with self.gate_ok():
+            self.assertEqual(store.stage_pass(self.root, self.cfg, TID, "draft")["stage"], "verify")
+        st = self.state()  # another open fix, held: closed on the branch
+        st["stage"], st["alt_fixes"][-1]["status"] = "draft", "open"
+        store.save_state(self.root, TID, st)
+        out, err = self.call("alt-fix", "--topic", TID, "--close")  # review round 2: a close names its hold
+        self.assertIsNone(out)
+        self.assertIn("--hold", err)
+        out, err = self.call("alt-fix", "--topic", TID, "--close", "--hold", "whenever")
+        self.assertIn("one of", err)
+        out, _ = self.call("alt-fix", "--topic", TID, "--close", "--hold", "needs-human")
+        self.assertEqual((out["closed"], out["alt_fix"]), (True, "superseded"))
+        self.assertEqual(self.state()["alt_fixes"][-1]["hold"], "needs-human")
+        n = self.state().get("loopbacks", 0)
+        with self.gate_ok():  # a recorded hold costs nothing at the next draft pass
+            store.stage_pass(self.root, self.cfg, TID, "draft")
+        self.assertEqual(self.state().get("loopbacks", 0), n)
+        st = self.state()
+        st["alt_fixes"][-1]["status"] = "open"
+        store.save_state(self.root, TID, st)
+        batch.preserve_wip(self.root, self.cfg, TID)  # the batch runner's wip commit
+        committed = json.loads(sh(self.root, "git", "show", "%s:%s/state.json" % (br, W)))
+        self.assertEqual(committed["alt_fixes"][-1]["status"], "superseded")
+
+    def test_legacy_mapped_alt_counts_and_flags(self):
+        """review MINOR 2, 3, 6, 8: a map entry that is another item's alt may leave the map; any other
+        image problem keeps the fix closed; a done fix excludes the PR as `alt-fixed` (consent accepts)."""
+        self.to_alt_gap()
+        # a map that mapped an alt before 0.24.1 (t0010-shaped): here the diagram's, an item not listed
+        self.write(W + "/claims-map.json", json.dumps({"sentences": [{"text": "The two renewal steps", "claims": []}]}))
+        verdict = [{"text": "The two renewal steps", "verdict": "not-factual", "claims": [], "why": "a label"}]
+        self.verify(verdicts=verdict, images={"texts": 2, "alts": 0, "unsupported": [
+            {"id": "e1", "alt": True, "text": "The office lobby", "why": "x"}]})
+        out, err = self.call("loopback", "--topic", TID, "--cause", "alt")
+        self.assertIn("images.alts is 0", err)
+        self.verify(verdicts=verdict)
+        out, err = self.call("loopback", "--topic", TID, "--cause", "alt", "--lang", "ja")
+        self.assertIn("do not go with --cause alt", err)
+        self.assertIsNotNone(self.call("loopback", "--topic", TID, "--cause", "alt")[0])
+        self.write(W + "/claims-map.json", json.dumps({"sentences": []}))  # the legacy entry (d1's alt) goes
+        self.new_alt()
+        with self.gate_ok():
+            self.assertEqual(store.stage_pass(self.root, self.cfg, TID, "draft")["stage"], "verify")
+        st = self.state()
+        self.assertIn("alt-fixed", store.auto_exclusion({}, st))
+        self.assertEqual(store.blocking_exclusions(["alt-fixed"], consent=True), [])
+        self.assertEqual(store.blocking_exclusions(["alt-fixed"]), ["alt-fixed"])
+        # review round 2: a later critique of another body ends `alt-fixed`
+        from hrdlib.hashing import worktree_hash
+        st["stage"] = "critique"
+        store.save_state(self.root, TID, st)
+        self.write("src/content/blog/%s.md" % SLUG, open(os.path.join(self.root, "src/content/blog/%s.md" % SLUG))
+                   .read().replace("That is all.", "That is it."))
+        rnd = store.audit_round(self.root, self.cfg, TID)["round"]
+        self.write(W + "/critique.json", json.dumps({"final_round": {
+            "round": 2, "verdict": "PASS", "audit": {"blocker": 0, "major": 0}, "dismissed": {"blocker": 0, "major": 0},
+            "audit_round": rnd, "body_hash": worktree_hash(self.root, self.cfg, SLUG)}, "decision_log": []}))
+        st = store.stage_pass(self.root, self.cfg, TID, "critique", amend=True)
+        self.assertEqual(st["alt_fixes"][-1]["status"], "superseded")
+        self.assertNotIn("alt-fixed", store.auto_exclusion({}, st))
+
+    def test_lost_snapshot_or_hold_supersede_and_the_normal_rules_apply(self):
+        self.to_alt_gap()
+        self.call("loopback", "--topic", TID, "--cause", "alt")
+        shutil.rmtree(os.path.join(self.root, ".claude/herald/memory/alt-fix", TID))
+        self.new_alt()
+        with self.gate_ok():
+            st = store.stage_pass(self.root, self.cfg, TID, "draft")
+        self.assertEqual((st["stage"], st["alt_fixes"][-1]["status"]), ("critique", "superseded"))
+        # review round 2: closed outside the counted routes → the draft pass counted a loopback
+        self.assertEqual((st["loopbacks"], st["alt_fixes"][-1]["charged"]), (1, True))
+        gaps = [r for r in self.signals("x") if r["kind"] == "verify-gap"]
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0]["data"]["loopback"], 1)
+        store.close_alt_fix_on_hold(self.root, TID)  # nothing open: a no-op
+        st = self.state()
+        st["alt_fixes"].append({"status": "open", "ids": ["e1"]})
+        store.save_state(self.root, TID, st)
+        store.close_alt_fix_on_hold(self.root, TID)
+        self.assertEqual(self.state()["alt_fixes"][-1]["status"], "superseded")
 
 
 if __name__ == "__main__":

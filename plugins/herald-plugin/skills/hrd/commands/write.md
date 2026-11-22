@@ -15,9 +15,10 @@ this command (or ran `/hrd next`) — never on your own, never to get past a que
    (`atoms/_contract.md` §C — no questions until the PR; `--auto` is accepted and means the
    same).
 2. `HRD lock acquire --cmd write` → keep the token (unattended: inherits `HRD_LOCK_TOKEN`); with
-   `--ship`: `HRD lock acquire --cmd write --ship --topic <id>` (plus `--attended` when given) — the
-   lock then carries the ship mark the image confirmations, the exclusions and the guard's merge
-   and deploy pass read (refused unattended). Release with `HRD lock release --token <t>` on every
+   `--attended`: `HRD lock acquire --cmd write --attended --topic <id>` (0.24.1 — the mark a human's
+   image file needs, `atoms/_images.md` §2b); with `--ship`: `HRD lock acquire --cmd write --ship
+   --topic <id>` (plus `--attended` when given) — the lock then carries the ship mark the image
+   confirmations, the exclusions and the guard's merge and deploy pass read (refused unattended). Release with `HRD lock release --token <t>` on every
    exit path below (an inherited batch lock is left to the runner — release is then a no-op;
    releasing ends the mark).
 3. `git status --porcelain --untracked-files=no` must be empty; `git switch <base>`;

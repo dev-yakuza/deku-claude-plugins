@@ -56,6 +56,9 @@ LOCKS = [".claude/herald/memory/lock", ".claude/herald/memory/lock.pass"]
 # direct edit could retire or consume growth evidence with nobody asked
 MEMORY_LEDGERS = [".claude/herald/memory/evolve-state.json", ".claude/herald/memory/evolve-scan.json",
                   ".claude/herald/signals.jsonl"]
+# 16 D2: the inbox holds only what a human saved there (screenshots, an external image a site refused
+# Herald) — an agent never writes into it (a tripwire, not a boundary: `deny`, reading and copying out stay free)
+INBOX = ".claude/herald/inbox"
 CONFIG = ".claude/herald/config.json"
 # `screenshots` holds the capture command Herald runs (design/herald/07-auto-capture.md §2.7);
 # `limner` and `images` the image engine's argv, the OG generator and the attribution templates (08 §2.15)
@@ -233,8 +236,93 @@ def staged_after(root, argv, pending=()):
     return sorted(staged)
 
 
+def in_inbox(r):
+    return r == INBOX or r.startswith(INBOX + "/")
+
+
+_PATHLIKE_RE = re.compile(r"[^\s'\"(),;=<>|&`]+")
+# a write in inline code (review round 2: the open mode is the second argument; `.replace(`/bare `copy(` are reads)
+_CODE_WRITE_RE = re.compile(r"open\([^,)]+,\s*['\"][wax+]|write_(?:text|bytes)|\.write\(|shutil\.|urlretrieve|"
+                            r"os\.(?:rename|replace|link|symlink)|copyfile|\.rename\(|\.touch\(")
+_INTERPRETERS_RE = r"(?:\S*/)?(?:python[0-9.]*|perl|ruby|node|osascript)"
+_INLINE_ARG_RE = re.compile(r"(?:^|[\s;&|(`])%s\s(?:[^\n'\"]*\s)?-[A-Za-z]*[ce]\s+" % _INTERPRETERS_RE)
+_HEREDOC_CODE_RE = re.compile(r"%s\s+(?:-\s*)?<<-?\s*(['\"]?)([A-Za-z0-9_.-]+)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(?:\n|$)"
+                              % _INTERPRETERS_RE, re.S)
+_PIPED_CODE_RE = re.compile(r"([^|\n]*)\|\s*%s\s*(?:-\s*)?(?=$|[;&|)\n])" % _INTERPRETERS_RE)
+_SHELL_WORDS = ("bash", "sh", "zsh", "dash", "ksh")
+
+
+def _code_bodies(cmd):
+    """The code text of inline interpreters in `cmd`: the `-c`/`-e` argument, a heredoc fed to one
+    (`python3 - <<'PY' … PY`) and what is piped into one (`echo '…' | python3`)."""
+    out = []
+    for m in _INLINE_ARG_RE.finditer(cmd):
+        try:
+            out.append(shlex.split(cmd[m.end():])[0])
+        except (ValueError, IndexError):
+            out.append(cmd[m.end():].split("\n", 1)[0])
+    out += [m.group(3) for m in _HEREDOC_CODE_RE.finditer(cmd)]
+    out += [m.group(1) for m in _PIPED_CODE_RE.finditer(cmd)]
+    return out
+
+
+def _inbox_named(root, text):
+    return any(in_inbox(rel(root, t)) for t in _PATHLIKE_RE.findall(text) if "inbox" in t)
+
+
+def inbox_cmd_write(root, cmd, depth=0):
+    """16 D2 tripwire (not a boundary): does this shell command write into the inbox? A write target
+    there (relative ones read from the `cd` the command made), a download into it (`cd <inbox> && curl
+    -O …`, wget without an outside `-O`; `-I`/`--head`/`--spider` and an absolute outside target are
+    fine), inline code whose own text writes and names an inbox path, and the body of `bash -c '…'`.
+    Reading, listing and copying out stay free."""
+    if any(_CODE_WRITE_RE.search(b) and _inbox_named(root, b) for b in _code_bodies(cmd or "")):
+        return True
+    cwd = ""  # relative to root; None: unknown (`cd -`)
+    for seg in segments(cmd or ""):
+        seg = seg.lstrip("( \t")
+        argv = strip_noise(unwrap(normalize(seg, split=False)))
+        if not argv:
+            continue
+        c = os.path.basename(argv[0])
+        if c in ("cd", "pushd"):
+            dest = [x for x in argv[1:] if not x.startswith("-") or x == "-"]
+            if not dest:
+                cwd = "~"
+            elif dest[0] == "-":
+                cwd = None
+            elif os.path.isabs(dest[0]) or cwd is None or cwd == "~":
+                cwd = rel(root, dest[0])
+            else:
+                cwd = rel(root, os.path.join(root, cwd, dest[0]))
+            continue
+        here = cwd not in (None, "~") and in_inbox(cwd)
+
+        def at(t):
+            if os.path.isabs(t) or cwd in (None, "~"):
+                return rel(root, t)
+            return rel(root, os.path.join(root, cwd, t))
+        targets = write_targets(seg)
+        if any(in_inbox(at(t)) for t in targets):
+            return True
+        if here and c == "curl" and not any(x in ("-I", "--head") or re.match(r"^-[A-Za-z]*I", x) for x in argv[1:]):
+            if any(x in ("--remote-name", "--remote-name-all") or re.match(r"^-[A-Za-z]*O", x) for x in argv[1:]):
+                return True
+        if here and c in ("wget", "aria2c", "fetch") and "--spider" not in argv and not targets:
+            return True
+        if depth < 3 and c in _SHELL_WORDS:
+            for i, x in enumerate(argv[1:], 1):
+                if re.match(r"^-[A-Za-z]*c$", x) and i + 1 < len(argv):
+                    if inbox_cmd_write(root, argv[i + 1], depth + 1):
+                        return True
+                    break
+    return False
+
+
 def check_edit(root, cfg, tool, ti):
     r = rel(root, ti.get("file_path") or ti.get("notebook_path") or "")
+    if in_inbox(r):
+        decide("deny", "the inbox (%s) holds only files a human saved — never written by an agent (16 D2)." % INBOX)
     what = classify_path(r, cfg)
     if what:
         protect("editing the %s changes Herald's verification baseline or enforcement." % what)
@@ -605,6 +693,45 @@ def write_targets(seg):
         out += [x[3:] for x in argv[1:] if x.startswith("of=")]
     elif cmd.startswith("python") and "-c" in argv and re.search(r"open\([^)]*['\"][wa]|write_text", seg):
         out += [x for x in raw if "/" in x or "." in x]
+    elif cmd == "curl":  # a download's file (16 D2): `-o f`, a cluster ending in o (`-sSLo f`, `-sLof`),
+        rest = argv[1:]  # `--output[=]f`, `--output-dir[=]d`
+        for i, x in enumerate(rest):
+            if x.startswith("--"):
+                h = x.split("=", 1)[0]
+                if h in ("--output", "--output-dir"):
+                    out.append(x.split("=", 1)[1] if "=" in x else (rest[i + 1] if i + 1 < len(rest) else ""))
+            elif x.startswith("-") and "o" in x[1:]:
+                j = x.index("o", 1)
+                out.append(x[j + 1:] or (rest[i + 1] if i + 1 < len(rest) else ""))
+    elif cmd == "wget":  # `-O f`, `-qO f`, `-P d`, `-o log`, `--output-document[=]f`, `--directory-prefix[=]d`
+        rest = argv[1:]
+        for i, x in enumerate(rest):
+            if x.startswith("--"):
+                h = x.split("=", 1)[0]
+                if h in ("--output-document", "--directory-prefix", "--output-file", "--append-output"):
+                    out.append(x.split("=", 1)[1] if "=" in x else (rest[i + 1] if i + 1 < len(rest) else ""))
+            elif x.startswith("-"):
+                k = next((j for j, c in enumerate(x[1:], 1) if c in "OPoa"), None)
+                if k is not None:
+                    out.append(x[k + 1:] or (rest[i + 1] if i + 1 < len(rest) else ""))
+    if cmd in ("cp", "install", "ln", "mv", "rsync"):  # `-t dir`, `--target-directory[=]dir`
+        for i, x in enumerate(argv[1:], 1):
+            if x == "-t" and i + 1 < len(argv):
+                out.append(argv[i + 1])
+            elif x.startswith("--target-directory"):
+                out.append(x.split("=", 1)[1] if "=" in x else (argv[i + 1] if i + 1 < len(argv) else ""))
+    elif cmd in ("ditto", "magick", "convert", "ffmpeg") and args:  # the last path is the output
+        out.append(args[-1])
+    elif cmd in ("tar", "bsdtar", "gtar", "unzip"):  # extracting into a directory
+        for i, x in enumerate(argv[1:], 1):
+            if x in ("-C", "--directory", "-d") and i + 1 < len(argv):
+                out.append(argv[i + 1])
+            elif x.startswith("--directory="):
+                out.append(x.split("=", 1)[1])
+    elif cmd == "sips":
+        for i, x in enumerate(argv[1:], 1):
+            if x in ("--out", "-o") and i + 1 < len(argv):
+                out.append(argv[i + 1])
     return out
 
 
@@ -848,6 +975,9 @@ def check_bash(root, cfg, cmd):
     except Exception:  # noqa: BLE001 — a pass that cannot be read is no pass
         ship_merge = ship_deploy = False
     pending = set()  # paths earlier `git add/rm/mv` segments of this same command will stage
+    if inbox_cmd_write(root, cmd):  # 16 D2 tripwire
+        decide("deny", "the inbox (%s) holds only files a human saved — an agent never writes, moves or downloads "
+                       "into it (16 D2); reading it and copying out of it are fine." % INBOX)
     branch = current_branch(root)  # updated by switch/checkout segments
     for seg in segments(cmd):
         argv = normalize(seg)
@@ -884,6 +1014,12 @@ def check_bash(root, cfg, cmd):
         if "image" in argv and ("confirm" in argv or "reject" in argv) and not _agent_pass(root, seg):
             protect("`HRD image %s` records a human's decision about an external image — only the human decides."
                     % ("confirm" if "confirm" in argv else "reject"))
+        # 1d'. 0.24.1 (16 D2 §2.1 layer 2): `image fetch --file` takes a file a human saved — the human's
+        # permission answer is the vouch that they put it there (never `--agent`); `--file --request` only
+        # records that a human was asked
+        if "image" in argv and "fetch" in argv and _has_flag(seg, "--file") and not _has_flag(seg, "--request"):
+            protect("`HRD image fetch --file` takes the file a human saved into the inbox as that image — confirm "
+                    "you saved it there yourself, from the page the image is used on.")
         # 1e. 0.21.0 (12 §R3-m1, §R2-m4, §R1-m4): a human reruns brief/research, judges a place's subject,
         # or lifts a "go without" — unattended and `--ship` refusals are the commands' own (§R4-m2)
         if "stage" in argv and "pass" in argv and _has_flag(seg, "--rerun"):

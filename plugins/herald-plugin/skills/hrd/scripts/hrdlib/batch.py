@@ -332,6 +332,8 @@ def preserve_wip(root, cfg, tid):
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
     if branch.startswith("herald/%s--" % tid):
         slug = branch.split("--", 1)[1]
+        from .store import close_alt_fix_on_hold
+        close_alt_fix_on_hold(root, tid, "batch")  # 16 D3 (review M1): the hold closes an open alt fix on the branch
         # commit the PR scope only (a runner commit passes no guard); then put back the rest
         from .commits import pr_scope_paths, topic_langs
         scope = pr_scope_paths(cfg, tid, slug, topic_langs(root, tid))

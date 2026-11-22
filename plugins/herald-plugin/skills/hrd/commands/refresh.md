@@ -5,7 +5,8 @@ Decides how to bring a published article up to date — same URL (`update`), a n
 strategist recommends; **the human decides**, in every mode. Interactive only (it writes base).
 
 1. `HRD lock acquire --cmd refresh` (keep the token; release on every exit path; never `--ship`
-   here — `write` marks its own lock in step 7); base clean; `HRD sync`.
+   here — `write` marks its own lock in step 7, `--attended --topic <id>` when this run is attended);
+   base clean; `HRD sync`.
 2. Gather why: Search Console data if connected (`.claude/herald/secrets/` present — see
    `monitoring.md`; the article's rows: `gsc.py show --slug <slug>`), else the human's reason.
 3. **Precheck**: `HRD refresh-decision --slug <slug> --precheck [--for-translation]` — the

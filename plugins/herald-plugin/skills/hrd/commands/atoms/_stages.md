@@ -52,7 +52,8 @@ Every stage follows the same frame:
   while the passed brief is still on disk (a place a human chose to go without is not planned
   again — `atoms/_images.md` § Section images).
 - **Output**: `<w>brief.md` — search intent, target reader, primary/secondary keywords, the
-  distinct angle (required — scaled-content policy), outline, CTA placement, internal links,
+  distinct angle (required — scaled-content policy), outline, CTA placement (an article with no
+  CTA says so on a line `cta: none` — any other wording counts as a CTA, 0.24.1), internal links,
   and a proposed **slug** (lowercase, single hyphens, no `--`) on a line `slug: <slug>`; screens
   the article needs go under `## Screenshots` (`atoms/_screenshots.md` §1). With an `images`
   config block, run `HRD image kinds --topic <id>` before spawning and add its output to the read
@@ -88,7 +89,13 @@ Every stage follows the same frame:
   date, confidence. Policy from `sources.md` (banned sources, mention rules) applies. What the
   article will say about the site's own product (CTA, app features) comes from `promotion.md`
   as **owner claims** (source `docs/editorial/promotion.md`, confidence `owner`); they support
-  statements about that product only (fact-checker persona). With `## Screenshots` in the brief,
+  statements about that product only (fact-checker persona). 0.24.1: when `promotion.md` exists
+  and the brief has a CTA (the token `CTA`, or one of `promotion.md`'s URLs, and no line `cta:
+  none`), `stage pass --stage research` refuses a `research.md` without a live owner claim (a
+  claim whose block names `docs/editorial/promotion.md` and the word `owner`) — re-spawn the
+  researcher with the message, as for the claim-format refusal (no hold, nothing counted; the
+  brief is never changed here). It also refuses an image candidate's `- claims:` id not defined
+  outside `## Image candidates` (`atoms/_images.md` §1). With `## Screenshots` in the brief,
   also `## Screen paths` (`atoms/_screenshots.md` §1); with an `external` place under `## Images`,
   `## Image candidates` (`atoms/_images.md` §1) — candidates are never claims.
 - Not enough support for the required sections → `BLOCKED` → hold `research`.
@@ -101,7 +108,8 @@ Every stage follows the same frame:
   support as written gets `rechecked: <date> — <what the source says>` instead; one no source
   supports any more gets `withdrawn: <date> — <why>` (no sentence may rest on it; `stage pass`
   refuses an unchanged `research.md`). New claims are
-  appended; no id is deleted or renumbered (`stage pass` refuses that; a pass closes the fix,
+  appended — under their own `## ` heading (e.g. `## Added claims`) when the file ends with `##
+  Image candidates`, or before that section, never inside it; no id is deleted or renumbered (`stage pass` refuses that; a pass closes the fix,
   and refuses a changed `## Image candidates` — never touch that section in a fix, 0.21.0;
   and until then draft, critique and verify refuse to pass). A claim id counts where a line
   starts with it (`C9.`, `**C9.**`, `### C9`). `BLOCKED` in a fix (source gone, or the
@@ -120,6 +128,10 @@ generates them while the editor-in-chief waits, then the illustrator reviews the
 are collected between the illustrator and the gate in the order of `atoms/_images.md` §2 —
 `stage pass --stage draft` refuses until every one is in.
 
+- **An open alt fix** (`state.json` `alt_fixes[-1].status` `open` and its snapshot
+  `.claude/herald/memory/alt-fix/<id>/` present — an interrupted run): no writer — spawn only the
+  illustrator with the listed `ids`, as § verify "Alt-only gap" says; snapshot gone → the next `stage
+  pass --stage draft` closes it and this section runs as usual.
 - **Read list**: `<w>brief.md`, `<w>research.md`, the category guide, `style-guide.md`,
   `promotion.md`, that category's exemplars (paths from `exemplars.md`). A refresh topic
   (`refresh_of`): the draft starts from the article's current body, and the topic's
@@ -343,7 +355,8 @@ the topic to verify and this stage does not run. `translation.pending` are the l
   pairs (`state.json` `trims[-1]`: `removed`, `narrowed` before → after). With `<w>images.json`: `HRD image texts --topic
   <id>` (the text each diagram **draws** — an `errors` entry means a diagram was never rendered:
   do not start verify) and the `texts[].claims` of `<w>images.json`, and `HRD image status
-  --topic <id>` `snippets` (attributions: only their `alt` is a sentence to check). With translations: every translation file of the
+  --topic <id>` `snippets` (each external and scene alt, judged under `images` only — 0.24.1)
+  with each external item's `claims`. With translations: every translation file of the
   bundle and its `<w>claims-map.<lang>.json` too — each translated sentence is checked against
   its claims like a source sentence **and** against the source sentence it renders (same claim,
   same degree, conditions and figures).
@@ -363,8 +376,9 @@ the topic to verify and this stage does not run. `translation.pending` are the l
   ["<sentence>", …]}], "research_suspects": [{"claim": "C9", "reason": "<what is wrong>",
   "sentences": ["<sentence>", …]}], "verdicts": [{"text": "<verbatim>", "verdict":
   "supported|unsupported|contradicted|not-factual", "claims": ["C1"], "why": "<one line when not
-  supported>"}]}` — `verdicts` (0.24.0) has one per `claims-map.json` entry (an alt that is a map
-  entry included) plus one per factual text outside the map (`unsupported`, counted in
+  supported>"}]}` — `verdicts` (0.24.0) has one per `claims-map.json` entry (never an alt: a map
+  entry that is or sits inside an external or scene alt needs none, 0.24.1) plus one per factual
+  text outside the map (`unsupported`, counted in
   `unmapped`); no verdict is carried between rounds, every verify judges every entry. Code
   matches by **body span**: entries take their spans longest first and exclusively (a copy
   inside a longer entry's sentence belongs to that entry), a listed text marks every entry it
@@ -398,6 +412,34 @@ the topic to verify and this stage does not run. `translation.pending` are the l
   PNG is no recorded render, and a missing attribution. Unsupported image text → `HRD loopback
   --topic <id> --cause verify --note "image text: <text>"` (the illustrator fixes or drops the
   diagram); a trim never takes it (`trim --begin` refuses).
+  **Alts** (0.24.1): with external or scene images — diagrams or not — `images` also carries
+  `"alts": <number of external and scene alts judged>`, and an unsupported alt is an entry
+  `{"id": "e1", "alt": true, "text": "<the alt>", "why": "…"}` in `images.unsupported` (an
+  external alt is supported only by its item's `claims`; a scene alt only as a plain description).
+  `stage pass` refuses an `alts` count that is not the manifest's and any unsupported entry.
+  `stage pass` also binds verify to `images.json`: a `verify.json` judged before an alt or its
+  `claims` changed is stale (run verify again), and publish refuses an `images.json` changed since.
+- **Alt-only gap** (0.24.1: `counts.unsupported` and `contradicted` 0, no `research_suspects`, no
+  `unsupported_qualifiers`, every `images.unsupported` entry `"alt": true`, coverage clean) → `HRD
+  loopback --topic <id> --cause alt` — **uncounted** (`loopbacks` unchanged, no escalation; it records
+  `alt-fix`), at most 2 per article and never twice for one `verify.json`, refused in a topic with
+  translations or a `tr-` topic (there: `--cause verify`); past that, `--cause verify` as below. It
+  snapshots `images.json`, the body and the claims map (`.claude/herald/memory/alt-fix/<id>/`) and
+  goes back to draft. Spawn **only the illustrator** (read list: `<w>images.json`, `<w>research.md`,
+  the article, the listed ids with the fact-checker's `why`; task: per listed id rewrite the alt to a
+  plain description or — external only — add claim ids that say it to the item's `claims`, put `HRD
+  image snippet` back for that item, `HRD image plan`; nothing else). Then the gate and `stage pass
+  --stage draft`: it refuses anything but the listed items' `alt`/`claims` and their snippets (an
+  entry that was one of their alts may leave the claims map) — refused → `HRD loopback --cause
+  verify`. Passed → critique's verdict carries over (`carried: alt-fix`): no reader pass, no `HRD
+  audit-round`, no editor — the topic goes straight to verify, which judges the new alt fresh.
+  Another loopback, an image reject or a recorded hold (`HRD alt-fix --close --hold <reason>`, § Holds)
+  closes an open alt fix (`superseded`): the draft then passes by the normal rules and goes through
+  critique. A lost or changed snapshot (another machine) closes it too, but the next draft pass then
+  counts a loopback (and records `verify-gap`, as `--cause verify` would). A later critique pass of
+  another body marks a done alt fix `superseded`. A done alt fix excludes the PR from auto publish as `alt-fixed` (critique's
+  verdict was carried over), accepted by `--consent` like `trimmed`; the PR body lists each done
+  `alt_fixes` entry (ids, old → new alt).
 - `research_suspects` listed → `HRD loopback --topic <id> --cause research --claims <ids>
   --note "<first reason>"` (records `research-error`) → § research, Research fix. No trim, no
   `--cause verify`: both refuse, since the writer cannot fix a sentence from a wrong claim.
@@ -409,7 +451,7 @@ the topic to verify and this stage does not run. `translation.pending` are the l
   Up to **three trims per article** (an aborted or reverted one counts), none counted as a loopback:
   1. `HRD trim --topic <id> --begin` decides eligibility itself from `verify.json` and the state —
      refuses unless the gap is only unsupported texts: 1–3 listed, nothing contradicted, no
-     `research_suspects`, no image text, no `unsupported_qualifiers`, the verdicts complete (above),
+     `research_suspects`, no image text or alt, no `unsupported_qualifiers`, the verdicts complete (above),
      each listed text found once verbatim in the body (frontmatter excluded; never a map entry written
      twice) and whole (a sentence starts a paragraph, a list item or heading, or follows a sentence
      end; ends with a sentence end; one paragraph, at most 400 characters; never through code, a URL
@@ -538,11 +580,15 @@ version>` (SKILL.md version gate):
   `git clean -fd -- <body path> <image dir> <translation paths> <w>` (only the paths that
   exist; also an OG path outside the image directory — `atoms/_images.md` §6), then
   `git switch <base>`, `git branch -D <branch>`, `HRD shot archive --topic <id>` (a human's
-  screenshots in the inbox are moved under `memory/shots/removed/`, never deleted). Attended: `HRD state --topic
+  screenshots and image files in the inbox are moved under `memory/shots/removed/`, never deleted;
+  an image file already taken in sits under `memory/images/removed/`). Attended: `HRD state --topic
   <id> --state held --reason <r>` (records the `hold` signal) then `HRD commit --cmd hold --kind hold -m "chore(herald):
   hold <id>" .claude/herald/topics.json` and `git push origin <base>`. Unattended: `HRD result`
   only.
 - Any hold or stop with a trim `open`: `HRD trim --topic <id> --abort` first.
+- Any hold or stop with an alt fix `open` (`state.json` `alt_fixes[-1]`, 0.24.1): `HRD alt-fix --topic <id>
+  --close --hold <reason>` first, on the branch before the wip commit (the batch runner does it in its own wip commit);
+  the draft then passes by the normal rules and goes through critique.
 - `needs-human` / `stagnation` / `budget` / `screenshots` (note: exactly `HRD shot status`'s
   `note` — `atoms/_screenshots.md` §5; it also names external images waiting for a human, as
   `e1(confirm)` and scenes as `g1(confirm)` — `atoms/_images.md` §5 — and a capture a `--ship`

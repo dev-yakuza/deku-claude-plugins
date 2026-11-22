@@ -627,6 +627,25 @@ class ReviewConfirmTests(SceneCase):
             images.reject(self.root, self.cfg, TID, "g2", reason="x", refetch=True)
 
 
+class SceneAltTests(SceneCase):
+    """0.24.1 (16 D3): no claim backs a scene; scene alts count in `images.alts` and an unsupported one
+    takes the uncounted `--cause alt` route like an external alt."""
+
+    def test_no_claims_on_a_scene_and_alts_counted(self):
+        self.manifest([self.g1(claims=["C1"]), self.g2()])
+        self.assertIn("a scene takes no claims", " | ".join(self.plan(check=True)["errors"]))
+        self.manifest([self.g1(), self.g2()])
+        self.ready()
+        self.made_og()
+        st = self.state()
+        probs = images.verify_problems(self.root, self.cfg, TID, st, {"images": {"alts": 1}})
+        self.assertTrue(any("has 2 external and scene images" in p for p in probs), probs)
+        self.assertEqual(images.verify_problems(self.root, self.cfg, TID, st, {"images": {"alts": 2}}), [])
+        ver = {"images": {"alts": 2, "unsupported": [{"id": "g1", "alt": True, "text": "Narita", "why": "a name"}]}}
+        probs = images.verify_problems(self.root, self.cfg, TID, st, ver)
+        self.assertTrue(any("--cause alt" in p for p in probs), probs)
+
+
 class LabelTests(SceneCase):
     def gate_ok(self):
         return mock.patch.object(store, "run_gate", return_value={"ok": True, "errors": [], "warnings": [],

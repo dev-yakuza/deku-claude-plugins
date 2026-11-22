@@ -23,7 +23,7 @@ from hrdlib.hashing import bundle_hash, lang_hash, tree_hash, worktree_hash  # n
 from hrdlib.util import HeraldError, emit, git, git_ok, now_iso, read_json, repo_root, write_json  # noqa: E402
 
 
-SCRIPTS_VERSION = "0.24.0"  # == plugin.json version (structure test); SKILL.md compares repo vs plugin
+SCRIPTS_VERSION = "0.24.1"  # == plugin.json version (structure test); SKILL.md compares repo vs plugin
 store.PLUGIN_VERSION = SCRIPTS_VERSION  # new signal records carry it (`v`, 13 §3.4)
 
 
@@ -75,7 +75,8 @@ def cmd_lock(a):
         tok = lock.acquire(root, a.cmd, token=a.token, ship=a.ship, topic=a.topic, attended=a.attended)
         cur = lock.status(root) or {}
         # a nested acquire keeps the outer command's mark: say which one this run has
-        emit({"token": tok, "ship": cur.get("ship") is True, "topic": cur.get("topic")})
+        emit({"token": tok, "ship": cur.get("ship") is True, "topic": cur.get("topic"),
+              "attended": cur.get("attended") is True})
     elif a.action == "ship-pass":
         emit(_ship_pass(root, a))
     elif a.action == "release":
@@ -537,6 +538,10 @@ def cmd_loopback(a):
                           "to `notes` in reader.json (the editor's verdict stands), then go on")
     if store.open_trim(st):
         raise HeraldError("a trim is open — `HRD trim --topic %s --abort` first (it restores the article)" % a.topic)
+    if a.cause == "alt":
+        if a.lang or a.claims:
+            raise HeraldError("--lang and --claims do not go with --cause alt (an alt fix names its ids from verify.json)")
+        return _alt_loopback(root, cfg, a, st)
     if a.cause == "audit" and store._int(st.get("audit_rounds")) >= store.AUDIT_ROUND_CAP:
         raise HeraldError("no audit loopback on the last audit round: a MAJOR is deferred, a BLOCKER is held "
                           "needs-human (a human-directed fix uses --human)")
@@ -581,6 +586,8 @@ def cmd_loopback(a):
         st.setdefault("research_fixes", []).append(fix)
         st["stage"] = "research"
         st["verified_hash"] = None  # what verify vouched for rested on the claims being corrected
+    # 16 D3 (R3 M2): another loopback closes an open alt fix — the next draft passes by the normal rules
+    store.supersede_alt_fix(root, st, "loopback %s" % ("human" if a.human else a.cause))
     store.save_state(root, a.topic, st)
     if retake_files:  # after the state that says "pending": a cut here leaves files plan moves
         shots.move_to_removed(root, a.topic, [f for f in retake_files if not shots.on_base(root, cfg, f)], "retake")
@@ -627,6 +634,28 @@ def cmd_loopback(a):
     emit(out)
 
 
+def _alt_loopback(root, cfg, a, st):
+    """16 D3 §3.2: an alt-only verify gap goes back to draft for the illustrator alone — uncounted
+    (`loopbacks` unchanged, no escalation, no `LOOPBACK_CAUSES` signal: `alt-fix` instead), at most
+    `ALT_FIX_CAP` per article, never twice for one verify result."""
+    fx = store.alt_fix_begin(root, cfg, a.topic, st)
+    st["stage"] = "draft"
+    st["last_loopback"] = "alt"
+    if st.get("screenshots"):
+        st["screenshots"]["awaiting"] = False
+    if st.get("images"):
+        st["images"]["awaiting"] = False
+    store.save_state(root, a.topic, st)
+    n = len(store.alt_fixes_of(st))
+    store.safe_signal(root, "alt-fix", a.topic, {"ids": fx["ids"], "alt_fix": n})
+    emit({"loopbacks": store._int(st.get("loopbacks")), "cap": store.LOOP_CAP, "counted": False, "exhausted": False,
+          "accuracy_reserve": False, "escalate_tier": False, "stage": "draft", "alt_fix": n,
+          "alt_fix_cap": store.ALT_FIX_CAP, "ids": fx["ids"],
+          "next": "spawn the illustrator alone: per listed id rewrite the alt to a plain description or (external "
+                  "only) add claim ids that say it to the item's claims, put `HRD image snippet` back for that item, "
+                  "`HRD image plan`; nothing else"})
+
+
 def _translation_loopback(root, cfg, a, st, ver, langs):
     """Back to the translation stage for some languages (01-multilingual.md §4, L9): counted like
     any loopback unless --human, shares the cap and the accuracy reserve; the same language twice
@@ -645,6 +674,7 @@ def _translation_loopback(root, cfg, a, st, ver, langs):
     st["last_loopback"] = "human" if a.human else "translation"
     if reserve:
         st["accuracy_reserve"] = True
+    store.supersede_alt_fix(root, st, "loopback translation")
     store.save_state(root, a.topic, st)
     n = st["loopbacks"]
     if not a.human:
@@ -772,6 +802,8 @@ def cmd_result(a):
         raise HeraldError("unknown result status %r (one of: %s)" % (a.status, ", ".join(sorted(RESULT_STATUSES))))
     if a.status == "held:screenshots":
         shots.check_note(a.note)
+    if a.status.startswith("held:"):
+        store.close_alt_fix_on_hold(root, a.topic, a.status.split(":", 1)[1])  # 16 D3 (R3 M2)
     path = os.path.join(store.paths(root)["memory"], "batch", a.topic + ".json")
     write_json(path, {"status": a.status, "pr": a.pr, "note": a.note, "merged": a.merged or [], "at": now_iso()})
     emit({"written": path})
@@ -925,6 +957,8 @@ def cmd_state(a):
     # (not for holds caused by a human's change — a failed re-verify after their push, a revert)
     # (nor tooling stops or a human's own choice: note "tooling: …" / "human: …")
     # (nor a wait for a human's screenshots)
+    if a.state == "held":
+        store.close_alt_fix_on_hold(root, t["id"], a.reason)  # 16 D3 (R3 M2)
     if a.state == "held" and store.hold_is_signal(a.reason, a.note):
         store.safe_signal(root, "hold", t["id"], {"reason": a.reason, "note": a.note, "by": "session"})
     elif a.state == "declined":
@@ -1370,6 +1404,10 @@ def cmd_image(a):
         raise HeraldError("--stand-in applies only to `image reject --drop`")
     if (a.generic_checked or a.subject_ok or a.problem or a.human) and a.action != "review":
         raise HeraldError("--generic-checked, --subject-ok, --problem and --human apply only to `image review`")
+    if (a.file or a.request) and a.action != "fetch":
+        raise HeraldError("--file and --request apply only to `image fetch`")
+    if a.request and not a.file:
+        raise HeraldError("--request goes with --file (`image fetch --file --request`)")
     if a.action == "kinds":
         emit(images.kinds(root, cfg, a.topic))
     elif a.action == "doctor":
@@ -1379,6 +1417,8 @@ def cmd_image(a):
         emit(images.texts(root, cfg, a.topic, a.id, source=a.source or "drawn"))
     elif a.action == "render":
         emit(images.render(root, cfg, a.topic, a.id, after_push=a.after_push))
+    elif a.action == "fetch" and a.file:  # 16 D2: a file a human saved (attended runs; the guard asks)
+        emit(images.fetch_file(root, cfg, a.topic, a.id, request=a.request))
     elif a.action == "fetch":
         emit(images.fetch(root, cfg, a.topic, a.id, version=SCRIPTS_VERSION))
     elif a.action == "snippet":
@@ -1588,6 +1628,12 @@ def cmd_auto_exclusion(a):
           "accepted": [r for r in reasons if r not in blocking], "strong": strong})
 
 
+def cmd_alt_fix(a):
+    """16 D3 (review M1): a hold closes an open alt fix — run on the topic's branch before the wip commit."""
+    root, cfg = ctx()
+    emit(store.close_alt_fix(root, a.topic, a.hold))
+
+
 def cmd_trim(a):
     root, cfg = ctx()
     if a.force and not (a.abort or a.revert):
@@ -1608,7 +1654,7 @@ def build():
     p.add_argument("--cmd", default="cli"); p.add_argument("--token")
     p.add_argument("--ship", action="store_true", help="acquire: this run publishes without a human's look (11 §2.1)")
     p.add_argument("--attended", action="store_true", help="acquire: the run asks at every gate")
-    p.add_argument("--topic", help="acquire --ship / ship-pass: the topic the mark is bound to")
+    p.add_argument("--topic", help="acquire --ship|--attended / ship-pass: the topic the mark is bound to")
     p.add_argument("--pr", type=int); p.add_argument("--rev"); p.add_argument("--sha")
     p.add_argument("--clear", action="store_true", help="ship-pass: drop the pass (after deploy)")
     p.add_argument("--merged", action="store_true", help="ship-pass: the merge happened — the pass now covers the deploy")
@@ -1692,6 +1738,9 @@ def build():
     p.add_argument("--subject-ok", action="store_true", help="review: the stand-in's subject checked before generating")
     p.add_argument("--problem", choices=["subject"], help="review: the place is a work, person, logo or text")
     p.add_argument("--human", action="store_true", help="review --problem subject: a human's decision")
+    # 0.24.1 (design/herald/16-owner-claims-and-image-provenance.md D2)
+    p.add_argument("--file", action="store_true", help="fetch: take the file a human saved into the inbox")
+    p.add_argument("--request", action="store_true", help="fetch --file: record that a human was asked (no file)")
     p.set_defaults(fn=cmd_image)
     p = sp.add_parser("audit-round"); p.add_argument("--topic", required=True); p.set_defaults(fn=cmd_audit_round)
     p = sp.add_parser("remap"); p.add_argument("--topic", required=True); p.set_defaults(fn=cmd_remap)
@@ -1783,6 +1832,10 @@ def build():
     p.add_argument("--data"); p.add_argument("--human-reviewed", choices=["true", "false"]); p.set_defaults(fn=cmd_signal)
     p = sp.add_parser("auto-exclusion"); p.add_argument("--topic", required=True); p.add_argument("--rev")
     p.add_argument("--consent", action="store_true"); p.set_defaults(fn=cmd_auto_exclusion)
+    p = sp.add_parser("alt-fix"); p.add_argument("--topic", required=True)
+    p.add_argument("--close", action="store_true", required=True, help="a hold or stop closes an open alt fix")
+    p.add_argument("--hold", required=True, help="the hold reason this close belongs to (recorded)")
+    p.set_defaults(fn=cmd_alt_fix)
     p = sp.add_parser("trim"); p.add_argument("--topic", required=True)
     g = p.add_mutually_exclusive_group(required=True)
     for flag in ("--begin", "--finish", "--abort", "--revert"):

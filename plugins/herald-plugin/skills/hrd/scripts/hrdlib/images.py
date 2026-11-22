@@ -664,15 +664,22 @@ def _candidate_urls(section):
 
 
 def research_claims(root, tid):
-    """{claim id: withdrawn?} as `stage pass` reads claim lines."""
-    from .store import _CLAIM_DEF_RE
+    """{claim id: withdrawn?} as `stage pass` reads claim lines — withdrawn anywhere in the claim's
+    block, as `research_withdrawn_ids` reads it (16 D3, review minor)."""
+    from .store import _withdrawn_in, claim_blocks
     text = _read(root, _work_rel(tid, "research.md")) or ""
-    out = {}
-    for line in text.splitlines():
-        m = _CLAIM_DEF_RE.match(line)
-        if m:
-            out["C%s" % m.group(1)] = bool(re.search(r"\bwithdrawn:", line, re.I))
-    return out
+    return {cid: _withdrawn_in(text, m, end) for cid, m, end in claim_blocks(text)}
+
+
+def manifest_alts(root, tid):
+    """The `alt` of every external and scene item: judged under verify.json `images`, never a
+    claims-map sentence (16 D3)."""
+    try:
+        man = load_manifest(root, tid)
+    except HeraldError:
+        return []
+    return [i["alt"].strip() for i in _items(man) if i.get("kind") in ("external", "scene")
+            and isinstance(i.get("alt"), str) and i["alt"].strip()]
 
 
 def _body_chars(root, cfg, slug):
@@ -829,6 +836,9 @@ def check_manifest(root, cfg, tid, st, man, roles_out=None):
         if kind == "scene":
             n_scene += 1
             errors += _scene_errors(cfg, where, it, rejected_keys)
+            if "claims" in it:  # 16 D3: no claim backs a scene — its alt is rewritten instead
+                errors.append("%s: a scene takes no claims (no claim backs a scene — its alt describes the picture)"
+                              % where)
             if not g_off and scene_label(cfg):
                 c = text.count(snippet_text(cfg, it, None, root, slug))
                 if c != 1:
@@ -837,6 +847,7 @@ def check_manifest(root, cfg, tid, st, man, roles_out=None):
             continue
         n_ext += 1
         errors += _external_errors(root, cfg, where, it, lim, cands, rejected)
+        errors += _alt_claim_errors(where, it, claims)
         if it.get("use") == "quotation":
             n_quote += 1
         rec = prev_items.get(iid) or {}
@@ -905,6 +916,23 @@ def _diagram_errors(root, tid, where, it, claims):
             elif claims[c]:
                 errors.append("%s: %r maps to %s, which is withdrawn" % (where, t["text"][:40], c))
     return errors
+
+
+def _alt_claim_errors(where, it, claims):
+    """16 D3: an external item's `claims` — the ids its alt rests on when it names a maker, work,
+    place or person — defined and not withdrawn in research.md."""
+    if "claims" not in it:
+        return []
+    cl = it.get("claims")
+    if not isinstance(cl, list) or not all(isinstance(c, str) for c in cl):
+        return ["%s: claims must be a list of claim ids ([] or left out for a plain description)" % where]
+    out = []
+    for c in cl:
+        if c not in claims:
+            out.append("%s: its alt rests on %s, which research.md does not have" % (where, c))
+        elif claims[c]:
+            out.append("%s: its alt rests on %s, which is withdrawn" % (where, c))
+    return out
 
 
 def _scene_errors(cfg, where, it, rejected_keys):
@@ -1162,9 +1190,14 @@ def external_state(root, tid, it, led, rev=None, path=None):
 
 
 def fail_closed(tid, iid, rec, led, it=None):
-    """§2.7.4: a fetch time recorded, but no fetch line for the item on this machine."""
+    """§2.7.4: a fetch time recorded, but no fetch line for the item on this machine. A file a human
+    supplied (16 D2 §2.3) is asked for again — a refetch would only meet the refusal again."""
     if not rec or not rec.get("fetched_at") or led.fetch_lines(tid, iid, rec.get("key")):
         return None
+    if rec.get("via") == "human-file":
+        return ("%s: no fetch record on this machine (a file a human supplied — the original is local only) — attended: "
+                "`HRD image fetch --topic %s --id %s --file --request` and ask the human for the file again "
+                "(otherwise: hold needs-human, note `tooling: images fetch record missing %s`)" % (iid, tid, iid, iid))
     return ("%s: no fetch record on this machine — `HRD image reject --topic %s --id %s --refetch --reason 'refetch on "
             "this machine'`, then `HRD image fetch` and `HRD image confirm` (unattended: hold needs-human, note "
             "`tooling: images fetch record missing %s`)" % (iid, tid, iid, iid))
@@ -1326,7 +1359,8 @@ def plan(root, cfg, tid, check_only=False):
         if role and role != "external":
             r["role"] = role
         if p.get("key") == key:
-            for k in ("fetched_at", "orientation", "width", "height", "reviewed", "review_note", "reviewed_generic"):
+            for k in ("fetched_at", "orientation", "width", "height", "reviewed", "review_note", "reviewed_generic",
+                      "via"):
                 if p.get(k) is not None:
                     r[k] = p[k]
             for k in ("reviewed", "reviewed_generic"):
@@ -1346,6 +1380,10 @@ def plan(root, cfg, tid, check_only=False):
             out["pending"]["confirm"].append(iid)
     st["images"] = {"manifest": _hash(root, manifest_rel(tid)), "body": _hash(root, cfg.body_path(slug)),
                     "awaiting": True, "files": files, "items": new, "og": rec.get("og")}
+    by_id = {it["id"]: it for it in items if it.get("kind") == "external"}
+    for k, r in list((st.get("file_requests") or {}).items()):  # 16 D2: a request follows its item's source
+        if k not in by_id or not isinstance(r, dict) or r.get("source_url") != by_id[k].get("source_url"):
+            st["file_requests"].pop(k)
     _observe(root, cfg, tid, st, items, roles, update=True)
     for it in items:  # the names every scene of the topic is checked against later (12 §R2-M2)
         if stand_in.is_stand_in(roles.get(it["id"])):
@@ -1638,9 +1676,13 @@ def fetch_class(code):
     return "content"
 
 
-def _get(url, max_bytes, deadline, user_agent):
-    """(bytes, content type, final url) or _Fail(code)."""
+def _get(url, max_bytes, deadline, user_agent, referer=None):
+    """(bytes, content type, final url) or _Fail(code). `referer` (16 D2 §2.5): the item's page, sent
+    when it is a public https URL — on the first request and across redirects to the same host only.
+    Honest metadata (where the image is used from), never a disguise: the User-Agent stays Herald's."""
     hops = 0
+    first_host = urllib.parse.urlsplit(url).hostname
+    send_ref = bool(referer) and public_url(referer)
     while True:
         if not public_url(url):
             raise _Fail("redirect-refused" if hops else "url-not-public")
@@ -1667,10 +1709,13 @@ def _get(url, max_bytes, deadline, user_agent):
             if parts.query:
                 path += "?" + parts.query
 
+            hdrs = {"User-Agent": user_agent, "Accept": "image/png,image/jpeg,image/webp", "Accept-Encoding": "identity"}
+            send_ref = send_ref and host == first_host  # dropped for good once a redirect leaves the host
+            if send_ref:
+                hdrs["Referer"] = referer
+
             def head():
-                conn.request("GET", path, headers={"User-Agent": user_agent,
-                                                   "Accept": "image/png,image/jpeg,image/webp",
-                                                   "Accept-Encoding": "identity"})
+                conn.request("GET", path, headers=hdrs)
                 return conn.getresponse()
             resp = _within(deadline, conn, head)
             status = resp.status
@@ -1798,7 +1843,7 @@ def fetch(root, cfg, tid, ids=None, version="0"):
             raise HeraldError("images.json: " + "; ".join(mine))
         f = it["file"]
         try:
-            data, ctype, final = _get(it["source_url"], max_bytes, time.monotonic() + FETCH_ITEM, ua)
+            data, ctype, final = _get(it["source_url"], max_bytes, time.monotonic() + FETCH_ITEM, ua, it.get("page_url"))
             clean, w, h = _check_image(data, ctype, f.rsplit(".", 1)[-1].lower(), rules)
         except _Fail as e:
             out["failed"].append({"id": iid, "code": e.code, "class": fetch_class(e.code)})
@@ -1838,6 +1883,148 @@ def fetch(root, cfg, tid, ids=None, version="0"):
         save_state(root, tid, st)
         out["fetched"].append({"id": iid, "file": f, "width": w, "height": h, "bytes": len(clean), "orientation": ori})
     return out
+
+
+# --- a file a human supplied (16 D2) --------------------------------------------------------------
+
+MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+
+
+def _attended_for(root, tid, what):
+    """`fetch --file` / `--request` only in an attended run of this topic (16 D2 §2.1 layer 1): the
+    lock carries `attended` and `topic == tid` — never unattended, never default in-session auto."""
+    from . import lock
+    if os.environ.get("HRD_UNATTENDED") == "1":
+        raise HeraldError("`image fetch %s` takes a file a human saved — not allowed in unattended sessions" % what)
+    try:
+        cur = lock.status(root) or {}
+    except Exception:  # noqa: BLE001 — an unreadable lock is no mark
+        cur = {}
+    if cur.get("attended") is not True or cur.get("topic") != tid:
+        raise HeraldError("`image fetch %s` runs only in an attended run of %s (the lock carries no `attended` mark "
+                          "for it — `/hrd resume %s --attended`)" % (what, tid, tid))
+
+
+def human_file(led, h, tid, iid, key):
+    """The item's current file came from a human (`via: human-file` on its protected fetch line —
+    never read from state.json, review B2.4)."""
+    line = led.fetch_line(h, tid, iid, key) if h else None
+    return bool(line) and line.get("via") == "human-file"
+
+
+def _human_file_line(led, h, tid, iid, key):
+    line = led.fetch_line(h, tid, iid, key) if h else None
+    return line if line and line.get("via") == "human-file" else None
+
+
+def inbox_file(root, tid, it):
+    """(inbox path relative to root, file name, the names it may have)."""
+    from .shots import inbox_rel
+    ext = it["file"].rsplit(".", 1)[-1].lower()
+    names = ["%s.%s" % (it["id"], e) for e in (("jpg", "jpeg") if ext in ("jpg", "jpeg") else (ext,))]
+    return inbox_rel(tid), names[0], names
+
+
+def fetch_file(root, cfg, tid, ids, request=False):
+    """`HRD image fetch --file` (16 D2 §2.2): a file a human saved into the inbox after the site
+    refused Herald's fetch, taken in as `fetch` would take the download — the same preamble, the same
+    checks, the raw bytes copied to the originals, the inbox file moved under removed/ (never deleted),
+    a FETCHES line with `via: human-file`. `--request` only records that a human was asked
+    (`file_requests`); it vouches for nothing."""
+    from .shots import _parse_iso
+    from .store import load_state, save_state
+    what = "--file --request" if request else "--file"
+    _attended_for(root, tid, what)
+    want = [x.strip() for x in str(ids or "").split(",") if x.strip()]
+    if len(want) != 1:
+        raise HeraldError("`image fetch %s` takes exactly one --id (an external image)" % what)
+    iid = want[0]
+    st = load_state(root, tid)
+    if not _on_branch(root, tid, st):
+        raise HeraldError("fetch runs on this topic's herald branch only")
+    why = external_off(root, cfg, _category(root, cfg, st["slug"]))
+    if why:
+        raise HeraldError("external images are off here (%s)" % why)
+    it = _plan_items(root, tid, iid, kind="external")[0]
+    man_errors = check_manifest(root, cfg, tid, st, load_manifest(root, tid))[0]
+    general = [e for e in man_errors if not re.match(r"^([a-z][0-9]{1,3}|images\[[0-9]+\]): ", e)]
+    if general:
+        raise HeraldError("images.json: " + "; ".join(general))
+    led = Ledger(root)
+    led.check(1)
+    rejected = {r.get("source_url") for r in st.get("image_rejects") or [] if isinstance(r, dict)}
+    if it.get("source_url") in rejected:  # as `fetch` answers it, before the item's own manifest errors
+        raise HeraldError("%s: %s was rejected by a human (rejected-before) — use another candidate"
+                          % (iid, it.get("source_url")))
+    mine = [e for e in man_errors if e.startswith("%s:" % iid) and "attribution" not in e]
+    if mine:
+        raise HeraldError("images.json: " + "; ".join(mine))
+    inbox, name, names = inbox_file(root, tid, it)
+    if request:
+        st.setdefault("file_requests", {})[iid] = {"source_url": it["source_url"], "at": now_iso()}
+        save_state(root, tid, st)
+        return {"requested": iid, "inbox": inbox, "file": name, "source_url": it["source_url"],
+                "page_url": it.get("page_url")}
+    req = (st.get("file_requests") or {}).get(iid)
+    if not isinstance(req, dict):
+        raise HeraldError("%s: no request for a human's file — `HRD image fetch --topic %s --id %s --file --request` "
+                          "first, then ask the human" % (iid, tid, iid))
+    if req.get("source_url") != it.get("source_url"):
+        raise HeraldError("%s: the request was for %s, not %s — request it again" % (iid, req.get("source_url"),
+                                                                                  it.get("source_url")))
+    found = [n for n in names if os.path.isfile(os.path.join(root, inbox, n))]
+    if not found:
+        raise HeraldError("%s: no file at %s/%s — the human saves the image there" % (iid, inbox, name))
+    rel = "%s/%s" % (inbox, found[0])
+    since = _parse_iso(req.get("at"))
+    if since is None or os.path.getmtime(os.path.join(root, rel)) <= since:
+        raise HeraldError("%s: %s is not newer than the request (%s) — save it again after the request — or touch the "
+                          "file; a browser may keep the server's date" % (iid, rel, req.get("at")))
+    rules = external_limits(root, cfg, _category(root, cfg, st["slug"]))["rules"]
+    max_bytes = int(rules.get("max_bytes") or 10485760)
+    f = it["file"]
+    ext = f.rsplit(".", 1)[-1].lower()
+    with open(os.path.join(root, rel), "rb") as fh:
+        data = fh.read()
+    try:
+        if len(data) > max_bytes:
+            raise _Fail("too-large")
+        clean, w, h = _check_image(data, MIME[ext], ext, rules)
+    except _Fail as e:
+        raise HeraldError("%s: %s is refused (%s) — the human saves the image itself, as %s" % (iid, rel, e.code, name))
+    after = next((r.get("code") for r in reversed(st.get("fetch_failures") or []) if isinstance(r, dict)
+                  and r.get("source_url") == it["source_url"]), None)
+    src_sha = hashlib.sha256(data).hexdigest()
+    od = _originals_dir(root, tid)
+    os.makedirs(od, exist_ok=True)
+    with open(os.path.join(od, "%s-%s.%s" % (iid, src_sha[:12], ext)), "wb") as fh:  # a copy: the inbox file moves
+        fh.write(data)
+    hh = _bytes_hashes(root, f, clean)
+    at, key = now_iso(), item_key(it)
+    ledger_append(os.path.join(root, FETCHES), {
+        "topic": tid, "id": iid, "key": key, "file": f, "blob": hh[0], "sha256": hh[1], "at": at,
+        "source_url": it["source_url"], "final_url": None, "page_url": it.get("page_url"),
+        "credit": it.get("credit"), "license": it.get("license"), "use": it.get("use"),
+        "source_sha256": src_sha, "width": w, "height": h, "via": "human-file", "after": after})
+    cur = file_hashes(root, f)
+    if cur and cur != hh:
+        move_to_removed(root, tid, [f], "replaced", area="images")
+    dest = os.path.join(root, f)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as fh:
+        fh.write(clean)
+    ori = "portrait" if h > w else "landscape"
+    st.setdefault("images", {}).setdefault("items", {})[iid] = {
+        "kind": "external", "use": it.get("use"), "file": f, "key": key, "status": "fetched", "fetched_at": at,
+        "orientation": ori, "width": w, "height": h, "via": "human-file"}
+    st["images"].setdefault("files", {})[f] = {"kind": "external", "use": it.get("use")}
+    if it["source_url"] not in (st.get("fetch_ok") or []):  # review M2: `used_up` no longer counts the 403
+        st.setdefault("fetch_ok", []).append(it["source_url"])
+    st["file_requests"].pop(iid, None)
+    save_state(root, tid, st)
+    moved = move_to_removed(root, tid, [rel], "human-file", area="images")
+    return {"fetched": [{"id": iid, "file": f, "width": w, "height": h, "bytes": len(clean), "orientation": ori,
+                         "via": "human-file", "after": after}], "moved": moved}
 
 
 # --- generate scenes (09 §2.4) -------------------------------------------------------------------
@@ -2625,6 +2812,9 @@ def confirm(root, cfg, tid, ids, agent=False):
                 raise HeraldError("%s is not a fetched image waiting for confirmation (%s) — `HRD image plan --topic "
                                   "%s` first if the file was changed" % (iid, s, tid))
         h = file_hashes(root, it["file"])
+        if agent and it["kind"] == "external" and human_file(led, h, tid, iid, item_key(it)):
+            raise HeraldError("%s is a file a human supplied — a human confirms it (`/hrd resume %s` without `--ship`, "
+                              "or with `--attended`), never --agent" % (iid, tid))
         why = stand_in_block(root, cfg, tid, st, it)
         if why:  # a human too: `HRD image stand-in --allow` is the human's way back (12 §R1-B1, §R1-m13)
             raise HeraldError("%s: this stand-in may not go on (%s) — the illustrator removes it" % (iid, why))
@@ -2705,6 +2895,9 @@ def reject(root, cfg, tid, iid, reason=None, drop=False, refetch=False, regenera
     if agent and scene and not drop:
         raise HeraldError("an agent rejects a scene only with --drop — another picture comes from `HRD image review "
                           "--redo`")
+    if agent and not scene and human_file(Ledger(root), file_hashes(root, it["file"]), tid, iid, item_key(it)):
+        raise HeraldError("%s is a file a human supplied — a human decides about it (`/hrd resume %s` without "
+                          "`--ship`, or with `--attended`), never --agent" % (iid, tid))
     place = it.get("place")
     if agent and not scene and not drop and agent_rejects(st, iid, place) >= AGENT_REJECTS_MAX:
         raise HeraldError("%s was turned down by the agent review %d times — the next reject is `--drop` (three "
@@ -2750,6 +2943,9 @@ def reject(root, cfg, tid, iid, reason=None, drop=False, refetch=False, regenera
         if st.get("translation"):
             st["translation"].pop("last_loopback_langs", None)
             st["translation"].pop("last_loopback_stage", None)
+    (st.get("file_requests") or {}).pop(iid, None)  # 16 D2: a human is asked again, if at all
+    from .store import supersede_alt_fix
+    supersede_alt_fix(root, st, "image reject %s" % iid)  # 16 D3 (R3 M2)
     save_state(root, tid, st)
     moved = move_to_removed(root, tid, [it["file"]] if not on_base(root, cfg, it["file"]) else [],
                             "refetch" if refetch else "regenerate" if regenerate else "rejected", area="images")
@@ -3161,7 +3357,9 @@ def note_items(st):
     """External and scene images waiting for a human's look: `e1(confirm)`, `g1(confirm)`."""
     items = ((st or {}).get("images") or {}).get("items") or {}
     wait = {"external": "fetched", "scene": "generated"}
-    return ["%s(confirm)" % k for k, r in sorted(items.items(), key=lambda kv: ("eg".find(kv[0][:1]), _num(kv[0])))
+    # 16 D2 §2.3: `e1(human-file)` — a file a human supplied waits for a human, never an agent review
+    return ["%s(%s)" % (k, "human-file" if r.get("via") == "human-file" else "confirm")
+            for k, r in sorted(items.items(), key=lambda kv: ("eg".find(kv[0][:1]), _num(kv[0])))
             if isinstance(r, dict) and wait.get(r.get("kind")) == r.get("status")]
 
 
@@ -3201,7 +3399,8 @@ def status(root, cfg, tid, rev=None):
     agent_ok = []
     pend = {"render": [], "render_after_push": [], "fetch": [], "generate": [], "review": [], "confirm": [],
             "review_scene": [], "review_external": [],  # the two parts of `review` (each its own reviewer)
-            "subject_check": [], "generic_check": []}  # 0.21.0 (12 §R1-m2, §2.13)
+            "subject_check": [], "generic_check": [],  # 0.21.0 (12 §R1-m2, §2.13)
+            "confirm_human": []}  # 16 D2 §2.3: a file a human supplied — never the agent review's
     body = _body(root, cfg, slug, rev) if slug else ""
     blocks = stand_in.candidate_blocks(root, tid, st) if not rev else None
     for it in _items(man):
@@ -3270,11 +3469,16 @@ def status(root, cfg, tid, rev=None):
             s = external_state(root, tid, it, led, rev, path=cur)
             h = _rev_hashes(root, rev, cur)
             replaced = bool(r.get("sha") and h and h[0] != r["sha"])
+            hf = _human_file_line(led, h, tid, iid, item_key(it))
             row.update(status=s, use=it.get("use"), credit=it.get("credit"), license=it.get("license"),
                        page_url=it.get("page_url"), source_url=it.get("source_url"), fetched_at=r.get("fetched_at"),
-                       replaced=replaced, why=fail_closed(tid, iid, r, led))
+                       replaced=replaced, why=fail_closed(tid, iid, r, led), human_file=bool(hf),
+                       after=(hf or {}).get("after"))
             if s == "pending":
                 pend["fetch"].append(iid)
+            elif s == "fetched" and hf:
+                pend["confirm"].append(iid)
+                pend["confirm_human"].append(iid)
             elif s == "fetched":
                 pend["confirm"].append(iid)
                 if not h or r.get("reviewed") != h[0]:  # 0.20.0: the agent review of a `--ship` run
@@ -3288,11 +3492,12 @@ def status(root, cfg, tid, rev=None):
                 snippets.append({"id": iid, "text": sn, "alt": it.get("alt"), "in_body": body.count(sn)})
             what = ("licensed %s" % it.get("license")) if it.get("use") == "licensed" else \
                 "**quotation — no OG/SNS use**"
-            rows.append("| %s | %s | %s | %s, %s, %s, %s%s |" % (
+            rows.append("| %s | %s | %s | %s, %s, %s, %s%s%s |" % (
                 iid, "external (decorative)" if role == "decorative" else "external", it.get("file"), what,
                 it.get("credit"), it.get("page_url"),
                 _confirmed_text(led, h, tid, iid, item_key(it), s == "ready"),
-                ", replaced by a human" if replaced else ""))
+                (", via human file (after %s)" % hf.get("after") if hf.get("after") else ", via human file")
+                if hf else "", ", replaced by a human" if replaced else ""))
         out_items.append(row)
     og_rec = rec.get("og") or {}
     og_line = None
@@ -3337,7 +3542,11 @@ def status(root, cfg, tid, rev=None):
             pr_rows.append("Unmanaged images (0.14.0 rule, text not verified): %s" % ", ".join(unmanaged))
     warnings += _stand_in_warnings(root, cfg, tid, st, man, rev, slug)
     pl = stand_in.places(root, tid, st) if not rev else None
-    return {"items": out_items, "pending": pend, "errors": errors,
+    nxt = None
+    if pend["confirm_human"]:  # a `--ship` run holds here (review R2 M1): only a human's look goes on
+        nxt = "a human confirms %s (a file a human supplied): `/hrd resume %s` without `--ship`, or with `--attended`" \
+            % (", ".join(pend["confirm_human"]), tid)
+    return {"items": out_items, "pending": pend, "errors": errors, "confirm_human_next": nxt,
             "blocked_places": sorted(stand_in.blocked_places(st, pl, blocks)) if pl is not None else [],
             "slug_roles": _slug_roles(root, cfg, slug) if slug and not rev else {},
             "all_ready": bool(out_items) and all(i.get("status") == "ready" for i in out_items),
@@ -3579,6 +3788,7 @@ def verify_problems(root, cfg, tid, st, ver, amend=False):
     items = _items(man)
     slug = st["slug"]
     diagrams = [i for i in items if i.get("kind") == "diagram"]
+    vi = (ver or {}).get("images") if isinstance((ver or {}).get("images"), dict) else {}
     if diagrams:
         lines, _ = slug_renders(root, cfg, slug)
         drawn = 0
@@ -3592,13 +3802,27 @@ def verify_problems(root, cfg, tid, st, ver, amend=False):
                 out.append("%s: the PNG is not the render of the current SVG and settings — render it again"
                            % it.get("id"))
             drawn += len(E["texts"])
-        vi = (ver or {}).get("images") if isinstance((ver or {}).get("images"), dict) else {}
         if not out and vi.get("texts") != drawn:
             out.append("verify.json images.texts is %r but the diagrams draw %d texts — the fact-checker reads every "
                        "one (`HRD image texts --topic %s`)" % (vi.get("texts"), drawn, tid))
-        if vi.get("unsupported"):
-            out.append("verify.json images.unsupported is not empty — `HRD loopback --cause verify --note \"image text: "
-                       "…\"` (the illustrator fixes or drops the diagram)")
+    # 16 D3 (review R2 B2): every alt is judged under `images`, with diagrams or without — external and
+    # scene items alike (`images.alts`); an unsupported alt or image text never passes
+    pictures = [i for i in items if i.get("kind") in ("external", "scene")]
+    if pictures and vi.get("alts") != len(pictures):
+        out.append("verify.json images.alts is %r but the article has %d external and scene images — the "
+                   "fact-checker judges every alt (`HRD image status --topic %s` snippets)" % (vi.get("alts"),
+                                                                                         len(pictures), tid))
+    if vi.get("unsupported"):
+        out.append(unsupported_images_text(vi["unsupported"]))
+    by = (ver or {}).get("by_lang")
+    for lang in sorted(by) if isinstance(by, dict) else []:  # a translated alt that says more than its source
+        li = (by[lang] or {}).get("images") if isinstance(by[lang], dict) else None
+        if isinstance(li, dict) and li.get("unsupported") and lang == cfg.source_lang():
+            out.append(unsupported_images_text(li["unsupported"]).replace("images.", "by_lang.%s.images." % lang, 1))
+        elif isinstance(li, dict) and li.get("unsupported"):
+            out.append("verify.json by_lang.%s.images.unsupported is not empty — a translated alt says more than the "
+                       "source alt: `HRD loopback --cause translation --lang %s` (the translator renders it faithfully)"
+                       % (lang, lang))
     body = _body(root, cfg, slug)
     rec = st.get("images") or {}
     for it in items:
@@ -3624,6 +3848,23 @@ def verify_problems(root, cfg, tid, st, ver, amend=False):
     if q:
         out.append(q)
     return out
+
+
+def alt_entries(unsupported):
+    """The `images.unsupported` entries that are alts (`"alt": true`, 16 D3) — and whether every one is."""
+    lst = unsupported if isinstance(unsupported, list) else []
+    alts = [x for x in lst if isinstance(x, dict) and x.get("alt") is True and isinstance(x.get("id"), str)]
+    return alts, bool(lst) and len(alts) == len(lst)
+
+
+def unsupported_images_text(unsupported):
+    _, only_alts = alt_entries(unsupported)
+    if only_alts:
+        return ("verify.json images.unsupported lists alts — `HRD loopback --cause alt` (the illustrator rewrites the "
+                "alt or adds the claims that back it; dropping the image, past its cap or in a translated topic: "
+                "`--cause verify`)")
+    return ("verify.json images.unsupported is not empty — `HRD loopback --cause verify --note \"image text: …\"` (the "
+            "illustrator fixes or drops the diagram, rewrites an alt or drops the image)")
 
 
 def svg_drift(root, cfg, tid, st):

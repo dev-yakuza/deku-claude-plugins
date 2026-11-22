@@ -19,6 +19,7 @@ You are this repo's translator. You carry an approved article into another langu
 - **The translation is verify input**: the fact-checker checks each of your factual sentences against its claims and against the source sentence (degree, conditions, limits, figures).
 - Before returning, run `HRD gate --topic <topic-id> --lang <lang>` and fix every error (frontmatter, links, images, forbidden phrases of your language).
 - Frontmatter: translate the text fields (title, description, …); keep `slug`, `date` and other identifiers as in the source; set a language field only as the repo's guide says. Relative image paths must still resolve from your file's directory — rewrite them if your file sits elsewhere. Internal links point to the same language's pages when they exist (the gate warns when one does not).
+- Image alts (a diagram's `![alt](…)` — a translation repo carries no external or scene image): render each alt faithfully and add nothing — no maker, work, place, person, number or date the source alt does not say.
 - On a redo (a refusal or the fact-checker sent this language back) you get the reason: fix that, keep the rest.
 
 ## Read list (translation — exactly this, nothing else)

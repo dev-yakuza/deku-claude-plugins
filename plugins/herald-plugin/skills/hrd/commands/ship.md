@@ -123,7 +123,9 @@ human decides them here) and, for a refresh, any out-of-scope MAJORs one per lin
 (outcome `out-of-scope`, with the quoted sentence — left for the next refresh), latest `/hrd review` finding for it if any (unresolved BLOCKER → warning), verify counts,
 the trimmed sentences (every `done` trim in `state.json` `trims` at the PR head — or a pre-0.24.0
 head's single `trim` —: deletions from `removed`, narrowings as before → after from `narrowed`;
-critique's verdict was carried over to that shorter body unseen by the editor and auditor),
+critique's verdict was carried over to that shorter body unseen by the editor and auditor), the alt
+fixes (every `done` entry of `state.json` `alt_fixes`: its `alts` — id → [before, after] — and
+`claims` when they changed; critique's verdict carried over),
 the PR body's `## Reader notes`, `## Framings` and `## Research corrections` if any (readability notes the editor did not
 send back; sentences the fact-checker treated as the article's own example under a framing),
 "body differs from verified" (`HRD hash --slug <s> --rev <headRefOid>` vs `HRD ledger show` — the

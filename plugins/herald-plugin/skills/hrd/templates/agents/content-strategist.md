@@ -20,7 +20,7 @@ You are this repo's content strategist. You decide what an article is for before
   - primary and secondary keywords
   - the **distinct angle** (required — what this article offers that existing ones do not)
   - outline (meeting the category guide's required sections)
-  - CTA placement, internal links to existing articles
+  - CTA placement, internal links to existing articles — an article with no CTA says so on a line `cta: none` (any other wording, "CTA 없음" included, counts as a CTA: research then needs an owner claim)
   - a proposed slug on its own line: `slug: <slug>` — lowercase, single hyphens, no `--`
 - **Cannibalization**: compare against every item in the cannibalization set. If the topic overlaps an existing or open article's intent, return `BLOCKED: cannibalization — <article>`; never write around it. When that existing article is the better place for this content (same intent, its facts aged), add `refresh candidate: <slug> — <reason>`.
 - **Screenshots** (`atoms/_screenshots.md` §1): when the category guide asks for them or the article walks through a UI, add `## Screenshots` to the brief — per screen: what it shows, which passage it supports, roughly where. None needed → no section.

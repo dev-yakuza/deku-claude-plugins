@@ -321,7 +321,8 @@ def candidates_hash(research_text):
 
 
 def parse_candidates(section):
-    """{IC1: {head, place, decorative, images, pages, licenses, titles, none, searched}}."""
+    """{IC1: {head, place, decorative, images, pages, licenses, titles, none, searched, claims}} — `claims`
+    {image: [C30, …]} from a `- claims:` line after that image (16 D4, bound like `license`)."""
     out = {}
     heads = list(IC_RE.finditer(section or ""))
     for i, m in enumerate(heads):
@@ -329,10 +330,10 @@ def parse_candidates(section):
         parts = [p.strip() for p in m.group(2).split(" — ")]
         place = next((p.split(":", 1)[1].strip() for p in parts if re.match(r"^place:", p)), None)
         rec = {"head": parts[0], "place": place, "decorative": "decorative" in parts[1:], "images": [], "pages": [],
-               "licenses": {}, "titles": [], "none": None, "searched": []}
+               "licenses": {}, "titles": [], "none": None, "searched": [], "claims": {}}
         cur = None
         for line in body.split("\n"):
-            lm = re.match(r"^[ \t]*[-*][ \t]*(image|page|license|title|none)[ \t]*:[ \t]*(.*?)[ \t]*$", line)
+            lm = re.match(r"^[ \t]*[-*][ \t]*(image|page|license|title|none|claims)[ \t]*:[ \t]*(.*?)[ \t]*$", line)
             if not lm:
                 continue
             k, v = lm.group(1), lm.group(2)
@@ -343,6 +344,12 @@ def parse_candidates(section):
                 rec["pages"].append(v)
             elif k == "license" and cur:
                 rec["licenses"][cur] = v
+            elif k == "claims":  # only claim ids; a line before any `- image:` is unbound (refused at research)
+                ids = re.findall(r"(?<![A-Za-z0-9_])C[0-9]+(?![0-9A-Za-z_])", v)
+                if cur:
+                    rec["claims"].setdefault(cur, []).extend(ids)
+                else:
+                    rec.setdefault("unbound_claims", []).extend(ids or [v])
             elif k == "title":
                 rec["titles"].append(v)
             elif k == "none":

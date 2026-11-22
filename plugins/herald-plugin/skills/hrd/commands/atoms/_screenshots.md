@@ -15,7 +15,9 @@ only drops files into a local folder — never git.
 
 `<w>` = `.claude/herald/work/<id>/`. Inbox = `.claude/herald/inbox/<id>/` (gitignored, this
 machine only). Moved-away files go to `.claude/herald/memory/shots/removed/<id>/<time>/` —
-Herald never deletes a screenshot.
+Herald never deletes a screenshot (an image file a human saved for an external image — `e1.jpg`,
+`atoms/_images.md` §2b — goes to `.claude/herald/memory/images/removed/` once taken in). Agents never
+write into the inbox (the guard denies it): only a human puts files there.
 
 ## 1. Planning (brief → research → draft)
 

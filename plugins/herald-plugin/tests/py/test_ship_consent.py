@@ -86,6 +86,23 @@ class LockMarkTests(RepoCase):
                         env={"HRD_UNATTENDED": "1"}, check=False)
         self.assertIn("unattended", p.stderr)
 
+    def test_every_attended_entry_marks_attended_and_topic(self):
+        """0.24.1 (16 D2 §2.1): `write --attended`, `resume --attended` and `draft` lock with
+        `--attended --topic` — with or without `--ship`; the ship mark and the agent way are unchanged."""
+        for cmd in ("write", "resume", "draft"):
+            out, _ = self.hrd("lock", "acquire", "--cmd", cmd, "--attended", "--topic", "t0001")
+            self.assertEqual((out["ship"], out["topic"], out["attended"]), (False, "t0001", True))
+            cur = lock.status(self.root)
+            self.assertEqual((cur.get("attended"), cur.get("topic"), cur.get("ship")), (True, "t0001", None))
+            self.assertFalse(lock.ship_active(self.root, "t0001"))
+            self.assertFalse(lock.agent_ok(self.root, "t0001"))
+            self.hrd("lock", "release", "--cmd", cmd, "--token", out["token"])
+        out, _ = self.hrd("lock", "acquire", "--cmd", "write", "--ship", "--attended", "--topic", "t0001")
+        self.assertEqual((out["ship"], out["attended"]), (True, True))
+        self.hrd("lock", "unlock")
+        out, _ = self.hrd("lock", "acquire", "--cmd", "write")  # default in-session auto: no mark
+        self.assertEqual((out["ship"], out["topic"], out["attended"]), (False, None, False))
+
     def test_pass_belongs_to_the_lock_that_wrote_it(self):
         tok = lock.acquire(self.root, "write", ship=True, topic="t0001")
         lock.write_pass(self.root, tok, "t0001", 5, "a" * 40)
@@ -1007,7 +1024,7 @@ class SettingsTests(RepoCase):
         self.assertEqual(len(self.hrd("config-check")[0]["settings_warnings"]), 2)  # never remembered
 
     def test_version(self):
-        self.assertEqual(self.hrd("version")[0]["version"], "0.24.0")
+        self.assertEqual(self.hrd("version")[0]["version"], "0.24.1")
 
 
 if __name__ == "__main__":
