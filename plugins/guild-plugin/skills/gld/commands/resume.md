@@ -18,11 +18,6 @@ Continue an in-progress Issue from where it left off. Guild's state lives in Git
    ```bash
    gh issue view $1 --json url --jq .url
    ```
-1a. **Refuse the other Guild channel's Issue** — same rule as `dev.md` Phase 0 step 1a: <!-- promote: other; rename-exception: other-channel label guard -->
-   ```bash
-   gh issue view $1 --json labels --jq '[.labels[].name | select(startswith("gx:"))] | join(",")'  # promote: other; rename-exception: other-channel label guard
-   ```
-   Non-empty → `FAIL: Issue #$1 carries the other Guild channel's label(s) <list> — use /gldx.` Stop; change no label, post no comment. <!-- promote: other; rename-exception: other-channel label guard -->
 2. Confirm Guild is initialized:
    ```bash
    ls .claude/guild/harness.json

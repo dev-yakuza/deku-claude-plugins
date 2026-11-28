@@ -11,12 +11,7 @@ Route to the appropriate command based on `$0`. Read `<<SKILL_DIR>>/commands/$0.
 
 ## Command Routing
 
-- **Channel guard — before routing any command except `channel` and `help`** (one repository uses one Guild channel at a time, `gldx` or `gld`): run this ONE Bash call in the repository (read only, inside the sandbox is fine): <!-- promote: other -->
-  ```bash
-  python3 -I <<SKILL_DIR>>/engine/engine.py channel show
-  ```
-  Exit 0 → route as below. **Exit 4 → do not route**: show the human its `refused:` line as it is (the active channel is the other one — use that channel's command, or switch with `/gld channel <channel>`; or both channels are set up and none is chosen) and stop. Any other exit → stop and show the output (the guard did not answer). The engine's own write commands refuse the same way at their entry.
-- Valid commands: `init`, `plan`, `dev`, `analyze`, `design`, `implement`, `debug`, `refactor`, `test`, `qa`, `review`, `audit`, `evolve`, `sprint`, `rollback`, `ask`, `onboard`, `monitoring`, `update`, `contribute`, `config`, `resume`, `status`, `channel`, `help`
+- Valid commands: `init`, `plan`, `dev`, `analyze`, `design`, `implement`, `debug`, `refactor`, `test`, `qa`, `review`, `audit`, `evolve`, `sprint`, `rollback`, `ask`, `onboard`, `monitoring`, `update`, `contribute`, `config`, `resume`, `status`, `help`
 - `dev`, `resume` and `status` run the **engine** (stage 1; stage 2 adds the leader; stage 3 adds issue types and risk handling): their command files point to `commands/engine/<command>.md` (the engine CLI contract is `engine/gxengine/cli.py`). A stop is answered in the same conversation through the resume flow (`commands/engine/dev.md` section 3) — in stage 2 with the leader's recommendation shown first; a `needs_leader` stop (exit 11) is resumed without an answer.
 - `sprint run` runs the **engine's supervisor** (stage 4): `commands/sprint/run.md` asks the human, `engine.py sprint …` (`commands/engine/sprint.md`) does the rest. Every member is the same engine run as `dev`, unattended.
 - `batch` is **refused** in this edition: read `<<SKILL_DIR>>/commands/batch.md` and report its one line (use `/gld sprint run`).

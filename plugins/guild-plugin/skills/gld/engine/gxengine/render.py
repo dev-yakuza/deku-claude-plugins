@@ -46,9 +46,10 @@ as the repository — it reads `<dir>/.claude/guild/config.json` and imports
 `<dir>/.claude/guild/gates/scripts/local/*.py`, and runs git with that repository's
 own config. A role that could create a repository with those files in its temp dir would
 run code outside the sandbox. Verified against srt 0.0.83: the denies refuse `git init`,
-a gitfile, a symlink and a rename onto `.git` / `.claude` (tests/test_render.py). The cost:
-a test suite that runs `git init` in its temp dir is red inside the sandbox (the base-green
-check shows it; §7.10).
+a gitfile, a symlink and a rename onto `.git` / `.claude` (tests/test_render.py). One exception
+(1.0.1, RUN_TMP_GIT_FREE): a RUN — srt, no hook, no gate — may make `.git` in its own temp dir, so a
+test suite's `git init` there is green; the engine removes those repositories when the run ends
+(runner.drop_tmp_repositories), before any role session could point the gate at one.
 
 Everything that could weaken the boundary is refused with RenderError (fail-closed):
 unsafe or non-canonical paths, a write root that contains a protected path, cache env
@@ -173,6 +174,13 @@ GIT_COMMON_DENY = ("hooks", "config", "info", "objects/info/alternates", "object
 GIT_OWN_DENY = ("commondir", "gitdir", "config.worktree")
 NESTED_DENY = (".claude", ".git")
 """Denied (write) anywhere under a write-allowed root — see the module docstring."""
+RUN_TMP_GIT_FREE = ("{issue_tmp}/**/.git",)
+"""1.0.1 (git-in-tmp, jli #224): the deny a RUN (srt, a repository command) does not get. Of the Issue temp area a
+run may write only its own TMPDIR (`{run_tmp}`, engine-made, outside every tree, no repository), so this is the
+deny that refused a test suite's `git init` in its TMPDIR. The trees keep theirs (`{worktree}/.git`,
+`{worktree}/**/.git`), so do the checkout's git dir, the cache and the sandbox's own /tmp/claude; `.claude` stays
+denied everywhere; role sessions (the PreToolUse gate runs there) keep the full list. What a run made is removed
+when it ends (runner.drop_tmp_repositories) — no repository of a run reaches a later role session's gate."""
 
 SANDBOX_OWN_TMP = ("/tmp/claude*", "/private/tmp/claude*")
 """Folders the sandbox itself keeps writable whatever allowWrite says: srt gives every
@@ -683,7 +691,7 @@ def _srt_template(exceptions=None):
             "denyRead": list(fs["denyRead"]),
             "allowRead": ["{plugin_root}"],
             "allowWrite": list(fs["allowWrite"]),
-            "denyWrite": [named.get(x, x) for x in fs["denyWrite"]],
+            "denyWrite": [named.get(x, x) for x in fs["denyWrite"] if x not in RUN_TMP_GIT_FREE],
         },
     }
     if len([x for x in out["filesystem"]["denyWrite"] if x.startswith("{worktree_dirs}/")]) != len(named):

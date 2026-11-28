@@ -156,7 +156,7 @@ class CommandText(unittest.TestCase):
 
 P = cc.FLUTTER_PATH_PREFIX
 FLUTTER = {
-    ".claude/guild/config.json": stable(  # promote: literal
+    ".claude/guild/config.json": stable(
         {"test": ["flutter test --fail-fast", "scripts/verify.sh r.json"], "lint": ["flutter analyze", "npx cspell '**'"], "typecheck": None,
          "build": ["flutter build macos", "flutter build windows"], "e2e": "flutter test integration_test -d macos", "vrt": None},
         visual={"baselines": ["test/**/goldens/**"], "tests": [], "config_files": ["dart_test.yaml", "has space/x"]},
@@ -284,7 +284,7 @@ class BuildFlutter(unittest.TestCase):
         self.assertNotIn(cc.SQLITE_HOOK_CACHE + "/**", [e["copy"] for e in cfg["worktree_prepare"]])
 
     def test_gradle_hosts_for_android_builds(self):
-        cfg, _, _ = convert(dict(FLUTTER, **{".claude/guild/config.json": stable({"build": "flutter build apk"})}))  # promote: literal
+        cfg, _, _ = convert(dict(FLUTTER, **{".claude/guild/config.json": stable({"build": "flutter build apk"})}))
         self.assertIn("downloads.gradle.org", cfg["registry_hosts"])
 
     def test_role_output_candidates(self):
@@ -298,7 +298,7 @@ class BuildFlutter(unittest.TestCase):
 
 class BuildNode(unittest.TestCase):
     FILES = {
-        ".claude/guild/config.json": stable({"test": "pnpm exec turbo run test", "lint": "pnpm lint", "e2e": ["pnpm build:e2e", "pnpm test:e2e"]}),  # promote: literal
+        ".claude/guild/config.json": stable({"test": "pnpm exec turbo run test", "lint": "pnpm lint", "e2e": ["pnpm build:e2e", "pnpm test:e2e"]}),
         "pnpm-lock.yaml": "", "package.json": "{}", "turbo.json": "{}",
         ".github/workflows/ci.yml": (
             "on:\n  pull_request:\njobs:\n  ci:\n    timeout-minutes: 25\n    env:\n      TURBO_TELEMETRY_DISABLED: \"1\"\n    steps:\n"
@@ -660,11 +660,11 @@ class CommandLine(unittest.TestCase):
 
     def test_refuses_the_stable_folder_and_git_data(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for bad in (".claude/guild", ".claude/guild/sub", ".git/x"):  # promote: literal
+            for bad in (".claude/guild", ".claude/guild/sub", ".git/x"):
                 with self.assertRaises(SystemExit, msg=bad):
                     cc.refuse_unsafe_out(tmp, os.path.join(tmp, bad))
             own = os.path.join(tmp, ".claude", "guild")                            # this channel's settings folder
-            if own == os.path.join(tmp, ".claude", "guild"):  # promote: literal — the stable channel: the 0.98.x folder itself
+            if own == os.path.join(tmp, ".claude", "guild"):
                 with self.assertRaises(SystemExit):
                     cc.refuse_unsafe_out(tmp, own)
             else:
@@ -673,8 +673,8 @@ class CommandLine(unittest.TestCase):
     def test_dry_run_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = os.path.join(tmp, "repo")
-            os.makedirs(os.path.join(repo, ".claude", "guild"))  # promote: literal
-            with open(os.path.join(repo, ".claude", "guild", "config.json"), "w", encoding="utf-8") as f:  # promote: literal
+            os.makedirs(os.path.join(repo, ".claude", "guild"))
+            with open(os.path.join(repo, ".claude", "guild", "config.json"), "w", encoding="utf-8") as f:
                 f.write(stable({"test": "make test"}))
             out = os.path.join(tmp, "out")
             import contextlib, io
@@ -686,7 +686,7 @@ class CommandLine(unittest.TestCase):
 
 class FromGitRevision(unittest.TestCase):
     def test_ignored_generated_files_of_the_main_checkout_are_seen(self):
-        files = {".claude/guild/config.json": stable({"test": "flutter test"}), "pubspec.yaml": "dependencies:\n  flutter:\n    sdk: flutter\n",  # promote: literal
+        files = {".claude/guild/config.json": stable({"test": "flutter test"}), "pubspec.yaml": "dependencies:\n  flutter:\n    sdk: flutter\n",
                  "pubspec.lock": "packages:\n  sqlite3:\n    dependency: transitive\n", ".gitignore": ".dart_tool/\n"}
         with tempfile.TemporaryDirectory() as tmp:
             repo = GitRepo.create(tmp, files=files, with_remote=False)
@@ -696,8 +696,8 @@ class FromGitRevision(unittest.TestCase):
 
     def test_reads_the_revision_blobs_not_the_working_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = GitRepo.create(tmp, files={".claude/guild/config.json": stable({"test": "make base"}), "Makefile": "test:\n"}, with_remote=False)  # promote: literal
-            repo.write(".claude/guild/config.json", stable({"test": "make dirty"}))            # uncommitted edit  # promote: literal
+            repo = GitRepo.create(tmp, files={".claude/guild/config.json": stable({"test": "make base"}), "Makefile": "test:\n"}, with_remote=False)
+            repo.write(".claude/guild/config.json", stable({"test": "make dirty"}))            # uncommitted edit
             repo.write("android/key.properties", "x=1\n")                                       # untracked credential
             src = cc.GitSource(repo.path, "main")
             cfg, _, _ = cc.build(src, host_os="darwin", now=NOW)
@@ -1185,7 +1185,7 @@ PY_NEW = {
     ".github/workflows/ci.yml": "on: [push]\njobs:\n  t:\n    steps:\n      - name: Tests\n        run: python -m pytest -q\n"
                                 "      - run: ruff check .\n      - run: ./deploy.sh ${{ secrets.TOKEN }}\n",
 }
-FLUTTER_NEW = {k: v for k, v in FLUTTER.items() if k != ".claude/guild/config.json"}  # promote: literal
+FLUTTER_NEW = {k: v for k, v in FLUTTER.items() if k != ".claude/guild/config.json"}
 
 
 def init_draft(files, decisions=None, exists=lambda p: True, host_os="darwin"):
@@ -1212,12 +1212,12 @@ class InitWithStableSettings(unittest.TestCase):
         self.same(FLUTTER)
         self.same(FLUTTER3)
         self.same(dict(FLUTTER3, **{".github/workflows/q2.yml": "on: [pull_request]\njobs:\n  a:\n    steps:\n      - run: pnpm lint\n"}))
-        self.same({".claude/guild/config.json": stable({"test": "pnpm test", "lint": ["pnpm lint", "pnpm cspell"]}),  # promote: literal
+        self.same({".claude/guild/config.json": stable({"test": "pnpm test", "lint": ["pnpm lint", "pnpm cspell"]}),
                    "package.json": '{"scripts": {"typecheck": "tsc"}}', "pnpm-lock.yaml": "", "turbo.json": "{}", "a.test.ts": ""})
 
     def test_every_command_names_its_source(self):
         d = init_draft(FLUTTER)["config"]["commands"]
-        self.assertTrue(d["test"]["description"].startswith("stable-config: .claude/guild/config.json:"), d["test"])  # promote: literal
+        self.assertTrue(d["test"]["description"].startswith("stable-config: .claude/guild/config.json:"), d["test"])
         for name, e in d.items():
             if "cmd" in e:
                 self.assertIn(e["description"].split(":")[0], ("stable-config", "ci", "lefthook", "manifest", "human"), name)
@@ -1325,7 +1325,7 @@ class InitWithoutStableSettings(unittest.TestCase):
 
     def test_an_unreadable_stable_config_still_stops(self):
         with self.assertRaises(SystemExit):
-            init_draft({".claude/guild/config.json": "{"})  # promote: literal
+            init_draft({".claude/guild/config.json": "{"})
 
     def test_ti6_nothing_to_ask(self):
         """Without a condition only the two questions every draft has (A15, 2026-11-26), both optional: a rule line a

@@ -110,7 +110,7 @@ class WithWorld(unittest.TestCase):
         self.assertIn("no engine state", out)
 
     def test_detached_dev_writes_rc_and_log(self):
-        self.w.set_gh(W.gh_rules(labels=["gx:qa"]))  # promote: other
+        self.w.set_gh(W.gh_rules(issue_state="CLOSED"))         # refused at once: the Issue is not open
         rc, out = self.cli("dev", *self.common(), "--checkout", self.w.repo.path)
         self.assertEqual(rc, cli.EXIT_OK, out)
         self.assertIn("log: ", out)

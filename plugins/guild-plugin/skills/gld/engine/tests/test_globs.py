@@ -84,7 +84,7 @@ class ControlFiles(unittest.TestCase):
     def test_control_patterns(self):
         for p in (".claude/settings.json", ".claude/agents/developer.md", "CLAUDE.md", "a/b/CLAUDE.md",
                   "x/CLAUDE.local.md", "AGENTS.md", "pkg/AGENTS.md", "docs/specs/42/procedure.yaml",
-                  ".claude/guild/gates/findings.json"):  # promote: literal; rename-exception: a 0.98.7 gate record is a control file too
+                  ".claude/guild/gates/findings.json"):
             with self.subTest(p=p):
                 self.assertTrue(G.is_control_file(p, 42))
         for p in ("README.md", "docs/specs/43/procedure.yaml", "docs/specs/42/design.md",

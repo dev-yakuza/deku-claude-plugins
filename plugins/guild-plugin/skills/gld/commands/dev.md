@@ -25,12 +25,6 @@
    ```
    Empty/error → `FAIL: Issue #$1 does not exist`. URL contains `/pull/` → `FAIL: #$1 is a Pull Request, not an Issue`. Stop on either.
 
-1a. **Refuse the other Guild channel's Issue** (its own Bash call; `guild-plugin` shares repositories with the other channel `guild-exp`, and a stage label with that channel's prefix means it owns the Issue): <!-- promote: other; rename-exception: other-channel label guard -->
-   ```bash
-   gh issue view $1 --json labels --jq '[.labels[].name | select(startswith("gx:"))] | join(",")'  # promote: other; rename-exception: other-channel label guard
-   ```
-   Non-empty (any `gx:<stage>` label — `gx:analyze`, `gx:execute`, `gx:done`, `gx:needs-human`, …) → `FAIL: Issue #$1 carries the other Guild channel's label(s) <list> — use /gldx. guild-plugin only works Issues labeled guild:*.` Stop. Add or remove **no** label and post **no** comment. (`/gld resume` applies the same refusal.) <!-- promote: other; rename-exception: other-channel label guard -->
-
 2. **Confirm Guild is initialized** (its own Bash call):
    ```bash
    ls .claude/guild/harness.json

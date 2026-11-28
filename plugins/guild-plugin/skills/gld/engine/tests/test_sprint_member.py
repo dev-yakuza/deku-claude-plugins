@@ -398,7 +398,7 @@ class SprintLock(unittest.TestCase):
         self.assertEqual(lifecycle.sprint_lock_holder(other)["issue"], 700)
         lifecycle.acquire_sprint_lock(pathsmod.SprintPaths(self.home, "acme/else", 700))
         issue = pathsmod.EnginePaths(self.home, "acme/app", 42)
-        self.assertIsNone(lifecycle.lock_holder(issue), "the engines' repository lock is free (a human may dev / resume)")
+        self.assertIsNone(lifecycle.lock_holder(issue), "no Issue lock is held by the supervisor (a human may dev / resume)")
         lifecycle.release_sprint_lock(self.sp)
         self.assertIsNone(lifecycle.sprint_lock_holder(self.sp))
         lifecycle.acquire_sprint_lock(other)

@@ -6,14 +6,12 @@
     python3 -I <plugin>/skills/gld/engine/engine.py status --repo owner/name --issue N [--json] [--wait SECONDS]
     python3 -I <plugin>/skills/gld/engine/engine.py owned  --repo owner/name --issue N [--json]     (readiness T1 P5)
     python3 -I <plugin>/skills/gld/engine/engine.py taken  --repo owner/name [--json]               (readiness T1 P7)
-    python3 -I <plugin>/skills/gld/engine/engine.py channel show [--checkout DIR] [--json]          (readiness T1 R4-14)
-    python3 -I <plugin>/skills/gld/engine/engine.py channel set <channel> --repo owner/name [--checkout DIR] [--dry-run] [--json]
     python3 -I <plugin>/skills/gld/engine/engine.py canary [--role-class work|judge] [--srt-only|--no-srt] [--config FILE] [--model M] [--effort E] [--max-usd X] [--budget-probe] [--json]
 
 `dev`/`resume` detach (lifecycle.spawn_detached) unless --foreground, print the engine
 log path and exit 0. `status` merges state.json, log.jsonl and the attempt folders
 (§4.3). Exit codes: 0 ok / detached, 2 usage, 3 lock held, 4 refused (self check,
-stable label, format mismatch), 10 stopped needs_human, 11 stopped needs_leader.
+format mismatch, a guard), 10 stopped needs_human, 11 stopped needs_leader.
 
 U18 choices (the P3-C report lists them):
   - `--checkout` (default: the current directory) names the main checkout; only `dev`
@@ -65,7 +63,7 @@ Stage 4 (stage-4 scope; the commands below are refused, exit 4, by an earlier st
     engine.py sprint stop   --repo O/N --tracker T
     engine.py init doctor|propose|answer|check|write --repo O/N [--checkout DIR] …
     engine.py init roles --repo O/N [--checkout DIR] [--json]          (readiness T2 R4-3: which role files init writes)
-    engine.py init migrate --repo O/N [--checkout DIR] [--apply] [--json]   (readiness T2 P4: a 0.98.x install → this channel)
+    engine.py init migrate --repo O/N [--checkout DIR] [--apply] [--json]   (readiness T2 P4: a 0.98.x install → the engine settings)
     engine.py base-check --repo O/N [--checkout DIR] [--sha SHA] [--config FILE] [--force] [--json]
     engine.py resume … --answer rerun --step S --allow-test-change PATH … --note-file F     (E9-2, H21)
 
@@ -90,10 +88,12 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 
-from . import (basecheck, canary, canaryrun, channel as channelmod, codes, defaults, driver, fsafe, github, gitops,
+from . import (basecheck, canary, canaryrun, channel as channelmod, codes, defaults, driver, features as featuresmod,
+               fsafe, github, gitops,
                incidents, initconfig, initharness, lifecycle, paths as pathsmod, repoconfig, retention, sprint as sprintmod,
                sprintdag, sprinttracker, store, testchange)
 
@@ -211,23 +211,7 @@ def build_parser():
     c.add_argument("--json", action="store_true")
     _stage4_parsers(sub)
     _retention_parsers(sub)
-    _channel_parsers(sub)
     return p
-
-
-def _channel_parsers(sub):
-    """Readiness T1 R4-14: one channel per repository — show the verdict (routing), set the active channel."""
-    ch = sub.add_parser("channel", help="the repository's active Guild channel").add_subparsers(
-        dest="action", required=True, parser_class=_Parser)
-    x = ch.add_parser("show", allow_abbrev=False, help="may this channel's commands run here? exit 0 yes, 4 no")
-    x.add_argument("--checkout", help="the checkout (default: the current directory)")
-    x.add_argument("--json", action="store_true")
-    x = ch.add_parser("set", allow_abbrev=False, help="make a channel the repository's active one")
-    x.add_argument("target", choices=channelmod.CHANNELS)
-    x.add_argument("--repo", required=True, type=_repo, help="owner/name")
-    x.add_argument("--checkout", help="the checkout (default: the current directory)")
-    x.add_argument("--dry-run", action="store_true", help="say what would change, write nothing")
-    x.add_argument("--json", action="store_true")
 
 
 def _retention_parsers(sub):
@@ -340,9 +324,11 @@ def status_report(paths, stage=None):
            "totals": None, "pr": None, "last_events": log[-10:], "leader_calls": [], "closed": None,
            "requests": [], "irreversible": None, "raised": [], "included_fixes": [], "followups": [],
            "security_findings": None, "notices": _notices(log),
-           "exists": state is not None}   # readiness T1 P5: this machine has engine records (a state.json) of the Issue
+           "exists": state is not None,   # readiness T1 P5: this machine has engine records (a state.json) of the Issue
+           "features": None}
     if state is None:
         return out
+    out["features"] = _base_features(state)
     soft = lifecycle.soft_budget_answered(paths)
     out["state"] = {"revision": state["revision"], "last_head": state["last_head"],
                     "branch": state.get("branch"), "worktree": (state.get("git") or {}).get("work_tree"),
@@ -376,6 +362,22 @@ def status_report(paths, stage=None):
                              "attempts": len(attempts), "on_fail_count": s.get("on_fail_count", 0),
                              "reason": s.get("reason")})
     return out
+
+
+def _base_features(state):
+    """The feature switches (features.py) of the settings this run uses — config.json at its base commit — or None
+    when that file cannot be read (a display only: the engine itself read and checked it at the start)."""
+    git = state.get("git") or {}
+    where, sha = git.get("common_dir") or git.get("main_checkout"), state.get("base_sha")
+    if not where or not sha or not os.path.isdir(where):
+        return None
+    try:
+        p = subprocess.run(["git", "--git-dir", where, "show", f"{sha}:{repoconfig.CONFIG_PATH}"]
+                           if git.get("common_dir") else ["git", "-C", where, "show", f"{sha}:{repoconfig.CONFIG_PATH}"],
+                           capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return featuresmod.from_text(p.stdout.decode("utf-8", "replace")) if p.returncode == 0 else None
 
 
 def _notices(log):
@@ -432,6 +434,8 @@ def _format_status(rep):
         lines.append(f"- engine finished, exit {rep['rc']}")
     for n in rep.get("notices") or ():
         lines.append(f"- notice: {n['note']}")
+    if rep.get("features") and not featuresmod.is_default(rep["features"]):
+        lines.append(f"- features: {featuresmod.describe(rep['features'])}")
     if rep["state"] is None:
         lines.append("- no engine state (not started)")
         refused = [e for e in rep["last_events"] if (e.get("data") or {}).get("refused")]
@@ -638,7 +642,7 @@ def _check_resume(args, paths, out, stage=None):
         return EXIT_REFUSED
     holder = lifecycle.lock_holder(paths)
     if holder is not None:
-        out.write(f"locked: an engine (pid {holder.get('pid')}, issue {holder.get('issue')}) is running\n")
+        out.write(lifecycle.locked_text(paths, holder.get("pid")) + "\n")
         return EXIT_LOCKED
     try:
         state = store.load_state(paths)
@@ -686,8 +690,9 @@ def _check_resume(args, paths, out, stage=None):
 def _detach(paths, argv_tail, environ, out):
     root = store._root(paths)
     fsafe.make_dirs(paths.issue_dir, root=root)
-    if lifecycle.lock_holder(paths) is not None:
-        out.write("locked: an engine is already running for this Issue or repository\n")
+    holder = lifecycle.lock_holder(paths)
+    if holder is not None:
+        out.write(lifecycle.locked_text(paths, holder.get("pid")) + "\n")
         return EXIT_LOCKED
     argv = lifecycle.engine_argv(_plugin_root(), argv_tail + ["--foreground"])
     pid = lifecycle.spawn_detached(argv, paths.engine_log, paths.engine_rc, env=environ, cwd=os.getcwd())
@@ -1054,15 +1059,15 @@ def _records(args, environ, out, units=None):
     return EXIT_OK
 
 
-# --- readiness T1 R4-14: one channel per repository ---------------------------------------------------------------
+# --- the two-channel era's file (single name since 11-28) -----------------------------------------------------------
 
 WRITE_COMMANDS = ("dev", "resume", "sprint", "init", "base-check")
-"""The engine commands that act on a repository: refused at their entry when the repository's active channel is the
-other one (sprint: `run` only — status / report / check read, stop only stops)."""
+"""The engine commands that act on a repository: they say one line when the repository's `.claude/guild-channel`
+still names the retired development channel (sprint: `run` only). Nothing is refused (readiness R4-14 ended)."""
 
 
 def _entry_checkout(args, environ):
-    """The checkout a write command acts on, or None (nothing to check)."""
+    """The checkout a write command acts on, or None (nothing to look at)."""
     if args.command == "sprint":
         return args.checkout if args.action == "run" else None
     if args.command == "resume":
@@ -1074,31 +1079,16 @@ def _entry_checkout(args, environ):
     return getattr(args, "checkout", None) or os.getcwd()
 
 
-def _channel_entry(args, environ, out):
-    """None, or EXIT_REFUSED after saying why (the repository's active channel is not this one)."""
+def _legacy_channel_notice(args, environ, err=None):
+    """`notice: …` on stderr (stdout may be JSON) when a write command's checkout keeps a `.claude/guild-channel` that
+    names the retired development channel."""
     if args.command not in WRITE_COMMANDS:
         return None
     checkout = _entry_checkout(args, environ)
-    problem = channelmod.entry_problem(os.path.realpath(checkout), environ) if checkout else None
-    if problem:
-        out.write(f"refused: {problem}\n")
-        return EXIT_REFUSED
-    return None
-
-
-def _channel(args, environ, out):
-    checkout = os.path.realpath(args.checkout or os.getcwd())
-    if args.action == "show":
-        v = channelmod.verdict(checkout, environ)
-        out.write(channelmod.show_json(v) if args.json else channelmod.format_show(v))
-        return EXIT_OK if v["allowed"] else EXIT_REFUSED
-    try:
-        rep = channelmod.switch(args.target, args.repo, checkout, environ, _plugin_root(), dry_run=args.dry_run)
-    except channelmod.ChannelError as e:
-        out.write(f"refused: {e}\n")
-        return EXIT_REFUSED
-    out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n" if args.json else channelmod.format_switch(rep))
-    return EXIT_REFUSED if rep["refused"] else EXIT_OK
+    note = channelmod.legacy_notice(os.path.realpath(checkout), environ) if checkout else None
+    if note:
+        (err or sys.stderr).write(f"notice: {note}\n")
+    return note
 
 
 def main(argv=None, environ=None, out=None, units=None, stage=None):
@@ -1111,11 +1101,7 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
     except SystemExit as e:
         return EXIT_USAGE if e.code not in (0, None) else EXIT_OK
     try:
-        refused = _channel_entry(args, environ, out)
-        if refused is not None:
-            return refused
-        if args.command == "channel":
-            return _channel(args, environ, out)
+        _legacy_channel_notice(args, environ)
         if args.command == "status":
             return _status(args, environ, out, stage)
         if args.command == "owned":

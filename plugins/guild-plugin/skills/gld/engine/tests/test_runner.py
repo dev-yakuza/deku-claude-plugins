@@ -730,6 +730,32 @@ class HeavyRuns(Base):
         th.join(60)
         self.assertEqual([e["ok"] for e in out[0]], [True])
 
+    def test_t4_a_sync_copy_waits_too(self):
+        """1.0.1 T4 (repo-lock §2 #4): another engine of the same repository may be running a command over the same
+        cache folder — a `sync` mirror waits for the heavy-run lock, then copies; the waits add up in one queue."""
+        src = self.root + "/sdk-src"
+        os.makedirs(src + "/bin")
+        with open(src + "/bin/tool", "w") as f:
+            f.write("tool\n")
+        raw = json.loads(json.dumps(CONFIG))
+        raw["toolchain_prepare"] = [{"name": "sdk", "sync": {"from": [src], "to": "sdk"}}]
+        queue = runner.HeavyQueue(self.lock)
+        p = self.hold()
+        out = []
+        with mock.patch.object(repoconfig, "TEMP_AREAS", ()):          # the source lies under /tmp in a test
+            th = threading.Thread(target=lambda: out.append(runner.toolchain_prepare(
+                self.ctx, repoconfig.RepoConfig(raw), self.base_env, SRT, paths=self.paths("prep"),
+                attempt_dir=self.attempt_dir("prep"), step_id="prep", attempt=1, issue=ISSUE, heavy_lock=queue)))
+            th.start()
+            time.sleep(1.0)
+            self.assertTrue(th.is_alive(), "the copy must not start while the other engine holds the lock")
+            self.assertFalse(os.path.exists(os.path.join(self.cache, "sdk", "bin", "tool")))
+            self.end(p)
+            th.join(60)
+        self.assertEqual([(e["kind"], e["ok"]) for e in out[0]], [("sync", True)])
+        self.assertTrue(os.path.isfile(os.path.join(self.cache, "sdk", "bin", "tool")))
+        self.assertGreater(queue.waited, 0.8)
+
 
 class Judgment(unittest.TestCase):
     def test_outcome_precedence(self):

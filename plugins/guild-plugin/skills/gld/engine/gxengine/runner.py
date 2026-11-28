@@ -473,7 +473,47 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
         finally:
             if created:
                 shutil.rmtree(srt_tmp, ignore_errors=True)
+            drop_tmp_repositories(inp.paths["run_tmp"], inp.paths["git_common_dir"])
     return RunResult(rc, timed_out, os.path.join(attempt_dir, log_name), round(secs, 3))
+
+
+def drop_tmp_repositories(run_tmp, git_common_dir):
+    """1.0.1 (git-in-tmp): a run may make git repositories in its TMPDIR (a test suite's `git init`) — the run
+    boundary no longer denies `**/.git` there. None of them may outlive the run: the out-of-sandbox PreToolUse
+    gate of a LATER role session would run git with such a repository's own config (render module docstring).
+    Removes every `.git` under `run_tmp` (engine side, never through a link) except the gitfile of an engine-made
+    temporary tree (`gitdir: <git_common_dir>/worktrees/…`). → the removed paths."""
+    admin = os.path.join(os.path.realpath(git_common_dir), "worktrees") + os.sep
+    gone = []
+    try:
+        top = os.path.realpath(run_tmp)
+    except OSError:
+        return gone
+    for dirpath, dirnames, filenames in os.walk(top, topdown=True, followlinks=False):
+        if ".git" not in dirnames and ".git" not in filenames:
+            continue
+        path = os.path.join(dirpath, ".git")
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    line = f.read(4096).strip()
+            except OSError:
+                line = ""
+            if line.startswith("gitdir: ") and os.path.realpath(
+                    os.path.join(dirpath, line[len("gitdir: "):])).startswith(admin):
+                continue                         # an engine-made temporary tree: gitops removes it
+        try:
+            if stat.S_ISDIR(st.st_mode):
+                dirnames.remove(".git")
+            _remove_entry(path)
+            gone.append(path)
+        except OSError:
+            pass
+    return gone
 
 
 _PLUGIN_ARG = re.compile(r"\A(--[a-z]+(-[a-z]+)*|[A-Za-z0-9][A-Za-z0-9,._-]*)\Z")
@@ -1060,10 +1100,13 @@ def toolchain_prepare(ctx, config, base_env, srt_bin, *, paths, attempt_dir, ste
     triggers the prepare), logs `prepare-<name>.log` in `attempt_dir`; the Issue worktree must
     stay clean and HEAD unmoved. Each result = {"name", "kind": "sync"|"cmd", "ok", "rc",
     "timed_out", "note"}. Raises RunnerError when an entry cannot be carried out as specified.
-    `heavy_lock` (stage 4, H22): the flock every `cmd` entry waits for (a `sync` copy does not).
+    `heavy_lock` (stage 4, H22): the flock every entry waits for — a `cmd` for its run, a `sync` for its copy
+    (1.0.1: another engine of the same repository may be running a command over the same cache folder; an
+    unchanged copy only counts `same`, so the hold is short).
     """
     cfg = _repo_config(config)
     raw = _raw_config(config)
+    queue = HeavyQueue.of(heavy_lock)
     out = []
     for e in cfg.toolchain_prepare():
         if e["sync"] is not None:
@@ -1072,7 +1115,8 @@ def toolchain_prepare(ctx, config, base_env, srt_bin, *, paths, attempt_dir, ste
                 out.append({"name": e["name"], "kind": "sync", "ok": False, "rc": None, "timed_out": False,
                             "note": "no source folder exists: " + ", ".join(e["sync"]["from"])})
                 break
-            stats = sync_tree(src, paths["cache"], e["sync"]["to"], _engine_home(paths))
+            with (queue.hold() if queue is not None else contextlib.nullcontext()):
+                stats = sync_tree(src, paths["cache"], e["sync"]["to"], _engine_home(paths))
             out.append({"name": e["name"], "kind": "sync", "ok": True, "rc": 0, "timed_out": False,
                         "note": f"{src} → {{cache}}/{e['sync']['to']}: " +
                                 ", ".join(f"{k} {v}" for k, v in stats.items())})
@@ -1080,7 +1124,7 @@ def toolchain_prepare(ctx, config, base_env, srt_bin, *, paths, attempt_dir, ste
         head, tree = _head(ctx), _tree(ctx)
         inp = _run_input(raw, step_id, attempt, issue, _with_dirs(paths, ctx), e["cmd"], e["timeout_s"])
         r = run_named(inp, attempt_dir, base_env, srt_bin, e["timeout_s"], log_name=f"prepare-{e['name']}.log",
-                      srt_name=f"srt-prepare-{e['name']}.json", label=f"prepare-{e['name']}", heavy_lock=heavy_lock)
+                      srt_name=f"srt-prepare-{e['name']}.json", label=f"prepare-{e['name']}", heavy_lock=queue)
         after, moved = _tree(ctx), _head(ctx) != head
         ok = r.green and after["clean"] == tree["clean"] and not moved
         note = "" if ok else ("the worktree changed" if r.green else "red")

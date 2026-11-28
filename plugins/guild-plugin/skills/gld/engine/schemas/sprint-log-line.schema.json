@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "gld/sprint-log-line",
   "title": "One line of a sprint's log.jsonl (stage-4 scope §2.0)",
-  "description": "Append only, engine-local. Codes and numbers; `note` is for humans and never branched on. `data`: base-check {sha, ok, red, flaky}; member-start {base, draft, resumed, rerun}; member-end / member-blocked {rc, cost_usd (what this run's child engines of the member spent: its state.json totals.cost_usd after minus before; null when none ran — never the Issue's total, so runs add up), pr, stop_reason, stop_detail, log_code}; wait {for: window|quota|repo-lock, until}; sprint-end {counts}. VB7 (collect.py) reads sprint-start, member-end, member-blocked, halt, sprint-end.",
+  "description": "Append only, engine-local. Codes and numbers; `note` is for humans and never branched on. `data`: base-check {sha, ok, red, flaky}; member-start {base, draft, resumed, rerun}; member-end / member-blocked {rc, cost_usd (what this run's child engines of the member spent: its state.json totals.cost_usd after minus before; null when none ran — never the Issue's total, so runs add up), pr, stop_reason, stop_detail, log_code}; wait {for: window|quota|issue-lock (repo-lock: before 1.0.1), until, pid (issue-lock: the holder)}; sprint-end {counts}. VB7 (collect.py) reads sprint-start, member-end, member-blocked, halt, sprint-end.",
   "type": "object",
   "additionalProperties": false,
   "required": [

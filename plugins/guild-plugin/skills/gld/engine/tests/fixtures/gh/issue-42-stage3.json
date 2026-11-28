@@ -54,26 +54,6 @@
     {
       "args": [
         "api",
-        "repos/acme/app/issues?labels=gx%3Afollowup&state=open&sort=updated&direction=desc&per_page=30"
-      ],
-      "json": [
-        {
-          "number": 81,
-          "title": "Stable follow-up",
-          "state": "open",
-          "labels": [
-            {
-              "name": "type:bug"
-            }
-          ],
-          "body": "y",
-          "updated_at": "2026-11-24T01:02:03Z"
-        }
-      ]
-    },
-    {
-      "args": [
-        "api",
         "repos/acme/app/issues?labels=guild%3Afollowup&state=all&per_page=100",
         "--paginate"
       ],

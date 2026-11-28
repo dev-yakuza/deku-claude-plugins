@@ -5,7 +5,9 @@
     `sandbox.excludedCommands` pattern or one `dangerouslyDisableSandbox` call (F4). The
     conversation only tails engine.log.
   - Issue lock = pid + start time. A live lock refuses dev/resume; a dead pid's lock is
-    released automatically. One `/gld dev` per repository at a time (§7.3, Q12).
+    released automatically. Engines of other Issues of the same repository run at the same
+    time (1.0.1 — the repository lock is gone; shared git writes take gitops.shared_git, heavy
+    commands the machine's heavy-run lock).
   - needs_human → record the state and EXIT. `/gld resume` starts a new engine.
   - `dev` with an existing state goes the resume way (no branch/worktree re-creation, I10).
   - resume: show the waiting reason and the §6.3 answers allowed for it (the human sits in
@@ -15,7 +17,6 @@
 Engine-local files of one Issue (all under the engine home `$GLD_ENGINE_HOME`, default
 `~/.gld`, never under `/tmp/claude-<uid>` — §7.3, F4; `paths.py` is the layout):
 
-    <home>/records/<owner>/<repo>/repo.lock             repository lock (this module)
     <home>/records/<owner>/<repo>/<N>/lock              Issue lock (this module)
     <home>/records/<owner>/<repo>/<N>/state.json        log.jsonl  engine.log  engine.rc
     <home>/records/<owner>/<repo>/<N>/leader-decision.md   answers given at resume (this module)
@@ -62,11 +63,10 @@ import subprocess
 import sys
 import time
 
-from . import codes, defaults, fsafe, statemachine, store
+from . import codes, defaults, fsafe, paths as pathsmod, statemachine, store
 
 LOCK_FORMAT = 1
 LOCK_CORRUPT_GRACE_S = 60
-REPO_LOCK_NAME = "repo.lock"
 LEADER_DECISION_FILE = "leader-decision.md"
 NO_DECISION_TEXT = "No leader decision has been made for this Issue.\n"
 
@@ -81,13 +81,14 @@ MECHANICAL_ANSWERS = (A.RERUN.value, A.ESCALATE.value)
 
 
 class LockHeld(Exception):
-    """A live engine holds the Issue (or repository) lock. `.pid`, `.started`."""
+    """A live engine holds the Issue lock. `.pid`, `.started`."""
 
     def __init__(self, path, pid=None, started=None, issue=None, why="held by a live engine"):
         self.path = path
         self.pid = pid
         self.started = started
         self.issue = issue
+        self.why = why
         super().__init__(f"{path}: {why} (pid {pid}, started {started}, issue {issue})")
 
 
@@ -128,10 +129,6 @@ def is_alive(pid, started):
 
 
 # --- locks -------------------------------------------------------------------------
-
-def repo_lock_path(paths):
-    return os.path.join(paths.records, paths.owner, paths.name, REPO_LOCK_NAME)
-
 
 def _read_lock(path):
     """(info dict or None, mtime). Raises fsafe.UnsafePath for a link / non-regular file."""
@@ -193,8 +190,9 @@ def _take(path, info, root, released):
 def acquire_lock(paths):
     """Create the lock (pid + process start time) or raise LockHeld; release dead-pid locks.
 
-    Takes the repository lock first (one engine per repository, §7.3 Q12), then the Issue
-    lock. Returns {"pid", "started", "released": [dead locks removed]}.
+    Only the Issue lock (1.0.1): other Issues of the repository may run at the same time. A
+    `repo.lock` an older engine left (or still holds) is never read. Returns {"pid", "started",
+    "released": [dead locks removed]}.
     """
     pid = os.getpid()
     started = process_start(pid)
@@ -204,12 +202,7 @@ def acquire_lock(paths):
             "at": store.now_ts()}
     root = store._root(paths)
     released = []
-    _take(repo_lock_path(paths), info, root, released)
-    try:
-        _take(paths.lock, info, root, released)
-    except BaseException:
-        _drop(repo_lock_path(paths), pid)
-        raise
+    _take(paths.lock, info, root, released)
     return {"pid": pid, "started": started, "released": released}
 
 
@@ -228,16 +221,14 @@ def _drop(path, pid):
 
 
 def release_lock(paths, pid=None):
-    """Remove the Issue lock and the repository lock when this process (or `pid`) holds them."""
+    """Remove the Issue lock when this process (or `pid`) holds it."""
     pid = os.getpid() if pid is None else pid
-    a = _drop(paths.lock, pid)
-    b = _drop(repo_lock_path(paths), pid)
-    return a or b
+    return _drop(paths.lock, pid)
 
 
 def lock_holder(paths):
-    """The live holder {pid, started, issue, path} of the Issue or repository lock, else None."""
-    return _live_holder((paths.lock, repo_lock_path(paths)))
+    """The live holder {pid, started, issue, path} of the Issue lock, else None (its `issue` is always this one)."""
+    return _live_holder((paths.lock,))
 
 
 def _live_holder(lock_paths):
@@ -253,10 +244,26 @@ def _live_holder(lock_paths):
     return None
 
 
+def locked_text(paths, pid):
+    """The `locked:` line a human sees when another engine holds this Issue (1.0.1, repo-lock §5). A sprint member's
+    engine (its state names the sprint, and that sprint's supervisor is alive) is named as the sprint's."""
+    head = f"locked: another engine is developing #{paths.issue} (pid {pid})"
+    try:
+        sprint = (store.load_state(paths) or {}).get("sprint")
+        if isinstance(sprint, bool) or not isinstance(sprint, int) or sprint_lock_holder(
+                pathsmod.SprintPaths(paths.engine_home, paths.repo, sprint)) is None:
+            sprint = None
+    except (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath, OSError, ValueError):
+        sprint = None
+    if sprint is not None:
+        return f"{head} — sprint #{sprint} is running it (/gld sprint status {sprint})"
+    return f"{head} — wait for it to stop (/gld status {paths.issue})"
+
+
 def acquire_sprint_lock(sp):
     """Stage 4 (H4): one supervisor per repository — the repository's sprint.lock, then the sprint's own lock, the
-    same way as acquire_lock (pid + start time; a dead holder's is released). The repository lock of the ENGINES is
-    never taken: a human may `dev` / `resume` between two members. `sp` = paths.SprintPaths. LockHeld otherwise."""
+    same way as acquire_lock (pid + start time; a dead holder's is released). No Issue lock is taken: a human may
+    `dev` / `resume` any Issue the sprint is not running right now. `sp` = paths.SprintPaths. LockHeld otherwise."""
     pid = os.getpid()
     started = process_start(pid)
     if started is None:

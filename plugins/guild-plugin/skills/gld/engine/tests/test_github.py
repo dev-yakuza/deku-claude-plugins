@@ -105,13 +105,10 @@ class Reads(Base):
         self.assertEqual(github.comment_watermark(issue, 901), 903)
         self.assertEqual(github.comment_watermark({"comments": []}, None), None)
 
-    def test_e9_stable_stage_label(self):
-        self.assertTrue(github.has_stable_label({"labels": ["gx:design"]}))  # promote: other
-        self.assertTrue(github.has_stable_label({"labels": [{"name": github.STABLE_PREFIX.capitalize() + "Execute"}]}))
-        for s in defaults.STABLE_STAGE_LABELS:
-            self.assertTrue(github.has_stable_label({"labels": ["gx:" + s]}))  # promote: other
-        self.assertFalse(github.has_stable_label({"labels": ["guild:design", "guild-ish", "bug"]}))
-        self.assertFalse(github.has_stable_label({"labels": []}))
+    def test_e9_no_other_channel_any_more(self):
+        """Single name (11-28): the other channel's label refusal (U0, E9) is gone."""
+        self.assertFalse(hasattr(github, "has_stable_label"))
+        self.assertFalse(hasattr(github, "STABLE_PREFIX"))
 
     def test_gh_errors(self):
         g = self.gh(self.rules([]))
@@ -288,13 +285,11 @@ class Followups(Base):
     def posts(self, path):
         return [c for c in self.writes() if c["argv"][3] == "repos/acme/app/" + path]
 
-    def test_candidates_merge_both_labels_newest_first(self):
+    def test_candidates_of_the_followup_label_newest_first(self):
         got = github.followup_candidates(self.gh(S3))
-        self.assertEqual(got, [{"number": 81, "title": "Stable follow-up", "labels": ["type:bug"]},
-                               {"number": 77, "title": "Old debt in src/a.py", "labels": ["guild:followup"]}])
+        self.assertEqual(got, [{"number": 77, "title": "Old debt in src/a.py", "labels": ["guild:followup"]}])
         self.assertEqual([c["argv"][1] for c in self.calls()], [
-            "repos/acme/app/issues?labels=guild%3Afollowup&state=open&sort=updated&direction=desc&per_page=30",
-            "repos/acme/app/issues?labels=gx%3Afollowup&state=open&sort=updated&direction=desc&per_page=30"])  # promote: other
+            "repos/acme/app/issues?labels=guild%3Afollowup&state=open&sort=updated&direction=desc&per_page=30"])
         self.assertEqual(self.writes(), [])
         with self.assertRaises(ValueError):
             github.followup_candidates(self.gh(S3), limit=0)
@@ -305,8 +300,7 @@ class Followups(Base):
                 {"number": 6, "title": "a", "state": "open", "updated_at": "2026-11-20T00:00:00Z"},
                 {"number": 7, "title": "b", "state": "closed", "updated_at": "2026-11-25T00:00:00Z"},
                 {"number": 8, "title": "c", "state": "open", "updated_at": "2026-11-21T00:00:00Z", "labels": ["x"]}]
-        path = self.rules([{"args": ["api", q % "guild%3Afollowup"], "json": rows},
-                           {"args": ["api", q % "gx%3Afollowup"], "json": [rows[1]]}])  # promote: other
+        path = self.rules([{"args": ["api", q % "guild%3Afollowup"], "json": rows}])
         self.assertEqual([c["number"] for c in github.followup_candidates(self.gh(path), limit=2)], [8, 6])
 
     def test_label_names_and_marker(self):

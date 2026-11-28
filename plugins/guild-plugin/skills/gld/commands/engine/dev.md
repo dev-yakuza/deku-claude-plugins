@@ -36,8 +36,8 @@ human answers through the resume flow below.
    python3 -I <<SKILL_DIR>>/engine/engine.py dev --repo OWNER/REPO --issue N --checkout REPO_ROOT
    ```
    The command detaches the engine and returns at once with exit 0, printing the engine
-   log path. Exit 3 = another engine holds this Issue or this repository (one `/gld dev`
-   per repository at a time) — report it and stop. Exit 2 = a usage error in the line above.
+   log path. Exit 3 = another engine holds this Issue (a sprint member included) — other
+   Issues of the repository may run at the same time; report the `locked:` line and stop. Exit 2 = a usage error in the line above.
 
 ## 2. Wait for the engine
 
@@ -58,7 +58,7 @@ number and state it names; it asks nothing and changes nothing.
 | 0 | finished — the PR line shows the pull request | report the PR and stop |
 | 10 | stopped `needs_human` | run section 3 |
 | 11 | stopped `needs_leader` (stage 2 only): the leader could not be reached — a quota stop past the wait limit, an infra failure of its session, or a judgment fact the engine could not collect | do **not** ask the human for an answer; tell them the leader will be called again and run `resume` without `--answer` (section 3, "Stage 2") once the cause is gone (quota reset, network) |
-| 4 | the engine refused to start (self check, the other channel's `gx:` label, closed Issue, settings, a leftover worktree; stage 4 also a leftover `gld/N` branch or open PR on the remote without engine state here — removing it is the human's; and `unsupported-epic`: the Issue is an epic (`guild:children`) — say *"에픽은 아직 지원하지 않음 — 자식을 하나씩 `/gld dev <자식>`"*, a `resume` of it is refused the same way; `open-closing-pr`: an open pull request on any branch already closes the Issue and this machine has no engine record of it — name the pull request(s) from the line and say the human reviews and merges or closes them first, the engine does not start a second one; `done-unconfirmed`: the Issue carries `guild:done`, is open, and no open pull request closes it — ask the human to close it when it is done or to remove `guild:done` to develop it again) | show the `refused:` reason from `status --json` (`last_events`) and stop. A self-check failure means the engine ran inside the sandbox: register the pattern from step 1.3 or approve the unsandboxed call, then run `/gld dev N` again | <!-- promote: other -->
+| 4 | the engine refused to start (self check, closed Issue, settings, a leftover worktree; stage 4 also a leftover `gld/N` branch or open PR on the remote without engine state here — removing it is the human's; and `unsupported-epic`: the Issue is an epic (`guild:children`) — say *"에픽은 아직 지원하지 않음 — 자식을 하나씩 `/gld dev <자식>`"* (the repository feature switch `features.epics` does not change that in this version — the line says so when it is on), a `resume` of it is refused the same way; `open-closing-pr`: an open pull request on any branch already closes the Issue and this machine has no engine record of it — name the pull request(s) from the line and say the human reviews and merges or closes them first, the engine does not start a second one; `done-unconfirmed`: the Issue carries `guild:done`, is open, and no open pull request closes it — ask the human to close it when it is done or to remove `guild:done` to develop it again) | show the `refused:` reason from `status --json` (`last_events`) and stop. A self-check failure means the engine ran inside the sandbox: register the pattern from step 1.3 or approve the unsandboxed call, then run `/gld dev N` again |
 
 ## 3. A stop: the resume flow (same conversation)
 
@@ -86,7 +86,8 @@ Answers in stage 1 (the human sits in the leader's seat, §6.3):
 - `continue` — after a new collaborator comment: go on from the same step.
 - `plan` — after the plan-rule stop: go on with the fixed feature template.
 - `escalate` — leave the Issue stopped; the human takes over outside the engine. It is the
-  only answer for `absolute-limit`, `rule-unfillable`, `format-mismatch`, `stable-label`.
+  only answer for `absolute-limit`, `rule-unfillable`, `format-mismatch` (and `stable-label` in a record of an
+  engine before the single name).
 
 **Stage 2** (the engine runs with the leader — `status` shows `leader decisions`): the leader
 answers every judgment itself (plan-gate, done-gate, blocked / failure stops, soft budget, new

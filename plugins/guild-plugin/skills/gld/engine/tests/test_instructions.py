@@ -263,13 +263,12 @@ class RoleFiles(unittest.TestCase):
             self.assertIn(hard, body)
 
     def test_requirements_engineer_writes_safety_net(self):
-        """V3 (E3): the stage-3 machine field, its markers (gx and stable forms) and the refactor-only rule."""
+        """V3 (E3): the stage-3 machine field, its markers and the refactor-only rule."""
         import inspect
         body = instructions.default_role_file("requirements-engineer")
         for value in codes.SafetyNet.values():
             self.assertIn(value, body)
-        for marker in ("<!-- guild:safety-net -->", "<!-- guild:safety-net-only -->", "<!-- gx:safety-net -->",  # promote: other
-                       "<!-- gx:safety-net-only -->", "only with `type: refactor`"):  # promote: other
+        for marker in ("<!-- guild:safety-net -->", "<!-- guild:safety-net-only -->", "only with `type: refactor`"):
             self.assertIn(marker, body)
         block = next(b for b in fenced_blocks(body) if "## Acceptance criteria" in b)
         self.assertIn("\nsafety_net: none\n", block)

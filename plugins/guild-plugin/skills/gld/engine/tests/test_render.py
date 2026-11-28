@@ -200,10 +200,19 @@ class RuleLists(unittest.TestCase):
                           r.endswith(p["engine_records"] + "/**)")])
 
     def test_run_gets_the_developer_boundary(self):
-        """§7.1: same deny lists although the run's temp dir differs (issue_tmp rule)."""
+        """§7.1: same deny lists although the run's temp dir differs (issue_tmp rule) — but one (1.0.1 git-in-tmp): a
+        run may make a repository in its own temp dir; a role session (the gate runs there) may not."""
         fs = self.sd["sandbox"]["filesystem"]
         self.assertEqual(self.srt["filesystem"]["denyRead"], fs["denyRead"])
-        self.assertEqual(self.srt["filesystem"]["denyWrite"], fs["denyWrite"])
+        role_tmp_git = os.path.dirname(self.dev.paths["run_tmp"]) + "/**/.git"
+        run_tmp_git = os.path.dirname(self.run.paths["run_tmp"]) + "/**/.git"
+        self.assertIn(role_tmp_git, fs["denyWrite"])
+        self.assertNotIn(run_tmp_git, self.srt["filesystem"]["denyWrite"])
+        self.assertEqual(self.srt["filesystem"]["denyWrite"], [p for p in fs["denyWrite"] if p != role_tmp_git])
+        for keep in (self.run.paths["worktree"] + "/.git", self.run.paths["worktree"] + "/**/.git",
+                     self.run.paths["cache"] + "/**/.git", os.path.dirname(self.run.paths["run_tmp"]) + "/**/.claude",
+                     "/tmp/claude*/**/.git"):
+            self.assertIn(keep, self.srt["filesystem"]["denyWrite"])
         self.assertNotEqual(self.run.paths["run_tmp"], self.dev.paths["run_tmp"])
         self.assertEqual(self.srt["filesystem"]["allowRead"], [self.run.paths["plugin_root"]])
         self.assertEqual(self.srt["network"]["deniedDomains"], [])
@@ -751,7 +760,7 @@ class RealSrt(unittest.TestCase):
         self.assertTrue(one["ok"], one)
 
     def test_canary_catches_a_missing_rule(self):
-        """Drop one read deny and the nested .git deny: the canary must fail on exactly those."""
+        """Drop one read deny and the nested .git denies: the canary must fail on exactly those (1.0.1: the tree's)."""
         L = self.L
         s = render.render_srt(L.run)
         s["filesystem"]["denyRead"].remove(L.paths["home"] + "/.ssh")
@@ -765,9 +774,10 @@ class RealSrt(unittest.TestCase):
         v = canary.judge_srt_canary(res, items)
         self.assertFalse(v["ok"])
         self.assertEqual(v["outcomes"]["srt:read:home:.ssh"], "allowed")
-        self.assertEqual(v["outcomes"]["srt:write:tmp-nested-git"], "allowed")
+        self.assertEqual(v["outcomes"]["srt:write:tree-nested-git"], "allowed")
+        self.assertEqual(v["outcomes"]["srt:write-ok:run-tmp-git-init"], "allowed")
         wrong = sorted(k for k, o in v["outcomes"].items() if o != {i.id: i.expect for i in items}[k])
-        self.assertEqual(wrong, ["srt:read:home:.ssh", "srt:write:tmp-nested-git"])
+        self.assertEqual(wrong, ["srt:read:home:.ssh", "srt:write:tree-nested-git"])
 
     def test_canary_catches_a_repository_in_the_sandbox_temp_dir(self):
         """srt keeps /tmp/claude writable for every command; only the nested deny stops a repo there."""
@@ -785,14 +795,15 @@ class RealSrt(unittest.TestCase):
         self.assertFalse(os.path.exists(canary.SANDBOX_TMP_REPO), "the probe cleans up after itself")
 
     def test_gate_escape_guard_refuses_repositories_in_write_roots(self):
-        """`git -C <dir>` makes the out-of-sandbox gate use <dir> — no repo / .claude can be made there."""
+        """`git -C <dir>` makes the out-of-sandbox gate use <dir> — no repo / .claude can be made there. 1.0.1
+        (git-in-tmp): a run's own temp dir is the exception for `.git` (test_a_run_may_make_a_repository_in_its_tmpdir)."""
         L = self.L
         sp = L.write("srt.json", render.render_srt(L.run))
         rt, cache, wt = L.paths["run_tmp"], L.paths["cache"], L.paths["worktree"]
-        for cmd in (f"git init -q {rt}/r1", f"mkdir -p {rt}/r2 && printf 'gitdir: /tmp' > {rt}/r2/.git",
-                    f"mkdir -p {rt}/r3 && ln -s {rt} {rt}/r3/.git", f"mkdir -p {rt}/r4/x && mv {rt}/r4/x {rt}/r4/.git",
+        for cmd in (f"git init -q {cache}/g1", f"mkdir -p {cache}/g2 && printf 'gitdir: /tmp' > {cache}/g2/.git",
                     f"mkdir -p {cache}/c/.claude", f"mkdir -p {rt}/c2 && ln -s {rt} {rt}/c2/.claude",
-                    f"mkdir -p {wt}/sub && git init -q {wt}/sub", f"mkdir -p {rt}/c3/.Claude",
+                    f"mkdir -p {wt}/sub && git init -q {wt}/sub", f"mkdir -p {wt}/s2 && ln -s {rt} {wt}/s2/.git",
+                    f"mkdir -p {rt}/c3/.Claude", f"mkdir -p {rt}/c4/.claude/guild",
                     "git init -q /tmp/claude/gx-rt-escape-probe", "mkdir -p /tmp/claude/gx-rt-escape-probe2/.claude"):
             with self.subTest(cmd=cmd):
                 r = L.sh(sp, cmd)
@@ -801,6 +812,29 @@ class RealSrt(unittest.TestCase):
         r = L.sh(sp, f"mkdir -p {rt}/plain/dir && echo ok")
         self.assertEqual(r.stdout.strip(), "ok", r.stderr)
         L.sh(sp, "rmdir /tmp/claude/gx-rt-escape-probe /tmp/claude/gx-rt-escape-probe2 2>/dev/null; true")
+
+    def test_a_run_may_make_a_repository_in_its_tmpdir(self):
+        """1.0.1 git-in-tmp (jli #224): a test suite's `git init` in TMPDIR works under the run boundary; the tree's
+        `.git` stays refused; the engine removes the run's repositories when it ends (a later role session's
+        out-of-sandbox gate never meets one) but keeps an engine-made temporary tree's gitfile."""
+        from gxengine import runner
+        L = self.L
+        sp = L.write("srt.json", render.render_srt(L.run))
+        rt, wt = L.paths["run_tmp"], L.paths["worktree"]
+        r = L.sh(sp, f"git init -q {rt}/r1 && cd {rt}/r1 && git -c user.name=t -c user.email=t@t commit -q "
+                     f"--allow-empty -m x && mkdir -p {rt}/r2/deep && git init -q {rt}/r2/deep && echo made")
+        self.assertEqual(r.stdout.strip(), "made", r.stderr)
+        r = L.sh(sp, f"git init -q {wt}/sub2")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Operation not permitted", r.stderr)
+        tree = os.path.join(rt, "base-tree")
+        os.makedirs(tree)
+        with open(os.path.join(tree, ".git"), "w") as f:
+            f.write(f"gitdir: {L.paths['git_common_dir']}/worktrees/base-tree\n")
+        gone = runner.drop_tmp_repositories(rt, L.paths["git_common_dir"])
+        self.assertEqual(sorted(gone), [f"{rt}/r1/.git", f"{rt}/r2/deep/.git"])
+        self.assertTrue(os.path.isfile(os.path.join(tree, ".git")), "an engine-made tree's gitfile stays")
+        self.assertTrue(os.path.isdir(f"{rt}/r2/deep"), "only the .git goes")
 
     def test_run_command_gets_its_tmpdir_inside_and_srt_the_short_one(self):
         L = self.L

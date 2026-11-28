@@ -124,10 +124,14 @@ docs/adr/ , docs/specs/
 |---|---|
 | 開発状態（ステージ・出力） | GitHub Issue/PR + `guild:*` ラベル |
 | ロールエージェント（習慣） | `.claude/agents/*.md` |
-| コードベースの事実（⑥、関連分のみ検索） | `.claude/guild/knowledge/` (shared by both channels — K2) |
+| コードベースの事実（⑥、関連分のみ検索） | `.claude/guild/knowledge/` |
 | 生のエピソード記憶 | `.claude/guild/memory/`（gitignore） |
 | 進化台帳 + ゲート + 設定 | `.claude/guild/` |
 | キュレーション標準（charter・architecture…） | `docs/standards/` |
+
+### 機能スイッチ
+
+大きな新機能はオフのまま出荷される。リポジトリがエンジン設定（`.claude/guild/config.json`、コミット）でオンにする: `"features": {"epics": true}`。確認が済めば後の版で既定をオンにする。インストール済みの版にない機能のスイッチは何も変えず、知らない名前は無視する。`engine.py init doctor` と `status` がスイッチを示す。この版: `epics`（まだない — エピックは拒否、子を一つずつ開発）。
 
 ## ライセンス
 

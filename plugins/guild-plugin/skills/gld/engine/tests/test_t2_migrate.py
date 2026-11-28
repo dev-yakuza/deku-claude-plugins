@@ -148,8 +148,7 @@ class Base(unittest.TestCase):
         os.makedirs(self.home)
         self.ghlog = os.path.join(self.tmp, "ghlog")
         self.environ = fakes.fake_env(dict(self.repo.env, HOME=self.home, GIT_CONFIG_GLOBAL=cfg,
-                                           GLD_ENGINE_HOME=os.path.join(self.tmp, "gld"),
-                                           GX_ENGINE_HOME=os.path.join(self.tmp, "gldx")),  # promote: other
+                                           GLD_ENGINE_HOME=os.path.join(self.tmp, "gld")),
                                       gh_fixtures=labels_fixture(self.tmp, [P + n for n in initharness.LABELS if n != "harness"]),
                                       gh_log=self.ghlog)
         self.engine_home = pathsmod.engine_home(self.environ)
@@ -201,7 +200,7 @@ class DryRun(Base):
         self.assertEqual(kept[".claude/agents/"], "16 role file(s) — never written over")
         self.assertEqual(kept["CLAUDE.md"], "kept as it is (its Guild block is not replaced)")
         self.assertEqual(kept["docs/standards/"], "5 file(s)")
-        self.assertEqual(kept[defaults.KNOWLEDGE_DIR + "/"], "index.md + 2 fact file(s) (shared by both channels)")
+        self.assertEqual(kept[defaults.KNOWLEDGE_DIR + "/"], "index.md + 2 fact file(s)")
         self.assertEqual(rep["labels"]["missing"], [P + "harness"])
         self.assertEqual(len(rep["labels"]["exist"]), 10)
 
@@ -348,12 +347,11 @@ class Refusals(Base):
         self.assertIn("sprint.history is not a list", self.migrate("--apply", want=4))
         self.assertEqual(snapshot(self.top, self.hook), before)
 
-    def test_refused_by_the_other_channel(self):
-        self.repo.write(channel.CHANNEL_FILE, channel.OTHER + "\n")
+    def test_the_old_channel_file_is_no_refusal(self):
+        self.repo.write(channel.CHANNEL_FILE, channel.OLD_CHANNEL + "\n")
         rc, text = self.cli("init", "migrate", "--repo", REPO, "--checkout", self.top, "--apply")
-        self.assertEqual(rc, 4)
-        self.assertIn("active channel is", text)
-        self.assertFalse(os.path.exists(os.path.join(self.top, defaults.HARNESS_SETTINGS)))
+        self.assertEqual(rc, 0, text)
+        self.assertTrue(os.path.exists(os.path.join(self.top, defaults.HARNESS_SETTINGS)))
 
     def test_github_silent_only_loses_the_labels_line(self):
         silent = os.path.join(self.tmp, "gh-silent.json")         # no rule: every gh call fails (fail-closed fake)
@@ -380,14 +378,14 @@ class Refusals(Base):
 
 class LefthookNotInstalled(Base):
     """FC M3: a clone of a lefthook repo where `lefthook install` never ran — lefthook.yml is committed (it runs
-    the 0.98.x gate), .git/hooks/pre-commit does not exist. The migration registers the gate in lefthook.yml,
+    the retired development channel's gate), .git/hooks/pre-commit does not exist. The migration registers the gate in lefthook.yml,
     writes no Guild hook, and says lefthook is not installed here."""
 
     def setUp(self):
         super().setUp()
         os.unlink(self.hook)
         self.repo.write("lefthook.yml", "pre-commit:\n  commands:\n    guild-gate:\n      run: python3 "
-                        ".claude/guild-exp/gates/scripts/gate_precommit.py --git-hook\n")  # promote: other
+                        ".claude/guild-exp/gates/scripts/gate_precommit.py --git-hook\n")  # old-channel: its gate
         self.repo.commit("lefthook")
 
     def test_the_gate_goes_into_lefthook_yml_not_into_a_hook(self):
@@ -497,24 +495,6 @@ class SettingsAfterMigration(World):
         with open(os.path.join(rep["backup"], "config.json.replaced-by-init-write"), encoding="utf-8") as f:
             self.assertEqual(f.read(), legacy_text)
         self.assertTrue(os.path.isfile(os.path.join(self.repo.path, defaults.HARNESS_SETTINGS)), "harness.json stays")
-
-    def test_engine_settings_where_the_draft_tool_looks_for_0987_ones(self):
-        """The draft tool reads 0.98.x settings at one fixed path — the stable channel's settings folder. Once that
-        channel has engine settings there (the promoted tree after a migration and `init write`), they are not read as
-        0.98.x settings: a warning, and the draft is made from CI / lefthook / manifests (H14)."""
-        other = channel.CONFIG_DIR[channel.OTHER] + "/config.json"
-        if channel.OTHER != "gld":  # promote: literal
-            self.skipTest("the promoted tree: the tool's fixed path is this channel's own, tested above")
-        self.migrate()
-        self.repo.write(other, json.dumps({"format": 1, "commands": {"test": {"cmd": "python -m pytest -q"}}}) + "\n")
-        self.repo.commit("the migration; the stable channel's engine settings")
-        d = self.propose()
-        self.assertTrue(any(w.endswith("not 0.98.x settings — not read as such") for w in d["warnings"]), d["warnings"])
-        self.assertIn("test", d["config"]["commands"])
-        p = subprocess.run([sys.executable, "-I", "-B", os.path.join(ENGINE, "tools", "convert_config.py"),
-                            "--repo-root", self.repo.path, "--dry-run"], capture_output=True, text=True, env=self.env)
-        self.assertNotEqual(p.returncode, 0, "the stage conversion has nothing to convert")
-        self.assertIn("holds engine settings (format 1), not 0.98.x settings — nothing to convert", p.stderr)
 
     def test_write_still_never_overwrites_the_rest(self):
         self.migrate()

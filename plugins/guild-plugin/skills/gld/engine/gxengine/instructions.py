@@ -273,7 +273,7 @@ STAGE4_WORK_FRAME = "frames/stage4-work.md"
 CATALOG_LIST_TOKEN = "{catalog}"
 KNOWLEDGE_TOKEN = "{knowledge_dir}"
 """Readiness T2 (R4-13 K2): where frames/common.md and frames/leader.md name the shared ⑥ knowledge folder — filled
-with defaults.KNOWLEDGE_DIR (the same path in both channels)."""
+with defaults.KNOWLEDGE_DIR."""
 
 
 def _with_knowledge(text):

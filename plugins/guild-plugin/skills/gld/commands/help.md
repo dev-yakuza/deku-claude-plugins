@@ -57,7 +57,6 @@ Develop (spine: analyze → design → execute → test → qa)
   /gld review <issue|pr>  Guided pair-programming walkthrough of the PR (pass the issue number — auto-resolves its PR — or a PR number directly) (+ adversarial pre-scan: fresh external auditor on Standards/Spec axes — the same auditor execute already ran, re-run here as the independent measure of whether dev is improving) — one change-unit at a time, explains why, pauses to discuss
   /gld resume <issue>     Auto-detect stage and continue
   /gld status <issue>     Show current progress
-  /gld channel <channel>  Make this repository's active Guild channel this one (gld) or the stable one — one channel per repository; the other channel's commands are refused
   /gld batch [issues]     Refused in this edition — use /gld sprint run (batch ran its sessions with the permission prompts switched off)
   /gld sprint plan        One goal, filled to capacity: goal picks, then other ready work; attended, one-answer decision questions turn waiting issues into ready ones. Orders by dependency (goal first on ties), opens the tracking Issue, commits + pushes the PO/tech-lead verdicts (dry-run; --create to create; --no-ask to skip the questions)
   /gld sprint run         Develop the members unattended to PRs — dependency-ordered, PR-stacked, one git worktree per issue. A rate limit whose reset is within 4h is waited out; a longer one blocks that member and the re-run picks it up. No args = resume the active sprint. --readiness shows the preflight

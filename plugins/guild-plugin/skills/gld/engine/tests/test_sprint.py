@@ -359,10 +359,10 @@ class Round(Case):
         self.halted("boundary")
         self.assertEqual((self.outcomes()[101], self.row(101)["stop_reason"]), ("refused", "self-check-failed"))
         self.setUp()
-        self.script[101] = [refuse("stable-label")]
+        self.script[101] = [refuse("open-closing-pr")]
         self.run_sprint()
         self.finished_ok()
-        self.assertEqual((self.row(101)["stop_reason"], self.outcomes()[102], self.outcomes()[103]), ("stable-label", "dep-failed", "done"))
+        self.assertEqual((self.row(101)["stop_reason"], self.outcomes()[102], self.outcomes()[103]), ("open-closing-pr", "dep-failed", "done"))
         self.setUp()
         store.append_log(pathsmod.EnginePaths(self.home, REPO, 101), "stop", code="self-check-failed", data={"refused": True})
         self.script[101] = [(4, None)]
@@ -377,7 +377,8 @@ class Round(Case):
         self.assertEqual((self.started(), self.base_requests, self.checks), ([], [], 1))
 
     def test_a_killed_supervisor(self):
-        """TR7: dead locks, sprint.json still `running`, one member finished, one whose engine still runs."""
+        """TR7: dead locks, sprint.json still `running`, one member finished, one whose engine still runs — 1.0.1 (H5):
+        waited for, then judged from what it left (its pull request: done)."""
         self.run_sprint()
         dead = dict(self.s, state="running", ended=None)
         store.save_sprint(self.sp, dead)
@@ -388,10 +389,16 @@ class Round(Case):
         self.hold(pathsmod.EnginePaths(self.home, REPO, 103).lock, 103)
         self.tracker.run = {"id": 7001, "data": {"host": sprint.host_name(), "state": "running"}}
         self.spawned.clear()
-        self.run_sprint()
+
+        def sleep(seconds):
+            self.sleep(seconds)
+            os.unlink(pathsmod.EnginePaths(self.home, REPO, 103).lock)
+            self.save(state(103, pr=1103))
+        self.run_sprint(self.units(sleep=sleep))
         self.finished_ok()
-        self.assertEqual(self.outcomes(), {101: "done", 102: "done", 103: "skipped-locked"})
+        self.assertEqual(self.outcomes(), {101: "done", 102: "done", 103: "done"})
         self.assertEqual(self.started(), [], "nothing is started twice")
+        self.assertEqual((self.slept, self.row(103)["pr"]), ([defaults.SPRINT_POLL_S], 1103))
 
     def test_term_ends_after_the_running_member(self):
         """TR8."""
@@ -577,45 +584,76 @@ class Base(Case):
 class Locks(Case):
     """TL1–TL3."""
 
-    def test_a_member_a_human_runs(self):
-        self.hold(pathsmod.EnginePaths(self.home, REPO, 101).lock, 101)
-        self.save(state(101, done=False, mode="attended", running=True))
-        self.run_sprint()
-        self.assertEqual(self.outcomes(), {101: "skipped-locked", 102: "dep-stopped", 103: "done"})
-        self.assertEqual(self.started(), [103])
+    def lock101(self):
+        return pathsmod.EnginePaths(self.home, REPO, 101).lock
 
-    def test_exit_3_with_this_issues_lock(self):
-        def act(on_tick):
-            self.hold(pathsmod.EnginePaths(self.home, REPO, 101).lock, 101)
-            return 3, None
-        self.script[101] = [act]
-        self.run_sprint()
-        self.assertEqual((self.outcomes()[101], self.row(101)["rc"], self.row(101)["started"]), ("skipped-locked", None, None))
-
-    def repo_lock(self):
-        return lifecycle.repo_lock_path(pathsmod.EnginePaths(self.home, REPO, 101))
-
-    def test_another_issue_holds_the_repository(self):
-        """TL2 (H5)."""
-        self.hold(self.repo_lock(), 55)
-
+    def human_ends(self, after, st):
+        """A sleep after which the human's engine on #101 has ended (lock gone) leaving `st`."""
         def sleep(seconds):
             self.sleep(seconds)
-            if len(self.slept) == 3:
-                os.unlink(self.repo_lock())
-        self.run_sprint(self.units(sleep=sleep))
+            if len(self.slept) == after:
+                os.unlink(self.lock101())
+                if st is not None:
+                    self.save(st)
+        return sleep
+
+    def test_t5_four_hours_is_repo_busy(self):
+        """1.0.1 T5 (H5): a human's engine holds a member's Issue lock — waited for, four hours → repo-busy, its dependant
+        upstream; the other member is not held up by it."""
+        self.hold(self.lock101(), 101)
+        self.run_sprint()
+        self.finished_ok()
+        self.assertEqual(self.outcomes(), {101: "repo-busy", 102: "upstream", 103: "done"})
+        self.assertEqual(sum(self.slept), defaults.SPRINT_REPO_BUSY_MAX_S)
+        self.assertEqual(self.started(), [103])
+        wait = self.log("wait")
+        self.assertEqual((len(wait), wait[0]["issue"], wait[0]["data"]["for"], wait[0]["data"]["pid"]),
+                         (1, 101, "issue-lock", os.getpid()))
+        self.assertIn("#101: another engine is developing #101 (a human's dev/resume) — waiting", self.out.getvalue())
+
+    def test_t6_the_humans_run_ends_in_a_pull_request(self):
+        """1.0.1 T6: the human's run ends while the supervisor waits → the member is done (its pull request) and the
+        next member stacks on it."""
+        self.hold(self.lock101(), 101)
+        self.run_sprint(self.units(sleep=self.human_ends(3, state(101, pr=1001))))
         self.finished_ok()
         self.assertEqual(self.slept, [defaults.SPRINT_POLL_S] * 3)
         self.assertEqual(self.outcomes(), {101: "done", 102: "done", 103: "done"})
-        self.assertEqual(self.log("wait")[0]["data"]["for"], "repo-lock")
-        self.assertEqual(len(self.log("wait")), 1)
+        self.assertEqual(self.started(), [102, 103], "#101 is never started by the sprint")
+        self.assertEqual((self.row(101)["pr"], self.row(101)["started"]), (1001, None))
+        self.assertEqual(self.row(102)["base"]["stacked_on"], 101)
 
-    def test_four_hours_is_repo_busy(self):
-        self.hold(self.repo_lock(), 55)
+    def test_t7_the_humans_run_stops_attended(self):
+        """1.0.1 T7 (was TL1): the human's attended run stops while the supervisor waits → attended-run."""
+        self.hold(self.lock101(), 101)
+        self.save(state(101, done=False, mode="attended", running=True))
+        self.run_sprint(self.units(sleep=self.human_ends(2, state(101, done=False, mode="attended", stop={}))))
+        self.finished_ok()
+        self.assertEqual(self.outcomes(), {101: "attended-run", 102: "upstream", 103: "done"})
+        self.assertEqual(self.started(), [103])
+
+    def test_t8_exit_3_waits_the_same_way(self):
+        """1.0.1 T8 (was TL1b): the human took the lock between the check and the member's start (exit 3) → the same
+        wait, never skipped-locked."""
+        def act(on_tick):
+            self.hold(self.lock101(), 101)
+            return 3, None
+        self.script[101] = [act]
+        self.run_sprint(self.units(sleep=self.human_ends(1, state(101, pr=1001))))
+        self.finished_ok()
+        self.assertEqual((self.outcomes()[101], self.row(101)["rc"], self.row(101)["started"]), ("done", None, None))
+        self.assertNotIn("skipped-locked", json.dumps(self.s))
+        self.assertEqual([l["data"]["for"] for l in self.log("wait")], ["issue-lock"])
+
+    def test_t9_another_issue_a_human_runs_is_not_waited_for(self):
+        """1.0.1 T9 (was TL2): a human's engine on a non-member Issue of the repository — and a repo.lock a 1.0.0
+        engine left — never make a member wait: the members run at the same time."""
+        self.hold(pathsmod.EnginePaths(self.home, REPO, 55).lock, 55)
+        self.hold(os.path.join(self.home, "records", "acme", "app", "repo.lock"), 55)
         self.run_sprint()
         self.finished_ok()
-        self.assertEqual(self.outcomes(), {101: "repo-busy", 102: "upstream", 103: "repo-busy"})
-        self.assertEqual(sum(self.slept), 2 * defaults.SPRINT_REPO_BUSY_MAX_S)
+        self.assertEqual(self.outcomes(), {101: "done", 102: "done", 103: "done"})
+        self.assertEqual((self.slept, self.log("wait"), self.started()), ([], [], [101, 102, 103]))
 
     def test_a_lock_that_is_already_gone_is_tried_at_once(self):
         self.script[101] = [(3, None), (0, state(101, pr=1001))]

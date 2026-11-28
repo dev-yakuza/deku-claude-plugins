@@ -23,11 +23,25 @@ Hardening beyond the list above (all fail-closed):
     stray GIT_INDEX_FILE / GIT_CONFIG_PARAMETERS in the engine's env cannot redirect a call;
   - diffs run with `--no-ext-diff --no-textconv` (no configured program runs on a diff);
   - `protocol.ext.allow=never` (the `ext::` transport runs commands).
+
+Shared git writes (1.0.1 — engines of other Issues of one repository run at the same time): every
+call that changes the checkout's shared git state — `worktree add` / `remove` / `prune` and `fetch` —
+runs under `shared_git(<common dir>)`, a short flock `<common dir>/gld-git.lock` (in the checkout, so
+engines of other engine homes see it too; git ignores the file). The wait is bounded by
+NETWORK_TIMEOUT_S, then GitError. Such a call that fails on git's own lock files (another git — a
+human's IDE — held one) is tried once more after SHARED_GIT_RETRY_S. Roles' git (inside srt) is never
+under it: roles cannot write the common dir.
 """
 
+import contextlib
+import fcntl
 import os
 import re
+import stat as _stat_mod
 import subprocess
+import sys
+import threading
+import time
 
 from . import globs
 
@@ -48,6 +62,11 @@ NETWORK_TIMEOUT_S = 600    # push / fetch
 # `fetch` destination: remote-tracking refs under the conventional name. The engine never
 # reads them for a range (S5); they are for roles that read remote state locally (§7.6).
 FETCH_REFSPEC = "+refs/heads/*:refs/remotes/origin/*"
+
+SHARED_GIT_LOCK = "gld-git.lock"
+SHARED_GIT_POLL_S = 0.2
+SHARED_GIT_RETRY_S = 5
+_GIT_LOCK_ERR = re.compile(r"cannot lock ref|Unable to create '[^']*\.lock': File exists")
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _SCP_RE = re.compile(r"^(?:[^@/\s]+@)?[^:/\s]+:[^\s]+$")
@@ -266,6 +285,105 @@ def _plain_git(cwd, args, base_env=None, timeout=TIMEOUT_S):
     return _decode(p.stdout).strip()
 
 
+_held = {}                 # (lock path, thread) → [fd, depth]: re-entry in one thread never waits for itself
+_held_guard = threading.Lock()
+
+
+def _say_wait(path):
+    try:
+        print(f"waiting for the shared git lock {path} (another engine changes worktrees or fetches)",
+              file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+@contextlib.contextmanager
+def shared_git(common_dir, wait=None):
+    """Hold the checkout's shared git lock `<common_dir>/gld-git.lock` (flock, the file stays) for one
+    worktree add / remove / prune or fetch. Waits at most `wait` seconds (default NETWORK_TIMEOUT_S), then
+    GitError. Re-entrant in one thread. The lock belongs to the process: it is gone when that dies."""
+    common_dir = _abspath(common_dir, "common_dir")
+    path = os.path.join(common_dir, SHARED_GIT_LOCK)
+    key = (path, threading.get_ident())
+    with _held_guard:
+        mine = _held.get(key)
+        if mine is not None:
+            mine[1] += 1
+    if mine is not None:
+        try:
+            yield path
+        finally:
+            with _held_guard:
+                mine[1] -= 1
+        return
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o644)
+    except OSError as e:
+        raise GitError(f"shared git lock {path} could not be opened: {e}") from e
+    try:
+        if not _stat_mod.S_ISREG(os.fstat(fd).st_mode):
+            raise GitError(f"shared git lock {path} is not a regular file")
+        deadline = time.monotonic() + (NETWORK_TIMEOUT_S if wait is None else wait)
+        said = False
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                pass
+            except OSError as e:
+                raise GitError(f"shared git lock {path} could not be taken: {e}") from e
+            if time.monotonic() >= deadline:
+                raise GitError(f"shared git lock {path}: still held by another engine after "
+                               f"{NETWORK_TIMEOUT_S if wait is None else wait}s")
+            if not said:
+                _say_wait(path)
+                said = True
+            time.sleep(SHARED_GIT_POLL_S)
+        with _held_guard:
+            _held[key] = [fd, 1]
+        try:
+            yield path
+        finally:
+            with _held_guard:
+                _held.pop(key, None)
+    finally:
+        os.close(fd)             # closing the only descriptor releases the flock
+
+
+def is_git_lock_error(err):
+    """True when a GitError is another git holding one of git's own lock files (`cannot lock ref`,
+    `Unable to create '….lock': File exists`) — worth one more try."""
+    return bool(_GIT_LOCK_ERR.search(err.stderr or "") or _GIT_LOCK_ERR.search(str(err)))
+
+
+def _shared(common_dir, fn, retry_ok=lambda: True):
+    """fn() under shared_git; once more after SHARED_GIT_RETRY_S when it failed on a git lock file and
+    `retry_ok()` (e.g. nothing half-made is left). The second failure is the error."""
+    try:
+        with shared_git(common_dir):
+            return fn()
+    except GitError as e:
+        if not is_git_lock_error(e) or not retry_ok():
+            raise
+    time.sleep(SHARED_GIT_RETRY_S)
+    with shared_git(common_dir):
+        return fn()
+
+
+def prune_worktrees(ctx, check=True):
+    """`git worktree prune` under the shared git lock (prune is the one call that can touch another
+    engine's worktree admin dir)."""
+    with shared_git(ctx.common_dir):
+        return git(ctx, "worktree", "prune", check=check)
+
+
+def drop_worktree(ctx, path, check=False):
+    """`git worktree remove --force --force <path>` under the shared git lock, no checks on `path` (a left-over
+    temporary tree of a dead run). Prefer remove_worktree."""
+    return _shared(ctx.common_dir, lambda: git(ctx, "worktree", "remove", "--force", "--force", path, check=check))
+
+
 def _resolve_admin(path, common_dir):
     """The admin dir `<common>/worktrees/<name>` of a worktree the engine has JUST created
     (its gitfile has not been exposed to any role yet). Refuses anything outside."""
@@ -309,7 +427,8 @@ def create_issue_worktree(main_checkout, worktree, branch, base_sha, remote="ori
     url = _plain_git(main_checkout, ["remote", "get-url", "--push", remote], base_env)
     if not is_fixed_url(url):
         raise GitError(f"push URL of {remote!r} is not a fixed URL: {url!r}")
-    _plain_git(main_checkout, ["worktree", "add", "-q", "-b", branch, worktree, base_sha], base_env)
+    _shared(common, lambda: _plain_git(main_checkout, ["worktree", "add", "-q", "-b", branch, worktree, base_sha],
+                                       base_env), retry_ok=lambda: not os.path.lexists(worktree))
     worktree = os.path.realpath(worktree)
     admin = _resolve_admin(worktree, common)
     ctx = GitContext(admin, common, worktree, main_checkout, base_sha, url, branch, base_env=base_env)
@@ -568,8 +687,9 @@ def push(ctx, head_sha):
 def fetch(ctx):
     """`git fetch` from the recorded URL before a step that needs remote info (§7.6)."""
     _check_push_target(ctx)
-    _run(ctx, ("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-               ctx.remote_url, FETCH_REFSPEC), timeout=NETWORK_TIMEOUT_S)
+    _shared(ctx.common_dir, lambda: _run(ctx, ("fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+                                               "--no-write-fetch-head", ctx.remote_url, FETCH_REFSPEC),
+                                         timeout=NETWORK_TIMEOUT_S))
 
 
 class Diverged(GitError):
@@ -628,8 +748,9 @@ def fetch_branches(ctx, branches):
     for b in branches:
         _need_branch(b)
         git(ctx, "check-ref-format", "refs/heads/" + b)
-    _run(ctx, ("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", ctx.remote_url,
-               *(f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in branches)), timeout=NETWORK_TIMEOUT_S)
+    _shared(ctx.common_dir, lambda: _run(ctx, (
+        "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", ctx.remote_url,
+        *(f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in branches)), timeout=NETWORK_TIMEOUT_S))
     return {b: _need_sha(git(ctx, "rev-parse", "--verify", f"refs/remotes/origin/{b}^{{commit}}").strip(), b)
             for b in branches}
 
@@ -697,7 +818,8 @@ def detached_worktree(ctx, path, sha):
     path = _abspath(path, "path")
     if os.path.lexists(path):
         raise GitError(f"temporary worktree path already exists: {path}")
-    git(ctx, "worktree", "add", "-q", "--detach", path, sha)
+    _shared(ctx.common_dir, lambda: git(ctx, "worktree", "add", "-q", "--detach", path, sha),
+            retry_ok=lambda: not os.path.lexists(path))
     path = os.path.realpath(path)
     admin = _resolve_admin(path, os.path.realpath(ctx.common_dir))
     return GitContext(admin, ctx.common_dir, path, ctx.main_checkout, ctx.base_sha, None, None,
@@ -726,4 +848,4 @@ def remove_worktree(ctx, path):
     path = os.path.realpath(_abspath(path, "path"))
     if path in (os.path.realpath(ctx.work_tree), os.path.realpath(ctx.main_checkout)):
         raise GitError(f"refusing to remove {path}: it is the Issue worktree or the main checkout")
-    git(ctx, "worktree", "remove", "--force", "--force", path)
+    _shared(ctx.common_dir, lambda: git(ctx, "worktree", "remove", "--force", "--force", path))

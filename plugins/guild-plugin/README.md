@@ -124,10 +124,14 @@ docs/adr/ , docs/specs/
 |---|---|
 | Development state (stages, outputs) | GitHub Issues/PRs + `guild:*` labels |
 | Role agents (habits) | `.claude/agents/*.md` |
-| Codebase facts (⑥, retrieved relevant-only) | `.claude/guild/knowledge/` (shared by both channels — K2) |
+| Codebase facts (⑥, retrieved relevant-only) | `.claude/guild/knowledge/` |
 | Raw episodic memory | `.claude/guild/memory/` (gitignored) |
 | Evolution ledger + gates + config | `.claude/guild/` |
 | Curated standards (charter, architecture, …) | `docs/standards/` |
+
+### Feature switches
+
+A large new capability ships switched off. A repository turns it on in its engine settings (`.claude/guild/config.json`, committed): `"features": {"epics": true}`; once it has been checked, a later version makes it the default. A switch for a capability the installed version does not have changes nothing, and names it does not know are ignored. `engine.py init doctor` and `status` show the switches. In this version: `epics` (not in this version yet — an epic is refused, its children are developed one by one).
 
 ## License
 

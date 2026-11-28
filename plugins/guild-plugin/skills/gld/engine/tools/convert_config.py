@@ -70,8 +70,8 @@ sys.path.insert(0, ENGINE_ROOT)
 from gxengine import codes, defaults, instructions, repoconfig  # noqa: E402
 
 TOOL_VERSION = 1
-STABLE_CONFIG = ".claude/guild/config.json"  # promote: literal; rename-exception: the 0.98.x settings file
-STABLE_DIR = ".claude/guild/"  # promote: literal; rename-exception: the 0.98.x settings folder
+STABLE_CONFIG = ".claude/guild/config.json"
+STABLE_DIR = ".claude/guild/"
 PLUGIN_COMMANDS = ("ac-format", "ac-coverage", "verify-gate")
 STAGE3_PLUGIN_COMMANDS = ("repro-red", "safety-net-proof", "verification-frozen", "no-production-change")
 STABLE_COMMAND_KEYS = ("test", "lint", "typecheck", "build", "e2e", "vrt")
@@ -2248,7 +2248,7 @@ def default_out(repo_root):
 
 def refuse_unsafe_out(repo_root, out):
     real_out, real_root = os.path.realpath(out), os.path.realpath(repo_root)
-    for forbidden in (os.path.join(real_root, ".git"), os.path.join(real_root, ".claude", "guild")):  # promote: literal; rename-exception: the 0.98.x settings folder
+    for forbidden in (os.path.join(real_root, ".git"), os.path.join(real_root, ".claude", "guild")):
         if real_out == forbidden or real_out.startswith(forbidden + os.sep):
             raise SystemExit(f"error: refusing to write into {forbidden} (the repository's git data / the stable Guild folder)")
 

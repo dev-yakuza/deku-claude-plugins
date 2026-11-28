@@ -152,6 +152,7 @@
       "additionalProperties": {"enum": ["human-decision", "notify", "proceed"]}
     },
     "followups_dry_run": {"type": "boolean", "description": "Stage 3 (user decision A4): true = create-followups only records what it would write (no Issue, comment or label). Absent = false = really create."},
+    "features": {"type": "object", "description": "Feature switches (11-28 distribution decision 4, gxengine/features.py): a large new capability is off until a repository turns it on here; names this version does not know are ignored (a newer version's switch), values must be booleans. Absent = every switch at its default.", "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"}, "additionalProperties": {"type": "boolean"}},
     "registry_hosts": {
       "type": "array",
       "description": "The only network the sandbox allows (§7.6). No GitHub domain unless a human approved it for git dependencies.",

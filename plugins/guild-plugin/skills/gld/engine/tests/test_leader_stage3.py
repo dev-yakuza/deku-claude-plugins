@@ -576,7 +576,7 @@ F1 = {"id": "F1", "from_step": "review", "from_attempt": 1, "role": "tech-lead",
       "note": "AC 2 cannot pass without it", "handled_by": "implement", "verdict": None}
 D2 = {"kind": "debt", "where": "lib/c.dart", "note": "duplicate parsing", "blocks_current_ac": False}
 CANDIDATES = [{"number": 77, "title": "Old debt", "labels": ["guild:followup"]},
-              {"number": 81, "title": "Older debt", "labels": ["gx:followup", "type:refactor"]}]  # promote: other
+              {"number": 81, "title": "Older debt", "labels": ["guild:followup", "type:refactor"]}]
 REQUESTS = [{"from_step": "design", "from_attempt": 1, "op": "add", "step": "ux-review", "trigger": "ui-change",
              "note": "a settings screen changes", "outcome": "declined", "reason": "position"}]
 

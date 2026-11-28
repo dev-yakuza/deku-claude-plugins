@@ -104,7 +104,7 @@ L4 orchestration     cli ─► driver ─► lifecycle        cli ─► lifecy
                      cli ─► sprint ─► lifecycle · basecheck      cli ─► initconfig ─► basecheck · canaryrun
                      cli ─► basecheck         (stage 4; sprint never imports driver, H1)
                      cli ─► retention ─► lifecycle                     (readiness R1)
-                     cli ─► channel ─► lifecycle                       (readiness T1)
+                     cli ─► channel                                    (single name: the old channel file's notice)
                      cli ─► initharness ─► channel · initconfig        (readiness T2)
                                │
                                ▼  (any lower layer)
@@ -139,6 +139,7 @@ L0 foundation        globs ─► defaults ─► codes        schema    fsafe  
 | `store` | L1 | U2 | state.json / log.jsonl / attempt files, format conversion |
 | `procedure` | L1 | U3 | template → procedure, grammar checks beyond the schema |
 | `repoconfig` | L1 | U16 | repository settings loader and queries |
+| `features` | L0 | single name (11-28) ④ | feature switches of a repository (`config.json` `features`): known switches, defaults, whether this version has the capability, the display line |
 | `acparse` | L1 | U15 | AC parser shared by ac-format / ac-coverage, I1 fields |
 | `catalog` | L1 | stage 3 V2 · V6 | plugin step catalog: load, developer step, positions, input propagation, request decisions (pure; shell until Q3) |
 | `ladder` | L1 | stage 3 V11 | model / effort layers and the retry raise (pure; shell until Q3) |
@@ -172,7 +173,7 @@ L0 foundation        globs ─► defaults ─► codes        schema    fsafe  
 | `initconfig` | L4 | stage 4 VB3 | init: doctor · propose · answer · check · write |
 | `incidents` | L3 | readiness R1 | incident bundles of engine-caused / suspected needs_human stops: signature, evidence copy, secret removal, list, retro prune against `data/fixed-defects.json` |
 | `retention` | L4 | readiness R1 | records cleanup: a sprint's merged / closed members (retro), Issue records untouched for 90 days (status) |
-| `channel` | L4 | readiness T1 R4-14 | one channel per repository: the `.claude/guild-channel` verdict (routing, the write commands' entry), the switch (the other channel's unfinished runs, the commit gate of the target) |
+| `channel` | L4 | readiness T1 R4-14 → single name (11-28) | the edition values (role files, knowledge), the commit gate plan of init / migrate, the one-line notice when `.claude/guild-channel` still names the retired development channel (nothing is refused) |
 | `initharness` | L4 | readiness T2 | init's harness part the engine decides: role files to write (`writes_role_files`), the 0.98.x install migration (harness.json with the sprint history, backup, commit gate) |
 
 Units outside the package: U15 `scripts/*`, `data/*`; U16 `tools/convert_config.py` and the
@@ -540,7 +541,6 @@ red → green nor read a failure. Coordinator decision (reverses design §7.13 "
 Engine home = `$GLD_ENGINE_HOME`, default `~/.gld` (never under `/tmp/claude-<uid>`, F4):
 
 ```
-<home>/records/<owner>/<repo>/repo.lock          repository lock (one engine per repository)
 <home>/records/<owner>/<repo>/<N>/               state.json log.jsonl engine.log engine.rc lock
                                                  leader-decision.md resume-note.txt (detached resume only)
                                                  runs/<step>/<attempt>/  brief result facts stream stderr
@@ -565,7 +565,8 @@ Engine home = `$GLD_ENGINE_HOME`, default `~/.gld` (never under `/tmp/claude-<ui
 /tmp/gx-<id>/                                    srt's own short TMPDIR (removed after each run)
 ```
 
-Reset one Issue (only while no live engine holds `lock` or `repo.lock` — `engine.py status`):
+Reset one Issue (only while no live engine holds its `lock` — `engine.py status`). Engines of other Issues of
+the same repository may run at the same time (1.0.1); a `repo.lock` an older engine left is never read:
 
 1. remove `<home>/records/<owner>/<repo>/<N>/` and `<home>/tmp/<owner>/<repo>/<N>/`;
 2. `git -C <main checkout> worktree remove --force <parent>/.gld-<repo>-<N>` and

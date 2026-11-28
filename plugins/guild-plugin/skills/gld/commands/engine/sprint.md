@@ -29,12 +29,13 @@ python3 -I <<SKILL_DIR>>/engine/engine.py sprint stop --repo OWNER/REPO --tracke
 | `sprint stop` | asks the supervisor to end after the running member (a waiting one ends within a minute) | 0 · 4 none running |
 
 **Outcomes of a member in one run**: `done` (PR exists) · `closed` (closed as decided) · `stopped`
-(waits for a human — `/gld resume N`) · `blocked` · `skipped-locked` (a human's engine is on it) ·
+(waits for a human — `/gld resume N`) · `blocked` · `skipped-locked` (older runs only) ·
 `refused` (the engine did not start it) · `failed`. **Blocks**: `dep-stopped` · `dep-failed` ·
 `upstream` (the root member is named) · `dep-not-done` · `dep-pr-closed` · `dep-pr-ambiguous` ·
 `dep-not-planned` · `dep-unmerged` (no stacking in this repository) · `base-unresolved` (a fact
 could not be read, the branch and its PR differ, or the dependency's branch changes control
-files) · `quota` · `repo-busy` (another Issue's engine held the repository for four hours) ·
+files) · `quota` · `repo-busy` (a human's engine held the member Issue for four hours — the supervisor waits for it, then judges
+the member from what that run left) ·
 `remote-branch-exists` (a leftover `gld/N` on the remote) · `unsupported-epic` · `attended-run` (a
 human's `dev` started it — finish it with `/gld resume N`).
 **Halts**: `base-red` · `boundary` · `marker-unwritable` · `plan-hash-mismatch` · `other-host` ·

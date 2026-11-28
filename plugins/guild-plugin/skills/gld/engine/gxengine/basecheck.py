@@ -14,7 +14,7 @@ not — through runner.run_named (the srt run boundary, the repository's Guild c
   * `setup` red → nothing after it is run. A prepare / worktree / settings / srt-canary / engine failure is a
     `problem`: refused exactly like red.
   * a green record of the same (commit, settings) pair is used again (`force` runs anyway); a red one never.
-  * nothing of it is an Issue's: no state, no Issue cost; logs `<record without .json>.logs/run-<n>/`.
+  * nothing of it is an Issue's: no state, no Issue cost; logs `<record without .json>.logs/run-<n>-<pid>/`.
 """
 
 import hashlib
@@ -180,9 +180,9 @@ def _clean_dead(ctx, parent):
         return
     for n in names:
         if n.isdigit() and int(n) != os.getpid() and not _alive(int(n)):
-            gitops.git(ctx, "worktree", "remove", "--force", "--force", os.path.join(parent, n, TREE), check=False)
+            gitops.drop_worktree(ctx, os.path.join(parent, n, TREE))
             _force_rmtree(os.path.join(parent, n))
-    gitops.git(ctx, "worktree", "prune", check=False)
+    gitops.prune_worktrees(ctx, check=False)
 
 
 def prepare_tree(source, dest, cfg):
@@ -244,14 +244,18 @@ class _Check:
         _clean_dead(self.ctx, self.parent)
         tree = os.path.join(self.work, TREE)
         if os.path.lexists(self.work):           # this pid, an earlier check of it that could not clean up
-            gitops.git(self.ctx, "worktree", "remove", "--force", "--force", tree, check=False)
+            gitops.drop_worktree(self.ctx, tree)
             _force_rmtree(self.work)
         fsafe.make_dirs(self.work, root=self.home)
         base = self.record_path[:-len(".json")] + ".logs"
+        try:
+            taken = set(os.listdir(base))
+        except FileNotFoundError:
+            taken = set()
         n = 1
-        while os.path.lexists(os.path.join(base, f"run-{n}")):
+        while f"run-{n}" in taken or any(t.startswith(f"run-{n}-") for t in taken):
             n += 1
-        self.logs = os.path.join(base, f"run-{n}")
+        self.logs = os.path.join(base, f"run-{n}-{os.getpid()}")     # 1.0.1: two checks of one sha never share it
         fsafe.make_dirs(self.logs, root=self.home)
         try:
             self.tctx = gitops.detached_worktree(self.ctx, tree, self.r.sha)
@@ -267,7 +271,7 @@ class _Check:
             except gitops.GitError:
                 pass                             # the next check removes what a dead process left
         _force_rmtree(self.work)
-        gitops.git(self.ctx, "worktree", "prune", check=False)
+        gitops.prune_worktrees(self.ctx, check=False)
 
     def paths(self, label):
         home = os.path.realpath(self.r.environ.get("HOME") or os.path.expanduser("~"))

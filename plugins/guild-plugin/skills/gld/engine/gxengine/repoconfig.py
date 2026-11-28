@@ -19,7 +19,7 @@ import json
 import os
 import re
 
-from . import codes, defaults, globs, schema
+from . import codes, defaults, features as featuresmod, globs, schema
 
 CONFIG_PATH = ".claude/guild/config.json"
 TEMPLATES_DIR = ".claude/guild/procedures"
@@ -223,6 +223,10 @@ class RepoConfig:
         level = (rule or {}).get("level") or (self.raw.get("irreversible_levels") or {}).get(value) or default
         order = defaults.IRREVERSIBLE_LEVEL_ORDER
         return level, default, order.index(level) < order.index(default)
+
+    def feature(self, name):
+        """The feature switch `name` (features.py): on for this repository and in this version."""
+        return featuresmod.enabled(self.raw, name)
 
     def followups_dry_run(self):
         """Stage 3 (A4): True = create-followups only records what it would write."""

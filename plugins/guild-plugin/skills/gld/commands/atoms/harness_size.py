@@ -20,7 +20,7 @@ The bars (design/guild/10-ledger-hygiene.md D11):
     to a new or rewritten habit).
   • index — `<KNOWLEDGE>/index.md`, loaded by every stage: more than INDEX_CHARS.
   • fact — any `<KNOWLEDGE>/facts/**/*.md`: more than FACT_CHARS.
-  KNOWLEDGE is the ⑥ folder both channels share (readiness T2, R4-13 K2 — the same path in both channels).
+  KNOWLEDGE is the ⑥ folder (readiness T2, R4-13 K2).
 
 Exit: 0 (also when nothing exists yet) · 64 usage.
 """
@@ -34,7 +34,7 @@ HABITS_MARKER = "<!-- guild:persona:habits -->"
 HABITS_MAX = 5
 HABITS_CHARS = 2000
 HABIT_LONG = 800
-KNOWLEDGE = ".claude/guild/knowledge"   # promote: literal  rename-exception: K2 shared knowledge
+KNOWLEDGE = ".claude/guild/knowledge"
 INDEX_CHARS = 4000
 FACT_CHARS = 12000
 

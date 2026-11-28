@@ -39,7 +39,8 @@ import subprocess
 import sys
 import tempfile
 
-from . import basecheck, canaryrun, codes, defaults, fsafe, gitops, globs, instructions, paths as pathsmod, repoconfig, session, store
+from . import (basecheck, canaryrun, codes, defaults, features as featuresmod, fsafe, gitops, globs, instructions,
+               paths as pathsmod, repoconfig, session, store)
 
 ACTIONS = ("doctor", "propose", "answer", "check", "write")
 EXIT_OK = 0
@@ -555,8 +556,21 @@ class _Run:
                 text = legacy or f"{defaults.ENGINE_SETTINGS} does not exist yet (when it does: only `init propose --compare`)"
             check("no-settings", none_yet, text)
         ok = all(r["ok"] for r in rows)
-        self.emit({"ok": ok, "checks": rows}, "\n".join(f"{'ok ' if r['ok'] else 'NO '} {r['check']}: {r['text']}" for r in rows))
+        feats = self.feature_state() if git_ok else None
+        text = "\n".join(f"{'ok ' if r['ok'] else 'NO '} {r['check']}: {r['text']}" for r in rows)
+        if feats is not None:
+            text += f"\n    features: {featuresmod.describe(feats)}"
+        self.emit({"ok": ok, "checks": rows, "features": feats}, text)
         return EXIT_OK if ok else EXIT_REFUSED
+
+    def feature_state(self):
+        """The feature switches (features.py) of the settings init would compare with — the defaults while there are
+        none (or they cannot be read: doctor reports that itself)."""
+        try:
+            text = self.settings_text()
+        except Refused:
+            text = None
+        return (featuresmod.from_text(text) if text else None) or featuresmod.state(None)
 
     # --- propose
 
@@ -585,15 +599,19 @@ class _Run:
         lines += [f"template {n} is unusable here: {'; '.join(w)}" for n, w in sorted(d["unusable"].items())]
         lines += [self.roles_line(d)] if d["roles_missing"] else []
         lines += self.question_lines(qs, answers)
+        feats = featuresmod.state(d["config"])
+        lines.append(f"features: {featuresmod.describe(feats)} — a repository turns one on in "
+                     f"{defaults.ENGINE_SETTINGS} `features` after the draft is written")
         lines.append(f"open questions: {len(todo)} — report: {self.path(REPORT)}")
         self.emit({"sha": d["sha"], "config": d["config"], "templates": sorted(d["templates"]), "unusable": d["unusable"],
                    "warnings": d["warnings"], "roles_missing": d["roles_missing"], "report": self.path(REPORT),
-                   "questions": [dict(q, answered=settled(q, answers)) for q in qs], "open": len(todo)}, "\n".join(lines))
+                   "questions": [dict(q, answered=settled(q, answers)) for q in qs], "open": len(todo),
+                   "features": feats}, "\n".join(lines))
 
     @staticmethod
     def roles_line(d):
-        return ("role files missing (only a channel that writes role files makes them — `init roles` says whether this "
-                "one does): " + ", ".join(d["roles_missing"]))
+        return ("role files missing (init §2 writes the missing ones — `init roles` names them): "
+                + ", ".join(d["roles_missing"]))
 
     def compare(self, text):
         if not text:

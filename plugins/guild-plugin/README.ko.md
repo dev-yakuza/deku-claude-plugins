@@ -124,10 +124,14 @@ docs/adr/ , docs/specs/
 |---|---|
 | 개발 상태(스테이지·산출물) | GitHub 이슈/PR + `guild:*` 라벨 |
 | 역할 에이전트(습관) | `.claude/agents/*.md` |
-| 코드베이스 사실(⑥, 관련분만 검색) | `.claude/guild/knowledge/` (shared by both channels — K2) |
+| 코드베이스 사실(⑥, 관련분만 검색) | `.claude/guild/knowledge/` |
 | 날것 경험 기억 | `.claude/guild/memory/`(gitignore) |
 | 진화 원장 + 게이트 + 설정 | `.claude/guild/` |
 | 큐레이션 표준(charter·architecture…) | `docs/standards/` |
+
+### 기능 스위치
+
+큰 새 기능은 꺼진 채로 나온다. 저장소가 엔진 설정(`.claude/guild/config.json`, 커밋)에서 켠다: `"features": {"epics": true}`. 확인이 끝나면 이후 판이 기본값을 켬으로 바꾼다. 설치된 판에 없는 기능의 스위치는 아무것도 바꾸지 않고, 모르는 이름은 무시한다. `engine.py init doctor` 와 `status` 가 스위치를 보여 준다. 이 판: `epics`(아직 없음 — 에픽은 거부, 자식을 하나씩 개발).
 
 ## 라이선스
 

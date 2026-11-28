@@ -1197,7 +1197,9 @@ class RenderFixtures(unittest.TestCase):
         self.assertTrue(argv[4].endswith(inp["command"]))
         role = self.fx("work-developer.json")["expected"]["settings"]["sandbox"]["filesystem"]
         self.assertEqual(srt["filesystem"]["denyRead"], role["denyRead"], "a run gets the developer's boundary (§7.1)")
-        self.assertEqual(srt["filesystem"]["denyWrite"], role["denyWrite"])
+        tmp_git = "/Users/u/.gld/tmp/acme/app/42/**/.git"       # 1.0.1 git-in-tmp: render.RUN_TMP_GIT_FREE
+        self.assertIn(tmp_git, role["denyWrite"])
+        self.assertEqual(srt["filesystem"]["denyWrite"], [p for p in role["denyWrite"] if p != tmp_git])
 
     def test_snapshot_when_implemented(self):
         """U5 acceptance: render(...) reproduces every fixture. Skipped while render is a stub."""
@@ -1216,7 +1218,7 @@ class RenderFixtures(unittest.TestCase):
 
 LAYERS = {
     # L0 foundation
-    "codes": 0, "defaults": 0, "schema": 0, "fsafe": 0, "streamjson": 0, "globs": 0,
+    "codes": 0, "defaults": 0, "schema": 0, "fsafe": 0, "streamjson": 0, "globs": 0, "features": 0,
     # L1 files and data
     "paths": 1, "store": 1, "procedure": 1, "repoconfig": 1, "acparse": 1,
     "catalog": 1, "ladder": 1,                                                  # stage 3 (V1)
@@ -1234,7 +1236,7 @@ LAYERS = {
     "lifecycle": 4, "driver": 4, "cli": 4, "canaryrun": 4,
     "sprint": 4, "basecheck": 4, "initconfig": 4,                               # stage 4 (V1)
     "retention": 4,                                                             # readiness R1
-    "channel": 4,                                                               # readiness T1 R4-14
+    "channel": 4,                                                               # readiness T1 R4-14, single name
     "initharness": 4,                                                           # readiness T2
 }
 SAME_LAYER = {
@@ -1253,9 +1255,9 @@ SAME_LAYER = {
     ("cli", "sprint"), ("cli", "initconfig"), ("cli", "basecheck"),
     # readiness R1: records cleanup reads the engines' locks
     ("retention", "lifecycle"), ("cli", "retention"),
-    # readiness T1 R4-14: the channel switch reads the engines' locks of the other channel
-    ("channel", "lifecycle"), ("cli", "channel"),
-    # readiness T2: role files, the 0.98.x migration — the channel values decide; init's settings part is shared
+    # readiness T1 R4-14 → single name: the old channel file's notice
+    ("cli", "channel"),
+    # readiness T2: role files, the 0.98.x migration — the edition values decide; init's settings part is shared
     ("initharness", "channel"), ("initharness", "initconfig"), ("cli", "initharness"),
 }
 

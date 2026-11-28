@@ -156,7 +156,6 @@
           "/Users/u/projects/.gld-app-42/.git",
           "/Users/u/projects/.gld-app-42/**/.git",
           "/Users/u/.gld/tmp/acme/app/42/**/.claude",
-          "/Users/u/.gld/tmp/acme/app/42/**/.git",
           "/Users/u/.gld/cache/acme/app/**/.claude",
           "/Users/u/.gld/cache/acme/app/**/.git",
           "/Users/u/projects/app/.git/worktrees/.gld-app-42/**/.claude",

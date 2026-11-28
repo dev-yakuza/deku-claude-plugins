@@ -82,8 +82,10 @@ SCENARIOS = {
     "TS8": ["test_sprint_member.StartInput.test_resume_opens_the_pr_on_the_recorded_branch"],
     "TS9": ["test_sprint_member.StartInput.test_a_start_input_is_refused", "test_stage4_wiring.Start.test_the_options_check_themselves"],
     # TL — locks and the label
-    "TL1": ["test_sprint.Locks.test_a_member_a_human_runs", "test_sprint.Locks.test_exit_3_with_this_issues_lock"],
-    "TL2": ["test_sprint.Locks.test_another_issue_holds_the_repository", "test_sprint.Locks.test_four_hours_is_repo_busy"],
+    "TL1": ["test_sprint.Locks.test_t7_the_humans_run_stops_attended", "test_sprint.Locks.test_t8_exit_3_waits_the_same_way",
+            "test_sprint.Locks.test_t6_the_humans_run_ends_in_a_pull_request"],                       # 1.0.1 H5
+    "TL2": ["test_sprint.Locks.test_t9_another_issue_a_human_runs_is_not_waited_for",
+            "test_sprint.Locks.test_t5_four_hours_is_repo_busy"],                                      # 1.0.1 H5
     "TL3": ["test_sprint.Locks.test_a_second_supervisor", "test_sprint.Locks.test_another_host",
             "test_sprint_member.SprintLock.test_one_supervisor_per_repository"],
     "TL4": ["test_sprint_member.Label.test_on_while_a_human_is_needed_off_when_it_goes_on",
@@ -226,17 +228,12 @@ class Settings(unittest.TestCase):
                     text = fh.read()
                 if re.search(r"harness\.json|HARNESS_SETTINGS", text):
                     hits.append(f)
-        # readiness T1 R4-14: channel.py names it once, for whether a channel is set up (os.path.isfile, never read)
         # readiness T2 P4: initharness WRITES it once (init migrate, from 0.98.x settings) and asks only whether it is
-        # there (os.path.lexists) — never reads it
-        self.assertEqual(hits, ["channel.py", "defaults.py", "initharness.py"])
+        # there (os.path.lexists) — never reads it. (channel.py named it until the single name, 11-28.)
+        self.assertEqual(hits, ["defaults.py", "initharness.py"])
         with open(os.path.join(pkg, "initharness.py"), encoding="utf-8") as fh:
             text = fh.read()
         self.assertFalse(re.search(r"(read\w*|open|load\w*)\([^)]*HARNESS_SETTINGS", text), "initharness reads harness.json")
-        with open(os.path.join(pkg, "channel.py"), encoding="utf-8") as fh:
-            lines = [ln for ln in fh.read().splitlines() if re.search(r"harness\.json|HARNESS_SETTINGS", ln)]
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("SETTINGS_FILES = "), lines)
         self.assertNotEqual(defaults.HARNESS_SETTINGS, defaults.ENGINE_SETTINGS)
 
 

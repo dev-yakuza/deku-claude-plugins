@@ -218,7 +218,7 @@ A repository command waits for other repository commands on this machine.
 When the status output says `finished` or `halted`:
 
 1. Report per-member outcomes with counts and cost: `done` · `closed` · `stopped` · `blocked` (and by
-   what) · `skipped-locked` · `refused` · `failed`. A `stopped` member is answered with
+   what) · `skipped-locked` (older runs only) · `refused` · `failed`. A `stopped` member is answered with
    `/gld resume <n>` (`commands/engine/dev.md` section 3), then `/gld sprint run` again — it never
    starts a `done` member twice, and it continues the blocked ones.
 2. List the kept member worktrees and their size (`sprint report --json` → `members[].worktree`) —

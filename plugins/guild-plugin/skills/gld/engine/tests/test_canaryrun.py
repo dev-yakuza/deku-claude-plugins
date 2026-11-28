@@ -242,6 +242,30 @@ class RoleCanary(unittest.TestCase):
         self.assertTrue(fake.calls, "account B runs its own canary")
         self.assertEqual(got.key, canaryrun.role_key("2.1.323", "judge", environ=env_b))
 
+    def test_two_engines_wanting_the_same_key_run_it_once(self):
+        """1.0.1 (repo-lock §2 #6): two engines of one repository (one engine home) need the same role canary at
+        the same time — one runs it under the role canary lock, the other waits and reads its passing record."""
+        import threading
+        import time
+        ran, got = [], []
+
+        def run_canary(rc, *a, **k):
+            ran.append(rc)
+            time.sleep(0.3)
+            return canaryrun.run_role_canary(rc, *a, run_session=FakeBoundary(), **k)
+
+        def engine():
+            got.append(canaryrun.ensure_role_canary("judge", self.env, PLUGIN_ROOT, self.eng,
+                                                    {"format": 1, "commands": {}}, "2.1.323", run_canary=run_canary))
+        threads = [threading.Thread(target=engine) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(ran, ["judge"], "one canary run")
+        self.assertEqual([g.ok for g in got], [True, True], [g.note for g in got])
+        self.assertEqual(sorted(g.ran is None for g in got), [False, True], "the other read the record")
+
     def test_a_record_of_the_key_without_an_account_is_not_read(self):
         """A record an earlier engine wrote (key `<cli>:<template>:<class>`, FC) is never taken — fail-closed:
         the canary runs again under the new key."""

@@ -178,7 +178,7 @@ directory at Step 0 **because it is there**, before knowing which parts this sta
 
 ### Item 6: ⑥ knowledge retrieval (always — relevant slices only)
 Semantic memory — discovered codebase facts (`_knowledge.md`). **Retrieve, do not whole-load.**
-1. Read `.claude/guild/knowledge/index.md` — the finite always-loaded map (absent/empty → this repo hasn't accumulated facts yet; that is normal, skip the rest). <!-- promote: literal; rename-exception: K2 shared knowledge -->
+1. Read `.claude/guild/knowledge/index.md` — the finite always-loaded map (absent/empty → this repo hasn't accumulated facts yet; that is normal, skip the rest).
 2. Determine the paths/areas this stage touches (analyze: the Issue's area; design: the planned structure; execute: the target directory from Item 5).
 3. Match those against the index keys (path prefix / area tag / symbol — plain string/glob) and **Read only the matched `facts/<area>.md` slice(s)**. No match → load nothing further (normal for a well-scoped task).
 4. Treat each fact as **advisory** — verify against current code before relying on it (facts can go stale; `_knowledge.md` Section C).

@@ -92,7 +92,8 @@ import sys
 import time
 import traceback
 
-from . import (acparse, budget, canary, canaryrun, catalog as catalogmod, codes, defaults, facts as factsmod, fsafe,
+from . import (acparse, budget, canary, canaryrun, catalog as catalogmod, codes, defaults, facts as factsmod,
+               features as featuresmod, fsafe,
                github, gitops, globs, history, incidents as incidentsmod, instructions, ladder as laddermod,
                leader as leadermod, lifecycle,
                mutation as mutationmod, outbound, paths as pathsmod, prbody as prbodymod, procedure as procmod,
@@ -709,9 +710,6 @@ def _start(env, checkout):
         raise Refused(f"PreToolUse gate check failed (S9): {why}", SR.SELF_CHECK_FAILED.value)
     env.gh = env.units.make_gh(env.repo, env.environ, env.plugin_root)
     data = github.read_issue(env.gh, env.issue)
-    if github.has_stable_label(data):
-        raise Refused("the Issue carries the other Guild channel's stage label (gx:*) — use /gldx",  # promote: other
-                      SR.STABLE_LABEL.value)
     if data.get("state") != "OPEN":
         raise Refused(f"the Issue is {data.get('state')!r}, not open")
     if env.stage >= codes.STAGE4:
@@ -807,11 +805,15 @@ EPIC_CHILD_NOTICE = "epic-child"
 
 
 def _epic_guard(env, data):
-    """Readiness T1 P3 (stage >= 4, dev and resume): an epic (`guild:children`) is refused (`unsupported-epic`) — epics are
-    not supported yet, its children are developed one by one. A child (`guild:child`) runs as a single Issue; an
-    attended run says so once, with the parent's number and state (status shows the notice). Unattended: no word."""
-    if github.has_label(data, github.EPIC_LABEL):
-        raise Refused(f"the Issue is an epic ({github.EPIC_LABEL}) — epics are not supported yet: develop its "
+    """Readiness T1 P3 (stage >= 4, dev and resume): an epic (`guild:children`) is refused (`unsupported-epic`) while the
+    feature switch `epics` does not run here (features.py: off for the repository, or not in this version — now always
+    the latter): its children are developed one by one. A child (`guild:child`) runs as a single Issue; an attended run
+    says so once, with the parent's number and state (status shows the notice). Unattended: no word.
+    A new start (`_start`) calls this BEFORE the settings are loaded (env.config is None: the switch's default) — the
+    epic work must move that call after `_load_config` so a repository's `features.epics` counts there too."""
+    if github.has_label(data, github.EPIC_LABEL) and not featuresmod.enabled(getattr(env, "config", None), "epics"):
+        why = featuresmod.off_reason(getattr(env, "config", None), "epics")
+        raise Refused(f"the Issue is an epic ({github.EPIC_LABEL}) — {why}: develop its "
                       f"children one by one (/gld dev <child>)", SR.UNSUPPORTED_EPIC.value)
     if not github.has_label(data, github.CHILD_LABEL) or env.mode != codes.RunMode.ATTENDED.value:
         return
@@ -954,9 +956,6 @@ def _reopen(env):
         raise Refused("state.json does not follow the committed procedure.yaml")
     env.gh = env.units.make_gh(env.repo, env.environ, env.plugin_root)
     data = github.read_issue(env.gh, env.issue)
-    if github.has_stable_label(data):
-        raise Refused("the Issue carries the other Guild channel's stage label (gx:*)",  # promote: other
-                      SR.STABLE_LABEL.value)
     if env.stage >= codes.STAGE4:
         _epic_guard(env, data)
     env.issue_data = data
@@ -1189,9 +1188,6 @@ def _pre_step(env, step_id):
         return True
     except outbound.SecretDetected as e:
         issue_stop(env, SR.SECRET_DETECTED.value, step_id, note=str(e)[:500])
-        return True
-    if github.has_stable_label(data):
-        issue_stop(env, SR.STABLE_LABEL.value, step_id)
         return True
     g = env.gstate
     new = github.new_collaborator_comments(data, g.get("engine_comment_ids") or [], g.get("last_seen_comment_id"))
@@ -3686,7 +3682,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
     try:
         lock = lifecycle.acquire_lock(paths)
     except lifecycle.LockHeld as e:
-        out.write(f"locked: {e}\n")
+        out.write((lifecycle.locked_text(paths, e.pid) if e.why == "held by a live engine" else f"locked: {e}") + "\n")
         return EXIT_LOCKED
     env = IssueEnv(paths, repo, issue, mode, plugin_root, environ, units, stage, out)
     env.start = start

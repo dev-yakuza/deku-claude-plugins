@@ -309,14 +309,15 @@ LABEL_PREFIX = "guild:"
 MARKER_PREFIX = "<!-- guild:"
 STABLE_STAGE_LABELS = (
     "analyze", "design", "execute", "test", "qa", "done", "needs-human",
-)  # refused when carried with the stable prefix (U0, E9)
+)  # the 0.98.7 stage names (readiness R4-12 takes them off a fresh start; until the single name the other channel's
+#    prefix with these names was refused — U0, E9)
 
 # §7.3 / F4 — short TMPDIR for srt itself (unix socket path length).
 SRT_TMP_PREFIX = "/tmp/gx-"
 SANDBOX_TMP_FORBIDDEN_PREFIX = "/tmp/claude-"   # never put engine records under it
 
 # --- stage 4 (stage-4 scope; used at stage >= 4 only, H23) ---------------------------------------
-SPRINT_REPO_BUSY_MAX_S = INFRA_WAIT_MAX_S   # H5: another Issue holds the repository lock → then repo-busy
+SPRINT_REPO_BUSY_MAX_S = INFRA_WAIT_MAX_S   # H5 (1.0.1): another engine holds the member's Issue lock → then repo-busy
 SPRINT_POLL_S = 60                          # H5 lock polls, §2.6 window polls
 SPRINT_MARKER_EVERY_S = 600                 # §2.2: the tracker marker is refreshed at least this often
 SPRINT_MARKER_FAILS_MAX = 3                 # consecutive failed marker writes → halted marker-unwritable
@@ -337,7 +338,7 @@ ENGINE_SETTINGS = ".claude/guild/config.json"     # H13: the engine's only (sche
 HARNESS_SETTINGS = ".claude/guild/harness.json"   # H13: the LLM commands' settings; the engine never reads it
 # Readiness T2 (R4-13 K2): the ⑥ knowledge folder BOTH channels read (role frames, LLM commands); only the stable
 # channel writes it (channel.VALUES writes_knowledge). The same path in both trees — never renamed by promotion.
-KNOWLEDGE_DIR = ".claude/guild/knowledge"   # promote: literal  rename-exception: K2 shared knowledge
+KNOWLEDGE_DIR = ".claude/guild/knowledge"
 MUTATIONS_NAME = "mutations.json"           # VB9: docs/specs/<N>/mutations.json, declared by a work role
 MUTATIONS_MAX = 5                           # … entries per Issue (schemas/mutations maxItems)
 MUTATION_LOG_LINES = 40                     # last lines of a mutation's run log in its record row

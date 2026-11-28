@@ -20,7 +20,7 @@ REPO = "acme/app"
 
 
 def turned(name, on):
-    """Patch this channel's row of the channel value table: `name` on / off."""
+    """Patch this edition's row of the value table: `name` on / off (the off branch is kept, the shipped value is on)."""
     row = dict(channel.VALUES[channel.SELF], **{name: on})
     return mock.patch.dict(channel.VALUES, {channel.SELF: row})
 
@@ -36,8 +36,7 @@ class Base(unittest.TestCase):
         self.top = self.repo.path
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
-        self.environ = dict(self.repo.env, HOME=self.home, GLD_ENGINE_HOME=os.path.join(self.tmp, "gld"),
-                            GX_ENGINE_HOME=os.path.join(self.tmp, "gldx"))  # promote: other
+        self.environ = dict(self.repo.env, HOME=self.home, GLD_ENGINE_HOME=os.path.join(self.tmp, "gld"))
 
     def put(self, rel, text="{}\n"):
         path = os.path.join(self.top, rel)
@@ -62,28 +61,13 @@ class Base(unittest.TestCase):
         return self.put(f"{initharness.AGENTS_DIR}/{role}.md", text)
 
 
-class ChannelValues(unittest.TestCase):
+class EditionValues(unittest.TestCase):
     def test_the_shipped_table(self):
-        """Keyed by the channel NAME (promote: literal): the development row is off, the stable row is on — the
-        promoted tree, whose SELF is the stable name, reads the stable row."""
-        self.assertEqual(channel.VALUES["gldx"], {"writes_role_files": False, "writes_knowledge": False})  # promote: literal
-        self.assertEqual(channel.VALUES["gld"], {"writes_role_files": True, "writes_knowledge": True})  # promote: literal
-        self.assertEqual(set(channel.VALUES), set(channel.CHANNELS))
-        self.assertIs(channel.value("writes_role_files"), channel.VALUES[channel.SELF]["writes_role_files"])
-        self.assertIs(channel.value("writes_role_files", "gld"), True)  # promote: literal
+        """Single name (11-28): one row, both on — this edition writes role files and the shared knowledge."""
+        self.assertEqual(channel.VALUES, {"gld": {"writes_role_files": True, "writes_knowledge": True}})
+        self.assertIs(channel.value("writes_role_files"), True)
         with self.assertRaises(KeyError):
             channel.value("writes_everything")
-
-    def test_the_table_lines_are_marked_literal(self):
-        with open(channel.__file__, encoding="utf-8") as f:
-            lines = [x for x in f if x.lstrip().startswith(('"gldx": {"writes', '"gld": {"writes'))]  # promote: literal
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(all("promote: literal" in x for x in lines), lines)
-
-    def test_show_names_the_values(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            v = channel.verdict(tmp)
-        self.assertEqual(v["values"], channel.VALUES[channel.SELF])
 
 
 class Roles(Base):
@@ -112,7 +96,7 @@ class Roles(Base):
         self.assertEqual(rep["missing"], [r for r in initharness.ROSTER if r != "leader"])
         self.assertEqual(rep["roles"], ["leader"], "harness.json lists what exists")
         self.assertEqual(rep["existing"][0]["differences"], [], "nothing compared when this channel writes none")
-        self.assertIn("writes no role file: the stable channel's init writes them", initharness.format_roles(rep))
+        self.assertIn("this edition (gld) writes no role file", initharness.format_roles(rep))
 
     def test_an_existing_file_as_the_template_has_no_difference(self):
         self.role("qa")
@@ -187,28 +171,23 @@ class Roles(Base):
         self.assertEqual(rc, 4)
         self.assertIn("is not a git checkout", text)
 
-    def test_refused_by_the_other_channel(self):
-        self.put(channel.CHANNEL_FILE, channel.OTHER + "\n")
+    def test_the_old_channel_file_is_no_refusal(self):
+        self.put(channel.CHANNEL_FILE, channel.OLD_CHANNEL + "\n")
         rc, text = self.cli("init", "roles", "--repo", REPO, "--checkout", self.top)
-        self.assertEqual(rc, 4)
-        self.assertIn("active channel is", text)
+        self.assertEqual(rc, 0, text)
+        self.assertTrue(text.startswith("role files (.claude/agents/):"), text)
 
 
 SKILL = os.path.join(PLUGIN_ROOT, "skills", channel.SELF)
 
 
 class Knowledge(unittest.TestCase):
-    """R4-13 K2: ⑥ knowledge is one folder both channels read; only the stable channel writes it."""
+    """R4-13 K2: ⑥ knowledge is `.claude/guild/knowledge` — this edition's own folder since the single name."""
 
-    def test_the_path_is_shared_and_marked_literal(self):
+    def test_the_path(self):
         from gxengine import defaults
         self.assertEqual(defaults.KNOWLEDGE_DIR, ".claude/" + "guild" + "/knowledge")
-        self.assertFalse(defaults.KNOWLEDGE_DIR.startswith(channel.CONFIG_DIR[channel.SELF] + "/")
-                         and channel.SELF != "gld", "the development channel reads it outside its own folder")  # promote: literal
-        with open(defaults.__file__, encoding="utf-8") as f:
-            line = next(x for x in f if x.startswith("KNOWLEDGE_DIR ="))
-        self.assertIn("promote: literal", line)
-        self.assertIn("rename" + "-exception", line)               # (split: this file is no tagged file itself)
+        self.assertTrue(defaults.KNOWLEDGE_DIR.startswith(channel.CONFIG_DIR[channel.SELF] + "/"))
 
     def test_the_role_frames_read_it(self):
         from gxengine import defaults, instructions, codes
@@ -219,38 +198,19 @@ class Knowledge(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertIn(f"If `{defaults.KNOWLEDGE_DIR}/index.md` exists, read it", text)
                 self.assertNotIn(instructions.KNOWLEDGE_TOKEN, text)
-                if channel.CONFIG_DIR[channel.SELF] + "/knowledge" != defaults.KNOWLEDGE_DIR:   # the stable channel: the same
-                    self.assertNotIn(channel.CONFIG_DIR[channel.SELF] + "/knowledge", text)
 
-    def test_the_value_decides_who_writes(self):
-        for on in (True, False):
-            with self.subTest(on=on), turned("writes_knowledge", on), tempfile.TemporaryDirectory() as tmp:
-                v = channel.verdict(tmp)
-                self.assertIs(v["values"]["writes_knowledge"], on)
-                self.assertEqual(v["knowledge_dir"], ".claude/" + "guild" + "/knowledge")
-        self.assertIs(channel.value("writes_knowledge", "gldx"), False)  # promote: literal
-        self.assertIs(channel.value("writes_knowledge", "gld"), True)  # promote: literal
+    def test_this_edition_writes_it(self):
+        self.assertIs(channel.value("writes_knowledge"), True)
+        with turned("writes_knowledge", False):
+            self.assertIs(channel.value("writes_knowledge"), False)
 
-    def test_the_commands_name_the_shared_folder_and_the_value(self):
-        """Every LLM command line that names ⑥ names the shared folder (none names this channel's own); the two
-        writers (init's seed, evolve's ⑥ items) ask the channel value first."""
-        from gxengine import defaults
-        own = channel.CONFIG_DIR[channel.SELF] + "/knowledge"
-        for folder in ("commands", "templates"):
-            for dirpath, _, names in os.walk(os.path.join(SKILL, folder)):
-                for n in names:
-                    if not n.endswith((".md", ".py", ".tmpl")):
-                        continue
+    def test_no_command_asks_the_removed_channel_command(self):
+        """The writers used to ask `engine.py channel show --json` for the value; that command is gone."""
+        for dirpath, _, names in os.walk(SKILL):
+            for n in names:
+                if n.endswith((".md", ".tmpl")):
                     with open(os.path.join(dirpath, n), encoding="utf-8") as f:
-                        for i, line in enumerate(f, 1):
-                            if own in line and channel.SELF != "gld":  # promote: literal
-                                self.fail(f"{n}:{i} names {own}")
-                            if defaults.KNOWLEDGE_DIR in line and n.endswith(".md"):
-                                # tagged with its reason; the promote tool keeps the path itself (a global literal)
-                                self.assertIn("K2 shared knowledge", line, f"{n}:{i}")
-        for rel in ("commands/init.md", "commands/evolve.md", "commands/atoms/_knowledge.md"):
-            with open(os.path.join(SKILL, rel), encoding="utf-8") as f:
-                self.assertIn("writes_knowledge", f.read(), rel)
+                        self.assertNotIn("engine.py channel ", f.read(), n)
 
     def test_harness_size_measures_the_shared_folder(self):
         import importlib.util

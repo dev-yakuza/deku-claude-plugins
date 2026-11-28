@@ -377,7 +377,6 @@ def gh_rules3(private=True, made=()):
         {"args": ["api", f"repos/{REPO}/labels?per_page=100", "--paginate"],
          "json": [{"name": "type:bug"}, {"name": "type:refactor"}, {"name": "guild:followup"}]},
         {"args": ["api", f"repos/{REPO}/issues?labels=guild%3Afollowup{q}"], "json": [FOLLOWUP_CANDIDATE]},
-        {"args": ["api", f"repos/{REPO}/issues?labels=gx%3Afollowup{q}"], "json": []},  # promote: other
         {"args": ["api", f"repos/{REPO}/issues?labels=guild%3Afollowup&state=all&per_page=100", "--paginate"],
          "json": list(made)},
         {"args": ["api", "-X", "POST", f"repos/{REPO}/labels", "--input", "-"], "json": {"name": "created"}},

@@ -27,7 +27,7 @@ has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "[$3] not in [$2]" ;; esac; 
 lacks() { case "$2" in *"$3"*) bad "$1" "[$3] unexpectedly in [$2]" ;; *) ok "$1" ;; esac; }
 
 S() { "$PY" "$SIZE" --root "$R" "$@"; }
-R="$WORK/repo"; K="$R/.claude/guild/knowledge"   # rename-exception: K2 shared knowledge (both channels, promote: literal)
+R="$WORK/repo"; K="$R/.claude/guild/knowledge"
 mkdir -p "$R/.git" "$R/.claude/agents" "$K/facts/ui"
 # agent <role> <bullet-length…> — a persona with a central region and one habit per length.
 agent() {

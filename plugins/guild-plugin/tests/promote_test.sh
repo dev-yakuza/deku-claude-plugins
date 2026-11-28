@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# readiness T4 R4-2: tools/promote/promote.py on a small synthetic plugin tree.
-#   build: names renamed by the line tags (self / other / literal / blocks), the shared paths kept, FILE_KINDS,
-#   the version rule (R4-5), plugin.json / PROMOTED.md / the marketplace copy, left-out folders, the executable bit,
-#   binary files; where it refuses to write. check-names (V2) and roundtrip (V1) on the synthetic tree, good and broken.
-#   Channel-neutral: in the promoted tree the same test runs the other way (stable → development).
+# The release tool tools/promote/promote.py (single name since 11-28) on a synthetic development repository and a
+# synthetic public repository: build (copy, version, PROMOTED.md, left-out records, executable bit, binary files,
+# refusals), compare, release (one commit + annotated tag, the marketplace entry at the tag, nothing else touched,
+# refusals, never a push), next-dev, check-names. Runs the same in the development tree and in a released tree (the
+# public repository's CI runs it).
 # Usage: bash plugins/guild-plugin/tests/promote_test.sh
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -14,157 +14,150 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  PASS  $1"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL  $1"; [ -n "${2:-}" ] && echo "$2" | head -n 30; }
 same() { [ "$2" = "$3" ] && ok "$1" || bad "$1" "$(printf 'expected: %s\n     got: %s' "$3" "$2")"; }
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"' EXIT
+tool() { "$PY" -I -B "$TOOL" "$@"; }
 jq_() { "$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' "$@"; }
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+printf '[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\thooksPath = /dev/null\n' > "$GIT_CONFIG_GLOBAL"
+g() { git -C "$1" "${@:2}"; }
 
-SELF_NAME="$(jq_ "$ROOT/.claude-plugin/plugin.json" 'd["name"]')"
-# promote: literal-begin — which way this copy of the test runs
-if [ "$SELF_NAME" = "guild-exp" ]; then
-  SRC_VER=1.2.0-exp.4; DST_VER=1.2.0; DST_NAME=guild-plugin; DST_DIR=guild-plugin
-  SRC_DESC="Guild experimental (redesign: procedure-driven engine). Guild - x"; DST_DESC="Guild - x"
-else
-  SRC_VER=1.2.0; DST_VER=1.3.0-exp.1; DST_NAME=guild-exp; DST_DIR=guild-exp-plugin
-  SRC_DESC="Guild - x"; DST_DESC="Guild experimental (redesign: procedure-driven engine). Guild - x"
-fi
-# promote: literal-end
-
-# --- a synthetic plugin tree of this channel --------------------------------------------------------------------------
-S="$T/src"
-mkdir -p "$S/.claude-plugin" "$S/skills/gld/engine/tools/out" "$S/skills/gld/engine/tools/decisions" "$S/bin" \
-  "$S/tools/promote" "$S/skills/gld/data"
-cp "$TOOL" "$S/tools/promote/promote.py"
-"$PY" -I -c 'import json,sys; json.dump({"name": sys.argv[1], "description": sys.argv[2], "version": sys.argv[3],
-  "author": {"name": "a"}}, open(sys.argv[4], "w"), indent=2); open(sys.argv[4], "a").write("\n")' \
-  "$SELF_NAME" "$SRC_DESC" "$SRC_VER" "$S/.claude-plugin/plugin.json"
-A_SRC="$S/skills/gld/a.md"
-cat > "$A_SRC" <<'EOF'
-run /gld dev 42 — labels guild:analyze, <!-- guild:sprint:plan -->, branch gld/42, home ~/.gld, worktree .gld-app-42
-settings .claude/guild/config.json and the shared .claude/guild/knowledge/index.md and .claude/guild-channel
-EOF
-printf '%s\n' 'refuse gx:analyze, use /gldx — this one is /gld <!-- promote: other -->' >> "$A_SRC"
-printf '%s\n' 'Guild 0.98.7 kept .claude/guild/config.json <!-- promote: literal -->' >> "$A_SRC"
-printf '%s\n' 'GLD_ENGINE_HOME=x GLD_UNATTENDED=1 gxengine gx-canary' >> "$A_SRC"
-cat > "$S/skills/gld/b.py" <<'EOF'
-PREFIX = "guild:"
-OTHER_PREFIX = "gx:"   # promote: other
-# promote: literal-begin
-TABLE = {"gldx": 1, "gld": 2}
-# promote: literal-end
-PATH = ("skills", "gld", ".claude", "guild")
-PART = os.path.join(root, ".claude", "guild", "x")
-EOF
-printf '%s\n' '{"label": "gx:followup", "own": "guild:followup"}' > "$S/skills/gld/data/swap.json"  # promote: other
-printf 'secret log\n' > "$S/skills/gld/engine/tools/out/run.log"
-printf '{}\n' > "$S/skills/gld/engine/tools/decisions/x.json"
-printf '#!/bin/sh\necho /gld\n' > "$S/bin/tool"; chmod +x "$S/bin/tool"
-printf 'data\000binary\377' > "$S/skills/gld/data/blob.bin"
-# the swapped JSON file is listed as `other` in this copy of the tool (FILE_KINDS) — patch the synthetic copy only
-"$PY" -I - "$S/tools/promote/promote.py" <<'PYE'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-s = s.replace("FILE_KINDS = {\n", 'FILE_KINDS = {\n    "skills/gld/data/swap.json": "other",\n', 1)
-open(p, "w", encoding="utf-8").write(s)
-PYE
-
-# --- build ---------------------------------------------------------------------------------------------------------
-OUT="$T/out"
-"$PY" -I -B "$S/tools/promote/promote.py" build --src "$S" --out "$OUT" --no-marketplace --json > "$T/rep.json" 2> "$T/err"
-rc=$?; same "build exits 0" "$rc" 0
-D="$OUT/$DST_DIR"
-same "plugin.json name" "$(jq_ "$D/.claude-plugin/plugin.json" 'd["name"]')" "$DST_NAME"
-same "plugin.json version (R4-5)" "$(jq_ "$D/.claude-plugin/plugin.json" 'd["version"]')" "$DST_VER"
-same "plugin.json description" "$(jq_ "$D/.claude-plugin/plugin.json" 'd["description"]')" "$DST_DESC"
-same "plugin.json other fields kept" "$(jq_ "$D/.claude-plugin/plugin.json" 'd["author"]["name"]')" "a"
-same "skill folder renamed" "$(cd "$D" && ls skills)" "gldx"                                      # promote: other
-A="$D/skills/gldx/a.md"                                                                               # promote: other
-same "self names renamed" "$(sed -n 1p "$A")" \
-  "run /gldx dev 42 — labels gx:analyze, <!-- gx:sprint:plan -->, branch gx/42, home ~/.gldx, worktree .gldx-app-42"  # promote: other
-same "settings renamed, shared paths kept" "$(sed -n 2p "$A")" \
-  "settings .claude/guild-exp/config.json and the shared .claude/guild/knowledge/index.md and .claude/guild-channel"  # promote: other
-same "an other line is swapped" "$(sed -n 3p "$A")" \
-  'refuse guild:analyze, use /gld — this one is /gldx <!-- promote: other -->'
-same "a literal line stays" "$(sed -n 4p "$A")" 'Guild 0.98.7 kept .claude/guild/config.json <!-- promote: literal -->'
-same "engine variables renamed, internal names kept" "$(sed -n 5p "$A")" 'GX_ENGINE_HOME=x GLD_UNATTENDED=1 gxengine gx-canary'  # promote: other
-B="$D/skills/gldx/b.py"                                                                               # promote: other
-same "code: own prefix" "$(sed -n 1p "$B")" 'PREFIX = "gx:"'                                     # promote: other
-same "code: other prefix swapped" "$(sed -n 2p "$B")" 'OTHER_PREFIX = "guild:"   # promote: other'
-same "code: literal block kept" "$(sed -n 4p "$B")" 'TABLE = {"gldx": 1, "gld": 2}'                 # promote: literal
-same "code: path parts" "$(sed -n 6p "$B")" 'PATH = ("skills", "gldx", ".claude", "guild-exp")'         # promote: other
-same "code: os.path.join parts" "$(sed -n 7p "$B")" 'PART = os.path.join(root, ".claude", "guild-exp", "x")'  # promote: other
-SWAP="$D/skills/gldx/data/swap.json"; DE="$D/skills/gldx/engine"                                     # promote: other
-same "FILE_KINDS other: the whole file swapped" "$(cat "$SWAP")" '{"label": "guild:followup", "own": "gx:followup"}'  # promote: other
-[ ! -e "$DE/tools/out" ] && [ ! -e "$DE/tools/decisions" ] \
-  && ok "tools/out and tools/decisions are left out (R4-6)" || bad "tools/out or tools/decisions was copied"
-[ -x "$D/bin/tool" ] && ok "the executable bit is kept" || bad "bin/tool lost its executable bit"
-same "a binary file is copied as it is" "$(cmp -s "$S/skills/gld/data/blob.bin" "$D/skills/gldx/data/blob.bin" && echo same)" same  # promote: other
-same "the copied tool says the other channel" "$(grep -c '^CHANNEL = "gldx"' "$D/tools/promote/promote.py")" 1  # promote: other
-if [ "$DST_NAME" = guild-plugin ]; then                                                             # promote: literal
-  grep -q "promoted from: $SELF_NAME $SRC_VER" "$D/PROMOTED.md" && ok "PROMOTED.md names the source and version" \
-    || bad "PROMOTED.md" "$(cat "$D/PROMOTED.md" 2>&1)"
-else
-  [ ! -e "$D/PROMOTED.md" ] && ok "no PROMOTED.md in a development-channel build" || bad "PROMOTED.md in a development build"
-fi
-
-# --- refusals ------------------------------------------------------------------------------------------------------
-"$PY" -I -B "$S/tools/promote/promote.py" build --src "$S" --out "$OUT" --no-marketplace > /dev/null 2> "$T/err"
-same "an existing build is not replaced without --replace (exit 2)" "$?" 2
-"$PY" -I -B "$S/tools/promote/promote.py" build --src "$S" --out "$OUT" --no-marketplace --replace > /dev/null 2>&1
-same "--replace makes it again" "$?" 0
-mkdir -p "$T/market/.claude-plugin"; printf '{"plugins": []}\n' > "$T/market/.claude-plugin/marketplace.json"
-"$PY" -I -B "$S/tools/promote/promote.py" build --src "$S" --out "$T/market/plugins" --no-marketplace > /dev/null 2> "$T/err"
-rc=$?
-[ "$rc" = 2 ] && [ ! -e "$T/market/plugins" ] && grep -q "marketplace repository" "$T/err" \
-  && ok "refuses to write inside a marketplace repository" || bad "wrote into a marketplace repository (rc $rc)" "$(cat "$T/err")"
-"$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["version"]="1.2.0-rc.1"; json.dump(d, open(sys.argv[1], "w"))' \
-  "$S/.claude-plugin/plugin.json"
-"$PY" -I -B "$S/tools/promote/promote.py" build --src "$S" --out "$T/o2" --no-marketplace > /dev/null 2> "$T/err"
-rc=$?
-[ "$rc" = 2 ] && grep -q "does not follow" "$T/err" && ok "a version off the channel rule is refused (R4-5)" \
-  || bad "version rule not enforced (rc $rc)" "$(cat "$T/err")"
-"$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["version"]=sys.argv[2]; json.dump(d, open(sys.argv[1], "w"), indent=2); open(sys.argv[1], "a").write("\n")' \
-  "$S/.claude-plugin/plugin.json" "$SRC_VER"
-
-# --- the marketplace copy ------------------------------------------------------------------------------------------
-cat > "$T/m.json" <<EOF
+# --- a development repository -------------------------------------------------------------------------------------
+E="$T/engine"; P="$E/plugins/guild-plugin"
+mkdir -p "$P/.claude-plugin" "$P/skills/gld/engine/tools/out/app" "$P/skills/gld/engine/tools/decisions" \
+         "$P/skills/gld/engine/gxengine/__pycache__" "$P/tools/promote" "$E/.claude-plugin"
+cat > "$P/.claude-plugin/plugin.json" <<'J'
 {
-  "name": "deku",
+  "name": "guild-plugin",
+  "description": "Guild",
+  "version": "1.2.0-dev.3",
+  "license": "MIT"
+}
+J
+cat > "$E/.claude-plugin/marketplace.json" <<'J'
+{
+  "name": "m",
   "plugins": [
-    {
-      "name": "other",
-      "version": "9.9.9"
-    },
-    {
-      "name": "$DST_NAME",
-      "source": "./plugins/$DST_DIR",
-      "version": "0.1.0"
-    }
+    {"name": "other-plugin", "source": "./plugins/other-plugin", "version": "9.9.9"},
+    {"name": "guild-plugin", "source": "./plugins/guild-plugin",
+     "description": "Guild", "version": "1.2.0-dev.3"}
   ]
 }
-EOF
-"$PY" -I -B "$S/tools/promote/promote.py" build --src "$S" --out "$T/o3" --marketplace "$T/m.json" > /dev/null 2> "$T/err"
-same "build with a marketplace file exits 0" "$?" 0
-same "the marketplace copy has the new version" \
-  "$(jq_ "$T/o3/marketplace.json" '[p["version"] for p in d["plugins"]]')" "['9.9.9', '$DST_VER']"
-same "only the version line differs" "$(diff "$T/m.json" "$T/o3/marketplace.json" | grep -c '^[<>]')" 2
-cmp -s "$T/m.json" "$T/m.json" && ok "the given marketplace file is not written"
+J
+printf 'run /gld dev 42 — labels guild:analyze, branch gld/42\n' > "$P/skills/gld/a.md"
+printf '#!/bin/sh\necho hi\n' > "$P/skills/gld/run.sh"; chmod +x "$P/skills/gld/run.sh"
+printf 'x\0y' > "$P/skills/gld/blob.bin"
+printf 'record\n' > "$P/skills/gld/engine/tools/out/app/log.txt"
+printf '{}\n' > "$P/skills/gld/engine/tools/decisions/app.json"
+printf 'junk' > "$P/skills/gld/engine/gxengine/__pycache__/x.pyc"
+cp "$TOOL" "$P/tools/promote/promote.py"
+printf '__pycache__/\n' > "$E/.gitignore"
+g "$E" init -q && g "$E" add -A && g "$E" commit -q -m dev && DEV_SHA="$(g "$E" rev-parse HEAD)"
 
-# --- V2 / V1 on the synthetic tree -----------------------------------------------------------------------------------
-"$PY" -I -B "$S/tools/promote/promote.py" check-names "$S" > "$T/n1" 2>&1
-same "check-names: the synthetic source is clean" "$?" 0
-"$PY" -I -B "$D/tools/promote/promote.py" check-names "$D" > "$T/n2" 2>&1
-same "check-names: its build is clean" "$?" 0
-"$PY" -I -B "$S/tools/promote/promote.py" roundtrip --src "$S" > "$T/rt" 2>&1
-same "roundtrip: build and build back give the source again (V1)" "$?" 0
-printf '%s\n' 'forgot a tag: gx:analyze' >> "$A_SRC"                                            # promote: other
-"$PY" -I -B "$S/tools/promote/promote.py" check-names "$S" > "$T/n3" 2>&1
-rc=$?
-[ "$rc" = 1 ] && grep -q '^skills/gld/a.md:6:' "$T/n3" && ok "check-names finds an untagged other-channel name (V2)" \
-  || bad "check-names missed the untagged name (rc $rc)" "$(cat "$T/n3")"
-"$PY" -I -B "$S/tools/promote/promote.py" roundtrip --src "$S" > "$T/rt2" 2>&1
-rc=$?
-[ "$rc" = 1 ] && grep -q 'skills/gld/a.md: differs' "$T/rt2" && ok "roundtrip fails on it too (V1)" \
-  || bad "roundtrip passed a tree that does not come back (rc $rc)" "$(cat "$T/rt2")"
+# --- a public repository (the first promotion's shape) --------------------------------------------------------------
+U="$T/public"
+mkdir -p "$U/.claude-plugin" "$U/plugins/guild-plugin/.claude-plugin" "$U/plugins/other-plugin" "$U/.github/workflows"
+"$PY" -I -c '
+import json, sys
+m = {"name": "deku", "owner": {"name": "o"}, "plugins": [
+    {"name": "other-plugin", "source": "./plugins/other-plugin", "description": "other", "version": "9.9.9"},
+    {"name": "guild-plugin", "source": "./plugins/guild-plugin", "description": "Guild — 길드", "version": "1.1.0"}]}
+open(sys.argv[1], "w", encoding="utf-8").write(json.dumps(m, indent=2, ensure_ascii=False) + "\n")' "$U/.claude-plugin/marketplace.json"
+printf '{\n  "name": "guild-plugin",\n  "version": "1.1.0"\n}\n' > "$U/plugins/guild-plugin/.claude-plugin/plugin.json"
+printf 'old\n' > "$U/plugins/guild-plugin/gone.md"
+printf 'keep\n' > "$U/plugins/other-plugin/x.md"
+printf 'name: ci\n' > "$U/.github/workflows/guild-channel.yml"
+g "$U" init -q && g "$U" add -A && g "$U" commit -q -m public && PUB0="$(g "$U" rev-parse HEAD)"
+cp -R "$U" "$T/public-pristine"
 
-echo; echo "PASS=$PASS FAIL=$FAIL"
-[ "$FAIL" = 0 ]
+echo "== build"
+OUT="$T/out"
+tool build --src "$P" --out "$OUT" --json > "$T/b.json" 2>"$T/b.err" && ok "build" || bad "build" "$(cat "$T/b.err")"
+D="$OUT/guild-plugin"
+same "version: -dev.N dropped" "$(jq_ "$D/.claude-plugin/plugin.json" 'd["version"]')" "1.2.0"
+same "plugin.json: only the version differs" "$(diff <(sed 's/1.2.0-dev.3/1.2.0/' "$P/.claude-plugin/plugin.json") "$D/.claude-plugin/plugin.json" && echo same)" same
+grep -q "promoted from: guild-plugin 1.2.0-dev.3 (\`plugins/guild-plugin/\` of the development repository) at commit \`$DEV_SHA\`" "$D/PROMOTED.md" \
+  && ok "PROMOTED.md: source version and commit" || bad "PROMOTED.md" "$(cat "$D/PROMOTED.md")"
+same "names are not renamed" "$(cat "$D/skills/gld/a.md")" "run /gld dev 42 — labels guild:analyze, branch gld/42"
+[ -x "$D/skills/gld/run.sh" ] && ok "the executable bit kept" || bad "the executable bit lost"
+cmp -s "$P/skills/gld/blob.bin" "$D/skills/gld/blob.bin" && ok "a binary file as it is" || bad "binary changed"
+[ ! -e "$D/skills/gld/engine/tools/out" ] && [ ! -e "$D/skills/gld/engine/tools/decisions" ] && ok "records left out" || bad "records copied"
+[ ! -e "$D/skills/gld/engine/gxengine/__pycache__" ] && ok "junk left out" || bad "__pycache__ copied"
+tool build --src "$P" --out "$OUT" >/dev/null 2>&1; same "an existing copy needs --replace" "$?" 2
+tool build --src "$P" --out "$E/inside" >/dev/null 2>&1; same "refused inside the source repository" "$?" 2
+printf 'local edit\n' >> "$P/skills/gld/a.md"
+tool build --src "$P" --out "$T/dirty" >/dev/null 2>&1; same "a dirty development tree is refused" "$?" 2
+tool build --src "$P" --out "$T/dirty" --allow-dirty >/dev/null 2>&1 && grep -q "with uncommitted changes" "$T/dirty/guild-plugin/PROMOTED.md" \
+  && ok "--allow-dirty says so in PROMOTED.md" || bad "--allow-dirty"
+g "$E" checkout -q -- .
+mkdir -p "$T/rel"; cp -R "$P" "$T/rel/released"; sed -i.bak 's/1.2.0-dev.3/1.2.0/' "$T/rel/released/.claude-plugin/plugin.json"; rm "$T/rel/released/.claude-plugin/plugin.json.bak"
+tool build --src "$T/rel/released" --out "$T/rel/o" >/dev/null 2>&1; same "a released tree is no build source" "$?" 2
+
+echo "== compare"
+tool compare "$D" --src "$P" >/dev/null && ok "the release copy = the development tree" || bad "compare" "$(tool compare "$D" --src "$P")"
+printf 'changed\n' >> "$D/skills/gld/a.md"; printf 'new\n' > "$D/extra.md"
+r="$(tool compare "$D" --src "$P")"; rc=$?
+same "compare finds a changed and an extra file" "$rc $(echo "$r" | grep -c 'a.md: differs\|only in the release: extra.md')" "1 2"
+
+echo "== release"
+printf 'x\n' > "$U/untracked.txt"
+tool release --src "$P" --public "$U" >/dev/null 2>&1; same "a dirty public checkout is refused" "$?" 2
+rm "$U/untracked.txt"; g "$U" checkout -q -b side
+tool release --src "$P" --public "$U" >/dev/null 2>&1; same "another branch than main is refused" "$?" 2
+g "$U" checkout -q main
+tool release --src "$P" --public "$U" --json > "$T/r.json" 2>"$T/r.err" && ok "release" || bad "release" "$(cat "$T/r.err")"
+same "one new commit on main" "$(g "$U" rev-list --count "$PUB0"..HEAD) $(g "$U" rev-parse HEAD~1)" "1 $PUB0"
+same "an annotated tag guild-plugin--v1.2.0 at it" "$(g "$U" cat-file -t guild-plugin--v1.2.0) $(g "$U" rev-parse 'guild-plugin--v1.2.0^{commit}')" "tag $(g "$U" rev-parse HEAD)"
+same "the commit touches only the plugin folder and the marketplace" \
+  "$(g "$U" diff --name-only HEAD~1 HEAD | grep -v '^plugins/guild-plugin/' | tr '\n' ' ')" ".claude-plugin/marketplace.json "
+[ ! -e "$U/plugins/guild-plugin/gone.md" ] && ok "the old release's files are gone" || bad "gone.md stayed"
+same "the public plugin is the release copy" "$(jq_ "$U/plugins/guild-plugin/.claude-plugin/plugin.json" 'd["version"]')" "1.2.0"
+same "the public copy = the development tree" "$(tool compare "$U/plugins/guild-plugin" --src "$P" | tail -n 1)" "compare: OK (0 difference(s))"
+same "marketplace: the entry points at the tag" \
+  "$(jq_ "$U/.claude-plugin/marketplace.json" '[p for p in d["plugins"] if p["name"]=="guild-plugin"][0]')" \
+  "{'name': 'guild-plugin', 'source': {'source': 'git-subdir', 'url': 'https://github.com/dev-yakuza/deku-claude-plugins.git', 'path': 'plugins/guild-plugin', 'ref': 'guild-plugin--v1.2.0'}, 'description': 'Guild — 길드', 'version': '1.2.0'}"
+same "marketplace: every other entry and key unchanged" \
+  "$("$PY" -I -c '
+import json, sys
+a, b = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
+strip = lambda m: dict(m, plugins=[p for p in m["plugins"] if p["name"] != "guild-plugin"])
+print(strip(a) == strip(b))' "$T/public-pristine/.claude-plugin/marketplace.json" "$U/.claude-plugin/marketplace.json")" True
+same "nothing pushed: the push command is printed" "$(jq_ "$T/r.json" 'd["push"]')" "git -C $U push --atomic origin main guild-plugin--v1.2.0"
+[ -z "$(g "$U" status --porcelain)" ] && ok "the public checkout is clean after the commit" || bad "left changes" "$(g "$U" status --porcelain)"
+(cd "$U" && "$PY" -I -B plugins/guild-plugin/tools/promote/promote.py check-version plugins/guild-plugin --marketplace .claude-plugin/marketplace.json >/dev/null) \
+  && ok "the public CI's check-version passes on the release" || bad "check-version on the release"
+(cd "$U" && "$PY" -I -B plugins/guild-plugin/tools/promote/promote.py check-names plugins/guild-plugin >/dev/null) \
+  && ok "the public CI's check-names passes on the release" || bad "check-names on the release"
+tool release --src "$P" --public "$U" >/dev/null 2>&1; same "a released version is never made again (the tag exists)" "$?" 2
+U2="$T/public2"; cp -R "$T/public-pristine" "$U2"
+tool release --src "$P" --public "$U2" --source relative >/dev/null 2>&1 && \
+same "--source relative keeps the path entry" "$(jq_ "$U2/.claude-plugin/marketplace.json" '[p["source"] for p in d["plugins"] if p["name"]=="guild-plugin"][0]')" "./plugins/guild-plugin"
+U3="$T/public3"; cp -R "$T/public-pristine" "$U3"
+"$PY" -I -c 'import json,sys; p=sys.argv[1]; json.dump(json.load(open(p)), open(p,"w"))' "$U3/.claude-plugin/marketplace.json"
+g "$U3" commit -q -am "one-line json"; H3="$(g "$U3" rev-parse HEAD)"
+tool release --src "$P" --public "$U3" >/dev/null 2>&1; rc=$?
+same "a marketplace file not in the 2-space form is refused before anything is written" \
+  "$rc $(g "$U3" rev-parse HEAD) $(g "$U3" status --porcelain | wc -l | tr -d ' ')" "2 $H3 0"
+
+echo "== next-dev"
+tool next-dev "$P" >/dev/null && same "minor: X.(Y+1).0-dev.1 in plugin.json and the marketplace" \
+  "$(jq_ "$P/.claude-plugin/plugin.json" 'd["version"]') $(jq_ "$E/.claude-plugin/marketplace.json" '[p["version"] for p in d["plugins"]]')" \
+  "1.3.0-dev.1 ['9.9.9', '1.3.0-dev.1']"
+same "marketplace: only the version line changed" "$(g "$E" diff --numstat -- .claude-plugin/marketplace.json | cut -f1,2)" "$(printf '1\t1')"
+tool next-dev "$P" --n >/dev/null && same "--n: X.Y.Z-dev.(N+1)" "$(jq_ "$P/.claude-plugin/plugin.json" 'd["version"]')" "1.3.0-dev.2"
+tool next-dev "$P" --patch >/dev/null && same "--patch: X.Y.(Z+1)-dev.1" "$(jq_ "$P/.claude-plugin/plugin.json" 'd["version"]')" "1.3.1-dev.1"
+tool next-dev "$U/plugins/guild-plugin" --marketplace "" >/dev/null 2>&1; same "a released tree has no next development version" "$?" 2
+
+echo "== check-names"
+N="$T/names"; mkdir -p "$N/.claude-plugin"; cp "$P/.claude-plugin/plugin.json" "$N/.claude-plugin/"
+printf 'fine: /gld, guild:analyze, gld/42, ~/.gld, GLD_ENGINE_HOME, gxengine, /tmp/gx-x\n' > "$N/ok.md"
+tool check-names "$N" >/dev/null && ok "this edition's names pass" || bad "check-names on clean names" "$(tool check-names "$N")"
+printf 'refuse %s\n' 'gx:analyze' > "$N/bad.md"                 # old-channel: the test input
+printf 'X = "%s"  # %s\n' 'gldx' 'old-channel: tagged on purpose' > "$N/tagged.py"
+mkdir -p "$N/skills/gldx"; printf 'x\n' > "$N/skills/gldx/y.md"  # old-channel: a path holding the old name
+r="$(tool check-names "$N")"; rc=$?
+same "an untagged old name and an old path fail, a tagged line passes" \
+  "$rc $(echo "$r" | grep -c '^bad.md:1:\|^skills/gld''x/y.md:0:') $(echo "$r" | grep -c '^tagged.py')" "1 2 0"
+
+echo
+echo "PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]

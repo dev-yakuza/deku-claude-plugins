@@ -81,7 +81,9 @@ SCENARIOS = {
            "test_driver.Comments.test_outsider_and_engine_comments_do_not_stop"],
     "E8": ["test_github.Reads.test_e8_new_collaborator_comments_since_the_watermark",
            "test_driver.Comments.test_e8_new_collaborator_comment_stops_then_continue"],
-    "E9": ["test_github.Reads.test_e9_stable_stage_label", "test_driver.Refusals.test_e9_stable_label"],
+    # single name (11-28): no other channel — E9 is now "a retired label neither refuses nor comes off"
+    "E9": ["test_github.Reads.test_e9_no_other_channel_any_more",
+           "test_t4_promoted.RetiredChannelIssue.test_its_labels_neither_refuse_nor_come_off"],
     # S — state, infra, execution
     "S1": ["test_statemachine.OnFail.test_s1_cap_exceeded_needs_human",
            "test_driver.ResultStops.test_s1_on_fail_exceeded_and_the_one_rerun"],

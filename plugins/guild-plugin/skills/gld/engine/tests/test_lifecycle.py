@@ -57,10 +57,9 @@ class Locks(unittest.TestCase):
             rec = json.load(f)
         self.assertEqual(rec["pid"], os.getpid())
         self.assertEqual(rec["started"], lifecycle.process_start(os.getpid()))
-        self.assertTrue(os.path.exists(lifecycle.repo_lock_path(self.paths)))
+        self.assertFalse(os.path.exists(self.old_repo_lock()), "1.0.1: no repository lock")
         self.assertTrue(lifecycle.release_lock(self.paths))
         self.assertFalse(os.path.exists(self.paths.lock))
-        self.assertFalse(os.path.exists(lifecycle.repo_lock_path(self.paths)))
 
     def test_s8_live_lock_is_refused(self):
         p, st = self.sleeper()
@@ -68,8 +67,6 @@ class Locks(unittest.TestCase):
         with self.assertRaises(lifecycle.LockHeld) as cm:
             lifecycle.acquire_lock(self.paths)
         self.assertEqual(cm.exception.pid, p.pid)
-        # the repository lock taken before the Issue lock is given back
-        self.assertFalse(os.path.exists(lifecycle.repo_lock_path(self.paths)))
         self.assertEqual(lifecycle.lock_holder(self.paths)["pid"], p.pid)
 
     def test_s8_dead_pid_lock_is_released(self):
@@ -85,20 +82,54 @@ class Locks(unittest.TestCase):
         self.assertEqual(len(info["released"]), 1)
         lifecycle.release_lock(self.paths)
 
-    def test_one_engine_per_repository(self):
+    def old_repo_lock(self):
+        return os.path.join(self.home, "records", "acme", "app", "repo.lock")
+
+    def test_t1_two_issues_of_one_repository_both_lock(self):
+        """1.0.1 T1: two Issues of one repository each take their Issue lock; the same Issue twice is refused."""
+        a = lifecycle.acquire_lock(self.paths)
+        b = lifecycle.acquire_lock(self.other)
+        self.assertEqual((a["released"], b["released"]), ([], []))
+        self.assertEqual(lifecycle.lock_holder(self.paths)["issue"], 42)
+        self.assertEqual(lifecycle.lock_holder(self.other)["issue"], 43)
+        with self.assertRaises(lifecycle.LockHeld) as cm:
+            lifecycle.acquire_lock(self.paths)        # held by this live process now
+        self.assertEqual(cm.exception.issue, 42)
+        self.assertTrue(lifecycle.release_lock(self.paths))
+        self.assertIsNone(lifecycle.lock_holder(self.paths))
+        self.assertEqual(lifecycle.lock_holder(self.other)["issue"], 43, "releasing one leaves the other")
+        self.assertTrue(lifecycle.release_lock(self.other))
+
+    def test_t2_an_older_engines_repo_lock_is_ignored(self):
+        """1.0.1 T2: a repo.lock of a live 1.0.0 engine (another Issue) neither refuses nor shows as the holder,
+        and is left as it is."""
         p, st = self.sleeper()
-        self.plant(lifecycle.repo_lock_path(self.paths), p.pid, st, issue=43)
+        self.plant(self.old_repo_lock(), p.pid, st, issue=43)
+        self.assertIsNone(lifecycle.lock_holder(self.paths))
+        info = lifecycle.acquire_lock(self.paths)
+        self.assertEqual(info["released"], [])
+        self.assertEqual(lifecycle.lock_holder(self.paths)["issue"], 42)
+        self.assertTrue(lifecycle.release_lock(self.paths))
+        self.assertTrue(os.path.exists(self.old_repo_lock()), "the older engine's file is not ours to remove")
+
+    def test_t10_the_locked_line(self):
+        """1.0.1 (repo-lock §5): what a human reads at exit 3 — this Issue, the holder's pid, where to look; a member
+        a live sprint runs is named as the sprint's (a sprint that started it but is gone is not named)."""
+        p, st = self.sleeper()
+        self.plant(self.paths.lock, p.pid, st)
         with self.assertRaises(lifecycle.LockHeld) as cm:
             lifecycle.acquire_lock(self.paths)
-        self.assertEqual(cm.exception.issue, 43)
-        p.kill()
-        p.wait()
-        info = lifecycle.acquire_lock(self.paths)
-        self.assertEqual(len(info["released"]), 1)
-        with self.assertRaises(lifecycle.LockHeld):
-            lifecycle.acquire_lock(self.other)        # held by this live process now
-        lifecycle.release_lock(self.paths)
-        lifecycle.release_lock(self.other.__class__(self.home, "acme/app", 43))
+        self.assertEqual(cm.exception.why, "held by a live engine")
+        self.assertEqual(lifecycle.locked_text(self.paths, p.pid),
+                         f"locked: another engine is developing #42 (pid {p.pid}) — wait for it to stop (/gld status 42)")
+        from tests.test_sprint import state as member_state
+        store.save_state(self.paths, dict(member_state(42), sprint=700))
+        sp = pathsmod.SprintPaths(self.home, "acme/app", 700)
+        self.assertIn("wait for it to stop", lifecycle.locked_text(self.paths, p.pid), "no live supervisor")
+        self.plant(sp.lock, p.pid, st, issue=700)
+        self.assertEqual(lifecycle.locked_text(self.paths, p.pid),
+                         f"locked: another engine is developing #42 (pid {p.pid}) — sprint #700 is running it "
+                         "(/gld sprint status 700)")
 
     def test_corrupt_lock_is_held_for_a_grace_period(self):
         os.makedirs(self.paths.issue_dir)

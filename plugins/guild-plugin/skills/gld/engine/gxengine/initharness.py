@@ -1,13 +1,13 @@
 """init: the parts of the harness the engine decides (readiness T2 — design/guild/24-redesign/readiness/promote/t2-init.md).
 
   roles    (R4-3, parity P6) which role files init §2 writes and how the existing ones differ from this plugin's
-           templates. Only a channel whose value `writes_role_files` is on (channel.VALUES — the stable channel) writes
+           templates. Only an edition whose value `writes_role_files` is on (channel.VALUES — this one is) writes
            role files, and then only the MISSING ones: an existing `.claude/agents/<role>.md` is never written over —
            its differences are reported. The LLM command fills the templates (P1 scans, P1.5 interview) and writes the
            files `write` names; the engine writes no role file itself. Read only.
   migrate  (parity P4, R4-13 H1) a repository the 0.98.x Guild set up in THIS channel's settings folder — a `config.json`
-           in the 0.98.x form (no `format`) and no `harness.json`. That happens in the stable channel, whose folder is
-           the 0.98.x one: the first promotion. Dry run by default (what would change, what is kept); `--apply` first
+           in the 0.98.x form (no `format`) and no `harness.json` — this edition's folder is the 0.98.x one (the first
+           promotion). Dry run by default (what would change, what is kept); `--apply` first
            copies every file it changes into a backup folder of the engine home (manifest.json), then
              - writes `harness.json` from the 0.98.x settings: language, roles (the role files that exist), commands,
                automation, sprint — `sprint.history` copied as it is (H1: the next retro replaces-or-appends by sprint,
@@ -33,8 +33,8 @@ import shutil
 
 from . import channel, defaults, fsafe, github, initconfig, paths as pathsmod, store
 
-AGENTS_DIR = ".claude/agents"                     # promote: literal — the role files are the same in both channels
-TEMPLATES = os.path.join("skills", "gld", "templates", "agents")    # promote: self — this plugin's role templates
+AGENTS_DIR = ".claude/agents"
+TEMPLATES = os.path.join("skills", "gld", "templates", "agents")
 ROSTER = ("leader", "tech-lead", "developer", "tester", "product-owner", "qa", "designer", "infra", "dba", "security",
           "performance", "i18n", "analytics", "tech-writer", "release-manager", "support-triage")
 """The full roster init §2 installs (0.98.7 init §2, `harness.json` `roles` order)."""
@@ -148,8 +148,8 @@ def roles(top, plugin_root):
 def format_roles(rep):
     have = len(rep["roster"]) - len(rep["missing"])
     lines = [f"role files ({rep['dir']}/): {have} of {len(rep['roster'])} exist"
-             + (f" — this channel ({rep['channel']}) writes the missing ones" if rep["writes_role_files"] else
-                f" — this channel ({rep['channel']}) writes no role file: the stable channel's init writes them")]
+             + (" — init writes the missing ones" if rep["writes_role_files"] else
+                f" — this edition ({rep['channel']}) writes no role file")]
     if rep["write"]:
         lines.append("write (missing): " + ", ".join(rep["write"]))
     elif rep["missing"]:
@@ -170,7 +170,7 @@ SELF_DIR = channel.CONFIG_DIR[channel.SELF]
 GATE_REL = f"{SELF_DIR}/{channel.GATE_SCRIPT}"
 PLUGIN_GATE = channel.DETECTOR                    # the plugin's gate_precommit.py — init §1 copies it verbatim
 GITIGNORE_REL = f"{SELF_DIR}/.gitignore"
-GITIGNORE_LINES = ("memory/", ".gld-sprint-*.window", ".gld-sprint-*.board",      # promote: self — init §1's lines
+GITIGNORE_LINES = ("memory/", ".gld-sprint-*.window", ".gld-sprint-*.board",
                    "gates/scripts/local/__pycache__/")
 LABELS = ("analyze", "design", "execute", "test", "qa", "done", "child", "children", "harness", "needs-human", "sprint")
 """init §7's labels (without the prefix)."""
@@ -245,7 +245,7 @@ def _kept(top, cfg_dir):
     facts = _list_dir(top, defaults.KNOWLEDGE_DIR + "/facts")
     if _list_dir(top, defaults.KNOWLEDGE_DIR) is not None:
         idx = "index.md + " if os.path.isfile(os.path.join(top, defaults.KNOWLEDGE_DIR, "index.md")) else ""
-        out.append((f"{defaults.KNOWLEDGE_DIR}/", f"{idx}{len(facts or [])} fact file(s) (shared by both channels)"))
+        out.append((f"{defaults.KNOWLEDGE_DIR}/", f"{idx}{len(facts or [])} fact file(s)"))
     if os.path.isfile(os.path.join(top, ".claude", "settings.json")):
         out.append((".claude/settings.json", "init step 5 adds only what is missing"))
     named = [k for k in KEPT_IN_DIR if os.path.lexists(os.path.join(top, cfg_dir, k))
@@ -386,8 +386,8 @@ def plan_migration(top, repo, plugin_root, home, environ, gh=None, now=None):
                "this plugin's commit gate" + (" (the old copy is backed up)" if old_gate is not None else ""))
     hook = channel.plan_hook(top, plugin_root, channel.SELF, environ)
     for path, text, mode, root in hook["write"]:
-        change(path, text.encode("utf-8"), mode, root, "hook", "pre-commit hook / hook manager: the gate of this "
-               f"channel ({channel.gate_path(channel.SELF)})")
+        change(path, text.encode("utf-8"), mode, root, "hook", "pre-commit hook / hook manager: the gate "
+               f"({channel.gate_path(channel.SELF)})")
     if hook["move"]:
         rep["changes"].append({"path": hook["move"][0], "action": "move", "line": f"→ {hook['move'][1]} (still runs first)"})
     rep["hook"] = {"kind": hook["kind"], "manual": hook["manual"], "move": hook["move"]}

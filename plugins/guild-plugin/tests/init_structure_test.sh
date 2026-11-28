@@ -57,7 +57,7 @@ hasfx "init(T2 R4-3): 쓸 역할은 엔진이 정한다" "$INITMD" 'engine.py in
 hasfx "init(T2 R4-3): write 가 이름 댄 역할만 쓴다" "$INITMD" 'For **each role the answer'"'"'s `write` names — and no other**'
 hasfx "init(T2 R4-3): 있는 역할 파일은 덮어쓰지 않는다" "$INITMD" '**A role file that exists is never written over, edited or merged**'
 hasfx "init(T2 R4-3): 쓴 파일만 페르소나 골격 검사" "$INITMD" 'persona_migrate.py --mode check --anchor'
-lacksfx "init(T2 R4-3): 안정판 명령 이름이 없다" "$INITMD" '안정판 `/'"gld"' init`'  # promote: literal
+lacksfx "init(T2 R4-3): 안정판 명령 이름이 없다" "$INITMD" '안정판 `/'"gld"' init`'
 hasfx "init(T2 P4): 0.98.x 설치는 P0b 로" "$INITMD" 'present → a 0.98.x Guild may have set this folder up — do **P0b**'
 hasfx "init(T2 P4): 드라이런" "$INITMD" 'engine.py init migrate --repo <owner>/<repo> --json'
 hasfx "init(T2 P4): 사람 확인 뒤 실행" "$INITMD" 'engine.py init migrate --repo <owner>/<repo> --apply'

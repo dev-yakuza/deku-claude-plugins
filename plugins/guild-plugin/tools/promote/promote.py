@@ -1,32 +1,26 @@
 #!/usr/bin/env python3
-"""Channel promotion (readiness T4, R4-2): the development channel's plugin tree → the stable channel's, by names only.
+"""Guild release tool (single name since 11-28 — design/guild/24-redesign/readiness/transition/single-name.md).
 
-The development channel is the only source. The stable channel is a mechanical copy of it with the channel names
-swapped — never edited by hand. This one file does the copy and the checks, and it is channel-neutral: CHANNEL below
-says which channel THIS copy of the tool belongs to (it is renamed with everything else), and the copy inside a
-promoted tree runs the other way (that is how the round trip V1 is checked). The names are in the table between the
-literal-begin / literal-end tags, the same text in both copies.
+The development tree (the private engine repository's plugins/guild-plugin, version X.Y.Z-dev.N) is the only source.
+A release copies it — no rename, the names are the same — into the public repository's plugins/guild-plugin with
+version X.Y.Z, points the public marketplace entry at the release tag, and makes one commit and an annotated tag
+there. Nothing is pushed: the tool prints the push command for a human to run after the checks.
 
 Usage (standard library only; `python3 -I`):
-  promote.py build [--src PLUGIN_DIR] [--out DIR] [--version V] [--marketplace FILE] [--replace]
-      PLUGIN_DIR (default: the plugin this file lives in) → DIR/<other channel's plugin folder>/. DIR defaults to
-      ~/projects/.gx-promoted/<version>/ and must not be inside the source repository or inside a marketplace
-      repository (a folder with .claude-plugin/marketplace.json above it). Writes DIR/marketplace.json too when the
-      source repository's (or the given) marketplace file has an entry for the target plugin.
-  promote.py check-names [PLUGIN_DIR] [--channel CHANNEL]           V2: no other-channel name outside a tag
-  promote.py roundtrip [--src PLUGIN_DIR] [--keep DIR]              V1 (+ V2 on both trees)
-  promote.py check-version [PLUGIN_DIR] [--marketplace FILE]        R4-5 version rule of the plugin's channel
+  promote.py build --out DIR [--src PLUGIN_DIR] [--replace] [--allow-dirty] [--json]
+      the release copy DIR/guild-plugin/ (version X.Y.Z, PROMOTED.md) — DIR must be outside the source repository
+  promote.py release --public CHECKOUT [--src PLUGIN_DIR] [--branch main] [--source tag|relative] [--allow-dirty] [--json]
+      build into CHECKOUT/plugins/guild-plugin, the marketplace entry (version, source), one commit, the tag
+  promote.py compare RELEASED [--src PLUGIN_DIR]      a release copy = the development tree (but version, PROMOTED.md)
+  promote.py check-version [PLUGIN_DIR] [--marketplace FILE]   the version rule of a development or a released tree
+  promote.py check-names [PLUGIN_DIR]                 no name of the retired development channel outside an
+                                                      `old-channel:` line
+  promote.py next-dev [PLUGIN_DIR] [--marketplace FILE] [--minor|--patch|--n]   the development version after a release
 Exit: 0 ok · 1 a check failed · 2 usage / refused.
 
-Line tags — a comment on the line (`# promote: <kind>` in code and shell, `<!-- promote: <kind> -->` at the end of a
-Markdown line); `rename-exception: <why>` may follow in the same comment (the U0 tag, kept as the reason text):
-  self     the default (no tag needed): this channel's names are renamed to the other channel's.
-  other    the other channel named on purpose (a refusal, the channel switch): every channel name on the line is
-           SWAPPED, so the promoted tree names the development channel there.
-  literal  the line is copied as it is (a 0.98.7 path, a table keyed by channel names).
-  literal-begin / literal-end   the same for a block of lines (this tool's own name table).
-Shared paths that are the same in both channels (GLOBAL_LITERALS — the K2 knowledge folder, the channel file) are
-never renamed on any line. Files that cannot carry a comment (JSON fixtures) are listed in FILE_KINDS.
+The public repository's CI (.github/workflows/guild-channel.yml, added at the first promotion) runs check-version,
+check-names, tests/version_rule_test.sh and tests/promote_test.sh on the released tree — the names of this file,
+those two commands and those two tests stay as they are for it.
 """
 import argparse
 import difflib
@@ -38,231 +32,51 @@ import subprocess
 import sys
 import tempfile
 
-CHANNEL = "gld"                                    # this copy's channel (the promoted copy says the other one)
-
-# promote: literal-begin — the name table is the same text in both channels' copies of this tool
-CHANNELS = ("gldx", "gld")
-PLUGIN = {"gldx": "guild-exp", "gld": "guild-plugin"}
-PLUGIN_DIR = {"gldx": "guild-exp-plugin", "gld": "guild-plugin"}
-SKILL = {"gldx": "skills/gldx", "gld": "skills/gld"}
-DESCRIPTION_PREFIX = {"gldx": "Guild experimental (redesign: procedure-driven engine). ", "gld": ""}
-VERSION_RULE = {"gldx": r"^\d+\.\d+\.\d+-exp\.\d+$", "gld": r"^\d+\.\d+\.\d+$"}
-ENV_NAMES = ("ENGINE_HOME", "SRT_BIN", "HOME", "FLUTTER_ROOT", "SDK", "TEST_SRT", "REQUIRE_SRT", "UPDATE_SNAPSHOT",
-             "WRITE_SNAPSHOTS", "FAKE_CLAUDE_VERSION", "FAKE_CLAUDE_INIT", "FAKE_CLAUDE_CANARY", "FAKE_CLAUDE_SCENARIOS",
-             "FAKE_CLAUDE_SCENARIO", "FAKE_CLAUDE_LOG", "FAKE_GH_FIXTURES", "FAKE_GH_LOG", "EVIL_MARKER", "SAME", "X",
-             "RUN_FLAG")
-_ENV = "|".join(sorted(ENV_NAMES, key=len, reverse=True))
-# (name, development-channel regex, its text, stable-channel regex, its text) — the order is the match priority at
-# one position (longest / most specific first). Each pair is a bijection: the swap of a swap is the identity.
-RULES = (
-    ("plugin folder",   r"plugins/guild-exp-plugin(?![\w-])", "plugins/guild-exp-plugin",
-                        r"plugins/guild-plugin(?![\w-])", "plugins/guild-plugin"),
-    ("settings folder", r"\.claude/guild-exp(?![\w-])", ".claude/guild-exp",
-                        r"\.claude/guild(?![\w-])", ".claude/guild"),
-    ("settings part",   r"(?:(?<=\.claude\", \")|(?<=\.claude', '))guild-exp(?=[\"'])", "guild-exp",
-                        r"(?:(?<=\.claude\", \")|(?<=\.claude', '))guild(?=[\"'])", "guild"),
-    ("env",             r"(?<![\w])GX_(?=(?:" + _ENV + r")(?![\w]))", "GX_",
-                        r"(?<![\w])GLD_(?=(?:" + _ENV + r")(?![\w]))", "GLD_"),
-    ("plugin name",     r"(?<![\w])guild-exp(?![\w]|-plugin)", "guild-exp",
-                        r"(?<![\w])guild-plugin(?![\w])", "guild-plugin"),
-    ("branch",          r"(?<![\w.-])(?<!skills/)gx/", "gx/",
-                        r"(?<![\w.-])(?<!skills/)gld/", "gld/"),
-    ("branch, encoded", r"(?<=%3A)gx(?=%2F)", "gx",
-                        r"(?<=%3A)gld(?=%2F)", "gld"),
-    ("command",         r"(?<![\w])gldx(?![\w])", "gldx",
-                        r"(?<![\w])gld(?![\w])", "gld"),
-    ("label",           r"(?<![\w-])gx(?=:|%3A)", "gx",
-                        r"(?<![\w-])guild(?=:|%3A)", "guild"),
-)
-GLOBAL_LITERALS = (".claude/guild/knowledge", ".claude/guild-channel")
-# exact strings kept in one file where no line comment can be written (a code fence, JSON) — see FILE_LITERALS below
-STABLE_INSTALL = ("deku-claude-plugins@guild-plugin",)                       # the public marketplace's install line
-VW1_0987 = (".claude/guild/gates/", '".claude/guild/config.json": "{')     # 0.98.7 files in a recorded tree (VW1)
-VW4_0987 = (".claude/guild/config.json v0.102.3",)                           # the 0.98.7 settings a record came from
-# loose spellings of the development channel's names: every one must be part of a RULES match (or sit on a tagged line)
-DEV_RESIDUE = r"gldx|guild-exp|(?<![\w])GX_[A-Z]"
-# promote: literal-end
-
-DEV, STABLE = CHANNELS
-OTHER = STABLE if CHANNEL == DEV else DEV
-
-# Not copied into the other channel (paths relative to the plugin folder, this channel's spelling) and not compared
-# by the round trip: other repositories' validation records (readiness R4-6 D).
+PLUGIN = "guild-plugin"
+PLUGIN_DIR = "plugins/guild-plugin"                   # the same in the engine repository and the public one
+TAG_PREFIX = "guild-plugin--v"
+PUBLIC_URL = "https://github.com/dev-yakuza/deku-claude-plugins.git"
+MARKETPLACE = ".claude-plugin/marketplace.json"
+DEV_RULE = r"^(\d+)\.(\d+)\.(\d+)-dev\.(\d+)$"
+STABLE_RULE = r"^(\d+)\.(\d+)\.(\d+)$"
+# PROMOTED.md's source line; -exp.N is the first promotion's (1.0.0 from 1.0.0-exp.5 of the development channel)
+PROVENANCE = re.compile(r"promoted from: \S+ (\d+\.\d+\.\d+)-(?:dev|exp)\.\d+")
+PLUGIN_JSON = ".claude-plugin/plugin.json"
+GENERATED = ("PROMOTED.md",)                         # written by build, never copied, not compared
+# development records of other repositories (readiness R4-6 D): never released, not compared
 EXCLUDE_DIRS = ("skills/gld/engine/tools/out/", "skills/gld/engine/tools/decisions/")
-JUNK = ("__pycache__/", ".DS_Store", ".pytest_cache/")
-GENERATED = ("PROMOTED.md",)                         # written by build, never copied, not part of the round trip
-PLUGIN_JSON = ".claude-plugin/plugin.json"           # name / version / description come from the table above
-# Files that cannot carry a line comment, by kind (this channel's spelling): literal = copied as it is, other = every
-# channel name swapped.
-FILE_KINDS = {
-    "skills/gld/engine/tests/fixtures/claude/f2/r5ctl.jsonl": "literal",     # a recorded session: installed plugins
-    "skills/gld/engine/tests/fixtures/gh/issue-42-stage3.json": "other",     # fake GitHub: both followup labels
-}
-FILE_LITERALS = {
-    "README.md": STABLE_INSTALL, "README.ko.md": STABLE_INSTALL, "README.ja.md": STABLE_INSTALL,
-    "skills/gld/engine/tests/fixtures/init/app_a_vw1.json": VW1_0987,
-    "skills/gld/engine/tests/fixtures/prbody/vw4-1938/inputs.json": VW4_0987,
-}
-
-TAG = re.compile(r"(?:#|<!--)[^\n]*?\bpromote:\s*(self|other|literal-begin|literal-end|literal)(?![\w-])")
+JUNK = ("__pycache__", ".DS_Store", ".pytest_cache")
+# old-channel: the retired development channel's names (until the first promotion: /gldx, guild-exp,
+# old-channel: .claude/guild-exp, gx: labels, gx/N branches, ~/.gldx, .gldx- worktrees, GX_* engine variables).
+# A line that names one on purpose carries `old-channel: <why>` in a comment.
+OLD_NAMES = re.compile(                                                         # old-channel: the names looked for
+    r"(?<![\w])gldx(?![\w])|guild-exp|(?<![\w-])gx(?=:|%3A)|(?<![\w.-])gx/|(?<![\w])GX_[A-Z]")  # old-channel: same
+OLD_TAG = re.compile(r"(?:#|<!--)[^\n]*?\bold-channel:")
 
 
 class Refused(Exception):
     pass
 
 
-# --- the swap ---------------------------------------------------------------------------------------------------------
+# --- small helpers ------------------------------------------------------------------------------------------------
 
-def _side(channel):
-    return 0 if channel == DEV else 1
-
-
-def _compile(src, swap):
-    """One regex over the names of `src` (and of the other channel too when `swap`); group i → replacement i."""
-    s = _side(src)
-    parts, repl = [], []
-    for _name, dev_rx, dev_txt, st_rx, st_txt in RULES:
-        rxs, txts = (dev_rx, st_rx), (dev_txt, st_txt)
-        parts.append(rxs[s])
-        repl.append(txts[1 - s])
-        if swap:
-            parts.append(rxs[1 - s])
-            repl.append(txts[s])
-    alt = "|".join(f"(?P<g{i}>{p})" for i, p in enumerate(parts))
-    return re.compile(alt), repl
+def _git(cwd, *args, check=True):
+    p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise Refused(f"git {' '.join(args)} failed in {cwd}: {(p.stderr or p.stdout).strip()[:300]}")
+    return p.stdout.strip() if p.returncode == 0 else None
 
 
-_CACHE = {}
-
-
-def _rx(src, swap):
-    key = (src, swap)
-    if key not in _CACHE:
-        _CACHE[key] = _compile(src, swap)
-    return _CACHE[key]
-
-
-def _mask(text, extra=()):
-    keep = []
-
-    def put(m):
-        keep.append(m.group(0))
-        return f"\x00{len(keep) - 1}\x00"
-    toks = sorted(set(GLOBAL_LITERALS) | set(extra), key=len, reverse=True)
-    return re.sub("|".join(re.escape(x) for x in toks), put, text), keep
-
-
-def _unmask(text, keep):
-    return re.sub("\x00(\\d+)\x00", lambda m: keep[int(m.group(1))], text)
-
-
-def rename(text, src, swap=False, literals=()):
-    """`src` channel names in text → the other channel's (both ways when swap). Global literals stay."""
-    rx, repl = _rx(src, swap)
-    masked, keep = _mask(text, literals)
-    out = rx.sub(lambda m: repl[int(m.lastgroup[1:])], masked)
-    return _unmask(out, keep)
-
-
-def find_names(text, channel, literals=()):
-    """[(name, token)] of `channel`'s names in text (global literals masked)."""
-    rx, _ = _rx(channel, False)
-    masked, _keep = _mask(text, literals)
-    return [(RULES[int(m.lastgroup[1:])][0], m.group(0)) for m in rx.finditer(masked)]
-
-
-def line_kinds(lines):
-    """Kind of every line: self / other / literal (blocks resolved)."""
-    kinds, block = [], False
-    for ln in lines:
-        m = TAG.search(ln)
-        k = m.group(1) if m else None
-        if k == "literal-begin":
-            block = True
-            kinds.append("literal")
-        elif k == "literal-end":
-            block = False
-            kinds.append("literal")
-        elif block:
-            kinds.append("literal")
-        else:
-            kinds.append(k or "self")
-    return kinds
-
-
-def transform_text(text, src, file_kind=None, literals=()):
-    if file_kind == "literal":
-        return text
-    lines = text.splitlines(keepends=True)
-    kinds = ["other"] * len(lines) if file_kind == "other" else line_kinds(lines)
-    out = []
-    for ln, k in zip(lines, kinds):
-        if k == "literal":
-            out.append(ln)
-        else:
-            out.append(rename(ln, src, swap=(k == "other"), literals=literals))
-    return "".join(out)
-
-
-def rename_path(rel, src):
-    return rename(rel, src)
-
-
-# --- the trees --------------------------------------------------------------------------------------------------------
-
-def _excluded(rel, channel):
-    dirs = EXCLUDE_DIRS if channel == CHANNEL else tuple(rename(d, CHANNEL) for d in EXCLUDE_DIRS)
-    if any(rel.startswith(d) for d in dirs):
-        return True
-    parts = rel.split("/")
-    if any(p + "/" in JUNK or p in JUNK for p in parts):
-        return True
-    return rel in GENERATED
-
-
-def _file_kind(rel, channel):
-    for path, kind in FILE_KINDS.items():
-        p = path if channel == CHANNEL else rename(path, CHANNEL)
-        if rel == p or (p.endswith("/") and rel.startswith(p)):
-            return kind
-    return None
-
-
-def _file_literals(rel, channel):
-    for path, toks in FILE_LITERALS.items():
-        if rel == (path if channel == CHANNEL else rename(path, CHANNEL)):
-            return toks
-    return ()
-
-
-def tree_files(root):
-    """Relative paths of the plugin tree: git's tracked files when it is a git checkout, else every file."""
-    root = os.path.realpath(root)
+def _git_top(path):
     try:
-        top = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                             check=True).stdout.strip()
-    except (subprocess.CalledProcessError, OSError):
-        top = None
-    if top:
-        out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-                              "."], capture_output=True, check=True).stdout
-        files = [p for p in out.decode("utf-8").split("\0") if p]
-        return sorted(p for p in files if os.path.isfile(os.path.join(root, p)))
-    found = []
-    for d, dirs, names in os.walk(root):
-        dirs[:] = [x for x in dirs if x != ".git"]
-        for n in names:
-            found.append(os.path.relpath(os.path.join(d, n), root).replace(os.sep, "/"))
-    return sorted(found)
+        return _git(path, "rev-parse", "--show-toplevel", check=False) or None
+    except OSError:
+        return None
 
 
-def channel_of(root):
-    with open(os.path.join(root, PLUGIN_JSON), encoding="utf-8") as f:
-        name = json.load(f)["name"]
-    for ch in CHANNELS:
-        if PLUGIN[ch] == name:
-            return ch
-    raise Refused(f"{root}: plugin.json names `{name}`, not a Guild channel ({', '.join(PLUGIN.values())})")
+def _inside(path, top):
+    path, top = os.path.realpath(path), os.path.realpath(top)
+    return path == top or path.startswith(top + os.sep)
 
 
 def _read(path):
@@ -276,82 +90,87 @@ def _read(path):
         return data, None
 
 
-def target_version(src_version, src, dst):
-    if not re.match(VERSION_RULE[src], src_version):
-        raise Refused(f"version {src_version} does not follow the {src} channel's rule {VERSION_RULE[src]}")
-    if dst == STABLE:
-        return src_version.split("-exp.")[0]                       # R4-5: the stable version drops -exp.N
-    major, minor, _patch = (int(x) for x in src_version.split("."))
-    return f"{major}.{minor + 1}.0-exp.1"                           # R4-5: the next development line
+def _excluded(rel):
+    if any(rel.startswith(d) for d in EXCLUDE_DIRS):
+        return True
+    if any(p in JUNK for p in rel.split("/")):
+        return True
+    return rel in GENERATED
 
 
-def _plugin_json(text, dst, version):
-    data = json.loads(text)
-    data["name"] = PLUGIN[dst]
-    data["version"] = version
-    desc = data.get("description", "")
-    for ch in CHANNELS:
-        if DESCRIPTION_PREFIX[ch] and desc.startswith(DESCRIPTION_PREFIX[ch]):
-            desc = desc[len(DESCRIPTION_PREFIX[ch]):]
-    data["description"] = DESCRIPTION_PREFIX[dst] + desc
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+def tree_files(root):
+    """Relative paths of the plugin tree: git's tracked + untracked-not-ignored files in a checkout, else every file."""
+    root = os.path.realpath(root)
+    if _git_top(root):
+        out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                              "."], capture_output=True, check=True).stdout
+        files = [p for p in out.decode("utf-8").split("\0") if p]
+        return sorted(p for p in files if os.path.isfile(os.path.join(root, p)))
+    found = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        for n in names:
+            found.append(os.path.relpath(os.path.join(d, n), root).replace(os.sep, "/"))
+    return sorted(found)
 
 
-def _inside(path, top):
-    path, top = os.path.realpath(path), os.path.realpath(top)
-    return path == top or path.startswith(top + os.sep)
+def plugin_json(root):
+    with open(os.path.join(root, PLUGIN_JSON), encoding="utf-8") as f:
+        data = json.load(f)
+    if data.get("name") != PLUGIN:
+        raise Refused(f"{root}: plugin.json names `{data.get('name')}`, not {PLUGIN}")
+    return data
 
 
-def _marketplace_repo(path):
-    d = os.path.realpath(path)
-    while True:
-        if os.path.isfile(os.path.join(d, ".claude-plugin", "marketplace.json")):
-            return d
-        up = os.path.dirname(d)
-        if up == d:
-            return None
-        d = up
-
-
-def _git_top(path):
-    try:
-        return subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                              check=True).stdout.strip() or None
-    except (subprocess.CalledProcessError, OSError):
-        return None
+def stable_of(dev_version):
+    m = re.match(DEV_RULE, dev_version or "")
+    if not m:
+        raise Refused(f"version {dev_version} is no development version (X.Y.Z-dev.N) — build and release take the "
+                      "development tree")
+    return ".".join(m.groups()[:3])
 
 
 def _source_rev(src):
-    top = _git_top(src)
-    if not top:
+    if not _git_top(src):
         return None, None
-    rev = subprocess.run(["git", "-C", src, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    dirty = subprocess.run(["git", "-C", src, "status", "--porcelain", "--", "."], capture_output=True,
-                           text=True).stdout.strip()
-    return rev or None, bool(dirty)
+    rev = _git(src, "rev-parse", "HEAD", check=False)
+    dirty = bool(_git(src, "status", "--porcelain", "--", ".", check=False))
+    return rev or None, dirty
 
 
-def build(src, out, version=None, marketplace=None, replace=False, check_out=True):
-    """src plugin tree → out/<target plugin folder>. Returns (target dir, report dict)."""
+def _set_version_text(text, version):
+    """plugin.json text with its top-level version replaced, every other byte kept."""
+    new, n = re.subn(r'("version"\s*:\s*")[^"]*(")', lambda m: m.group(1) + version + m.group(2), text, count=1)
+    if n != 1 or json.loads(new).get("version") != version:
+        raise Refused("plugin.json: cannot find its version in the text")
+    return new
+
+
+# --- build --------------------------------------------------------------------------------------------------------
+
+def promoted_md(dev_version, version, rev, dirty):
+    return ("# Released build — do not edit this folder by hand\n\n"
+            f"- version: {version}\n"
+            f"- promoted from: {PLUGIN} {dev_version} (`{PLUGIN_DIR}/` of the development repository)"
+            + (f" at commit `{rev}`" + (" with uncommitted changes" if dirty else "") if rev else "") + "\n"
+            "- made by: `tools/promote/promote.py build` — a copy of the development tree with the release version\n"
+            "  (no rename since the single name). Change the development tree and release again.\n")
+
+
+def build(src, out, replace=False, allow_dirty=False):
+    """The development tree `src` → out/guild-plugin (version X.Y.Z, PROMOTED.md). Returns (dst, report)."""
     src = os.path.realpath(src)
-    s_ch = channel_of(src)
-    d_ch = OTHER if s_ch == CHANNEL else CHANNEL
-    with open(os.path.join(src, PLUGIN_JSON), encoding="utf-8") as f:
-        src_json = f.read()
-    s_ver = json.loads(src_json)["version"]
-    d_ver = version or target_version(s_ver, s_ch, d_ch)
-    if not re.match(VERSION_RULE[d_ch], d_ver):
-        raise Refused(f"version {d_ver} does not follow the {d_ch} channel's rule {VERSION_RULE[d_ch]}")
+    data = plugin_json(src)
+    dev_version = data.get("version")
+    version = stable_of(dev_version)
+    rev, dirty = _source_rev(src)
+    if dirty and not allow_dirty:
+        raise Refused(f"{src} has uncommitted changes — release a commit (or pass --allow-dirty for a trial build)")
     out = os.path.realpath(os.path.expanduser(out))
-    if check_out:
-        top = _git_top(src)
-        if top and _inside(out, top):
-            raise Refused(f"{out} is inside the source repository {top} — promote writes outside it")
-        mk = _marketplace_repo(out)
-        if mk:
-            raise Refused(f"{out} is inside a marketplace repository ({mk}) — the public copy is made by a human "
-                          "after the checks, never by this tool")
-    dst = os.path.join(out, PLUGIN_DIR[d_ch])
+    top = _git_top(src)
+    if top and _inside(out, top):
+        raise Refused(f"{out} is inside the source repository {top} — build writes outside it")
+    dst = os.path.join(out, PLUGIN)
     if os.path.lexists(dst):
         if not replace:
             raise Refused(f"{dst} exists — pass --replace to make it again")
@@ -359,133 +178,39 @@ def build(src, out, version=None, marketplace=None, replace=False, check_out=Tru
             raise Refused(f"{dst} exists and is not a plugin folder — not replaced")
         shutil.rmtree(dst)
     os.makedirs(dst)
-    report = {"from": {"channel": s_ch, "plugin": PLUGIN[s_ch], "version": s_ver, "path": src},
-              "to": {"channel": d_ch, "plugin": PLUGIN[d_ch], "version": d_ver, "path": dst},
-              "files": 0, "renamed_lines": 0, "binary": [], "skipped": []}
+    report = {"from": {"version": dev_version, "path": src, "commit": rev, "dirty": dirty},
+              "to": {"version": version, "path": dst}, "files": 0, "skipped": []}
     for rel in tree_files(src):
-        if _excluded(rel, s_ch):
+        if _excluded(rel):
             report["skipped"].append(rel)
             continue
-        out_rel = rename_path(rel, s_ch)
-        target = os.path.join(dst, out_rel)
+        target = os.path.join(dst, rel)
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        data, text = _read(os.path.join(src, rel))
         if rel == PLUGIN_JSON:
+            with open(os.path.join(src, rel), encoding="utf-8") as f:
+                text = f.read()
             with open(target, "w", encoding="utf-8", newline="") as f:
-                f.write(_plugin_json(text, d_ch, d_ver))
-        elif text is None:
-            report["binary"].append(rel)
-            with open(target, "wb") as f:
-                f.write(data)
+                f.write(_set_version_text(text, version))
         else:
-            new = transform_text(text, s_ch, _file_kind(rel, s_ch), _file_literals(rel, s_ch))
-            report["renamed_lines"] += sum(1 for a, b in zip(text.splitlines(), new.splitlines()) if a != b)
-            with open(target, "w", encoding="utf-8", newline="") as f:
-                f.write(new)
+            shutil.copyfile(os.path.join(src, rel), target)
         shutil.copymode(os.path.join(src, rel), target)
         report["files"] += 1
-    if d_ch == STABLE:
-        rev, dirty = _source_rev(src)
-        with open(os.path.join(dst, "PROMOTED.md"), "w", encoding="utf-8") as f:
-            f.write(promoted_md(s_ver, d_ver, rev, dirty))
-    report["marketplace"] = write_marketplace(src, out, d_ch, d_ver, marketplace)
+    with open(os.path.join(dst, "PROMOTED.md"), "w", encoding="utf-8") as f:
+        f.write(promoted_md(dev_version, version, rev, dirty))
     return dst, report
 
 
-def promoted_md(s_ver, d_ver, rev, dirty):
-    # promote: literal-begin — names the development channel on purpose (provenance)
-    return ("# Promoted build — do not edit this folder by hand\n\n"
-            f"- version: {d_ver}\n"
-            f"- promoted from: guild-exp {s_ver} (`plugins/guild-exp-plugin/`)"
-            + (f" at commit `{rev}`" + (" with uncommitted changes" if dirty else "") if rev else "") + "\n"
-            "- made by: `tools/promote/promote.py build` — the stable channel is a mechanical copy of the development\n"
-            "  channel with the channel names swapped. Change the development channel and promote again.\n")
-    # promote: literal-end
+# --- compare (a release copy = the development tree) ----------------------------------------------------------------
 
-
-def write_marketplace(src, out, d_ch, d_ver, marketplace):
-    """A copy of the marketplace file with the target plugin's version — only when it lists that plugin.
-    marketplace None = the source repository's; "" = none."""
-    if marketplace is None:
-        top = _git_top(src)
-        cand = os.path.join(top, ".claude-plugin", "marketplace.json") if top else None
-        marketplace = cand if cand and os.path.isfile(cand) else None
-    if not marketplace:
-        return None
-    with open(marketplace, encoding="utf-8") as f:
-        text = f.read()
-    data = json.loads(text)
-    entries = [p for p in data.get("plugins", []) if p.get("name") == PLUGIN[d_ch]]
-    if len(entries) != 1:
-        return {"path": None, "note": f"{marketplace} has {len(entries)} entries for {PLUGIN[d_ch]} — not written"}
-    old = entries[0].get("version")
-    pat = re.compile(r'("name"\s*:\s*"' + re.escape(PLUGIN[d_ch]) + r'"[^{}]*?"version"\s*:\s*")([^"]*)(")', re.S)
-    new_text, n = pat.subn(lambda m: m.group(1) + d_ver + m.group(3), text, count=1)
-    if n != 1:
-        raise Refused(f"{marketplace}: cannot find the version of the {PLUGIN[d_ch]} entry in the text")
-    check = json.loads(new_text)
-    entries[0]["version"] = d_ver
-    if check != data:
-        raise Refused(f"{marketplace}: the edit changed more than the {PLUGIN[d_ch]} version")
-    path = os.path.join(out, "marketplace.json")
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(new_text)
-    return {"path": path, "plugin": PLUGIN[d_ch], "from": old, "to": d_ver, "source": os.path.realpath(marketplace)}
-
-
-# --- V2: names ------------------------------------------------------------------------------------------------------
-
-def check_names(root, channel=None):
-    """Lines of a `channel` tree that name the other channel outside an `other` / `literal` tag, and loose
-    development-channel spellings no rule covers. [(rel, line no, problem, text)]."""
-    root = os.path.realpath(root)
-    channel = channel or channel_of(root)
-    other = STABLE if channel == DEV else DEV
-    residue = re.compile(DEV_RESIDUE)
-    bad = []
-    for rel in tree_files(root):
-        if _excluded(rel, channel) or rel == PLUGIN_JSON:
-            continue
-        kind = _file_kind(rel, channel)
-        if kind in ("literal", "other"):
-            continue
-        for name, tok in find_names(rel, other):
-            bad.append((rel, 0, f"path names the {other} channel ({name} `{tok}`)", rel))
-        _data, text = _read(os.path.join(root, rel))
-        lits = _file_literals(rel, channel)
-        if text is None:
-            if any(x in _data for x in (b"gld", b"guild-plugin")):
-                bad.append((rel, 0, "binary file holds a channel name", ""))
-            continue
-        lines = text.splitlines()
-        for i, (ln, k) in enumerate(zip(lines, line_kinds(lines)), 1):
-            if k == "literal" and find_names(ln, channel, lits) and any(g in ln for g in GLOBAL_LITERALS):
-                bad.append((rel, i, "a literal tag freezes this channel's names on a line whose shared path is kept "
-                                    "anyway — drop the tag (or tag it `promote: other`)", ln.strip()[:160]))
-            if k != "self":
-                continue
-            for name, tok in find_names(ln, other, lits):
-                bad.append((rel, i, f"names the {other} channel ({name} `{tok}`) — tag the line "
-                                    "`promote: other` or `promote: literal`, or rename it", ln.strip()[:160]))
-            # every loose development-channel spelling must be part of a rule's match
-            masked, _ = _mask(ln, lits)
-            covered = [m.span() for m in _rx(DEV, False)[0].finditer(masked)]
-            for m in residue.finditer(masked):
-                if not any(a <= m.start() < b for a, b in covered):
-                    bad.append((rel, i, f"`{m.group(0)}` here is no channel name any rule renames", ln.strip()[:160]))
-    return bad
-
-
-# --- V1: the round trip ---------------------------------------------------------------------------------------------
-
-def compare_trees(a, b, a_channel):
-    """Differences between plugin tree a (a git checkout or a folder) and folder b, both of `a_channel`; the excluded
-    and generated files are left out, plugin.json is compared without its version."""
-    fa = {r for r in tree_files(a) if not _excluded(r, a_channel)}
-    fb = {r for r in tree_files(b) if not _excluded(r, a_channel)}
-    diffs = [f"only in the source: {r}" for r in sorted(fa - fb)] + [f"only in the round trip: {r}" for r in sorted(fb - fa)]
+def compare(released, src):
+    """Differences between the development tree `src` and a release copy: none but plugin.json's version,
+    PROMOTED.md and the left-out folders."""
+    fa = {r for r in tree_files(src) if not _excluded(r)}
+    fb = {r for r in tree_files(released) if not _excluded(r)}
+    diffs = [f"only in the development tree: {r}" for r in sorted(fa - fb)]
+    diffs += [f"only in the release: {r}" for r in sorted(fb - fa)]
     for r in sorted(fa & fb):
-        pa, pb = os.path.join(a, r), os.path.join(b, r)
+        pa, pb = os.path.join(src, r), os.path.join(released, r)
         da, ta = _read(pa)
         db, tb = _read(pb)
         if r == PLUGIN_JSON:
@@ -497,8 +222,7 @@ def compare_trees(a, b, a_channel):
             continue
         if da != db:
             if ta is not None and tb is not None:
-                d = list(difflib.unified_diff(ta.splitlines(), tb.splitlines(), r, r + " (round trip)", n=0,
-                                              lineterm=""))
+                d = list(difflib.unified_diff(ta.splitlines(), tb.splitlines(), r, r + " (release)", n=0, lineterm=""))
                 diffs.append(f"{r}: differs\n" + "\n".join(d[:12]))
             else:
                 diffs.append(f"{r}: differs (binary)")
@@ -507,55 +231,179 @@ def compare_trees(a, b, a_channel):
     return diffs
 
 
-def roundtrip(src, keep=None):
-    """V1: build src into a temporary folder, build that back with the PROMOTED copy of this tool, compare."""
-    src = os.path.realpath(src)
-    s_ch = channel_of(src)
-    work = keep or tempfile.mkdtemp(prefix="promote-rt-")
-    os.makedirs(work, exist_ok=True)
-    one, two = os.path.join(work, "one"), os.path.join(work, "two")
-    dst, rep = build(src, one, replace=True, check_out=False)
-    tool = os.path.join(dst, "tools", "promote", "promote.py")
-    p = subprocess.run([sys.executable, "-I", "-B", tool, "build", "--src", dst, "--out", two, "--replace",
-                        "--no-marketplace", "--json"], capture_output=True, text=True)
-    if p.returncode != 0:
-        return {"ok": False, "problems": [f"the promoted tool failed: {p.stderr.strip() or p.stdout.strip()}"],
-                "work": work}
-    back = json.loads(p.stdout)["to"]["path"]
-    problems = compare_trees(src, back, s_ch)
-    return {"ok": not problems, "problems": problems, "work": work, "promoted": dst, "back": back,
-            "files": rep["files"], "renamed_lines": rep["renamed_lines"]}
+# --- the marketplace entry ------------------------------------------------------------------------------------------
+
+def tag_source(version):
+    return {"source": "git-subdir", "url": PUBLIC_URL, "path": PLUGIN_DIR, "ref": TAG_PREFIX + version}
 
 
-# --- R4-5: the version rule -----------------------------------------------------------------------------------------
+def marketplace_text(text, version, source_mode):
+    """The marketplace file with the guild-plugin entry's version (and source: `tag` = git-subdir at the release tag,
+    `relative` = ./plugins/guild-plugin) — the file must be standard 2-space JSON so every other byte stays."""
+    data = json.loads(text)
+    if json.dumps(data, indent=2, ensure_ascii=False) + "\n" != text:
+        raise Refused(f"{MARKETPLACE} is not in the standard 2-space JSON form — change the entry by hand")
+    entries = [p for p in data.get("plugins", []) if p.get("name") == PLUGIN]
+    if len(entries) != 1:
+        raise Refused(f"{MARKETPLACE} has {len(entries)} entries for {PLUGIN} (one expected)")
+    entry = entries[0]
+    old = {"version": entry.get("version"), "source": entry.get("source")}
+    entry["version"] = version
+    entry["source"] = tag_source(version) if source_mode == "tag" else "./" + PLUGIN_DIR
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n", old
+
+
+def marketplace_version_text(text, version):
+    """Only the guild-plugin entry's version, by text (any formatting); every other value checked unchanged."""
+    data = json.loads(text)
+    entries = [p for p in data.get("plugins", []) if p.get("name") == PLUGIN]
+    if len(entries) != 1:
+        return None
+    pat = re.compile(r'("name"\s*:\s*"' + re.escape(PLUGIN) + r'"[^{}]*?(?:\{[^{}]*\}[^{}]*?)?"version"\s*:\s*")([^"]*)(")',
+                     re.S)
+    new, n = pat.subn(lambda m: m.group(1) + version + m.group(3), text, count=1)
+    entries[0]["version"] = version
+    if n != 1 or json.loads(new) != data:
+        raise Refused(f"{MARKETPLACE}: cannot change only the version of the {PLUGIN} entry")
+    return new
+
+
+# --- release --------------------------------------------------------------------------------------------------------
+
+def release(src, public, branch="main", source_mode="tag", allow_dirty=False):
+    """Build `src` into the public checkout, edit its marketplace entry, one commit, an annotated tag. No push."""
+    src, public = os.path.realpath(src), os.path.realpath(public)
+    if _git_top(public) != public:
+        raise Refused(f"{public} is not the top of a git checkout")
+    if _git_top(src) and _git_top(src) == public:
+        raise Refused("the development tree is inside the public checkout — release copies between two repositories")
+    mk = os.path.join(public, MARKETPLACE)
+    if not os.path.isfile(mk):
+        raise Refused(f"{public} has no {MARKETPLACE} — not the public marketplace repository")
+    if _git(public, "status", "--porcelain"):
+        raise Refused(f"{public} has uncommitted changes — start from a clean checkout of {branch}")
+    head = _git(public, "rev-parse", "--abbrev-ref", "HEAD")
+    if head != branch:
+        raise Refused(f"{public} is on {head}, not {branch}")
+    version = stable_of(plugin_json(src).get("version"))
+    tag = TAG_PREFIX + version
+    if _git(public, "rev-parse", "-q", "--verify", f"refs/tags/{tag}", check=False):
+        raise Refused(f"the tag {tag} exists already in {public} — a released version is never made again")
+    with open(mk, encoding="utf-8") as f:
+        mk_text = f.read()
+    new_mk, old = marketplace_text(mk_text, version, source_mode)     # refuse before anything is written
+    work = tempfile.mkdtemp(prefix="gld-release-")
+    try:
+        built, rep = build(src, work, allow_dirty=allow_dirty)
+        dst = os.path.join(public, PLUGIN_DIR)
+        if os.path.lexists(dst):
+            shutil.rmtree(dst)
+        shutil.copytree(built, dst)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    with open(mk, "w", encoding="utf-8", newline="") as f:
+        f.write(new_mk)
+    _git(public, "add", "-A", "--", PLUGIN_DIR, MARKETPLACE)
+    staged = [p for p in (_git(public, "diff", "--cached", "--name-only") or "").splitlines() if p]
+    stray = [p for p in staged if not (p == MARKETPLACE or p.startswith(PLUGIN_DIR + "/"))]
+    if stray:
+        raise Refused(f"staged files outside the release: {stray[:5]}")
+    short = (rep["from"]["commit"] or "")[:7]
+    msg = (f"{PLUGIN} {version} — released from {PLUGIN} {rep['from']['version']}" + (f" ({short})" if short else "")
+           + "\n\nMade by tools/promote/promote.py release: the development tree copied as it is (no rename), "
+           f"version {version},\nthe marketplace entry " + ("at the tag " + tag if source_mode == "tag" else
+                                                              "at ./" + PLUGIN_DIR) + ".\n")
+    _git(public, "commit", "-q", "-m", msg)
+    _git(public, "tag", "-a", tag, "-m", f"{PLUGIN} {version}")
+    commit = _git(public, "rev-parse", "HEAD")
+    return {"version": version, "tag": tag, "commit": commit, "from": rep["from"], "files": rep["files"],
+            "staged": len(staged), "marketplace": {"before": old, "source": source_mode},
+            "push": f"git -C {public} push --atomic origin {branch} {tag}"}
+
+
+# --- check-version / check-names / next-dev ---------------------------------------------------------------------------
 
 def check_version(root, marketplace=None):
     root = os.path.realpath(root)
-    ch = channel_of(root)
-    with open(os.path.join(root, PLUGIN_JSON), encoding="utf-8") as f:
-        ver = json.load(f)["version"]
     problems = []
-    if not re.match(VERSION_RULE[ch], ver):
-        problems.append(f"{PLUGIN_JSON}: version {ver} does not follow the {ch} channel's rule {VERSION_RULE[ch]}")
+    version = plugin_json(root).get("version") or ""
+    entries = []
     if marketplace:
         with open(marketplace, encoding="utf-8") as f:
-            entries = [p for p in json.load(f).get("plugins", []) if p.get("name") == PLUGIN[ch]]
-        if ch == STABLE and len(entries) != 1:
-            problems.append(f"{marketplace}: {len(entries)} entries for {PLUGIN[ch]} (one expected)")
+            entries = [p for p in json.load(f).get("plugins", []) if p.get("name") == PLUGIN]
+    if re.match(DEV_RULE, version):
+        kind = "development"
         for e in entries:
-            if e.get("version") != ver:
-                problems.append(f"{marketplace}: {PLUGIN[ch]} {e.get('version')} ≠ {PLUGIN_JSON} {ver} — update both")
-    if ch == STABLE:
+            if e.get("version") != version:
+                problems.append(f"{marketplace}: {PLUGIN} {e.get('version')} ≠ {PLUGIN_JSON} {version} — update both")
+    elif re.match(STABLE_RULE, version):
+        kind = "release"
+        if marketplace and len(entries) != 1:
+            problems.append(f"{marketplace}: {len(entries)} entries for {PLUGIN} (one expected)")
+        for e in entries:
+            if e.get("version") != version:
+                problems.append(f"{marketplace}: {PLUGIN} {e.get('version')} ≠ {PLUGIN_JSON} {version} — update both")
+            src = e.get("source")
+            if isinstance(src, dict) and src.get("ref") not in (None, TAG_PREFIX + version):
+                problems.append(f"{marketplace}: the {PLUGIN} entry points at {src.get('ref')}, not {TAG_PREFIX}{version}")
         prov = os.path.join(root, "PROMOTED.md")
         text = open(prov, encoding="utf-8").read() if os.path.isfile(prov) else ""
-        m = re.search(r"promoted from: \S+ (\d+\.\d+\.\d+-exp\.\d+)", text)
+        m = PROVENANCE.search(text)
         if not m:
-            problems.append("PROMOTED.md: no `promoted from: <plugin> <X.Y.Z-exp.N>` line — the stable channel is "
-                            "made by promote.py build only")
-        elif m.group(1).split("-exp.")[0] != ver:
-            problems.append(f"PROMOTED.md: promoted from {m.group(1)}, so the version is "
-                            f"{m.group(1).split('-exp.')[0]}, not {ver}")
-    return {"channel": ch, "version": ver, "problems": problems}
+            problems.append("PROMOTED.md: no `promoted from: <plugin> <X.Y.Z-dev.N>` line — a released tree is made by "
+                            "promote.py build only")
+        elif m.group(1) != version:
+            problems.append(f"PROMOTED.md: released from {m.group(0).split()[-1]}, so the version is {m.group(1)}, "
+                            f"not {version}")
+    else:
+        kind = "unknown"
+        problems.append(f"{PLUGIN_JSON}: version {version} is neither X.Y.Z-dev.N (development) nor X.Y.Z (release)")
+    return {"kind": kind, "version": version, "problems": problems}
+
+
+def check_names(root):
+    """[(rel, line no, text)] of lines that name the retired development channel without an `old-channel:` comment
+    (paths too: line 0)."""
+    root = os.path.realpath(root)
+    bad = []
+    for rel in tree_files(root):
+        if _excluded(rel):
+            continue
+        if OLD_NAMES.search(rel):
+            bad.append((rel, 0, rel))
+        data, text = _read(os.path.join(root, rel))
+        if text is None:
+            continue
+        for i, ln in enumerate(text.splitlines(), 1):
+            if OLD_NAMES.search(ln) and not OLD_TAG.search(ln):
+                bad.append((rel, i, ln.strip()[:160]))
+    return bad
+
+
+def next_dev(root, marketplace=None, step="minor"):
+    """The development version after a release (step minor: X.(Y+1).0-dev.1, patch: X.Y.(Z+1)-dev.1) or during
+    development (n: X.Y.Z-dev.(N+1)) — plugin.json and the repository's marketplace entry, together."""
+    root = os.path.realpath(root)
+    old = plugin_json(root).get("version")
+    m = re.match(DEV_RULE, old or "")
+    if not m:
+        raise Refused(f"version {old} is no development version (X.Y.Z-dev.N)")
+    x, y, z, n = (int(g) for g in m.groups())
+    new = {"minor": f"{x}.{y + 1}.0-dev.1", "patch": f"{x}.{y}.{z + 1}-dev.1", "n": f"{x}.{y}.{z}-dev.{n + 1}"}[step]
+    pj = os.path.join(root, PLUGIN_JSON)
+    with open(pj, encoding="utf-8") as f:
+        text = f.read()
+    changes = [(pj, _set_version_text(text, new))]
+    if marketplace:
+        with open(marketplace, encoding="utf-8") as f:
+            mtext = f.read()
+        mnew = marketplace_version_text(mtext, new)
+        if mnew is not None:
+            changes.append((marketplace, mnew))
+    for path, t in changes:
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(t)
+    return {"from": old, "to": new, "files": [p for p, _ in changes]}
 
 
 # --- command line ---------------------------------------------------------------------------------------------------
@@ -564,70 +412,86 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(HERE))
 
 
+def _repo_marketplace(root):
+    top = _git_top(root)
+    cand = os.path.join(top, MARKETPLACE) if top else None
+    return cand if cand and os.path.isfile(cand) else None
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="promote.py", description="Guild channel promotion (names only)")
+    ap = argparse.ArgumentParser(prog="promote.py", description="Guild release tool (single name)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")
     b.add_argument("--src", default=PLUGIN_ROOT)
-    b.add_argument("--out")
-    b.add_argument("--version")
-    b.add_argument("--marketplace")
-    b.add_argument("--no-marketplace", action="store_true")
+    b.add_argument("--out", required=True)
     b.add_argument("--replace", action="store_true")
+    b.add_argument("--allow-dirty", action="store_true")
     b.add_argument("--json", action="store_true")
-    n = sub.add_parser("check-names")
-    n.add_argument("root", nargs="?", default=PLUGIN_ROOT)
-    n.add_argument("--channel", choices=CHANNELS)
-    r = sub.add_parser("roundtrip")
+    r = sub.add_parser("release")
+    r.add_argument("--public", required=True)
     r.add_argument("--src", default=PLUGIN_ROOT)
-    r.add_argument("--keep")
+    r.add_argument("--branch", default="main")
+    r.add_argument("--source", choices=("tag", "relative"), default="tag")
+    r.add_argument("--allow-dirty", action="store_true")
+    r.add_argument("--json", action="store_true")
+    c = sub.add_parser("compare")
+    c.add_argument("released")
+    c.add_argument("--src", default=PLUGIN_ROOT)
     v = sub.add_parser("check-version")
     v.add_argument("root", nargs="?", default=PLUGIN_ROOT)
     v.add_argument("--marketplace")
+    n = sub.add_parser("check-names")
+    n.add_argument("root", nargs="?", default=PLUGIN_ROOT)
+    d = sub.add_parser("next-dev")
+    d.add_argument("root", nargs="?", default=PLUGIN_ROOT)
+    d.add_argument("--marketplace", help="default: the repository's .claude-plugin/marketplace.json")
+    g = d.add_mutually_exclusive_group()
+    g.add_argument("--minor", dest="step", action="store_const", const="minor")
+    g.add_argument("--patch", dest="step", action="store_const", const="patch")
+    g.add_argument("--n", dest="step", action="store_const", const="n")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "build":
-            src = os.path.realpath(a.src)
-            if a.out:
-                out = a.out
-            else:
-                with open(os.path.join(src, PLUGIN_JSON), encoding="utf-8") as f:
-                    s_ver = json.load(f)["version"]
-                s_ch = channel_of(src)
-                d_ver = a.version or target_version(s_ver, s_ch, OTHER if s_ch == CHANNEL else CHANNEL)
-                out = os.path.join("~", "projects", ".gx-promoted", d_ver)
-            dst, rep = build(src, out, a.version, "" if a.no_marketplace else a.marketplace, a.replace)
+            dst, rep = build(a.src, a.out, a.replace, a.allow_dirty)
             if a.json:
                 print(json.dumps(rep, ensure_ascii=False))
             else:
-                print(f"promoted {rep['from']['plugin']} {rep['from']['version']} → {rep['to']['plugin']} "
-                      f"{rep['to']['version']}: {dst}")
-                print(f"  {rep['files']} files, {rep['renamed_lines']} lines renamed, "
-                      f"{len(rep['skipped'])} left out, {len(rep['binary'])} binary copied as they are")
-                if rep["marketplace"]:
-                    print(f"  marketplace: {rep['marketplace']}")
+                print(f"built {PLUGIN} {rep['to']['version']} from {rep['from']['version']}: {dst}")
+                print(f"  {rep['files']} files, {len(rep['skipped'])} left out")
             return 0
-        if a.cmd == "check-names":
-            bad = check_names(a.root, a.channel)
-            for rel, i, why, text in bad:
-                print(f"{rel}:{i}: {why}\n    {text}")
-            print(f"check-names: {len(bad)} problem(s)")
-            return 1 if bad else 0
-        if a.cmd == "roundtrip":
-            res = roundtrip(a.src, a.keep)
-            for p in res["problems"]:
-                print(p)
-            print(f"roundtrip: {'OK' if res['ok'] else 'FAIL'} ({res.get('files', 0)} files, "
-                  f"{res.get('renamed_lines', 0)} lines renamed; work {res['work']})")
-            if not a.keep and res["ok"]:
-                shutil.rmtree(res["work"], ignore_errors=True)
-            return 0 if res["ok"] else 1
+        if a.cmd == "release":
+            rep = release(a.src, a.public, a.branch, a.source, a.allow_dirty)
+            if a.json:
+                print(json.dumps(rep, ensure_ascii=False))
+            else:
+                print(f"released {PLUGIN} {rep['version']} from {rep['from']['version']}: commit {rep['commit'][:12]}, "
+                      f"tag {rep['tag']} ({rep['staged']} files staged; marketplace source: {rep['marketplace']['source']})")
+                print(f"  not pushed — after the checks: {rep['push']}")
+            return 0
+        if a.cmd == "compare":
+            diffs = compare(a.released, a.src)
+            for x in diffs:
+                print(x)
+            print(f"compare: {'OK' if not diffs else 'FAIL'} ({len(diffs)} difference(s))")
+            return 1 if diffs else 0
         if a.cmd == "check-version":
             res = check_version(a.root, a.marketplace)
             for p in res["problems"]:
                 print(p)
-            print(f"check-version: {res['channel']} {res['version']} {'OK' if not res['problems'] else 'FAIL'}")
+            print(f"check-version: {res['kind']} {res['version']} {'OK' if not res['problems'] else 'FAIL'}")
             return 1 if res["problems"] else 0
+        if a.cmd == "check-names":
+            bad = check_names(a.root)
+            for rel, i, text in bad:
+                print(f"{rel}:{i}: names the retired development channel — rename it or tag the line "
+                      f"`old-channel: <why>`\n    {text}")
+            print(f"check-names: {len(bad)} problem(s)")
+            return 1 if bad else 0
+        if a.cmd == "next-dev":
+            mk = a.marketplace if a.marketplace is not None else _repo_marketplace(a.root)
+            rep = next_dev(a.root, mk, a.step or "minor")
+            print(f"next-dev: {rep['from']} → {rep['to']} ({', '.join(rep['files'])})")
+            return 0
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2

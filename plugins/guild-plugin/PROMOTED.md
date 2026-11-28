@@ -1,6 +1,6 @@
-# Promoted build — do not edit this folder by hand
+# Released build — do not edit this folder by hand
 
-- version: 1.0.0
-- promoted from: guild-exp 1.0.0-exp.5 (`plugins/guild-exp-plugin/`) at commit `8643abfa27315289839b38b64a2249127b316ed8`
-- made by: `tools/promote/promote.py build` — the stable channel is a mechanical copy of the development
-  channel with the channel names swapped. Change the development channel and promote again.
+- version: 1.0.1
+- promoted from: guild-plugin 1.0.1-dev.1 (`plugins/guild-plugin/` of the development repository) at commit `96504ba27a7faed01d6e77cfed6247c68e4b9bca`
+- made by: `tools/promote/promote.py build` — a copy of the development tree with the release version
+  (no rename since the single name). Change the development tree and release again.

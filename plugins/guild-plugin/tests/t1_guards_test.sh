@@ -50,21 +50,17 @@ done
 has   "rollback: 엔진 가드 — stage·PR(gld/ 브랜치)·SHA" "$C/rollback.md" '**Then the engine guard** (`_preflight.md` **Section 0**), before step 1 reads anything else'
 has   "rollback: gld/<M> 머리 PR 은 거부" "$C/rollback.md" '`gld/<M>` is the engine'"'"'s branch of Issue `<M>`: refuse as Section 0 does (`/gld resume <M>`)'
 
-echo "== R4-14 one channel per repository"
+echo "== R4-14 ended (single name, 11-28): no channel guard, no channel command, no other-channel label refusal"
 SK="$GLD/SKILL.md"
-has   "SKILL: 라우팅 앞 채널 가드 (channel·help 제외)" "$SK" '**Channel guard — before routing any command except `channel` and `help`**'
-has   "SKILL: 가드는 engine.py channel show" "$SK" 'python3 -I <<SKILL_DIR>>/engine/engine.py channel show'
-has   "SKILL: exit 4 면 라우팅하지 않는다" "$SK" '**Exit 4 → do not route**'
-if sed -n 's/^- Valid commands: //p' "$SK" | grep -qF '`channel`'; then ok "SKILL: channel 이 명령 목록에 있다"; else bad "SKILL: channel 이 명령 목록에 없다"; fi
-CH="$C/channel.md"
-has   "channel: 드라이런 먼저" "$CH" 'channel set $1 --repo OWNER/REPO --dry-run'
-has   "channel: 사람 확인 뒤 전환" "$CH" '**Ask** (`AskUserQuestion`): switch this repository to `$1`'
-has   "channel: 무인은 전환하지 않는다" "$CH" '**Unattended** (`GLD_UNATTENDED=1`): never'
-has   "channel: 상대 채널 진행 중 실행은 거부·목록" "$CH" 'it lists each Issue / sprint and why it is not finished'
-has   "channel: 기계 잠금은 사람 규칙" "$CH" 'heavy-run lock is NOT shared by the two channels'
-has   "channel: push 하지 않는다" "$CH" 'never push'
-has   "init: 첫 init 이 채널 파일을 쓴다" "$C/init.md" 'python3 -I <<SKILL_DIR>>/engine/engine.py channel set gld --repo <owner>/<repo>'
-has   "help: channel 명령" "$C/help.md" '/gld channel <channel>'
+lacks "SKILL: 라우팅 앞 채널 가드 없음" "$SK" 'Channel guard'
+lacks "SKILL: engine.py channel 호출 없음" "$SK" 'engine.py channel'
+if sed -n 's/^- Valid commands: //p' "$SK" | grep -qF '`channel`'; then bad "SKILL: channel 이 아직 명령 목록에 있다"; else ok "SKILL: channel 명령 없음"; fi
+[ ! -e "$C/channel.md" ] && ok "channel.md 없음" || bad "channel.md 가 아직 있다"
+lacks "init: 채널 파일을 쓰지 않는다" "$C/init.md" 'channel set'
+lacks "help: channel 명령 없음" "$C/help.md" '/gld channel'
+for f in dev.md resume.md; do
+  lacks "$f: 상대 채널 라벨 거부 없음" "$C/$f" "Refuse the other Guild channel's Issue"
+done
 
 echo "== P7 sprint plan leaves out epics, children and taken Issues"
 SP="$C/sprint/plan.md"
@@ -78,6 +74,20 @@ has   "sprint/plan: taken 실패면 계획을 멈춘다" "$SP" 'stop the plan he
 has   "sprint/plan: 에픽 호출은 이 판에서 건너뛴다" "$SP" '⚠ **Skipped in this edition** (readiness T1 P7)'
 has   "sprint/run: check 의 blocked 멤버면 다시 plan" "$C/sprint/run.md" 'a `blocked:` member (an epic, an open pull request that closes it'
 has   "engine/sprint: check 가 blocked/note 를 말한다" "$C/engine/sprint.md" 'the members `run` would not start (`blocked:` an epic'
+
+echo "== 1.0.1 T10 no repository lock (repo-lock §5)"
+E="$GLD/engine"
+has   "engine/dev: exit 3 = 이 이슈만 (스프린트 멤버 포함)" "$C/engine/dev.md" 'Exit 3 = another engine holds this Issue (a sprint member included) — other'
+lacks "engine/dev: 저장소당 하나 문장 없음" "$C/engine/dev.md" 'per repository at a time'
+has   "engine/sprint: skipped-locked 는 옛 실행만" "$C/engine/sprint.md" '`skipped-locked` (older runs only)'
+has   "engine/sprint: repo-busy = 사람 엔진이 멤버 이슈를 4시간" "$C/engine/sprint.md" "\`repo-busy\` (a human's engine held the member Issue for four hours"
+has   "sprint/run: skipped-locked 는 옛 실행만" "$C/sprint/run.md" '`skipped-locked` (older runs only)'
+has   "엔진: exit 3 문구" "$E/gxengine/lifecycle.py" 'locked: another engine is developing #{paths.issue} (pid {pid})'
+has   "엔진: 스프린트가 돌리는 멤버면 그 스프린트" "$E/gxengine/lifecycle.py" 'sprint #{sprint} is running it (/gld sprint status {sprint})'
+has   "엔진: 감독 대기 줄" "$E/gxengine/sprint.py" "another engine is developing #{issue} (a human's dev/resume) — waiting"
+has   "스키마: skipped-locked 값 유지" "$E/schemas/sprint-state.schema.json" '"skipped-locked"'
+has   "스키마: repo-busy 값 유지" "$E/schemas/sprint-state.schema.json" '"repo-busy"'
+lacks "README: repo.lock 경로 없음" "$E/README.md" 'repo.lock          repository lock'
 
 echo "결과: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -1,7 +1,5 @@
 # EVOLVE (Outer Loop — HITL apply with safety machinery)
 
-> **guild-plugin (U0 note → U15):** this command still proposes/writes habits into `.claude/agents/*.md` (a stable-Guild path). The experimental edition must only READ role files until stage 6. Behaviour is unchanged here; replacement is left to U15. See `RENAME_EXCEPTIONS.md`.
-
 **Read the repo's traces and grow the Guild — propose, review, and (with human approval) apply.** `/gld evolve` scans durable + captured signals, synthesizes ranked themes, has them **adversarially reviewed** by an isolated panel, gates each on **per-item human approval**, then **applies the accepted changes with backup → validate → auto-rollback → provenance**, and records the run in the ledger. The signal half was validated by the M2 kill-gate (2026-07-11, PASS); this adds the apply half on top of that verified foundation.
 
 > **This is the self-modification loop — safety is the design.** The invariants are non-negotiable:
@@ -127,7 +125,7 @@ Converge the scan outputs into ranked themes. This is inline leader judgment (no
    Keep the union of evidence; do not double-count frequency.
 
 2. **Cluster into themes** and route each to its evolution target:
-   - **agent friction** (rediscovery, repeated tool-error, rework) → ③ habit (a role's `.claude/agents/<role>.md`, **below its `<!-- guild:persona:habits -->` marker**) or ⑥ fact (`.claude/guild/knowledge/`). <!-- promote: self; rename-exception: K2 shared knowledge (the path is a global literal of tools/promote) -->
+   - **agent friction** (rediscovery, repeated tool-error, rework) → ③ habit (a role's `.claude/agents/<role>.md`, **below its `<!-- guild:persona:habits -->` marker**) or ⑥ fact (`.claude/guild/knowledge/`).
    - **gate friction** (repeated lint/type failure, committed secret, a correction that recurs) → **fail-to-rule** → a new rule that catches what tests couldn't (quality-tool evolution). **Two routes by scope:**
      - **A · native boundary rule** — express it as a `- forbid: <glob> imports <substr>` line in `.claude/guild/gates/rules/boundaries.md`. **evolve applies it directly** (HITL), starting `status: draft` (WARN-only until confirmed — INV6); the Guild gate enforces it. Self-contained, low blast radius.
      - **B · external lint/Semgrep rule** — when the check needs a real linter (e.g. "no hardcoded widget text-color literal, use CustomTheme token"): **run the tool to self-verify** (`_data_sufficiency`-style evidence). *Tool present + 0 existing violations* → evolve applies the config rule directly (verified by the run). *Tool missing, OR existing violations found* → this exceeds a micro-apply (needs tool install and/or multi-file fixes) → **create a GitHub issue** (`/gld dev` will implement+test+review it: "[Guild] adopt/configure `<tool>` + rule `<X>` + fix N existing violations in `<files>`") — human confirms issue creation (same pattern as audit→refactor issue). ⚠ Never leave CI red; never weaken an existing lint rule to make room (INV2).
@@ -187,7 +185,7 @@ Present a **ranked proposal list** to the human. For each Tier A/B theme, propos
 > **patch** (tweak an existing line/section) **> umbrella-extend** (widen an existing rule/habit to cover the case) **> reference-add** (add a fact/pointer) **> new** (create a new rule/role — last resort).
 
 Each proposal states, in ≤ ~500 chars (context budget):
-- **Target file** the human should edit — a role habit → `.claude/agents/<role>.md`, **below its `<!-- guild:persona:habits -->` marker** (③); a decided rule → `docs/standards/…` (②); a **discovered code fact** → `.claude/guild/knowledge/facts/<area>.md` (⑥); a **repeated command sequence** → `.claude/guild/tools/<name>.sh` (Tool axis) plus the one-line habit pointer to it; an **HR change** → `.claude/guild/harness.json` `roles` + the agent file (never the engine's `config.json`, whose schema refuses `roles` — H13). **HR mechanics:** <!-- promote: self; rename-exception: K2 shared knowledge (the path is a global literal of tools/promote) -->
+- **Target file** the human should edit — a role habit → `.claude/agents/<role>.md`, **below its `<!-- guild:persona:habits -->` marker** (③); a decided rule → `docs/standards/…` (②); a **discovered code fact** → `.claude/guild/knowledge/facts/<area>.md` (⑥); a **repeated command sequence** → `.claude/guild/tools/<name>.sh` (Tool axis) plus the one-line habit pointer to it; an **HR change** → `.claude/guild/harness.json` `roles` + the agent file (never the engine's `config.json`, whose schema refuses `roles` — H13). **HR mechanics:**
   - ⚠ **Where a habit goes, and how to write it.** The region between `<!-- guild:persona:start -->`
     and `<!-- guild:persona:end -->` is central-owned — `update` replaces it wholesale, so anything
     written there is lost on the next update. Habits go **below `<!-- guild:persona:habits -->`**.
@@ -211,14 +209,11 @@ Each proposal states, in ≤ ~500 chars (context budget):
     reports these under **hired (local body, no central region)**, a steady state with no action.
   - **retire** = **reversible archive, NOT delete** — move `.claude/agents/<role>.md` → `.claude/guild/archive/agents/<role>.md` (committed, so it is auditable and **restorable**) and drop the name from `harness.json` `roles`.
   - **replace** = archive the old role + hire the new.
-  - ⚠ **Knowledge survives retirement**: ⑥ facts are **org-shared** (`.claude/guild/knowledge/`) and are **never removed** when a role retires — a retiring role takes only its own ③ habit (its agent file, now archived) and ④ episodes; the discovered code knowledge stays for the remaining org (this is why retirement is safe — no knowledge loss). **Restore** = move the file back from `archive/agents/` + re-add to `roles`. <!-- promote: literal; rename-exception: K2 shared knowledge -->
+  - ⚠ **Knowledge survives retirement**: ⑥ facts are **org-shared** (`.claude/guild/knowledge/`) and are **never removed** when a role retires — a retiring role takes only its own ③ habit (its agent file, now archived) and ④ episodes; the discovered code knowledge stays for the remaining org (this is why retirement is safe — no knowledge loss). **Restore** = move the file back from `archive/agents/` + re-add to `roles`.
   - `leader` is **never** hired/retired/replaced. Pick the store by kind (`_knowledge.md` Section A).
 - **Ladder rung** + the concrete proposed edit (a habit line, a fact, a convention, a gate-rule candidate).
 - **⑥-fact proposals** (`_knowledge.md`): specify **both** the `facts/<area>.md` fact (statement · evidence · relation · provenance `evolve #<n>`) **and** its `index.md` pointer (key = path/area) — a fact with no index entry is unreachable at retrieval. Prefer patching an existing slice over a new one (ladder).
-  ⑥ is **shared by both channels and written only by the stable channel** (`_knowledge.md` Section E — channel value
-  `writes_knowledge`, `python3 -I <<SKILL_DIR>>/engine/engine.py channel show --json` → `values.writes_knowledge`). Off
-  (the development channel) → **no ⑥ item is proposed or applied**: list the fact under "for the stable channel's
-  evolve" in the report instead (its statement · evidence · key), and densify (below) leaves `knowledge/` alone.
+  ⑥ is written by evolve after approval (`_knowledge.md` Section E).
 - **Evidence** — the concrete artifact(s) (SHA / PR# / issue# / ground-truth entry / session count). No bulk paste.
 - **Mapping + rank + tier** (why it ranks where it does; surprise noted if it drove the rank).
 

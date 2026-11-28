@@ -8,9 +8,11 @@ One run looks at every member once, in the order of the member table (sprintdag.
 run saw; a re-run decides again from the Issues' state.json and GitHub (only the window is inherited). Nothing here
 branches on free text: outcomes, blocks, halts and stops are codes.
 
-  - Locks (H4): the sprint locks for the whole run, never the engines' repository lock — a human may `dev` or
-    `resume` between two members. A member whose lock a human's engine holds is `skipped-locked`; another Issue of
-    the repository is waited for (H5).
+  - Locks (H4): the sprint locks for the whole run, never an Issue lock — a human may `dev` or `resume` any Issue
+    the sprint is not running right now, other Issues of the repository at the same time (1.0.1). A member whose
+    Issue lock another engine (a human's dev / resume) holds is waited for (H5, 1.0.1), then judged from fresh facts:
+    a finished run is `done`, an attended stop `attended-run`; four hours → `repo-busy`. `skipped-locked` is no
+    longer made (older runs' records keep it).
   - Signals: TERM / HUP end the run after the running member. A running member is never killed (its process is in
     its own session, D5).
   - A marker that cannot be written, or a changed engine (R8), ends the run before the next member.
@@ -26,7 +28,8 @@ import threading
 import time
 import traceback
 
-from . import (basecheck, codes, defaults, fsafe, github, gitops, incidents, lifecycle, outbound, paths as pathsmod,
+from . import (basecheck, codes, defaults, features as featuresmod, fsafe, github, gitops, incidents, lifecycle,
+               outbound, paths as pathsmod,
                repoconfig, sprintdag, sprinttracker, store)
 
 EXIT_OK, EXIT_LOCKED, EXIT_REFUSED = 0, 3, 4
@@ -350,6 +353,7 @@ class _Run:
             got = self.u.git.blob(self.ctx, sha, repoconfig.CONFIG_PATH)
         except (github.GhError, gitops.GitError, OSError) as e:
             raise _Halt(H.BASE_RED, f"the base could not be read: {e}") from None
+        self.feature_config = _raw_config(got)
         self.s["stack_reason"] = sprintdag.effective_stack_reason(self.token, self.u.tracker.merge_settings(self.gh))
         red, problem, res = [], None, None
         if got is None or not self.u.git.is_regular_mode(got[0]) or got[2] is None:
@@ -454,12 +458,13 @@ class _Run:
                 got = self.end(row, O.FAILED)
             if got is True:
                 break
-            # the repository lock of another Issue's engine (H5); got = its live holder, or None (already gone)
+            # another engine holds this member's Issue lock (H5, 1.0.1); got = its live holder, or None (already gone)
             now = self.u.now()
             if deadline is None:
                 deadline = now + defaults.SPRINT_REPO_BUSY_MAX_S
-                self.say(f"#{issue}: another engine works on the repository — waiting")
-                self.log(EV.WAIT, issue=issue, data={"for": "repo-lock", "until": store.now_ts(deadline)})
+                self.say(f"#{issue}: another engine is developing #{issue} (a human's dev/resume) — waiting")
+                self.log(EV.WAIT, issue=issue, data={"for": "issue-lock", "until": store.now_ts(deadline),
+                                                     "pid": (got or {}).get("pid")})
             if now >= deadline:
                 self.blocked(row, B.REPO_BUSY)
                 break
@@ -485,7 +490,9 @@ class _Run:
             raise _Halt(H.BOUNDARY, f"#{row['issue']} {row['outcome']}: {row['stop_reason']}")
 
     def attempt(self, row):
-        """True = the row has its outcome; else the live holder of the repository lock (None: it is free again)."""
+        """True = the row has its outcome; else the live holder of the member's Issue lock — another engine, a human's
+        dev / resume (H5) — or None (it is free again). Waiting comes before every other fact: the run may end in a
+        pull request (done) or an attended stop (attended-run), which the next attempt sees."""
         issue = row["issue"]
         paths = self.paths(issue)
         try:
@@ -496,16 +503,17 @@ class _Run:
         if facts["state"] == "CLOSED" and facts["state_reason"] != "COMPLETED":
             return self.end(row, O.REFUSED)
         holder = lifecycle.lock_holder(paths)
-        if holder is not None and holder.get("issue") == issue:
-            return self.end(row, O.SKIPPED_LOCKED)
+        if holder is not None:
+            return holder
         state = self.state(issue)
         self.fill(row, state)
         if finished(state):
             return self.end(row, O.DONE)
         if facts["state"] == "CLOSED":
             return self.end(row, O.CLOSED)
-        if defaults.LABEL_PREFIX + defaults.EPIC_LABEL_NAME in facts["labels"]:
-            return self.blocked(row, B.UNSUPPORTED_EPIC)
+        if (defaults.LABEL_PREFIX + defaults.EPIC_LABEL_NAME in facts["labels"]
+                and not featuresmod.enabled(getattr(self, "feature_config", None), "epics")):
+            return self.blocked(row, B.UNSUPPORTED_EPIC)                          # the switch is off (features.py)
         if state is not None and state.get("mode") == codes.RunMode.ATTENDED.value:
             return self.blocked(row, B.ATTENDED_RUN)
         verdict = None
@@ -528,8 +536,6 @@ class _Run:
             extra = {"resumed": True, "rerun": argv[0] == "resume"}
         if self.quota_waits():
             return self.blocked(row, B.QUOTA)
-        if holder is not None:
-            return holder
         if argv is None:
             argv = self.start_argv(row, verdict, dep)
             if argv is None:
@@ -621,13 +627,9 @@ class _Run:
                                  on_tick=lambda: self.tick(paths))
         if self.s["state"] == S.WAITING_FOR_QUOTA.value:
             self.set_state(S.RUNNING)
-        if rc == MEMBER_LOCKED:
-            holder = lifecycle.lock_holder(paths)
-            if holder is not None and holder.get("issue") == issue:
-                row["started"] = None
-                return self.end(row, O.SKIPPED_LOCKED)
-            row["started"] = None                          # nothing ran: the attempt starts over (H5)
-            return holder
+        if rc == MEMBER_LOCKED:                            # another engine took the Issue lock first: nothing ran,
+            row["started"] = None                          # the same wait as before a start (H5, 1.0.1)
+            return lifecycle.lock_holder(paths)
         row["rc"] = rc
         state = self.state(issue)
         self.fill(row, state)
@@ -920,7 +922,19 @@ def _has_engine_record(home, repo, issue):
         return True
 
 
-def member_blocks(gh, issues, home):
+def _raw_config(got):
+    """The base commit's config.json as a dict for the feature switches (features.py), None when unreadable — the
+    base check refuses a bad file itself."""
+    if got is None or got[2] is None:
+        return None
+    try:
+        raw = json.loads(got[2].decode("utf-8", "surrogateescape"))
+    except ValueError:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def member_blocks(gh, issues, home, config=None):
     """Readiness T1 P7: what `run` would do to members before it starts them — [(issue, blocking, text)].
     Blocking: an epic (unsupported-epic); without engine records here, an open pull request on any branch that closes
     it (open-closing-pr), its gld/<N> left on the remote (remote-branch-exists) or guild:done on the open Issue
@@ -933,7 +947,8 @@ def member_blocks(gh, issues, home):
         if facts["state"] == "CLOSED":
             continue
         has = lambda name: github.has_label(facts, name)                                  # noqa: E731
-        if has(github.EPIC_LABEL):
+        if has(github.EPIC_LABEL) and not featuresmod.enabled(config, "epics"):
+            # `sprint check` has no checkout: the switch's default (the epic work passes the settings here)
             out.append((issue, True, f"an epic ({github.EPIC_LABEL}) — run blocks it ({B.UNSUPPORTED_EPIC.value}): "
                                      "plan its children instead"))
         if has(github.CHILD_LABEL):

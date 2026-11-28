@@ -15,8 +15,8 @@ from gxengine import (basecheck, channel, cli, codes, defaults, initconfig as I,
                       repoconfig, schema, store)
 from tests.helpers.gitrepo import GitRepo
 
-# the stable channel's settings folder is the one Guild 0.98.x used (R4-1 S1) — the first promotion's collision
-OWN_IS_0987 = channel.CONFIG_DIR[channel.SELF] == ".claude/guild"  # promote: literal
+# this edition's settings folder is the one Guild 0.98.x used (R4-1 S1) — the first promotion's collision
+OWN_IS_0987 = channel.CONFIG_DIR[channel.SELF] == ".claude/guild"
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(ENGINE)))
@@ -164,8 +164,7 @@ class Propose(World):
         d = self.init("propose")
         self.assertIn("developer", d["roles_missing"])
         text = self.init("propose", json_out=False)
-        self.assertIn("role files missing (only a channel that writes role files makes them — `init roles` says "
-                      "whether this one does): ", text)                   # readiness T2: no stable command name
+        self.assertIn("role files missing (init §2 writes the missing ones — `init roles` names them): ", text)
         self.assertFalse(os.path.exists(os.path.join(self.repo.path, ".claude")))
 
     def test_settings_that_exist_are_never_proposed_over(self):
@@ -175,7 +174,7 @@ class Propose(World):
         self.assertIn("exists", self.init("propose", want=4))
 
     def test_a_tool_refusal_is_a_refusal(self):
-        self.repo.write(".claude/guild/config.json", "{")  # promote: literal; rename-exception: the 0.98.x settings file
+        self.repo.write(".claude/guild/config.json", "{")
         self.repo.commit("broken stable settings")
         # the stable channel keeps its settings where 0.98.x kept them (R4-1 S1): there the existing-settings refusal
         # answers first and `init migrate` is the way (T2); in the development channel the converter refuses the file

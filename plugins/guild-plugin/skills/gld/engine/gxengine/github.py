@@ -46,7 +46,6 @@ from . import issuerefs
 from . import outbound
 
 COLLABORATOR_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
-STABLE_PREFIX = "gx:"                    # promote: other — the other channel's label prefix: its Issues are refused
 SUMMARY_MARKER = defaults.MARKER_PREFIX + "summary -->"
 MAX_REFERENCED = 50          # `#N` lookups for one issue.md; the rest are listed as not looked up
 TIMEOUT_S = 120
@@ -222,12 +221,6 @@ def read_issue(gh, number):
         "createdAt": it.get("createdAt"),        # readiness E4: when the Issue was written (history.py)
         "comments": comments,
     }
-
-
-def has_stable_label(issue):
-    """True when the Issue carries a stable-Guild stage label → refuse (U0, scenario E9)."""
-    stable = {STABLE_PREFIX + s for s in defaults.STABLE_STAGE_LABELS}
-    return any(n.strip().lower() in stable for n in _label_names(issue.get("labels")))
 
 
 EPIC_LABEL = defaults.LABEL_PREFIX + defaults.EPIC_LABEL_NAME          # readiness T1 P3
@@ -589,7 +582,7 @@ def visibility_fact(gh):
 #
 # Call shapes (all under repos/<R>/, the fake-gh rules in tests/fixtures/gh/issue-42-stage3.json):
 #   read   labels?per_page=100 --paginate                                    (once per op)
-#          issues?labels=<guild:followup | gx:followup>&state=open&sort=updated&direction=desc&per_page=<n>  # promote: other
+#          issues?labels=guild%3Afollowup&state=open&sort=updated&direction=desc&per_page=<n>
 #          issues?labels=guild%3Afollowup&state=all&per_page=100 --paginate     (marker search, stage-3
 #                                                                             interpretation 9)
 #          issues/<M>/comments --paginate                                    (duplicate: marker search)
@@ -598,7 +591,6 @@ def visibility_fact(gh):
 # equal to the marker counts, so a role's text quoting a marker further down cannot fake one.
 
 FOLLOWUP_LABEL = defaults.LABEL_PREFIX + defaults.FOLLOWUP_LABEL_NAME
-STABLE_FOLLOWUP_LABEL = STABLE_PREFIX + defaults.FOLLOWUP_LABEL_NAME
 SECURITY_LABEL = defaults.LABEL_PREFIX + defaults.SECURITY_LABEL_NAME
 IRREVERSIBLE_LABEL = defaults.LABEL_PREFIX + defaults.IRREVERSIBLE_LABEL_NAME
 NEEDS_HUMAN_LABEL = defaults.LABEL_PREFIX + defaults.NEEDS_HUMAN_LABEL_NAME          # stage 4 (H9)
@@ -666,18 +658,17 @@ def _issue_rows(rows, what):
 
 
 def followup_candidates(gh, limit=defaults.FOLLOWUP_CANDIDATES_MAX):
-    """E19 `{candidate_issues}`: open Issues labelled FOLLOWUP_LABEL or STABLE_FOLLOWUP_LABEL (either channel's), newest update
-    first, at most `limit` — [{number, title, labels}]. No free-text search (TX1)."""
+    """E19 `{candidate_issues}`: open Issues labelled FOLLOWUP_LABEL, newest update first, at most `limit` —
+    [{number, title, labels}]. No free-text search (TX1). (Until the single name it read the other channel's label too.)"""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ValueError(f"limit must be 1..100, got {limit!r}")
     seen = {}
-    for label in (FOLLOWUP_LABEL, STABLE_FOLLOWUP_LABEL):
-        rows = gh.api("GET", gh.path(f"issues?labels={_q(label)}&state=open&sort=updated&direction=desc"
-                                     f"&per_page={limit}")) or []
-        for r in _issue_rows(rows, "follow-up candidates"):
-            if (r.get("state") or "open").lower() != "open":
-                continue
-            seen.setdefault(r["number"], r)
+    rows = gh.api("GET", gh.path(f"issues?labels={_q(FOLLOWUP_LABEL)}&state=open&sort=updated&direction=desc"
+                                 f"&per_page={limit}")) or []
+    for r in _issue_rows(rows, "follow-up candidates"):
+        if (r.get("state") or "open").lower() != "open":
+            continue
+        seen.setdefault(r["number"], r)
     rows = sorted(seen.values(), key=lambda r: (str(r.get("updated_at") or ""), r["number"]), reverse=True)
     return [{"number": r["number"], "title": str(r.get("title") or ""), "labels": _label_names(r.get("labels"))}
             for r in rows[:limit]]

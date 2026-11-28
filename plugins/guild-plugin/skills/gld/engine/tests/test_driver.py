@@ -115,11 +115,6 @@ class Refusals(Base):
             stops = events(self.w.log(), "stop")
             self.assertEqual(stops[-1]["code"], reason)
 
-    def test_e9_stable_label(self):
-        self.w.set_gh(W.gh_rules(labels=["gx:design"]))  # promote: other
-        self.assertRefused(self.w.run(W.units(self.w)), "stable-label")
-        self.assertFalse(os.path.exists(self.w.worktree))
-
     def test_self_check_failure(self):
         u = W.units(self.w, self_check=lambda env: (False, "srt failed: listen EPERM srt-mux"))
         self.assertRefused(self.w.run(u), "self-check-failed")

@@ -130,7 +130,7 @@ Guild's harness under `.claude/` (agents, guild state, settings.json) is **meant
 
 Create via Write tool:
 - `.claude/guild/harness.json` — the LLM commands' settings (see schema below). **Never `config.json`** — that file is the engine's alone (P2.9, H13): an M1 key in it makes the engine refuse to start.
-- `.claude/guild/knowledge/` — the ⑥ semantic-memory **baseline** (`<<SKILL_DIR>>/commands/atoms/_knowledge.md` format; one folder **shared by both channels**, written only where the channel value `writes_knowledge` is on — `python3 -I <<SKILL_DIR>>/engine/engine.py channel show --json` → `values.writes_knowledge`: off → seed nothing; on → seed only when `index.md` is not there yet, never over existing facts), seeded from the P1 scans — **not** a blank header: <!-- promote: literal; rename-exception: K2 shared knowledge -->
+- `.claude/guild/knowledge/` — the ⑥ semantic-memory **baseline** (`<<SKILL_DIR>>/commands/atoms/_knowledge.md` format; seed only when `index.md` is not there yet, never over existing facts), seeded from the P1 scans — **not** a blank header:
   - `index.md` — a finite pointer map keyed by path/area (one line per seeded slice → its `facts/` file + a one-line hook).
   - `facts/<area>.md` — seed a **solid baseline** (not exhaustive): the top bug-**hotspot** files (with approx `fix:` frequency), the strongest **co-change** groups (X↔Y), and the main **layer/coupling** boundaries from structure-scan. Each fact evidence-anchored to git history, provenance `init-scan`. **Reuse the same scan findings** that fill the agent specialization's hotspot line (step 2) so ③ and ⑥ agree. `evolve` grows the rest.
 - `.claude/guild/evolution-log.md` — ledger header (used by evolve later).
@@ -167,9 +167,9 @@ Create via Write tool:
 - `roles` lists the role files that **exist** in `.claude/agents/` once step 2 is done (the answer's `roles` — step 2). It records who is *available*; the leader decides who *participates* per task (`_handoff.md` Section G).
 - `automation.evolve_nudge` (default `true`) is the **off-switch for the review-stage evolve nudge** (`review.md` Step 5) — `false` silences it entirely; toggle via `/gld config --evolve-nudge=<on|off>`. The commit gate and the Bash text guard (`shell-text` · `bodies-save`) are always on in guild-plugin.
 
-### 2. Role agents (the Guild's full roster — 16; written only where the channel writes role files)
-Whether this run writes role files is a **channel value** (`writes_role_files`, readiness T2 R4-3): on in the stable
-channel, off in the development channel. Ask the engine — its own Bash call, it reads the checkout only (without a
+### 2. Role agents (the Guild's full roster — 16)
+Whether this run writes role files is an **edition value** (`writes_role_files`, readiness T2 R4-3 — on in this
+edition; the off branch below is kept for an edition that only reads them). Ask the engine — its own Bash call, it reads the checkout only (without a
 GitHub repository pass `--repo local/<folder name>`):
 ```bash
 python3 -I <<SKILL_DIR>>/engine/engine.py init roles --repo <owner>/<repo> --json
@@ -179,7 +179,7 @@ It answers `writes_role_files`, `write` (the roles to write now — the missing 
 
 **`writes_role_files: false`** → `init` writes **no** role file, edits none and merges none.
 - Put exactly the answer's `roles` into `harness.json` `roles`.
-- Missing roles do not stop init: the engine settings are still made. P2.9 names them (`roles_missing` — the roles the proposed templates and the step catalog need and the plugin does not ship). Tell the human: "역할 파일이 없습니다: <names>. 안정 채널의 init 이 만듭니다 — 이 채널은 역할 파일을 만들지 않습니다." (in the `$1` language). Until they exist, the steps that need them stop.
+- Missing roles do not stop init: the engine settings are still made. P2.9 names them (`roles_missing` — the roles the proposed templates and the step catalog need and the plugin does not ship). Tell the human: "역할 파일이 없습니다: <names>. 이 판은 역할 파일을 만들지 않습니다." (in the `$1` language). Until they exist, the steps that need them stop.
 
 **`writes_role_files: true`** → install the roster so the leader can assemble any of them per task ("전 역할 활성화; init이 로스터 전체 설치, 리더가 태스크별 조건부 참여"). The roster has three participation kinds (documented in `_handoff.md` Section G):
 - **Spine roles (always in the flow)**: `leader`, `tech-lead`, `developer`, `tester`, `qa`.
@@ -291,19 +291,6 @@ After registering, still run step 5's `core.hooksPath` check — a manager may s
 
 ⚠ Either way, `git commit --no-verify` skips it, as it skips every git hook — Guild's gate raises the cost of a mistake, it is not a boundary against a determined bypass.
 
-### 6c. The active channel (readiness T1, R4-14)
-
-One repository uses one Guild channel at a time; a first init makes this channel the active one. After step 6, one
-Bash call — outside the sandbox, as `commands/engine/dev.md` step 1.3 (it rewrites the gate hook of step 6 in place,
-which leaves it as it is):
-```bash
-python3 -I <<SKILL_DIR>>/engine/engine.py channel set gld --repo <owner>/<repo>
-```
-It writes `.claude/guild-channel` (commit it with the harness files; when its output says the file is ignored, add
-the `.gitignore` exception it names). Exit 4 = the other channel still has engine runs of this repository on this
-machine: report its line in P4 as a readiness gap — until the human switches with `/gld channel gld`, a
-repository with both channels' settings refuses every Guild command.
-
 ### 7. GitHub labels (skip if P0 found no GitHub repo)
 Create the eleven `guild:*` labels. Run each as its own Bash call; if any fails, report which and continue (labels are not transactional in M1 — they are idempotent with `--force`):
 ```bash
@@ -383,7 +370,7 @@ real run. Hold `<owner>/<repo>` (P0 step 4 — run it now if it has not run).
 2. **Confirm** — one `AskUserQuestion`: migrate now (the plan above) / not now. Not now → stop; nothing was written.
    Never migrate in an unattended run.
 3. **Run it** — its own Bash call, **outside the sandbox** (`dangerouslyDisableSandbox: true`: it rewrites the
-   pre-commit hook under `.git/`, as step 6c does):
+   pre-commit hook under `.git/`, as step 6 does):
    ```bash
    python3 -I <<SKILL_DIR>>/engine/engine.py init migrate --repo <owner>/<repo> --apply
    ```
@@ -393,7 +380,7 @@ real run. Hold `<owner>/<repo>` (P0 step 4 — run it now if it has not run).
 4. **Then**, skipping P1, P1.5 and the rest of P2 (every file they would write exists and is kept):
    - P2 step 2 with `init roles` — only to report the role files (a missing one is written only where the channel
      writes role files; existing ones are never touched);
-   - P2 step 6c (the active channel) and step 7 (labels — `--force` keeps the existing ones and refreshes their color
+   - P2 step 7 (labels — `--force` keeps the existing ones and refreshes their color
      and description);
    - Ask the human to **commit** the migration (harness.json, the changed config.json / .gitignore / gate script, a
      changed hook-manager config) — P2.9's draft is of the commit at HEAD;
@@ -507,10 +494,10 @@ Non-zero exit → fix it before reporting success; the harness is not installed 
 
 Report what was installed:
 - Engine settings (P2.9): written and checked (`config.json`, the usable templates, `roles/leader.md` — **not committed yet**: the human reads `report.md` and commits), or why not (which question is open, which command is red, which canary failed). Name `unusable` templates and `not_checked_locally`.
-- Roles: which role files this run wrote (`write`), which existed and were kept (with their `differences`), which are still missing (`roles_missing`) — in the development channel (`writes_role_files: false`) none is written and the stable channel's init makes them.
+- Roles: which role files this run wrote (`write`), which existed and were kept (with their `differences`), which are still missing (`roles_missing`) — with `writes_role_files: false` none is written.
 - Standards: 5 drafts at `docs/standards/` (note which are `draft` vs `confirmed`).
 - Harness: `CLAUDE.md` (created or merged), `.claude/settings.json` (created or merged), `.claude/guild/` state skeleton. Note whether `.gitignore` was reconciled (P2 step 0) so `.claude/` harness is committable — and confirm the harness is visible to git (`git status` shows it), since ignored files silently look "not created".
-- ⑥ Knowledge baseline: `.claude/guild/knowledge/index.md` + `facts/` seeded from the scans (hotspots · co-change · coupling) — or why not: the channel does not write knowledge (`writes_knowledge` off — both channels still read it), or `index.md` existed and was kept. Note the seeded slice count; `evolve` grows it from here. <!-- promote: literal; rename-exception: K2 shared knowledge -->
+- ⑥ Knowledge baseline: `.claude/guild/knowledge/index.md` + `facts/` seeded from the scans (hotspots · co-change · coupling) — or why not: `index.md` existed and was kept. Note the seeded slice count; `evolve` grows it from here.
 - 강제층 게이트 (M3): `.claude/guild/gates/scripts/gate_precommit.py`, wired three ways — `.git/hooks/pre-commit` (**authoritative**), `PreToolUse(Bash)` (early warning), `PreToolUse(Edit|Write)` (control-file guard). Blocks committing secrets / weakening verification; + PreToolUse 가 명령 줄 텍스트의 백틱 치환·Issue 본문 묶음 저장을 막음 (`shell-text` · `bodies-save`). No off-switch in guild-plugin. **State the two honest limits**: `.git/hooks/` is not tracked, so a fresh clone needs `/gld update` to reinstall the hook; and `git commit --no-verify` skips it. If step 6 found a non-empty `core.hooksPath`, say that the authoritative layer is **not** active and what to do about it.
 - Labels: 11 `guild:*` (analyze, design, execute, test, qa, done, child, children, harness, needs-human, sprint) (or "skipped — no GitHub repo").
 - Readiness audit (P3.5): report at `.claude/guild/readiness-report.md` — summarize the gap counts (BLOCKER/MAJOR/MINOR) and list any `guild:harness` issues created (by number — only those whose create printed a URL), local fixes applied, and `이슈 등록 필요` gaps the human left out.
@@ -528,4 +515,4 @@ Report what was installed:
 - **Read-only scans** (P1) — no code changes during analysis.
 - All Bash per `_bash_rules.md`; all file bodies via the Write/Edit tools.
 
-> **Channels (readiness T2):** only a channel whose `writes_role_files` is on writes role files (`.claude/agents/*.md`) — the stable channel; the development channel only READS them. (Placed at the end so `init.md:163`-style line citations stay valid.)
+> **Edition values (readiness T2):** role files (`.claude/agents/*.md`) are written where `writes_role_files` is on — this edition. (Placed at the end so `init.md:163`-style line citations stay valid.)

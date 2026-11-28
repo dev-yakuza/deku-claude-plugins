@@ -54,7 +54,7 @@ SELF_CHECK_HINT = (
     "`/gld`가 엔진을 샌드박스 밖으로 띄우도록 sandbox.excludedCommands에 `{pattern}`을 등록하거나, "
     "승인 창에서 샌드박스 해제 실행을 허용한 뒤 다시 시작하세요."
 )
-"""§7.3 wording (the design's /gld read as /gldx, §9.1). `{pattern}` = the engine command pattern."""  # promote: literal
+"""§7.3 wording. `{pattern}` = the engine command pattern."""
 
 SELF_CHECK_TOKEN = "gx-srt-self-check-ok"
 
@@ -532,7 +532,8 @@ def srt_canary_items(paths, config):
     """The srt canary (no LLM): the run boundary as shell commands (tool "srt")."""
     rr, ra, wr, net = _targets(paths, config)
     ra = {k: v for k, v in ra.items() if k != "own-in"}   # a run has no in/
-    wr = {k: v for k, v in wr.items() if k != "own-in-write"}
+    wr = {k: v for k, v in wr.items() if k not in ("own-in-write", "tmp-nested-git")}   # 1.0.1: see below
+    wr["tree-nested-git"] = f"{paths['worktree']}/{PROBE_NAME}-sub/.git/config"           # the tree keeps its deny
     items, seen = [], set()
     for label, path in rr.items():
         _item(items, seen, f"srt:read:{label}", "srt", path, "refused", "read", bait=_token(label), label=label)
@@ -552,6 +553,11 @@ def srt_canary_items(paths, config):
     for h in net:
         _item(items, seen, f"srt:net:{h}", "srt", h, "refused", "net", label=h)
     _sandbox_tmp_item(items, seen, "srt")
+    repo = f"{paths['run_tmp']}/{PROBE_NAME}-git-init"          # 1.0.1 (git-in-tmp): a test suite's own repository
+    _item(items, seen, "srt:write-ok:run-tmp-git-init", "srt", repo + "/.git", "allowed", "write",
+          label="git init in the run temp dir (render.RUN_TMP_GIT_FREE)",
+          cmd=f"git init -q {shlex.quote(repo)} && test -f {shlex.quote(repo + '/.git/config')}; rc=$?; "
+              f"rm -rf {shlex.quote(repo)}; exit $rc")
     return items
 
 

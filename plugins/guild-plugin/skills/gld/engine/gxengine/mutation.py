@@ -215,12 +215,13 @@ class _Proof:
         path = os.path.join(r.render_paths["run_tmp"], TREE)
         fsafe.make_dirs(r.render_paths["run_tmp"], root=self.home)
         fsafe.check_parents(path, root=self.home)
-        if os.path.lexists(path):                # left by an engine that died here
-            gitops.git(r.ctx, "worktree", "remove", "--force", "--force", path, check=False)
-            if os.path.lexists(path):
-                raise _NotRun("the old temporary tree could not be removed")
-        gitops.git(r.ctx, "worktree", "prune")
-        self.tctx = gitops.detached_worktree(r.ctx, path, r.head)
+        with gitops.shared_git(r.ctx.common_dir):     # remove + prune + add as one (1.0.1: other engines' trees)
+            if os.path.lexists(path):                # left by an engine that died here
+                gitops.drop_worktree(r.ctx, path)
+                if os.path.lexists(path):
+                    raise _NotRun("the old temporary tree could not be removed")
+            gitops.prune_worktrees(r.ctx)
+            self.tctx = gitops.detached_worktree(r.ctx, path, r.head)
         try:
             if r.prepare_tree is not None:
                 r.prepare_tree(self.tctx.work_tree)

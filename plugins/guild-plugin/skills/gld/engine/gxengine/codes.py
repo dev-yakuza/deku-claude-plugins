@@ -247,7 +247,7 @@ class StopReason(_Str):
     INFRA_STOP = "infra-stop"                 # infra that is not a short quota wait
     ENGINE_ERROR = "engine-error"
     FORMAT_MISMATCH = "format-mismatch"       # unconvertible file `format`
-    STABLE_LABEL = "stable-label"             # the Issue carries a stable-Guild stage label
+    STABLE_LABEL = "stable-label"             # not made any more (single name, 11-28): kept for old records
     IRREVERSIBLE_CHANGE = "irreversible-change"   # stage 3 (E23): human only, the leader is never called
     NOT_REPRODUCED = "not-reproduced"             # readiness E4: repro-red not red after its retries — a human's
     # readiness T1 (first promotion guards; start refusals of stage >= 4 — never a state.stop, so no answer)
