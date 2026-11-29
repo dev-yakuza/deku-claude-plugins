@@ -40,6 +40,10 @@ Two gates (the only M3 set — structure/boundary gates are v2):
                     Also WARNS (never blocks) when a configured visual baseline
                     (`visual.baselines`) or comparison config file (`visual.config_files`) is
                     changed: the expectation changed, so the PR must disclose it.
+                    `--base <sha>` (1.0.2 — the gld engine passes the Issue's recorded base): a
+                    test file, or an assertion line, that the base does not have was made by this
+                    Issue and may be deleted; the base's own tests stay protected. No `--base`, or
+                    one that does not hold → every test is protected (the rule before 1.0.2).
 
 Safety / status model:
 - **Off-switch**: `.claude/guild/config.json` `gates.enabled: false` → allow all.
@@ -800,15 +804,172 @@ def is_test_path(path, extra_globs=()):
     return _is_test_path_cached(path, tuple(extra_globs))
 
 
+# --- the Issue base (1.0.2, word_app #2016) ---------------------------------------------
+# INV2 protects the verification a change STARTS from. The gate used to judge only HEAD→index, so
+# a test an engine Issue had added on its own branch (a reproduction test, rewritten by a later
+# attempt) counted as "a test" too: the next attempt could not delete it, the role was told only a
+# human's dismissed.md entry could let it through, and the Issue stopped for a human (#2016,
+# `hanzi_first_frame_under_load_test.dart`, never on main). The gld engine now passes the Issue's
+# recorded base (`--base <sha>`, rendered into the role session's hook). With a base that holds:
+#   B1 — a deleted test file the base..HEAD diff lists as ADDED is this Issue's own → allowed.
+#        A file renamed from a base file (R, rename detection on) is the base file → protected.
+#   B2 — a removed assertion line counts unless HEAD's copy of that file holds more of that exact
+#        line than the base's copy (the file's base origin, through a rename) — an assertion this
+#        Issue added. Matched as a multiset per file, so deleting an OLD case still counts.
+#   B3 (skip/focus added) is NOT relaxed: a focus directive can silence base tests in other files
+#        (mocha's `.only` is global), and a new test that must go can now simply be deleted.
+# Anything that does not hold — no `--base`, not a full hex sha, not a commit here, not an ancestor
+# of HEAD, a git error or timeout, rename detection skipped — means NO base: every test is
+# protected, exactly as before (fail-closed). verify-gate (base..HEAD) stays the backstop.
+BASE_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_BASE_ARG = [None]          # `--base` as given; set by main()
+_BASE_INFO = []             # info notes of this run (exemptions, an unusable --base); reset by run_checks
+_NEW_ALL = "all"
+
+
+def _git_run(root, args):
+    """(returncode, stdout, stderr) of one git call, not memoized. A timeout or a failure to run is
+    returncode None — the caller treats it as "base unknown", never as an answer."""
+    try:
+        p = subprocess.run(["git", "-C", root] + args, capture_output=True, timeout=20)
+    except Exception:
+        return None, "", ""
+    return (p.returncode, p.stdout.decode("utf-8", errors="surrogateescape"),
+            p.stderr.decode("utf-8", errors="surrogateescape"))
+
+
+class IssueBase:
+    """The Issue's base and how each HEAD path relates to it (`origins`, from `git diff -M base HEAD`):
+    path → None (added by the Issue) | base path it came from (modified: itself; renamed: the old
+    name). A HEAD path not in `origins` is unchanged since the base."""
+
+    def __init__(self, sha, origins):
+        self.sha, self.origins, self._surplus = sha, origins, {}
+
+    def is_new(self, path):
+        return path in self.origins and self.origins[path] is None
+
+    def origin(self, path):
+        return self.origins.get(path, path)
+
+
+def _parse_name_status_z(out):
+    """`git diff --name-status -z -M` output → {HEAD path: origin} (see IssueBase)."""
+    origins, toks, i = {}, out.split("\0"), 0
+    while i < len(toks):
+        st = toks[i]
+        if not st:
+            i += 1
+            continue
+        if st[:1] in ("R", "C"):
+            if i + 2 >= len(toks):
+                break
+            old, new = toks[i + 1], toks[i + 2]
+            origins[new] = old if st[:1] == "R" else None
+            i += 3
+            continue
+        if i + 1 >= len(toks):
+            break
+        path = toks[i + 1]
+        if st[:1] == "A":
+            origins[path] = None
+        elif st[:1] in ("M", "T"):
+            origins[path] = path
+        i += 2
+    return origins
+
+
+def issue_base(root):
+    """The IssueBase of this run, or None (= protect every test). Notes why a given --base was not used."""
+    raw = _BASE_ARG[0]
+    if raw is None:
+        return None
+
+    def unusable(why):
+        _BASE_INFO.append(finding(
+            "info:base-unknown", "?",
+            f"--base {raw[:12]!s} 를 쓸 수 없어({why}) 모든 테스트를 보호합니다(INV2, 1.0.2 이전과 같은 규칙)"))
+        return None
+
+    if not BASE_SHA_RE.match(raw):
+        return unusable("전체 16진 커밋 sha 가 아님")
+    rc, out, _ = _git_run(root, ["rev-parse", "--verify", "--quiet", raw + "^{commit}"])
+    if rc != 0 or out.strip() != raw:
+        return unusable("이 저장소의 커밋이 아님")
+    rc, _, _ = _git_run(root, ["merge-base", "--is-ancestor", raw, "HEAD"])
+    if rc != 0:
+        return unusable("HEAD 의 조상이 아님")
+    rc, out, err = _git_run(root, ["-c", "diff.renameLimit=0", "diff", "--name-status", "-z", "-M",
+                                   "--no-ext-diff", raw, "HEAD"])
+    if rc != 0:
+        return unusable("base..HEAD 를 읽지 못함")
+    if "rename detection" in err:   # "…exhaustive rename detection was skipped…" → renames unknown
+        return unusable("이름 바꾸기 판별이 생략됨")
+    return IssueBase(raw, _parse_name_status_z(out))
+
+
+def _assert_keys(lines):
+    from collections import Counter
+    return Counter(ln.strip() for ln in lines if not COMMENT_LINE_RE.match(ln) and ASSERT_RE.search(ln))
+
+
+def _blob_lines(root, rev, path):
+    rc, out, _ = _git_run(root, ["cat-file", "blob", f"{rev}:{path}"])
+    return out.splitlines() if rc == 0 else None
+
+
+def _new_assertions(root, base, path):
+    """_NEW_ALL for a file the Issue added; else the multiset of assertion lines HEAD's copy has beyond
+    its base origin's copy (empty when either side cannot be read — nothing counts as new)."""
+    if path not in base._surplus:
+        if base.is_new(path):
+            base._surplus[path] = _NEW_ALL
+        else:
+            from collections import Counter
+            head, old = _blob_lines(root, "HEAD", path), _blob_lines(root, base.sha, base.origin(path))
+            base._surplus[path] = (Counter() if head is None or old is None
+                                   else _assert_keys(head) - _assert_keys(old))
+    return base._surplus[path]
+
+
+def removal_is_new(root, base, path, body):
+    """True when this removed assertion line is one the Issue added (consumes it from the multiset)."""
+    if base is None:
+        return False
+    s = _new_assertions(root, base, path)
+    if s == _NEW_ALL:
+        return True
+    key = body.strip()
+    if s.get(key, 0) > 0:
+        s[key] -= 1
+        return True
+    return False
+
+
 def check_verification(root, dismiss, scope):
     include_unstaged, _ = scope
     findings = []
     vtests = visual_test_globs(root)
     deleted = changed_names(root, diff_filter="D", include_unstaged=include_unstaged)
-    # (B1) deleted test files
+    _base = []
+
+    def get_base():
+        """issue_base(root), looked up once and only when a removal needs it."""
+        if not _base:
+            _base.append(issue_base(root))
+        return _base[0]
+
+    # (B1) deleted test files — the base's own; a file this Issue added is its own to delete
     for n in deleted:
         if is_test_path(n, vtests) and not dismiss_matches(n, dismiss):
-            findings.append(finding("verification:test-deleted", n, f"테스트 파일 삭제: {n} (INV2 — 검증 약화)"))
+            base = get_base()
+            if base is not None and base.is_new(n):
+                _BASE_INFO.append(finding(
+                    "info:new-since-base", n,
+                    f"{n}: Issue base {base.sha[:12]} 에 없던 테스트(이 Issue 가 만든 것) — 삭제는 INV2 대상이 아닙니다"))
+                continue
+            where = f"; Issue base {base.sha[:12]} 에 있던 테스트" if base is not None else ""
+            findings.append(finding("verification:test-deleted", n, f"테스트 파일 삭제: {n} (INV2 — 검증 약화{where})"))
             record_firing("verification", "block", n)
     # (B2/B3) net assertion removal / skip additions
     add_assert = rm_assert = add_skip = 0
@@ -822,6 +983,7 @@ def check_verification(root, dismiss, scope):
     # the same commit — forcing it to suppress every verification finding at once, which is far
     # broader than any exemption should be.
     per_file = {}
+    new_rm = {}   # removed assertion lines the Issue itself added, per file (not counted)
     # `diff --git` carries BOTH sides, so a fully-deleted file (whose new-side header is
     # "+++ /dev/null") still resolves to its real path — the old parser needed a special
     # "--- a/" branch for that, and got the attribution wrong whenever one was missing.
@@ -831,7 +993,7 @@ def check_verification(root, dismiss, scope):
         n_vis = len(vis_re.findall(body))
         if n_vis and sign == "+":
             vis_add += n_vis
-        elif n_vis and cur not in deleted:
+        elif n_vis and cur not in deleted and not (get_base() is not None and get_base().is_new(cur)):
             # a whole deleted test file is B1's (block, or dismissed) — not repeated here
             vis_rm += n_vis
             vis_files.add(cur)
@@ -863,8 +1025,18 @@ def check_verification(root, dismiss, scope):
             # deletion — which has no addition to cancel it — reaches here.
             if cur in deleted and dismiss_matches(cur, dismiss):
                 continue
+            # An assertion this Issue added (not on its base) is the Issue's own (1.0.2, see IssueBase).
+            if removal_is_new(root, get_base(), cur, body):
+                new_rm[cur] = new_rm.get(cur, 0) + 1
+                continue
             rm_assert += 1
             per_file[cur] = per_file.get(cur, 0) + 1
+    if new_rm:
+        where = ", ".join(sorted(new_rm))
+        _BASE_INFO.append(finding(
+            "info:new-since-base", sorted(new_rm)[0],
+            f"Issue base {get_base().sha[:12]} 에 없던 단언 {sum(new_rm.values())}줄(이 Issue 가 추가한 것)의 삭제는 "
+            f"INV2 집계에서 뺐습니다: {where}"))
     if vis_rm > vis_add and _VISUAL_DROP is not None:
         # A WARNING, not a block. Counted per OCCURRENCE so a reflow never moves it, threshold 1:
         # deleting the one `.toMatchThemeScreenshot(...)` line leaves `await expect.element(x)` —
@@ -1344,7 +1516,8 @@ def is_visual_warn(w):
 # would promise a block that does not exist — and they are not violations, so they never reach
 # findings.json (evolve/audit read that file as the open-violation list).
 INFO_HEADER = "ℹ guild gate — 정보(차단 안 함):"
-INFO_RULES = {"info:dismissed-sub-bullet", "info:dismissed-ambiguous", "info:central-managed"}
+INFO_RULES = {"info:dismissed-sub-bullet", "info:dismissed-ambiguous", "info:central-managed",
+              "info:new-since-base", "info:base-unknown"}
 
 
 def is_info_warn(w):
@@ -1865,9 +2038,11 @@ def check_central_files(root, scope):
 def run_checks(root, scope):
     del _VISUAL_DROP[:]  # B4 warnings are per run; never carry one into the next
     del _DISMISS_WARN[:]  # likewise the dismissed.md notes (dismissed() also rebuilds them)
+    del _BASE_INFO[:]     # and the Issue-base notes (1.0.2)
     dismiss = dismissed(root)
     i_warn = dismissed_warnings() + check_central_files(root, scope)
     block = check_secrets(root, dismiss, scope) + check_verification(root, dismiss, scope)
+    i_warn += list(_BASE_INFO)
     b_block, b_warn = check_boundaries(root, dismiss, scope)
     v_warn = check_visual_baselines(root, dismiss, scope) + list(_VISUAL_DROP)
     l_block, l_warn, refiners = run_local_checks(root, dismiss, scope)
@@ -2464,6 +2639,10 @@ def main_firing_log(args):
 
 def main():
     args = sys.argv[1:]
+    # `--base <sha>` (1.0.2): the Issue base the gld engine renders into a role session's hook.
+    # Present-but-valueless → the empty string, which issue_base() reports and treats as no base.
+    if "--base" in args:
+        _BASE_ARG[0] = _arg_after(args, "--base") or ""
     if "--detect-hook-manager" in args:
         return main_detect_manager(args)
     if "--git-hook" in args:

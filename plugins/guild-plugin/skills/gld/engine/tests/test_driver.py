@@ -186,6 +186,24 @@ class ResultStops(Base):
         self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue())
         self.assertIn("look again", self.in_file("review", 2, "leader-decision.md"))
 
+    def test_a_session_of_another_account_is_not_resumed(self):
+        # jli #224 (1.0.1): the first attempt ran under another CLI config dir; resuming its session id
+        # failed with "No conversation found" → infra-stop. Another account's session starts anew.
+        from unittest import mock
+        res = W.FakeResults({"review": [lambda: W.check_failed(back_to="implement"), W.done]})
+        sess = W.FakeSession(self.w)
+
+        def tag(_dir):    # the first implement session ran under account a; everything after under account b
+            return "acct-bbbbbbbbbbbb" if any(c["step"] == "implement" for c in sess.calls) else "acct-aaaaaaaaaaaa"
+        with mock.patch.object(driver.canary, "account_tag", side_effect=tag):
+            rc = self.w.run(W.units(self.w, results=res, session=sess))
+        self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue())
+        resumed = [c for c in sess.calls if c["step"] == "implement"]
+        self.assertEqual([c["resume"] for c in resumed], [None, None])
+        imp = next(s for s in self.w.state()["steps"] if s["id"] == "implement")
+        self.assertEqual(imp["session_account"], "acct-bbbbbbbbbbbb")
+        self.assertNotIn("resume_count", {k for k, v in imp.items() if v})
+
     def test_r1_r8_block_goes_back_and_developer_resumes(self):
         res = W.FakeResults({"review": [lambda: W.check_failed(back_to="implement"), W.done]})
         sess = W.FakeSession(self.w)

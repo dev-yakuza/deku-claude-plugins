@@ -395,6 +395,7 @@
         "output_format_retries": {"type": "integer", "minimum": 0},
         "resume_count": {"type": "integer", "minimum": 0, "description": "developer --resume uses (max 2, §6.2)."},
         "session_id": {"type": ["string", "null"], "description": "Last role session id (developer resume)."},
+        "session_account": {"type": "string", "description": "Account tag (canary.account_tag) of the CLI config dir session_id was made with — another account's session is never resumed."},
         "start_head": {"anyOf": [{"$ref": "#/$defs/sha"}, {"type": "null"}], "description": "HEAD at the start of the latest attempt (§4.4-3)."},
         "reason": {"type": ["string", "null"], "description": "Required for skipped (§5); otherwise the last failure code."},
         "detail": {"type": ["string", "null"]},

@@ -99,9 +99,16 @@ from . import schema as S
 PLACEHOLDERS = (
     "home", "claude_config_dir", "worktree", "main_checkout", "git_common_dir", "own_worktree",
     "engine_records", "in_dir", "run_tmp", "cache", "plugin_root", "issue", "srt_tmpdir",
+    "base_sha",
 )
 """Scalar placeholders. List placeholders: {other_worktrees}, {other_repo_roots}, {outputs},
-{secret_paths}, {registry_hosts}."""
+{secret_paths}, {registry_hosts}. `base_sha` (1.0.2) is not a path: the Issue's recorded base,
+given to the commit-gate hook (`--base`) so a test the Issue itself added is not "a test it
+weakens" (word_app #2016). Optional: absent → BASE_NONE, which the gate reads as "no base" and
+protects every test (the rule before 1.0.2)."""
+
+BASE_NONE = "none"
+_BASE_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 LIST_PLACEHOLDERS = ("other_worktrees", "other_repo_roots", "outputs", "secret_paths",
                      "registry_hosts", "allow_hosts", "allow_write", "worktree_dirs")
@@ -409,6 +416,9 @@ class RenderInput:
             _check_path("in_dir", p["in_dir"])
         if p.get("issue") != self.issue:
             raise RenderError(f"paths.issue {p.get('issue')!r} != issue {self.issue!r}")
+        b = p.get("base_sha")
+        if b is not None and not (isinstance(b, str) and _BASE_SHA.match(b)):
+            raise RenderError(f"paths.base_sha: a full lowercase hex commit sha, got {b!r}")
         for k in ("other_worktrees", "other_repo_roots"):
             v = p.get(k, [])
             if not isinstance(v, list):
@@ -557,6 +567,7 @@ class RenderInput:
     def scalars(self):
         out = {k: self.paths.get(k) for k in PLACEHOLDERS}
         out["issue"] = self.issue
+        out["base_sha"] = self.paths.get("base_sha") or BASE_NONE
         out["issue_tmp"] = os.path.dirname(self.paths["run_tmp"])
         return out
 
@@ -669,7 +680,7 @@ def _settings_template(role_class, exceptions=None):
     if exc.get("weaker_network_isolation"):
         sandbox["enableWeakerNetworkIsolation"] = True
     hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": "python3 -I {plugin_root}/" + GATE_HOOK_REL + " --no-records"}]}]}
+        {"type": "command", "command": "python3 -I {plugin_root}/" + GATE_HOOK_REL + " --no-records --base {base_sha}"}]}]}
     return {"permissions": {"allow": allow, "deny": deny}, "sandbox": sandbox, "hooks": hooks}
 
 

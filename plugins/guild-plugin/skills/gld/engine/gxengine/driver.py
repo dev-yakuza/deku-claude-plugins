@@ -1945,6 +1945,7 @@ def render_paths(env, step_id, attempt, kind):
     }
     if kind == "role":
         p["in_dir"] = env.paths.in_dir(step_id, attempt)
+        p["base_sha"] = env.ctx.base_sha   # the gate hook's --base (1.0.2, word_app #2016)
     else:
         p["srt_tmpdir"] = pathsmod.srt_tmpdir(srt_run_id(env.repo, env.issue, attempt))
     return p
@@ -2025,7 +2026,9 @@ def _run_role(env, step, attempt, head, prior_head):
     tools = list(defaults.TOOLS[step.role_class])
     max_usd = defaults.session_budget_table(env.stage)[_budget_key(step.name)]
     resume = None
-    if work and returned and s.get("session_id") and s.get("resume_count", 0) < defaults.DEVELOPER_RESUME_MAX:
+    account = canary.account_tag(canary.claude_config_dir(env.environ))
+    if (work and returned and s.get("session_id") and s.get("resume_count", 0) < defaults.DEVELOPER_RESUME_MAX
+            and s.get("session_account") == account):     # a session another account made is not there to resume
         resume = s["session_id"]
         if env.stage >= 3:
             prev = _previous_choice(env, step.id, attempt)
@@ -2084,6 +2087,7 @@ def _run_role(env, step, attempt, head, prior_head):
     if work:
         if getattr(sres, "session_id", None):
             s["session_id"] = sres.session_id
+            s["session_account"] = account
         if resume:
             s["resume_count"] = s.get("resume_count", 0) + 1
     facts = u.facts.finish_facts(env.ctx, start, env.proc, step, session=sres, **_facts_kw(env))

@@ -234,9 +234,22 @@ class RuleLists(unittest.TestCase):
     def test_s9_hook_and_aux_denies(self):
         for st, inp in ((self.sd, self.dev), (self.sj, self.judge)):
             cmd = st["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-            self.assertEqual(cmd, f"python3 -I {inp.paths['plugin_root']}/skills/gld/gates/gate_precommit.py --no-records")
+            self.assertEqual(cmd, f"python3 -I {inp.paths['plugin_root']}/skills/gld/gates/gate_precommit.py "
+                                  f"--no-records --base {inp.paths['base_sha']}")
             for r in defaults.AUX_BASH_DENY + ("WebFetch", "WebSearch"):
                 self.assertIn(r, st["permissions"]["deny"])
+
+    def test_gate_hook_base_is_the_issue_base_or_none(self):
+        """1.0.2 (word_app #2016): the hook gets the Issue base; absent → `none` (the gate protects every
+        test); anything but a full lowercase hex sha is refused — it is rendered into a command line."""
+        no_base = fx_input("work-developer.json")
+        del no_base["paths"]["base_sha"]
+        cmd = render.render_settings(render.RenderInput.from_json(no_base))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertTrue(cmd.endswith(" --no-records --base none"), cmd)
+        for bad in ("A" * 40, "a" * 12, "main", "a" * 40 + " --x", "none", 7):
+            with self.subTest(bad=bad):
+                with self.assertRaises(RenderError):
+                    render.render_settings(build("work-developer.json", **{"paths.base_sha": bad}))
 
     def test_gate_hook_writes_no_ledger_with_no_records(self):
         """P5 real run: the hook wrote .claude/guild/gates/findings.json into the worktree

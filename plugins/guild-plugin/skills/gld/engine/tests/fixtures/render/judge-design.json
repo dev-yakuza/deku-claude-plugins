@@ -22,6 +22,7 @@
       "cache": "/Users/u/.gld/cache/acme/app",
       "plugin_root": "/Users/u/.claude-personal/plugins/cache/deku-guild-plugin/guild-plugin/1.0.0-exp.0",
       "issue": 42,
+      "base_sha": "5555555555555555555555555555555555555555",
       "other_worktrees": [
         "/Users/u/projects/.gld-app-41"
       ],
@@ -711,7 +712,7 @@
             "hooks": [
               {
                 "type": "command",
-                "command": "python3 -I /Users/u/.claude-personal/plugins/cache/deku-guild-plugin/guild-plugin/1.0.0-exp.0/skills/gld/gates/gate_precommit.py --no-records"
+                "command": "python3 -I /Users/u/.claude-personal/plugins/cache/deku-guild-plugin/guild-plugin/1.0.0-exp.0/skills/gld/gates/gate_precommit.py --no-records --base 5555555555555555555555555555555555555555"
               }
             ]
           }

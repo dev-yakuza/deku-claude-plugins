@@ -30,6 +30,10 @@ whether the separate Bash text guard refuses any Bash call, a commit too — see
 it is not an authorisation to *apply* a verification-weakening change. evolve's Phase 6
 step 3 hard-block and the adversarial panel's degradation-lens veto are both absolute.
 *Mechanically*: `gate_precommit.py` gate B (git hook + PreToolUse); evolve P4 veto + P6 block.
+*What it protects* (1.0.2): the verification the change starts from. In a gld engine Issue the
+gate is given the Issue's recorded base (`--base`): a test file or assertion the Issue itself
+added (absent from the base) may be changed or deleted; the base's tests — including one renamed
+during the Issue — stay protected. Without a known base every test is protected.
 
 **INV3 — everything is reversible.**
 git is the substrate; `/gld rollback <target>` is the escape hatch; evolve backs up each

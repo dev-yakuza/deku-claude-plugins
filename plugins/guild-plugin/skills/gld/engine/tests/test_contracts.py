@@ -1095,7 +1095,9 @@ class RenderFixtures(unittest.TestCase):
                 kind = fx["input"]["kind"]
                 want = {"settings", "argv", "env"} if kind == "role" else {"srt", "argv", "env"}
                 self.assertEqual(set(fx["expected"]), want)
-                self.assertTrue(set(fx["input"]["paths"]) >= set(render.PLACEHOLDERS) - {"srt_tmpdir", "in_dir"})
+                self.assertTrue(set(fx["input"]["paths"]) >= set(render.PLACEHOLDERS) - {"srt_tmpdir", "in_dir", "base_sha"})
+                if kind == "role":   # 1.0.2: a role session's gate hook gets the Issue base
+                    self.assertIn("base_sha", fx["input"]["paths"])
 
     def test_role_argv_contract(self):
         for name in self.ROLE_NAMES:

@@ -205,17 +205,18 @@ class NewCommentE2E(Base):
 _VOLATILE = re.compile(r"^(?:at|updated_at|created_at|started_at|ended_at|ts|duration_s|reset_at)$")
 _SHA = re.compile(r"\b[0-9a-f]{40}\b")
 _TMP = re.compile(r"/(?:private/)?tmp/gx-e2e-[^/\s\"]+")
+_ACCT = re.compile(r"\bacct-[0-9a-f]{12}\b")    # the account tag of the run's own CLI config dir (a temp folder)
 
 
 def _stable(obj):
-    """state.json / argv without the clock, commit ids (they carry the commit time) and the
-    run's own temp folder."""
+    """state.json / argv without the clock, commit ids (they carry the commit time), the
+    run's own temp folder and the account tag made from it."""
     if isinstance(obj, dict):
         return {k: _stable(v) for k, v in obj.items() if not _VOLATILE.match(k)}
     if isinstance(obj, list):
         return [_stable(v) for v in obj]
     if isinstance(obj, str):
-        return _TMP.sub("<tmp>", _SHA.sub("<sha>", obj))
+        return _ACCT.sub("<acct>", _TMP.sub("<tmp>", _SHA.sub("<sha>", obj)))
     return obj
 
 

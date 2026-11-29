@@ -26,7 +26,8 @@ updated: {{DATE}}
      검증 약화 금지(INV2) — `gate_precommit.py`가 실제로 커밋 시점에 차단하는 세 가지: (1) 테스트 파일 삭제,
      (2) skip/disable 마커 추가(`xit`/`@Skip`/`pytest.mark.skip` 등), (3) assertion 순감소(추가분 대비 3줄 이상
      삭제). 여기 규칙을 (1)(2)만 언급하고 (3)을 빠뜨리지 않는다 — 세 게이트 모두 이 verify 규칙이 실제로
-     지키려는 것과 동일한 INV2다. -->
+     지키려는 것과 동일한 INV2다. gld 엔진 Issue 에서 게이트는 Issue base 를 받아, base 에 있던 테스트만
+     보호한다 — 그 Issue 가 스스로 추가한 테스트 파일·단언은 고치거나 지워도 된다(1.0.2). -->
 
 ## 완료 정의 (Definition of Done)
 {{DOD}}
