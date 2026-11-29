@@ -548,6 +548,48 @@ def step_files(paths, step_id, patterns):
     return {"step": step_id, "attempts": attempts, "net": net, "owned": owned, "outside": outside}
 
 
+def replaced_step_files(paths, procedure):
+    """1.0.5 (jli #222): {path: (step id, blob after its last attempt, None = gone)} of the net change of every step
+    that has attempt records but is NOT in `procedure` — a step of a procedure a later plan replaced (L22 relaxed:
+    bug → safety-net leaves the reproduce test on the branch). A path two such steps changed, or a step whose
+    records cannot be read, gives no entry (nothing is released for it)."""
+    try:
+        names = sorted(os.listdir(paths.runs))
+    except FileNotFoundError:
+        return {}
+    keep = set(procedure.step_ids)
+    out, twice = {}, set()
+    for sid in names:
+        if sid in keep or not os.path.isdir(os.path.join(paths.runs, sid)):
+            continue
+        try:
+            sf = step_files(paths, sid, ())
+        except (FactMissing, store.CorruptFile, store.FormatMismatch, ValueError, OSError):
+            continue
+        for p, (_old, new) in sf["net"].items():
+            if p in out:
+                twice.add(p)
+            out[p] = (sid, new)
+    return {p: v for p, v in out.items() if p not in twice}
+
+
+def release_replaced(ctx, step_files_, replaced):
+    """1.0.5 (jli #222): `step_files_` (step_files of an evidence run's authoring step) with every `outside` path the
+    step only RESTORED to the recorded base — its net change goes from exactly what a replaced step left
+    (replaced_step_files) to the base blob (None = absent at base) — moved to `released`: taking back what another
+    procedure's step committed is not work outside the step's globs. Any other change of such a path stays outside
+    (fail-closed); no-production-change still counts the path while it differs from the base."""
+    out = [p for p in step_files_.get("outside") or () if p in replaced]
+    if not out:
+        return step_files_
+    base = _tree_entries(ctx, ctx.base_sha)
+    released = sorted(p for p in out
+                      if step_files_["net"].get(p) == [replaced[p][1], base[p][1] if p in base else None])
+    if not released:
+        return step_files_
+    return dict(step_files_, outside=[p for p in step_files_["outside"] if p not in released], released=released)
+
+
 def human_ranges(state):
     """1.0.4 P2: [(from, to)] of the commits people pushed to the PR branch (state.json `human_commits`, recorded
     at each pr-review fast-forward), oldest first. They are no step's work."""

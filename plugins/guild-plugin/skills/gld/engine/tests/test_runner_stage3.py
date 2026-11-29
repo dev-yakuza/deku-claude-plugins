@@ -432,6 +432,18 @@ class SafetyNetProof(Base):
         self.assertEqual(r.run["head_rerun"], {"exit_code": 1, "timed_out": False, "log_file": "run-head-rerun.log"})
         self.assertIs(r.run["head_flaky"], False)
 
+    def test_222_a_released_path_is_recorded_not_outside(self):
+        """1.0.5: facts.release_replaced moved a restored file of a replaced step out of `outside`."""
+        self.put_files({self.NET: "grep -q bug src/a.txt\n"})
+        sf = dict(self.files_of([self.NET], step="safety-net"), released=["test/e2e/old_test.sh"])
+        r = self.run_s3("safety-net-proof", step_files=sf)
+        self.assertDone(r)
+        self.assertEqual(r.run["evidence"]["scope"]["released"], ["test/e2e/old_test.sh"])
+        self.assertTrue(r.run["evidence"]["scope"]["ok"])
+        self.assertIn("test/e2e/old_test.sh", self.log("safety-net-proof"))
+        r2 = self.run_s3("safety-net-proof", [self.NET], attempt=2)            # none released: no key, as before
+        self.assertNotIn("released", r2.run["evidence"]["scope"])
+
     def test_k3_a_red_base_is_not_the_nets_fault(self):
         self.put_files({self.NET: "true\n"})
         r = self.run_s3("safety-net-proof", [self.NET], config=self.config(test={"cmd": "test -f absent"}))
@@ -714,6 +726,15 @@ class NoProductionChange(Base):
         os.symlink("old_net_test.sh", os.path.join(self.wt, self.NET))
         self.repo.commit("link", cwd=self.wt)
         self.assertEqual(self.violations(self.check()), [("added", self.NET)])
+
+    def test_222_a_replaced_steps_file_still_counts_and_is_named(self):
+        """1.0.5 (jli #222): what a step of a replaced procedure left is still a violation; the log says who left it
+        and that the authoring step may restore it."""
+        self.put_files({self.NET: "true\n", "test/e2e/search_test.sh": "e2e\n"})
+        r = self.run_s3("no-production-change", replaced_paths={"test/e2e/search_test.sh": "reproduce"})
+        self.assertEqual(self.violations(r), [("added", "test/e2e/search_test.sh")])
+        text = self.log("no-production-change")
+        self.assertIn("left by step `reproduce` of a procedure the plan replaced", text)
 
     def test_a_production_file_moved_into_the_specs_folder(self):
         self.put_files({"src/a.txt": None, "docs/specs/42/a.txt": "bug\n"})

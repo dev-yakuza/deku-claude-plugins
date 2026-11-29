@@ -80,6 +80,16 @@ def analysis_types(ctx, base_sha, head_sha, rel):
         raise HistoryError(f"analysis history: {e}") from e
 
 
+def analysis_type_at(ctx, sha, rel):
+    """The analysis type `rel` records at commit `sha` (acparse.machine_field, lenient), or None."""
+    try:
+        got = gitops.blob(ctx, sha, rel)
+    except gitops.GitError as e:
+        raise HistoryError(f"analysis at {sha[:12]}: {e}") from e
+    data = got[2] if got is not None and gitops.is_regular_mode(got[0]) else None
+    return acparse.machine_field(data.decode("utf-8", "replace"), "type") if data is not None else None
+
+
 def bug_evidence(labels, analysis_records, running_template=None):
     """The reasons this Issue is a bug Issue, as short lines; [] = not a bug Issue.
 

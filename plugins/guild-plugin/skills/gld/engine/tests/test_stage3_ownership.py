@@ -35,6 +35,21 @@ def bug_procedure():
         ]}
 
 
+def safety_net_procedure():
+    """bug_procedure after a plan replaced its template (1.0.5, jli #222): no reproduce, no fix."""
+    specs = "docs/specs/42"
+    return {
+        "format": 1, "issue": 42, "revision": 3, "origin": {"template": "safety-net", "version": "t", "start": "t"},
+        "steps": [
+            {"id": "analyze", "role": "requirements-engineer", "inputs": ["in:issue.md"], "outputs": [specs + "/analysis.md"]},
+            {"id": "safety-net", "role": "developer", "inputs": [specs + "/analysis.md"], "outputs": NET_GLOBS,
+             "on_fail": {"back_to": "safety-net", "max": 2}},
+            {"id": "safety-net-proof", "run": "safety-net-proof", "on_fail": {"back_to": "safety-net", "max": 2}},
+            {"id": "no-production-change", "run": "no-production-change", "on_fail": {"back_to": "safety-net", "max": 2}},
+            {"id": "pr", "op": "create-pr"},
+        ]}
+
+
 BASE_FILES = dict(a_layout.BASE_FILES, **{"test/old_test.dart": "old\n", "test/goldens/a.png": "img\n"})
 
 
@@ -142,6 +157,52 @@ class Facts(test_facts.Base):
         self.assertEqual((sf["attempts"], sf["owned"], sf["outside"]), ([2], ["test/a_test.dart"], ["src/a.py"]))
         # an attempt that HAS facts ends the search
         self.assertEqual(self.finish("reproduce", lambda: None, n=3)["attempt_files"], [])
+
+    # jli #222 (1.0.5): a file a step of a replaced procedure left ----------------------------------------
+    E2E = "test/e2e/search_test.dart"
+    NET = "test/search_safety_net_test.dart"
+
+    def switch(self):
+        """reproduce 1 (bug template) commits the e2e test, then a plan replaces the template by safety-net."""
+        self.finish("reproduce", self.put(**{self.E2E: "e2e\n"}), n=1)
+        blob = self.lay.git("hash-object", self.E2E)
+        self.lay.procedure = procedure.Procedure(safety_net_procedure())
+        return blob
+
+    def test_222_the_authoring_step_may_restore_a_replaced_steps_file_to_the_base(self):
+        blob = self.switch()
+        self.finish("safety-net", self.put(**{self.E2E: None, self.NET: "n\n"}), n=1)
+        sf = facts.step_files(self.lay.ep, "safety-net", NET_GLOBS)
+        self.assertEqual((sf["owned"], sf["outside"]), ([self.NET], [self.E2E]))       # as before: outside
+        replaced = facts.replaced_step_files(self.lay.ep, self.lay.procedure)
+        self.assertEqual(replaced, {self.E2E: ("reproduce", blob)})
+        got = facts.release_replaced(self.ctx, sf, replaced)
+        self.assertEqual((got["owned"], got["outside"], got["released"]), ([self.NET], [], [self.E2E]))
+
+    def test_222_a_base_file_taken_back_to_its_base_content_is_released_too(self):
+        self.finish("reproduce", self.put(**{"test/old_test.dart": "reproduce\n"}), n=1)
+        self.lay.procedure = procedure.Procedure(safety_net_procedure())
+        self.finish("safety-net", self.put(**{"test/old_test.dart": BASE_FILES["test/old_test.dart"]}), n=1)
+        sf = facts.step_files(self.lay.ep, "safety-net", NET_GLOBS)
+        got = facts.release_replaced(self.ctx, sf, facts.replaced_step_files(self.lay.ep, self.lay.procedure))
+        self.assertEqual((got["outside"], got["released"]), ([], ["test/old_test.dart"]))
+
+    def test_222_any_other_change_of_it_stays_outside(self):
+        self.switch()
+        self.finish("safety-net", self.put(**{self.E2E: "weakened\n", self.NET: "n\n"}), n=1)
+        sf = facts.step_files(self.lay.ep, "safety-net", NET_GLOBS)
+        got = facts.release_replaced(self.ctx, sf, facts.replaced_step_files(self.lay.ep, self.lay.procedure))
+        self.assertEqual(got["outside"], [self.E2E])
+        self.assertNotIn("released", got)
+
+    def test_222_steps_of_the_procedure_and_paths_two_replaced_steps_changed_are_not_released(self):
+        self.finish("reproduce", self.put(**{self.E2E: "e2e\n", "test/b_test.dart": "b\n"}), n=1)
+        self.assertEqual(facts.replaced_step_files(self.lay.ep, self.lay.procedure), {})   # reproduce is in it
+        self.finish("fix", self.put(**{"test/b_test.dart": "b2\n", "src/a.py": "x = 2\n"}), n=1)
+        self.lay.procedure = procedure.Procedure(safety_net_procedure())
+        got = facts.replaced_step_files(self.lay.ep, self.lay.procedure)
+        self.assertEqual(sorted(got), ["src/a.py", self.E2E])                            # b_test: two steps
+        self.assertEqual(got["src/a.py"][0], "fix")
 
     # jli #224 (1.0.3): a reproduce that comes back after `fix` -------------------------------------------
     def scope(self):

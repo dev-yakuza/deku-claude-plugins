@@ -824,7 +824,7 @@ def _verify_gate(ctx, raw, step_id, attempt, issue, paths, attempt_dir, base_env
 def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugin_root, *,
              issue, attempt, paths, prepare_tree=None, control_check=None, stage=2, step_files=None,
              path_globs=None, plugin_args=(), heavy_lock=None, allowed_test_changes=(), repro_check=None,
-             human_paths=()):
+             human_paths=(), replaced_paths=None):
     """The full run step: command, tree check, I8 extras → StepRun (facts.json `run` object + Outcome).
 
     ctx            gitops.GitContext of the Issue worktree
@@ -852,6 +852,9 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                    (facts run.repro_check; not green → check-failed repro-not-green, a "no test ran" exit too)
     human_paths    1.0.4 (P2): facts.human_kept — paths that hold what people pushed to the PR branch; no step
                    made them, so verification-frozen / no-production-change do not count them
+    replaced_paths 1.0.5, no-production-change only: {path: step id} of facts.replaced_step_files — a violation
+                   on such a path is still one; its log line says which replaced step left it and that the
+                   authoring step may restore it to the base (facts.release_replaced)
     Raises RunnerError when the run cannot be carried out as specified (never a pass).
     """
     st = procedure_mod.Step(step)
@@ -888,7 +891,7 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                              heavy)
     if entry["plugin"] in codes.GIT_FACT_COMMANDS:
         return _git_fact_run(ctx, cfg, st, entry["plugin"], issue, paths, attempt_dir, path_globs, start_head,
-                             start_tree, notes, allowed_test_changes, human_paths)
+                             start_tree, notes, allowed_test_changes, human_paths, replaced_paths)
     if entry["plugin"] == codes.PluginCommand.VERIFY_GATE.value:
         if control_check is None:
             raise RunnerError("verify-gate needs the control-file check first (§2.1, F5) — no control_check given")
@@ -1881,6 +1884,10 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
           "overlay": {"base_sha": ctx.base_sha, "head_sha": start_head, "files": files, "existed": existed},
           "end_tree": None}
     log, decisive, stop, detail = [], None, None, None
+    if sf.get("released"):                       # 1.0.5: facts.release_replaced
+        ev["scope"]["released"] = sorted(sf["released"])
+        log += [f"`{author}` restored to the recorded base what a step of a replaced procedure left (not outside "
+                "its scope):"] + _listed(ev["scope"]["released"])
     targeted, unrunnable = None, None
     if repro and files and not outside:
         # B4: only the reproduce files (made or changed, not removed), else the whole `test` command
@@ -2090,7 +2097,7 @@ def production_violations(ctx, issue, head_sha, patterns, human=()):
 
 
 def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, start_head, start_tree, notes,
-                  allowed_test_changes=(), human_paths=()):
+                  allowed_test_changes=(), human_paths=(), replaced_paths=None):
     """verification-frozen / no-production-change → StepRun (facts.run.paths_check, exit code 0 / 1)."""
     C = codes.CheckFailedReason
     t0 = time.monotonic()
@@ -2110,8 +2117,12 @@ def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, 
     head_line = f"[gld engine] {st.name}: {detail or 'ok'}"
     what = ("verification files of the recorded base that changed (only an exact rename inside the same rule is "
             "allowed):" if frozen else f"changes that are not a new file inside {patterns}:")
+    left = {} if frozen else dict(replaced_paths or {})
     lines = [head_line] + ([what] + _listed(
-        f"{v['change']}: {v['path']}" + (f" (from {v['from']})" if v["from"] else "") for v in bad) if bad else [])
+        f"{v['change']}: {v['path']}" + (f" (from {v['from']})" if v["from"] else "")
+        + (f" — left by step `{left[v['path']]}` of a procedure the plan replaced: the authoring step may restore "
+           "it to the recorded base (not counted outside its scope)" if v["path"] in left else "")
+        for v in bad) if bad else [])
     if frozen and allowed_test_changes:
         lines += ["content changes a human allowed (E9-2):"] + _listed(sorted(allowed_test_changes))
     if human_paths:

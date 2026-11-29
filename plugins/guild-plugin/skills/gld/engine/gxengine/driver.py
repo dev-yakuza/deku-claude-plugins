@@ -474,22 +474,53 @@ def _is_repro_run(env, run_name):
 def _bug_issue(env):
     """Readiness E4 rule 1: the bug_issue fact of a plan-gate (leader.LeaderRequest.bug_issue) — {"evidence":
     [history.bug_evidence lines], "repro_templates": [usable template names with a repro-red step]}, or None
-    when this is not a bug Issue. A fact git cannot give → FactMissing (the leader call waits, never a pass)."""
+    when this is not a bug Issue. A fact git cannot give → FactMissing (the leader call waits, never a pass).
+
+    1.0.5 (jli #222): a human's `rerun` back to analyze starts the analysis over — only what analyze recorded since
+    (and the analysis at HEAD) counts, and a procedure written before that answer is no evidence either. A
+    leader's rerun does not (E4: the leader may not steer a bug Issue away from its reproduction)."""
     rel = f"{_specs(env.issue)}/analysis.md"
+    reset = _human_reanalysis(env)
     try:
-        records = history.analysis_types(env.ctx, env.ctx.base_sha, gitops.head(env.ctx), rel)
+        head = gitops.head(env.ctx)
+        records = history.analysis_types(env.ctx, reset[0] if reset else env.ctx.base_sha, head, rel)
+        if reset and not records:
+            records = [(head, history.analysis_type_at(env.ctx, head, rel))]
     except history.HistoryError as e:
         raise factsmod.FactMissing("analysis-history", str(e)[:500]) from e
     running = None
     if not procmod.is_start_only(env.proc):
         has = any(s.kind == RUN and _is_repro_run(env, s.name) for s in env.proc.steps)
         repro = [env.proc.origin["template"]] if has else []
-        running = env.proc.origin["template"] if has else None
+        running = env.proc.origin["template"] if has and not (reset and not reset[1]) else None
     if procmod.is_start_only(env.proc) or env.stage >= 3:          # 1.0.4: a plan may change the template
         usable, _ = _template_candidates(env)
         repro = [n for n, t in usable.items() if any(_is_repro_run(env, s.get("run")) for s in t["steps"])]
     evidence = history.bug_evidence((env.issue_data or {}).get("labels") or (), records, running)
     return {"evidence": evidence, "repro_templates": repro} if evidence else None
+
+
+def _human_reanalysis(env):
+    """1.0.5: (start HEAD of the first analyze attempt after the LAST human `rerun` to analyze, a procedure was
+    written after that answer) — or None: no such answer, or no attempt of it recorded a start HEAD (fail-closed:
+    the whole branch history counts, as before). log.jsonl `answer` lines carry the seat (`who`) and the target."""
+    target = _start_step_ids(env.stage)[0]
+    lines = list(store.read_log(env.paths))
+    at = None
+    for i, line in enumerate(lines):
+        d = line.get("data") or {}
+        if line.get("event") == codes.LogEvent.ANSWER.value and line.get("who") == lifecycle.HUMAN \
+                and d.get("answer") == codes.LeaderAnswer.RERUN.value and d.get("target") == target:
+            at = i
+    if at is None:
+        return None
+    later = lines[at + 1:]
+    start = next((l for l in later if l.get("event") == codes.LogEvent.ATTEMPT_START.value
+                  and l.get("step") == target), None)
+    sha = ((start or {}).get("data") or {}).get("start_head")
+    if not isinstance(sha, str) or not sha:
+        return None
+    return sha, any(l.get("event") == codes.LogEvent.PROCEDURE_WRITTEN.value for l in later)
 
 
 def _bug_plan_refusal(env, plan):
@@ -2519,6 +2550,13 @@ def _run_kw(env, step, entry):
         except runnermod.RunnerError:
             author = None                         # run_step refuses an evidence run without step_files
         kw["step_files"] = env.units.facts.step_files(env.paths, author.id, list(author.outputs)) if author else None
+        replaced = factsmod.replaced_step_files(env.paths, env.proc) if kw["step_files"] else {}
+        if replaced:                                                    # 1.0.5: a replaced procedure's files
+            kw["step_files"] = factsmod.release_replaced(env.ctx, kw["step_files"], replaced)
+    if entry.get("plugin") == codes.PluginCommand.NO_PRODUCTION_CHANGE.value:
+        replaced = factsmod.replaced_step_files(env.paths, env.proc)
+        if replaced:
+            kw["replaced_paths"] = {p: v[0] for p, v in sorted(replaced.items())}     # 1.0.5: named in the log
     if entry.get("cmd") and step.name == runnermod.TEST_COMMAND:
         spec = _repro_targeted(env, step)
         if spec is not None:

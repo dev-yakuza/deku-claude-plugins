@@ -380,7 +380,13 @@ github, gitops, rules, budget). One attempt, in this order (P3-A call order, hum
   `load_default_template`); the repository settings are read with the step catalog (E25 gate check).
 - Ownership (review-q0 D2, K2): `results.owned_files(paths, procedure)` → `owned=` of
   `add_boundary_facts` and `judge_role`; an evidence run gets `facts.step_files` of
-  `runner.evidence_author`; ac-format gets `--stage 3 [--deferred …]`.
+  `runner.evidence_author`; ac-format gets `--stage 3 [--deferred …]`. A plan that replaced the template
+  leaves the files of the old procedure's steps on the branch (jli #222: the bug template's reproduce test
+  after a switch to safety-net): `facts.replaced_step_files` (steps with records that are not in the
+  procedure; a path two of them changed gives nothing) → `facts.release_replaced` moves a path the authoring
+  step only restored to the recorded base (old step's blob → base blob, else it stays outside) from
+  `outside` to `evidence.scope.released`; no-production-change still counts such a path while it differs
+  from the base and names the step that left it (`replaced_paths`).
 - create-followups (E20, E21, A4): `prbody.followup_items` → `github.apply_followups` (its rows
   recorded into `state.followups` one by one) → the PR body PATCHed with
   `build(stage3={is_private, dry_run, followups})` → the completion comment. `followups_dry_run`
@@ -450,7 +456,10 @@ What the Q7 validation showed to stop Issues without need (`stage3/q7-result.md`
   step skipped, the blocked one too).
 - Readiness E4 (#1910) **a bug Issue keeps its red reproduction** (`gxengine/history.py`, both modes —
   `defaults.BUG_GUARD_MODES`). A bug Issue = a `defaults.BUG_LABELS` label, or an analysis.md of the branch that
-  recorded `type: bug`, or a procedure that already runs a repro-red template. (1) plan-gate: `plan` is narrowed
+  recorded `type: bug`, or a procedure that already runs a repro-red template. After a HUMAN's `rerun` to
+  analyze (log.jsonl `answer`, who human, target analyze) only the analyses recorded since that rerun's
+  first analyze attempt (and the one at HEAD) count, and a procedure written before it is no evidence
+  (jli #222); a leader's rerun changes nothing. (1) plan-gate: `plan` is narrowed
   away (`bug-without-repro-red`) when the analysis row offers no template with a repro-red run, and a leader plan
   of such a template is refused by the driver too (needs_human at plan-gate, the leader's plan as its
   recommendation). (2) `on-fail-exceeded` at a repro-red run whose last failure is `repro-not-red`: no leader

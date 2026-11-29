@@ -134,6 +134,8 @@ follow-ups and (public repository) the security findings - relay those lines wit
   without a `repro-red` step, e.g. `safety-net`. The leader's wish is shown as its recommendation. Show the note
   and ask: `plan --template bug` (keep the reproduction), `plan --template <other>` (the human accepts the switch),
   `rerun` (analyze again), `close-as-decided` (already done — with `--close-reason` and the rationale), `escalate`.
+  A human's `rerun --step analyze` starts the analysis over: earlier `type: bug` analyses and a bug procedure
+  planned before it stop counting (a bug label still counts — remove it if the Issue is no bug any more).
 - `not-reproduced` at `repro-red` — the reproduction test was not red twice on the code before the fix after every
   reproduce retry. The engine does **not** decide why (already fixed / the test is wrong / not reproducible here).
   The note lists the reproduction test, the run results and the commits on the recorded base since the Issue was

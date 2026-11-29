@@ -280,6 +280,75 @@ class Rule1PlanGate(S.Stage3):
         self.assertEqual(self.procedure()["origin"]["template"], "safety-net")
         self.assertEqual([c["situation"] for c in ld.calls].count("plan-gate"), 2)
 
+    # 1.0.5 (jli #222): a human's rerun of analyze starts the analysis over; a leader's does not (above).
+
+    HUMAN_RERUN = {"answer": "rerun", "step": "analyze", "reason": "assumption-corrected",
+                   "note": "fixed by a later commit: a regression test only, type safety-net"}
+
+    def reanalysis_session(self):
+        return self.sess(analyze=[
+            {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="bug")}, "structured": S.result()},
+            {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="refactor", safety_net="only")},
+             "structured": S.result()},
+            {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="refactor", safety_net="only") + "\nhuman: tests only.\n"},
+             "structured": S.result()}])
+
+    def test_a_human_rerun_of_analyze_drops_the_earlier_bug_record(self):
+        self.w.set_gh(gh(labels=()))
+        ld = self.leader({"plan-gate": [LA("rerun", step="analyze", reason="analysis-gap", note="refactor?"),
+                                        S.plan_ok("safety-net"), S.plan_ok("safety-net")]})
+        self.assert_refused(ld, self.run3(ld, mode="unattended", session=self.reanalysis_session()))
+        self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN)
+        gates = [c for c in ld.calls if c["situation"] == "plan-gate"]
+        self.assertEqual(len(gates), 3)
+        self.assertIsNone(gates[-1]["request"].bug_issue)
+        self.assertEqual(self.procedure()["origin"]["template"], "safety-net")
+
+    def test_the_label_still_counts_after_a_human_rerun(self):
+        ld = self.leader({"plan-gate": [LA("rerun", step="analyze", reason="analysis-gap", note="refactor?"),
+                                        S.plan_ok("safety-net"), S.plan_ok("safety-net")]})
+        self.assert_refused(ld, self.run3(ld, mode="unattended", session=self.reanalysis_session()))
+        rc = self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN)
+        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN, self.w.out.getvalue())
+        self.assertEqual(self.state()["stop"]["reason"], "plan-gate")
+        self.assertEqual(ld.calls[-1]["request"].bug_issue["evidence"], ["Issue label `type:bug`"])
+
+    def test_a_bug_analysis_after_the_human_rerun_still_counts(self):
+        self.w.set_gh(gh(labels=()))
+        ld = self.leader({"plan-gate": [LA("rerun", step="analyze", reason="analysis-gap", note="refactor?"),
+                                        S.plan_ok("safety-net"), S.plan_ok("safety-net")]})
+        session = self.sess(analyze=[
+            {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="bug")}, "structured": S.result()},
+            {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="refactor", safety_net="only")},
+             "structured": S.result()},
+            {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="bug") + "\nstill a bug.\n"}, "structured": S.result()}])
+        self.assert_refused(ld, self.run3(ld, mode="unattended", session=session))
+        self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN)
+        ev = [c for c in ld.calls if c["situation"] == "plan-gate"][-1]["request"].bug_issue["evidence"]
+        self.assertEqual(len(ev), 1)
+        self.assertIn("recorded `type: bug`", ev[0])
+
+    def test_the_bug_procedure_planned_before_the_human_rerun_is_no_evidence(self):
+        """#222 itself: plan bug, a step blocked, the human reruns analyze (now refactor / safety_net only) → the
+        bug template the procedure ran before that answer does not keep the guard."""
+        self.w.set_gh(gh(labels=()))
+        ld = self.leader({"plan-gate": [S.plan_ok("bug"), S.plan_ok("safety-net")],
+                          "blocked": [LA("escalate", reason="needs-human-decision", note="already fixed?",
+                                         recommendation={"answer": "rerun", "step": "analyze", "note": "type?"})]})
+        session = self.sess(analyze=[
+            {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="bug")}, "structured": S.result()},
+            {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="refactor", safety_net="only")},
+             "structured": S.result()}])
+        res = S.FakeResults(judge={"reproduce": [W.blocked]})
+        rc = self.run3(ld, mode="unattended", session=session, results=res)
+        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN, self.w.out.getvalue())
+        self.assertEqual(self.procedure()["origin"]["template"], "bug")
+        self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN)
+        gates = [c for c in ld.calls if c["situation"] == "plan-gate"]
+        self.assertEqual(len(gates), 2)
+        self.assertIsNone(gates[-1]["request"].bug_issue)
+        self.assertEqual(self.procedure()["origin"]["template"], "safety-net")
+
 
 class Rule2NotReproduced(S.Stage3):
     """The bug template on an Issue already fixed by a later commit: repro-red stays green → not-reproduced."""
