@@ -27,8 +27,18 @@ def entry(find="x=1", replace="x=9", path=APP, acs=(1,), note="n"):
     return {"acs": list(acs), "path": path, "find": find, "replace": replace, "note": note}
 
 
+# the test command these records were written for prints only the tests' own output: S3.RUN_TESTS also prints
+# "FAILED: <file>" since K8-2 (9fc497f, the whole-command reproduction reads the file name), which a mutation run
+# never reads — it would only add a failure-mark line to every red run's log_tail and log_excerpt
+RUN_TESTS = "for f in test/*_test.sh; do [ -e \"$f\" ] || continue; sh \"$f\" || exit 1; done"
+
+
 class Base(S3.Base):
     BASE_FILES = BASE
+
+    def config(self, cls=repoconfig.RepoConfig, **over):
+        over.setdefault("test", {"cmd": RUN_TESTS})
+        return super().config(cls, **over)
 
     def setUp(self):
         super().setUp()

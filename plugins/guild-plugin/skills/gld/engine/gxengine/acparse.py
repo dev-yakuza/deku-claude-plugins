@@ -18,6 +18,8 @@ looks like an AC but cannot be parsed is a failure (fail-closed): the parser rai
     split: none              <- none | proposed
     prerequisite: none       <- none | met | open
     safety_net: none         <- none | with-refactor | only — stage 3 only (E3)
+    risk_scope: human-after-merge   <- optional, stage 3 only (1.0.4 audit C): with `risk: high`, the only
+                                       high-risk thing is work a person does by hand after the merge
     ## Acceptance criteria   <- `AC_HEADING` (English or Korean titles)
     - AC #1: …               <- consecutive ids 1..n, one top-level list item each
     ## Requirement map       <- table: | issue requirement | AC #… |
@@ -65,6 +67,11 @@ MAX_AC_ID = 9999
 MACHINE_FIELDS = ("type", "size", "risk", "split", "prerequisite")
 STAGE3_MACHINE_FIELDS = MACHINE_FIELDS + ("safety_net",)
 """Stage 3 (E3). Earlier stages do not look at `safety_net` (E36) and read it as none."""
+STAGE3_OPTIONAL_FIELDS = ("risk_scope",)
+"""1.0.4 (audit C, word_app #2039): optional machine fields — absent is None. `risk_scope: human-after-merge` says the
+high risk is only work a person does by hand after the merge; the leader seat reads it together with the analyze
+step's irreversible items (leader.risk_after_merge_only), never alone. Earlier stages do not read it."""
+RISK_SCOPE_VALUES = ("human-after-merge",)
 SPLIT_VALUES = ("none", "proposed")
 PREREQUISITE_VALUES = ("none", "met", "open")
 
@@ -399,7 +406,7 @@ _DEF_RE = re.compile(
     r"[ \t]*(?:(?P<delim>[:：.)\]—–-])|$)[ \t]*(?P<rest>.*)$")
 _STARTS_WITH_AC = re.compile(
     r"^[ ]{0,3}(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?[*_`]{0,2}AC(?=[ \t]*#|[ \t]*-?[ \t]*\d)")
-_FIELD_RE = re.compile(r"^[ ]{0,3}(?:[-*+][ \t]+)?[*_]{0,2}(type|size|risk|split|prerequisite|safety_net)[*_]{0,2}[ \t]*[:：][ \t]*(.*)$",
+_FIELD_RE = re.compile(r"^[ ]{0,3}(?:[-*+][ \t]+)?[*_]{0,2}(type|size|risk_scope|risk|split|prerequisite|safety_net)[*_]{0,2}[ \t]*[:：][ \t]*(.*)$",
                        re.I)
 
 
@@ -430,8 +437,8 @@ def _sections(lines):
 
 def _field_value(name, raw, no):
     value = _strip_markup(raw).lower()
-    # a safety_net value has a hyphen of its own (with-refactor)
-    end = r"[\s,;:(（—–]+" if name == "safety_net" else r"[\s,;:(（—–-]+"
+    # a safety_net / risk_scope value has a hyphen of its own (with-refactor, human-after-merge)
+    end = r"[\s,;:(（—–]+" if name in ("safety_net", "risk_scope") else r"[\s,;:(（—–-]+"
     first = re.split(end, value, maxsplit=1)[0] if value else ""
     allowed = {
         "type": codes.AnalysisType.values(),
@@ -440,6 +447,7 @@ def _field_value(name, raw, no):
         "split": SPLIT_VALUES,
         "prerequisite": PREREQUISITE_VALUES,
         "safety_net": codes.SafetyNet.values(),
+        "risk_scope": RISK_SCOPE_VALUES,
     }[name]
     if first not in allowed:
         raise AcError(f"`{name}:` must be one of {', '.join(allowed)} (got {raw.strip()!r})", no, raw)
@@ -450,7 +458,7 @@ def machine_field(text, name):
     """Readiness E4: one machine field of an analysis.md text read leniently — the first valid value of
     `name` before the first `##` heading, or None (absent, unreadable). Never raises: the bug guard reads
     every recorded analysis, also one that ac-format refused."""
-    if name not in STAGE3_MACHINE_FIELDS or not isinstance(text, str):
+    if name not in STAGE3_MACHINE_FIELDS + STAGE3_OPTIONAL_FIELDS or not isinstance(text, str):
         return None
     for no, line in enumerate(text.split("\n"), 1):
         m = HEADING_RE.match(line)
@@ -468,6 +476,7 @@ def machine_field(text, name):
 def _parse_fields(lines, stage):
     """Machine fields from the preamble (before the first `##` or deeper heading)."""
     wanted = machine_fields(stage)
+    read = wanted + (STAGE3_OPTIONAL_FIELDS if stage >= 3 else ())
     fields = {}
     for no, line in lines:
         m = HEADING_RE.match(line)
@@ -477,7 +486,7 @@ def _parse_fields(lines, stage):
         if not fm:
             continue
         name = fm.group(1).lower()
-        if name not in wanted:
+        if name not in read:
             continue
         value = _field_value(name, fm.group(2), no)
         if name in fields and fields[name] != value:
@@ -653,6 +662,7 @@ def parse_analysis(text, stage=2):
         "requirement_map": rmap,
         "assumptions": _parse_assumptions(sections),
         "safety_net": fields.get("safety_net", codes.SafetyNet.NONE.value),
+        "risk_scope": fields.get("risk_scope"),
         "deferred": deferred,
         "deferred_map": deferred_map,
     }
@@ -672,12 +682,22 @@ def _deferred_problems(analysis, deferred):
     return out
 
 
-def check_analysis(analysis, stage=2, deferred=()):
+TYPE_WITHOUT_TEMPLATE_HINT = (
+    "use type: feature for a change the Issue asks for (documents, configuration, tooling and dependency updates "
+    "included), or type: refactor when the change keeps every behaviour and the existing tests as they are")
+"""1.0.4 (jli #233): what an analysis of type docs / chore (codes.TYPE_TEMPLATES: no template) is told to write
+instead, from stage 3."""
+
+
+def check_analysis(analysis, stage=2, deferred=(), need_template=True):
     """Problems a parsed analysis has beyond the parse (reasons, one per list item; empty = ok).
 
     ids are exactly 1..n in order (a gap hides a dropped AC); every requirement row names at
     least one AC and only existing ones. Stage ≥ 3 (E3): a safety_net other than none needs
-    type refactor; the deferred rows are exactly `deferred` (row ids of state.deferred_rows, E30)."""
+    type refactor; the deferred rows are exactly `deferred` (row ids of state.deferred_rows, E30); 1.0.4: the
+    type has a procedure template (docs / chore have none — analyze writes feature or refactor); `need_template`
+    False leaves that out (the leader's plan-gate input: an older analysis gets the no-template-for-type
+    narrowing there instead of no input at all)."""
     codes.check_stage(stage)
     deferred = list(deferred)
     if (deferred and stage < 3) or len(set(deferred)) != len(deferred) \
@@ -689,6 +709,9 @@ def check_analysis(analysis, stage=2, deferred=()):
     if stage >= 3 and analysis["safety_net"] != codes.SafetyNet.NONE.value \
             and analysis["type"] != codes.AnalysisType.REFACTOR.value:
         problems.append(f"safety_net: {analysis['safety_net']} needs type: refactor (type is {analysis['type']})")
+    elif stage >= 3 and need_template and not codes.templates_for(analysis["type"], analysis["safety_net"]):
+        # 1.0.4 (jli #233): a type without a procedure template left the plan-gate nothing to choose
+        problems.append(f"type: {analysis['type']} has no procedure template — " + TYPE_WITHOUT_TEMPLATE_HINT)
     acs = analysis["acs"]
     if acs != list(range(1, len(acs) + 1)):
         problems.append("AC ids must be 1..n in order without gaps (found "

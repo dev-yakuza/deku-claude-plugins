@@ -436,10 +436,10 @@ class ToolchainPrepare(Base):
         raw["cache_env"]["GLD_SDK"] = "{cache}/sdk"
         return repoconfig.RepoConfig(raw)
 
-    def prepare(self, cfg, attempt=1):
+    def prepare(self, cfg, attempt=1, others_running=None):
         return runner.toolchain_prepare(self.ctx, cfg, self.base_env, SRT, paths=self.paths("prep", attempt),
                                         attempt_dir=self.attempt_dir("prep", attempt), step_id="prep",
-                                        attempt=attempt, issue=ISSUE)
+                                        attempt=attempt, issue=ISSUE, others_running=others_running)
 
     def tree(self, root):
         out = {}
@@ -493,6 +493,57 @@ class ToolchainPrepare(Base):
         self.assertEqual(self.tree(dst), self.tree(self.src))
         self.assertFalse(os.path.exists(self.root + "/planted"), "the planted binary never ran")
         self.assertEqual(self.tree(self.elsewhere), {"keep.txt": ("file", b"keep\n", 0o644)}, "links were not followed")
+
+    def test_d2_a_copy_in_use_is_never_changed_in_place(self):
+        """1.0.4 (D2): a changed source makes a new copy renamed into place; the old one is set aside while
+        another engine of the repository runs, and removed by a later sync once none does."""
+        cfg = self.cfg([{"name": "sdk", "sync": {"from": [self.src], "to": "sdk"}}])
+        dst = self.cache + "/sdk"
+        self.prepare(cfg)
+        ino = os.stat(dst + "/bin/tool").st_ino
+        same_ino = os.stat(dst + "/lib/a.txt").st_ino
+        got = self.prepare(cfg, attempt=2)                                     # unchanged: nothing is made
+        self.assertIn("written 0", got[0]["note"])
+        self.assertEqual(os.stat(dst + "/bin/tool").st_ino, ino)
+        self.assertEqual(os.listdir(self.cache), ["sdk"])
+        self._w(self.src + "/bin/tool", "#!/bin/sh\necho v2\n", 0o755)
+        got = self.prepare(cfg, attempt=3, others_running=lambda: True)
+        self.assertTrue(got[0]["ok"], got)
+        self.assertIn("kept 1", got[0]["note"])
+        self.assertEqual(self.tree(dst), self.tree(self.src))
+        self.assertNotEqual(os.stat(dst + "/bin/tool").st_ino, ino, "a new file, not the one in use rewritten")
+        self.assertEqual(os.stat(dst + "/lib/a.txt").st_ino, same_ino, "an unchanged file is linked, not copied")
+        old = [n for n in os.listdir(self.cache) if n.startswith("sdk" + runner.SYNC_OLD)]
+        self.assertEqual(len(old), 1)
+        with open(os.path.join(self.cache, old[0], "bin/tool")) as f:
+            self.assertIn("tool-ran", f.read(), "the engine running from the old copy keeps it")
+        got = self.prepare(cfg, attempt=4)                                     # not asked: kept
+        self.assertIn("kept 1", got[0]["note"])
+        got = self.prepare(cfg, attempt=5, others_running=lambda: False)       # no other engine: cleared
+        self.assertIn("cleared 1", got[0]["note"])
+        self.assertEqual(os.listdir(self.cache), ["sdk"])
+        self.assertEqual(self.tree(dst), self.tree(self.src))
+
+    def test_d2_other_engines_are_the_live_issue_locks_of_the_repository(self):
+        import types
+        from gxengine import driver, lifecycle
+        repo = os.path.join(self.records, "acme", "repo")
+        env = types.SimpleNamespace(paths=types.SimpleNamespace(issue_dir=os.path.join(repo, str(ISSUE))))
+        self.assertFalse(driver._other_engines_running(env))
+        lock = os.path.join(repo, "77", "lock")
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        mine = {"pid": os.getpid(), "started": lifecycle.process_start(os.getpid()), "issue": 77}
+        with open(lock, "w") as f:
+            json.dump(mine, f)
+        self.assertFalse(driver._other_engines_running(env), "this engine's own lock")
+        other = {"pid": os.getppid(), "started": lifecycle.process_start(os.getppid()), "issue": 77}
+        with open(lock, "w") as f:
+            json.dump(other, f)
+        self.assertTrue(driver._other_engines_running(env))
+        self.assertEqual([h["issue"] for h in lifecycle.live_issue_engines(repo, exclude_pid=os.getpid())], [77])
+        os.unlink(lock)
+        os.symlink("/nonexistent", lock)                                       # unreadable: counts as live
+        self.assertTrue(driver._other_engines_running(env))
 
     def test_a_command_is_confined_and_stops_the_rest(self):
         cfg = self.cfg([{"name": "escape", "cmd": f"touch {self.root}/outside"},

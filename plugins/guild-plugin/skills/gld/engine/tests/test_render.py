@@ -617,7 +617,7 @@ class FailClosedInput(unittest.TestCase):
         for name in codes.STAGE3_RESULT_SCHEMAS.values():
             self.bad("work-developer.json", json_schema=name)
             self.bad("work-developer.json", json_schema=S.load_schema(name))
-            filled = S.fill_enums(S.load_schema(name), {"{catalog_steps}": ["ux-review"]})
+            filled = S.fill_enums(S.load_schema(name), {"{catalog_steps}": ["ux-review"], "{outside_checks}": []})
             text = build("work-developer.json", json_schema=filled).json_schema_text()
             self.assertIn('"enum":["ux-review"]', text)
 

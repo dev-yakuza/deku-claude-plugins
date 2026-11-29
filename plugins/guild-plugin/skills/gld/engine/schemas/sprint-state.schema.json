@@ -289,6 +289,7 @@
               "pr-review",
               "irreversible-change",
               "not-reproduced",
+              "issue-closed",
               "unsupported-epic",
               "open-closing-pr",
               "done-unconfirmed",

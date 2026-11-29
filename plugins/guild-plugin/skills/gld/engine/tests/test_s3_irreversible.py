@@ -13,8 +13,8 @@ def rule(category, *globs, level=None):
     return r
 
 
-def code(c):
-    return {"code": c, "where": "deploy.sh", "note": "ships it"}
+def code(c, where="deploy.sh", by="engine", note="ships it"):
+    return {"code": c, "where": where, "note": note, "by": by}
 
 
 def asked(state):
@@ -136,6 +136,130 @@ class Codes(S.Stage3):
         self.assertEqual(self.gh.names().count("add_label"), 0)            # `proceed` is a log line only
         self.ok(self.run3(ld, answer={"answer": "continue", "note": "known"}))
         self.assertEqual(asked(self.state()), [("external-side-effect", "deploy-or-release")])
+
+
+class HumanWorkAfterMerge(S.Stage3):
+    """1.0.4 (word_app #2039): what a person does by hand after the merge is not asked (again)."""
+
+    def test_a_code_the_role_marks_as_the_humans_work_after_the_merge_does_not_stop(self):
+        ld = self.leader()
+        item = code("shared-db-execution", where="WordAppManager 서버 (words 테이블 seq 8934)", by="human-after-merge",
+                    note="서버 반영은 머지 뒤 사람이 관리 화면에서 한다")
+        s = self.sess(analyze=[{"write": {f"{S.SPECS}/analysis.md": S.analysis()},
+                                "structured": S.result(irreversible=[item])}])
+        self.ok(self.run3(ld, session=s))
+        st = self.state()
+        self.assertEqual(st["irreversible"]["approved"][0]["who"], "engine")
+        self.assertEqual(st["irreversible"]["approved"][0]["why"], "human-after-merge")
+        self.assertEqual(st["irreversible"]["detected"][0]["by"], "human-after-merge")
+        self.assertFalse([l for l in self.log("stop") if l.get("code") == "irreversible-change"])
+        from gxengine import prbody
+        work = prbody.human_work_lines(st)
+        self.assertEqual(len(work), 1)
+        self.assertIn("WordAppManager 서버", work[0])
+        self.assertIn("shared-db-execution", work[0])
+        self.assertTrue(any("묻지 않음" in ln for ln in prbody._irreversible_lines(st)))
+
+    def test_2039_the_same_target_a_human_continued_is_not_asked_again(self):
+        """analyze reported the server DB, the human answered continue; qa reports the same server with another
+        code (#2039 asked twice). A code the branch itself does to another target is still asked."""
+        ld = self.leader()
+        first = code("shared-db-execution", where="WordAppManager 서버 DB (seq 8934)")
+        again = code("external-api-effect", where="wordappmanager  서버 db  (예문)")
+        other = code("deploy-or-release", where="deploy.sh")
+        s = self.sess(analyze=[{"write": {f"{S.SPECS}/analysis.md": S.analysis()},
+                                "structured": S.result(irreversible=[first])}],
+                      review=[{"structured": S.result(irreversible=[again, other])}])
+        self.assertEqual(self.run3(ld, session=s), driver.EXIT_NEEDS_HUMAN)
+        self.assertEqual(self.state()["stop"]["step"], "analyze")
+        rc = self.run3(ld, answer={"answer": "continue", "note": "server work after the merge"})
+        st = self.state()
+        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
+        self.assertEqual((st["stop"]["reason"], st["stop"]["step"]), ("irreversible-change", "review"))
+        self.assertIn("deploy-or-release", st["stop"]["note"])
+        self.assertNotIn("external-api-effect", st["stop"]["note"])
+        why = {a["code"]: (a["who"], a.get("why")) for a in st["irreversible"]["approved"]}
+        self.assertEqual(why["external-api-effect"], ("engine", "same-target"))
+        self.ok(self.run3(ld, answer={"answer": "continue"}))
+
+    def test_the_target_key(self):
+        self.assertEqual(driver._target_key("WordAppManager 서버 (hskwords seq 8934)"), "wordappmanager 서버")
+        self.assertEqual(driver._target_key("  "), "")
+
+
+class InRepoDeletion(S.Stage3):
+    """1.0.4 (word_app #1946): a `resource-deletion` that names only files this branch deleted inside the repository
+    is the branch's own change (a git revert brings them back) — not asked, the pull request shows how many files.
+    A deletion that may be outside the repository is asked as before."""
+
+    extra = {f"env/kanji/{i}.svg": f"<svg>{i}</svg>\n" for i in range(3)}
+    extra.update({"env/keep.txt": "keep\n"})
+
+    def deleting(self, **actions):
+        s = self.sess(**actions)
+        real = s.run_session
+
+        def run_session(inp, *a, **kw):
+            if inp.step == "implement" and inp.attempt == 1:
+                self.w.wt_git("rm", "-q", "env/kanji/0.svg", "env/kanji/1.svg", "env/kanji/2.svg")
+            return real(inp, *a, **kw)
+
+        s.run_session = run_session
+        return s
+
+    def impl(self, where):
+        return [{"write": {"src/app.py": "x = 2\n"}, "commit": "feat: svg to json",
+                 "structured": S.result(irreversible=[code("resource-deletion", where=where,
+                                                           note="획순 SVG 를 지우고 JSON 으로 바꿨다")])}]
+
+    def test_1946_files_this_branch_deleted_are_not_asked(self):
+        from gxengine import prbody
+        ld = self.leader()
+        self.ok(self.run3(ld, session=self.deleting(implement=self.impl("`env/kanji/*.svg` (45,832개)"))))
+        st = self.state()
+        self.assertFalse([l for l in self.log("stop") if l.get("code") == "irreversible-change"])
+        self.assertEqual([(a["who"], a["why"]) for a in st["irreversible"]["approved"]],
+                         [("engine", "in-repo-deletion")])
+        self.assertEqual(st["irreversible"]["detected"][0]["deleted_files"], 3)
+        self.assertEqual(self.log("irreversible-detected")[0]["data"]["deleted_files"], 3)
+        lines = prbody._irreversible_lines(st)
+        self.assertTrue(any("저장소 안에서 지운 파일" in ln and "3개 파일" in ln and "env/kanji/*.svg" in ln
+                            for ln in lines), lines)
+        self.assertEqual(prbody.human_work_lines(st), [])          # the branch's change, not a person's
+
+    def test_a_directory_names_the_deleted_files_too(self):
+        self.ok(self.run3(self.leader(), session=self.deleting(implement=self.impl("env/kanji/"))))
+        self.assertEqual(self.state()["irreversible"]["detected"][0]["deleted_files"], 3)
+
+    def test_a_target_that_may_be_outside_the_repository_is_asked(self):
+        for where in ("S3 버킷 env/kanji/*.svg", "s3://bucket/env/kanji", "env/kanji/*.svg, env/keep.txt",
+                      "/env/kanji/0.svg", "env/other/*.svg"):
+            with self.subTest(where=where):
+                self.tearDown()
+                self.setUp()
+                rc = self.run3(self.leader(), session=self.deleting(implement=self.impl(where)))
+                st = self.state()
+                self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
+                self.assertEqual((st["stop"]["reason"], st["stop"]["step"]), ("irreversible-change", "implement"))
+
+    def test_nothing_deleted_yet_is_asked(self):
+        """An analysis names the deletion the Issue needs: nothing is deleted yet, so it is asked as before."""
+        s = self.sess(analyze=[{"write": {f"{S.SPECS}/analysis.md": S.analysis()},
+                                "structured": S.result(irreversible=[code("resource-deletion", where="env/kanji/")])}])
+        self.assertEqual(self.run3(self.leader(), session=s), driver.EXIT_NEEDS_HUMAN)
+        self.assertEqual(self.state()["stop"]["step"], "analyze")
+
+    def test_an_engine_approval_does_not_cover_a_later_deletion_outside(self):
+        later = code("resource-deletion", where="s3://bucket/kanji", note="버킷의 SVG 도 지운다")
+        s = self.deleting(implement=self.impl("env/kanji/*.svg"), review=[{"structured": S.result(irreversible=[later])}])
+        self.assertEqual(self.run3(self.leader(), session=s), driver.EXIT_NEEDS_HUMAN)
+        st = self.state()
+        self.assertEqual((st["stop"]["reason"], st["stop"]["step"]), ("irreversible-change", "review"))
+        self.assertEqual([(d["where"], d["step"]) for d in st["irreversible"]["detected"]],
+                         [("s3://bucket/kanji", "review")])
+        self.assertEqual(st["irreversible"]["approved"], [])
+        self.ok(self.run3(self.leader(), answer={"answer": "continue"}))
+        self.assertEqual([a["who"] for a in self.state()["irreversible"]["approved"]], ["human"])
 
 
 class Pure(unittest.TestCase):

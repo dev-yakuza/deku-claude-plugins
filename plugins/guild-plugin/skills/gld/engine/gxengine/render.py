@@ -681,7 +681,15 @@ def _settings_template(role_class, exceptions=None):
         sandbox["enableWeakerNetworkIsolation"] = True
     hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [
         {"type": "command", "command": "python3 -I {plugin_root}/" + GATE_HOOK_REL + " --no-records --base {base_sha}"}]}]}
-    return {"permissions": {"allow": allow, "deny": deny}, "sandbox": sandbox, "hooks": hooks}
+    return {"permissions": {"allow": allow, "deny": deny}, "sandbox": sandbox, "hooks": hooks,
+            "attribution": dict(ROLE_ATTRIBUTION)}
+
+
+ROLE_ATTRIBUTION = {"commit": "", "pr": ""}
+"""1.0.4: the `attribution` of every role session's settings — no Co-authored-by trailer in a commit, no line in a
+pull request. A role session runs with `--setting-sources ""`, so the human's own attribution setting never reaches
+it and Claude Code's default trailer was added to the engine's commits (jli main 345cb257). Fixed: the engine reads
+no user setting."""
 
 
 def _normalise_exceptions(exceptions):
@@ -911,9 +919,12 @@ def check_role_settings(obj):
     """Raise RenderError unless `obj` is a complete role `--settings` (S1, S9 shape). The only
     optional keys are the approved exceptions `sandbox.network.allowLocalBinding` and
     `sandbox.enableWeakerNetworkIsolation` (Claude Code settings names), each exactly true,
-    and only in a session with Bash (the developer — never a judge)."""
-    if not isinstance(obj, dict) or set(obj) != {"permissions", "sandbox", "hooks"}:
-        raise RenderError("settings: keys must be exactly permissions, sandbox, hooks")
+    and only in a session with Bash (the developer — never a judge). 1.0.4: `attribution` is exactly
+    ROLE_ATTRIBUTION."""
+    if not isinstance(obj, dict) or set(obj) != {"permissions", "sandbox", "hooks", "attribution"}:
+        raise RenderError("settings: keys must be exactly permissions, sandbox, hooks, attribution")
+    if obj["attribution"] != ROLE_ATTRIBUTION:
+        raise RenderError(f"settings: attribution must be exactly {ROLE_ATTRIBUTION!r}")
     perms = obj["permissions"]
     if not isinstance(perms, dict) or set(perms) != {"allow", "deny"}:
         raise RenderError("settings: permissions keys must be exactly allow, deny")

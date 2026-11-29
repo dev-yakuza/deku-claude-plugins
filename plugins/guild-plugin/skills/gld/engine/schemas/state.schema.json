@@ -17,6 +17,9 @@
     "mode": {"enum": ["attended", "unattended"]},
     "plugin_version": {"type": "string"},
     "base_sha": {"$ref": "#/$defs/sha", "description": "Recorded base commit (§7.12 S5). Never a ref name; unchanged in stages 0–2."},
+    "effective_base": {"anyOf": [{"$ref": "#/$defs/sha"}, {"type": "null"}], "description": "1.0.4 P1: the base every comparison uses after the base branch was merged into the Issue branch (merge-base of its tip and HEAD; only moves forward from base_sha). Absent / null = base_sha."},
+    "human_commits": {"type": "array", "description": "1.0.4 P2: the commits people pushed to the PR branch (each pr-review fast-forward, oldest first). No step's work: ownership references and step scope checks leave them out, the final verification sees them.", "items": {"type": "object", "additionalProperties": false, "required": ["from", "to"], "properties": {"from": {"$ref": "#/$defs/sha"}, "to": {"$ref": "#/$defs/sha"}, "at": {"type": "string"}}}},
+    "outside_checks": {"type": "array", "description": "1.0.4 (D1): acceptance criteria a role could not prove because only a registered check a person runs outside the engine proves them (settings outside_checks). The done-gate may call them manual; the pull request lists each with its command.", "items": {"type": "object", "additionalProperties": false, "required": ["check", "what", "cmd", "acs", "note", "step", "attempt"], "properties": {"check": {"type": "string", "minLength": 1}, "what": {"type": "string"}, "cmd": {"type": "string"}, "acs": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}}, "note": {"type": "string"}, "step": {"type": "string", "minLength": 1}, "attempt": {"type": "integer", "minimum": 1}}}},
     "branch": {"type": "string", "minLength": 1, "description": "Issue branch name."},
     "remote_url": {"type": "string", "minLength": 1, "description": "Recorded push URL (§7.12 S4)."},
     "git": {
@@ -271,7 +274,11 @@
               "code": {"enum": ["deploy-or-release", "external-api-effect", "shared-db-execution", "iac-apply", "resource-deletion", "destructive-migration", "data-transform", "breaking-api", "storage-format-change", "major-dependency-upgrade", "migration-file", null]},
               "path": {"type": ["string", "null"]},
               "step": {"$ref": "#/$defs/name"},
-              "attempt": {"type": ["integer", "null"], "minimum": 1}
+              "attempt": {"type": ["integer", "null"], "minimum": 1},
+              "where": {"type": "string", "description": "1.0.4: the role's `where` (a role code only)."},
+              "note": {"type": "string", "description": "1.0.4: the role's `note` (a role code only)."},
+              "by": {"enum": ["engine", "human-after-merge"], "description": "1.0.4: who does it, as the role reported (a role code only)."},
+              "deleted_files": {"type": "integer", "minimum": 1, "description": "1.0.4 (why in-repo-deletion): how many files this branch deleted inside the repository that the role's `where` names."}
             }
           }
         },
@@ -287,7 +294,8 @@
               "code": {"enum": ["deploy-or-release", "external-api-effect", "shared-db-execution", "iac-apply", "resource-deletion", "destructive-migration", "data-transform", "breaking-api", "storage-format-change", "major-dependency-upgrade", "migration-file", null]},
               "path": {"type": ["string", "null"]},
               "at": {"$ref": "#/$defs/ts"},
-              "who": {"const": "human"}
+              "who": {"enum": ["human", "engine"]},
+              "why": {"enum": ["human-after-merge", "same-target", "in-repo-deletion"], "description": "1.0.4, who = engine: not asked — the role said a person does it by hand after the merge, a human already answered continue for the same category and target, or a resource-deletion names only files this branch deleted inside the repository (a git revert undoes it)."}
             }
           }
         }
@@ -379,7 +387,7 @@
       "control-file", "judge-wrote-outside-outputs", "canary-failed", "self-check-failed",
       "unsafe-path", "secret-detected", "close-keyword", "remote-diverged", "absolute-limit", "infra-stop",
       "engine-error", "format-mismatch", "stable-label",
-      "step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced",
+      "step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced", "issue-closed",
       "unsupported-epic", "open-closing-pr", "done-unconfirmed"
     ]},
     "step": {

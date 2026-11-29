@@ -127,12 +127,14 @@ class Refusals(Base):
     def test_missing_role_file(self):
         self.w.repo.git("rm", "-q", ".claude/agents/tester.md")
         self.w.repo.commit("drop tester")
+        self.w.repo.push("main")                 # the base is origin's main (1.0.4)
         self.assertRefused(self.w.run(W.units(self.w)))
         self.assertIn("tester.md", self.w.out.getvalue())
 
     def test_invalid_settings(self):
         self.w.repo.write(".claude/guild/config.json", '{"format": 1}\n')
         self.w.repo.commit("break settings")
+        self.w.repo.push("main")                 # the base is origin's main (1.0.4)
         self.assertRefused(self.w.run(W.units(self.w)))
 
     def test_leftover_worktree(self):
@@ -203,6 +205,46 @@ class ResultStops(Base):
         imp = next(s for s in self.w.state()["steps"] if s["id"] == "implement")
         self.assertEqual(imp["session_account"], "acct-bbbbbbbbbbbb")
         self.assertNotIn("resume_count", {k for k, v in imp.items() if v})
+
+    def test_a_session_the_cli_could_not_find_starts_anew_in_the_same_attempt(self):
+        # jli #224 class (audit B1): the same account, but the resumed conversation is gone (transcript cleaned up
+        # by cleanupPeriodDays, another worktree path) — the CLI ends with "No conversation found", no init event,
+        # 0 turns. 1.0.2 stopped infra and the human's rerun started anew; 1.0.4 (D2) starts the new session right
+        # away in the same attempt: no stop, the lost session's files kept aside, the id not kept.
+        class Lost(W.FakeSessionResult):
+            def __init__(self, sid):
+                super().__init__(structured=None, session_id=sid, cost=0.0, exit_code=1)
+                self.end, self.model = codes.SessionEnd.ERROR.value, None
+                self.result_event = {"type": "result", "is_error": True, "num_turns": 0, "session_id": sid,
+                                     "errors": [f"No conversation found with session ID: {sid}"]}
+
+        class Sess(W.FakeSession):
+            def run_session(self, inp, attempt_dir, *a, **k):
+                if inp.step == "implement" and inp.resume:
+                    self.calls.append({"step": inp.step, "attempt": inp.attempt, "resume": inp.resume})
+                    with open(os.path.join(attempt_dir, "stream.jsonl"), "w", encoding="utf-8") as f:
+                        f.write('{"type": "result", "num_turns": 0}\n')
+                    return Lost(inp.resume)
+                return super().run_session(inp, attempt_dir, *a, **k)
+
+        res = W.FakeResults({"review": [lambda: W.check_failed(back_to="implement"), W.done],
+                             "implement": [W.done, W.done]})
+        sess = Sess(self.w)
+        rc = self.w.run(W.units(self.w, results=res, session=sess))
+        self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue())
+        self.assertEqual([(c["attempt"], c["resume"]) for c in sess.calls if c["step"] == "implement"],
+                         [(1, None), (2, "sess-implement"), (2, None)])
+        imp = next(s for s in self.w.state()["steps"] if s["id"] == "implement")
+        self.assertEqual((imp["latest_attempt"], imp["resume_count"]), (2, 1))
+        self.assertEqual(imp["session_id"], "sess-implement")      # the new session is the one kept
+        d = self.w.paths().attempt_dir("implement", 2)
+        self.assertTrue(os.path.exists(os.path.join(d, "resume-lost.stream.jsonl")))
+        self.assertFalse(os.path.exists(os.path.join(d, "stream.jsonl")))
+        with open(os.path.join(d, "brief.json"), encoding="utf-8") as f:
+            self.assertIsNone(json.load(f)["session"]["resume"])
+        warn = [e for e in events(self.w.log(), "warning") if e.get("step") == "implement"]
+        self.assertTrue(any("did not start" in e.get("note", "") and "No conversation found" in e["note"]
+                            for e in warn), warn)
 
     def test_r1_r8_block_goes_back_and_developer_resumes(self):
         res = W.FakeResults({"review": [lambda: W.check_failed(back_to="implement"), W.done]})
@@ -464,6 +506,115 @@ class Lifecycle(Base):
         self.assertTrue(os.path.isdir(self.w.paths().attempt_dir("implement", 1)))   # evidence kept
         rec = [l for l in events(self.w.log(), "status") if l.get("from") == "running" and l.get("to") == "pending"]
         self.assertTrue(rec)
+
+    TERM_CHILD = (
+        "import os, subprocess, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from gxengine import runner\n"
+        "from tests import c_world as W\n"
+        "w = W.World.attach(sys.argv[2])\n"
+        "class S(W.FakeSession):\n"
+        "    def run_session(self, inp, *a, **k):\n"
+        "        if inp.step != 'implement':\n"
+        "            return super().run_session(inp, *a, **k)\n"
+        "        p = subprocess.Popen(['sleep', '300'], start_new_session=True)\n"   # a claude in its own group
+        "        open(sys.argv[3], 'w').write(str(p.pid))\n"
+        "        try:\n"
+        "            p.wait()\n"
+        "        finally:\n"
+        "            runner.kill_group(p)\n"                                       # as session.run_session does
+        "        return super().run_session(inp, *a, **k)\n"
+        "sys.exit(w.run(W.units(w, session=S(w))))\n"
+    )
+
+    def test_b6_sigterm_stops_the_child_group_and_leaves_the_step_pending(self):
+        """Audit B6: a SIGTERM used to kill the engine alone — the claude child (own session) and a run kept writing
+        into the worktree a resumed engine then used too. Now the session's / command's group is killed, the
+        running step is pending again, the lock is released and the exit code is 128 + 15."""
+        pid_file = os.path.join(self.w.tmp, "claude.pid")
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", self.TERM_CHILD, ENGINE, self.w.tmp, pid_file],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.time() + 90
+            while time.time() < deadline and not os.path.exists(pid_file):
+                time.sleep(0.2)
+            self.assertTrue(os.path.exists(pid_file), "the engine never reached implement")
+            time.sleep(0.3)
+            with open(pid_file) as f:
+                grand = int(f.read())
+            os.kill(child.pid, signal.SIGTERM)
+            rc = child.wait(timeout=60)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+        self.assertEqual(rc, 128 + signal.SIGTERM)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(grand, 0)                                   # the "claude" group is gone
+        self.assertIsNone(lifecycle.lock_holder(self.w.paths()))
+        st = self.w.state()
+        self.assertEqual(steps_of(st)["implement"], "pending")
+        self.assertIsNone(st.get("stop"))
+        self.assertTrue(any("interrupted by signal 15" in l.get("note", "") for l in events(self.w.log(), "warning")))
+        self.assertEqual(events(self.w.log(), "engine-exit")[-1]["data"]["rc"], 143)
+        rc = self.w.run(W.units(self.w))                         # resume continues
+        self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue())
+        imp = next(x for x in self.w.state()["steps"] if x["id"] == "implement")
+        self.assertEqual(imp["latest_attempt"], 2)
+
+    def test_b6_the_handlers_are_put_back_and_an_ignored_signal_stays_ignored(self):
+        before = {sig: signal.getsignal(sig) for sig in driver.INTERRUPT_SIGNALS}
+        old = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            with driver._interruptible():
+                self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+                self.assertIsNot(signal.getsignal(signal.SIGTERM), before[signal.SIGTERM])
+                with self.assertRaises(driver.Interrupted):
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    time.sleep(1)
+        finally:
+            signal.signal(signal.SIGHUP, old)
+        self.assertEqual({sig: signal.getsignal(sig) for sig in driver.INTERRUPT_SIGNALS}, before)
+
+    RETURN_CHILD = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from tests import c_world as W\n"
+        "w = W.World.attach(sys.argv[2])\n"
+        "res = W.FakeResults({'review': [lambda: W.check_failed(back_to='implement')]})\n"
+        "s = W.FakeSession(w, {'implement': [{'write': {'src/app.py': 'x = 2\\n'}, 'commit': 'feat'}, {'sleep': 120}]})\n"
+        "sys.exit(w.run(W.units(w, results=res, session=s)))\n"
+    )
+
+    def test_b5_the_return_reason_survives_a_crash_inside_the_returned_attempt(self):
+        """Audit B5: review sent implement back, the engine died inside implement attempt 2 — 1.0.2 restarted it as
+        attempt 3 without the review's findings (returned stopped at attempt 2's start) and without the resume."""
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", self.RETURN_CHILD, ENGINE, self.w.tmp],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                st = self.w.state() if os.path.exists(self.w.paths().state) else None
+                imp = next((x for x in (st or {}).get("steps", ()) if x["id"] == "implement"), {})
+                if imp.get("status") == "running" and imp.get("latest_attempt") == 2:
+                    break
+                time.sleep(0.2)
+            else:
+                self.fail("the engine never reached implement attempt 2")
+            os.kill(child.pid, signal.SIGKILL)
+            child.wait()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+        sess = W.FakeSession(self.w)
+        rc = self.w.run(W.units(self.w, session=sess))
+        self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue())
+        with open(os.path.join(self.w.paths().attempt_dir("implement", 3), "brief.json"), encoding="utf-8") as f:
+            brief = json.load(f)
+        self.assertEqual((brief["returned"] or {}).get("from_step"), "review", brief["returned"])
+        self.assertIn("check-failed / verdict-block", self.in_file("implement", 3, "failure-summary.md"))
+        self.assertEqual([c["resume"] for c in sess.calls if c["step"] == "implement"], ["sess-implement"])
 
     def test_s10_format_mismatch_refuses(self):
         self.assertEqual(self.w.run(W.units(self.w, results=W.FakeResults({"review": [W.blocked]}))),

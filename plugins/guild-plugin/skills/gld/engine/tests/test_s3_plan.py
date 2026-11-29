@@ -174,15 +174,58 @@ class PlanAnswer(S.Stage3):
         self.assertEqual(self.run3(ld), driver.EXIT_NEEDS_HUMAN)
         self.assertEqual(self.run3(ld, answer={"answer": "rerun", "template": "feature"}), driver.EXIT_REFUSED)
 
-    def test_l22_a_second_plan_gate_writes_no_revision_and_offers_no_step(self):
+    def test_l22_a_second_plan_gate_with_the_same_template_writes_no_revision(self):
+        """1.0.4 (L22 relaxed): the second plan gate offers what the first did (the type's templates, the usable
+        catalog) and names the running template; the same template writes nothing."""
         res = S.FakeResults({"review": [W.blocked, W.done]})
         ld = self.leader({"blocked": [S.LA("replan", reason="upstream-gap")]})
         self.ok(self.run3(ld, results=res))
         self.assertEqual(self.state()["revision"], 2)
         second = [c["request"] for c in ld.calls if c["situation"] == "plan-gate"][1]
-        self.assertEqual(second.origin_template, "feature")
-        self.assertFalse(any(c["usable"] for c in second.catalog))
+        self.assertIsNone(second.origin_template)
+        self.assertEqual(second.current_template, "feature")
+        self.assertEqual([t["name"] for t in second.templates], ["feature"])
+        self.assertTrue(any(c["usable"] for c in second.catalog))
         self.assertEqual(second.plan_role_steps, ["design", "implement", "review"])
+
+    def test_l22_relaxed_a_rerun_analyze_that_changes_the_type_changes_the_template(self):
+        """word_app #2041 / #1946 (user decision): the work type changed after the template ran — the plan gate
+        offers the new type's template, the plan replaces the template part (revision 3), the committed work
+        stays on the branch and the new template runs from its first step."""
+        res = S.FakeResults({"review": [W.blocked, W.done]})
+        ld = self.leader({"blocked": [S.LA("rerun", step="analyze", reason="analysis-gap", note="it is a bug")],
+                          "plan-gate": [S.plan_ok(), S.plan_ok(template="bug")]})
+        s = self.sess(analyze=[{"write": {f"{S.SPECS}/analysis.md": S.analysis()}},
+                               {"write": {f"{S.SPECS}/analysis.md": S.analysis("bug")}}],
+                      implement=[{"write": {"src/feature_work.py": "w = 1\n"}, "commit": "feat: work"}])
+        self.ok(self.run3(ld, results=res, session=s))
+        st = self.state()
+        self.assertEqual(st["revision"], 3)
+        self.assertEqual(self.procedure()["origin"]["template"], "bug")
+        ids = [x["id"] for x in st["steps"]]
+        self.assertEqual(ids, [x["id"] for x in self.procedure()["steps"]])
+        self.assertNotIn("implement", ids)
+        self.assertIn("reproduce", ids)
+        self.assertTrue(all(v == "done" for v in S.steps_of(st).values()), S.steps_of(st))
+        second = [c["request"] for c in ld.calls if c["situation"] == "plan-gate"][1]
+        self.assertEqual((second.current_template, [t["name"] for t in second.templates]), ("feature", ["bug"]))
+        written = self.log("procedure-written")[-1]["data"]
+        self.assertEqual(written["replaced"]["template"], "feature")
+        self.assertIn("implement", written["replaced"]["steps_dropped"])
+        # a step id both templates have goes on numbering its attempts
+        self.assertGreaterEqual(next(x for x in st["steps"] if x["id"] == "review")["latest_attempt"], 2)
+        # the work of the replaced template is still on the branch
+        self.assertIn("src/feature_work.py", self.w.wt_git("ls-files").split())
+
+    def test_l22_relaxed_a_human_plan_follows_the_new_type(self):
+        res = S.FakeResults({"review": [W.blocked, W.done]})
+        ld = self.leader({"blocked": [S.LA("rerun", step="analyze", reason="analysis-gap", note="bug")],
+                          "plan-gate": [S.plan_ok(), {"called": False}]})
+        s = self.sess(analyze=[{"write": {f"{S.SPECS}/analysis.md": S.analysis()}},
+                               {"write": {f"{S.SPECS}/analysis.md": S.analysis("bug")}}])
+        self.assertEqual(self.run3(ld, results=res, session=s), driver.EXIT_NEEDS_HUMAN)
+        self.ok(self.run3(ld, results=res, answer={"answer": "plan"}))
+        self.assertEqual(self.procedure()["origin"]["template"], "bug")
 
 
 class RoleSessions(S.Stage3):

@@ -355,12 +355,12 @@ class FakeLadder(Delegate):
 
 
 class FakeResults(W.FakeResults):
-    def result_schema(self, kind, stage, catalog_steps):
+    def result_schema(self, kind, stage, catalog_steps, outside_checks=()):
         return schema.fill_enums(schema.load_schema(codes.result_schemas(stage)[kind]),
-                                 {"{catalog_steps}": list(catalog_steps)})
+                                 {"{catalog_steps}": list(catalog_steps), "{outside_checks}": list(outside_checks)})
 
     def judge_role(self, procedure, step, brief, result, facts, quota_reset_at=None, stage=2, catalog_steps=(),
-                   owned=None):
+                   owned=None, outside_checks=()):
         self.judged = getattr(self, "judged", []) + [{"step": step.id, "stage": stage,
                                                       "catalog_steps": list(catalog_steps), "owned": owned}]
         return self._next(step.id)

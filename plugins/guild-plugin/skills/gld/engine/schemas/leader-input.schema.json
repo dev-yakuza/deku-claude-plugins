@@ -158,7 +158,8 @@
                 "risk": {"enum": ["low", "high"]},
                 "split": {"type": "boolean"},
                 "prerequisite_open": {"type": "boolean"},
-                "safety_net": {"enum": ["none", "with-refactor", "only"], "description": "Stage 3 (E3)."}
+                "safety_net": {"enum": ["none", "with-refactor", "only"], "description": "Stage 3 (E3)."},
+                "risk_scope": {"enum": [null, "human-after-merge"], "description": "Stage 3, 1.0.4 (audit C): the optional analysis field; with risk high it reaches the leader only when every irreversible item is a person's work after the merge (leader.risk_after_merge_only)."}
               }
             },
             "acs": {"$ref": "#/$defs/ac_ids"},
@@ -209,6 +210,8 @@
                 }
               }
             },
+            "current_template": {"anyOf": [{"$ref": "#/$defs/name"}, {"type": "null"}], "description": "1.0.4 (stage 3): the template this Issue already runs (a plan gate after a rerun analyze / replan); null before the first plan. A plan naming another offered template replaces it (L22 relaxed)."},
+            "templates_note": {"type": "array", "items": {"type": "string"}, "description": "1.0.4 (stage 3): why the offered templates are what they are — a type without a template, a template of the type that cannot run here (with its reasons), the running template kept or replaced. Empty when the type's template is simply offered."},
             "templates_unusable": {
               "type": "array",
               "description": "Stage 3 (E2): templates procedure.check refused at Issue start, with the reasons.",
@@ -266,6 +269,7 @@
               }
             },
             "not_checked_locally": {"type": "array", "items": {"type": "string"}},
+            "outside_checks": {"type": "array", "description": "1.0.4 (D1): present (stage 3+) when roles reported acceptance criteria only a registered check a person runs outside the engine proves (state.outside_checks). Such an AC may be `manual` without a checklist item: the pull request lists the check with its command.", "items": {"type": "object", "additionalProperties": false, "required": ["check", "what", "cmd", "acs", "note", "step"], "properties": {"check": {"$ref": "#/$defs/name"}, "what": {"type": "string"}, "cmd": {"type": "string"}, "acs": {"$ref": "#/$defs/ac_ids"}, "note": {"type": "string"}, "step": {"$ref": "#/$defs/name"}}}},
             "reviews": {
               "type": "array",
               "items": {

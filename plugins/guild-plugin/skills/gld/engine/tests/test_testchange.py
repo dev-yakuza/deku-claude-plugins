@@ -20,9 +20,19 @@ class Args(unittest.TestCase):
     def test_a_plain_request(self):
         self.assertIsNone(testchange.args_problem("rerun", "transform", [TEST, "goldens/b.png"], NOTE))
 
+    def test_plan_and_replan_name_no_step(self):
+        """1.0.4 (audit C, #1946): the human gives the allowance with the plan / replan answer, before the work step."""
+        for answer in ("plan", "replan"):
+            with self.subTest(answer=answer):
+                self.assertIsNone(testchange.args_problem(answer, None, [TEST], NOTE))
+                self.assertIn("--step", testchange.args_problem(answer, "transform", [TEST], NOTE))
+                self.assertTrue(testchange.args_problem(answer, None, ["test/*.sh"], NOTE))
+                self.assertTrue(testchange.args_problem(answer, None, [TEST], " "))
+
     def test_tt3_anything_else_is_refused_before_detaching(self):
         for answer, step, paths, note in (
                 ("escalate", "transform", [TEST], NOTE), ("continue", "transform", [TEST], NOTE), (None, "transform", [TEST], NOTE),
+                ("approve", None, [TEST], NOTE), ("close-as-decided", None, [TEST], NOTE), ("skip", None, [TEST], NOTE),
                 ("rerun", None, [TEST], NOTE), ("rerun", "", [TEST], NOTE), ("rerun", "transform", [TEST], ""),
                 ("rerun", "transform", [TEST], "  \n"), ("rerun", "transform", [], NOTE),
                 ("rerun", "transform", ["test/*.sh"], NOTE), ("rerun", "transform", ["test/a?_test.sh"], NOTE),
@@ -56,10 +66,10 @@ class Apply(S3.Base):
         self.state = {"format": 1, "stop": {"status": "needs_human", "reason": "blocked", "step": "fix", "attempt": 1,
                                              "at": NOW, "note": ""}}
 
-    def apply(self, paths, note=NOTE, step="fix", state=None, owned=None, proc=None, config=None):
+    def apply(self, paths, note=NOTE, step="fix", state=None, owned=None, proc=None, config=None, **kw):
         return testchange.apply(self.state if state is None else state, paths, note, step=step,
                                 procedure=proc or self.procedure, config=config or self.cfg, ctx=self.ctx,
-                                owned=owned or {"reproduce": {}, "safety-net": {}}, now=NOW)
+                                owned=owned or {"reproduce": {}, "safety-net": {}}, now=NOW, **kw)
 
     def refused(self, paths, **kw):
         before = copy.deepcopy(self.state)
@@ -97,6 +107,36 @@ class Apply(S3.Base):
                 self.assertNotIn("allowed_test_changes", st)
         with self.assertRaises(R):
             self.apply([TEST], state={})
+
+    def test_plan_at_a_plan_gate_and_replan_at_a_blocked_stop(self):
+        """1.0.4 (audit C, word_app #1946): the files a human allows with the plan / replan answer are registered —
+        the same checks per file; only the stop each answer answers differs, and no step is named."""
+        for answer, reason, step in (("plan", "plan-gate", "plan"), ("replan", "blocked", "fix"),
+                                     ("replan", "on-fail-exceeded", "fix")):
+            with self.subTest(answer=answer, reason=reason):
+                st = {"stop": dict(self.state["stop"], reason=reason, step=step)}
+                events = self.apply([TEST], step=None, state=st, answer=answer)
+                self.assertEqual(testchange.allowed(st), [TEST])
+                self.assertEqual((events[0][1]["step"], events[0][1]["data"]["answer"]), (step, answer))
+        for answer, reason in (("plan", "blocked"), ("plan", "on-fail-exceeded"), ("replan", "plan-gate"),
+                               ("rerun", "plan-gate"), ("plan", "base-red")):
+            with self.subTest(answer=answer, reason=reason):
+                st = {"stop": dict(self.state["stop"], reason=reason)}
+                with self.assertRaises(R):
+                    self.apply([TEST], step=None if answer != "rerun" else "fix", state=st, answer=answer)
+                self.assertNotIn("allowed_test_changes", st)
+        st = {"stop": dict(self.state["stop"], reason="plan-gate", status="needs_leader")}
+        with self.assertRaises(R):
+            self.apply([TEST], step=None, state=st, answer="plan")
+        st = {"stop": dict(self.state["stop"], reason="plan-gate")}
+        for path in ("src/a.txt", "test/none_test.sh"):              # the per-file checks are the same
+            with self.subTest(path=path), self.assertRaises(R):
+                self.apply([path], step=None, state=st, answer="plan")
+        raw = self.procedure.to_json()
+        raw["steps"] = [s for s in raw["steps"] if s["id"] != "verification-frozen"]
+        with self.assertRaises(R):                                    # a plan onto a template that freezes nothing
+            self.apply([TEST], step=None, state=st, answer="plan", proc=procedure.Procedure(raw))
+        self.assertNotIn("allowed_test_changes", st)
 
     def test_tt3_files_that_cannot_be_allowed(self):
         os.symlink("a_test.sh", os.path.join(self.wt, "test", "link_test.sh"))

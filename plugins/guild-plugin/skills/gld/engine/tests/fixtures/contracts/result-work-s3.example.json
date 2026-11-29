@@ -12,6 +12,9 @@
       "i18n-review",
       "performance-review",
       "infra-review"
+    ],
+    "{outside_checks}": [
+      "apk-size"
     ]
   },
   "answer": {
@@ -40,7 +43,8 @@
       {
         "code": "storage-format-change",
         "where": "src/store.py",
-        "note": "new cache format"
+        "note": "new cache format",
+        "by": "engine"
       }
     ],
     "golden_reasons": [
@@ -49,6 +53,15 @@
         "reason": "intended-change"
       }
     ],
-    "note": "fixture"
+    "note": "fixture",
+    "outside_checks": [
+      {
+        "check": "apk-size",
+        "acs": [
+          2
+        ],
+        "note": "the debug APK size a person measures"
+      }
+    ]
   }
 }

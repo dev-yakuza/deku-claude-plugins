@@ -140,6 +140,7 @@ class StartRefusals(Stage2):
         self.w = W.World(tempfile.mkdtemp(dir=self._tmp.name), steps=stage2_steps())
         self.w.repo.git("rm", "-q", ".claude/agents/tester.md")
         self.w.repo.commit("drop tester")
+        self.w.repo.push("main")                 # the base is origin's main (1.0.4)
         self.assertEqual(self.run2(self.leader()), driver.EXIT_REFUSED)    # review is a template step
         self.assertIn("tester.md", self.w.out.getvalue())
         self.assertIsNone(self.w.state())

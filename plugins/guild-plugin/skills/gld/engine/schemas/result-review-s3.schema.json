@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "gld/result-review-s3",
   "title": "Role result — review (design §4 checks, §6.2, §7.2-4, I5) (stage 3)",
-  "description": "Passed verbatim to `claude --json-schema` for steps with `checks`. = every property of result-work (identical definitions, tests/test_contracts.py checks) + verdict, reviewed, checks, findings. The engine adds: reviewed non-empty and ⊇ the actual changed files outside docs/specs/<N>/ for a diff review, every required check id present, pass with a blocker finding = output-format, a required check with result fail = check-failed, a rule-added check with n/a = output-format, status blocked = stop without looking at verdict (§6.2, I5). Stage 3 (E16, E22, E33). ENUM TEMPLATE: \"{catalog_steps}\" is filled by schema.fill_enums with every requestable catalog id (codes.RESULT_SCHEMA_TOKENS); stages 1–2 keep result-work / result-review.",
+  "description": "Passed verbatim to `claude --json-schema` for steps with `checks`. = every property of result-work (identical definitions, tests/test_contracts.py checks) + verdict, reviewed, checks, findings. The engine adds: reviewed non-empty and ⊇ the actual changed files outside docs/specs/<N>/ for a diff review, every required check id present, pass with a blocker finding = output-format, a required check with result fail = check-failed, a rule-added check with n/a = output-format, status blocked = stop without looking at verdict (§6.2, I5). Stage 3 (E16, E22, E33). ENUM TEMPLATE: \"{catalog_steps}\" is filled by schema.fill_enums with every requestable catalog id, \"{outside_checks}\" with the registered outside check names (1.0.4 D1) (codes.RESULT_SCHEMA_TOKENS); stages 1–2 keep result-work / result-review.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -16,7 +16,8 @@
     "reviewed",
     "checks",
     "findings",
-    "irreversible"
+    "irreversible",
+    "outside_checks"
   ],
   "properties": {
     "status": {
@@ -147,7 +148,8 @@
         "required": [
           "code",
           "where",
-          "note"
+          "note",
+          "by"
         ],
         "properties": {
           "code": {
@@ -170,6 +172,13 @@
           },
           "note": {
             "type": "string"
+          },
+          "by": {
+            "enum": [
+              "engine",
+              "human-after-merge"
+            ],
+            "description": "engine = this branch does it (its merge, a file it adds or changes, a command it runs); human-after-merge = a person does it by hand after the merge and nothing in this branch does it (1.0.4: the engine does not stop for it, the pull request lists it as the human's work)."
           }
         }
       },
@@ -178,6 +187,37 @@
     "note": {
       "type": "string",
       "description": "Free text for humans and evolve. The engine never branches on it."
+    },
+    "outside_checks": {
+      "type": "array",
+      "description": "1.0.4 (D1): acceptance criteria this attempt could not prove because only a check a person runs outside the engine proves them (one of the repository's registered outside_checks) and the sandbox cannot run it. Only registered names: the property exists only when the repository registered some (an empty {outside_checks} fill drops it). Empty list when none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "check",
+          "acs",
+          "note"
+        ],
+        "properties": {
+          "check": {
+            "enum": [
+              "{outside_checks}"
+            ]
+          },
+          "acs": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "The AC ids (positive). An entry with none is ignored."
+          },
+          "note": {
+            "type": "string",
+            "description": "What the person should look for (the engine keeps the first 1000 characters)."
+          }
+        }
+      }
     },
     "verdict": {
       "enum": [

@@ -17,7 +17,10 @@ from tests.helpers.defects import fixes_defect
 CF = codes.CheckFailedReason
 ISSUE = TR.ISSUE
 
-RUN_TESTS = "for f in test/*_test.sh; do [ -e \"$f\" ] || continue; sh \"$f\" || exit 1; done"
+# a runner names the file that failed (K8-2, 1.0.4: in whole-command mode a red counts for the reproduction only
+# when the output names one of its files)
+RUN_TESTS = ("for f in test/*_test.sh; do [ -e \"$f\" ] || continue; sh \"$f\" || { echo \"FAILED: $f\"; exit 1; }; "
+             "done")
 CONFIG = {
     "format": 1,
     "commands": {
@@ -283,9 +286,46 @@ class ReproRed(Base):
 ONCE = "[ -f \"$TMPDIR/seen\" ] && exit 0; touch \"$TMPDIR/seen\"; "
 
 
+class WholeCommandNamesTheFile(Base):
+    """K8-2 (1.0.4): the whole `test` command ran (no single-file runner), so a red overlay run counts for the
+    reproduction only when its output names a reproduce file — the suite's own flake is red without it (word_app
+    #2016: repro-red 3 passed on two red runs of another test)."""
+
+    def test_a_red_that_names_no_reproduce_file_is_not_red(self):
+        silent = "for f in test/*_test.sh; do [ -e \"$f\" ] || continue; sh \"$f\" || exit 1; done"
+        self.put_files({"test/a_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/a_test.sh"], config=self.config(test={"cmd": silent}))
+        self.assertFailed(r, CF.REPRO_NOT_RED)
+        self.assertTrue(r.run["unnamed_red"])
+        self.assertIsNone(r.run["evidence"]["targeted"])
+        self.assertEqual((r.run["head"]["exit_code"], r.run["head_rerun"]["exit_code"]), (1, 1))
+        self.assertEqual(r.run["base_run"]["exit_code"], 0)           # the base runs: base-red would come first
+        self.assertIn("names none of", self.log("repro-red"))
+
+    def test_an_unnamed_red_on_a_red_base_is_still_base_red(self):
+        self.put_files({"test/a_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/a_test.sh"], config=self.config(test={"cmd": "test -f absent"}))
+        self.assertEqual(r.outcome["stop"], "base-red")
+
+    def test_another_tests_red_is_not_the_reproduction(self):
+        self.put_files({"test/a_test.sh": REGRESSION})
+        flaky = "[ -e test/a_test.sh ] || exit 0; echo \"FAILED: test/other_flaky_test.sh\"; exit 1"
+        r = self.run_s3("repro-red", ["test/a_test.sh"], config=self.config(test={"cmd": flaky}))
+        self.assertFailed(r, CF.REPRO_NOT_RED)
+
+    def test_the_file_name_alone_is_enough(self):
+        self.put_files({"test/a_test.sh": REGRESSION})
+        named = ("for f in test/*_test.sh; do [ -e \"$f\" ] || continue; sh \"$f\" || { echo \"x ${f##*/} failed\"; "
+                 "exit 1; }; done")
+        r = self.run_s3("repro-red", ["test/a_test.sh"], config=self.config(test={"cmd": named}))
+        self.assertDone(r)
+        self.assertNotIn("unnamed_red", r.run)
+
+
 class BaseTwice(Base):
     """K8-2: a red (or timed out) base run of an evidence run is judged twice on the same base tree."""
-    ON_HEAD = "[ -e test/a_test.sh ] && exit 1; [ -e test/a_net_test.sh ] && exit 1; "
+    ON_HEAD = ("[ -e test/a_test.sh ] && { echo FAILED: test/a_test.sh; exit 1; }; "
+               "[ -e test/a_net_test.sh ] && exit 1; ")
 
     def repro(self, cmd, cls=repoconfig.RepoConfig, **over):
         self.put_files({"test/a_test.sh": REGRESSION})
@@ -714,3 +754,277 @@ class AcFormatArgs(Base):
                                   (3, "ac-format", ("../x",))):
             with self.subTest(name=name, args=args), self.assertRaises(runner.RunnerError):
                 self.run_s3(name, stage=stage, plugin_args=args)
+
+
+# --- 1.0.4 (audit B4): repro-red runs only the reproduce files ------------------------------------------
+# The default suite leaves out `*_load_test.sh` (as word_app #2016's human decision leaves a load test out of the
+# default `test` command): the whole `test` command never runs such a reproduction.
+DEFAULT_SUITE = ("for f in test/*_test.sh; do [ -e \"$f\" ] || continue; case \"$f\" in *_load_test.sh) continue;; "
+                 "esac; sh \"$f\" || exit 1; done")
+FILES_CMD = "for f in {files}; do sh \"$f\" || exit 1; done"
+
+
+class TargetedRepro(Base):
+    """B4: `commands.test.files_cmd` (or a known runner) runs the reproduce files alone — red twice before the
+    fix, green after it (the `test` step's repro_check); unknown → the whole `test` command (as before)."""
+
+    def setUp(self):
+        super().setUp()
+        steps = copy.deepcopy(STEPS)
+        steps.insert(steps.index(next(s for s in steps if s["id"] == "fix")) + 1,
+                     {"id": "test", "run": "test", "on_fail": {"back_to": "fix", "max": 2}})
+        self.procedure = procedure.Procedure({"format": 1, "issue": ISSUE, "revision": 1,
+                                              "origin": {"template": "bug", "version": "1", "start": "1"},
+                                              "steps": steps})
+
+    def targeted_config(self, files_cmd=FILES_CMD, cmd=DEFAULT_SUITE):
+        test = {"cmd": cmd}
+        if files_cmd:
+            test["files_cmd"] = files_cmd
+        return self.config(test=test)
+
+    def test_a_test_the_default_suite_leaves_out_runs_when_the_files_run_alone(self):
+        self.put_files({"test/a_load_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/a_load_test.sh"], config=self.targeted_config())
+        self.assertDone(r)
+        tgt = r.run["evidence"]["targeted"]
+        self.assertEqual(tgt, {"command": "for f in test/a_load_test.sh; do sh \"$f\" || exit 1; done",
+                               "files": ["test/a_load_test.sh"], "source": "config", "no_tests_exit": []})
+        self.assertEqual((r.run["head"]["exit_code"], r.run["head_rerun"]["exit_code"]), (1, 1))
+        self.assertIsNone(r.run["base_run"], "a new file has nothing to run on the base")
+        self.assertIn("none of the run files exists there", self.log("repro-red"))
+        self.assertNothingLeft()
+
+    def test_without_a_way_to_run_single_files_the_whole_command_runs_as_before(self):
+        """The old gap (word_app #2016 repro-red 4): an unknown runner → the default suite → not red."""
+        self.put_files({"test/a_load_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/a_load_test.sh"], config=self.targeted_config(files_cmd=None))
+        self.assertFailed(r, CF.REPRO_NOT_RED)
+        self.assertIsNone(r.run["evidence"]["targeted"])
+        self.assertIn("the whole `test` command runs (single test files cannot be run:",
+                      self.log("repro-red"))
+
+    def test_only_the_reproduce_files_run_not_a_red_test_elsewhere(self):
+        """A red test of the base that the reproduction does not touch is not run — no base-red stop."""
+        self.repo.write("test/old_test.sh", "exit 3\n")
+        self.base = self.repo.commit("a red test on the base")
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.ctx.base_sha = self.base
+        self.put_files({"test/a_test.sh": REGRESSION})
+        self.assertDone(self.run_s3("repro-red", ["test/a_test.sh"], config=self.targeted_config()))
+        whole = self.run_s3("repro-red", ["test/a_test.sh"], attempt=2, config=self.targeted_config(files_cmd=None))
+        self.assertEqual(whole.outcome["stop"], "base-red")
+
+    def test_a_changed_test_of_the_base_runs_its_base_version_on_the_base(self):
+        self.repo.write("test/b_test.sh", "true\n")
+        self.base = self.repo.commit("a green test on the base")
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.ctx.base_sha = self.base
+        self.put_files({"test/b_test.sh": REGRESSION, "test/c_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/b_test.sh", "test/c_test.sh"], config=self.targeted_config())
+        self.assertDone(r)
+        self.assertEqual(r.run["base_run"]["exit_code"], 0)
+        self.assertIn("for f in test/b_test.sh; do", self.log("repro-red"))
+        self.assertNotIn("for f in test/b_test.sh test/c_test.sh; do sh \"$f\" || exit 1; done\n  ", self.log("repro-red"))
+
+    def test_a_red_base_version_of_a_changed_test_is_base_red(self):
+        self.repo.write("test/b_test.sh", "exit 4\n")
+        self.base = self.repo.commit("a red test on the base")
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.ctx.base_sha = self.base
+        self.put_files({"test/b_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/b_test.sh"], config=self.targeted_config())
+        self.assertEqual(r.outcome["stop"], "base-red")
+        self.assertEqual(r.run["base_run"]["exit_code"], 1)
+
+    def test_after_the_fix_the_test_step_runs_the_same_files_and_they_must_be_green(self):
+        self.put_files({"test/a_load_test.sh": REGRESSION})
+        cfg = self.targeted_config()
+        rr = self.run_s3("repro-red", ["test/a_load_test.sh"], config=cfg)
+        self.assertDone(rr)
+        spec = rr.run["evidence"]["targeted"]
+        # the default suite is green without the fix (it leaves the load test out): the check catches it
+        before = self.run_s3("test", config=cfg, repro_check=spec)
+        self.assertEqual((before.outcome["code"], before.outcome["detail"]), ("check-failed", "repro-not-green"))
+        self.assertEqual(before.run["exit_code"], 0)
+        self.assertEqual((before.run["repro_check"]["exit_code"], before.run["repro_check"]["files"]),
+                         (1, ["test/a_load_test.sh"]))
+        self.assertIn("[gld engine] test: repro-not-green", self.log("test"))
+        self.put_files({"src/a.txt": "fixed\n"}, "fix")
+        after = self.run_s3("test", attempt=2, config=cfg, repro_check=spec)
+        self.assertDone(after)
+        self.assertEqual(after.run["repro_check"]["exit_code"], 0)
+        self.assertEqual(after.run["repro_check"]["log_file"], "run-repro.log")
+
+    def test_a_red_test_step_does_not_run_the_check(self):
+        self.put_files({"test/a_test.sh": REGRESSION})
+        cfg = self.targeted_config()
+        spec = self.run_s3("repro-red", ["test/a_test.sh"], config=cfg).run["evidence"]["targeted"]
+        r = self.run_s3("test", config=cfg, repro_check=spec)
+        self.assertEqual(r.outcome["detail"], "run-nonzero")
+        self.assertNotIn("repro_check", r.run)
+
+    def test_files_cmd_is_for_the_test_command_and_needs_files_once(self):
+        for name, cmd in (("test", "flutter test"), ("test", "x {files} {files}"), ("setup", "x {files}")):
+            raw = copy.deepcopy(CONFIG)
+            raw["commands"][name] = dict(raw["commands"].get(name) or {"cmd": "true"}, files_cmd=cmd)
+            with self.subTest(name=name, cmd=cmd), self.assertRaises(repoconfig.ConfigError):
+                repoconfig.RepoConfig(raw)
+
+
+FAKE_PYTEST_NONE = "#!/bin/sh\nexit 5\n"                         # pytest: no test was collected
+FAKE_PYTEST = "#!/bin/sh\nfor f in \"$@\"; do sh \"$f\" || exit 1; done\n"
+
+
+class TargetedAuto(Base):
+    """B4: a known runner read from the `test` command; its "no test ran" exit code is never red."""
+
+    def with_pytest(self, script):
+        self.repo.write("tools/pytest", script)
+        os.chmod(os.path.join(self.repo.path, "tools/pytest"), 0o755)
+        self.base = self.repo.commit("a fake pytest")
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.ctx.base_sha = self.base
+        raw = copy.deepcopy(CONFIG)
+        raw["commands"]["test"] = {"cmd": "export PATH=\"$PWD/tools:$PATH\"; pytest -q tests"}
+        raw["path_rules"][0] = {"kind": "test-code", "globs": ["test/**/*_test.sh", "tests/**/*.py"]}
+        return repoconfig.RepoConfig(raw)
+
+    def test_a_run_of_zero_tests_is_never_red(self):
+        cfg = self.with_pytest(FAKE_PYTEST_NONE)
+        self.put_files({"tests/test_repro.py": REGRESSION})
+        r = self.run_s3("repro-red", ["tests/test_repro.py"], config=cfg)
+        self.assertFailed(r, CF.REPRO_NOT_RED)
+        self.assertEqual(r.run["evidence"]["targeted"]["source"], "auto:pytest")
+        self.assertEqual(r.run["head"]["exit_code"], 5)
+        self.assertIsNone(r.run["head_rerun"], "no second run after a run of zero tests")
+        self.assertIn("exit 5 = the runner ran no test", self.log("repro-red"))
+
+    def test_the_known_runner_runs_the_file(self):
+        cfg = self.with_pytest(FAKE_PYTEST)
+        self.put_files({"tests/test_repro.py": REGRESSION})
+        r = self.run_s3("repro-red", ["tests/test_repro.py"], config=cfg)
+        self.assertDone(r)
+        self.assertEqual(r.run["evidence"]["targeted"]["command"],
+                         "export PATH=\"$PWD/tools:$PATH\"; pytest tests/test_repro.py")
+        self.assertEqual(r.run["evidence"]["targeted"]["no_tests_exit"], [5])
+
+
+class TargetedCommandText(TR.Base):
+    """B4: the single-file command read from real repository settings (no run)."""
+
+    WORD_APP_TEST = ("export PATH=\"$GLD_FLUTTER_ROOT/bin:$PATH\"; export GIT_CONFIG_GLOBAL=\"${GIT_CONFIG_GLOBAL:-$HOME/.gitconfig}\"; "
+                     "export HOME=\"$GLD_HOME\"; mkdir -p \"$HOME\"; flutter test --fail-fast --concurrency=6 --file-reporter "
+                     "json:build/guild-test-report.json $(find test -name '*_test.dart' ! -path test/bin/smoke_external_steps_test.dart"
+                     " | sort) && printf '%s\\n' '{\"type\":\"suite\",\"suite\":{\"path\":\"test/bin/smoke_external_steps_test.dart\"}}'"
+                     " > build/guild-quarantine-suites.json && scripts/verify_test_coverage.sh build/guild-test-report.json "
+                     "build/guild-quarantine-suites.json")
+
+    def settings(self, test_cmd, files=None):
+        for rel, text in (files or {}).items():
+            self.repo.write(rel, text)
+        base = self.repo.commit("settings")
+        raw = {"format": 1, "commands": {"test": {"cmd": test_cmd}}}
+        return base, repoconfig.RepoConfig(raw)
+
+    def test_word_app_flutter(self):
+        base, cfg = self.settings(self.WORD_APP_TEST)
+        f = "test/features/kanji_detail_modal/data/hanzi_first_frame_under_load_test.dart"
+        spec, why = runner.targeted_test(self.ctx, cfg, base, [f, "integration_test/app_test.dart", "tests/x.py"])
+        self.assertIsNone(why)
+        self.assertEqual(spec["command"], "export PATH=\"$GLD_FLUTTER_ROOT/bin:$PATH\"; export GIT_CONFIG_GLOBAL=\"${GIT_CONFIG_GLOBAL:-$HOME/"
+                                          ".gitconfig}\"; export HOME=\"$GLD_HOME\"; mkdir -p \"$HOME\"; flutter test " + f)
+        self.assertEqual((spec["source"], spec["no_tests_exit"]), ("auto:flutter", [79]))
+
+    def test_jli_turbo_vitest(self):
+        pkg = '{"name": "%s", "scripts": {"test": "vitest run"}}'
+        base, cfg = self.settings("pnpm exec turbo run test --env-mode=loose", {
+            "package.json": '{"name": "visa-service", "packageManager": "pnpm@8.15.0"}',
+            "turbo.json": '{"tasks": {"build": {"dependsOn": ["^build"]}, "test": {}}}',
+            "apps/visa-home/package.json": pkg % "visa-home",
+            "packages/lib/package.json": pkg % "lib"})
+        spec, why = runner.targeted_test(self.ctx, cfg, base, [
+            "apps/visa-home/src/components/search/SearchModal.test.tsx", "packages/lib/src/a.test.ts"])
+        self.assertIsNone(why)
+        self.assertEqual(spec["command"],
+                         "(cd apps/visa-home && pnpm exec vitest run --passWithNoTests src/components/search/SearchModal.test.tsx)"
+                         " && (cd packages/lib && pnpm exec vitest run --passWithNoTests src/a.test.ts)")
+        self.assertEqual(spec["source"], "auto:vitest")
+
+    def test_a_turbo_test_that_depends_on_a_build_is_not_run_per_package(self):
+        base, cfg = self.settings("pnpm exec turbo run test", {
+            "turbo.json": '{"tasks": {"test": {"dependsOn": ["^build"]}}}',
+            "apps/a/package.json": '{"scripts": {"test": "vitest run"}}'})
+        spec, why = runner.targeted_test(self.ctx, cfg, base, ["apps/a/x.test.ts"])
+        self.assertIsNone(spec)
+        self.assertIn("depends on other tasks", why)
+
+    def test_package_scripts_and_runners(self):
+        base, _ = self.settings("true", {"package.json": '{"scripts": {"test": "jest --ci"}}'})
+        cases = {
+            "npm test": "npx jest --passWithNoTests 'src/a\\.test\\.ts'",
+            "pnpm exec vitest run --coverage": "pnpm exec vitest run --passWithNoTests src/a.test.ts",
+            "CI=1 npx vitest": "CI=1 npx vitest run --passWithNoTests src/a.test.ts",
+            "python3 -m pytest -x": "python3 -m pytest tests/test_a.py",
+            "dart test --exclude-tags load": None,                       # no test/**/*_test.dart among the files
+        }
+        for cmd, want in cases.items():
+            with self.subTest(cmd=cmd):
+                spec, why = runner.targeted_test(self.ctx, repoconfig.RepoConfig(
+                    {"format": 1, "commands": {"test": {"cmd": cmd}}}), base, ["src/a.test.ts", "tests/test_a.py"])
+                self.assertEqual(spec and spec["command"], want, why)
+
+    def test_unknown_or_unsafe_commands_fall_back_to_the_whole_command(self):
+        base, _ = self.settings("true")
+        for cmd in ("make test", "cd app && pytest", "if true; then pytest; fi", "X=$(pwd) pytest", "echo x | pytest",
+                    "(pytest)", "export X=\"$(pwd)\"; pytest", "pytest_wrapper.sh"):
+            with self.subTest(cmd=cmd):
+                spec, why = runner.targeted_test(self.ctx, repoconfig.RepoConfig(
+                    {"format": 1, "commands": {"test": {"cmd": cmd}}}), base, ["tests/test_a.py"])
+                self.assertIsNone(spec, spec)
+                self.assertTrue(why)
+
+    def test_the_config_template_wins_and_quotes_the_paths(self):
+        base, _ = self.settings("pytest")
+        cfg = repoconfig.RepoConfig({"format": 1, "commands": {"test": {"cmd": "pytest", "files_cmd": "run-one {files} --x"}}})
+        spec, _ = runner.targeted_test(self.ctx, cfg, base, ["t/b c.py", "t/a.py"])
+        self.assertEqual(spec, {"command": "run-one t/a.py 't/b c.py' --x", "files": ["t/a.py", "t/b c.py"],
+                                "source": "config", "no_tests_exit": []})
+
+
+class TargetedUnrunnable(TR.Base):
+    """B4 (word_app #2016 repro-red 3): a reproduction the `test` command's runner cannot run is never judged by the
+    whole command — the default suite's own red (a flaky run) was taken for the reproduction's."""
+
+    def test_a_py_reproduction_in_a_flutter_repository_is_unrunnable(self):
+        base = self.repo.commit("settings")
+        cfg = repoconfig.RepoConfig({"format": 1, "commands": {"test": {"cmd": TargetedCommandText.WORD_APP_TEST}}})
+        spec, why = runner.targeted_test(self.ctx, cfg, base, ["tools/hanzi_load/tests/test_first_frame_under_load.py"])
+        self.assertIsNone(spec)
+        self.assertTrue(why.startswith(runner.UNRUNNABLE), why)
+
+    def test_a_second_known_runner_that_can_run_them_falls_back_to_the_whole_command(self):
+        base = self.repo.commit("settings")
+        for cmd, unrunnable in (("flutter test && pytest tools", False), ("flutter test; make py", True),
+                                ("npm test", True)):
+            with self.subTest(cmd=cmd):
+                self.repo.write("package.json", '{"scripts": {"test": "vitest run"}}')
+                base = self.repo.commit("pkg")
+                spec, why = runner.targeted_test(self.ctx, repoconfig.RepoConfig(
+                    {"format": 1, "commands": {"test": {"cmd": cmd}}}), base, ["tools/tests/test_x.py"])
+                self.assertIsNone(spec)
+                self.assertEqual(why.startswith(runner.UNRUNNABLE), unrunnable, why)
+
+
+class TargetedUnrunnableRun(Base):
+    with_pytest = TargetedAuto.with_pytest
+
+    def test_nothing_runs_and_it_is_not_red(self):
+        cfg = self.with_pytest(FAKE_PYTEST)
+        self.put_files({"test/a_test.sh": REGRESSION})              # a test-code file, but no .py: pytest cannot run it
+        r = self.run_s3("repro-red", ["test/a_test.sh"], config=cfg)
+        self.assertFailed(r, CF.REPRO_NOT_RED)
+        self.assertIsNone(r.run["head"])
+        self.assertIsNone(r.run["evidence"]["targeted"])
+        self.assertIn("cannot run any of `reproduce`'s files (pytest runs only .py files)", self.log("repro-red"))
+        self.assertFalse(os.path.exists(os.path.join(self.attempt_dir("repro-red"), "run-head.log")))

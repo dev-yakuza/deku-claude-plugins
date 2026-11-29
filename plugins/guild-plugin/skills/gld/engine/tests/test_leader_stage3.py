@@ -150,8 +150,10 @@ def pg(plan=None, **over):
 class PlanNarrowing(unittest.TestCase):
     """The plan-gate row of stage 3: type × safety_net × usable templates (E2)."""
 
-    def allowed(self, type="bug", net="none", templates=ALL_TEMPLATES, origin=None, **an):
+    def allowed(self, type="bug", net="none", templates=ALL_TEMPLATES, origin=None, irreversible=None, **an):
         proc, state, kw = TL._cell(SR.PLAN_GATE.value, "base")
+        if irreversible is not None:
+            state = dict(state, irreversible=irreversible)
         kw["analysis"] = dict(kw["analysis"], type=type, safety_net=net, **an)
         return leader.allowed_answers(SR.PLAN_GATE.value, state, proc, "plan", stage=3, templates=templates,
                                       origin_template=origin, models=MODELS, efforts=EFFORTS, **kw)
@@ -197,6 +199,51 @@ class PlanNarrowing(unittest.TestCase):
         al = self.allowed("bug", risk="high")
         self.assertTrue(al.escalate_only)
         self.assertEqual(al.narrowed, [("risk-high", ("plan", "rerun", "close-as-decided"))])
+
+    def test_risk_high_of_a_persons_work_after_the_merge_goes_to_the_leader(self):
+        """1.0.4 (audit C, word_app #2039): risk high only because of a person's work after the merge — the analysis
+        says so (risk_scope) AND every irreversible item is a role code with by human-after-merge. Anything less
+        keeps the stage-3 rule (escalate only)."""
+        def item(**over):
+            return dict({"category": "external-side-effect", "code": "shared-db-execution", "path": None,
+                         "source": "role-code", "by": "human-after-merge", "step": "analyze"}, **over)
+        ok = {"detected": [item()], "approved": [{"who": "engine", "why": "human-after-merge"}]}
+        al = self.allowed("bug", risk="high", risk_scope="human-after-merge", irreversible=ok)
+        self.assertFalse(al.escalate_only)
+        self.assertIn("plan", al.answers)
+        self.assertEqual(al.narrowed, [])
+        self.assertTrue(leader.risk_after_merge_only({"irreversible": ok}, {"risk": "high", "risk_scope": "human-after-merge"}))
+        for why, irr, an in (
+                ("no analysis field", ok, {}),
+                ("no irreversible record", None, {"risk_scope": "human-after-merge"}),
+                ("an empty record", {"detected": [], "approved": []}, {"risk_scope": "human-after-merge"}),
+                ("an item the branch does", {"detected": [item(), item(by="engine", code="external-api-effect")]},
+                 {"risk_scope": "human-after-merge"}),
+                ("an item without by", {"detected": [item(by=None)]}, {"risk_scope": "human-after-merge"}),
+                ("a path rule", {"detected": [item(), item(source="path-rule", code=None, path="db/m.sql", by=None)]},
+                 {"risk_scope": "human-after-merge"}),
+                ("an open prerequisite", ok, {"risk_scope": "human-after-merge", "prerequisite_open": True}),
+                ("a malformed record", {"detected": "x"}, {"risk_scope": "human-after-merge"})):
+            with self.subTest(why=why):
+                al = self.allowed("bug", risk="high", irreversible=irr, **an)
+                self.assertTrue(al.escalate_only, why)
+                self.assertIn(("risk-high", ("plan", "rerun", "close-as-decided")), al.narrowed)
+        # stage 2 never reads it (the A2 conservative rule stays there)
+        proc, state, kw = TL._cell(SR.PLAN_GATE.value, "base")
+        kw["analysis"] = dict(kw["analysis"], type="feature", risk="high", risk_scope="human-after-merge")
+        al2 = leader.allowed_answers(SR.PLAN_GATE.value, dict(state, irreversible=ok), proc, "plan", **kw)
+        self.assertTrue(al2.escalate_only)
+
+    def test_the_d9_note_says_why(self):
+        """1.0.4 (audit C): a human sent a D9 plan-gate sees the narrowing rules, not only "only escalate is left"."""
+        from gxengine import driver
+        res = type("R", (), {"allowed": self.allowed("bug", risk="high")})()
+        note = driver._d9_note({}, res, None)
+        self.assertIn("only escalate is left", note)
+        self.assertIn("risk-high (plan, rerun, close-as-decided)", note)
+        self.assertIn("templates unusable", driver._d9_note({"note": "templates unusable: x"}, res, None))
+        empty = type("R", (), {"allowed": None})()
+        self.assertEqual(driver._d9_note({}, empty, None), "only escalate is left for the leader — no leader call (D9)")
 
     def test_models_only_with_plan(self):
         self.assertEqual((self.allowed("bug").models, self.allowed("bug").efforts), (MODELS, EFFORTS))
@@ -935,8 +982,9 @@ class Defer(Stage3Case):
         w.state["deferred_rows"] = [dict(d) for d in DEFERRED]
         seen = []
 
-        def check(analysis, stage=2, deferred=()):
+        def check(analysis, stage=2, deferred=(), need_template=True):
             seen.append((stage, list(deferred)))
+            self.assertFalse(need_template)                  # 1.0.4: the plan-gate narrows a type without a template
             return []
         with mock.patch.object(acparse, "check_analysis", check):
             self.build(plan_request(w))

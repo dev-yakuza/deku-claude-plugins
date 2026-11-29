@@ -197,18 +197,24 @@ def _base_env(base_env):
 class GitContext:
     """The pinned git environment of one Issue.
 
-    Attributes: git_dir, common_dir, work_tree, main_checkout, base_sha, remote_url, branch.
+    Attributes: git_dir, common_dir, work_tree, main_checkout, base_sha, remote_url, branch,
+    recorded_base.
+    `base_sha` is the EFFECTIVE base every comparison uses (1.0.4 P1): the recorded base, or — after
+    the base branch was merged into the Issue branch ("Update branch", sprint sync) — the
+    merge-base of that branch's tip and HEAD (state.json `effective_base`, effective_base()).
+    `recorded_base` is the base the Issue started from (state.json `base_sha`, never changed).
     `base_env` (optional, default os.environ at call time) is the engine's own environment
     the pinned variables are laid over — tests pass an isolated one.
     """
 
     def __init__(self, git_dir, common_dir, work_tree, main_checkout, base_sha, remote_url, branch,
-                 base_env=None):
+                 base_env=None, recorded_base=None):
         self.git_dir = _abspath(git_dir, "git_dir")
         self.common_dir = _abspath(common_dir, "common_dir")
         self.work_tree = _abspath(work_tree, "work_tree")
         self.main_checkout = _abspath(main_checkout, "main_checkout")
         self.base_sha = _need_sha(base_sha, "base_sha")
+        self.recorded_base = _need_sha(recorded_base, "recorded_base") if recorded_base else self.base_sha
         self.remote_url = remote_url
         self.branch = branch
         self.base_env = base_env
@@ -217,17 +223,20 @@ class GitContext:
     def from_state(cls, state, base_env=None):
         g = state.get("git") or {}
         try:
+            recorded = state["base_sha"]
             return cls(g["git_dir"], g["common_dir"], g["work_tree"], g["main_checkout"],
-                       state["base_sha"], state.get("remote_url"), state.get("branch"), base_env=base_env)
+                       state.get("effective_base") or recorded, state.get("remote_url"), state.get("branch"),
+                       base_env=base_env, recorded_base=recorded)
         except KeyError as e:
             raise GitError(f"state.json lacks the recorded git field {e}") from None
 
     def state_fields(self):
-        """The state.json fields this context was built from (`git` object + top-level keys)."""
+        """The state.json fields this context was built from (`git` object + top-level keys). `base_sha` is
+        the recorded base; the effective one is state.json `effective_base` (driver._refresh_base)."""
         return {
             "git": {"git_dir": self.git_dir, "common_dir": self.common_dir,
                     "work_tree": self.work_tree, "main_checkout": self.main_checkout},
-            "base_sha": self.base_sha, "remote_url": self.remote_url, "branch": self.branch,
+            "base_sha": self.recorded_base, "remote_url": self.remote_url, "branch": self.branch,
         }
 
     def env(self):
@@ -568,6 +577,42 @@ def is_forward(ctx, old_sha, new_sha):
                    ("merge-base",), p.returncode, _decode(p.stderr))
 
 
+def first_parent_chain(ctx, old_sha, new_sha):
+    """The commits on new_sha's first-parent line after old_sha (`rev-list --first-parent old..new`) — the
+    Issue branch's own line: a merge of the base branch INTO it has the Issue commit as its first parent."""
+    _need_sha(old_sha, "old_sha")
+    _need_sha(new_sha, "new_sha")
+    return [_need_sha(x, "rev-list") for x in git(ctx, "rev-list", "--first-parent", f"{old_sha}..{new_sha}").split()]
+
+
+def effective_base(ctx, tip_refs, head_sha):
+    """1.0.4 P1: (sha, ref) of a newer effective base, or None. After the base branch was merged into the Issue
+    branch (GitHub "Update branch", `sprint sync`, a local `git merge main`), its commits are base, not this
+    Issue's change: the candidate is merge-base(tip, HEAD) for each tip ref that exists (the local base branch,
+    its remote-tracking ref). It is taken only when it strictly descends from the current effective base
+    (ctx.base_sha — the base never moves back) and is not on HEAD's first-parent line after it (a commit of the
+    Issue branch itself is never base: a merge the other way round, or a base branch that took the Issue's own
+    commits, keeps the current base — fail-closed). The newest candidate wins."""
+    _need_sha(head_sha, "head_sha")
+    current = ctx.base_sha
+    own = set(first_parent_chain(ctx, current, head_sha)) if current != head_sha else set()
+    best = None
+    for ref in tip_refs:
+        p = _run(ctx, ("rev-parse", "--verify", "--quiet", ref + "^{commit}"), check=False)
+        if p.returncode != 0:
+            continue
+        tip = _need_sha(_decode(p.stdout).strip(), ref)
+        p = _run(ctx, ("merge-base", tip, head_sha), check=False)
+        if p.returncode != 0:
+            continue                      # unrelated histories
+        mb = _need_sha(_decode(p.stdout).strip(), "merge-base")
+        if mb == current or mb in own or not is_forward(ctx, current, mb):
+            continue
+        if best is None or is_forward(ctx, best[0], mb):
+            best = (mb, ref)
+    return best
+
+
 def blob(ctx, rev, path):
     """(mode, sha, bytes) of `path` at `rev` via ls-tree + cat-file; None if absent.
 
@@ -768,6 +813,16 @@ def remote_branch_sha(ctx, branch):
     return None
 
 
+def local_branch_sha(ctx, branch):
+    """The sha of the local `branch` (refs/heads/, shared by every worktree of the repository), or None when there
+    is no such branch. Writes nothing."""
+    ref = "refs/heads/" + _need_branch(branch)
+    p = _run(ctx, ("rev-parse", "--verify", "--quiet", ref + "^{commit}"), check=False)
+    if p.returncode != 0:
+        return None
+    return _need_sha(_decode(p.stdout).strip(), ref)
+
+
 def control_changes(ctx, base_sha, head_sha, issue):
     """D1: the control files (§7.6, for Issue `issue`) that differ between merge-base(base, head) and head — a
     stack base is read as trusted settings (S3), so there may be none. Sorted paths."""
@@ -823,7 +878,7 @@ def detached_worktree(ctx, path, sha):
     path = os.path.realpath(path)
     admin = _resolve_admin(path, os.path.realpath(ctx.common_dir))
     return GitContext(admin, ctx.common_dir, path, ctx.main_checkout, ctx.base_sha, None, None,
-                      base_env=ctx.base_env)
+                      base_env=ctx.base_env, recorded_base=ctx.recorded_base)
 
 
 def temp_tree_for_gate(ctx, head_sha, path):

@@ -31,8 +31,9 @@ P3-B decisions (fail-closed; listed as interpretations in the report):
     `done` or `skipped` and every done run's latest facts are a clean exit 0 — a PR body
     never describes a red verification as passed.
   * "가정" = the analysis.md Assumptions list (§7.4: assumptions and decisions to review).
-  * changed paths = the `changed_files` of the latest facts of the LAST step (procedure
-    order) that has facts — the cumulative recorded-base range (§7.12 S5).
+  * changed paths = the `changed_files` of the latest facts of the LAST done step (procedure
+    order) that has facts — the cumulative recorded-base range (§7.12 S5). Not done = an op a
+    return set back to pending (a PR update, E31): its facts are the round before's.
   * flaky = any attempt of a run step whose main run was red and the same-tree rerun green
     (I8) — so `facts_by_step` values may be one facts dict or the list of every attempt.
   * refused writes (I11) = `permission_denials` of role sessions for Write / Edit /
@@ -154,8 +155,19 @@ def _check_finished(proc, state, facts_by_step):
         raise PrBodyError("no PR body for an unfinished or red procedure: " + "; ".join(problems))
 
 
-def _changed_paths(proc, facts_by_step):
+def _done_ids(state):
+    """Ids of the steps state.json shows done. A step that is not done (a PR update: the ops the return set
+    back to pending) keeps the facts of the round before — they are not the change this body describes."""
+    if not isinstance(state, dict):
+        return None
+    return {s.get("id") for s in state.get("steps") or [] if s.get("status") == codes.StepStatus.DONE.value}
+
+
+def _changed_paths(proc, facts_by_step, state=None):
+    done = _done_ids(state)
     for st in reversed(proc.steps):
+        if done is not None and st.id not in done:
+            continue
         f = _latest(facts_by_step.get(st.id))
         if f is not None:
             out = set()
@@ -417,11 +429,17 @@ def _repro_lines(proc, facts_by_step):
             f"| 기록 base `test` (녹색이어야 함) | {_exit(run.get('base_run'))} |"]
     if run.get("base_rerun"):
         rows.append(f"| 기록 base `test` 2회 (1회가 녹색이 아니어서 같은 트리에서 다시) | {_exit(run['base_rerun'])} |")
+    tgt = ev.get("targeted")
+    if isinstance(tgt, dict) and tgt.get("command"):
+        rows.append(f"| `test` 대신 재현 파일만 실행 ({_cell(tgt.get('source') or '?')}) | `{_cell(tgt['command'])}` |")
     for t in proc.steps:
         if t.kind == codes.StepKind.RUN.value and t.name == "test":
             tf = _latest(facts_by_step.get(t.id))
             head = ((tf or {}).get("end_head") or "")[:12]
             rows.append(f"| 최종 `{t.id}` (수정 뒤 HEAD `{head}`) | {_exit((tf or {}).get('run'))} |")
+            rc = ((tf or {}).get("run") or {}).get("repro_check")
+            if isinstance(rc, dict):
+                rows.append(f"| 최종 `{t.id}` 뒤 재현 파일만 (녹색이어야 함) | {_exit(rc)} |")
     return rows
 
 
@@ -446,11 +464,63 @@ def _irreversible_lines(state):
         tail = ""
         if d.get("level") == L.HUMAN_DECISION.value:
             a = approved.get(key)
-            tail = f" — 사람 승인 {a.get('at')}" if a else " — 사람 승인 기록 없음"
+            if a and a.get("who") == "engine":            # 1.0.4: not asked (the human's work after the merge)
+                tail = " — 묻지 않음: " + (NOT_ASKED.get(a.get("why")) or "엔진 승인")
+                if a.get("why") == "in-repo-deletion":    # 1.0.4 (#1946): the scale of the deletion
+                    n = d.get("deleted_files")
+                    tail += (f" — {n:,}개 파일" if isinstance(n, int) else "") + \
+                        f" `{_one_line(d.get('where') or '?')}`"
+            else:
+                tail = f" — 사람 승인 {a.get('at')}" if a else " — 사람 승인 기록 없음"
         lines.append(f"- 되돌리기 어려운 변경 ({d.get('category')}, {d.get('level')}): {what} ({d.get('step')}){tail}")
     for cat, (default, level) in lowered.items():
         lines.append(f"- 저장소 설정이 기본보다 낮춘 수준: {cat} 기본 {default} → {level}")
     return lines
+
+
+NOT_ASKED = {"human-after-merge": "머지 뒤 사람이 하는 작업(역할 표시)",
+             "same-target": "사람이 continue 로 답한 항목과 같은 대상",
+             "in-repo-deletion": "이 브랜치가 저장소 안에서 지운 파일(git revert 로 되돌릴 수 있음)"}
+
+
+def outside_check_lines(state):
+    """1.0.4 (D1): the acceptance criteria a role could not prove because only a registered check a person runs
+    outside the engine proves them (state.outside_checks) — one checkbox each: the AC ids, what, the command, the
+    role's note and step. [] when none."""
+    out = []
+    for o in state.get("outside_checks") or []:
+        if not isinstance(o, dict) or not o.get("acs"):
+            continue
+        acs = ", ".join(f"AC #{a}" for a in o["acs"])
+        note = _one_line(o.get("note") or "")
+        out.append(f"- [ ] {acs} — {_one_line(o.get('what') or o.get('check') or '?')} (`{o.get('check')}`): "
+                   f"`{_one_line(o.get('cmd') or '').replace('`', chr(39))}`" + (f" — {note}" if note else "")
+                   + f" ({o.get('step')})")
+    return out
+
+
+def human_work_lines(state):
+    """1.0.4 (word_app #2039): the irreversible items a person does by hand after the merge — a role code the role
+    marked `human-after-merge`, or one the engine did not ask again because a human already answered continue for
+    the same target. One line each: where, the role's note, code and step. [] when none."""
+    irr = state.get("irreversible") or {}
+    why = {(a.get("category"), a.get("code")): a.get("why") for a in irr.get("approved") or []
+           if isinstance(a, dict) and a.get("who") == "engine"}
+    out, seen = [], set()
+    for d in irr.get("detected") or []:
+        if not isinstance(d, dict) or d.get("source") != "role-code":
+            continue
+        w = why.get((d.get("category"), d.get("code")))
+        if w == "in-repo-deletion" or (d.get("by") != "human-after-merge" and w is None):
+            continue                                       # an in-repo deletion is this branch's change
+        key = (d.get("category"), d.get("code"))
+        if key in seen:
+            continue
+        seen.add(key)
+        tail = " — 사람이 앞서 continue 로 답한 항목과 같은 대상" if w == "same-target" else ""
+        out.append(f"- [ ] `{_one_line(d.get('where') or '?')}` — {_one_line(d.get('note') or '')} "
+                   f"(`{d.get('code')}`, {d.get('step')}){tail}")
+    return out
 
 
 def _fix_lines(state, results_by_step, proc):
@@ -473,14 +543,25 @@ def _fix_lines(state, results_by_step, proc):
     return out
 
 
-def _golden_rows(proc, facts_by_step):
-    """[P2] V14 (E33): the baseline-image ledger of the LAST step with facts (cumulative from base,
-    engine-made) — the same "last facts" rule as the changed paths."""
-    for st in reversed(proc.steps):
+def _golden_rows(proc, facts_by_step, state=None):
+    """[P2] V14 (E33): the baseline-image ledger (cumulative from base, engine-made) of the latest facts that
+    carry one. Only a role attempt's facts have `golden` (facts.finish_facts); the steps after the last role
+    step (runs, the done-gate, the ops) carry none, so "the last step with facts" would always give no rows.
+    Latest = the latest `ended_at` among the done steps' latest facts, procedure order breaking a tie."""
+    done = _done_ids(state)
+    best = None
+    for i, st in enumerate(proc.steps):
+        if done is not None and st.id not in done:
+            continue
         f = _latest(facts_by_step.get(st.id))
-        if f is not None:
-            return [g for g in f.get("golden") or [] if isinstance(g, dict)]
-    return []
+        if f is None or not isinstance(f.get("golden"), list):
+            continue
+        key = (str(f.get("ended_at") or ""), i)
+        if best is None or key >= best[0]:
+            best = (key, f)
+    if best is None:
+        return []
+    return [g for g in best[1]["golden"] if isinstance(g, dict)]
 
 
 def summary_stage3_lines(state, security_count=0):
@@ -765,7 +846,7 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
             raise PrBodyError("the Manual Test Checklist (qa output) is missing or empty")
     # stage 3: a template without a qa step (safety-net) has no checklist to insert
     _check_finished(proc, state, facts_by_step)
-    changed = _changed_paths(proc, facts_by_step)
+    changed = _changed_paths(proc, facts_by_step, state)
 
     # 6. out-of-scope discoveries (computed first: stage 3 also lists security follow-ups in 2)
     found, included, seen = [], [], set()
@@ -854,7 +935,7 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                 if d.get("tool_name") in DENIED_WRITE_TOOLS:
                     path = (d.get("tool_input") or {}).get("file_path") or (d.get("tool_input") or {}).get("path") or "?"
                     review.append(f"- 거절된 쓰기 ({st.id} 시도 {f.get('attempt')}): {d['tool_name']} `{path}`")
-    golden = _golden_rows(proc, facts_by_step) if s3 is not None else []
+    golden = _golden_rows(proc, facts_by_step, state) if s3 is not None else []
     for g in golden:
         if g.get("row") == codes.GoldenRow.CONFIG.value:     # [P2] E33: a comparison-config change is a decision
             review.append(f"- 비교 설정 변경 (C): `{_one_line(g.get('path') or '?')}` — 완화인지는 `test-change-review`가 봅니다")
@@ -891,6 +972,18 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
             verdict = "통과 (엔진 판정 — 조건 충족)"       # stage-3 interpretation 7: exit_code = the condition
         scope.append(f"| `{st.id}` | `{st.name}` | {verdict} | {s.get('latest_attempt')} | `{head}` |")
     add(P_SCOPE, _section("검증 범위", scope))
+
+    if s3 is not None:
+        work = human_work_lines(state)
+        if work:
+            add(P_HUMAN, _section("머지 뒤 사람이 할 작업", ["역할이 알린 되돌리기 어려운 작업 중 이 브랜치가 하지 않고 "
+                                                       "머지 뒤 사람이 하는 것입니다. 엔진은 이것 때문에 멈추지 않았습니다.", ""]
+                                  + work))
+        outside = outside_check_lines(state)
+        if outside:
+            add(P_OUTSIDE, _section("엔진 밖에서 사람이 확인할 것", [
+                "저장소 설정(`outside_checks`)에 사람이 등록한 확인입니다. 샌드박스에서 돌릴 수 없어 엔진은 증거 없이 "
+                "멈추지 않고 여기에 남겼습니다. 명령을 돌려 확인해 주세요.", ""] + outside))
 
     # 4. not checked locally
     local = cfg.not_checked_locally()
@@ -972,12 +1065,16 @@ P_AC, P_DEFERRED, P_MAP, P_REVIEW, P_SCOPE, P_LOCAL, P_CHECKLIST = (
 P_FOUND, P_INCLUDED, P_VERDICTS, P_DECISIONS, P_FOLLOWUPS, P_DISMISSED = (
     "found", "included", "verdicts", "decisions", "followups", "dismissed")
 P_GOLDEN, P_MUTATIONS, P_REPRO, P_CANDIDATE, P_WARNINGS = ("golden", "mutations", "repro", "candidate", "warnings")
+P_HUMAN = "human-work"                                   # 1.0.4: the irreversible work a person does after the merge
+P_OUTSIDE = "outside-checks"                             # 1.0.4 (D1): the checks a person runs outside the engine
 CHECKLIST_HEADING = "**Manual Test Checklist**"
 STAGE4_CHECKLIST_HEADING = "**사람이 확인할 것 (Manual Test Checklist)**"
 STAGE4_SUMMARY_HEADING = "**무엇을 바꿨나**"
 STAGE4_FOLD_HEADING = "**근거와 기록** — 아래 항목은 접혀 있습니다. 제목을 누르면 펼쳐집니다."
-STAGE4_TOP = (P_REVIEW, P_DEFERRED, P_FOUND, P_FOLLOWUPS, P_INCLUDED)
-"""Open below the summary and the checklist: assumptions and decisions to review, deferred requirements, the
+STAGE4_TOP = (P_HUMAN, P_OUTSIDE, P_REVIEW, P_DEFERRED, P_FOUND, P_FOLLOWUPS, P_INCLUDED)
+"""Open below the summary and the checklist: the work a person does after the merge (1.0.4), the checks a person
+runs outside the engine (1.0.4 D1), assumptions and
+decisions to review, deferred requirements, the
 out-of-scope findings, the follow-up Issues split off from them (Q11, 2026-11-28: the engine files every recommended
 follow-up without asking, so the numbers it made — and the existing Issues it commented on — are read, not folded)
 and the out-of-scope fixes this PR carries."""

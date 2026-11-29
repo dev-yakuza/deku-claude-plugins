@@ -541,6 +541,22 @@ def is_start_only(procedure):
     return procedure.origin.get("template") == START_TEMPLATE
 
 
+def start_part(procedure, n_start):
+    """1.0.4 (L22 relaxed, user decision): the start-only view of a procedure that already follows a template —
+    its first `n_start` steps (the start procedure, plan gate included), origin back to the start, the same
+    revision. attach_plan on it writes the next revision with ANOTHER template: the start steps stay, the old
+    template's steps are replaced (their commits stay on the branch). ProcedureError when the procedure does
+    not begin with `n_start` start steps."""
+    raw = procedure.to_json()
+    if is_start_only(procedure) or not 0 < n_start < len(raw["steps"]):
+        raise ProcedureError([f"no template part after {n_start} start step(s) to replace"])
+    raw["steps"] = raw["steps"][:n_start]
+    start = raw["origin"]["start"]
+    raw["origin"] = {"template": START_TEMPLATE, "version": start, "start": start}
+    raw.pop("new_template_candidate", None)
+    return Procedure(raw)
+
+
 def attach_template(procedure, template, commands, stage=2):
     """Stage ≥ 2 (D1): the plan answer's revision — the start-only `procedure` + `template`
     steps (`{issue}` substituted), revision + 1, origin = the template's name / version.

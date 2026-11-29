@@ -63,12 +63,54 @@ class SafetyNet(unittest.TestCase):
                 a = self.parse(net, type=ty)
                 self.assertEqual(len(acparse.check_analysis(a, stage=3)), 1, (ty, net))
                 self.assertEqual(acparse.check_analysis(a, stage=2), [])
-            self.assertEqual(acparse.check_analysis(self.parse("none", type=ty), stage=3), [])
+            self.assertEqual(acparse.check_analysis(self.parse("none", type=ty), stage=3),
+                             [] if ty in ("feature", "bug") else
+                             [f"type: {ty} has no procedure template — " + acparse.TYPE_WITHOUT_TEMPLATE_HINT])
+            self.assertEqual(acparse.check_analysis(self.parse("none", type=ty), stage=2), [])
         self.assertEqual(acparse.check_analysis(self.parse("only", type="refactor"), stage=3), [])
+
+    def test_a_type_without_a_template_is_refused_from_stage_3(self):
+        """1.0.4 (jli #233: analyze wrote type: chore, the plan-gate had no template to offer)."""
+        for ty, net in (("feature", "none"), ("bug", "none"), ("refactor", "none"), ("refactor", "with-refactor"),
+                        ("refactor", "only")):
+            self.assertEqual(acparse.check_analysis(self.parse(net, type=ty), stage=3), [], (ty, net))
+        for ty in ("docs", "chore"):
+            got = acparse.check_analysis(self.parse("none", type=ty), stage=3)
+            self.assertEqual(len(got), 1)
+            self.assertIn("type: feature", got[0])
+            self.assertIn("type: refactor", got[0])
 
     def test_fields_by_stage(self):
         self.assertEqual(acparse.machine_fields(2), acparse.MACHINE_FIELDS)
         self.assertEqual(acparse.machine_fields(3)[-1], "safety_net")
+
+
+class RiskScope(unittest.TestCase):
+    """1.0.4 (audit C): the optional stage-3 field `risk_scope` — absent is None, a bad value fails (fail-closed)."""
+
+    def parse(self, value, stage=3):
+        fields = {"risk": "high", "safety_net": "none"}
+        if value is not None:
+            fields["risk_scope"] = value
+        return acparse.parse_analysis(analysis("- AC #1: a", fields), stage=stage)
+
+    def test_values(self):
+        self.assertIsNone(self.parse(None)["risk_scope"])
+        for written in ("human-after-merge", "**human-after-merge**", "`human-after-merge`",
+                        "human-after-merge — the server DB rows", "HUMAN-AFTER-MERGE (console)"):
+            with self.subTest(written=written):
+                self.assertEqual(self.parse(written)["risk_scope"], "human-after-merge")
+                self.assertEqual(self.parse(written)["risk"], "high", "risk_scope is not read as risk")
+        for bad in ("", "human", "after-merge", "engine", "low"):
+            with self.subTest(bad=bad), self.assertRaises(AcError):
+                self.parse(bad)
+
+    def test_earlier_stages_do_not_read_it(self):
+        text = analysis("- AC #1: a", {"risk": "high", "risk_scope": "nonsense"})
+        self.assertIsNone(acparse.parse_analysis(text, stage=2)["risk_scope"])
+        self.assertEqual(acparse.machine_field(analysis("- AC #1: a", {"risk_scope": "human-after-merge"}), "risk_scope"),
+                         "human-after-merge")
+        self.assertNotIn("risk_scope", acparse.machine_fields(3), "optional: never a missing field")
 
 
 class Deferred(unittest.TestCase):

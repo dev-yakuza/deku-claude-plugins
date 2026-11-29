@@ -67,7 +67,8 @@ class SprintUnits:
     base_check(BaseCheckRequest) → BaseCheckResult            (basecheck.check)
     tracker       the sprinttracker module (read, write_marker, merge_settings, issue_facts, dep_facts, remote_state,
                   default_branch, base_red_comment)
-    git           the gitops functions of VA3 (main_context, fetch_branches, control_changes, blob, is_regular_mode)
+    git           the gitops functions of VA3 (main_context, fetch_branches, control_changes, blob, is_regular_mode;
+                  1.0.4: changed_between, local_branch_sha)
     self_check()  → (ok, message): srt + gate hook once before the first member (D3)
     now() / sleep(seconds)"""
 
@@ -525,6 +526,8 @@ class _Run:
             except (github.GhError, *UNREADABLE) as e:
                 self.warn(f"#{issue}: dependency #{dep}: {type(e).__name__}: {e}")
                 return self.blocked(row, B.BASE_UNRESOLVED, dep)
+            if verdict.block == B.DEP_STOPPED.value and self.stopped_without_change(issue, dep):
+                verdict = sprintdag.DepVerdict(codes.DepBase.DEFAULT.value)                # 1.0.4 (jli #222 → #226)
             if verdict.block is not None:
                 root = self.rows[dep]["cause"] if verdict.block == B.UPSTREAM.value else None
                 return self.blocked(row, verdict.block, root or dep)
@@ -542,6 +545,40 @@ class _Run:
                 return True
             extra = {"resumed": False, "rerun": False}
         return self.run_member(row, paths, argv, extra)
+
+    def stopped_without_change(self, issue, dep):
+        """1.0.4 (jli #222 → #226): True when the dependency `dep` stopped (its state.json has a stop and no engine
+        holds its lock) and its branch holds no change outside its own docs/specs/<dep>/ — nothing for `issue` to
+        build on (an Issue already settled, a close-as-decided candidate, a reproduction that could not run): `issue`
+        starts on the default branch instead of waiting. A dependency that left any other change (a commit of code
+        or a test), or whose change cannot be read, keeps it waiting (dep-stopped, as before).
+
+        The change is read up to the tip of the dependency's branch (state.branch), not last_head: last_head is the
+        HEAD the stopping attempt STARTED on, so a commit that attempt made before it stopped (transform committed
+        code, then blocked) would not be seen. No such branch → waiting."""
+        state = self.state(dep)
+        stop = (state or {}).get("stop")
+        if not stop or lifecycle.lock_holder(self.paths(dep)) is not None:
+            return False
+        base = state.get("effective_base") or state.get("base_sha")
+        branch = state.get("branch")
+        if not (isinstance(base, str) and isinstance(branch, str)):
+            return False
+        try:
+            head = self.u.git.local_branch_sha(self.ctx, branch)
+            if head is None:
+                raise gitops.GitError(f"no branch {branch}")
+            changed = sorted(self.u.git.changed_between(self.ctx, base, head))
+        except (gitops.GitError, ValueError) as e:
+            self.warn(f"#{issue}: dependency #{dep}: its change is not readable ({e}) — waiting for it")
+            return False
+        own = pathsmod.specs_dir(dep) + "/"
+        others = [p for p in changed if not p.startswith(own)]
+        if others:
+            return False
+        self.warn(f"#{issue}: dependency #{dep} stopped ({stop.get('reason')}) without a change outside {own} — "
+                  f"#{issue} starts on {self.default_branch} instead of waiting for it")
+        return True
 
     def quota_waits(self):
         """§2.5: the whole account waits — no new member before the reset (or, unknown, in this run)."""

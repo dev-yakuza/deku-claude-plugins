@@ -201,7 +201,13 @@ class FakeClaude(unittest.TestCase):
                 self.assertIn(meta["expect"], leader_expects if kind == "leader" else role_expects)
                 self.assertTrue(os.path.isfile(os.path.join(d, body["stream"])), body["stream"])
                 ex = json.loads(read(os.path.join(fakes.FIXTURES, "contracts", meta["example"] + ".example.json")))
-                S.validate(body["structured_output"], S.fill_enums(S.load_schema(meta["example"]), ex["fill"]))
+                fill = dict(ex["fill"])
+                if "{outside_checks}" in fill:
+                    # 1.0.4 D1 (4c60041): the contract example registers an outside check; these scenarios replay
+                    # in repositories that register none (test_results, test_stage3_ownership), whose result schema
+                    # has no `outside_checks` property at all (the empty fill drops it)
+                    fill["{outside_checks}"] = []
+                S.validate(body["structured_output"], S.fill_enums(S.load_schema(meta["example"]), fill))
                 seen.add(meta["example"])
         self.assertEqual(seen, {"result-work-s3", "result-review-s3"} | (
             set(codes.STAGE3_LEADER_ANSWER_SCHEMAS.values()) - set(codes.LEADER_ANSWER_SCHEMAS.values())))

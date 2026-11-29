@@ -69,6 +69,33 @@ class Locks(unittest.TestCase):
         self.assertEqual(cm.exception.pid, p.pid)
         self.assertEqual(lifecycle.lock_holder(self.paths)["pid"], p.pid)
 
+    def test_the_start_time_does_not_follow_the_system_time_zone(self):
+        # audit B: `ps` without TZ printed the system time zone — a time zone change while an engine ran made
+        # its live lock look dead (another engine took the Issue). The lock's start time is printed in UTC.
+        p, st = self.sleeper()
+        env = {"PATH": "/bin:/usr/bin", "LC_ALL": "C", "LANG": "C"}
+        for tz in ("UTC0", "Asia/Tokyo", "America/New_York"):
+            out = subprocess.run(["ps", "-o", "lstart=", "-p", str(p.pid)], capture_output=True, text=True,
+                                 env=dict(env, TZ=tz)).stdout
+            if tz == "UTC0":
+                self.assertEqual(st, " ".join(out.split()))
+            else:
+                self.assertNotEqual(st, " ".join(out.split()), f"{tz} prints another string — the zone matters")
+        self.plant(self.paths.lock, p.pid, st)
+        with self.assertRaises(lifecycle.LockHeld):
+            lifecycle.acquire_lock(self.paths)
+
+    def test_a_lock_an_older_engine_wrote_in_the_system_time_zone_is_still_alive(self):
+        # after an update the new engine must not take a live older engine's Issue
+        p, _ = self.sleeper()
+        legacy = lifecycle.process_start(p.pid, None)
+        self.assertIsNotNone(legacy)
+        self.assertTrue(lifecycle.is_alive(p.pid, legacy))
+        self.plant(self.paths.lock, p.pid, legacy)
+        with self.assertRaises(lifecycle.LockHeld):
+            lifecycle.acquire_lock(self.paths)
+        self.assertFalse(lifecycle.is_alive(p.pid, "Mon Jan  1 00:00:00 2024"))
+
     def test_s8_dead_pid_lock_is_released(self):
         self.plant(self.paths.lock, _dead_pid(), "Mon Jan  1 00:00:00 2024")
         info = lifecycle.acquire_lock(self.paths)

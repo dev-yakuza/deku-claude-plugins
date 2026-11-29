@@ -158,6 +158,37 @@ r="$(tool check-names "$N")"; rc=$?
 same "an untagged old name and an old path fail, a tagged line passes" \
   "$rc $(echo "$r" | grep -c '^bad.md:1:\|^skills/gld''x/y.md:0:') $(echo "$r" | grep -c '^tagged.py')" "1 2 0"
 
+echo "== check-excluded"
+X="$T/excl"; mkdir -p "$X/.claude-plugin" "$X/skills/gld/engine/tests" "$X/skills/gld/engine/tools/out/r"
+cp "$P/.claude-plugin/plugin.json" "$X/.claude-plugin/"
+printf 'left out\n' > "$X/skills/gld/engine/tools/out/r/x.txt"
+cat > "$X/skills/gld/engine/tests/test_ok.py" <<'PY'
+import os, unittest
+E = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+@unittest.skipUnless(os.path.isdir(os.path.join(E, "tools", "out")), "records left out of a release")
+class Guarded(unittest.TestCase):
+    def test_reads(self):
+        open(os.path.join(E, "tools", "out", "r", "x.txt")).read()
+class Plain(unittest.TestCase):
+    def test_docs(self):
+        self.assertTrue("tools/output is another word")
+PY
+printf '# tools/out in a markdown file is no script\n' > "$X/skills/gld/engine/notes.md"
+tool check-excluded "$X" >/dev/null && ok "a guarded reference, a look-alike name and a document pass" \
+  || bad "check-excluded on a guarded tree" "$(tool check-excluded "$X")"
+cat > "$X/skills/gld/engine/tests/test_bad.py" <<'PY'
+import os, unittest
+E = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+class Leans(unittest.TestCase):
+    @unittest.skipUnless(os.path.isdir(E), "a guard that names another folder")
+    def test_reads(self):
+        open(os.path.join(E, "tools", "decisions", "r.json")).read()
+PY
+printf '#!/bin/sh\ncat "$1/skills/gld/engine/tools/out/r/x.txt"\n' > "$X/skills/gld/run"
+r="$(tool check-excluded "$X")"; rc=$?
+same "an unguarded test reference and a script without suffix fail" \
+  "$rc $(echo "$r" | grep -c '^skills/gld/engine/tests/test_bad.py:6:\|^skills/gld/run:2:')" "1 2"
+
 echo
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

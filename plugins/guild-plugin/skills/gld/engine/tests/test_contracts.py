@@ -592,7 +592,8 @@ class Stage3Tables(unittest.TestCase):
                          ["plan-gate", "blocked", "not-reproduced"])                  # K8-3, readiness E4 (a human's)
         self.assertNotIn("close-as-decided", codes.STAGE2_ALLOWED_ANSWERS["blocked"])
         self.assertEqual(set(t) - set(codes.STAGE2_ALLOWED_ANSWERS),
-                         {"step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced"})
+                         {"step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced",
+                          "issue-closed"})
         self.assertNotIn("replan", t["done-gate"])                                            # E34
         self.assertEqual([s for s, r in t.items() if "skip" in r], ["step-removal-request"])   # E13
         self.assertEqual([s for s, r in t.items() if "approve" in r], ["done-gate"], "§6.3")
@@ -805,9 +806,9 @@ class Stage4Tables(unittest.TestCase):
         self.assertIs(codes.leader_answer_schemas(4), codes.STAGE3_LEADER_ANSWER_SCHEMAS)
         self.assertIs(codes.result_schemas(4), codes.STAGE3_RESULT_SCHEMAS)
         self.assertEqual(codes.stage_ops(4), codes.STAGE3_OPS)
-        self.assertEqual(len(codes.StopReason.values()), 31,
-                         "no new stop reason but readiness E4's not-reproduced and readiness T1's three; "
-                         "init-mismatch removed (FC decision D)")
+        self.assertEqual(len(codes.StopReason.values()), 32,
+                         "no new stop reason but readiness E4's not-reproduced, readiness T1's three and 1.0.4's "
+                         "issue-closed (D4); init-mismatch removed (FC decision D)")
         self.assertNotIn("init-mismatch", codes.StopReason.values())
         t1 = ("unsupported-epic", "open-closing-pr", "done-unconfirmed")
         for reason in t1:              # T1: start refusals of stage >= 4 — never a leader situation, never answered
@@ -1128,7 +1129,8 @@ class RenderFixtures(unittest.TestCase):
             fx = self.fx(name)
             st, inp = fx["expected"]["settings"], fx["input"]
             with self.subTest(name=name):
-                self.assertEqual(set(st), {"permissions", "sandbox", "hooks"})
+                self.assertEqual(set(st), {"permissions", "sandbox", "hooks", "attribution"})
+                self.assertEqual(st["attribution"], {"commit": "", "pr": ""})       # 1.0.4: no Co-authored-by
                 for k, v in defaults.SANDBOX_FIXED.items():
                     self.assertEqual(st["sandbox"][k], v, k)
                 self.assertEqual(set(st["sandbox"]["filesystem"]), {"denyRead", "allowRead", "allowWrite", "denyWrite"})

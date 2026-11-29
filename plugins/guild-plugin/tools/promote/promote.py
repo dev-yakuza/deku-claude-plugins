@@ -15,6 +15,9 @@ Usage (standard library only; `python3 -I`):
   promote.py check-version [PLUGIN_DIR] [--marketplace FILE]   the version rule of a development or a released tree
   promote.py check-names [PLUGIN_DIR]                 no name of the retired development channel outside an
                                                       `old-channel:` line
+  promote.py check-excluded [PLUGIN_DIR]              no shipped script leans on a folder build leaves out (outside a
+                                                      skip guard that names it) — so the release copy needs no
+                                                      separate engine run
   promote.py next-dev [PLUGIN_DIR] [--marketplace FILE] [--minor|--patch|--n]   the development version after a release
 Exit: 0 ok · 1 a check failed · 2 usage / refused.
 
@@ -380,6 +383,74 @@ def check_names(root):
     return bad
 
 
+# Nothing a released tree runs may lean on what build leaves out (EXCLUDE_DIRS) — then the development tree's green
+# tests say the release copy is green too, without running the engine suite again in it. A shipped script (.py,
+# .sh, or a file starting with #!) may name a left-out folder only (a) inside a test class or function whose
+# unittest.skipUnless / skipIf guard names a left-out folder too (it is skipped in the release copy), or (b) in a
+# file below, which names the folders without needing them.
+EXCLUDED_REF_OK = {
+    "tools/promote/promote.py": "the tool that leaves them out",
+    "tests/promote_test.sh": "a synthetic tree's records — build must leave them out",
+    "tests/release_tree_test.sh": "sees that the release copy has no tools/out",
+    "skills/gld/engine/tools/convert_config.py": "its default --out and the decisions file it is told to read (help, docs)",
+    "skills/gld/engine/tests/test_sprint_cli.py": "an allow-list of paths a whole-tree scan may find the flag in",
+}
+
+
+def _excluded_patterns():
+    pats = []
+    for d in EXCLUDE_DIRS:
+        parent, name = d.rstrip("/").split("/")[-2:]
+        pats.append(re.compile(re.escape(f"{parent}/{name}") + r"(?![\w.-])"))
+        pats.append(re.compile(r"""["']""" + re.escape(parent) + r"""["']\s*,\s*["']""" + re.escape(name) + r"""["']"""))
+    return pats
+
+
+def _guarded_lines(text, pats):
+    """Line ranges of the classes / functions of Python `text` that a skipUnless / skipIf naming a left-out folder
+    guards (None when the text does not parse)."""
+    import ast
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    ranges = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for dec in node.decorator_list:
+            f = dec.func if isinstance(dec, ast.Call) else None
+            fname = getattr(f, "attr", None) or getattr(f, "id", None)
+            if fname in ("skipUnless", "skipIf") and any(p.search(ast.get_source_segment(text, dec) or "") for p in pats):
+                ranges.append((min([node.lineno] + [d.lineno for d in node.decorator_list]), node.end_lineno))
+    return ranges
+
+
+def _is_script(rel, data):
+    return rel.endswith((".py", ".sh")) or data.startswith(b"#!")
+
+
+def check_excluded(root):
+    """[(rel, line no, text)] of shipped script lines that name a folder build leaves out, unguarded."""
+    root = os.path.realpath(root)
+    pats = _excluded_patterns()
+    bad = []
+    for rel in tree_files(root):
+        if _excluded(rel) or rel in EXCLUDED_REF_OK:
+            continue
+        data, text = _read(os.path.join(root, rel))
+        if text is None or not _is_script(rel, data):
+            continue
+        hits = [(i, ln) for i, ln in enumerate(text.splitlines(), 1) if any(p.search(ln) for p in pats)]
+        if not hits:
+            continue
+        ranges = _guarded_lines(text, pats) if rel.endswith(".py") else []
+        for i, ln in hits:
+            if not any(a <= i <= b for a, b in ranges or ()):
+                bad.append((rel, i, ln.strip()[:160]))
+    return bad
+
+
 def next_dev(root, marketplace=None, step="minor"):
     """The development version after a release (step minor: X.(Y+1).0-dev.1, patch: X.Y.(Z+1)-dev.1) or during
     development (n: X.Y.Z-dev.(N+1)) — plugin.json and the repository's marketplace entry, together."""
@@ -442,6 +513,8 @@ def main(argv=None):
     v.add_argument("--marketplace")
     n = sub.add_parser("check-names")
     n.add_argument("root", nargs="?", default=PLUGIN_ROOT)
+    x = sub.add_parser("check-excluded")
+    x.add_argument("root", nargs="?", default=PLUGIN_ROOT)
     d = sub.add_parser("next-dev")
     d.add_argument("root", nargs="?", default=PLUGIN_ROOT)
     d.add_argument("--marketplace", help="default: the repository's .claude-plugin/marketplace.json")
@@ -486,6 +559,13 @@ def main(argv=None):
                 print(f"{rel}:{i}: names the retired development channel — rename it or tag the line "
                       f"`old-channel: <why>`\n    {text}")
             print(f"check-names: {len(bad)} problem(s)")
+            return 1 if bad else 0
+        if a.cmd == "check-excluded":
+            bad = check_excluded(a.root)
+            for rel, i, text in bad:
+                print(f"{rel}:{i}: names a folder build leaves out ({', '.join(EXCLUDE_DIRS)}) outside a skipUnless / "
+                      f"skipIf that names it — the release copy would fail here\n    {text}")
+            print(f"check-excluded: {len(bad)} problem(s)")
             return 1 if bad else 0
         if a.cmd == "next-dev":
             mk = a.marketplace if a.marketplace is not None else _repo_marketplace(a.root)

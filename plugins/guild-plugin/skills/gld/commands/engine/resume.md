@@ -40,7 +40,8 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
    keeps its red reproduction") says — the engine never concludes "already fixed"; the human does. Exit 4 → the answer was refused (nothing changed): show the line and ask
    again. Exit 3 → locked. Exit 0 → continue with `commands/engine/dev.md` section 2 (wait).
 
-`--allow-test-change` (stage 4, with `--answer rerun --step STEP` and `--note-file`; one per file) is a
+`--allow-test-change` (stage 4, with `--answer rerun --step STEP` — or with `--answer plan` / `--answer replan`
+and no `--step` — and `--note-file`; one per file) is a
 human's permission to change a base test file — `commands/engine/dev.md` section 3 says when. **Write the
 file names in the note** (with why each may change): the developer of the rerun learns them from the note's
 `leader-decision.md` only — the list itself goes to the engine's checks and the PR, not to the session. A member

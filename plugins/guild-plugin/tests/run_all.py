@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Every guild-plugin test at once — the engine unittest suite in shards (unit_shards.py) beside the shell tests
+tests/*_test.sh — the same tests and checks as `engine_test.sh` + each shell test in a row, in less wall time.
+
+Usage: bash tests/run_all.sh [--shards N] [-j J] [--only engine|shell] [--times FILE] [--save-times] [--keep]
+  --shards N    engine shards (default: the CPU count less a third, at least 4 — see DEFAULT_SHARDS)
+  -j J          jobs at the same time (default: the CPU count)
+  --only        only the engine shards or only the shell tests
+  --times FILE  measured seconds to balance by (default tests/test_times.json)
+  --save-times  write this run's seconds back into tests/test_times.json (after a green run)
+  --keep        keep the work folder (logs, results) after a green run too (it is always kept after a red one)
+
+Each job gets its own folder (WORK/<job>/): TMPDIR there, GLD_ENGINE_HOME there (with `srt` linked to the real
+engine home's srt, read only, so the tests that run the real sandbox still find it) — no two jobs share a temp file,
+an engine home or its heavy-run lock, and none touches the real ~/.gld. HOME stays (git and the tests read it).
+PATH gets WORK/bin (only `python3`) and WORK/gitprefix/bin (only `git`) first → the binaries those names resolve
+to anyway (fast_bin).
+Exit 0 only when every job passed and the engine shards ran exactly the tests the serial discover finds.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(HERE)                                   # plugins/guild-plugin
+SHARDS = os.path.join(HERE, "unit_shards.py")
+TIMES = os.path.join(HERE, "test_times.json")
+PY = [sys.executable, "-I", "-B"]
+CPUS = os.cpu_count() or 4
+DEFAULT_SHARDS = max(4, CPUS - CPUS // 3)
+
+
+def shell_tests():
+    return sorted(f for f in os.listdir(HERE) if f.endswith("_test.sh") and f != "engine_test.sh")
+
+
+def real_srt_home():
+    eh = os.environ.get("GLD_ENGINE_HOME") or os.path.join(os.path.expanduser("~"), ".gld")
+    d = os.path.join(os.path.expanduser(eh), "srt")
+    return d if os.path.isdir(d) else None
+
+
+def _out(argv):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def _init_listing(git, where, env):
+    """What `git init` makes (paths and file bytes under .git, minus the random parts) — to compare two gits."""
+    os.makedirs(where)
+    if subprocess.run([git, "init", "-q", where], capture_output=True, env=env).returncode != 0:
+        return None
+    out = []
+    for d, dirs, files in os.walk(os.path.join(where, ".git")):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            rel = os.path.relpath(p, where)
+            with open(p, "rb") as fh:
+                out.append((rel, fh.read() if rel != os.path.join(".git", "index") else b""))
+    return out
+
+
+def _git_prefix(work, real):
+    """WORK/gitprefix: bin/ holding only `git` → the real git, every other entry of the real prefix linked as is.
+    git finds its templates, exec path and system config from the folder it was started from (RUNTIME_PREFIX), so
+    a bare link elsewhere would make `git init` without hooks; through this prefix it finds the real ones."""
+    prefix = os.path.dirname(os.path.dirname(real))                      # …/usr of …/usr/bin/git
+    root = os.path.join(work, "gitprefix")
+    os.makedirs(os.path.join(root, "bin"))
+    os.symlink(real, os.path.join(root, "bin", "git"))
+    for entry in os.listdir(prefix):
+        if entry != "bin":
+            os.symlink(os.path.join(prefix, entry), os.path.join(root, entry))
+    return os.path.join(root, "bin")
+
+
+def fast_bin(work):
+    """PATH folders putting the programs `python3` and `git` really run first — the same binaries the tests would
+    get, without a launcher shim in between. Measured on the development Mac: the pyenv shim costs ~125 ms per
+    python3 start (the interpreter itself ~25 ms), /usr/bin/git (the xcrun shim) ~16 ms per call against ~8 ms
+    for the git it runs; one engine run starts python3 ~13 000 and git ~130 000 times (and an endpoint agent
+    inspects every start). git is used only when it reports the same --version and `git init` makes byte for
+    byte the same .git as through the shim; else PATH is left as it is for that program.
+    Returns ([folders], {name: target})."""
+    links, folders = {}, []
+    if shutil.which("python3"):
+        exe = _out(["python3", "-I", "-c", "import sys; print(sys.executable)"])
+        if exe and os.path.isabs(exe) and os.access(exe, os.X_OK):
+            d = os.path.join(work, "bin")
+            os.makedirs(d)
+            os.symlink(exe, os.path.join(d, "python3"))
+            links["python3"], folders = exe, [d]
+    shim = shutil.which("git")
+    if shim:
+        exec_path, version = _out(["git", "--exec-path"]), _out(["git", "--version"])
+        real = os.path.realpath(os.path.join(exec_path, "..", "..", "bin", "git")) if exec_path else None
+        if real and version and os.access(real, os.X_OK) and real != os.path.realpath(shim):
+            gbin = _git_prefix(work, real)
+            fast = os.path.join(gbin, "git")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            mine = _init_listing(fast, os.path.join(work, "gitcheck", "a"), env)
+            theirs = _init_listing(shim, os.path.join(work, "gitcheck", "b"), env)
+            same = _out([fast, "--version"]) == version and theirs is not None and mine == theirs
+            shutil.rmtree(os.path.join(work, "gitcheck"), ignore_errors=True)
+            if same:
+                links["git"] = real
+                folders.append(gbin)
+    return folders, links
+
+
+def job_env(work, name, folders):
+    d = os.path.join(work, name)
+    tmp, eng = os.path.join(d, "tmp"), os.path.join(d, "gld")
+    os.makedirs(tmp)
+    os.makedirs(eng)
+    srt = real_srt_home()
+    if srt:
+        os.symlink(srt, os.path.join(eng, "srt"))
+    env = dict(os.environ, TMPDIR=tmp + "/", GLD_ENGINE_HOME=eng)
+    if folders:
+        env["PATH"] = os.pathsep.join(folders + [env.get("PATH", "")])
+    return env
+
+
+def load_times(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def fmt(s):
+    return f"{int(s // 60)}m{int(s % 60):02d}s"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="run_all.sh")
+    ap.add_argument("--shards", type=int, default=DEFAULT_SHARDS)
+    ap.add_argument("-j", type=int, default=CPUS)
+    ap.add_argument("--only", choices=("engine", "shell"))
+    ap.add_argument("--times", default=TIMES)
+    ap.add_argument("--save-times", action="store_true")
+    ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--modules", help=argparse.SUPPRESS)          # affected.py: these engine test modules only
+    ap.add_argument("--shell-tests", help=argparse.SUPPRESS)      # affected.py: these shell tests only
+    a = ap.parse_args(argv)
+    if a.modules == "":
+        a.only = "shell" if a.only != "engine" else "none"
+    if a.shell_tests == "":
+        a.only = "engine" if a.only != "shell" else "none"
+    times = load_times(a.times)
+    work = os.path.realpath(tempfile.mkdtemp(prefix="gld-runall-"))
+    print(f"run_all: work folder {work}", flush=True)
+
+    jobs = []                       # dicts: name, argv, est, kind
+    expected = None
+    if a.only not in ("shell", "none"):
+        plan_path = os.path.join(work, "plan.json")
+        with open(plan_path, "w") as f:
+            p = subprocess.run(PY + [SHARDS, "plan", "--shards", str(a.shards), "--times", a.times]
+                               + (["--modules", a.modules] if a.modules else []), stdout=f, cwd=ROOT)
+        if p.returncode != 0:
+            print("run_all: the shard plan failed", file=sys.stderr)
+            return 2
+        with open(plan_path) as f:
+            plan = json.load(f)
+        expected = plan["tests"]
+        for k, s in enumerate(plan["shards"]):
+            if not s["classes"]:
+                continue
+            jobs.append({"name": f"engine-{k}", "kind": "engine", "est": s["seconds"],
+                         "out": os.path.join(work, f"engine-{k}.json"),
+                         "argv": PY + [SHARDS, "run", "--plan", plan_path, "--shard", str(k),
+                                       "--out", os.path.join(work, f"engine-{k}.json")]})
+    if a.only not in ("engine", "none"):
+        shell_times = times.get("shell_seconds", {})
+        want = set(a.shell_tests.split(",")) if a.shell_tests else None
+        for t in shell_tests():
+            if want is not None and t not in want:
+                continue
+            jobs.append({"name": t[:-3], "kind": "shell", "est": shell_times.get(t, 60.0),
+                         "argv": ["bash", os.path.join(HERE, t)]})
+    jobs.sort(key=lambda j: -j["est"])
+
+    t0 = time.monotonic()
+    pending, running, done = list(jobs), [], []
+    folders, links = fast_bin(work)
+    for name, target in links.items():
+        print(f"run_all: {name} = {target} (first on PATH — what `{name}` runs, without its shim)", flush=True)
+    try:
+        schedule(a, work, t0, pending, running, done, folders)
+    except KeyboardInterrupt:
+        for j in running:
+            try:
+                os.killpg(j["proc"].pid, 15)
+            except OSError:
+                pass
+        print(f"run_all: interrupted — logs in {work}", file=sys.stderr)
+        return 130
+    wall = time.monotonic() - t0
+    return summary(a, work, times, expected, done, wall)
+
+
+def schedule(a, work, t0, pending, running, done, folders):
+    while pending or running:
+        while pending and len(running) < a.j:
+            j = pending.pop(0)
+            env = job_env(work, j["name"], folders)
+            j["log"] = os.path.join(work, j["name"] + ".log")
+            j["fh"] = open(j["log"], "w")
+            j["start"] = time.monotonic()
+            j["proc"] = subprocess.Popen(j["argv"], cwd=ROOT, env=env, stdout=j["fh"], stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, start_new_session=True)
+            running.append(j)
+        time.sleep(0.5)
+        for j in list(running):
+            rc = j["proc"].poll()
+            if rc is None:
+                continue
+            j["rc"], j["secs"] = rc, time.monotonic() - j["start"]
+            j["fh"].close()
+            running.remove(j)
+            done.append(j)
+            print(f"  {'ok  ' if rc == 0 else 'FAIL'} {j['name']:<28} {fmt(j['secs']):>7}  "
+                  f"(at {fmt(time.monotonic() - t0)}, {len(pending) + len(running)} left)", flush=True)
+
+
+def summary(a, work, times, expected, done, wall):
+    bad, eng_run, eng_skip, eng_fail, failed_ids = [], 0, 0, 0, []
+    new_times = {"class_seconds": dict(times.get("class_seconds", {})),
+                 "shell_seconds": dict(times.get("shell_seconds", {}))}
+    print("\njob                           rc     time  counts")
+    for j in sorted(done, key=lambda j: j["name"]):
+        counts = ""
+        if j["kind"] == "engine":
+            try:
+                with open(j["out"]) as f:
+                    r = json.load(f)
+                eng_run += r["tests_run"]
+                eng_skip += r["skipped"]
+                eng_fail += r["failures"] + r["errors"] + r["unexpected_successes"]
+                failed_ids += r["failed_ids"]
+                new_times["class_seconds"].update(r["class_seconds"])
+                counts = (f"run {r['tests_run']} · fail {r['failures']} · error {r['errors']} · skip {r['skipped']}")
+            except (OSError, ValueError, KeyError):
+                counts = "no result file"
+                bad.append(j["name"])
+        else:
+            new_times["shell_seconds"][j["name"] + ".sh"] = round(j["secs"], 1)
+            with open(j["log"], errors="replace") as f:
+                tail = f.read()[-4000:]
+            m = re.findall(r"PASS[=: ]+(\d+)[ ,·]+FAIL[=: ]+(\d+)", tail)
+            counts = f"PASS {m[-1][0]} · FAIL {m[-1][1]}" if m else ""
+        if j["rc"] != 0 and j["name"] not in bad:
+            bad.append(j["name"])
+        print(f"{j['name']:<28} {j['rc']:>4} {fmt(j['secs']):>8}  {counts}")
+    ok = not bad
+    if expected is not None:
+        same = eng_run == expected
+        print(f"\nengine: {eng_run} tests run in {sum(1 for j in done if j['kind'] == 'engine')} shards, "
+              f"the discover{' (selected modules)' if a.modules else ''} holds {expected} — "
+              f"{'same' if same else 'DIFFERENT'}; {eng_skip} skipped, "
+              f"{eng_fail} failed")
+        ok = ok and same
+        for t in failed_ids[:40]:
+            print(f"  failed: {t}")
+    t = os.times()
+    cpu = t.children_user + t.children_system                  # every job and what it waited for
+    print(f"wall time {fmt(wall)} · cpu {fmt(cpu)} (≈ {cpu / max(wall, 1):.1f} of {CPUS} CPUs busy) · "
+          f"load average {os.getloadavg()[0]:.1f} at the end · work folder {work}")
+    with open(os.path.join(work, "times.json"), "w") as f:
+        json.dump(new_times, f, indent=1, sort_keys=True)
+    if ok and a.save_times:
+        with open(TIMES, "w") as f:
+            json.dump(new_times, f, indent=1, sort_keys=True)
+            f.write("\n")
+        print(f"times saved to {TIMES}")
+    if ok and not a.keep:
+        shutil.rmtree(work, ignore_errors=True)
+    print("run_all: PASS" if ok else f"run_all: FAIL ({', '.join(bad) or 'test count'}) — logs in {work}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

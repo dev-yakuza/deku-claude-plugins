@@ -71,22 +71,24 @@ _LINK_MODE = "120000"
 
 # --- result JSON ----------------------------------------------------------------------
 
-def result_schema(result_kind, stage=2, catalog_steps=()):
+def result_schema(result_kind, stage=2, catalog_steps=(), outside_checks=()):
     """The `--json-schema` value of a role session (render.RenderInput.json_schema).
 
     Stages 1–2: the schema name. From stage 3 (E16): the enum template filled with
     `catalog_steps` (catalog.requestable_ids) — a name outside the catalog or a command string
     cannot be a valid request. No catalog step at all → the `requests` property is left out
-    (schema.fill_enums; the engine reads a missing array as [])."""
+    (schema.fill_enums; the engine reads a missing array as []). 1.0.4 (D1): `outside_checks` = the registered
+    outside check names (repoconfig.outside_checks) — none → the result has no `outside_checks` property."""
     if result_kind not in codes.ResultKind.values():
         raise ValueError(f"bad result kind {result_kind!r}")
     name = codes.result_schemas(stage)[str(getattr(result_kind, "value", result_kind))]
     if stage < 3:
         return name
-    return schema.fill_enums(schema.load_schema(name), {t: list(catalog_steps) for t in codes.RESULT_SCHEMA_TOKENS})
+    return schema.fill_enums(schema.load_schema(name), {"{catalog_steps}": list(catalog_steps),
+                                                        "{outside_checks}": list(outside_checks)})
 
 
-def validate_result(result, result_kind, stage=2, catalog_steps=()):
+def validate_result(result, result_kind, stage=2, catalog_steps=(), outside_checks=()):
     """List of schema errors of a role result against the result schema of the stage.
 
     A lone surrogate is refused first, at every stage (review-q0 D9): such a string cannot be
@@ -98,7 +100,7 @@ def validate_result(result, result_kind, stage=2, catalog_steps=()):
     errs = schema.surrogate_errors(result)
     if errs:
         return errs
-    sch = result_schema(result_kind, stage, catalog_steps)
+    sch = result_schema(result_kind, stage, catalog_steps, outside_checks)
     errs = list(schema.errors(result, schema.load_schema(sch) if isinstance(sch, str) else sch))
     if errs:
         return errs
@@ -234,20 +236,28 @@ def _name_only(path, proc_path):
 
 
 def owner_facts(paths, state):
-    """{step id: facts} of every step whose latest attempt's facts record outcome done —
-    the ownership references (`check_ownership(owner_facts=…)`). Reads through store."""
+    """{step id: facts} of every step's latest attempt whose facts record outcome done — the
+    ownership references (`check_ownership(owner_facts=…)`). Reads through store.
+
+    The latest DONE attempt, not the latest attempt: a judge's outputs are committed only when it
+    is done (driver._run_role), so after a later attempt of it failed (qa blocks on its second
+    run, after a return) its files at HEAD are still the ones its last done attempt committed. Only
+    the latest attempt would make the reference the base, and every later step would be charged
+    with the judge's committed file (foreign-output, a return it can never work off)."""
     out = {}
     for s in state.get("steps") or []:
         a = s.get("latest_attempt")
         if not a:
             continue
-        try:
-            fx = store.read_facts(paths, s["id"], a)
-        except FileNotFoundError:
-            continue
-        oc = fx.get("outcome") or {}
-        if oc.get("status") == codes.StepStatus.DONE.value:
-            out[s["id"]] = fx
+        for n in range(a, 0, -1):
+            try:
+                fx = store.read_facts(paths, s["id"], n)
+            except FileNotFoundError:
+                continue
+            oc = fx.get("outcome") or {}
+            if oc.get("status") == codes.StepStatus.DONE.value:
+                out[s["id"]] = fx
+                break
     return out
 
 
@@ -279,6 +289,8 @@ def owner_step(procedure, path, owned=None):
 def check_ownership(ctx, procedure, state, step, owner_facts=None, head_sha=None, owned=None):
     """facts.json `ownership`: outputs of other steps that differ from their owner's last engine commit.
 
+    1.0.4 P2: commits people pushed to the PR branch (state.json `human_commits`) are no step's — the reference
+    of a file a person changed from it is what the person left (facts.HumanBlobs).
     `owner_facts` = {step id: facts of its latest done attempt} (results.owner_facts);
     `head_sha` defaults to the worktree HEAD. Paths are matched case-folded. `owned`
     (owned_files, stage 3): the steps in it own exactly those files, at exactly those blobs."""
@@ -293,6 +305,8 @@ def _ownership(ctx, procedure, state, step, owner_facts, head_sha, owned=None):
     head = _tree(ctx, head_sha)
     disk = F.worktree_files(ctx)
     universe = set(base) | set(head) | set(disk)
+    ranges = F.human_ranges(state)
+    human = F.HumanBlobs(ctx, ranges) if ranges else None     # 1.0.4 P2: a person's push moves the reference
     foreign = {}
     for other in procedure.steps:
         if other.id == cur.id or not other.outputs:
@@ -315,6 +329,8 @@ def _ownership(ctx, procedure, state, step, owner_facts, head_sha, owned=None):
             else:
                 b = base.get(p)
                 want = b[1] if b else None
+            if human is not None:
+                want = human.after(p, want)
             h = head.get(p)
             d = _disk_entry(ctx, p, algo)
             if (h[1] if h else None) != want or (d[1] if d else None) != want or \
@@ -424,13 +440,14 @@ def _check_results(result):
 
 
 def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage=2, catalog_steps=(),
-               owned=None):
+               owned=None, outside_checks=()):
     """Apply the table above to a role attempt. Returns statemachine.Outcome.
 
     `result`: the structured output (dict) or None. `quota_reset_at`: the session's
     rejected-rate-limit reset time (session.SessionResult.quota_reset_at). `catalog_steps`
     (stage 3): the ids the session's result schema was filled with (result_schema). `owned`
-    (stage 3): owned_files — a blocking finding goes back to the step that owns its file (K2)."""
+    (stage 3): owned_files — a blocking finding goes back to the step that owns its file (K2). `outside_checks`
+    (1.0.4 D1): the registered outside check names the result schema was filled with."""
     p = procedure.step(step) if isinstance(step, str) else step
     if p.kind != codes.StepKind.ROLE.value:
         raise ValueError(f"judge_role is for role steps, {p.id!r} is {p.kind}")
@@ -453,7 +470,7 @@ def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage
                                                else codes.ResultKind.WORK.value)
     if result is None:
         return _fmt(O.NO_STRUCTURED_OUTPUT.value, ["the session returned no structured output"])
-    errs = validate_result(result, kind, stage, catalog_steps)
+    errs = validate_result(result, kind, stage, catalog_steps, outside_checks)
     if errs:
         return _fmt(O.RESULT_SCHEMA.value, errs)
     rerrs = _request_errors(result)
@@ -611,6 +628,57 @@ def block_target(procedure, step, findings, owned=None):
     if best is not None:
         return best
     return p.on_fail["back_to"] if p.on_fail else None
+
+
+_COLOUR = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_PATH_TOKEN = re.compile(r"[\w@+~%=,.\-/]+")
+RUN_LOG_SCAN_MAX = 1 << 20
+"""Bytes read from the end of each red run log by run_failure_owner."""
+
+
+def named_files(texts, changed):
+    """The paths of `changed` (repository-relative) a run's output names — a token of the output (colours removed)
+    that is the path, or ends with `/` + the path (a runner that prints the absolute path). Sorted."""
+    want = set(changed)
+    hit = set()
+    for text in texts:
+        for tok in _PATH_TOKEN.findall(_COLOUR.sub("", text or "")):
+            tok = tok.rstrip(".,:")
+            parts = tok.split("/")
+            for i in range(len(parts)):
+                cand = "/".join(parts[i:])
+                if cand in want:
+                    hit.add(cand)
+                    break
+    return sorted(hit)
+
+
+def run_failure_owner(procedure, step, texts, changed, owned=None, start_steps=()):
+    """1.0.4 (word_app #1946: lint red on a remark warning in design's docs/specs/<N>/skeleton.md went back to
+    transform 13 times — transform may not change design's file): the earlier step a red run goes back to when its
+    output names files this branch changed and each of them has an owner (owner_step, `owned` as in block_target).
+    `texts` = the red run logs, `changed` = the branch's changed (not deleted) paths. The earliest owner, like I3;
+    None (the step's on_fail, as before) when no changed file is named, when a named file has no owner, is the run
+    step's own, belongs to a later step or to a start step (analyze, plan: a run does not send an Issue back to
+    its analysis), or when the earliest owner is the on_fail target anyway."""
+    p = procedure.step(step) if isinstance(step, str) else step
+    if not p.on_fail:
+        return None
+    named = named_files(texts, changed)
+    if not named:
+        return None
+    here = procedure.index(p.id)
+    best = None
+    for path in named:
+        try:
+            owner = owner_step(procedure, path, owned)
+        except ValueError:
+            return None
+        if owner is None or owner == p.id or owner in start_steps or procedure.index(owner) > here:
+            return None
+        if best is None or procedure.index(owner) < procedure.index(best):
+            best = owner
+    return None if best == p.on_fail["back_to"] else best
 
 
 def commit_judge_outputs(ctx, procedure, step, issue, facts=None):

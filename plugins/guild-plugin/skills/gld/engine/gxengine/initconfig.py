@@ -374,7 +374,7 @@ def compare(committed, draft):
             row(key, x, x, None, not wider_is_loose)
         for x in sorted(b - a):
             row(key, x, None, x, wider_is_loose)
-    for key, field in (("quarantine", "test"), ("not_checked_locally", "name")):
+    for key, field in (("quarantine", "test"), ("not_checked_locally", "name"), ("outside_checks", "name")):
         a, b = {e[field] for e in committed.get(key) or []}, {e[field] for e in draft.get(key) or []}
         for x in sorted(a - b):
             row(key, x, x, None, False)
@@ -392,7 +392,8 @@ def compare(committed, draft):
         b = lb.get(k) or defaults.IRREVERSIBLE_DEFAULT_LEVEL.get(k)
         if a != b:
             row("irreversible_levels", k, a, b, LEVELS.index(b) < LEVELS.index(a))
-    seen = {"commands", "path_rules", "secret_paths", "registry_hosts", "quarantine", "not_checked_locally", "sandbox_exceptions",
+    seen = {"commands", "path_rules", "secret_paths", "registry_hosts", "quarantine", "not_checked_locally", "outside_checks",
+            "sandbox_exceptions",
             "irreversible_levels", "source", "format"}
     for k in sorted((set(committed) | set(draft)) - seen):
         if committed.get(k) != draft.get(k):

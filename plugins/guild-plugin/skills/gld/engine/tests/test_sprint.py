@@ -104,6 +104,22 @@ class Git:
     def control_changes(self, ctx, base, head, issue):
         return self.control.get(head, [])
 
+    changes = {}
+    """1.0.4: {head: [path]} of changed_between; a head not named changed a source file (a stopped dependency holds
+    its dependants, as before)."""
+
+    def changed_between(self, ctx, old, new):
+        if self.fail:
+            raise gitops.GitError("diff failed")
+        return list(self.changes.get(new, ["src/app.py"]))
+
+    tips = {}
+    """1.0.4: {branch: sha} of local_branch_sha — the tip of a stopped dependency's branch; a branch not named is at
+    MAIN, None = no such branch."""
+
+    def local_branch_sha(self, ctx, branch):
+        return self.tips.get(branch, MAIN)
+
     def blob(self, ctx, sha, path):
         return self.config
 
@@ -112,6 +128,7 @@ class Git:
 
 def state(issue, done=True, stop=None, pr=None, closed=None, mode="unattended", running=False, **over):
     st = {"format": 1, "issue": issue, "revision": 1, "last_head": MAIN, "repo": REPO, "mode": mode, "base_sha": MAIN,
+          "branch": f"gld/{issue}",
           "steps": [{"id": "analyze", "status": "done", "latest_attempt": 1},
                     {"id": "pr", "status": "done" if done else ("running" if running else "pending"),
                      "latest_attempt": 1 if done or running else None}],
@@ -271,6 +288,53 @@ class Round(Case):
         self.assertEqual((self.row(102)["cause"], self.row(104)["cause"]), (101, 101), "the root cause")
         self.assertEqual((self.row(101)["stop_reason"], self.row(101)["rc"]), ("blocked", 10))
         self.assertEqual(self.log("member-blocked")[0]["cause"], 101)
+
+    def test_a_dependency_that_stopped_without_a_change_does_not_hold_its_dependants(self):
+        """1.0.4 (jli #222 → #226): the dependency stopped having changed nothing but its own docs/specs/<D>/ (an Issue
+        already settled, a reproduction the sandbox could not run) → the dependant starts on the default branch."""
+        self.tracker.body = table(rows(101, (102, 101), 103))
+        self.git.changes = {MAIN: ["docs/specs/101/analysis.md", "docs/specs/101/procedure.yaml"]}
+        self.script[101] = [(10, state(101, done=False, stop={"reason": "blocked", "step": "reproduce"}))]
+        self.run_sprint()
+        self.finished_ok()
+        self.assertEqual(self.outcomes(), {101: "stopped", 102: "done", 103: "done"})
+        self.assertEqual(self.started(), [101, 102, 103])
+        self.assertEqual(self.row(102)["base"], {"branch": "main", "sha": MAIN, "stacked_on": None})
+        self.assertNotIn("--draft", self.spawned[1][1])
+        self.assertIn("#102: dependency #101 stopped (blocked) without a change outside docs/specs/101/",
+                      self.out.getvalue())
+
+    def test_a_dependency_that_left_a_change_or_an_unreadable_one_still_holds(self):
+        for changes, fail in (({MAIN: ["docs/specs/101/analysis.md", "tests/e2e/search.spec.ts"]}, False),
+                              ({MAIN: []}, True)):
+            with self.subTest(changes=changes, fail=fail):
+                self.setUp()
+                self.tracker.body = table(rows(101, (102, 101), 103))
+                self.git.changes = changes
+
+                def act(on_tick, fail=fail):
+                    self.git.fail = fail
+                    return 10, state(101, done=False, stop={})
+                self.script[101] = [act]
+                self.run_sprint()
+                self.assertEqual(self.outcomes()[102], "dep-stopped")
+                self.assertNotIn(102, self.started())
+
+    def test_a_commit_of_the_stopping_attempt_still_holds(self):
+        """last_head is the HEAD the stopping attempt started on; what it committed before it stopped is only on the
+        branch tip (TX5: transform committed src/app.py, then blocked) — read to the tip. A branch that is gone holds
+        too (its change cannot be read)."""
+        docs = ["docs/specs/101/analysis.md"]
+        for tip in ("c" * 40, None):
+            with self.subTest(tip=tip):
+                self.setUp()
+                self.tracker.body = table(rows(101, (102, 101), 103))
+                self.git.changes = {MAIN: docs, "c" * 40: docs + ["src/app.py"]}
+                self.git.tips = {"gld/101": tip}
+                self.script[101] = [(10, state(101, done=False, stop={"reason": "blocked", "step": "transform"}))]
+                self.run_sprint()
+                self.assertEqual(self.outcomes()[102], "dep-stopped")
+                self.assertNotIn(102, self.started())
 
     def test_every_line_of_the_outcome_table(self):
         """TR3."""

@@ -404,6 +404,44 @@ class TestChange(Stage4World):
         self.assertIn(("test/a_test.py",), [a for _, a in self.runner.s4])
         self.assertEqual(self.prbody.stage4[-1]["allowed_test_changes"], ["test/a_test.py"])
 
+    def test_a_plan_answer_allows_against_the_procedure_it_makes(self):
+        """1.0.4 (audit C, word_app #1946): `--answer plan --allow-test-change` at a plan-gate for a human — the
+        allowance is checked against the planned procedure before anything is applied, a refusal applies nothing."""
+        esc = W.leader_answer("escalate", reason="needs-human-decision",
+                              recommendation={"answer": "plan", "step": None, "note": "ok"})
+        ld = self.leader({"plan-gate": [esc]})
+        self.assertEqual(self.run4(ld), driver.EXIT_NEEDS_HUMAN)
+        self.assertEqual(self.state()["stop"]["reason"], "plan-gate")
+        seen = []
+
+        class Double:
+            @staticmethod
+            def allowed(state):
+                return [x["path"] for x in state.get("allowed_test_changes") or ()]
+
+            @staticmethod
+            def apply(state, paths, note, **kw):
+                seen.append((paths, kw["answer"], kw["step"], [s.id for s in kw["procedure"].steps]))
+                if note == "no":
+                    raise testchange.Refused("not this file")
+                state["allowed_test_changes"] = [{"path": p, "at": kw["now"], "note_sha256": "e" * 64} for p in paths]
+                return [("test-change-allowed", {"who": "human", "data": {"paths": paths}})]
+        answer = {"answer": "plan", "note": "no", "allow_test_change": ["test/a_test.py"]}
+        self.assertEqual(self.run4(ld, answer=answer, testchange=Double), driver.EXIT_REFUSED)
+        self.assertEqual((self.state()["stop"]["reason"], self.state()["revision"]), ("plan-gate", 1))
+        self.assertNotIn("allowed_test_changes", self.state())
+        self.assertIn("design", seen[-1][3], "the planned procedure, not the start steps")
+        self.assertEqual(seen[-1][:3], (["test/a_test.py"], "plan", None))
+        answer["note"] = "the finder changes with the renderer"
+        self.run4(ld, answer=answer, testchange=Double, results=S.FakeResults({"design": [W.done]}))
+        self.assertEqual(self.state()["revision"], 2)
+        self.assertEqual(self.state()["allowed_test_changes"][0]["path"], "test/a_test.py")
+        self.assertEqual(self.log("test-change-allowed")[0]["who"], "human")
+        # a leader's plan never carries one (TT4) — only a human's answer
+        env = type("E", (), {})()
+        with self.assertRaises(lifecycle.AnswerRefused):
+            driver.apply_answer(env, "rerun", test_changes=["test/a_test.py"])
+
     def test_refused_before_stage_4(self):
         res = S.FakeResults({"design": [W.blocked, W.done]})
         ld = self.leader({"blocked": [W.leader_answer("escalate", recommendation={"answer": "rerun", "step": "design", "note": ""})]})

@@ -262,6 +262,18 @@ class RoleFiles(unittest.TestCase):
         for hard in ("Depends on", "prerequisite: open", "ambiguous", "narrowest", "<!-- guild:plan-decision -->"):
             self.assertIn(hard, body)
 
+    def test_requirements_engineer_risk_scope_and_external_values(self):
+        """1.0.4 (audit C): risk_scope (word_app #2039) and a value a person makes in an external console (#1965) —
+        a test value or placeholder, the person's work reported with by human-after-merge, never a secret."""
+        body = instructions.default_role_file("requirements-engineer")
+        for value in acparse.RISK_SCOPE_VALUES:
+            self.assertIn(f"`risk_scope: {value}`", body)
+        for hard in ("ad unit ID", "documented test value", "placeholder", "`by: human-after-merge`",
+                     "`external-api-effect`", "A secret itself is never written anywhere"):
+            self.assertIn(hard, body)
+        self.assertNotIn("risk_scope", next(b for b in fenced_blocks(body) if "## Acceptance criteria" in b),
+                         "the example stays risk low: the field is optional")
+
     def test_requirements_engineer_writes_safety_net(self):
         """V3 (E3): the stage-3 machine field, its markers and the refactor-only rule."""
         import inspect
@@ -372,7 +384,10 @@ class LeaderFiles(unittest.TestCase):
 
     def test_plan_gate_leaves_risk_to_the_engine_and_asks_for_the_row_check(self):
         text = instructions.leader_task_text("plan-gate")
-        self.assertIn("never reaches you", text)                      # D4 conservative: risk high goes to a human
+        # D4 conservative: risk high goes to a human — from stage 3 except a person's work after the merge (1.0.4 audit C)
+        self.assertIn("never reaches you", instructions.leader_task_text("plan-gate", stage=2))
+        self.assertIn("reaches you only with `risk_scope: human-after-merge`", text)
+        self.assertIn("any other `risk: high` goes to a human", text)
         self.assertIn("<!-- guild:plan-decision -->", text)
         for must in ("missing_requirements", "requirements", "covered", "analyze", "close.reason", "prerequisite"):
             self.assertIn(must, text)
@@ -551,7 +566,7 @@ class LeaderFiles(unittest.TestCase):
         text = instructions.leader_task_text("plan-gate", stage=3)
         for must in ("`adjust`", "`models`", "`new_template_candidate`", "`requested_steps`", "`templates_unusable`",
                      "`catalog`", "`safety_net`", "allowed.models", "allowed.efforts", "catalog_adds_max",
-                     "never reaches you", "<!-- guild:plan-decision -->", "missing_requirements"):
+                     "any other `risk: high` goes to a human", "<!-- guild:plan-decision -->", "missing_requirements"):
             with self.subTest(must=must):
                 self.assertIn(must, text)
         for name in codes.STAGE3_TEMPLATES:

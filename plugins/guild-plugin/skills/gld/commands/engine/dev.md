@@ -142,6 +142,10 @@ follow-ups and (public repository) the security findings - relay those lines wit
   commit; the engine closes the Issue, no PR), `rerun --step reproduce` (reproduce again — the note says what the
   reproduction missed), `rerun --step analyze`, or `escalate`. There is no `continue`: a fix without a red
   reproduction is not offered.
+- `issue-closed` - someone closed the Issue on GitHub while the engine was running; it stopped before the next
+  step (nothing more is pushed or opened). Ask whether the Issue should still be developed: when the human
+  reopens it, `rerun` (no `--step`: the stopped step runs again); otherwise `escalate` (the engine stops for good
+  — the branch and any pull request stay for the human).
 
 **Stage 4**: while an Issue waits for a human it carries the label `guild:needs-human` (the engine sets and
 removes it). One more human-only answer, never the leader's and never yours to suggest:
@@ -151,16 +155,20 @@ removes it). One more human-only answer, never the leader's and never yours to s
   files and why (the rerun's developer reads it as `leader-decision.md`; nothing else tells it). Only the content of
   exactly those files may change; deleting, renaming or a safety-net file stays refused, the
   test-change review still runs, and the PR lists the files as allowed by a human. Offer it only after
-  the human said which file and why.
+  the human said which file and why. When the human names the files earlier — answering a `plan-gate` with
+  `plan`, or a `blocked` / `on-fail-exceeded` stop with `replan` — pass them there (no `--step`): a file
+  written only in the note is not allowed, and the work step stops on it again.
 ```bash
 python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --answer rerun --step STEP --allow-test-change PATH --note-file NOTE_FILE
+python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --answer plan --allow-test-change PATH --note-file NOTE_FILE
 ```
 
 After the pull request (stage 3), only when the human asks for it:
 - **PR reviews**: `--pr-review` (no answer) — the engine fast-forwards to commits people pushed on
   the PR branch, hands the collaborators' new reviews and comments to the leader and updates the
   SAME pull request when a step has to run again; nothing new → it ends at once. Branches that
-  diverged stop as `remote-diverged`.
+  diverged stop as `remote-diverged` (a remote branch that is only ahead — "Update branch", a person's push — is
+  fast-forwarded and verified again, also when the engine updates the pull request without `--pr-review`).
 - **A human overrules a review**: when a review's block stopped the Issue (`on-fail-exceeded` at
   that review step, `needs_human`), `--dismiss` with the review step id and `--reason-file` with
   the human's own reason (it is shown in the PR). It counts for that HEAD only; a red run, a

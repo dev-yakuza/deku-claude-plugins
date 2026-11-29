@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The real plugin tree and the release tool (single name since 11-28): no name of the retired development channel
-# outside an `old-channel:` line (check-names), and — in the development tree — a release copy built from it is the
+# outside an `old-channel:` line (check-names), no shipped script leaning on a folder build leaves out (check-excluded),
+# and — in the development tree — a release copy built from it is the
 # same tree but its version and PROMOTED.md (build + compare + check-version). In a released tree the build part is
 # skipped (a release is no build source).
 # Usage: bash plugins/guild-plugin/tests/release_tree_test.sh
@@ -16,6 +17,8 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 tool() { "$PY" -I -B "$TOOL" "$@"; }
 
 out="$(tool check-names "$ROOT" 2>&1)" && ok "check-names: $(echo "$out" | tail -n 1)" || bad "check-names" "$out"
+# what build leaves out is needed by no test outside a skip guard → the dev tree's green run speaks for the copy
+out="$(tool check-excluded "$ROOT" 2>&1)" && ok "check-excluded: $(echo "$out" | tail -n 1)" || bad "check-excluded" "$out"
 VER="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/.claude-plugin/plugin.json")"
 case "$VER" in
   *-dev.*)

@@ -181,21 +181,71 @@ class Facts(test_facts.Base):
         self.finish("reproduce", self.put(**{"test/a_test.dart": "2\n", "src/b.py": "b\n"}), n=2)
         self.assertEqual(self.scope(), (["test/a_test.dart"], ["src/b.py"]))
 
-    def test_224_an_unknown_attempt_boundary_stays_fail_closed(self):
-        """An attempt without facts.json is counted from the start of the one before it (attempt_start): with
-        that start before the fix, the fix counts as the step's own (refused) - the engine does not guess."""
-        self.first_pass()
+    def lost_attempt(self, n, start_head):
+        """Attempt n of reproduce: a brief, no facts.json (the engine died, or a fact was missing)."""
         with open(os.path.join(a_layout.__file__.rsplit("/", 1)[0], "fixtures", "contracts", "brief.example.json"),
                   encoding="utf-8") as f:
             brief = json.load(f)
-        brief.update({"step": "reproduce", "attempt": 2, "issue": 42, "start_head": self.lay.git("rev-parse", "HEAD~1")})
-        store.write_brief(self.lay.ep, "reproduce", 2, brief)               # attempt 2: a brief, no facts
+        brief.update({"step": "reproduce", "attempt": n, "issue": 42, "start_head": start_head})
+        store.write_brief(self.lay.ep, "reproduce", n, brief)
+
+    def test_224_an_unknown_attempt_boundary_stays_fail_closed(self):
+        """An attempt without facts.json is counted from the start of the one before it (attempt_start): with
+        that start before a commit no known window holds, that commit counts as the step's own (refused) - the
+        engine does not guess. (1.0.4 N4: a commit inside another step's attempt window is left out — below.)"""
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "1\n"}), n=1)
+        self.lost_attempt(2, gitops.head(self.ctx))
+        self.put(**{"src/a.py": "x = 2\n"})()                               # a commit of no recorded attempt
         self.finish("reproduce", self.put(**{"test/a_test.dart": "3\n"}), n=3)
         self.assertEqual(self.scope(), (["test/a_test.dart"], ["src/a.py"]))
         # and an attempt recorded without attempt_files is no boundary at all
         self.finish("reproduce", self.put(**{"test/a_test.dart": "4\n"}), stage=2, n=4)
         with self.assertRaises(facts.FactMissing):
             facts.step_files(self.lay.ep, "reproduce", TEST_GLOBS)
+
+    # 1.0.4 N4: a step's change = the commits of its own attempt windows -----------------------------------
+    def test_n4_a_lost_attempt_does_not_take_another_steps_window(self):
+        """reproduce 2 left no facts; a human rerun of `fix` committed; reproduce 3 counts its own work and
+        reproduce 2's, never the fix (audit A N4)."""
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "1\n"}), n=1)
+        self.lost_attempt(2, gitops.head(self.ctx))
+        self.put(**{"test/b_test.dart": "lost attempt\n"})()               # reproduce 2's commit (no facts)
+        self.finish("fix", self.put(**{"src/a.py": "x = 2\n"}), n=1)       # another step's window
+        fx = self.finish("reproduce", self.put(**{"test/a_test.dart": "3\n"}), n=3)
+        self.assertEqual(sorted(self.rows(fx)), ["test/a_test.dart", "test/b_test.dart"])
+        self.assertEqual(self.scope(), (["test/a_test.dart", "test/b_test.dart"], []))
+        # the same with the 1.0.3 rule (the whole range): the fix was reproduce's
+        start = {"step": "reproduce", "attempt": 3, "start_head": fx["start_head"]}
+        whole = facts.attempt_file_facts(self.ctx, facts.attempt_start(self.ctx, start, self.lay.ep), fx["end_head"],
+                                         fx["end_tree"])
+        self.assertIn("src/a.py", [r["path"] for r in whole])
+
+    def test_n4_the_windows_of_a_lost_attempt(self):
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "1\n"}), n=1)
+        s2 = gitops.head(self.ctx)
+        self.lost_attempt(2, s2)
+        self.put(**{"test/b_test.dart": "x\n"})()
+        own = gitops.head(self.ctx)
+        fx = self.finish("fix", self.put(**{"src/a.py": "x = 2\n"}), n=1)
+        start = {"step": "reproduce", "attempt": 3, "start_head": fx["end_head"]}
+        self.assertEqual(facts.attempt_windows(self.ctx, start, self.lay.ep), [(s2, own), (fx["end_head"], None)])
+        # nothing lost: one window, nothing read
+        self.assertEqual(facts.attempt_windows(self.ctx, dict(start, attempt=1), self.lay.ep),
+                         [(fx["end_head"], None)])
+        # no known window in between: the whole range (fail-closed, as before)
+        with mock.patch.object(facts, "_other_commits", return_value=set()):
+            self.assertEqual(facts.attempt_windows(self.ctx, start, self.lay.ep), [(s2, None)])
+
+    def test_n4_a_persons_push_is_no_steps_window_either(self):
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "1\n"}), n=1)
+        self.lost_attempt(2, gitops.head(self.ctx))
+        a = gitops.head(self.ctx)
+        self.put(**{"src/a.py": "by hand\n"})()
+        b = gitops.head(self.ctx)
+        state = {"human_commits": [{"from": a, "to": b}]}
+        with mock.patch.object(store, "load_state", return_value=state):
+            fx = self.finish("reproduce", self.put(**{"test/a_test.dart": "3\n"}), n=3)
+        self.assertEqual(sorted(self.rows(fx)), ["test/a_test.dart"])
 
     def test_224_later_work_names_what_the_later_steps_changed(self):
         from types import SimpleNamespace

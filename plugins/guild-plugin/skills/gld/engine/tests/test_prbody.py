@@ -1011,6 +1011,44 @@ class GoldenLedger(unittest.TestCase):
         self.assertIn("- 비교 설정 변경 (C): `test/flutter_test_config.dart`", review)
         self.assertNotIn("시각 변경", Stage3Sections().body())
 
+    def test_rows_of_the_latest_role_facts_when_the_last_steps_carry_none(self):
+        """readiness audit A: only role facts carry `golden` (facts.finish_facts), and the steps after the last
+        role step (runs, the done-gate, the ops) never do — the table came from those and was always empty."""
+        proc, state, fb, results, cfg, qa, analysis, lead = scenario_bug()
+        self.assertTrue(all("golden" not in f for v in fb.values() for f in prbody._as_list(v)))
+        older = facts("review-design", 1, "role", denials=[])
+        older.update(golden=[{"row": "A", "path": "test/goldens/old.png", "from": None, "old_blob": None,
+                              "new_blob": SHA["a"], "reason": "new-screen"}], ended_at="2026-11-25T01:00:00Z")
+        latest = facts("qa", 1, "role", denials=[])
+        latest.update(golden=[{"row": "M", "path": "test/goldens/a.png", "from": None, "old_blob": SHA["a"],
+                               "new_blob": SHA["b"], "reason": "bug-fix"}], ended_at="2026-11-25T02:00:00Z")
+        fb["review-design"], fb["qa"] = older, latest
+        b = prbody.build(proc, state, fb, results, cfg, qa, analysis, leader=lead,
+                         stage3={"is_private": True, "followups": None})
+        sec = b.split("**시각 변경**")[1].split("**재현 증거")[0]
+        self.assertIn("| M | `test/goldens/a.png` | — | bug-fix |", sec)
+        self.assertNotIn("old.png", sec)
+
+
+class ChangedPathsOnPrUpdate(unittest.TestCase):
+    """readiness audit A: on a PR update (E31) the ops the return set back to pending still hold the facts of the
+    round before — the changed paths come from the last DONE step, not from the stale create-followups facts."""
+
+    def test_the_stale_op_facts_are_not_the_changed_paths(self):
+        proc, state, fb, results, cfg, qa, analysis, lead = scenario3()
+        rows = {s["id"]: s for s in state["steps"]}
+        self.assertEqual(rows["done-gate"]["status"], "done")
+        new = CHANGED[:2] + [{"path": "test/quiz_type_test.dart", "change": "added", "from": None,
+                              "where": "committed"}]
+        fb["done-gate"] = facts("done-gate", 2, "check", changed=new)
+        fb["pr"] = facts("pr", 1, "op", changed=CHANGED[:1])           # the round before's op facts
+        for s in state["steps"]:
+            if s["id"] == "pr":
+                s.update(status="running", latest_attempt=2)
+        b = prbody.build(proc, state, fb, results, cfg, qa, analysis, leader=lead)
+        self.assertIn("- 바뀐 검증 경로: `test/quiz_type_test.dart`", b)
+        self.assertIn("- 바뀐 검증 경로: `test/settings_test.dart`", b)
+
 
 class SummaryStage3(unittest.TestCase):
     def test_lines(self):

@@ -526,7 +526,27 @@ def toolchain_section(toolchain):
     return "\n".join(lines)
 
 
-def build_instruction(step, brief_fields, toolchain=None, stage=None):
+def outside_checks_section(checks):
+    """1.0.4 (D1, user decision): the "Checks a person runs outside the engine" section — '' when the repository
+    registered none (then the result has no `outside_checks` field and nothing changes)."""
+    checks = [c for c in checks or () if isinstance(c, dict) and c.get("name")]
+    if not checks:
+        return ""
+    lines = ["### Checks a person runs outside the engine", "",
+             "The repository registered these kinds of check that a person runs after the pull request (the "
+             "sandbox cannot run them). When an acceptance criterion can be proved ONLY by one of them and you "
+             "cannot run it here, do not stop as `blocked`: do everything else, and put it in `outside_checks` — "
+             "`check` (the name below), `acs` (the AC ids) and `note` (what the person should look for). The pull "
+             "request lists it for a person with the command. Anything else you cannot run here is still `blocked` "
+             "(`env`) — a check that is not on this list never passes without evidence. Never list an AC you could "
+             "prove here; `outside_checks` is an empty list when you used none.", ""]
+    for c in checks[:LIST_MAX]:
+        lines.append(f"- `{c['name']}` — {_clip(c.get('what') or '', 300)}: "
+                     f"`{_clip(c.get('cmd') or '', 300).replace('`', chr(39))}`")
+    return "\n".join(lines)
+
+
+def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_checks=()):
     """Fixed frame + step specifics (id, inputs, outputs, checks, facts, return context,
     re-entry dirty files, flaky marks). Returns the `-p` text recorded in brief.json.
 
@@ -535,7 +555,8 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None):
     rule_checks, facts, returned, reentry. Only role steps get an instruction.
     `toolchain` (work role only, P5 F2): see toolchain_section.
     `stage` (default `defaults.ENGINE_STAGE`): the engine stage — from 3 the stage-3 texts are
-    added (task_text, frame); a caller running an earlier stage passes it."""
+    added (task_text, frame); a caller running an earlier stage passes it.
+    `outside_checks` (stage 3+, 1.0.4 D1): the repository's registered outside checks — outside_checks_section."""
     stage = _stage(stage)
     f = brief_fields or {}
     step_id = _get(step, "id") or f.get("step")
@@ -584,6 +605,12 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None):
             out.append(tc)
     elif toolchain:
         raise ValueError("only the work role gets the repository toolchain section")
+    if outside_checks:
+        if stage < 3:
+            raise ValueError("outside checks exist from stage 3")
+        oc = outside_checks_section(outside_checks)
+        if oc:
+            out.append(oc)
 
     if checks:
         rule = set(f.get("rule_checks") or [])

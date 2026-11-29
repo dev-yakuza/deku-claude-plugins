@@ -195,9 +195,12 @@
             "base_rerun": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/rerun"}], "description": "Evidence runs (K8-2): the second run on the same base tree after a red or timed out base_run — base-red only when both are red. null = base_run was green, was not run, or left the base tree dirty."},
             "head": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/rerun"}], "description": "Stage 3 evidence runs (codes.EVIDENCE_COMMANDS): the repository's `test` command on the OVERLAY tree (review-q0 D1). null = not run (the scope failed first)."},
             "head_rerun": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/rerun"}], "description": "The second run on the same overlay tree. repro-red (review-q0 D10): after a red `test` — both must be red; a timeout is never red. safety-net-proof (VW4 O1, K8-2): after any run that was not green (red, timed out, or a red `setup`) on a clean tree — green the second time passes (head_flaky), else the first path decides. null = not run again (green, a dirty tree, or a repro timeout)."},
+            "failed_files": {"type": "array", "items": {"type": "string"}, "description": "1.0.4 (word_app #1946): a red run step (lint, typecheck, …) whose output named these files this branch changed, all owned by one earlier step — the run went back to that owner instead of its on_fail target (results.run_failure_owner). Absent otherwise."},
+            "unnamed_red": {"type": "boolean", "description": "1.0.4 (K8-2): repro-red ran the whole `test` command and a red overlay run's output named none of the reproduce files — not counted as red (repro-not-red). Absent otherwise."},
             "head_flaky": {"type": "boolean", "description": "Evidence runs (VW4 O1): safety-net-proof was not green, then green on the same overlay tree, and passed. Shown to the done-gate leader (runs[].flaky), in the log (warning, attempt-end data.flaky) and in the PR body. Always false for repro-red; absent in facts of an older engine (= false)."},
             "evidence": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/evidence"}]},
             "paths_check": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/paths_check"}]},
+            "repro_check": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/repro_check"}], "description": "1.0.4 (B4): the repository `test` step of a procedure whose last passed repro-red ran single files (evidence.targeted): that command once more on the Issue worktree after the fix, after a green `test` on a clean tree. Not green → check-failed repro-not-green. Absent / null = not run."},
             "queue_wait_s": {"type": ["number", "null"], "minimum": 0, "description": "Stage 4 (H22, MEASUREMENT): seconds this step's repository commands waited for the machine-wide run lock (not part of any time limit). null / absent = no waiting measured."}
           }
         }
@@ -316,7 +319,31 @@
             "existed": {"type": "array", "items": {"type": "string"}, "description": "safety-net-proof: overlay files that existed on base (non-empty → net-scope)."}
           }
         },
-        "end_tree": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/tree"}], "description": "The overlay tree after its last run, the overlay files themselves not counted (null = not run)."}
+        "end_tree": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/tree"}], "description": "The overlay tree after its last run, the overlay files themselves not counted (null = not run)."},
+        "targeted": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/targeted"}], "description": "1.0.4 (B4), repro-red: how only the reproduce files were run (head, head_rerun and — for the files that exist there — base_run). null = the whole `test` command ran (the log says why single files could not be run); absent = not reached or an older engine."}
+      }
+    },
+    "targeted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "files", "source", "no_tests_exit"],
+      "properties": {
+        "command": {"type": "string", "minLength": 1, "description": "The shell text run instead of the `test` command (its time limit)."},
+        "files": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "The reproduce files it runs (repository-relative)."},
+        "source": {"type": "string", "pattern": "^(config|auto:[a-z+]+)$", "description": "config = commands.test.files_cmd; auto:<runner> = read from the `test` command."},
+        "no_tests_exit": {"type": "array", "items": {"type": "integer"}, "description": "The runner's own exit codes for \"no test ran\" — never red."}
+      }
+    },
+    "repro_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit_code", "timed_out", "log_file", "command", "files"],
+      "properties": {
+        "exit_code": {"type": ["integer", "null"]},
+        "timed_out": {"type": "boolean"},
+        "log_file": {"type": "string"},
+        "command": {"type": "string", "minLength": 1},
+        "files": {"type": "array", "items": {"type": "string", "minLength": 1}}
       }
     },
     "paths_check": {

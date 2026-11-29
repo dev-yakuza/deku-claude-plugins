@@ -13,7 +13,8 @@ What one `call()` does (scope §2.0):
   1. `allowed_answers()` — the §6.3 row (codes.STAGE2_ALLOWED_ANSWERS) minus
      codes.LEADER_REMOVED_ANSWERS minus every codes.NARROWING rule that applies (D3, D4,
      D7, D8, D14). D4 is the CONSERVATIVE variant (coordinator memo, pending A2): risk =
-     high removes plan, rerun and close-as-decided, so only escalate is left.
+     high removes plan, rerun and close-as-decided, so only escalate is left — from stage 3 not when the risk
+     is only a person's work after the merge (1.0.4 audit C: risk_after_merge_only).
   2. D9: when only `escalate` is left the leader is NOT called — LeaderResult(called=False).
      The caller stops at needs_human with no recommendation.
   3. `build_input()` — in/leader-input.json (schemas/leader-input, V3), plus the other in/
@@ -149,6 +150,8 @@ _REQUEST_FIELDS = (
     "mutations",
     # readiness E4: plan-gate {"evidence": [lines], "repro_templates": [names]} of a bug Issue, else None
     "bug_issue",
+    # 1.0.4 (L22 relaxed): plan-gate — the template the Issue already runs, None before the first plan
+    "current_template",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -216,6 +219,9 @@ class LeaderRequest:
     pr_review_md    pr-review: the text of in/pr-review.md (github.build_pr_review_md).
     bug_issue       readiness E4 (plan-gate): {"evidence": [why it is a bug Issue], "repro_templates": [the
                     usable template names with a repro-red step]} — None when it is not a bug Issue.
+    current_template 1.0.4 (plan-gate, stage 3): the template this Issue already runs (a plan gate after a rerun
+                    analyze / replan), None before the first plan. A plan naming another offered template
+                    replaces it (L22 relaxed); the input says so in `templates_note`.
     """
 
     def __init__(self, **fields):
@@ -543,6 +549,8 @@ def _narrow_conditions_s3(out, situation, state, analysis, templates, origin_tem
     out = set(out)
     if situation == SR.PLAN_GATE.value:
         out.discard(N.TYPE_NOT_FEATURE.value)            # E2 replaces it
+        if risk_after_merge_only(state, analysis):
+            out.discard(N.RISK_HIGH.value)               # 1.0.4 (audit C): the leader plans it
         usable = _row_templates(analysis, templates, origin_template)
         if not codes.templates_for(analysis["type"], analysis["safety_net"]):
             out.add(N.NO_TEMPLATE_FOR_TYPE.value)
@@ -558,6 +566,29 @@ def _narrow_conditions_s3(out, situation, state, analysis, templates, origin_tem
     if situation in codes.NARROWING_SITUATIONS[N.DEFER_USED.value] and _defer_used(state):
         out.add(N.DEFER_USED.value)
     return out
+
+
+IRR_HUMAN_AFTER_MERGE = "human-after-merge"
+
+
+def risk_after_merge_only(state, analysis):
+    """1.0.4 (audit C, word_app #2039): True when a `risk: high` analysis is high only because of work a person does
+    by hand after the merge — then the plan-gate goes to the leader instead of straight to a human (RISK_HIGH does
+    not apply). All of: the analysis says `risk_scope: human-after-merge`; no prerequisite is open; the Issue's
+    irreversible record has at least one item and every item is a role's code the role said a person does after
+    the merge (`by: human-after-merge`, so the engine approved it without asking) — a path rule, a `by: engine`
+    item or an item a human had to answer keeps the risk a human's. Fail-closed: anything else (no record, an
+    unknown shape) is False. The analysis field alone never lifts it."""
+    if not isinstance(analysis, dict) or analysis.get("risk") != codes.Risk.HIGH.value:
+        return False
+    if analysis.get("risk_scope") != IRR_HUMAN_AFTER_MERGE or analysis.get("prerequisite_open"):
+        return False
+    irr = (state or {}).get("irreversible") if isinstance(state, dict) else None
+    detected = irr.get("detected") if isinstance(irr, dict) else None
+    if not isinstance(detected, list) or not detected:
+        return False
+    return all(isinstance(d, dict) and d.get("source") == "role-code" and d.get("by") == IRR_HUMAN_AFTER_MERGE
+               for d in detected)
 
 
 def _defer_used(state):
@@ -911,7 +942,8 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
     if sit == SR.PLAN_GATE.value:
         fields = ("type", "size", "risk", "split", "prerequisite_open") + (("safety_net",) if r.stage >= 3 else ())
         obj["plan_gate"] = {
-            "analysis": {k: analysis[k] for k in fields},
+            "analysis": dict({k: analysis[k] for k in fields},
+                             **({"risk_scope": analysis.get("risk_scope")} if r.stage >= 3 else {})),
             "acs": list(analysis["acs"]),
             "requirement_rows": _requirement_rows(analysis, prior),
             "assumptions": [_clip(a) for a in analysis.get("assumptions") or []],
@@ -921,6 +953,10 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
         }
         if r.stage >= 3:
             obj["plan_gate"].update(_plan_gate_s3(r))
+            obj["plan_gate"]["current_template"] = r.current_template
+            obj["plan_gate"]["templates_note"] = templates_note(analysis, obj["plan_gate"]["templates"],
+                                                                obj["plan_gate"]["templates_unusable"],
+                                                                r.current_template)
     elif sit == SR.DONE_GATE.value:
         obj["done_gate"] = _done_gate_section(r, head, analysis, prior)
     elif sit == SR.SOFT_BUDGET.value:
@@ -969,6 +1005,35 @@ def _need(r, name):
     if value is None:
         raise LeaderError(f"{r.situation}: the request has no {name}")
     return value
+
+
+def templates_note(analysis, offered, unusable, current):
+    """1.0.4: why the plan gate offers the templates it offers — one line per fact the leader cannot see in the
+    lists alone ([] when the analysis' template is simply offered). Before this the input could hold
+    `templates: []` without a word (word_app #2041: the Issue ran safety-net, a rerun analyze made it a
+    feature, and only the running template was offered — none)."""
+    row = codes.templates_for(analysis["type"], analysis.get("safety_net") or codes.SafetyNet.NONE.value)
+    names = [t["name"] for t in offered]
+    bad = {u["name"]: u["reasons"] for u in unusable}
+    out = []
+    if not row:
+        out.append(f"the analysis type {analysis['type']!r} has no template in this stage: `plan` is not offered "
+                   "(rerun analyze when the type is wrong; otherwise close-as-decided or escalate)")
+    for n in row:
+        if n not in names:
+            why = "; ".join(bad.get(n) or ["not assembled for this repository"])
+            out.append(f"template {n!r} (the analysis type's) cannot run in this repository: {why}")
+    if current is not None:
+        if current in names:
+            out.append(f"this Issue already runs template {current!r}: plan {current!r} keeps its steps as they are "
+                       "(no new revision)")
+        else:
+            out.append(f"this Issue runs template {current!r}, which the analysis type {analysis['type']!r} (safety_net "
+                       f"{analysis.get('safety_net')!r}) no longer takes")
+        if any(n != current for n in names):
+            out.append("a plan with another offered template replaces it: the work already committed stays on the "
+                       "branch, the new template runs from its first step")
+    return out
 
 
 def _plan_gate_s3(r):
@@ -1120,7 +1185,8 @@ def _analysis_at(r, head, required):
 def _analysis_problems(r, an):
     if r.stage < 3:
         return acparse.check_analysis(an)
-    return acparse.check_analysis(an, stage=r.stage, deferred=[d["row"] for d in r.state.get("deferred_rows") or []])
+    return acparse.check_analysis(an, stage=r.stage, deferred=[d["row"] for d in r.state.get("deferred_rows") or []],
+                                  need_template=False)          # no-template-for-type narrows the plan-gate instead
 
 
 def _state_steps(r):
@@ -1499,6 +1565,11 @@ def _done_gate_section(r, head, analysis, prior):
         extra = {"included_fixes": included, "deferred_rows": _deferred_rows(r), "followup_candidates": [
             {"number": c["number"], "title": _clip(c["title"]), "labels": list(c["labels"])}
             for c in _need(r, "followup_candidates")]}
+        outside = [{"check": o["check"], "what": _clip(o.get("what") or ""), "cmd": _clip(o.get("cmd") or ""),
+                    "acs": list(o["acs"]), "note": _clip(o.get("note") or ""), "step": o["step"]}
+                   for o in r.state.get("outside_checks") or () if isinstance(o, dict) and o.get("acs")]
+        if outside:                                  # 1.0.4 (D1)
+            extra["outside_checks"] = outside
     if r.stage >= codes.STAGE4:
         extra.update({"mutations": _mutations(r), "commits": [
             {"sha": sha, "message": _clip(msg)} for sha, msg in _fact("commit_messages", gitops.commit_messages,
@@ -1681,6 +1752,19 @@ def _answer_ids(r, inp):
     return _ids_from_input(sit, inp)
 
 
+def manual_refs(r):
+    """The AC ids a done-gate `manual` verdict may name (check_answer `checklist_acs`): those the Manual Test
+    Checklist references (None = no readable checklist) — 1.0.4 (D1, stage 3+): and those a role reported under a
+    registered outside check (state.outside_checks; the pull request lists the check with its command)."""
+    refs = _checklist_acs(r, _fact("head", gitops.head, r.ctx))
+    if r.stage >= 3:
+        outside = {a for o in (r.state or {}).get("outside_checks") or () if isinstance(o, dict)
+                   for a in o.get("acs") or () if isinstance(a, int)}
+        if outside:
+            refs = set(refs or ()) | outside
+    return refs
+
+
 def _checklist_acs(r, head):
     """AC ids the Manual Test Checklist references (acparse reference parser), None if unreadable."""
     rel = None
@@ -1735,7 +1819,7 @@ def call(request):
     version = r.cli_version or session.cli_version("claude", r.environ)
     key = canary.canary_key(version, render.template_hash(_JUDGE), _JUDGE,
                             canary.account_tag(canary.claude_config_dir(r.environ)))
-    checklist = _checklist_acs(r, _fact("head", gitops.head, r.ctx)) if sit == SR.DONE_GATE.value else None
+    checklist = manual_refs(r) if sit == SR.DONE_GATE.value else None
     sessions, costs, errors, inp = [], [], [], None
     for retry in range(defaults.leader_format_retries(sit) + 1):
         n = _new_folder(r)

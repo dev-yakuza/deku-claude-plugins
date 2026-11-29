@@ -115,14 +115,18 @@ REFACTOR_REVIEWED = ("src/app.py", "tests/test_value.py")
 
 
 def refactor_until_blocked():
-    """#41: analyze → plan-gate → test-cases → design → transform BLOCKED → the leader escalates."""
+    """#41: analyze → plan-gate → test-cases → design → transform BLOCKED → the leader escalates.
+
+    transform commits its first part before it blocks: a dependency that stopped with no change outside its own
+    docs/specs/41/ would not hold #42 (2d229b2, 1.0.4 sprint relaxation) — this one has src/app.py."""
     out = [Z.role_scenario3("analyze", analysis=Z.analysis3("refactor", ac="x keeps its value under a clearer name.")),
            Z.leader_scenario("plan-gate", Z.plan3("refactor", note="A refactor without a safety net.")),
            Z.role_scenario3("test-cases"), Z.role_scenario3("design")]
     tr = Z.role_scenario3("transform")
     tr["structured_output"] = dict(Z.work_result3(), status="blocked",
                                    blocked_by={"kind": "other", "note": "the name is not agreed yet"})
-    tr["actions"] = []
+    tr["actions"] = [{"op": "write", "path": "src/app.py", "content": "VALUE = 1\nx = 1\n"},
+                     {"op": "git", "args": ["add", "-A"]}, {"op": "git", "args": ["commit", "-q", "-m", "refactor: a name"]}]
     out += [tr, Z.leader_scenario("blocked", Z.envelope(
         "escalate", "needs-human-decision", note="A human has to agree on the name.",
         recommendation={"answer": "rerun", "step": "transform", "note": ""}, session=None))]

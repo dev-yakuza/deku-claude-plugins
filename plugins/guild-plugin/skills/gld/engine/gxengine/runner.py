@@ -56,6 +56,7 @@ limit and is facts.run.queue_wait_s. The lock belongs to the engine process: it 
 
 import contextlib
 import fcntl
+import json
 import os
 import re
 import selectors
@@ -609,6 +610,8 @@ def outcome_of(run, end_tree, head_moved=False):
         return _outcome("failed", cf, codes.CheckFailedReason.RUN_TIMEOUT.value)
     if run.get("exit_code") != 0:
         return _outcome("failed", cf, codes.CheckFailedReason.RUN_NONZERO.value)
+    if run.get("repro_check") is not None and is_red(run["repro_check"]):
+        return _outcome("failed", cf, codes.CheckFailedReason.REPRO_NOT_GREEN.value)
     return _outcome("done")
 
 
@@ -710,10 +713,11 @@ def _remove_tree(ctx, path, notes):
 
 
 def _tree_command(cfg, raw, step_id, attempt, issue, tpaths, name, attempt_dir, base_env, srt_bin, *, log_name,
-                  srt_name, label, heavy=None):
-    """One named repository command inside a temporary tree (`tpaths` = _temp_paths). → RunResult."""
+                  srt_name, label, heavy=None, cmd=None):
+    """One named repository command inside a temporary tree (`tpaths` = _temp_paths). → RunResult.
+    `cmd` (1.0.4, B4): the shell text to run instead of the command's own (its time limit stays)."""
     c = cfg.command(name)
-    inp = _run_input(raw, step_id, attempt, issue, tpaths, c["cmd"], c["timeout_s"])
+    inp = _run_input(raw, step_id, attempt, issue, tpaths, cmd or c["cmd"], c["timeout_s"])
     return run_named(inp, attempt_dir, base_env, srt_bin, c["timeout_s"], log_name=log_name, srt_name=srt_name,
                      label=label, heavy_lock=heavy)
 
@@ -735,7 +739,7 @@ def _base_run(ctx, cfg, raw, step_id, attempt, issue, paths, name, attempt_dir, 
 
 
 def _base_runs(ctx, cfg, raw, step_id, attempt, issue, paths, name, attempt_dir, base_env, srt_bin,
-               prepare_tree, notes, twice, heavy=None):
+               prepare_tree, notes, twice, heavy=None, cmd=None):
     """The command on a fresh worktree of the recorded base SHA → (RunResult, second RunResult or None).
 
     `twice` (evidence runs, K8-2): red or timed out → once more on the SAME base tree, unless the
@@ -771,7 +775,7 @@ def _base_runs(ctx, cfg, raw, step_id, attempt, issue, paths, name, attempt_dir,
                     return sres
                 ready = True
             return _tree_command(cfg, raw, step_id, attempt, issue, bpaths, name, attempt_dir, base_env, srt_bin,
-                                 log_name=log_name, srt_name=srt_name(), label=label, heavy=heavy)
+                                 log_name=log_name, srt_name=srt_name(), label=label, heavy=heavy, cmd=cmd)
 
         first = once(LOG_BASE_SETUP, LOG_BASE, "base")
         if not twice or first.green:
@@ -819,7 +823,8 @@ def _verify_gate(ctx, raw, step_id, attempt, issue, paths, attempt_dir, base_env
 
 def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugin_root, *,
              issue, attempt, paths, prepare_tree=None, control_check=None, stage=2, step_files=None,
-             path_globs=None, plugin_args=(), heavy_lock=None, allowed_test_changes=()):
+             path_globs=None, plugin_args=(), heavy_lock=None, allowed_test_changes=(), repro_check=None,
+             human_paths=()):
     """The full run step: command, tree check, I8 extras → StepRun (facts.json `run` object + Outcome).
 
     ctx            gitops.GitContext of the Issue worktree
@@ -841,6 +846,12 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
     heavy_lock     stage 4 (H22): the flock every repository command of this step waits for; the
                    summed wait is facts.run.queue_wait_s. Plugin checks and git-fact runs never wait
     allowed_test_changes   stage 4 (H21): testchange.allowed(state) — frozen_violations `allowed`
+    repro_check    1.0.4 (B4), the repository `test` command only: the `evidence.targeted` spec of the last
+                   passed repro-red run. After a green `test` on a clean tree its command runs once more on the
+                   Issue worktree — the same files, the same command, now after the fix — and must be green
+                   (facts run.repro_check; not green → check-failed repro-not-green, a "no test ran" exit too)
+    human_paths    1.0.4 (P2): facts.human_kept — paths that hold what people pushed to the PR branch; no step
+                   made them, so verification-frozen / no-production-change do not count them
     Raises RunnerError when the run cannot be carried out as specified (never a pass).
     """
     st = procedure_mod.Step(step)
@@ -877,7 +888,7 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                              heavy)
     if entry["plugin"] in codes.GIT_FACT_COMMANDS:
         return _git_fact_run(ctx, cfg, st, entry["plugin"], issue, paths, attempt_dir, path_globs, start_head,
-                             start_tree, notes, allowed_test_changes)
+                             start_tree, notes, allowed_test_changes, human_paths)
     if entry["plugin"] == codes.PluginCommand.VERIFY_GATE.value:
         if control_check is None:
             raise RunnerError("verify-gate needs the control-file check first (§2.1, F5) — no control_check given")
@@ -914,6 +925,12 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
             notes.append(f"base red: `{st.name}` is red on the recorded base {ctx.base_sha[:12]} too (I8)")
         end_tree, end_head = _tree(ctx), _head(ctx)
         moved = end_head != start_head
+    if repro_check is not None and st.name == TEST_COMMAND and not entry["plugin"] and main.green \
+            and end_tree["clean"] and not moved:
+        run["repro_check"] = _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, timeout_s,
+                                          heavy, repro_check, notes)
+        end_tree, end_head = _tree(ctx), _head(ctx)
+        moved = end_head != start_head
     if moved:
         notes.append(f"HEAD moved during the run ({start_head[:12]} → {end_head[:12]}) — run-dirty-tree")
     if not end_tree["clean"]:
@@ -924,6 +941,41 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                    control_files=control, notes=notes)
 
 
+def _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, timeout_s, heavy, spec, notes):
+    """B4: the repro-red files alone on the Issue worktree after the fix → facts run.repro_check. Not green →
+    the engine's lines and the run's last lines are added to run.log (the failure summary's source)."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("command"), str) or not spec["command"].strip():
+        raise RunnerError("repro_check: needs the targeted spec of the last repro-red run")
+    inp = _run_input(raw, st.id, attempt, issue, paths, spec["command"], timeout_s)
+    r = run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_REPRO_CHECK, srt_name=SRT_REPRO_CHECK,
+                  label="repro", heavy_lock=heavy)
+    out = dict(r.to_facts(), command=spec["command"], files=list(spec.get("files") or ()))
+    if not r.green:
+        how = "timed out" if r.timed_out else f"exit {r.exit_code}"
+        notes.append(f"repro check: the repro-red files alone were not green after the fix ({how}): {spec['command']}")
+        text = (f"\n--- last lines of {LOG_REPRO_CHECK} ---\n{_log_tail(r.log_file)}\n\n"
+                f"[gld engine] {st.name}: {codes.CheckFailedReason.REPRO_NOT_GREEN.value} — `{TEST_COMMAND}` was "
+                f"green, but the reproduce files that were red before the fix ran alone and were not green ({how}):\n"
+                f"  {spec['command']}\n")
+        _append_log(os.path.join(attempt_dir, LOG_MAIN), paths["engine_records"], text)
+    return out
+
+
+def _append_log(path, records, text):
+    """Add text to an existing attempt log (never through a link)."""
+    try:
+        fsafe.check_parents(path, root=records)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    except (OSError, fsafe.UnsafePath):
+        return
+    try:
+        view = memoryview(text.encode("utf-8", "backslashreplace"))
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
+
+
 # --- toolchain prepare (§7.12 S8, P3-Z human decision 4) -----------------------------------
 #
 # Outside the sandbox the engine only COPIES files: from a trusted, read-only source (the
@@ -931,7 +983,9 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
 # can write (the cache is role-writable: a binary planted there by an earlier Issue would
 # otherwise run unsandboxed). The copy is re-made at every engine start: a file that differs
 # from the source is rewritten, an entry the source lacks is removed, links are copied as
-# links and never followed (neither in the source nor in the destination). Every `cmd` entry
+# links and never followed (neither in the source nor in the destination). 1.0.4 (D2): a copy that
+# differs is made anew beside the old one and renamed into place — never rewritten in place, since
+# another engine of the repository may be running from it (sync_tree). Every `cmd` entry
 # (e.g. `flutter precache`) runs INSIDE srt with the run boundary, like a named command.
 
 _COPY_CHUNK = 1 << 20
@@ -951,7 +1005,7 @@ def _remove_entry(path):
 
 
 def _same_file(src, dst, sst, dstat):
-    if sst.st_size != dstat.st_size or (sst.st_mode & 0o7777) != (dstat.st_mode & 0o7777):
+    if sst.st_size != dstat.st_size or (sst.st_mode & 0o7777 & ~0o6000) != (dstat.st_mode & 0o7777):
         return False
     fs = os.open(src, _RD_FLAGS)
     try:
@@ -991,47 +1045,90 @@ def _copy_file(src, dst, mode):
         os.close(fs)
 
 
-def _mirror(src, dst, stats):
-    """Make the real folder `dst` an exact copy of the real folder `src` (see above)."""
-    have = {e.name: e for e in os.scandir(dst)}
+def _compare(src, dst, stats):
+    """Count what making the copy `dst` (None = there is none) an exact copy of the real folder `src` takes,
+    changing nothing: `written` (an entry to make or replace, a folder whose mode differs), `same`, `removed`
+    (an entry the source lacks), `skipped` (fifo / socket / device: never copied)."""
+    have = {e.name for e in os.scandir(dst)} if dst is not None else set()
     for e in sorted(os.scandir(src), key=lambda x: x.name):
         s = e.path
-        d = os.path.join(dst, e.name)
+        d = os.path.join(dst, e.name) if e.name in have else None
+        have.discard(e.name)
         sst = os.lstat(s)
-        cur = have.pop(e.name, None)
-        dstat = os.lstat(d) if cur is not None else None
+        dstat = os.lstat(d) if d is not None else None
         if stat.S_ISLNK(sst.st_mode):
-            target = os.readlink(s)
-            if dstat is not None and stat.S_ISLNK(dstat.st_mode) and os.readlink(d) == target:
-                continue
-            if dstat is not None:
-                _remove_entry(d)
-            os.symlink(target, d)
-            stats["written"] += 1
+            same = dstat is not None and stat.S_ISLNK(dstat.st_mode) and os.readlink(d) == os.readlink(s)
+            stats["same" if same else "written"] += 1
         elif stat.S_ISDIR(sst.st_mode):
-            if dstat is not None and not stat.S_ISDIR(dstat.st_mode):
-                _remove_entry(d)
-                dstat = None
-            if dstat is None:
-                os.mkdir(d, 0o755)
+            real = dstat is not None and stat.S_ISDIR(dstat.st_mode)
+            if not real or (dstat.st_mode & 0o777) != ((sst.st_mode & 0o777) | 0o700):
                 stats["written"] += 1
-            os.chmod(d, (sst.st_mode & 0o777) | 0o700)
-            _mirror(s, d, stats)
+            _compare(s, d if real else None, stats)
         elif stat.S_ISREG(sst.st_mode):
-            if dstat is not None and stat.S_ISREG(dstat.st_mode) and _same_file(s, d, sst, dstat):
-                stats["same"] += 1
-                continue
-            if dstat is not None:
-                _remove_entry(d)
-            _copy_file(s, d, sst.st_mode)
-            stats["written"] += 1
+            same = dstat is not None and stat.S_ISREG(dstat.st_mode) and _same_file(s, d, sst, dstat)
+            stats["same" if same else "written"] += 1
         else:
-            if dstat is not None:          # fifo / socket / device: never copied
-                _remove_entry(d)
+            if dstat is not None:
+                stats["removed"] += 1
             stats["skipped"] += 1
-    for name in sorted(have):
-        _remove_entry(os.path.join(dst, name))
-        stats["removed"] += 1
+    stats["removed"] += len(have)
+
+
+def _build(src, dst, old):
+    """Fill the new empty real folder `dst` with a copy of the real folder `src` (see above). A regular file
+    the previous copy `old` (a real folder, or None) holds with the same content and mode is hard-linked from
+    it (same file system: a sibling folder), anything else is copied; links are copied as links."""
+    for e in sorted(os.scandir(src), key=lambda x: x.name):
+        s, d = e.path, os.path.join(dst, e.name)
+        o = os.path.join(old, e.name) if old is not None else None
+        sst = os.lstat(s)
+        try:
+            ost = os.lstat(o) if o is not None else None
+        except FileNotFoundError:
+            ost = None
+        if stat.S_ISLNK(sst.st_mode):
+            os.symlink(os.readlink(s), d)
+        elif stat.S_ISDIR(sst.st_mode):
+            os.mkdir(d, 0o700)
+            _build(s, d, o if ost is not None and stat.S_ISDIR(ost.st_mode) else None)
+            os.chmod(d, (sst.st_mode & 0o777) | 0o700)
+        elif stat.S_ISREG(sst.st_mode):
+            if ost is not None and stat.S_ISREG(ost.st_mode) and _same_file(s, o, sst, ost):
+                try:
+                    os.link(o, d, follow_symlinks=False)
+                    continue
+                except OSError:
+                    pass
+            _copy_file(s, d, sst.st_mode)
+
+
+def _remove_copy(path):
+    """Remove the folder tree `path` (never through a link), making each folder writable first (a copy may
+    hold read-only folders)."""
+    st = os.lstat(path)
+    if stat.S_ISDIR(st.st_mode):
+        os.chmod(path, 0o700)
+        for e in os.scandir(path):
+            _remove_copy(e.path)
+        os.rmdir(path)
+    else:
+        os.unlink(path)
+
+
+SYNC_NEW = ".gld-new-"
+SYNC_OLD = ".gld-old-"
+"""1.0.4 (D2): `<to><SYNC_NEW><tag>` is a copy being made, `<to><SYNC_OLD><tag>` a copy another engine may
+still be using (both siblings of `<cache>/<to>`)."""
+
+
+def _sync_leftovers(dst):
+    parent, base = os.path.dirname(dst), os.path.basename(dst)
+    try:
+        names = os.listdir(parent)
+    except FileNotFoundError:
+        return []
+    return sorted(os.path.join(parent, n) for n in names
+                  if n.startswith(base + SYNC_OLD) or n.startswith(base + SYNC_NEW))
 
 
 def _writable_roots(paths):
@@ -1068,31 +1165,62 @@ def sync_source(candidates, paths):
     return None
 
 
-def sync_tree(source, cache, to, home_root):
+def sync_tree(source, cache, to, home_root, others_running=None):
     """Mirror the trusted folder `source` into `<cache>/<to>` (outside the sandbox — copy only).
 
+    1.0.4 (D2, word_app: an engine started later rewrote the `{cache}/flutter-sdk` another engine of the
+    repository was running from): the copy is never changed in place. An exact copy stays as it is; otherwise
+    a new sibling folder is filled (_build: unchanged files hard-linked from the old copy) and renamed into
+    place, and the old copy is renamed aside — a process still running from it keeps its files. The copies set
+    aside (and a half-made one a crashed engine left) are removed only when `others_running()` (→ bool: another
+    engine of this repository is alive) says none is; None = never asked, kept (the next sync asks again).
+
     `home_root` = the engine home (the destination path must not pass through a link from
-    there). Returns {"written", "same", "removed", "skipped"}. Raises RunnerError."""
+    there). Returns {"written", "same", "removed", "skipped"} (what the copy differed in) and, when copies were
+    set aside, "kept" / "cleared" (their counts). Raises RunnerError."""
     dst = os.path.join(cache, to)
     if not _under(os.path.normpath(dst), cache) or os.path.normpath(dst) == cache:
         raise RunnerError(f"sync destination {to!r} is not inside the Guild cache")
     _make_dir(os.path.dirname(dst), home_root)
-    try:
-        st = os.lstat(dst)
-        if not stat.S_ISDIR(st.st_mode):
-            _remove_entry(dst)
-            raise FileNotFoundError
-    except FileNotFoundError:
-        os.mkdir(dst, 0o755)
     stats = {"written": 0, "same": 0, "removed": 0, "skipped": 0}
+    tag = f"{os.getpid()}-{time.time_ns()}"
+    new = dst + SYNC_NEW + tag
     try:
-        _mirror(source, dst, stats)
+        try:
+            st = os.lstat(dst)
+        except FileNotFoundError:
+            st = None
+        real = st is not None and stat.S_ISDIR(st.st_mode)
+        _compare(source, dst if real else None, stats)
+        if not (real and stats["written"] == stats["removed"] == 0 and (st.st_mode & 0o777) == 0o755):
+            os.mkdir(new, 0o700)
+            try:
+                _build(source, new, dst if real else None)
+                os.chmod(new, 0o755)
+                if real:
+                    os.rename(dst, dst + SYNC_OLD + tag)
+                elif st is not None:
+                    _remove_entry(dst)               # a file or a link where the copy belongs
+                os.rename(new, dst)
+            except BaseException:
+                if os.path.lexists(new):
+                    _remove_copy(new)
+                raise
+        left = _sync_leftovers(dst)
+        if left:
+            if others_running is not None and not others_running():
+                for p in left:
+                    _remove_copy(p)
+                stats["cleared"] = len(left)
+            else:
+                stats["kept"] = len(left)
     except OSError as e:
         raise RunnerError(f"toolchain sync {source} → {dst} failed: {e}") from e
     return stats
 
 
-def toolchain_prepare(ctx, config, base_env, srt_bin, *, paths, attempt_dir, step_id, attempt, issue, heavy_lock=None):
+def toolchain_prepare(ctx, config, base_env, srt_bin, *, paths, attempt_dir, step_id, attempt, issue, heavy_lock=None,
+                      others_running=None):
     """Every toolchain_prepare entry in file order; stops at the first failure. → [entry result].
 
     `sync` entries: sync_source + sync_tree (files only, outside the sandbox). `cmd` entries:
@@ -1103,6 +1231,8 @@ def toolchain_prepare(ctx, config, base_env, srt_bin, *, paths, attempt_dir, ste
     `heavy_lock` (stage 4, H22): the flock every entry waits for — a `cmd` for its run, a `sync` for its copy
     (1.0.1: another engine of the same repository may be running a command over the same cache folder; an
     unchanged copy only counts `same`, so the hold is short).
+    `others_running` (1.0.4 D2): () → bool, another engine of the repository is alive (sync_tree; None = the
+    copies set aside are kept).
     """
     cfg = _repo_config(config)
     raw = _raw_config(config)
@@ -1116,7 +1246,8 @@ def toolchain_prepare(ctx, config, base_env, srt_bin, *, paths, attempt_dir, ste
                             "note": "no source folder exists: " + ", ".join(e["sync"]["from"])})
                 break
             with (queue.hold() if queue is not None else contextlib.nullcontext()):
-                stats = sync_tree(src, paths["cache"], e["sync"]["to"], _engine_home(paths))
+                stats = sync_tree(src, paths["cache"], e["sync"]["to"], _engine_home(paths),
+                                  others_running=others_running)
             out.append({"name": e["name"], "kind": "sync", "ok": True, "rc": 0, "timed_out": False,
                         "note": f"{src} → {{cache}}/{e['sync']['to']}: " +
                                 ", ".join(f"{k} {v}" for k, v in stats.items())})
@@ -1230,6 +1361,28 @@ def _infra_run(name, start_tree, start_head, notes, note):
                    start_tree, start_head, start_head, None, notes=notes)
 
 
+NAMED_LOG_MAX_BYTES = 64 * 1024 * 1024
+"""K8-2 (1.0.4): how much of a whole-command overlay log is searched for a reproduce file's name."""
+
+
+def _log_names(path, files):
+    """1.0.4 (K8-2, whole-command mode): True when the run's output names one of `files` — the path as written,
+    or its file name (a runner may print an absolute path, or the file name alone). The log is read as bytes up
+    to NAMED_LOG_MAX_BYTES (its end, where the failure summary is)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - NAMED_LOG_MAX_BYTES))
+            data = f.read()
+    except OSError:
+        return False
+    for rel in files:
+        for needle in {rel, os.path.basename(rel)}:
+            if needle and needle.encode("utf-8", "surrogateescape") in data:
+                return True
+    return False
+
+
 def _log_tail(path):
     """The last lines of a command log, as text (passed through, never interpreted)."""
     try:
@@ -1288,16 +1441,348 @@ def _overlay_state(octx, tree_id):
     return {"clean": not files, "dirty_files": files}
 
 
+# --- 1.0.4 (audit B4): repro-red runs the reproduce files alone --------------------------------
+#
+# The repository `test` command is the DEFAULT suite: a test kept out of it (a load test behind a tag,
+# a file list that skips it) was never run by repro-red, so a reproduction a human moved out of the default
+# suite could only be `repro-not-red` (word_app #2016). repro-red now runs ONLY the files the reproduce step
+# made or changed, with the same command on the overlay tree (twice), on the recorded base (the files that
+# exist there) and after the fix (the `test` step: run.repro_check). How to run single files:
+#   1. `commands.test.files_cmd` of the repository settings — a template with `{files}` (shell-quoted paths);
+#   2. else a known runner read from the `test` command: flutter / dart test, pytest, vitest, jest, a package
+#      script (`npm|pnpm|yarn|bun [run] test` → package.json `scripts.test`) and turbo (`turbo run test` →
+#      each file's own package script, run in that package);
+#   3. else the whole `test` command, as before (fail-safe) — the log says why.
+# A runner's own "no test ran" exit code (pytest 5, dart / flutter 79) is never red, and the JavaScript
+# runners get --passWithNoTests so that zero tests exit 0: a targeted run that ran no test is never red.
+
+TEST_FILES_CMD = "files_cmd"
+FILES_TOKEN = "{files}"
+LOG_REPRO_CHECK = "run-repro.log"
+SRT_REPRO_CHECK = "srt-repro.json"
+_RESOLVE_DEPTH = 3
+_SHELL_KEYWORDS = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
+                   "{", "}", "function", "select", "!", "[[", "]]", "(", ")"}
+_PREFIX_REFUSED = {"cd", "pushd", "popd", "exec", "exit", "return"}
+_ASSIGN = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*=")
+_JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+_PM_LAUNCH = {"npm": "npx", "pnpm": "pnpm exec", "yarn": "yarn", "bun": "bunx"}
+_LAUNCHERS = ((("pnpm", "exec"), "pnpm"), (("npm", "exec"), "npm"), (("npx",), "npm"), (("pnpm",), "pnpm"),
+              (("yarn",), "yarn"), (("bunx",), "bun"), (("bun", "x"), "bun"))
+NO_TESTS_EXIT = {"flutter": [79], "dart": [79], "pytest": [5], "vitest": [], "jest": []}
+UNRUNNABLE = "unrunnable: "
+"""targeted_test's `why` when the `test` command's known runner can run none of the files (word_app #2016 repro-red 3:
+a .py reproduction in a flutter repository) — the whole command cannot show their red either, so repro-red does not
+run it (a red of the default suite would be taken for the reproduction's: a false pass)."""
+
+
+def _statements(cmd):
+    """The top-level statements of a shell command: [(start, end, separator after)], or None when the text
+    cannot be followed (an open quote / substitution). Separators inside quotes, `$(…)`, `(…)` and backticks
+    do not count; `2>&1` / `&>` are no separators."""
+    out, start, depth, i, n, q = [], 0, 0, 0, len(cmd), None
+    while i < n:
+        c = cmd[i]
+        if q == "'":
+            q = None if c == "'" else q
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if q == "`":
+            q = None if c == "`" else q
+            i += 1
+            continue
+        if q == '"':
+            if c == '"':
+                q = None
+            elif c == "`":
+                return None                            # a backtick inside double quotes: not followed
+            elif c == "$" and cmd[i + 1:i + 2] == "(":
+                depth, i = depth + 1, i + 2
+                continue
+            elif c == ")" and depth:
+                depth -= 1
+            i += 1
+            continue
+        if c in "'\"`":
+            q = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            if not depth:
+                return None
+            depth -= 1
+        elif not depth:
+            two = cmd[i:i + 2]
+            if two in ("&&", "||"):
+                out.append((start, i, two))
+                start, i = i + 2, i + 2
+                continue
+            if c in ";\n|" or (c == "&" and cmd[i - 1:i] not in (">", "<") and cmd[i + 1:i + 2] != ">"):
+                out.append((start, i, c))
+                start = i + 1
+        i += 1
+    if q is not None or depth:
+        return None
+    out.append((start, n, None))
+    return [s for s in out if cmd[s[0]:s[1]].strip()]
+
+
+def _words(text):
+    try:
+        return shlex.split(text, posix=True)
+    except ValueError:
+        return None
+
+
+def _assignments(words):
+    """Leading `NAME=value` words → (shell text for them, the rest) — None when a value expands something."""
+    out = []
+    while words and _ASSIGN.match(words[0]):
+        name, _, value = words[0].partition("=")
+        if any(ch in value for ch in "$`"):
+            return None
+        out.append(f"{name}={shlex.quote(value)}")
+        words = words[1:]
+    return " ".join(out), words
+
+
+def _launcher(words):
+    """(package manager of a JS launcher at the start of `words` or None, the rest)."""
+    for pre, pm in _LAUNCHERS:
+        if tuple(words[:len(pre)]) == pre:
+            return pm, words[len(pre):]
+    return None, words
+
+
+def _pkg_json(read, d):
+    """The parsed package.json of folder `d` ('' = the root) at the read revision, or None."""
+    text = read(f"{d}/package.json" if d else "package.json")
+    if text is None:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _package_of(read, path):
+    """The nearest folder above `path` (not the root) that holds a package.json, or None."""
+    d = os.path.dirname(path)
+    while d:
+        if _pkg_json(read, d) is not None:
+            return d
+        d = os.path.dirname(d)
+    return None
+
+
+def _turbo_test_free(read):
+    """True when turbo.json's `test` task depends on no other task (else a single package run may lack a build)."""
+    text = read("turbo.json")
+    if text is None:
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    tasks = data.get("tasks") or data.get("pipeline") if isinstance(data, dict) else None
+    task = tasks.get("test") if isinstance(tasks, dict) else None
+    return isinstance(task, dict) and not task.get("dependsOn")
+
+
+def _runner_of(words, files, read, d, depth, pm_default):
+    """One statement's words → (command prefix text, kind, files run (relative to `d`)) or (None, why)."""
+    launch_pm, rest = _launcher(words)
+    rel = [p[len(d) + 1:] if d else p for p in files]
+    if rest[:1] == ["fvm"] and rest[1:3] == ["flutter", "test"] or rest[:2] in (["flutter", "test"], ["dart", "test"]):
+        kind = "dart" if rest[0] == "dart" else "flutter"
+        head = " ".join(rest[:3] if rest[0] == "fvm" else rest[:2])
+        run = [p for p in rel if p.startswith("test/") and p.endswith("_test.dart")]
+        return (head, kind, run) if run else (None, f"{UNRUNNABLE}`{head}` runs only test/**/*_test.dart files")
+    for pre in (["pytest"], ["python", "-m", "pytest"], ["python3", "-m", "pytest"], ["uv", "run", "pytest"],
+                ["poetry", "run", "pytest"]):
+        if rest[:len(pre)] == pre:
+            run = [p for p in rel if p.endswith(".py")]
+            return (" ".join(pre), "pytest", run) if run else (None, f"{UNRUNNABLE}pytest runs only .py files")
+    if rest[:1] in (["vitest"], ["jest"]):
+        kind = rest[0]
+        launch = _PM_LAUNCH[launch_pm or pm_default]
+        run = [p for p in rel if p.endswith(_JS_EXT)]
+        if not run:
+            return None, f"{UNRUNNABLE}{kind} runs only JavaScript / TypeScript files"
+        if kind == "vitest":
+            return f"{launch} vitest run --passWithNoTests", kind, run
+        return f"{launch} jest --passWithNoTests", kind, [re.escape(p) for p in run]
+    pm = rest[0] if rest[:1] and rest[0] in _PM_LAUNCH and launch_pm is None else None
+    if pm and rest[1:] in (["test"], ["run", "test"]):
+        if depth >= _RESOLVE_DEPTH:
+            return None, "package scripts nest too deep"
+        script = ((_pkg_json(read, d) or {}).get("scripts") or {}).get("test")
+        if not isinstance(script, str) or not script.strip():
+            return None, f"{d or '.'}/package.json has no `test` script"
+        got = _resolve(script, files, read, d, depth + 1, pm, turbo=d == "")
+        if got[0] is not None:
+            return got
+        if got[1].startswith(UNRUNNABLE):
+            return None, f"{UNRUNNABLE}`{d or '.'}` scripts.test: {got[1][len(UNRUNNABLE):]}"
+        return None, f"`{d or '.'}` scripts.test: {got[1]}"
+    return None, "not a known test runner: " + " ".join(words[:3])
+
+
+def _resolve(cmd, files, read, d, depth, pm_default, turbo=True):
+    """A test command (or package script) → (targeted shell command, kind) or (None, why). `files` are
+    repository-relative and inside `d` ('' = the root); the command runs in `d`."""
+    stmts = _statements(cmd)
+    if not stmts:
+        return None, "the command could not be read (quotes / substitutions)"
+    unrunnable = None
+    for k, (s, e, _sep) in enumerate(stmts):
+        words = _words(cmd[s:e])
+        if words is None:
+            return None, "the command could not be read (quotes)"
+        if all(_ASSIGN.match(w) for w in words):
+            continue                                   # a bare assignment statement: part of the prefix as written
+        got = _assignments(words)
+        if got is None:
+            return None, "a variable assignment that expands something comes before the runner"
+        env_text, rest = got
+        if not rest:
+            continue                                   # a bare assignment: part of the prefix
+        target = _turbo(rest, files, read, depth, pm_default) if turbo and d == "" else None
+        if target is None:
+            r = _runner_of(rest, files, read, d, depth, pm_default)
+        else:
+            r = target
+        if r[0] is None and r[1].startswith(UNRUNNABLE):
+            unrunnable = unrunnable or r[1]            # a known runner that runs none of the files: look further
+            continue
+        if r[0] is None and not r[1].startswith("not a known test runner"):
+            return None, r[1]
+        if r[0] is not None and unrunnable:
+            return None, "more than one test runner in the command"
+        if r[0] is not None:
+            prev = stmts[k - 1][2] if k else None
+            if prev not in (None, ";", "\n", "&&"):
+                return None, f"the runner follows `{prev}`"
+            for ps, pe, _ in stmts[:k]:
+                pw = _words(cmd[ps:pe]) or ["("]
+                first = next((w for w in pw if not _ASSIGN.match(w)), None)
+                if first in _SHELL_KEYWORDS or first in _PREFIX_REFUSED or "(" in cmd[ps:pe] or "`" in cmd[ps:pe]:
+                    return None, f"the statement before the runner is not a plain setup step: {cmd[ps:pe].strip()[:80]}"
+            prefix = cmd[:s]
+            if prefix and not prefix[-1].isspace():
+                prefix += " "
+            if len(r) == 2:                            # turbo / a package script: (full text, kind)
+                if env_text:
+                    return None, "a variable assignment before a package script or turbo"
+                return prefix + r[0], r[1]
+            head, kind, run = r
+            text = " ".join(x for x in (env_text, head) if x) + " " + " ".join(shlex.quote(p) for p in run)
+            return prefix + text, kind
+        # an unknown statement before any runner: a setup step (checked once the runner is found)
+    if unrunnable:
+        return None, unrunnable
+    return None, "no known test runner in the command"
+
+
+def _turbo(words, files, read, depth, pm_default):
+    """`[launcher] turbo [run] test [--flags]` → (one `(cd <pkg> && …)` per package, joined with &&, kind)
+    or (None, why); None when `words` is no turbo call."""
+    launch_pm, rest = _launcher(words)
+    if rest[:1] != ["turbo"]:
+        return None
+    tail = rest[2:] if rest[1:2] == ["run"] else rest[1:]
+    if tail[:1] != ["test"] or any(not w.startswith("-") for w in tail[1:]):
+        return None, "turbo runs more than the `test` task"
+    if not _turbo_test_free(read):
+        return None, "turbo.json's `test` task is missing or depends on other tasks"
+    pm = launch_pm or str((_pkg_json(read, "") or {}).get("packageManager") or "npm").split("@")[0]
+    pm = pm if pm in _PM_LAUNCH else "npm"
+    groups = {}
+    for p in files:
+        d = _package_of(read, p)
+        if d is None:
+            return None, f"{p} is in no package of the workspace"
+        groups.setdefault(d, []).append(p)
+    parts, kinds, skipped = [], set(), []
+    for d in sorted(groups):
+        script = ((_pkg_json(read, d) or {}).get("scripts") or {}).get("test")
+        if not isinstance(script, str) or not script.strip():
+            return None, f"{d}/package.json has no `test` script"
+        got = _resolve(script, groups[d], read, d, depth + 1, pm, turbo=False)
+        if got[0] is None and got[1].startswith(UNRUNNABLE):
+            skipped.append(f"`{d}` scripts.test: {got[1][len(UNRUNNABLE):]}")
+            continue
+        if got[0] is None:
+            return None, f"`{d}` scripts.test: {got[1]}"
+        if got[1] not in ("vitest", "jest"):
+            return None, f"`{d}` runs {got[1]} (only vitest / jest under turbo)"
+        parts.append(f"(cd {shlex.quote(d)} && {got[0]})")
+        kinds.add(got[1])
+    if not parts:
+        return None, UNRUNNABLE + "; ".join(skipped)
+    return " && ".join(parts), "+".join(sorted(kinds))
+
+
+def targeted_test(ctx, config, sha, files):
+    """How to run only `files` (repository-relative, present at `sha`) → (spec, None) or (None, why); `why`
+    starts with UNRUNNABLE when the command's known runner can run none of them (see there).
+
+    spec = {"command", "files" (the paths given), "source": "config" | "auto:<runner>", "no_tests_exit"}.
+    package.json / turbo.json are read from `sha` (the recorded base: the reproduce step may change test
+    code only, so they are the same on the overlay tree)."""
+    cfg = _repo_config(config)
+    files = sorted(set(files))
+    if not files:
+        return None, "no file to run"
+    if TEST_COMMAND not in cfg.command_names():
+        return None, f"no {TEST_COMMAND!r} command"
+    entry = cfg.raw["commands"][TEST_COMMAND]
+    template = entry.get(TEST_FILES_CMD)
+    if template:
+        cmd = template.replace(FILES_TOKEN, " ".join(shlex.quote(p) for p in files))
+        return {"command": cmd, "files": files, "source": "config", "no_tests_exit": []}, None
+    if not entry.get("cmd"):
+        return None, f"the {TEST_COMMAND!r} command has no shell text"
+
+    def read(rel):
+        try:
+            b = gitops.blob(ctx, sha, rel)
+        except gitops.UnsafePath:
+            raise
+        except gitops.GitError:
+            return None
+        if b is None or b[2] is None or not gitops.is_regular_mode(b[0]):
+            return None
+        return b[2].decode("utf-8", "replace")
+
+    cmd, kind = _resolve(entry["cmd"], files, read, "", 0, "npm")
+    if cmd is None:
+        return None, kind
+    codes_ = sorted({c for k in kind.split("+") for c in NO_TESTS_EXIT.get(k, [])})
+    return {"command": cmd, "files": files, "source": f"auto:{kind}", "no_tests_exit": codes_}, None
+
+
+def _no_test_ran(r, spec):
+    """A targeted run whose exit code is its runner's own "no test ran" code (never red)."""
+    return spec is not None and r is not None and not r.timed_out and r.exit_code in spec["no_tests_exit"]
+
+
 AGAIN_RED = "red"                  # repro-red (D10): a red `test` once more — a timeout is never red
 AGAIN_NOT_GREEN = "not-green"      # safety-net-proof (VW4 O1, K8-2): red or timed out, `setup` included
 
 
 def _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, prepare_tree, ev,
-                  again, notes, heavy=None):
+                  again, notes, heavy=None, targeted=None):
     """`setup` + `test` on the overlay tree, once more on the SAME tree when `again` says so and the first
     run left it clean. A run = `setup` while it has not been green yet, then `test` (as _base_runs).
     `again`: AGAIN_RED — only a red `test` (repro-red, D10: both must be red); AGAIN_NOT_GREEN — any run
     that was not green, a timeout and a red `setup` included (safety-net-proof, VW4 O1: K8-2's rule).
+    `targeted` (1.0.4, B4): targeted_test's spec — its command runs instead of the whole `test`, and its
+    runner's "no test ran" exit code is not red (no second run).
     → (first RunResult, second RunResult or None, (command of the first, command of the second or None))."""
     home = _engine_home(paths)
     path = os.path.join(paths["run_tmp"], OVERLAY_TREE)
@@ -1343,12 +1828,14 @@ def _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_en
                     return setup, SETUP_COMMAND
                 ready = True
             return _tree_command(cfg, raw, st.id, attempt, issue, opaths, TEST_COMMAND, attempt_dir, base_env,
-                                 srt_bin, log_name=log_name, srt_name=srt_name, label=label, heavy=heavy), TEST_COMMAND
+                                 srt_bin, log_name=log_name, srt_name=srt_name, label=label, heavy=heavy,
+                                 cmd=targeted["command"] if targeted else None), TEST_COMMAND
 
         first, name = once(LOG_HEAD_SETUP, SRT_HEAD_SETUP_FILE, LOG_HEAD, SRT_HEAD_FILE, "overlay")
         clean = state()
         if again == AGAIN_RED:
-            want = name == TEST_COMMAND and not first.green and not first.timed_out
+            want = name == TEST_COMMAND and not first.green and not first.timed_out \
+                and not _no_test_ran(first, targeted)
         else:
             want = again == AGAIN_NOT_GREEN and not first.green
         if not (want and clean):
@@ -1393,8 +1880,22 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
           "scope": {"ok": not outside, "step": author, "attempts": sorted(sf["attempts"]), "outside": sorted(outside)},
           "overlay": {"base_sha": ctx.base_sha, "head_sha": start_head, "files": files, "existed": existed},
           "end_tree": None}
-    run = _engine_run(st.name, 1, evidence=ev, head_flaky=False)
     log, decisive, stop, detail = [], None, None, None
+    targeted, unrunnable = None, None
+    if repro and files and not outside:
+        # B4: only the reproduce files (made or changed, not removed), else the whole `test` command
+        try:
+            targeted, why = targeted_test(ctx, cfg, ctx.base_sha, [f["path"] for f in files if f["blob"]])
+        except gitops.UnsafePath:
+            raise
+        if targeted is None and why.startswith(UNRUNNABLE):
+            unrunnable = why[len(UNRUNNABLE):]
+        elif targeted is None:
+            log.append(f"the whole `{TEST_COMMAND}` command runs (single test files cannot be run: {why})")
+        else:
+            log.append(f"only the reproduce files run ({targeted['source']}): {targeted['command']}")
+        ev["targeted"] = targeted
+    run = _engine_run(st.name, 1, evidence=ev, head_flaky=False)
     if outside:
         detail = C.REPRO_SCOPE.value if repro else C.NET_SCOPE.value
         log += [f"`{author}` changed paths outside {patterns}:"] + _listed(sorted(outside))
@@ -1404,17 +1905,46 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
     elif not files:
         detail = C.REPRO_NOT_RED.value if repro else C.NET_SCOPE.value
         log.append(f"`{author}` left no file of its own inside {patterns} — there is nothing to run")
+    elif unrunnable is not None:
+        detail = C.REPRO_NOT_RED.value
+        log.append(f"the repository's `{TEST_COMMAND}` command cannot run any of `{author}`'s files ({unrunnable}) — "
+                   "its red could only be another test's, so nothing runs (B4); put the reproduction in a test file "
+                   "that runner runs, or set commands.test.files_cmd")
+        log += _listed(f["path"] for f in files if f["blob"])
     else:
         try:
             first, second, names = _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_env,
                                                  srt_bin, prepare_tree, ev, AGAIN_RED if repro else AGAIN_NOT_GREEN,
-                                                 notes, heavy)
+                                                 notes, heavy, targeted=targeted)
             run["head"] = first.to_facts()
             run["head_rerun"] = second.to_facts() if second is not None else None
             decisive = second if second is not None and not second.green else first
             clean = ev["end_tree"]["clean"]
-            red = not first.green and (second is None or not second.green)
+            red = not first.green and (second is None or not second.green) \
+                and not any(_no_test_ran(r, targeted) for r in (first, second))
             setup_red = names[0] == SETUP_COMMAND
+            unnamed = False
+            if repro and red and targeted is None and not setup_red and not first.timed_out \
+                    and not (second is not None and second.timed_out):
+                # K8-2 (1.0.4): the whole `test` command ran, so its red may be any test's (word_app #2016: the
+                # suite's own flake was red twice). It is the reproduction's only when the failing output names
+                # one of the reproduce files, in both runs; otherwise repro-not-red. The base still runs: a base
+                # red twice is base-red first (the red is the base's, a human looks), as before.
+                own = [f["path"] for f in files if f["blob"]]
+                quiet = [n for n, r in (("first", first), ("second", second)) if r is not None
+                         and not _log_names(r.log_file, own)]
+                if quiet:
+                    unnamed = True
+                    run["unnamed_red"] = True
+                    log.append(f"whole `{TEST_COMMAND}` command: the {' and '.join(quiet)} red run's output names none "
+                               f"of `{author}`'s files — its red may be another test's, so it is not the reproduction "
+                               "(K8-2); make the failing test name the file, or let the runner run the file alone "
+                               "(commands.test.files_cmd)")
+                    log += _listed(own)
+            no_test = [r for r in (first, second) if _no_test_ran(r, targeted)]
+            if no_test and not setup_red:
+                log.append(f"exit {no_test[0].exit_code} = the runner ran no test ({targeted['source']}) — "
+                           "a run of zero tests is never red")
             # VW4 O1: a net run that was not green, then green on the same clean overlay tree, passes (K8-2's
             # rule, as the mutation control, E1). The mark stays in the facts; the first log is the one shown.
             run["head_flaky"] = not repro and second is not None and not red
@@ -1422,11 +1952,24 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
                 notes.append(f"safety net flaky: `{names[0]}` on the overlay tree was "
                              f"{'timed out' if first.timed_out else f'red (exit {first.exit_code})'}, then green on "
                              f"the same tree — passed (VW4 O1, K8-2); first log {os.path.basename(first.log_file)}")
-            if red and clean:
+            base_cmd, base_files = None, None
+            if red and clean and targeted is not None:
+                # B4: on the recorded base only the targeted files that exist there (their base version); a
+                # file that is new has nothing to run on the base — the red comes from the new files alone
+                base_files = sorted(f["path"] for f in files if f["blob"] and f["base_blob"]
+                                    and f["path"] in targeted["files"])
+                spec = targeted_test(ctx, cfg, ctx.base_sha, base_files)[0] if base_files else None
+                if spec is None:
+                    log.append("recorded base: none of the run files exists there — no base run (the overlay ran "
+                               "those files alone)")
+                base_cmd = spec["command"] if spec else None
+            if red and clean and (targeted is None or base_cmd is not None):
                 b, again = _base_runs(ctx, cfg, raw, st.id, attempt, issue, paths, TEST_COMMAND, attempt_dir,
-                                      base_env, srt_bin, prepare_tree, notes, twice=True, heavy=heavy)
+                                      base_env, srt_bin, prepare_tree, notes, twice=True, heavy=heavy, cmd=base_cmd)
                 run["base_run"] = b.to_facts()
                 run["base_rerun"] = again.to_facts() if again is not None else None
+                if base_cmd is not None:
+                    log.append(f"recorded base: the run files that exist there: {base_cmd}")
         except TreeError as e:
             return _infra_run(st.name, start_tree, start_head, notes, str(e))
         # a flaky net run passed: its first timeout does not decide (the green second run does)
@@ -1451,7 +1994,7 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
             log += ["the run left the overlay tree dirty:"] + _listed(ev["end_tree"]["dirty_files"])
         elif run["timed_out"]:
             detail = C.RUN_TIMEOUT.value
-        elif repro and (setup_red or not red):
+        elif repro and (setup_red or not red or unnamed):
             detail = C.REPRO_NOT_RED.value
         elif not repro and red:
             detail = C.NET_RED_ON_BASE.value
@@ -1480,7 +2023,7 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
 # Git facts only: no process, no diff text, no output. Both judge HEAD (a run starts on a clean
 # tree) against the recorded base.
 
-def frozen_violations(ctx, config, head_sha, allowed=()):
+def frozen_violations(ctx, config, head_sha, allowed=(), human=()):
     """E9: base files under a `verification` path rule that HEAD does not hold unchanged.
 
     Unchanged = the same path with the same mode and blob, or an EXACT rename: the same mode and
@@ -1489,6 +2032,7 @@ def frozen_violations(ctx, config, head_sha, allowed=()):
     only. New files are fine. → [{"path", "change", "from"}] (empty = frozen).
     `allowed` (stage 4, H21): paths a human allowed; a change of their CONTENT alone (same path, same mode)
     is no violation — deleted, renamed, another type or mode still is.
+    `human` (1.0.4 P2): paths that hold what people pushed to the PR branch (facts.human_kept) — no step's change.
     Raises RunnerError without any verification rule — there would be nothing to prove."""
     rules = [r["globs"] for r in _repo_config(config).path_rules(codes.PathRuleKind.VERIFICATION.value)]
     if not any(rules):
@@ -1506,7 +2050,7 @@ def frozen_violations(ctx, config, head_sha, allowed=()):
     out = []
     for p in sorted(base):
         own = covered(p)
-        if not own or head.get(p) == base[p]:
+        if not own or head.get(p) == base[p] or p in human:
             continue
         if p in head:
             if p in allowed and base[p][0] == head[p][0] and gitops.is_regular_mode(head[p][0]):
@@ -1525,14 +2069,17 @@ def frozen_violations(ctx, config, head_sha, allowed=()):
     return out
 
 
-def production_violations(ctx, issue, head_sha, patterns):
+def production_violations(ctx, issue, head_sha, patterns, human=()):
     """E11: every change of merge-base..HEAD outside docs/specs/<N>/ that is not a NEW plain file
-    inside `patterns` (the safety-net globs). → [{"path", "change", "from"}]."""
+    inside `patterns` (the safety-net globs). → [{"path", "change", "from"}]. `human` (1.0.4 P2): paths that hold
+    what people pushed to the PR branch (facts.human_kept) — no step's change."""
     specs = defaults.SPECS_DIR.replace("{issue}", str(issue)) + "/"
     head = _entries(ctx, head_sha)
     out = []
     for c in gitops.changed_files(ctx, head_sha):
         if c["path"].startswith(specs) and (c["from"] is None or c["from"].startswith(specs)):
+            continue
+        if c["path"] in human and (c["from"] is None or c["from"] in human):
             continue
         entry = head.get(c["path"])
         if c["change"] == "added" and _matches(patterns, c["path"]) and entry is not None \
@@ -1543,15 +2090,15 @@ def production_violations(ctx, issue, head_sha, patterns):
 
 
 def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, start_head, start_tree, notes,
-                  allowed_test_changes=()):
+                  allowed_test_changes=(), human_paths=()):
     """verification-frozen / no-production-change → StepRun (facts.run.paths_check, exit code 0 / 1)."""
     C = codes.CheckFailedReason
     t0 = time.monotonic()
     frozen = command == codes.PluginCommand.VERIFICATION_FROZEN.value
     patterns = None if frozen else _kind_globs(cfg, command, path_globs)
     try:
-        bad = frozen_violations(ctx, cfg, start_head, allowed=allowed_test_changes) if frozen \
-            else production_violations(ctx, issue, start_head, patterns)
+        bad = frozen_violations(ctx, cfg, start_head, allowed=allowed_test_changes, human=human_paths) if frozen \
+            else production_violations(ctx, issue, start_head, patterns, human=human_paths)
     except gitops.UnsafePath:
         raise
     except gitops.GitError as e:
@@ -1567,6 +2114,8 @@ def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, 
         f"{v['change']}: {v['path']}" + (f" (from {v['from']})" if v["from"] else "") for v in bad) if bad else [])
     if frozen and allowed_test_changes:
         lines += ["content changes a human allowed (E9-2):"] + _listed(sorted(allowed_test_changes))
+    if human_paths:
+        lines += ["not counted — what people pushed to the PR branch (no step's change):"] + _listed(sorted(human_paths))
     _write_engine_log(attempt_dir, paths["engine_records"], "\n".join(lines) + "\n")
     outcome = _outcome("failed", codes.FailureCode.CHECK_FAILED.value, detail) if bad else _outcome("done")
     return StepRun(run, outcome, start_tree, start_head, start_head, round(time.monotonic() - t0, 3), notes=notes)

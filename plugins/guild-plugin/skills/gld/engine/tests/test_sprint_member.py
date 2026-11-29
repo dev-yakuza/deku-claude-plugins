@@ -82,10 +82,12 @@ class StartInput(Member):
 
     def test_a_humans_dev_is_unchanged(self):
         local = self.w.repo.git("rev-parse", "refs/heads/main")
-        self.push_branch("main", {"src/merged.py": "m = 1\n"})
+        pushed = self.push_branch("main", {"src/merged.py": "m = 1\n"})
         self.ok(self.run4(self.leader()))
         st = self.state()
-        self.assertEqual(st["base_sha"], local)
+        # 1.0.4 (word_app #1965): a human's dev starts on the default branch as origin has it, not the local one
+        self.assertNotEqual(pushed, local)
+        self.assertEqual(st["base_sha"], pushed)
         for key in ("base_branch", "draft", "sprint"):
             self.assertNotIn(key, st)
         self.assertEqual(self.log("sprint-member"), [])

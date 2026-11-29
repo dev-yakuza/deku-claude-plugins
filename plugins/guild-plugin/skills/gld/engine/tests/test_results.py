@@ -351,6 +351,34 @@ class O(Flow):
         self.assertEqual(dec.stop, ("needs_human", ST.BLOCKED.value))
 
 
+class OwnerReference(Flow):
+    """readiness audit A: the ownership reference of a judge is its latest DONE attempt (results.owner_facts)."""
+
+    def test_a_later_failed_attempt_keeps_the_committed_output_as_the_reference(self):
+        first = self.analyze_done()                         # committed docs/specs/42/analysis.md
+        # a later attempt of analyze failed (a return came back to it, then it was blocked): its facts
+        # record a status that is not done; its file at HEAD is still the one attempt 1 committed
+        failed = copy.deepcopy(first)
+        failed["attempt"] = 2
+        failed["outcome"] = {"status": "pending", "code": "check-failed", "detail": "verdict-block", "stop": None}
+        store.write_facts(self.lay.ep, "analyze", 2, failed)
+        next(s for s in self.state["steps"] if s["id"] == "analyze")["latest_attempt"] = 2
+        ref = R.owner_facts(self.lay.ep, self.state)
+        self.assertEqual(ref["analyze"]["attempt"], 1)
+        own = R.check_ownership(self.ctx, self.lay.procedure, self.state, "implement", ref)
+        self.assertEqual(own, {"ok": True, "foreign": []})
+
+    def test_no_done_attempt_is_no_reference(self):
+        first = self.analyze_done()
+        failed = copy.deepcopy(first)
+        failed["outcome"] = {"status": "failed", "code": "check-failed", "detail": "verdict-block", "stop": None}
+        store.write_facts(self.lay.ep, "analyze", 1, failed)
+        self.assertNotIn("analyze", R.owner_facts(self.lay.ep, self.state))
+        own = R.check_ownership(self.ctx, self.lay.procedure, self.state, "implement",
+                                R.owner_facts(self.lay.ep, self.state))
+        self.assertFalse(own["ok"])                         # fail-closed: then the base is the reference
+
+
 class S(Flow):
     """S — session limits, init, facts (the U6–U8 part of the S set)."""
 
@@ -494,6 +522,30 @@ class ReviewRules(unittest.TestCase):
             {"severity": "blocker", "file": "docs/specs/42/qa-x.md"}]), "implement")         # later owner ignored
         self.assertEqual(R.block_target(self.proc, "review", [{"severity": "blocker", "file": "/etc/x"}]),
                          "implement")
+
+    def test_red_run_goes_to_the_owner_of_the_files_it_names(self):
+        """1.0.4 (word_app #1946): a lint red on a file an earlier step owns goes back to that step."""
+        changed = ["docs/specs/42/design.md", "docs/specs/42/analysis.md", "src/a.py", "docs/specs/42/qa-x.md"]
+        log = ("\x1b[4m\x1b[33mdocs/specs/42/design.md\x1b[39m\x1b[24m\n141:105 warning Unexpected reference\n"
+               "⚠ 4 warnings\n")
+        own = R.run_failure_owner
+        self.assertEqual(own(self.proc, "test", [log], changed, start_steps=("analyze",)), "design")
+        self.assertEqual(R.named_files([log, "x"], changed), ["docs/specs/42/design.md"])
+        # a runner that prints the absolute path of the worktree file
+        self.assertEqual(own(self.proc, "test", ["/tmp/wt-1/docs/specs/42/design.md" + ":3: bad."], changed), "design")
+        # a named file with no owner (implement owns no glob here): the on_fail target, as before
+        self.assertIsNone(own(self.proc, "test", [log + "src/a.py" + ":1: E501\n"], changed))
+        # nothing the branch changed is named / only a file the branch did not change
+        self.assertIsNone(own(self.proc, "test", ["error: lint failed\n"], changed))
+        self.assertIsNone(own(self.proc, "test", [log], ["src/a.py"]))
+        # a start step's file is not sent back to (analyze), without that rule it would be
+        ana = "docs/specs/42/analysis.md: line 3 bad\n"
+        self.assertIsNone(own(self.proc, "test", [ana], changed, start_steps=("analyze",)))
+        self.assertEqual(own(self.proc, "test", [ana + log], changed), "analyze")              # earliest owner
+        # a later step's file (qa owns qa-*.md, after the run step)
+        self.assertIsNone(own(self.proc, "test", ["docs/specs/42/qa-x.md: bad\n"], changed))
+        # a near name is not the file
+        self.assertIsNone(own(self.proc, "test", ["docs/specs/42/design.md.bak: bad\n"], changed))
 
     def test_result_schema(self):
         out = self.judge({"status": "done"})

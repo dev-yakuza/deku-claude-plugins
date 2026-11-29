@@ -357,7 +357,7 @@ def finish_facts(ctx, start, procedure, step, session=None, run=None, config=Non
         "warnings": warnings,
     }
     if stage >= 3 and kind == codes.StepKind.ROLE.value:
-        since = _judgment("attempt_files", attempt_start, ctx, start, paths)
+        since = _judgment("attempt_files", attempt_windows, ctx, start, paths)
         facts["attempt_files"] = _judgment("attempt_files", attempt_file_facts, ctx, since, end_head, end_tree)
         facts["golden"] = None
         if config is not None:
@@ -428,20 +428,95 @@ def attempt_start(ctx, start, paths):
     return sha
 
 
+def _other_commits(ctx, paths, step_id, state):
+    """N4: the commits that are known NOT to be `step_id`'s — inside another step's attempt window (facts
+    start_head..end_head), a range people pushed (state.json human_commits), or an engine commit of no step or
+    of another step (log `commit` lines: procedure.yaml, judge outputs)."""
+    windows = []
+    try:
+        steps = [n for n in os.listdir(paths.runs) if n != step_id]
+    except FileNotFoundError:
+        steps = []
+    for sid in steps:
+        for n in store.attempt_numbers(paths, sid):
+            try:
+                fx = store.read_facts(paths, sid, n)
+            except (FileNotFoundError, store.CorruptFile, store.FormatMismatch):
+                continue
+            a, b = fx.get("start_head"), fx.get("end_head")
+            if isinstance(a, str) and isinstance(b, str) and a != b:
+                windows.append((a, b))
+    windows += human_ranges(state)
+    out = set()
+    for a, b in windows:
+        out.update(gitops.git(ctx, "rev-list", f"{a}..{b}").split())
+    for line in store.read_log(paths):
+        if line.get("event") == codes.LogEvent.COMMIT.value and line.get("step") != step_id:
+            sha = (line.get("data") or {}).get("sha")
+            if isinstance(sha, str):
+                out.add(sha)
+    return out
+
+
+def attempt_windows(ctx, start, paths, state=None):
+    """1.0.4 N4: [(from, to)] — the ranges whose commits are this attempt's changes; `to` None = the attempt's
+    end. Normally [(start_head, None)]. When the attempts of this step right before it left no facts.json
+    (attempt_start reaches back to their start), the commits made in between by OTHER steps' attempt windows,
+    by people (human_commits) or by the engine for another step are left out — the same rule as the later
+    work a returned step is told about (1.0.3 later_work): a step's change = the commits of its own attempt
+    windows. Fail-closed as before: no known window in between, a merge commit in the range, or anything
+    unreadable → the whole range from the earliest start."""
+    sha = start["start_head"]
+    since = attempt_start(ctx, start, paths)
+    if since == sha or paths is None:
+        return [(since, None)]
+    try:
+        if state is None:
+            state = store.load_state(paths)
+        other = _other_commits(ctx, paths, start["step"], state)
+        rows = gitops.git(ctx, "rev-list", "--reverse", "--topo-order", "--parents", f"{since}..{sha}").splitlines()
+    except (gitops.GitError, store.CorruptFile, store.FormatMismatch, OSError):
+        return [(since, None)]
+    commits = [r.split() for r in rows if r.strip()]
+    if not other.intersection(c[0] for c in commits) or any(len(c) != 2 for c in commits):
+        return [(since, None)]                    # nothing known in between, or a merge: count it all
+    out, run_from, prev = [], None, since
+    for c in commits:
+        if c[0] in other:
+            if run_from is not None:
+                out.append((run_from, prev))
+                run_from = None
+        elif run_from is None:
+            run_from = c[1]                       # the parent of the first own commit of a run
+        prev = c[0]
+    if run_from is not None:
+        out.append((run_from, None))              # the last own run reaches this attempt's own start
+    else:
+        out.append((sha, None))
+    return out
+
+
 def attempt_file_facts(ctx, start_sha, end_head, end_tree):
     """facts.json `attempt_files`: [{"path", "old_blob", "new_blob"}] of everything changed since
-    `start_sha` (both rename sides; the end tree's dirty files with their content on disk)."""
+    `start_sha` (both rename sides; the end tree's dirty files with their content on disk). `start_sha` may be
+    attempt_windows' list: the rows of each window, one row per path (the old blob of its first window, the new
+    blob of its last)."""
+    windows = [(start_sha, None)] if isinstance(start_sha, str) else list(start_sha)
     dirty = set(end_tree.get("dirty_files") or [])
-    changed = attempt_changes(ctx, start_sha, end_head, end_tree)
-    if not changed:
-        return []
-    old, new, algo = _tree_entries(ctx, start_sha), _tree_entries(ctx, end_head), hash_algo(ctx)
-    out = []
-    for path in changed:
-        was = old.get(path)
-        now = disk_entry(ctx, path, algo) if path in dirty else new.get(path)
-        out.append({"path": path, "old_blob": was[1] if was else None, "new_blob": now[1] if now else None})
-    return out
+    algo = hash_algo(ctx)
+    first, last = {}, {}
+    for a, b in windows:
+        to = end_head if b is None else b
+        changed = attempt_changes(ctx, a, to, end_tree if b is None else {})
+        if not changed:
+            continue
+        old, new = _tree_entries(ctx, a), _tree_entries(ctx, to)
+        for path in changed:
+            was = old.get(path)
+            now = disk_entry(ctx, path, algo) if b is None and path in dirty else new.get(path)
+            first.setdefault(path, was[1] if was else None)
+            last[path] = now[1] if now else None
+    return [{"path": p, "old_blob": first[p], "new_blob": last[p]} for p in sorted(first)]
 
 
 def step_files(paths, step_id, patterns):
@@ -471,6 +546,67 @@ def step_files(paths, step_id, patterns):
     owned = [p for p in net if path_matches(patterns, p)]
     outside = [p for p in net if p not in set(owned) and not p.startswith(specs)]
     return {"step": step_id, "attempts": attempts, "net": net, "owned": owned, "outside": outside}
+
+
+def human_ranges(state):
+    """1.0.4 P2: [(from, to)] of the commits people pushed to the PR branch (state.json `human_commits`, recorded
+    at each pr-review fast-forward), oldest first. They are no step's work."""
+    out = []
+    for r in (state or {}).get("human_commits") or ():
+        if isinstance(r, dict) and isinstance(r.get("from"), str) and isinstance(r.get("to"), str):
+            out.append((r["from"], r["to"]))
+    return out
+
+
+class HumanBlobs:
+    """1.0.4 P2: what the human commits left. `after(path, want)` = the blob `path` should hold when `want` is what
+    held before the human ranges: each range that changed `path` FROM `want` moves it to the range's end blob
+    (a step that changed the file after the person keeps its own blob — the human range then started from
+    something else). Trees and range diffs are read once."""
+
+    def __init__(self, ctx, ranges):
+        self.ctx, self.ranges = ctx, list(ranges)
+        self._trees, self._changed = {}, {}
+
+    def _blob(self, sha, path):
+        if sha not in self._trees:
+            self._trees[sha] = _tree_entries(self.ctx, sha)
+        e = self._trees[sha].get(path)
+        return e[1] if e else None
+
+    def changed(self, a, b):
+        if (a, b) not in self._changed:
+            self._changed[(a, b)] = set(gitops.changed_between(self.ctx, a, b))
+        return self._changed[(a, b)]
+
+    def paths(self):
+        out = set()
+        for a, b in self.ranges:
+            out |= self.changed(a, b)
+        return out
+
+    def after(self, path, want):
+        for a, b in self.ranges:
+            if path in self.changed(a, b) and self._blob(a, path) == want:
+                want = self._blob(b, path)
+        return want
+
+
+def human_kept(ctx, state, head_sha):
+    """1.0.4 P2: the paths whose blob at `head_sha` is exactly what the human commits left on top of the
+    (effective) base — a person's change no step made, so no step's scope check counts it. Empty without
+    human commits."""
+    ranges = human_ranges(state)
+    if not ranges:
+        return set()
+    hb = HumanBlobs(ctx, ranges)
+    base, head = _tree_entries(ctx, ctx.base_sha), _tree_entries(ctx, head_sha)
+    out = set()
+    for p in hb.paths():
+        b, h = base.get(p), head.get(p)
+        if hb.after(p, b[1] if b else None) == (h[1] if h else None) and (b[1] if b else None) != (h[1] if h else None):
+            out.add(p)
+    return out
 
 
 def path_matches(patterns, path):

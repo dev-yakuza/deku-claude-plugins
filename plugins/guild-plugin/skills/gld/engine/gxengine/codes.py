@@ -177,6 +177,8 @@ class CheckFailedReason(_Str):
     RUN_DIRTY_TREE = "run-dirty-tree"
     # stage 3 plugin runs (§2.2, §2.3 of the scope; trees and scopes as decided by review-q0 D1 / D10)
     REPRO_NOT_RED = "repro-not-red"          # the overlay tree was not red twice
+    REPRO_NOT_GREEN = "repro-not-green"      # 1.0.4 (B4): the `test` step ran the repro-red files alone after the
+                                             # fix and they were not green (run.repro_check)
     REPRO_SCOPE = "repro-scope"              # the reproduce step's own changes leave {path:test-code}
     NET_SCOPE = "net-scope"                  # … leave {path:safety-net}, or a net file existed on base
     NET_RED_ON_BASE = "net-red-on-base"      # the overlay tree (base + net files) is not green
@@ -250,6 +252,7 @@ class StopReason(_Str):
     STABLE_LABEL = "stable-label"             # not made any more (single name, 11-28): kept for old records
     IRREVERSIBLE_CHANGE = "irreversible-change"   # stage 3 (E23): human only, the leader is never called
     NOT_REPRODUCED = "not-reproduced"             # readiness E4: repro-red not red after its retries — a human's
+    ISSUE_CLOSED = "issue-closed"                 # 1.0.4 (D4): the Issue was closed on GitHub while the engine ran
     # readiness T1 (first promotion guards; start refusals of stage >= 4 — never a state.stop, so no answer)
     UNSUPPORTED_EPIC = "unsupported-epic"     # P3: the Issue is an epic (<prefix>children) — develop its children
     OPEN_CLOSING_PR = "open-closing-pr"       # P2: an open pull request (any branch) already closes the new Issue
@@ -328,6 +331,8 @@ STAGE3_ALLOWED_ANSWERS = dict(STAGE2_ALLOWED_ANSWERS, **{
     # readiness E4: a human's row — the engine never concludes "already fixed"; no `continue` (no fix without
     # the red reproduction), no `replan` (the bug template stays, L22)
     StopReason.NOT_REPRODUCED.value: ("rerun", "close-as-decided", "escalate"),
+    # 1.0.4 (D4): a human's row — rerun once the Issue is open again (the check runs again at the step), or escalate
+    StopReason.ISSUE_CLOSED.value: ("rerun", "escalate"),
 })
 """Stage-3 §6.3 table (E35), BOTH seats before narrowing. The stage-2 rows are unchanged but blocked
 (K8-3 close-as-decided; done-gate has no replan — E34). irreversible-change is a mechanical stop: the row is the human's only
@@ -523,9 +528,10 @@ LEADER_SCHEMA_TOKENS = (
     "{close_reasons}",        # leader-answer-s3 close.reason: CloseReason where close-as-decided is offered (blocked, K8-3), else []
 )
 
-RESULT_SCHEMA_TOKENS = ("{catalog_steps}",)
+RESULT_SCHEMA_TOKENS = ("{catalog_steps}", "{outside_checks}")
 """Tokens of the stage-3 result templates result-work-s3 / result-review-s3 (E16): every catalog id
-except the fix class (fix-discovery)."""
+except the fix class (fix-discovery); 1.0.4 (D1): the names of the repository's registered outside_checks
+(none → the `outside_checks` property is dropped)."""
 
 RESULT_SCHEMAS = {"work": "result-work", "review": "result-review"}
 STAGE3_RESULT_SCHEMAS = {"work": "result-work-s3", "review": "result-review-s3"}
@@ -1022,6 +1028,9 @@ class LogEvent(_Str):
     SPRINT_MEMBER = "sprint-member"                   # H6: the start input a sprint gave this Issue
     TEST_CHANGE_ALLOWED = "test-change-allowed"       # H21 (E9-2): a human allowed files
     MUTATION_PROOF = "mutation-proof"                 # VB9: the engine ran the declared mutations at a HEAD
+    # 1.0.4
+    BASE_MOVED = "base-moved"                         # P1: the effective base was re-pinned after a merge of the base branch
+    REMOTE_FAST_FORWARD = "remote-fast-forward"       # D3: before the PR push, fast-forwarded to the remote Issue branch
 
 
 class FileChange(_Str):
@@ -1196,6 +1205,7 @@ STOP_CAUSE = {
     StopReason.NEW_COMMENT.value: StopCause.ISSUE.value,
     StopReason.STABLE_LABEL.value: StopCause.ISSUE.value,
     StopReason.PR_REVIEW.value: StopCause.ISSUE.value,
+    StopReason.ISSUE_CLOSED.value: StopCause.ISSUE.value,          # 1.0.4 (D4)
     # readiness T1: the Issue's own state on GitHub refuses the start (an epic, someone's open PR, a done label)
     StopReason.UNSUPPORTED_EPIC.value: StopCause.ISSUE.value,
     StopReason.OPEN_CLOSING_PR.value: StopCause.ISSUE.value,

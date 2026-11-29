@@ -29,8 +29,11 @@ A reset of one Issue removes `records/<owner>/<repo>/<N>/` and `tmp/<owner>/<rep
 the worktree (`git worktree remove`) and the branch — never while a live lock is held.
 
 Lock file: JSON {format, pid, started, issue, at}. `started` is the process start time as
-`ps -o lstart=` prints it (LC_ALL=C) — a pid reused by another process has another start
-time, so its lock counts as dead. A lock file that is not valid JSON is treated as held
+`ps -o lstart=` prints it (LC_ALL=C, TZ=UTC0) — a pid reused by another process has another start
+time, so its lock counts as dead. Audit B: without TZ, `ps` printed the SYSTEM time zone, so a
+time zone change while an engine ran (macOS automatic time zone) made its live lock look dead and
+a second engine took the Issue. A lock an older engine wrote (system time zone) still counts as
+alive when it matches that rendering. A lock file that is not valid JSON is treated as held
 for LOCK_CORRUPT_GRACE_S after its mtime (a writer may be between create and write), then
 as dead.
 
@@ -98,11 +101,19 @@ class AnswerRefused(ValueError):
 
 # --- process identity ---------------------------------------------------------------
 
-def process_start(pid):
-    """The start time of `pid` as `ps -o lstart=` prints it, or None when there is no such process."""
+PS_TZ = "UTC0"
+"""The time zone `ps` prints a lock's start time in — fixed, so the system time zone changing while an engine
+runs never changes the string (audit B)."""
+
+
+def process_start(pid, tz=PS_TZ):
+    """The start time of `pid` as `ps -o lstart=` prints it in `tz` (None: the system time zone — how an engine
+    before audit B wrote it), or None when there is no such process."""
     if isinstance(pid, bool) or not isinstance(pid, int) or pid < 1:
         return None
     env = {"PATH": "/bin:/usr/bin", "LC_ALL": "C", "LANG": "C"}
+    if tz is not None:
+        env["TZ"] = tz
     try:
         r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
                            timeout=10, env=env)
@@ -125,7 +136,11 @@ def is_alive(pid, started):
     now = process_start(pid)
     if now is None:
         return False
-    return started is None or now == started
+    if started is None or now == started:
+        return True
+    # a lock an older engine wrote holds the start time in the system time zone (an update must not
+    # take a live engine's Issue)
+    return process_start(pid, None) == started
 
 
 # --- locks -------------------------------------------------------------------------
@@ -242,6 +257,28 @@ def _live_holder(lock_paths):
             return {"pid": info.get("pid"), "started": info.get("started"), "issue": info.get("issue"),
                     "path": path}
     return None
+
+
+def live_issue_engines(repo_records, exclude_pid=None):
+    """1.0.4 (D2): the live holders of the Issue locks under `repo_records` (= <records>/<owner>/<repo>; the
+    Issue folders are numbers) other than `exclude_pid` — the engines of this repository running now. An
+    unreadable lock (a link, not a regular file) counts as live: whoever asks keeps what it would remove."""
+    out = []
+    try:
+        names = sorted(os.listdir(repo_records))
+    except FileNotFoundError:
+        return out
+    for n in names:
+        if not n.isdigit():
+            continue
+        path = os.path.join(repo_records, n, "lock")
+        try:
+            h = _live_holder((path,))
+        except (fsafe.UnsafePath, OSError):
+            h = {"pid": None, "started": None, "issue": int(n), "path": path}
+        if h is not None and h.get("pid") != exclude_pid:
+            out.append(h)
+    return out
 
 
 def locked_text(paths, pid):

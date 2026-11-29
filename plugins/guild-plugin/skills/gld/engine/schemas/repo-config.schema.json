@@ -22,7 +22,8 @@
             "properties": {
               "cmd": {"type": "string", "minLength": 1, "description": "Shell command run with `srt -c` in the Issue worktree (developer's rendered boundary, §7.1). Must not modify the tree (--ci, --no-update-goldens, …; §4.4-2)."},
               "timeout_min": {"$ref": "#/$defs/timeout"},
-              "description": {"type": "string"}
+              "description": {"type": "string"},
+              "files_cmd": {"type": "string", "minLength": 1, "description": "1.0.4 (B4), the `test` command only: how to run single test files — a shell command with `{files}` (replaced by the shell-quoted repository-relative paths). repro-red runs only the reproduce files with it (before the fix red twice, after it green); without it the engine reads a known runner from `cmd` (flutter / dart test, pytest, vitest, jest, package scripts, turbo) or runs the whole `cmd`. It should run tests the default suite leaves out (tags, file lists)."}
             }
           },
           {
@@ -52,7 +53,8 @@
               "name": {"$ref": "#/$defs/name"},
               "cmd": {"type": "string", "minLength": 1, "description": "Shell command run with `srt -c` (the run boundary, cwd = the Issue worktree)."},
               "timeout_min": {"$ref": "#/$defs/timeout"},
-              "description": {"type": "string"}
+              "description": {"type": "string"},
+              "files_cmd": {"type": "string", "minLength": 1, "description": "1.0.4 (B4), the `test` command only: how to run single test files — a shell command with `{files}` (replaced by the shell-quoted repository-relative paths). repro-red runs only the reproduce files with it (before the fix red twice, after it green); without it the engine reads a known runner from `cmd` (flutter / dart test, pytest, vitest, jest, package scripts, turbo) or runs the whole `cmd`. It should run tests the default suite leaves out (tags, file lists)."}
             }
           },
           {
@@ -220,6 +222,21 @@
         "additionalProperties": false,
         "required": ["name", "note"],
         "properties": {"name": {"type": "string", "minLength": 1}, "note": {"type": "string"}}
+      }
+    },
+    "outside_checks": {
+      "type": "array",
+      "description": "1.0.4 (D1, user decision): kinds of check a PERSON runs outside the engine (a debug APK size, an e2e browser run, an external network check), registered by a human. An acceptance criterion that only such a check proves and the sandbox cannot run does not stop the Issue: the role reports it (`outside_checks` of its result), the done-gate may call that AC `manual`, and the pull request lists it for a person with the command. Anything not registered is as before (no evidence = no pass). Absent / empty = none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "what", "cmd"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name"},
+          "what": {"type": "string", "minLength": 1, "maxLength": 300, "description": "What the check measures, in the human's words."},
+          "cmd": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "What a person runs (shown in the pull request; the engine never runs it)."},
+          "note": {"type": "string"}
+        }
       }
     },
     "allowed_models": {"type": "array", "items": {"enum": ["haiku", "sonnet", "opus", "fable"]}, "uniqueItems": true, "description": "§7.8 allow-list override (default: no Fable)."},

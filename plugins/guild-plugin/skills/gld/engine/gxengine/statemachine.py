@@ -532,6 +532,24 @@ def insert_steps(state, pos, step_ids, revision):
     return entries
 
 
+def replace_template_steps(state, n_keep, step_ids, revision):
+    """1.0.4 (L22 relaxed): state.steps follows a revision whose template part was REPLACED (a plan with another
+    template after a rerun analyze / replan): the first `n_keep` entries (the start procedure) stay as they are,
+    then one pending entry per new id — an id the old template had too keeps its latest_attempt (the attempt
+    numbers go on; nothing else of the old run), every other old entry is dropped. Returns the dropped ids."""
+    ids = list(step_ids)
+    keep = state["steps"][:n_keep]
+    if isinstance(n_keep, bool) or not isinstance(n_keep, int) or not 0 < n_keep <= len(state["steps"]):
+        raise StateError(f"bad start length {n_keep!r}")
+    if not ids or len(set(ids)) != len(ids) or {s["id"] for s in keep} & set(ids):
+        raise StateError(f"cannot replace the template steps with {ids} (empty, duplicate or a start step)")
+    old = {s["id"]: s for s in state["steps"][n_keep:]}
+    state["steps"] = keep + [{"id": i, "status": S.PENDING.value,
+                              "latest_attempt": (old.get(i) or {}).get("latest_attempt")} for i in ids]
+    state["revision"] = revision
+    return [i for i in old if i not in set(ids)]
+
+
 def follow_procedure(state, procedure):
     """Stage 3: state.steps follows a new revision that only ADDED steps (E15, E18): pending entries
     for the new ids at their places, the old entries untouched. StateError when an old step is

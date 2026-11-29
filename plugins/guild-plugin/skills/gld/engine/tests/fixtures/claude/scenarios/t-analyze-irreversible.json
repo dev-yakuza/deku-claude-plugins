@@ -19,7 +19,8 @@
       {
         "code": "deploy-or-release",
         "where": "release.yml",
-        "note": "fixture"
+        "note": "fixture",
+        "by": "engine"
       }
     ],
     "golden_reasons": [],

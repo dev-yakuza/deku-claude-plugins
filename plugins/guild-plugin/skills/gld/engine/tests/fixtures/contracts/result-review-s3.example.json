@@ -12,6 +12,9 @@
       "i18n-review",
       "performance-review",
       "infra-review"
+    ],
+    "{outside_checks}": [
+      "apk-size"
     ]
   },
   "answer": {
@@ -24,7 +27,8 @@
       {
         "code": "breaking-api",
         "where": "src/api.py",
-        "note": "a field was removed"
+        "note": "a field was removed",
+        "by": "engine"
       }
     ],
     "note": "fixture",
@@ -45,6 +49,15 @@
         "file": "src/a.py",
         "line": 3,
         "text": "naming"
+      }
+    ],
+    "outside_checks": [
+      {
+        "check": "apk-size",
+        "acs": [
+          2
+        ],
+        "note": "the debug APK size a person measures"
       }
     ]
   }

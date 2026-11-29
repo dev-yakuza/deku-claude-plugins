@@ -66,6 +66,7 @@ Stage 4 (stage-4 scope; the commands below are refused, exit 4, by an earlier st
     engine.py init migrate --repo O/N [--checkout DIR] [--apply] [--json]   (readiness T2 P4: a 0.98.x install → the engine settings)
     engine.py base-check --repo O/N [--checkout DIR] [--sha SHA] [--config FILE] [--force] [--json]
     engine.py resume … --answer rerun --step S --allow-test-change PATH … --note-file F     (E9-2, H21)
+    engine.py resume … --answer plan|replan --allow-test-change PATH … --note-file F       (1.0.4: before the work step stops)
 
 Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — they only read or remove engine records):
 
@@ -175,8 +176,8 @@ def build_parser():
     r.add_argument("--dismiss", metavar="STEP", help="stage 3: overrule the block of this review step (needs --reason-file)")
     r.add_argument("--reason-file", help="a UTF-8 file with the reason of --dismiss (shown in the PR)")
     r.add_argument("--allow-test-change", action="append", metavar="PATH",
-                   help="stage 4: rerun only - a base verification file this Issue may modify (one path each; needs --step "
-                        "and --note-file)")
+                   help="stage 4: a base verification file this Issue may modify (one path each; needs --note-file) - with "
+                        "--answer rerun --step, or --answer plan / replan without --step")
     r.add_argument("--foreground", action="store_true")
     r.add_argument("--note-from-records", action="store_true", help=argparse.SUPPRESS)
     r.add_argument("--sprint", type=_issue_number, help=argparse.SUPPRESS)     # stage 4 (D6): the sprint seat

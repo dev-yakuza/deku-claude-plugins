@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "gld/result-work-s3",
   "title": "Role result — work (design §6.2, §7.5) (stage 3)",
-  "description": "Passed verbatim to `claude --json-schema` for steps without `checks`, and used by the engine to re-check runs/<step>/<attempt>/result.json. Keeps to type/properties/required/additionalProperties/items/enum so the CLI's structured output accepts it; the engine adds the rules a schema cannot say (outputs exist, request step names are catalog names — §4, §6.2 engine table). status is done or blocked only; concerns go to note. Stage 3 (E16, E22, E33). ENUM TEMPLATE: \"{catalog_steps}\" is filled by schema.fill_enums with every requestable catalog id (codes.RESULT_SCHEMA_TOKENS); stages 1–2 keep result-work / result-review.",
+  "description": "Passed verbatim to `claude --json-schema` for steps without `checks`, and used by the engine to re-check runs/<step>/<attempt>/result.json. Keeps to type/properties/required/additionalProperties/items/enum so the CLI's structured output accepts it; the engine adds the rules a schema cannot say (outputs exist, request step names are catalog names — §4, §6.2 engine table). status is done or blocked only; concerns go to note. Stage 3 (E16, E22, E33). ENUM TEMPLATE: \"{catalog_steps}\" is filled by schema.fill_enums with every requestable catalog id, \"{outside_checks}\" with the registered outside check names (1.0.4 D1) (codes.RESULT_SCHEMA_TOKENS); stages 1–2 keep result-work / result-review.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -13,6 +13,7 @@
     "discoveries",
     "note",
     "irreversible",
+    "outside_checks",
     "golden_reasons"
   ],
   "properties": {
@@ -144,7 +145,8 @@
         "required": [
           "code",
           "where",
-          "note"
+          "note",
+          "by"
         ],
         "properties": {
           "code": {
@@ -167,10 +169,48 @@
           },
           "note": {
             "type": "string"
+          },
+          "by": {
+            "enum": [
+              "engine",
+              "human-after-merge"
+            ],
+            "description": "engine = this branch does it (its merge, a file it adds or changes, a command it runs); human-after-merge = a person does it by hand after the merge and nothing in this branch does it (1.0.4: the engine does not stop for it, the pull request lists it as the human's work)."
           }
         }
       },
       "description": "Changes that are hard or impossible to revert, or effects outside this repository, that this step made or that the Issue needs (empty if none). Reporting only ever raises the handling level (§7.4)."
+    },
+    "outside_checks": {
+      "type": "array",
+      "description": "1.0.4 (D1): acceptance criteria this attempt could not prove because only a check a person runs outside the engine proves them (one of the repository's registered outside_checks) and the sandbox cannot run it. Only registered names: the property exists only when the repository registered some (an empty {outside_checks} fill drops it). Empty list when none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "check",
+          "acs",
+          "note"
+        ],
+        "properties": {
+          "check": {
+            "enum": [
+              "{outside_checks}"
+            ]
+          },
+          "acs": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "The AC ids (positive). An entry with none is ignored."
+          },
+          "note": {
+            "type": "string",
+            "description": "What the person should look for (the engine keeps the first 1000 characters)."
+          }
+        }
+      }
     },
     "golden_reasons": {
       "type": "array",

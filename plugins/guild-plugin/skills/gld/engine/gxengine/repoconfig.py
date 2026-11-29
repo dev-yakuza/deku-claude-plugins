@@ -157,6 +157,19 @@ class RepoConfig:
         for env_name in raw.get("run_env") or {}:
             if any(fnmatch.fnmatchcase(env_name, p) for p in defaults.ENV_SCRUB_PATTERNS):
                 raise ConfigError(f"run_env.{env_name}: the engine scrubs this name (§6.2)")
+        for name, entry in raw["commands"].items():
+            fc = entry.get("files_cmd")
+            if fc is None:
+                continue
+            if name != "test":
+                raise ConfigError(f"commands.{name}.files_cmd: only the `test` command runs single files (B4)")
+            if fc.count("{files}") != 1:
+                raise ConfigError("commands.test.files_cmd must contain {files} exactly once")
+        seen = set()
+        for e in raw.get("outside_checks") or []:
+            if e["name"] in seen:
+                raise ConfigError(f"outside_checks: the name {e['name']!r} is used twice")
+            seen.add(e["name"])
         names, dests = set(), []
         for e in raw.get("toolchain_prepare") or []:
             if e["name"] in names:
@@ -296,6 +309,11 @@ class RepoConfig:
 
     def quarantine(self):
         return [dict(e) for e in self.raw.get("quarantine", [])]
+
+    def outside_checks(self):
+        """1.0.4 (D1): [{"name", "what", "cmd", "note"?}] — the check kinds a human registered that a PERSON runs
+        outside the engine. [] when absent (the default): every acceptance criterion needs the engine's evidence."""
+        return [dict(e) for e in self.raw.get("outside_checks") or []]
 
     def allowed_models(self):
         return list(self.raw.get("allowed_models") or defaults.ALLOWED_MODELS)

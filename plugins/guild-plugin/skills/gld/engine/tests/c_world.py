@@ -14,7 +14,7 @@ import os
 import subprocess
 import time
 
-from gxengine import codes, driver, fsafe, github, gitops, leader as leadermod, statemachine, store
+from gxengine import codes, driver, fsafe, github, gitops, leader as leadermod, results, statemachine, store
 from tests.helpers import fakes
 from tests.helpers.gitrepo import GitRepo
 
@@ -415,6 +415,15 @@ class FakeResults:
         if facts["run"]["exit_code"] == 0:
             return done()
         return check_failed("run-nonzero")
+
+    # 1.0.4 (38de8fc): the step a red run goes back to when its logs name changed files — the real reading (pure)
+    RUN_LOG_SCAN_MAX = results.RUN_LOG_SCAN_MAX
+
+    def named_files(self, texts, changed):
+        return results.named_files(texts, changed)
+
+    def run_failure_owner(self, procedure, step, texts, changed, owned=None, start_steps=()):
+        return results.run_failure_owner(procedure, step, texts, changed, owned=owned, start_steps=start_steps)
 
     def commit_judge_outputs(self, ctx, procedure, step, issue, facts=None):
         present = [o for o in step.outputs if os.path.isfile(os.path.join(ctx.work_tree, o))]
