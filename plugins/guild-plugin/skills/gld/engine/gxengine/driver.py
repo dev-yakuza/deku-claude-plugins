@@ -1635,6 +1635,12 @@ def _returned_from_state(env, step_id, cause):
     and found none). code None = no failed attempt of `cause` (done-gate, plan-gate)."""
     sources = [dict(x) for x in _sstate(env, step_id).get("return_sources") or ()]
     n = next((s.get("latest_attempt") for s in env.state["steps"] if s["id"] == cause), None)
+    if cause == step_id and sources:
+        # a rerun of the step itself: its latest attempt is the one being briefed (jli #224, 1.0.3) - name the
+        # oldest unworked return of another step, else the step's own stopped attempt
+        other = [x for x in sources if x["step"] != step_id]
+        pick = other[0] if other else max(sources, key=lambda x: x["attempt"])
+        cause, n = pick["step"], pick["attempt"]
     if not n:
         if not sources:
             return None
@@ -2000,6 +2006,36 @@ def _previous_choice(env, step_id, attempt):
     return None
 
 
+LATER_WORK_PATHS_MAX = 20
+
+
+def later_work(env, step_id):
+    """jli #224 (1.0.3): the role attempts of the steps AFTER `step_id` that changed files outside
+    docs/specs/<N>/ - a return re-enters `step_id` with their commits still on the branch (a back-to resets
+    their status, not their commits). The brief names them so the step does not take them for its own work and
+    revert them: a revert is the step's own change and its scope check counts it (facts.step_files).
+    → [{"step", "attempt", "paths"}] in procedure order (paths capped at LATER_WORK_PATHS_MAX)."""
+    ids = env.proc.step_ids
+    if step_id not in ids:
+        return []
+    specs = defaults.SPECS_DIR.replace("{issue}", str(env.issue)) + "/"
+    out = []
+    for p in env.proc.steps[ids.index(step_id) + 1:]:
+        if p.kind != ROLE:
+            continue
+        for n in store.attempt_numbers(env.paths, p.id):
+            try:
+                fx = store.read_facts(env.paths, p.id, n)
+            except (FileNotFoundError, store.CorruptFile, store.FormatMismatch):
+                continue
+            rows = fx.get("attempt_files") if isinstance(fx, dict) else None
+            changed = sorted({r["path"] for r in rows or () if isinstance(r, dict) and isinstance(r.get("path"), str)
+                              and not r["path"].startswith(specs)})
+            if changed:
+                out.append({"step": p.id, "attempt": n, "paths": changed[:LATER_WORK_PATHS_MAX]})
+    return out
+
+
 def _run_role(env, step, attempt, head, prior_head):
     """One role attempt in the P3-A call order (P3-Z decision 1): specs dir → start facts
     (requested model/effort, developer re-entry) → session → finish facts → boundary facts
@@ -2016,6 +2052,11 @@ def _run_role(env, step, attempt, head, prior_head):
     reentry = None
     if work and (s.get("latest_attempt") or 0) > 1:
         reentry = u.facts.reentry_facts(env.ctx, prior_head)
+    brief_reentry = reentry
+    if reentry is not None and env.stage >= 3:
+        later = later_work(env, step.id)
+        if later:
+            brief_reentry = dict(reentry, later_work=later)
     result_kind = codes.ResultKind.REVIEW.value if step.is_review else codes.ResultKind.WORK.value
     escalation = None
     if env.stage >= 3:
@@ -2043,7 +2084,7 @@ def _run_role(env, step, attempt, head, prior_head):
     fields = {"issue": env.issue, "attempt": attempt, "role": step.name, "role_class": step.role_class,
               "inputs": _resolved_inputs(env, step, attempt), "in_dir": in_dir, "in_files": in_files,
               "outputs": list(step.outputs), "checks": checks, "rule_checks": rule_checks, "facts": {},
-              "returned": returned, "reentry": reentry}
+              "returned": returned, "reentry": brief_reentry}
     instruction = instructions.build_instruction(step, fields, toolchain=_toolchain_hint(env) if work else None,
                                              stage=env.stage)
     sysprompt, sources = _system_prompt(env, step.name)
@@ -3027,7 +3068,15 @@ def _count_rerun(env, stop, target, was, sources, who):
     if target is None or was == PENDING:
         return
     cause = codes.ReturnCause.LEADER_RERUN if who == lifecycle.LEADER else codes.ReturnCause.HUMAN_RERUN
-    env.units.ladder.count_return(_sstate(env, target), cause.value, sources)
+    s = _sstate(env, target)
+    unworked = [dict(x) for x in s.get("return_sources") or ()]   # popped when the target is done
+    env.units.ladder.count_return(s, cause.value, sources)
+    if unworked:
+        # jli #224 (1.0.3): a rerun of a step that never finished its return (review-tests sent it back, its
+        # attempt then stopped on infra) keeps that return's findings - the rerun alone would hand it none
+        seen = {(x["step"], x["attempt"]) for x in unworked}
+        s["return_sources"] = unworked + [x for x in s.get("return_sources") or ()
+                                          if (x["step"], x["attempt"]) not in seen]
     r = env.returned.get(target)
     if r is not None and r["from_step"] == stop.get("step"):
         r["sources"] = list(_sstate(env, target).get("return_sources") or ())

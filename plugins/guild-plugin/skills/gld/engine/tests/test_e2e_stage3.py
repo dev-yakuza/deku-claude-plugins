@@ -321,5 +321,51 @@ class BlockedReproduceEndToEnd(Base):
         self.assertNotEqual(steps_of(st)["reproduce"], "done")
 
 
+BETTER_REGRESSION_TEST = Z.REGRESSION_TEST.replace("print('OK bug')", "assert isinstance(app.x, int)\nprint('OK bug')")
+
+
+class ReturnToReproduceEndToEnd(Base):
+    def test_224_review_tests_sends_reproduce_back_after_the_fix_and_repro_red_passes(self):
+        """jli #224 (1.0.3): reproduce → repro-red → fix → … → review-tests blocks the regression test → back to
+        reproduce (its owner) with the fix still on the branch → reproduce changes the test only → repro-red
+        judges only reproduce's attempts (the fix is not its change) and is red on the base again → PR."""
+        self.role("analyze")
+        self.leader("plan-gate", Z.plan3("bug"))
+        for st in ("test-cases", "diagnose", "reproduce", "fix", "review-design"):
+            self.role(st)
+        rt = Z.role_scenario3("review-tests")
+        rt["structured_output"] = Z.review_result3(
+            ["test-quality", "regression-proof", "test-change-review"], verdict="block",
+            findings=[{"severity": "blocker", "file": "tests/test_bug.py", "line": None,
+                       "text": "the regression test checks the value only"}])
+        rt["structured_output"]["checks"][0]["result"] = "fail"
+        self.w.add(rt)
+        self.w.add(Z.role_scenario3("reproduce", actions=[
+            {"op": "write", "path": "tests/test_bug.py", "content": BETTER_REGRESSION_TEST},
+            {"op": "git", "args": ["add", "-A"]}, {"op": "git", "args": ["commit", "-q", "-m", "test: stronger"]}]))
+        self.w.add(Z.role_scenario3("fix", actions=[]))           # the fix is already on the branch
+        for st in ("review-design", "review-tests", "review-audit", "qa"):
+            self.role(st)
+        self.leader("done-gate", Z.approve3())
+        rc = self.w.run()
+        self.assertEqual(rc, driver.EXIT_OK, self.out())
+        st = self.w.state()
+        self.assert_all_done(st)
+        back = [e["data"] for e in events(self.w.log(), "back-to")]
+        self.assertEqual([(b["target"], b["cause"]) for b in back], [("reproduce", "review-tests")])
+        # the returned reproduce was told that fix's work is on the branch and not its own
+        brief = store.read_brief_or_none(self.w.paths(), "reproduce", 2)
+        self.assertEqual(brief["reentry"]["later_work"], [{"step": "fix", "attempt": 1, "paths": ["src/app.py"]}])
+        self.assertIn(driver.instructions.LATER_WORK_HEAD, brief["instruction"])
+        self.assertEqual(brief["returned"]["from_step"], "review-tests")
+        # repro-red 2: the scope is reproduce's own attempts (src/app.py of fix is not in it), red on the base
+        run = store.read_facts(self.w.paths(), "repro-red", 2)["run"]
+        self.assertEqual(run["exit_code"], 0)
+        self.assertEqual(run["evidence"]["scope"], {"ok": True, "step": "reproduce", "attempts": [1, 2], "outside": []})
+        self.assertNotEqual(run["head"]["exit_code"], 0)
+        self.assertEqual(run["base_run"]["exit_code"], 0)
+        self.assertEqual(self.w.wt_git("show", "HEAD:src/app.py").strip(), "x = 2")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -143,6 +143,72 @@ class Facts(test_facts.Base):
         # an attempt that HAS facts ends the search
         self.assertEqual(self.finish("reproduce", lambda: None, n=3)["attempt_files"], [])
 
+    # jli #224 (1.0.3): a reproduce that comes back after `fix` -------------------------------------------
+    def scope(self):
+        sf = facts.step_files(self.lay.ep, "reproduce", TEST_GLOBS)
+        return sf["owned"], sf["outside"]
+
+    def first_pass(self):
+        """reproduce 1 writes the regression test, fix 1 changes the production file (both committed)."""
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "1\n"}), n=1)
+        self.assertEqual(self.scope(), (["test/a_test.dart"], []))           # the first reproduce, as before
+        self.finish("fix", self.put(**{"src/a.py": "x = 2\n"}), n=1)
+
+    def test_224_the_fix_committed_before_a_return_is_not_the_reproduce_steps(self):
+        self.first_pass()
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "2\n"}), n=2)
+        self.assertEqual(self.scope(), (["test/a_test.dart"], []))
+        self.assertEqual(self.lay.git("show", "HEAD:src/a.py"), "x = 2")    # the fix is still on the branch
+
+    def test_224_a_returned_reproduce_that_reverts_the_fix_changed_production_code(self):
+        """What #224's reproduce 3 did (`git revert` of the fix), then reproduce 4 (the branch rewritten onto
+        the commit before the fix): the revert is the step's own change and stays in its net."""
+        self.first_pass()
+        before_fix = self.lay.git("rev-parse", "HEAD~1")
+        self.finish("reproduce", self.put(**{"src/a.py": a_layout.BASE_FILES["src/a.py"], "test/a_test.dart": "2\n"}),
+                    n=2)
+        self.assertEqual(self.scope(), (["test/a_test.dart"], ["src/a.py"]))
+
+        def rewrite():
+            self.lay.git("reset", "-q", "--hard", before_fix)
+            self.lay.write("test/a_test.dart", "3\n")
+            self.lay.commit("test only")
+        self.finish("reproduce", rewrite, n=3)
+        self.assertEqual(self.scope(), (["test/a_test.dart"], ["src/a.py"]))
+
+    def test_224_a_returned_reproduce_with_its_own_production_change_is_still_refused(self):
+        self.first_pass()
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "2\n", "src/b.py": "b\n"}), n=2)
+        self.assertEqual(self.scope(), (["test/a_test.dart"], ["src/b.py"]))
+
+    def test_224_an_unknown_attempt_boundary_stays_fail_closed(self):
+        """An attempt without facts.json is counted from the start of the one before it (attempt_start): with
+        that start before the fix, the fix counts as the step's own (refused) - the engine does not guess."""
+        self.first_pass()
+        with open(os.path.join(a_layout.__file__.rsplit("/", 1)[0], "fixtures", "contracts", "brief.example.json"),
+                  encoding="utf-8") as f:
+            brief = json.load(f)
+        brief.update({"step": "reproduce", "attempt": 2, "issue": 42, "start_head": self.lay.git("rev-parse", "HEAD~1")})
+        store.write_brief(self.lay.ep, "reproduce", 2, brief)               # attempt 2: a brief, no facts
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "3\n"}), n=3)
+        self.assertEqual(self.scope(), (["test/a_test.dart"], ["src/a.py"]))
+        # and an attempt recorded without attempt_files is no boundary at all
+        self.finish("reproduce", self.put(**{"test/a_test.dart": "4\n"}), stage=2, n=4)
+        with self.assertRaises(facts.FactMissing):
+            facts.step_files(self.lay.ep, "reproduce", TEST_GLOBS)
+
+    def test_224_later_work_names_what_the_later_steps_changed(self):
+        from types import SimpleNamespace
+        from gxengine import driver
+        env = SimpleNamespace(proc=self.lay.procedure, paths=self.lay.ep, issue=42)
+        self.first_pass()
+        self.finish("fix", self.put(**{"src/b.py": "b\n", "docs/specs/42/fix-note.md": "n\n"}), n=2)
+        self.assertEqual(driver.later_work(env, "reproduce"), [
+            {"step": "fix", "attempt": 1, "paths": ["src/a.py"]},
+            {"step": "fix", "attempt": 2, "paths": ["src/b.py"]}])            # docs/specs/<N>/ left out
+        self.assertEqual(driver.later_work(env, "fix"), [])
+        self.assertEqual(driver.later_work(env, "nope"), [])
+
     def test_tm1_the_escalation_is_carried_into_the_session_facts(self):
         from gxengine import ladder
         esc = ladder.raised({"model": "sonnet", "effort": "high", "layer": "plugin-default"}, 3,

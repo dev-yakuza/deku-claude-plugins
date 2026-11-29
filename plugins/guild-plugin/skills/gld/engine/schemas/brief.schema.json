@@ -87,7 +87,21 @@
           "description": "developer re-entry only (I7): did HEAD only move forward from the recorded HEAD, and the dirty files.",
           "properties": {
             "forward_only": {"type": "boolean"},
-            "dirty_files": {"type": "array", "items": {"type": "string"}}
+            "dirty_files": {"type": "array", "items": {"type": "string"}},
+            "later_work": {
+              "type": "array",
+              "description": "Stage 3 (1.0.3, jli #224): role attempts of the steps after this one that changed files outside docs/specs/<N>/ - their commits stay on the branch when a return re-enters this step (driver.later_work). Absent = none.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["step", "attempt", "paths"],
+                "properties": {
+                  "step": {"$ref": "#/$defs/name"},
+                  "attempt": {"type": "integer", "minimum": 1},
+                  "paths": {"type": "array", "items": {"type": "string"}}
+                }
+              }
+            }
           }
         }
       ]

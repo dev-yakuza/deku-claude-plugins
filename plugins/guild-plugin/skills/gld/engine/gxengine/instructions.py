@@ -153,6 +153,13 @@ TOOLCHAIN_CMD_MAX = 4000
 FACT_VALUE_MAX = 2000
 LIST_MAX = 200
 
+LATER_WORK_HEAD = (
+    "Later steps already ran before this step came back, and their commits are still on the branch. "
+    "That work is NOT yours and not from an earlier attempt of this step: do not revert, reset, rebase or "
+    "rewrite it — those steps run again after you. Only what your own attempts change counts as this step's "
+    "change, so reverting their work fails your scope check. The files they changed:"
+)  # jli #224 (1.0.3)
+
 
 # --- data files ---------------------------------------------------------------------
 
@@ -620,6 +627,12 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None):
                           "the tree must be clean at the end):", "", _bullets(dirty)]
         else:
             lines.append("The tree was clean when this attempt started.")
+        later = reentry.get("later_work") or []
+        if later:
+            lines += ["", LATER_WORK_HEAD, ""]
+            for w in later[:LIST_MAX]:
+                lines.append(f"- `{w.get('step')}` attempt {w.get('attempt')}: "
+                             + ", ".join(f"`{_clip(p, 300)}`" for p in w.get("paths") or ()))
         out.append("\n".join(lines))
 
     return "\n\n".join(out) + "\n"
