@@ -335,9 +335,18 @@ def _ownership(ctx, procedure, state, step, owner_facts, head_sha, owned=None):
             d = _disk_entry(ctx, p, algo)
             if (h[1] if h else None) != want or (d[1] if d else None) != want or \
                     (d is not None and d[0] in ("other", _LINK_MODE)) or (h is not None and h[0] == _LINK_MODE):
-                foreign.setdefault(p, other.id)
-    items = [{"path": p, "owner_step": o} for p, o in sorted(foreign.items())]
+                foreign.setdefault(p, (other.id, want))
+    items = [{"path": p, "owner_step": o, "blob": b} for p, (o, b) in sorted(foreign.items())]
     return {"ok": not items, "foreign": items}
+
+
+def _foreign_error(f):
+    """The check-failed line of one foreign output — with the way back (word_app #2037: told only "belongs to
+    step reproduce", the fix role restored the file from the wrong commit and was returned twice more)."""
+    path, owner, blob = f["path"], f["owner_step"], f.get("blob")
+    back = (f"`git cat-file -p {blob} > {path}`" if blob else f"`git rm -q --ignore-unmatch -- {path}`")
+    return (f"{path} belongs to step {owner}: put it back as {owner} left it ({back}) and make your change in "
+            f"a file of your own — a new file, or say in your note that {owner} has to change it")
 
 
 def judge_writes_outside(procedure, step, changed):
@@ -507,7 +516,7 @@ def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage
     own = facts["ownership"]
     if not own["ok"]:
         return _cf(codes.CheckFailedReason.FOREIGN_OUTPUT.value,
-                   errors=[f"{f['path']} belongs to step {f['owner_step']}" for f in own["foreign"]])
+                   errors=[_foreign_error(f) for f in own["foreign"]])
     if p.role_class == codes.RoleClass.WORK.value:
         tree = facts.get("end_tree")
         if not isinstance(tree, dict) or "clean" not in tree:

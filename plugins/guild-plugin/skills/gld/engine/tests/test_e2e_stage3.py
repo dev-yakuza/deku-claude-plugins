@@ -226,6 +226,7 @@ class PrReviewEndToEnd(Base):
         self.bug_until_done_gate()
         self.leader("done-gate", Z.approve3())
         self.assertEqual(self.w.run(), driver.EXIT_OK, self.out())
+        first = self.w.state()["totals"]
         # a collaborator review on PR 77; the human runs `resume --pr-review`
         rules = Z.gh_rules3()
         rules["rules"][:0] = [
@@ -259,6 +260,11 @@ class PrReviewEndToEnd(Base):
         self.assertEqual(len(self.w.posts("/pulls")), 1)
         self.assertTrue(self.w.posts("/pulls/77"))
         self.assertEqual(st["pr_review"]["last_seen_ids"]["review"], 6001)
+        # 1.1.1: the round opened where the first run ended — its caps count from there
+        base = st["pr_review"]["budget_base"]
+        self.assertEqual((base["cost_usd"], base["attempts"], base["leader_calls"]),
+                         (first["cost_usd"], first["attempts"], first["leader_calls"]))
+        self.assertTrue(base["since"])
         head = self.w.wt_git("rev-parse", "HEAD").strip()
         self.assertEqual(self.w.repo.remote_head("gld/42"), head)
         self.assertIn("x = int(2)", self.w.wt_git("show", "HEAD:src/app.py"))

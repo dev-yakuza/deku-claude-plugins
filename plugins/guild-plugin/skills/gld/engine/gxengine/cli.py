@@ -388,7 +388,7 @@ def status_report(paths, stage=None):
     if state is None:
         return out
     out["features"] = _base_features(state)
-    soft = lifecycle.soft_budget_answered(paths)
+    soft = lifecycle.soft_budget_answered(paths, state)
     out["state"] = {"revision": state["revision"], "last_head": state["last_head"],
                     "branch": state.get("branch"), "worktree": (state.get("git") or {}).get("work_tree"),
                     "updated_at": state.get("updated_at")}
@@ -904,7 +904,7 @@ def _check_resume(args, paths, out, stage=None):
             out.write(f"refused: {problem}\n")
             return EXIT_REFUSED
         return None
-    q = lifecycle.pending_question(state, stage, soft_answered=lifecycle.soft_budget_answered(paths))
+    q = lifecycle.pending_question(state, stage, soft_answered=lifecycle.soft_budget_answered(paths, state))
     if q is None:
         if args.answer:
             out.write("refused: the Issue is not stopped — nothing to answer\n")

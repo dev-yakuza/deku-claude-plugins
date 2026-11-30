@@ -53,6 +53,11 @@ def safety_net_procedure():
 BASE_FILES = dict(a_layout.BASE_FILES, **{"test/old_test.dart": "old\n", "test/goldens/a.png": "img\n"})
 
 
+
+def _without_blob(items):
+    """The foreign outputs without their reference blob (asserted where it matters)."""
+    return [{k: v for k, v in f.items() if k != "blob"} for f in items]
+
 class Facts(test_facts.Base):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -399,8 +404,20 @@ class OwnedFiles(Flow):
         self.reproduce()
         out, fx, dec = self.attempt("fix", fakes.scn("t-fix-regression-test.json"))
         self.assertCheckFailed(out, dec, CF.FOREIGN_OUTPUT.value)
-        self.assertEqual(fx["ownership"]["foreign"], [{"path": "test/a_test.dart", "owner_step": "reproduce"}])
+        self.assertEqual(_without_blob(fx["ownership"]["foreign"]), [{"path": "test/a_test.dart", "owner_step": "reproduce"}])
         self.assertEqual(dec.target, "fix")
+
+    def test_the_return_says_how_to_put_the_file_back(self):
+        """word_app #2037: told only "belongs to step reproduce", the fix role restored the file from the wrong
+        commit and was returned twice more. The line names the owner's blob and the command that restores it."""
+        self.reproduce()
+        want = self.lay.git("hash-object", "test/a_test.dart")
+        out, fx, _ = self.attempt("fix", fakes.scn("t-fix-regression-test.json"))
+        self.assertEqual(fx["ownership"]["foreign"][0]["blob"], want)
+        line = next(e for e in out.errors if e.startswith("test/a_test.dart belongs to step reproduce"))
+        self.assertIn(f"`git cat-file -p {want} > test/a_test.dart`", line)
+        self.assertIn("a file of your own", line)
+        self.lay.git("cat-file", "-p", want)                    # the named object is there to restore from
 
     def test_d2_other_tests_are_free(self):
         """A signature change of the fix may update another test or add one (test-change-review looks at it)."""
@@ -415,7 +432,7 @@ class OwnedFiles(Flow):
         self.lay.write("test/more_test.dart", "m\n")
         self.lay.commit("more")
         old = R.check_ownership(self.ctx, self.lay.procedure, self.state, "fix", self.owner)
-        self.assertEqual(old["foreign"], [{"path": "test/more_test.dart", "owner_step": "reproduce"}])
+        self.assertEqual(_without_blob(old["foreign"]), [{"path": "test/more_test.dart", "owner_step": "reproduce"}])
         self.assertTrue(R.check_ownership(self.ctx, self.lay.procedure, self.state, "fix", self.owner,
                                           **self.owned_kwargs())["ok"])
 
@@ -424,7 +441,7 @@ class OwnedFiles(Flow):
         self.lay.git("rm", "-q", "test/a_test.dart")
         self.lay.commit("drop")
         own = R.check_ownership(self.ctx, self.lay.procedure, self.state, "fix", self.owner, **self.owned_kwargs())
-        self.assertEqual(own["foreign"], [{"path": "test/a_test.dart", "owner_step": "reproduce"}])
+        self.assertEqual(_without_blob(own["foreign"]), [{"path": "test/a_test.dart", "owner_step": "reproduce"}])
 
     def test_the_owner_may_change_its_file_and_becomes_the_reference(self):
         self.reproduce()
@@ -438,7 +455,7 @@ class OwnedFiles(Flow):
         self.lay.write("docs/specs/42/analysis.md", "by the fix\n")
         self.lay.commit("x")
         own = R.check_ownership(self.ctx, self.lay.procedure, self.state, "fix", self.owner, **self.owned_kwargs())
-        self.assertEqual(own["foreign"], [{"path": "docs/specs/42/analysis.md", "owner_step": "analyze"}])
+        self.assertEqual(_without_blob(own["foreign"]), [{"path": "docs/specs/42/analysis.md", "owner_step": "analyze"}])
 
     def test_tb3_scope_facts(self):
         out, fx, _ = self.attempt("reproduce", fakes.scn("t-reproduce-production.json"))

@@ -378,7 +378,7 @@ class FakeFacts(W.FakeFacts):
         self.files = files
         self.step_files_calls = []
 
-    def finish_facts(self, ctx, start, procedure, step, session=None, run=None, config=None, stage=2):
+    def finish_facts(self, ctx, start, procedure, step, session=None, run=None, config=None, stage=2, paths=None):
         return super().finish_facts(ctx, start, procedure, step, session=session, run=run)
 
     def step_files(self, paths, step_id, globs):

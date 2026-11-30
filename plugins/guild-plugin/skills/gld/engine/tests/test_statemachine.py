@@ -493,6 +493,19 @@ class AbsoluteLimits(Base):
         with self.assertRaises(ValueError):
             SM.check_absolute_limits(self.state, {"attempts": True})
 
+    def test_a_review_round_counts_from_where_it_opened(self):
+        """1.1.1 (word_app #1965): `resume --pr-review` opens a round; the caps count from its base."""
+        self.state["totals"] = {"attempts": 60, "cost_usd": 38.63, "leader_calls": 6}
+        caps = {"attempts": 80, "budget_usd": 36.88, "leader_calls": 5}
+        self.assertEqual(SM.check_absolute_limits(self.state, caps), "absolute-limit")
+        self.state["pr_review"] = {"last_seen_ids": {"review": None, "review-comment": None, "comment": None},
+                                   "rounds": 1, "budget_base": {"cost_usd": 21.38, "attempts": 35, "leader_calls": 4,
+                                                                "since": "2026-11-30T08:10:43Z"}}
+        self.assertIsNone(SM.check_absolute_limits(self.state, caps))            # $17.25, 25 attempts, 2 calls
+        self.assertEqual(SM.round_base(self.state)["since"], "2026-11-30T08:10:43Z")
+        self.state["totals"]["cost_usd"] = 21.38 + 36.88
+        self.assertEqual(SM.check_absolute_limits(self.state, caps), "absolute-limit")   # the round's own cap holds
+
     def test_missing_totals_count_as_zero(self):
         del self.state["totals"]
         self.assertIsNone(SM.check_absolute_limits(self.state, {"attempts": 1}))

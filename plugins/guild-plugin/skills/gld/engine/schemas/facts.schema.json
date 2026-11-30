@@ -89,7 +89,8 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["path", "owner_step"],
-                "properties": {"path": {"type": "string"}, "owner_step": {"$ref": "#/$defs/name"}}
+                "properties": {"path": {"type": "string"}, "owner_step": {"$ref": "#/$defs/name"},
+                               "blob": {"type": ["string", "null"]}}
               }
             }
           }

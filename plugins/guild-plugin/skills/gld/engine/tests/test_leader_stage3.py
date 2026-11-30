@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from gxengine import acparse, codes, defaults, instructions, leader, procedure as PR, schema, store
+from gxengine import acparse, codes, defaults, instructions, leader, lifecycle, procedure as PR, schema, store
 from tests import test_leader as TL
 from tests.helpers import fakes
 
@@ -304,9 +304,10 @@ class NarrowingTable3(unittest.TestCase):
                         extra["templates"] = ALL_TEMPLATES
                     al = leader.allowed_answers(sit, state, proc, TL.STEP_OF[sit], stage=3, **extra, **kw)
                     self.assertEqual(al.answers, TL.DEVIATIONS.get((sit, cond), TL.BASE[sit]))
-                    # these states do not say that no developer step has run: blocked has no close (K8-3, test_q8)
-                    self.assertEqual(al.human_answers, [a for a in codes.STAGE3_ALLOWED_ANSWERS[sit] if not (
-                        sit == SR.BLOCKED.value and a == "close-as-decided")])
+                    # the human's row less what the human's resume refuses too: blocked has no close in these
+                    # states (K8-3, test_q8), a used rerun / an undone plan (#2037)
+                    self.assertEqual(al.human_answers, lifecycle.allowed_answers(
+                        sit, state, 3, soft_answered=kw["soft_acknowledged"]))
 
 
 class PlanGate(Stage3Case):

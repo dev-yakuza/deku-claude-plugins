@@ -98,8 +98,10 @@ class AfterPr(S.Stage3):
             {k: i[k] for k in ("id", "author_association", "created_at", "state", "path")} for i in (REVIEW, NOTE)]})
         self.assertIn("please rename x", req.pr_review_md)
         st = self.state()
+        base = st["pr_review"].pop("budget_base")                                # 1.1.1: the round's caps start here
         self.assertEqual(st["pr_review"], {"last_seen_ids": {"review": 5001, "review-comment": None, "comment": 900},
                                            "rounds": 1})
+        self.assertEqual(sorted(base), ["attempts", "cost_usd", "leader_calls", "since"])
         self.assertEqual(st["totals"]["leader_calls"], 0)                       # TX4: not counted
         self.assertEqual(self.new_prs(), 0)            # gh calls of this run: no new PR …
         self.assertEqual([c["number"] for c in self.gh.calls if c["fn"] == "update_pr"], [77])

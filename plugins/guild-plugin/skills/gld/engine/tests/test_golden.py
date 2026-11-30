@@ -1,8 +1,9 @@
 """Stage 3 V14 (P2): the baseline-image ledger and its reasons (E33; scope §5.2 TG1–TG3). TG4 = test_runner_stage3.Frozen."""
 
 import os
+import types
 
-from gxengine import codes, facts, repoconfig, schema
+from gxengine import codes, driver, facts, repoconfig, schema
 from gxengine import results as R
 from tests import test_results, test_stage3_ownership
 from tests.helpers import fakes
@@ -67,6 +68,12 @@ class Golden(test_stage3_ownership.Flow):
         self.assertEqual(out.detail, OF.MISSING_GOLDEN_REASON.value)
         out, fx, _ = self.fix(files={"test/goldens/a.png": "img\n"})         # back to the base: no row
         self.assertEqual((out.status, fx["golden"]), ("done", []))
+
+    def test_the_driver_collects_with_what_this_flow_uses(self):
+        """This flow passes `paths` (the carry-over needs the earlier attempts' facts); so must the driver —
+        word_app #2037: without it every return was asked the 162 reasons it had already given."""
+        env = types.SimpleNamespace(config=self.cfg, stage=3, paths=self.lay.ep)
+        self.assertEqual(driver._facts_kw(env), self.finish_kwargs())
 
     def test_rows(self):
         out, fx, _ = self.fix([("test/goldens/new.png", "new-case")], {"test/goldens/new.png": "n\n"})

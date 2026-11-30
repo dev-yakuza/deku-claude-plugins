@@ -125,17 +125,23 @@ def check(state, mode, soft_acknowledged=False):
     """None, or the codes.StopReason value (SOFT_BUDGET / ABSOLUTE_LIMIT) for the current total.
 
     Reads `state.totals.cost_usd` (the driver refreshes it from issue_cost before every
-    attempt). The absolute budget wins over the soft one.
+    attempt) less round_cost_base — this review round's cost. The absolute budget wins over the soft one.
     """
     soft, absolute = _budgets(mode)
     cost = (state.get("totals") or {}).get("cost_usd", 0.0)
     if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
         raise ValueError(f"bad totals.cost_usd {cost!r}")
+    cost -= round_cost_base(state)
     if cost >= absolute:
         return codes.StopReason.ABSOLUTE_LIMIT.value
     if cost >= soft and not soft_acknowledged:
         return codes.StopReason.SOFT_BUDGET.value
     return None
+
+
+def round_cost_base(state):
+    """The Issue cost when a human last reopened the finished work (statemachine.round_base, the same field)."""
+    return ((state.get("pr_review") or {}).get("budget_base") or {}).get("cost_usd", 0.0)
 
 
 def refresh(paths, state):

@@ -244,7 +244,8 @@ class Allowed:
                        every role / run step before the done-gate step, analyze included —
                        D7; needs_leader: the stopped step and the role / run steps before it).
                        Empty when rerun is not in `answers`.
-    human_answers      the human's row (codes.STAGE2_ALLOWED_ANSWERS, D17 — no narrowing):
+    human_answers      the human's row (codes.STAGE2_ALLOWED_ANSWERS, D17 — no count narrowing of its own; the
+                       HUMAN_NARROWING rules lifecycle applies to the human too do apply):
                        the choices of recommendation.answer.
     human_rerun_steps  the human's rerun targets (same rule, no rerun-count narrowing).
     narrowed           [(NarrowReason value, (removed answers…))] in codes.NARROWING order. A
@@ -398,7 +399,8 @@ def allowed_answers(situation, state, procedure, step, *, mode, analysis=None, d
     Counters come from state: counters.plan_rerun / done_rerun vs defaults.*_RERUN_MAX,
     steps[].on_fail_extra (ON_FAIL_RERUN_USED), `soft_acknowledged`, plan step done (PLAN_NOT_DONE).
     UNATTENDED_NO_DECISION applies when mode is unattended and not decision_marker.
-    An empty rerun target list applies NO_RERUN_TARGET. Never narrows the human lists (D17).
+    An empty rerun target list applies NO_RERUN_TARGET. The human lists lose only what lifecycle refuses
+    the human too (K8-3 close-as-decided, HUMAN_NARROWING) — D17.
     Raises ValueError for a situation outside the stage's answer schemas or stage < 2.
 
     Stage 3 (codes.STAGE3_ALLOWED_ANSWERS): plan-gate reads `templates` (the usable ones of the
@@ -456,6 +458,7 @@ def allowed_answers(situation, state, procedure, step, *, mode, analysis=None, d
         narrowed = [(n, g) for n, g in narrowed if n != codes.NarrowReason.DEFER_USED.value]
     if situation == SR.BLOCKED.value and not statemachine.close_allowed(state):
         row = [a for a in row if a != A.CLOSE_AS_DECIDED.value]       # K8-3: structural, both seats (lifecycle)
+    row = [a for a in row if a not in _human_drop(applies)]           # what lifecycle refuses the human too
     human_targets = rerun_targets(situation, state, procedure, step, human=True, stage=stage)
     fields = {}
     if stage >= 3:
@@ -518,6 +521,18 @@ def _step_status(state, step_id):
         if s.get("id") == step_id:
             return s.get("status")
     return None
+
+
+HUMAN_NARROWING = (codes.NarrowReason.ON_FAIL_RERUN_USED.value, codes.NarrowReason.SOFT_BUDGET_RERUN_USED.value,
+                   codes.NarrowReason.PLAN_NOT_DONE.value)
+"""The narrowing rules lifecycle.allowed_answers applies to the human's answer too (the one on-fail-exceeded /
+soft-budget rerun per Issue, replan only after a done plan) — so a recommendation never names an answer the
+human's resume refuses (#2037: the leader recommended `rerun fix` after the Issue's one on-fail rerun, and
+`resume --answer rerun` was refused)."""
+
+
+def _human_drop(applies):
+    return {a for r in HUMAN_NARROWING if r in applies for a in codes.NARROWING[r]}
 
 
 def _narrow_conditions(situation, state, procedure, mode, analysis, decision_marker, soft_acknowledged,
@@ -1290,7 +1305,9 @@ def _cost(r):
     c = r.issue_cost
     if isinstance(c, bool) or not isinstance(c, (int, float)) or c < 0:
         raise LeaderError(f"the request needs the Issue cost so far (budget.issue_cost), got {c!r}")
-    return {"issue_usd": float(c), "soft_usd": float(defaults.SOFT_BUDGET_USD[r.mode]),
+    # what the budgets are compared with: this review round's cost once a human reopened the work (1.1.1)
+    c = max(float(c) - statemachine.round_base(r.state)["budget_usd"], 0.0)
+    return {"issue_usd": c, "soft_usd": float(defaults.SOFT_BUDGET_USD[r.mode]),
             "absolute_usd": float(defaults.ABSOLUTE_BUDGET_USD[r.mode])}
 
 

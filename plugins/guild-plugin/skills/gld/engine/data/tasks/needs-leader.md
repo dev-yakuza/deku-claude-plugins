@@ -10,7 +10,7 @@ The engine stopped the Issue because the procedure could not go on by itself, an
 
 **What the answers mean**
 
-- `rerun` with `step` — go back to that step and run it and everything after it again. `note` goes to the role that runs next, as `leader-decision.md`: say what failed and what to do differently. Targets are the stopped step and the role / `run` steps before it; pick the **earliest step whose output is wrong**, not the step that noticed.
+- `rerun` with `step` — go back to that step and run it and everything after it again. `note` goes to the role that runs next, as `leader-decision.md`: say what failed and what to do differently. Targets are the stopped step and the role / `run` steps before it; pick the **earliest step whose output is wrong**, not the step that noticed. A step may change only its own files: a file an earlier step made (the regression test `reproduce` wrote, a document of `analyze`) is that step's — the note never asks a later step to edit it; ask for a new file of the later step's own, or rerun the step that made it.
 - `replan` — go back to the `plan` step, so the plan gate looks at the analysis again. Only offered when the plan is not itself the stopped step. Choose it when the problem is the scope or the plan (the work does not fit the plan), not a defect inside a step. It does not shrink the scope: deferring part of the requirements is a human decision (`escalate`).
 - `escalate` — a human must answer. `recommendation` is what you would answer in the human's place, from the human's answers; its `note` says what to look at.
 - `continue` — only when offered (a new collaborator comment): go on from the stopped point.

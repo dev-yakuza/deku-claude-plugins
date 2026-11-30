@@ -1315,7 +1315,7 @@ def _publish(env, step_id):
 def _stopped(env):
     stop = env.state["stop"]
     env.say(f"stopped: {stop['status']} — {stop['reason']} at {stop.get('step')}")
-    q = lifecycle.pending_question(env.state, env.stage, lifecycle.soft_budget_answered(env.paths))
+    q = lifecycle.pending_question(env.state, env.stage, lifecycle.soft_budget_answered(env.paths, env.state))
     posted = any(l.get("event") == codes.LogEvent.COMMENT.value
                  and (l.get("data") or {}).get("stop_at") == stop.get("at") for l in store.read_log(env.paths))
     if env.gh is not None and not posted:
@@ -1452,17 +1452,26 @@ def _pre_step(env, step_id):
                    data={"comments": [c["id"] for c in new]})
         return True
     budget.refresh(env.paths, env.state)
-    reason = budget.check(env.state, env.mode, lifecycle.soft_budget_answered(env.paths))
+    reason = budget.check(env.state, env.mode, lifecycle.soft_budget_answered(env.paths, env.state))
     if reason is None:
         # The leader-call cap (D14) is checked at the leader turn, for counted situations only.
         reason = statemachine.check_absolute_limits(
             env.state, {"attempts": defaults.total_attempts_max(len(env.proc.steps))})
     if reason is not None:
-        cost = env.state["totals"].get("cost_usd", 0.0)
-        issue_stop(env, reason, step_id, note=f"issue cost ${cost:.2f}, attempts {env.state['totals'].get('attempts', 0)}")
+        issue_stop(env, reason, step_id, note=_usage_note(env))
         return True
     env.save()
     return False
+
+
+def _usage_note(env):
+    """The stop note of a cap: the Issue's totals, and this review round's when one is open (round_base)."""
+    t, base = env.state["totals"], statemachine.round_base(env.state)
+    note = f"issue cost ${t.get('cost_usd', 0.0):.2f}, attempts {t.get('attempts', 0)}"
+    if base["since"] is not None:
+        note += (f" (this review round: ${t.get('cost_usd', 0.0) - base['budget_usd']:.2f}, "
+                 f"attempts {t.get('attempts', 0) - base['attempts']})")
+    return note
 
 
 # --- rules and re-verification ---------------------------------------------------------------
@@ -2665,8 +2674,10 @@ def _owned_kw(env):
 
 
 def _facts_kw(env):
-    """The stage-3 arguments of facts.finish_facts."""
-    return {"config": env.config, "stage": env.stage} if env.stage >= 3 else {}
+    """The stage-3 arguments of facts.finish_facts. `paths` too: without it the baseline-image reasons of
+    earlier attempts are never carried over (E33 golden_history) and the attempt windows never reach back
+    (1.0.4 N4) — word_app #2037 was asked the 162 reasons it had given again after every return."""
+    return {"config": env.config, "stage": env.stage, "paths": env.paths} if env.stage >= 3 else {}
 
 
 def _run_kw(env, step, entry):
@@ -3674,7 +3685,7 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
             raise lifecycle.AnswerRefused("close-as-decided needs a close reason: "
                                           f"{' | '.join(codes.CloseReason.values())} (--close-reason)")
         lifecycle.validate_answer(env.state, answer, step=step, reason=reason, note=note or "", procedure=env.proc,
-                                  stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths), who=who)
+                                  stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths, env.state), who=who)
         cid = _close_issue(env, close_reason, note or "")
         if cid is None:
             return "stopped"
@@ -3684,7 +3695,7 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
     if answer == codes.LeaderAnswer.PLAN.value and env.stage >= 3:
         # every check comes before the answer is applied (nothing half-done on a refusal)
         lifecycle.validate_answer(env.state, answer, step=step, reason=reason, note=note or "", procedure=env.proc,
-                                  stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths), who=who)
+                                  stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths, env.state), who=who)
         plan = _human_plan(env, template) if plan is None else plan
         new_proc, added = _plan_procedure_s3(env, plan)
         _check_models(env, new_proc or env.proc, plan.get("models") or ())
@@ -3706,7 +3717,7 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
         _check_session(env, answer, target, reason, session)
     action = lifecycle.apply_answer(
         env.paths, env.state, answer, step=step, reason=reason, note=note or "", procedure=env.proc,
-        stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths), who=who,
+        stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths, env.state), who=who,
         recommendation=recommendation, log_data=log_data, skip_step=skip_step, defer=defer,
         skippable=_skippable(env) if answer == codes.LeaderAnswer.SKIP.value and env.stage >= 3 else ())
     if answer == codes.LeaderAnswer.RERUN.value and env.stage >= 3 and who != lifecycle.SPRINT:
@@ -3800,7 +3811,7 @@ def _allow_test_changes(env, answer, procedure=None):
     proc = procedure or env.proc
     lifecycle.validate_answer(env.state, answer["answer"], step=answer.get("step"), reason=answer.get("reason"),
                               note=answer.get("note") or "", procedure=env.proc, stage=env.stage,
-                              soft_answered=lifecycle.soft_budget_answered(env.paths))
+                              soft_answered=lifecycle.soft_budget_answered(env.paths, env.state))
     kw = {} if answer["answer"] == codes.LeaderAnswer.RERUN.value else {"answer": answer["answer"]}
     owned = {"owned": env.units.results.owned_files(env.paths, proc)} if env.stage >= 3 else {}
     try:
@@ -3934,7 +3945,11 @@ def start_pr_review(env):
         kind, _, n = i["id"].partition(":")
         seen[kind] = max(int(n), seen[kind] or 0)
     old = env.state.get("pr_review") or {}
-    env.state["pr_review"] = {"last_seen_ids": seen, "rounds": old.get("rounds", 0) + 1}
+    budget.refresh(env.paths, env.state)
+    t = env.state.get("totals") or {}
+    env.state["pr_review"] = {"last_seen_ids": seen, "rounds": old.get("rounds", 0) + 1,
+                              "budget_base": {"cost_usd": t.get("cost_usd", 0.0), "attempts": t.get("attempts", 0),
+                                              "leader_calls": t.get("leader_calls", 0), "since": store.now_ts()}}
     text = env.units.github.build_pr_review_md(items)
     fsafe.write_bytes(pr_review_file(env.paths), text.encode("utf-8", "surrogateescape"), root=store._root(env.paths))
     if ff is not None:
@@ -4083,7 +4098,7 @@ def leader_request(env, situation, kind, step_id):
         cli_version=cli_version, limits=_session_limits(leadermod.LEADER_ROLE),
         leader_decision=lifecycle.read_leader_decision(env.paths),
         issue_cost=(env.state.get("totals") or {}).get("cost_usd", 0.0),
-        soft_acknowledged=lifecycle.soft_budget_answered(env.paths))
+        soft_acknowledged=lifecycle.soft_budget_answered(env.paths, env.state))
     fields.update(_situation_facts(env, situation, step_id, stop))
     if situation == SR.PR_REVIEW.value:
         fields["pr_review_md"] = _pr_review_text(env)    # in/pr-review.md (LeaderRequest.pr_review_md, Q4)
@@ -4225,7 +4240,7 @@ def _leader_turn(env):
         _hand_to_human(env, note="only escalate is left for the leader — no leader call (D9)")
         return None
     counted = situation in codes.LEADER_CALL_COUNTED
-    used = (env.state.get("totals") or {}).get("leader_calls", 0)
+    used = (env.state.get("totals") or {}).get("leader_calls", 0) - statemachine.round_base(env.state)["leader_calls"]
     if counted and used >= defaults.LEADER_CALLS_MAX:
         _hand_to_human(env, reason=SR.ABSOLUTE_LIMIT.value,
                        note=f"{used} leader calls reached the cap {defaults.LEADER_CALLS_MAX} (D14) — at {situation}")
@@ -4235,9 +4250,7 @@ def _leader_turn(env):
         "attempts": defaults.total_attempts_max(len(env.proc.steps)),
         "budget_usd": defaults.ABSOLUTE_BUDGET_USD[env.mode]})
     if cap is not None:
-        t = env.state["totals"]
-        _hand_to_human(env, reason=cap, note=f"before the leader call at {situation}: issue cost "
-                                             f"${t.get('cost_usd', 0.0):.2f}, attempts {t.get('attempts', 0)}")
+        _hand_to_human(env, reason=cap, note=f"before the leader call at {situation}: {_usage_note(env)}")
         return None
     if situation == SR.PLAN_GATE.value and env.stage >= 3 and procmod.is_start_only(env.proc):
         why = _stage3_analysis_problem(env)

@@ -355,7 +355,19 @@
             "comment": {"type": ["integer", "null"]}
           }
         },
-        "rounds": {"type": "integer", "minimum": 0}
+        "rounds": {"type": "integer", "minimum": 0},
+        "budget_base": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cost_usd", "attempts", "leader_calls", "since"],
+          "description": "1.1.1: the Issue totals when this review round opened — the absolute / soft budget, attempt and leader-call caps count from here (statemachine.round_base).",
+          "properties": {
+            "cost_usd": {"type": "number", "minimum": 0},
+            "attempts": {"type": "integer", "minimum": 0},
+            "leader_calls": {"type": "integer", "minimum": 0},
+            "since": {"type": "string"}
+          }
+        }
       }
     },
     "created_at": {"$ref": "#/$defs/ts"},

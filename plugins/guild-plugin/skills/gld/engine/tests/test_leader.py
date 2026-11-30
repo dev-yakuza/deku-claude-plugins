@@ -15,7 +15,7 @@ import os
 import tempfile
 import unittest
 
-from gxengine import codes, defaults, facts, leader, procedure as PR, schema, store
+from gxengine import codes, defaults, facts, leader, lifecycle, procedure as PR, schema, store
 from tests import a_layout
 from tests.helpers import fakes
 
@@ -328,7 +328,9 @@ class NarrowingTable(unittest.TestCase):
                     proc, state, kw = _cell(sit, cond)
                     al = leader.allowed_answers(sit, state, proc, STEP_OF[sit], **kw)
                     self.assertEqual(al.answers, DEVIATIONS.get((sit, cond), BASE[sit]))
-                    self.assertEqual(al.human_answers, list(codes.STAGE2_ALLOWED_ANSWERS[sit]))   # D17
+                    # D17: the human's row, less only what the human's resume refuses too (#2037)
+                    self.assertEqual(al.human_answers, lifecycle.allowed_answers(
+                        sit, state, 2, soft_answered=kw["soft_acknowledged"]))
                     self.assertEqual(bool(al.rerun_steps), "rerun" in al.answers)
                     removed = {a for _, gone in al.narrowed for a in gone}
                     self.assertEqual(removed, set(BASE[sit]) - set(al.answers))

@@ -24,6 +24,11 @@ def new_state(lay):
     return store.new_state(lay.issue, lay.procedure.revision, lay.procedure.step_ids, lay.base_sha)
 
 
+
+def _without_blob(items):
+    """The foreign outputs without their reference blob (asserted where it matters)."""
+    return [{k: v for k, v in f.items() if k != "blob"} for f in items]
+
 class Flow(unittest.TestCase):
     """One Issue in a temp repo: the engine has committed procedure.yaml, analyze is done."""
 
@@ -274,13 +279,13 @@ class O(Flow):
         self.analyze_done()
         out, fx, dec = self.attempt("implement", fakes.scn("a-developer-foreign-output.json"))
         self.assertCheckFailed(out, dec, CF.FOREIGN_OUTPUT.value)
-        self.assertEqual(fx["ownership"]["foreign"], [{"path": "docs/specs/42/analysis.md", "owner_step": "analyze"}])
+        self.assertEqual(_without_blob(fx["ownership"]["foreign"]), [{"path": "docs/specs/42/analysis.md", "owner_step": "analyze"}])
         self.assertEqual(dec.target, "implement")                  # the step's on_fail
 
     def test_o1_later_owner(self):
         out, fx, dec = self.attempt("implement", fakes.scn("a-developer-foreign-later.json"))
         self.assertCheckFailed(out, dec, CF.FOREIGN_OUTPUT.value)
-        self.assertEqual(fx["ownership"]["foreign"], [{"path": "docs/specs/42/qa-notes.md", "owner_step": "qa"}])
+        self.assertEqual(_without_blob(fx["ownership"]["foreign"]), [{"path": "docs/specs/42/qa-notes.md", "owner_step": "qa"}])
 
     def test_o1_case_folded(self):
         self.analyze_done()
@@ -294,7 +299,7 @@ class O(Flow):
         self.lay.commit("case rename")
         own = R.check_ownership(self.ctx, self.lay.procedure, self.state, "implement", self.owner)
         self.assertFalse(own["ok"])
-        self.assertIn({"path": "docs/specs/42/ANALYSIS.md", "owner_step": "analyze"}, own["foreign"])
+        self.assertIn({"path": "docs/specs/42/ANALYSIS.md", "owner_step": "analyze"}, _without_blob(own["foreign"]))
 
     def test_o2_restored_passes(self):
         self.analyze_done()

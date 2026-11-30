@@ -439,6 +439,18 @@ class Answers(unittest.TestCase):
         self.assertFalse(lifecycle.soft_budget_answered(self.paths))
         lifecycle.apply_answer(self.paths, self.state, "rerun", procedure=self.proc)
         self.assertTrue(lifecycle.soft_budget_answered(self.paths))
+        self.assertTrue(lifecycle.soft_budget_answered(self.paths, self.state))
+
+    def test_a_review_round_gets_its_own_soft_budget_rerun(self):
+        """1.1.1: the once-per-round rerun — an answer before the human reopened the work (`--pr-review`) is not
+        this round's."""
+        self.stop(R.SOFT_BUDGET.value, "test")
+        lifecycle.apply_answer(self.paths, self.state, "rerun", procedure=self.proc)
+        self.state["pr_review"] = {"last_seen_ids": {"review": None, "review-comment": None, "comment": None},
+                                   "rounds": 1, "budget_base": {"cost_usd": 20.0, "attempts": 30, "leader_calls": 3,
+                                                                "since": "9999-01-01T00:00:00Z"}}
+        self.assertTrue(lifecycle.soft_budget_answered(self.paths))                   # the Issue's log
+        self.assertFalse(lifecycle.soft_budget_answered(self.paths, self.state))      # this round
 
 
 if __name__ == "__main__":

@@ -943,10 +943,13 @@ def apply_dismiss(paths, state, step, reason, head, stage):
                      note=f"{HUMAN} dismissed the block")
 
 
-def soft_budget_answered(paths):
-    """True when a human already gave the once-per-Issue `rerun` for a soft-budget stop (log.jsonl)."""
+def soft_budget_answered(paths, state=None):
+    """True when the once-per-round `rerun` for a soft-budget stop was already given (log.jsonl). With `state`,
+    only answers since the human last reopened the finished work count (statemachine.round_base, 1.1.1)."""
+    since = statemachine.round_base(state)["since"] if state is not None else None
     for line in store.read_log(paths):
         if (line.get("event") == codes.LogEvent.ANSWER.value and line.get("code") == R.SOFT_BUDGET.value
-                and (line.get("data") or {}).get("answer") == A.RERUN.value):
+                and (line.get("data") or {}).get("answer") == A.RERUN.value
+                and (since is None or (line.get("ts") or "") >= since)):
             return True
     return False

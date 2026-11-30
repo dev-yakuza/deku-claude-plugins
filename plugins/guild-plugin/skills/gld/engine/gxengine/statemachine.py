@@ -487,20 +487,33 @@ def reverify(state, procedure, changed_since):
     return reset
 
 
+def round_base(state):
+    """1.1.1: what the Issue had used when a human last reopened the finished work (`resume --pr-review`,
+    state.pr_review.budget_base) — {"attempts", "budget_usd", "leader_calls", "since"}, zeros and None before.
+    The caps count this round only: a review round is a new human decision, not the first run going on
+    (word_app #1965: $21 before the review + $17 after it hit the $36.88 unattended cap right after the done-gate
+    approved). totals keep the whole Issue (what status and the PR show)."""
+    b = (state.get("pr_review") or {}).get("budget_base") or {}
+    return {"attempts": b.get("attempts", 0), "budget_usd": b.get("cost_usd", 0.0),
+            "leader_calls": b.get("leader_calls", 0), "since": b.get("since")}
+
+
 def check_absolute_limits(state, limits):
     """None, or the codes.StopReason value (ABSOLUTE_LIMIT) when a cap is exceeded (§7.4).
 
     `limits` = {"attempts": int|None, "budget_usd": float|None, "leader_calls": int|None}
     (None = no cap yet). Called before every attempt / leader call: a cap is hit when
-    the used amount has reached it (the next unit would go past it). Unknown keys are
+    the used amount has reached it (the next unit would go past it) — counted from round_base. Unknown keys are
     a ValueError (a typo must not silently drop a cap).
     """
     unknown = set(limits) - set(LIMIT_KEYS)
     if unknown:
         raise ValueError(f"unknown limit keys {sorted(unknown)}")
     totals = state.get("totals") or {}
-    used = {"attempts": totals.get("attempts", 0), "budget_usd": totals.get("cost_usd", 0.0),
-            "leader_calls": totals.get("leader_calls", 0)}
+    base = round_base(state)
+    used = {"attempts": totals.get("attempts", 0) - base["attempts"],
+            "budget_usd": totals.get("cost_usd", 0.0) - base["budget_usd"],
+            "leader_calls": totals.get("leader_calls", 0) - base["leader_calls"]}
     for key in LIMIT_KEYS:
         cap = limits.get(key)
         if cap is None:
