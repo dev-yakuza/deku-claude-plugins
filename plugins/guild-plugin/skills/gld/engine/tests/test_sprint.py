@@ -144,6 +144,29 @@ def state(issue, done=True, stop=None, pr=None, closed=None, mode="unattended", 
     return st
 
 
+def planned(issue, step="reproduce", **stop):
+    """1.0.6: a member stopped AFTER its plan — the start procedure done, a procedure written, `step` (a template
+    step) stopped. The sprint relaxation reads a stop of the start procedure as one that has not begun its work."""
+    st = state(issue, done=False, stop=dict({"reason": "blocked", "step": step}, **stop),
+               procedure={"path": f"docs/specs/{issue}/procedure.yaml", "commit": MAIN})
+    st["steps"] = ([{"id": s, "status": "done", "latest_attempt": 1} for s in ("analyze", "ac-format", "plan")]
+                   + [{"id": step, "status": "needs_human", "latest_attempt": 1}])
+    return st
+
+
+def preplan(issue, step="plan", reason="plan-gate", recommendation=None):
+    """1.0.6 (word_app #1619): a member stopped in its start procedure — `step` needs a human, the steps after it
+    not reached (the plan-gate stop has no attempt)."""
+    ids = ("analyze", "ac-format", "plan")
+    st = state(issue, done=False, stop={"reason": reason, "step": step, "attempt": None,
+                                         "recommendation": recommendation},
+               procedure={"path": f"docs/specs/{issue}/procedure.yaml", "commit": MAIN})
+    at = ids.index(step) if step in ids else len(ids)
+    st["steps"] = [{"id": s, "status": "done" if i < at else "needs_human" if i == at else "pending",
+                    "latest_attempt": 1 if i < at else None} for i, s in enumerate(ids)]
+    return st
+
+
 class Case(unittest.TestCase):
     ROWS = rows(101, (102, 101), 103)
 
@@ -294,14 +317,14 @@ class Round(Case):
         already settled, a reproduction the sandbox could not run) → the dependant starts on the default branch."""
         self.tracker.body = table(rows(101, (102, 101), 103))
         self.git.changes = {MAIN: ["docs/specs/101/analysis.md", "docs/specs/101/procedure.yaml"]}
-        self.script[101] = [(10, state(101, done=False, stop={"reason": "blocked", "step": "reproduce"}))]
+        self.script[101] = [(10, planned(101, "reproduce"))]
         self.run_sprint()
         self.finished_ok()
         self.assertEqual(self.outcomes(), {101: "stopped", 102: "done", 103: "done"})
         self.assertEqual(self.started(), [101, 102, 103])
         self.assertEqual(self.row(102)["base"], {"branch": "main", "sha": MAIN, "stacked_on": None})
         self.assertNotIn("--draft", self.spawned[1][1])
-        self.assertIn("#102: dependency #101 stopped (blocked) without a change outside docs/specs/101/",
+        self.assertIn("#102: dependency #101 stopped at reproduce (blocked) without a change outside docs/specs/101/",
                       self.out.getvalue())
 
     def test_a_dependency_that_left_a_change_or_an_unreadable_one_still_holds(self):
@@ -314,11 +337,58 @@ class Round(Case):
 
                 def act(on_tick, fail=fail):
                     self.git.fail = fail
-                    return 10, state(101, done=False, stop={})
+                    return 10, planned(101)
                 self.script[101] = [act]
                 self.run_sprint()
                 self.assertEqual(self.outcomes()[102], "dep-stopped")
                 self.assertNotIn(102, self.started())
+
+    def test_a_dependency_that_stopped_before_its_plan_still_holds(self):
+        """1.0.6 (word_app epic #1405): #1619 stopped at the plan-gate (risk-high, a human's approval) having changed
+        nothing — of course, its work had not begun — and #1620..#1623 each started on main. A stop of the start
+        procedure (analyze · ac-format · plan), a stop without a step, a state without a procedure and a template
+        step whose plan is not done are all before the plan: the dependant waits (dep-stopped)."""
+        docs = {MAIN: ["docs/specs/101/analysis.md", "docs/specs/101/procedure.yaml"]}
+        no_proc = planned(101, "reproduce")
+        del no_proc["procedure"]
+        plan_open = planned(101, "reproduce")
+        plan_open["steps"][2]["status"] = "needs_human"
+        no_step = planned(101, "reproduce")
+        no_step["stop"]["step"] = None
+        cases = {"plan-gate": preplan(101), "analyze": preplan(101, "analyze", reason="blocked"),
+                 "ac-format": preplan(101, "ac-format", reason="blocked"),
+                 "escalate recommended": preplan(101, recommendation={
+                     "answer": "escalate", "step": None, "note": "n", "reason": "needs-human-decision"}),
+                 "no procedure": no_proc, "plan not done": plan_open, "no step": no_step}
+        for name, st in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                self.tracker.body = table(rows(101, (102, 101), 103))
+                self.git.changes = docs
+                self.script[101] = [(10, st)]
+                self.run_sprint()
+                self.assertEqual(self.outcomes(), {101: "stopped", 102: "dep-stopped", 103: "done"})
+                self.assertNotIn(102, self.started())
+                self.assertNotIn("instead of waiting", self.out.getvalue())
+
+    def test_a_dependency_the_leader_recommended_closing_does_not_hold_its_dependants(self):
+        """1.0.6: the exception — a stop before the plan whose recommendation is close-as-decided (an Issue already
+        settled, 2d229b2) is nothing to build on: the dependant starts on the default branch, the warning names the
+        step and the recommendation. Its change is still read (a change outside docs/specs/<D>/ holds)."""
+        rec = {"answer": "close-as-decided", "step": None, "note": "n", "reason": "already-decided"}
+        for changes, want in ((["docs/specs/101/analysis.md"], "done"),
+                              (["docs/specs/101/analysis.md", "src/app.py"], "dep-stopped")):
+            with self.subTest(changes=changes):
+                self.setUp()
+                self.tracker.body = table(rows(101, (102, 101), 103))
+                self.git.changes = {MAIN: changes}
+                self.script[101] = [(10, preplan(101, recommendation=rec))]
+                self.run_sprint()
+                self.assertEqual(self.outcomes()[102], want)
+                if want == "done":
+                    self.assertEqual(self.row(102)["base"], {"branch": "main", "sha": MAIN, "stacked_on": None})
+                    self.assertIn("#102: dependency #101 stopped at plan (plan-gate, recommended close-as-decided) "
+                                  "without a change outside docs/specs/101/", self.out.getvalue())
 
     def test_a_commit_of_the_stopping_attempt_still_holds(self):
         """last_head is the HEAD the stopping attempt started on; what it committed before it stopped is only on the
@@ -331,7 +401,7 @@ class Round(Case):
                 self.tracker.body = table(rows(101, (102, 101), 103))
                 self.git.changes = {MAIN: docs, "c" * 40: docs + ["src/app.py"]}
                 self.git.tips = {"gld/101": tip}
-                self.script[101] = [(10, state(101, done=False, stop={"reason": "blocked", "step": "transform"}))]
+                self.script[101] = [(10, planned(101, "transform"))]
                 self.run_sprint()
                 self.assertEqual(self.outcomes()[102], "dep-stopped")
                 self.assertNotIn(102, self.started())

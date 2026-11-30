@@ -28,8 +28,8 @@ import threading
 import time
 import traceback
 
-from . import (basecheck, codes, defaults, features as featuresmod, fsafe, github, gitops, incidents, lifecycle,
-               outbound, paths as pathsmod,
+from . import (basecheck, codes, defaults, features as featuresmod, fsafe, github, gitops, incidents, instructions,
+               lifecycle, outbound, paths as pathsmod,
                repoconfig, sprintdag, sprinttracker, store)
 
 EXIT_OK, EXIT_LOCKED, EXIT_REFUSED = 0, 3, 4
@@ -555,10 +555,19 @@ class _Run:
 
         The change is read up to the tip of the dependency's branch (state.branch), not last_head: last_head is the
         HEAD the stopping attempt STARTED on, so a commit that attempt made before it stopped (transform committed
-        code, then blocked) would not be seen. No such branch → waiting."""
+        code, then blocked) would not be seen. No such branch → waiting.
+
+        1.0.6 (word_app epic #1405: #1619 stopped at the plan-gate, #1620..#1623 each started on main): only a stop
+        after the plan counts (past_plan) — a dependency that stopped in its start procedure (analyze · ac-format ·
+        plan) has not begun its work yet, so of course it changed nothing; it keeps its dependants waiting. Except a
+        stop the leader recommended closing (recommendation.answer close-as-decided: an Issue already settled)."""
         state = self.state(dep)
         stop = (state or {}).get("stop")
         if not stop or lifecycle.lock_holder(self.paths(dep)) is not None:
+            return False
+        rec = stop.get("recommendation")
+        settled = isinstance(rec, dict) and rec.get("answer") == codes.LeaderAnswer.CLOSE_AS_DECIDED.value
+        if not settled and not self.past_plan(state, stop):
             return False
         base = state.get("effective_base") or state.get("base_sha")
         branch = state.get("branch")
@@ -576,9 +585,22 @@ class _Run:
         others = [p for p in changed if not p.startswith(own)]
         if others:
             return False
-        self.warn(f"#{issue}: dependency #{dep} stopped ({stop.get('reason')}) without a change outside {own} — "
-                  f"#{issue} starts on {self.default_branch} instead of waiting for it")
+        why = ", recommended close-as-decided" if settled else ""
+        self.warn(f"#{issue}: dependency #{dep} stopped at {stop.get('step')} ({stop.get('reason')}{why}) without a "
+                  f"change outside {own} — #{issue} starts on {self.default_branch} instead of waiting for it")
         return True
+
+    def past_plan(self, state, stop):
+        """1.0.6: True when the stop came after the plan — its step is not one of the start procedure (analyze ·
+        ac-format · plan) and the plan step is done, so a procedure was chosen and its work began. A stop without a
+        step, a state without a procedure, or a plan step not done is before the plan (waiting, the safe side)."""
+        start = [s["id"] for s in instructions.load_start_procedure(self.o.stage)["steps"]]
+        step = stop.get("step")
+        if not isinstance(step, str) or step in start or not isinstance(state.get("procedure"), dict):
+            return False
+        steps = state.get("steps") if isinstance(state.get("steps"), list) else []
+        return any(isinstance(s, dict) and s.get("id") == start[-1] and s.get("status") == codes.StepStatus.DONE.value
+                   for s in steps)
 
     def quota_waits(self):
         """§2.5: the whole account waits — no new member before the reset (or, unknown, in this run)."""
