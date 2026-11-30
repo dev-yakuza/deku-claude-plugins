@@ -30,6 +30,7 @@ duplicate comment, labels, the dry-run record), the PR body PATCH, the visibilit
 review items of `resume --pr-review`. Section "stage 3" below lists their call shapes.
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -41,6 +42,7 @@ import urllib.parse
 
 from . import codes
 from . import defaults
+from . import epicgraph
 from . import fsafe
 from . import issuerefs
 from . import outbound
@@ -226,7 +228,6 @@ def read_issue(gh, number):
 EPIC_LABEL = defaults.LABEL_PREFIX + defaults.EPIC_LABEL_NAME          # readiness T1 P3
 CHILD_LABEL = defaults.LABEL_PREFIX + defaults.CHILD_LABEL_NAME
 DONE_LABEL = defaults.LABEL_PREFIX + defaults.DONE_LABEL_NAME          # readiness T1 R4-12
-_PARENT_RE = re.compile(r"^\s*Parent Issue:\s*#([1-9][0-9]*)\b", re.MULTILINE)
 
 
 def has_label(issue, name):
@@ -235,10 +236,27 @@ def has_label(issue, name):
     return any(n.strip().lower() == want for n in _label_names(issue.get("labels")))
 
 
+def default_branch_file(gh, path):
+    """The text of `path` on the repository's default branch (GitHub's contents API, a read), None when it is not
+    there. GhError when GitHub does not answer, the answer is not a file, or it is not UTF-8."""
+    try:
+        got = gh.api("GET", gh.path("contents", path))
+    except GhError as e:
+        if e.not_found:
+            return None
+        raise
+    if not isinstance(got, dict) or got.get("type") != "file" or got.get("encoding") != "base64":
+        raise GhError(f"{path} on the default branch is not a file GitHub gives in base64")
+    try:
+        return base64.b64decode(got.get("content") or "").decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as e:
+        raise GhError(f"{path} on the default branch is unreadable: {e}") from None
+
+
 def parent_issue(body):
-    """The number in the `Parent Issue: #P` line `plan` / `design` write into a child's body, or None."""
-    m = _PARENT_RE.search(body or "")
-    return int(m.group(1)) if m else None
+    """The number in the `Parent Issue: #P` line `plan` / `design` write into a child's body, or None (the one key of
+    epicgraph.parent_of — the epic supervisor finds the children with it)."""
+    return epicgraph.parent_of(body)
 
 
 def issue_state(gh, number):
@@ -594,6 +612,9 @@ FOLLOWUP_LABEL = defaults.LABEL_PREFIX + defaults.FOLLOWUP_LABEL_NAME
 SECURITY_LABEL = defaults.LABEL_PREFIX + defaults.SECURITY_LABEL_NAME
 IRREVERSIBLE_LABEL = defaults.LABEL_PREFIX + defaults.IRREVERSIBLE_LABEL_NAME
 NEEDS_HUMAN_LABEL = defaults.LABEL_PREFIX + defaults.NEEDS_HUMAN_LABEL_NAME          # stage 4 (H9)
+TRIAGE_LABEL = defaults.LABEL_PREFIX + defaults.TRIAGE_LABEL_NAME                    # 1.2.0 TR1
+NEXT_SPRINT_LABEL = defaults.LABEL_PREFIX + defaults.NEXT_SPRINT_LABEL_NAME
+BACKLOG_LABEL = defaults.LABEL_PREFIX + defaults.BACKLOG_LABEL_NAME
 FOLLOWUP_TITLE_MAX = 200
 FOLLOWUP_DISPOSITIONS = (codes.DiscoveryDisposition.FOLLOWUP.value, codes.DiscoveryDisposition.DUPLICATE.value)
 LABEL_DESCRIPTIONS = {
@@ -601,6 +622,9 @@ LABEL_DESCRIPTIONS = {
     SECURITY_LABEL: "Guild (gld) security follow-up",
     IRREVERSIBLE_LABEL: "Guild (gld) hard-to-revert change — review before merging",
     NEEDS_HUMAN_LABEL: "Guild (gld) waits for a human answer",
+    TRIAGE_LABEL: "Guild (gld) follow-up waiting for the triage meeting",
+    NEXT_SPRINT_LABEL: "Guild (gld) triage: take it in the next sprint",
+    BACKLOG_LABEL: "Guild (gld) triage: backlog",
 }
 _KEY_RE = re.compile(r"^(D[1-9][0-9]*|deferred):[0-9a-f]{8}$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._ -]{0,49}$")
@@ -725,15 +749,56 @@ def create_followup(gh, title, body, labels, marker):
 
 def comment_followup(gh, number, body, marker):
     """E20 `duplicate`: one marker comment on the candidate Issue; an existing one is kept. Returns the id."""
+    return comment_once(gh, number, body, marker)
+
+
+def comment_once(gh, number, body, marker, *, tail="", same=None):
+    """One engine comment whose first line is `marker`; an existing one is kept (its id returned). `same(first_line)`
+    widens what counts as existing (1.2.0 TR4: the same follow-up decided by an earlier meeting). `tail` = engine
+    lines added after neutralising (e.g. `Duplicate of #M`)."""
     _number(number)
     rows = gh.api("GET", gh.path("issues", number, "comments"), paginate=True) or []
     if not isinstance(rows, list):
         raise GhError("comments: not a list")
     for c in rows:
-        if isinstance(c, dict) and _first_line_is(c.get("body"), marker):
+        if not isinstance(c, dict):
+            continue
+        first = (c.get("body") or "").split("\n", 1)[0].strip()
+        if first == marker or (same is not None and same(first)):
             return _comment_id(c)
-    text = _outgoing(gh, body, head=marker + "\n")
+    text = _outgoing(gh, body, head=marker + "\n", tail=tail)
     return _comment_id(gh.api("POST", gh.path("issues", number, "comments"), {"body": text}))
+
+
+def close_followup(gh, number, reason="not_planned"):
+    """1.2.0 TR4: close follow-up Issue `number` (GitHub's `not_planned` / `completed`). Closing a closed Issue is fine.
+    (Not `close_issue` — that name is close-as-decided's, which takes a codes.CloseReason.)"""
+    _number(number)
+    if reason not in ("not_planned", "completed"):
+        raise ValueError(f"bad close reason {reason!r}")
+    row = gh.api("PATCH", gh.path("issues", number), {"state": "closed", "state_reason": reason})
+    if not isinstance(row, dict) or row.get("number") != number:
+        raise GhError(f"issue close: answered for {row.get('number') if isinstance(row, dict) else row!r}")
+    return number
+
+
+def issue_now(gh, number):
+    """1.2.0 TR4: {number, state, labels, body} of Issue `number` read now (a human may have changed it since the
+    meeting read the queue). GhError when GitHub does not say."""
+    row = gh.api("GET", gh.path("issues", _number(number)))
+    if not isinstance(row, dict) or row.get("number") != number:
+        raise GhError(f"issue {number}: answered for {row.get('number') if isinstance(row, dict) else row!r}")
+    return {"number": number, "state": str(row.get("state") or "").lower(), "labels": _label_names(row.get("labels")),
+            "body": row.get("body") or ""}
+
+
+def pr_body(gh, number):
+    """1.2.0 TR4: (state "open" | "merged" | "closed", body) of PR `number`."""
+    row = gh.api("GET", gh.path("pulls", _number(number)))
+    if not isinstance(row, dict) or row.get("number") != number or row.get("state") not in ("open", "closed"):
+        raise GhError(f"PR {number}: no state in the answer")
+    state = "open" if row["state"] == "open" else ("merged" if row.get("merged_at") or row.get("merged") else "closed")
+    return state, row.get("body") or ""
 
 
 def add_label(gh, number, name, known=None):
@@ -775,6 +840,76 @@ def update_pr(gh, number, body, closes=None):
     return {"number": number, "url": row.get("html_url")}
 
 
+def pr_state(gh, number):
+    """RB2: "open" · "merged" · "closed" (closed without merge) of PR `number` — GhError when GitHub does not say."""
+    _number(number)
+    row = gh.api("GET", gh.path("pulls", number))
+    if not isinstance(row, dict) or row.get("number") != number or row.get("state") not in ("open", "closed"):
+        raise GhError(f"PR {number}: no state in the answer")
+    if row["state"] == "open":
+        return "open"
+    return "merged" if row.get("merged_at") or row.get("merged") else "closed"
+
+
+# --- 1.2.0 RB1: what `engine.py rollback` reads and writes ------------------------------------------------------------
+
+_NAME_BRANCH_RE = re.compile(r"^gld/[1-9][0-9]{0,9}$")
+"""The only branches rollback reads or deletes: the engine's own `gld/<N>`."""
+_SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+
+def branch_head(gh, branch):
+    """The sha of `branch` on GitHub, or None when there is no such branch."""
+    if not isinstance(branch, str) or not _NAME_BRANCH_RE.match(branch):
+        raise ValueError(f"not a branch name the engine writes: {branch!r}")
+    try:
+        row = gh.api("GET", gh.path("git", "ref", "heads", *branch.split("/")))
+    except GhError as e:
+        if e.not_found:
+            return None
+        raise
+    sha = ((row or {}).get("object") or {}).get("sha") if isinstance(row, dict) else None
+    if (row or {}).get("ref") != "refs/heads/" + branch or not isinstance(sha, str) or not _SHA_RE.match(sha):
+        raise GhError(f"branch {branch}: unexpected answer")
+    return sha
+
+
+def delete_branch(gh, branch):
+    """Delete `branch` on GitHub (a branch that is not there is fine)."""
+    if not isinstance(branch, str) or not _NAME_BRANCH_RE.match(branch):
+        raise ValueError(f"not a branch name the engine writes: {branch!r}")
+    try:
+        gh.api("DELETE", gh.path("git", "refs", "heads", *branch.split("/")))
+    except GhError as e:
+        if not e.not_found:
+            raise
+
+
+def close_pr(gh, number):
+    """Close PR `number` without merging it. Closing a closed PR is fine."""
+    _number(number)
+    row = gh.api("PATCH", gh.path("pulls", number), {"state": "closed"})
+    if not isinstance(row, dict) or row.get("number") != number:
+        raise GhError(f"PR close: answered for {row.get('number') if isinstance(row, dict) else row!r}")
+    return number
+
+
+def issue_comments(gh, number):
+    """[{id, body}] of every comment of Issue `number`, oldest first."""
+    _number(number)
+    rows = gh.api("GET", gh.path("issues", number, "comments"), paginate=True) or []
+    if not isinstance(rows, list):
+        raise GhError("comments: not a list")
+    return [{"id": c.get("id"), "body": c.get("body") or ""} for c in rows if isinstance(c, dict)]
+
+
+def comment_body(gh, comment_id):
+    """The body of comment `comment_id` as GitHub has it."""
+    row = gh.api("GET", gh.path("issues", "comments", _number(comment_id)))
+    if not isinstance(row, dict) or row.get("id") != comment_id:
+        raise GhError(f"comment {comment_id}: unexpected answer")
+    return row.get("body") or ""
+
+
 def _check_item(item):
     if not isinstance(item, dict) or not _KEY_RE.match(str(item.get("key"))):
         raise ValueError(f"follow-up item without a valid key: {item!r}")
@@ -804,7 +939,7 @@ def _record_dry_run(path, root, record):
 
 
 def apply_followups(gh, items, *, issue, dry_run, done_keys=(), on_row=None, dry_run_path=None,
-                    security_md=None, security_path=None, root=None, now=None):
+                    security_md=None, security_path=None, root=None, now=None, pending_label=None):
     """Run the `create-followups` op over prepared items (E20, E21, A4). Returns the new
     `state.followups` rows in item order; each row goes to `on_row(row)` as soon as it is final, so
     the caller records it (state + log) before the next GitHub write.
@@ -817,10 +952,14 @@ def apply_followups(gh, items, *, issue, dry_run, done_keys=(), on_row=None, dry
     done_keys     keys already in state.followups (a resume continues after the last one, TF5).
     security_md   prbody.security_findings_md text, written to `security_path` (engine-local,
                   never committed) before any GitHub call when given.
+    pending_label 1.2.0 TR1: TRIAGE_LABEL while features.triage is on — every Issue this op creates also
+                  waits for the triage meeting (a duplicate comment on an existing Issue does not).
     Private-path items (a security discovery of a repository not known to be private) never reach
     GitHub. outbound.SecretDetected / ScanError and GhError propagate (→ needs_human / infra
     op-failed); the rows already passed to on_row stay recorded.
     """
+    if pending_label is not None:
+        _need_label(pending_label)
     items = [_check_item(i) for i in items]
     if len({i["key"] for i in items}) != len(items):
         raise ValueError("follow-up items repeat a key")
@@ -843,6 +982,8 @@ def apply_followups(gh, items, *, issue, dry_run, done_keys=(), on_row=None, dry
             labels = [] if duplicate else list(it.get("labels") or [FOLLOWUP_LABEL])
             if not duplicate and it.get("type_label") and it["type_label"] in known:
                 labels.append(it["type_label"])
+            if not duplicate and pending_label is not None and pending_label not in labels:
+                labels.append(pending_label)
             if dry_run:
                 record = {"key": it["key"], "kind": it["kind"], "disposition": it["disposition"],
                           "action": "comment" if duplicate else "create-issue",
@@ -863,6 +1004,63 @@ def apply_followups(gh, items, *, issue, dry_run, done_keys=(), on_row=None, dry
         if on_row is not None:
             on_row(row)
     return out
+
+
+# --- 1.2.0 TR2: the triage meeting's reads (readiness/v110/triage.md §2.4) ---------------------------------
+#   read   issues?labels=guild%3Afollowup%2Cguild%3Atriage&state=open&sort=created&direction=asc&per_page=100 --paginate
+#          issues?labels=<label>&state=open&per_page=100 --paginate                  (trackers, next-sprint, backlog)
+#          search issues --repo <R> --limit <n> --json number,title,state -- <words>  (duplicate clues)
+
+SPRINT_LABEL = defaults.LABEL_PREFIX + "sprint"          # the tracking Issue's label (commands/sprint/plan.md)
+_SEARCH_WORD_RE = re.compile(r"^[0-9A-Za-z_ㄱ-ㆎ가-힣]{2,40}$")
+
+
+def _issue_list(rows, what):
+    return [{"number": r["number"], "title": str(r.get("title") or ""), "body": r.get("body") or "",
+             "labels": _label_names(r.get("labels")), "state": str(r.get("state") or "open").lower(),
+             "created_at": r.get("created_at")} for r in _issue_rows(rows, what)]
+
+
+def triage_pending(gh):
+    """The triage meeting's queue: open Issues labelled FOLLOWUP_LABEL and TRIAGE_LABEL, oldest first —
+    [{number, title, body, labels, state, created_at}]. Whether one is the engine's (its marker) is triage.py's."""
+    labels = _q(FOLLOWUP_LABEL + "," + TRIAGE_LABEL)
+    rows = gh.api("GET", gh.path(f"issues?labels={labels}&state=open&sort=created&direction=asc&per_page=100"),
+                  paginate=True) or []
+    out = [r for r in _issue_list(rows, "triage queue") if r["state"] == "open"
+           and FOLLOWUP_LABEL in r["labels"] and TRIAGE_LABEL in r["labels"]]
+    return sorted(out, key=lambda r: r["number"])
+
+
+def open_labelled(gh, label):
+    """Open Issues carrying `label` — [{number, title, body, labels, state, created_at}], lowest number first."""
+    rows = gh.api("GET", gh.path(f"issues?labels={_q(_need_label(label))}&state=open&per_page=100"), paginate=True) or []
+    return sorted((r for r in _issue_list(rows, f"{label} Issues") if r["state"] == "open"), key=lambda r: r["number"])
+
+
+def search_issues(gh, words, limit=defaults.TRIAGE_SEARCH_HITS_MAX):
+    """`gh search issues` in this repository (any state) for all of `words` — [{number, title, state}], at most `limit`.
+    Words that are not plain letters / digits are dropped (they never reach gh as flags); none left → []."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 30:
+        raise ValueError(f"limit must be 1..30, got {limit!r}")
+    words = [w for w in words if isinstance(w, str) and _SEARCH_WORD_RE.match(w)]
+    if not words:
+        return []
+    raw = gh.call("search", "issues", "--repo", gh.repo, "--limit", str(limit), "--json", "number,title,state",
+                  "--", *words)
+    try:
+        rows = json.loads(raw or "[]")
+    except ValueError as e:
+        raise GhError(f"search issues: unparsable output ({e})") from None
+    if not isinstance(rows, list):
+        raise GhError("search issues: not a list")
+    out = []
+    for r in rows:
+        n = r.get("number") if isinstance(r, dict) else None
+        if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+            raise GhError("search issues: a hit without a number")
+        out.append({"number": n, "title": str(r.get("title") or ""), "state": str(r.get("state") or "").lower()})
+    return out[:limit]
 
 
 # --- stage 3 (V13, E31): PR reviews for `resume --pr-review` -------------------------------------
@@ -944,6 +1142,15 @@ def build_pr_review_md(items):
     return "\n".join(out)
 
 
+def cost_split_text(totals):
+    """EV1: " (roles $a · leader $b)" for a state totals object with the split (budget.refresh), else "" — an
+    older record has only the total. The total already holds both parts (the FC reports added the leader twice)."""
+    role, leader = (totals or {}).get("cost_role_usd"), (totals or {}).get("cost_leader_usd")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (role, leader)):
+        return ""
+    return f" (roles ${role:.2f} · leader ${leader:.2f})"
+
+
 def summary_text(state):
     """The summary comment body (§4.3, M6 rest) from state.json — engine text only, no `#` headings.
 
@@ -983,7 +1190,67 @@ def summary_text(state):
     totals = state.get("totals") or {}
     if totals:
         cost = totals.get("cost_usd")
+        split = cost_split_text(totals) if isinstance(cost, (int, float)) else ""      # EV1
         lines += ["", f"attempts {totals.get('attempts', 0)} · cost "
-                      f"{'$%.2f' % cost if isinstance(cost, (int, float)) else 'n/a'} · "
+                      f"{'$%.2f' % cost if isinstance(cost, (int, float)) else 'n/a'}{split} · "
                       f"updated {state.get('updated_at')}"]
     return "\n".join(lines) + "\n"
+
+
+# --- 1.1.0 E4: the epic supervisor's GitHub ------------------------------------------------------------------
+
+def child_issues(gh):
+    """Every Issue labelled guild:child, any state, every page (epic.md §4.4 — no 0.98.7 `--limit 200`):
+    [{number, body, labels, state "OPEN"|"CLOSED", state_reason "COMPLETED"|"NOT_PLANNED"|None}] (pull requests left
+    out). epicgraph.children_of keeps those of one parent."""
+    rows = gh.api("GET", gh.path(f"issues?labels={_q(CHILD_LABEL)}&state=all&per_page=100"), paginate=True) or []
+    out = []
+    for r in _issue_rows(rows, "child list"):
+        reason = r.get("state_reason")
+        out.append({"number": r["number"], "body": r.get("body") or "", "labels": _label_names(r.get("labels")),
+                    "state": str(r.get("state") or "").upper(),
+                    "state_reason": reason.upper() if isinstance(reason, str) else None})
+    return out
+
+
+def upsert_marked(gh, number, comment_id, body, marker):
+    """PATCH the engine comment `comment_id` (or create it when None), its first line `marker` (a whole
+    `<!-- guild:… -->` text). Returns the id. The epic's summary and integration comments."""
+    _number(number)
+    if not (isinstance(marker, str) and marker.startswith(defaults.MARKER_PREFIX) and marker.endswith(" -->")
+            and "\n" not in marker):
+        raise ValueError(f"not an engine marker: {marker!r}")
+    text = _outgoing(gh, body, head=marker + "\n")
+    if comment_id is None:
+        return _comment_id(gh.api("POST", gh.path("issues", number, "comments"), {"body": text}))
+    _number(comment_id)
+    return _comment_id(gh.api("PATCH", gh.path("issues", "comments", comment_id), {"body": text}), comment_id)
+
+
+def close_completed(gh, number):
+    """1.1.0 E5 (Q1): close the epic's parent as completed (after its integration check)."""
+    _number(number)
+    row = gh.api("PATCH", gh.path("issues", number), {"state": "closed", "state_reason": "completed"})
+    if not isinstance(row, dict) or row.get("number") != number:
+        raise GhError(f"issue close: answered for {row.get('number') if isinstance(row, dict) else row!r}")
+    return number
+
+
+def create_child(gh, title, body, marker):
+    """1.1.0 E5 (Q2): a supplement child (guild:child + guild:analyze) once — a child whose first body line is
+    `marker` is returned as it is. Returns its number."""
+    for r in child_issues(gh):
+        if _first_line_is(r.get("body"), marker):
+            return r["number"]
+    known = label_names(gh)
+    for name in (CHILD_LABEL, ANALYZE_LABEL):
+        ensure_label(gh, name, known)
+    text = _outgoing(gh, body, head=marker + "\n")
+    row = gh.api("POST", gh.path("issues"), {"title": _title(gh, title), "body": text,
+                                             "labels": [CHILD_LABEL, ANALYZE_LABEL]})
+    if not isinstance(row, dict):
+        raise GhError("issue create: unexpected answer")
+    return _number(row.get("number"))
+
+
+ANALYZE_LABEL = defaults.LABEL_PREFIX + "analyze"

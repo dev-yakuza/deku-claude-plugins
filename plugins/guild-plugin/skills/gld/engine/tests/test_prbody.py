@@ -317,8 +317,8 @@ class LeaderBody(unittest.TestCase):
 
     def test_discovery_dispositions(self):
         b = self.body()
-        self.assertIn("- [후속 이슈 후보 — 2단계는 만들지 않음] D1 · bug · `lib/review_screen.dart`", b)
-        self.assertIn("- [무시한 발견] D2 · debt · `lib/settings.dart` — old layout helper", b)
+        self.assertIn("- [후속 이슈 후보 — 2단계는 만들지 않음] G1 · bug · `lib/review_screen.dart`", b)
+        self.assertIn("- [무시한 발견] G2 · debt · `lib/settings.dart` — old layout helper", b)
         inc = b[b.index("**범위 밖이지만 포함한 수정**"):b.index("**인수 기준 판정 (리더)**")]
         self.assertIn("(없음)", inc)
 
@@ -329,17 +329,17 @@ class LeaderBody(unittest.TestCase):
             lead["discoveries"][1]["blocks_current_ac"] = True                    # D2 ignored although it blocks
         b = self.body(mutate=mutate)
         inc = b[b.index("**범위 밖이지만 포함한 수정**"):b.index("**인수 기준 판정 (리더)**")]
-        self.assertIn("D4 · test-gap", inc)
+        self.assertIn("G4 · test-gap", inc)
         self.assertNotIn("D2", inc, "the leader's explicit `ignore` wins over the role's blocks_current_ac")
-        self.assertIn("- [리더 판정 없음] D1 · bug", b)
-        self.assertIn("- [무시한 발견] D2 · debt", b)
+        self.assertIn("- [리더 판정 없음] G1 · bug", b)
+        self.assertIn("- [무시한 발견] G2 · debt", b)
 
     def test_security_discovery_is_withheld_unless_the_repository_is_private(self):
         for public in (None, True):
             b = self.body(public_repo=public)
             self.assertNotIn("token logged", b)
             self.assertNotIn("lib/auth.dart", b)
-        self.assertIn("D3 · security · `lib/auth.dart`", self.body(public_repo=False))
+        self.assertIn("G3 · security · `lib/auth.dart`", self.body(public_repo=False))
 
         def add_security(proc, state, fb, results, lead):
             results["review-audit"]["discoveries"].append(
@@ -663,11 +663,35 @@ class Stage3Body(unittest.TestCase):
         b = self.body({"is_private": True, "dry_run": False, "followups": None})
         sec = b.split("**분리한 후속 이슈**")[1].split("**측정용")[0]
         self.assertIn("`create-followups` 단계가 처리합니다: 후속 이슈 2건 · 중복 댓글 1건", sec)
-        self.assertIn("- [후속 이슈] D1 · bug", b)
-        self.assertIn("- [중복] D4 · test-gap", b)
+        self.assertIn("- [후속 이슈] G1 · bug", b)
+        self.assertIn("- [중복] G4 · test-gap", b)
         self.assertIn("(dry-run — 만들지 않음)", self.body({"is_private": True, "dry_run": True, "followups": None}))
         self.assertIn("후속 이슈 1건 · 중복 댓글 1건 · 보안 발견 1건은 엔진 로컬 기록만",
                       self.body({"is_private": None, "dry_run": False, "followups": None}))
+
+    def test_c4_a_grouped_discovery_moves_under_its_representative(self):
+        ans = answer3()
+        ans["discoveries"][1] = dict(ans["discoveries"][1], same_as="D1")          # D2 (ignore) is D1's defect
+        b = self.body({"is_private": True, "dry_run": False, "followups": None}, answer=ans)
+        found = b.split("**범위 밖 발견**")[1].split("**범위 밖이지만")[0]
+        self.assertIn("- [후속 이슈] G1 · bug · `lib/review_screen.dart` — select-all ignores #12 @alice (같은 발견: G2)",
+                      found)
+        self.assertNotIn("G2 · debt", found, "the grouped line leaves the open list")
+        dec = b.split("**리더 결정**")[1]
+        self.assertIn("- [같은 발견 — G1로 묶음 (리더)] G2 · debt · `lib/settings.dart` — old layout helper", dec)
+        self.assertNotIn("[무시한 발견] G2", b)
+        # stage 4: the grouped line is in the folded 「리더 결정」, nothing lost
+        proc, state, fb, results, cfg, qa, analysis, lead = scenario3(ans)
+        s4 = prbody.build(proc, state, fb, results, cfg, qa, analysis, leader=lead, public_repo=False,
+                          stage3={"is_private": True, "dry_run": False, "followups": None},
+                          stage4={"summary": None, "stack": None})
+        folded = s4.split("<summary>리더 결정")[1].split("</details>")[0]
+        self.assertIn("[같은 발견 — G1로 묶음 (리더)] G2 · debt", folded)
+
+    def test_c4_without_same_as_nothing_changes(self):
+        self.assertEqual(self.body({"is_private": True, "dry_run": False, "followups": None}),
+                         self.body({"is_private": True, "dry_run": False, "followups": None}, answer=answer3()))
+        self.assertNotIn("같은 발견", self.body({"is_private": True, "dry_run": False, "followups": None}))
 
     def test_followup_section_after_the_op(self):
         lead = scenario2()[-1]
@@ -681,10 +705,10 @@ class Stage3Body(unittest.TestCase):
         b = self.body({"is_private": True, "dry_run": False, "followups": rows})
         sec = b.split("**분리한 후속 이슈**")[1].split("**측정용")[0]
         self.assertEqual([ln for ln in sec.splitlines() if ln.startswith("- ")], [
-            "- D1 · bug → 후속 이슈 #90", "- 보안 후속 이슈 #91 — 내용은 이슈에서", "- D4 · test-gap → 기존 이슈 #77에 댓글"])
+            "- G1 · bug → 후속 이슈 #90", "- 보안 후속 이슈 #91 — 내용은 이슈에서", "- G4 · test-gap → 기존 이슈 #77에 댓글"])
         self.assertIn("- 보안 후속 이슈 #91 — 내용은 이슈에서", b.split("**검증 범위**")[0], "in 가정과 검토할 결정")
-        self.assertIn("- [후속 이슈 #90] D1 · bug", b)
-        self.assertIn("- [중복 — 기존 이슈 #77에 댓글] D4", b)
+        self.assertIn("- [후속 이슈 #90] G1 · bug", b)
+        self.assertIn("- [중복 — 기존 이슈 #77에 댓글] G4", b)
         self.assertNotIn(SECRET_TEXT, b)
 
     def test_followup_section_dry_run_and_private_path(self):

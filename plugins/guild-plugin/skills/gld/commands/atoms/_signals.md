@@ -8,7 +8,7 @@
 
 ## Section A — Signal taxonomy (what the growth loop reads)
 
-Four signal classes (P1 scan atoms). Each has a SOURCE and a DURABILITY, and durability decides **how** it is obtained:
+Five signal classes (P1 scan atoms). Each has a SOURCE and a DURABILITY, and durability decides **how** it is obtained:
 
 | Class | Source | Durability | How obtained |
 |---|---|---|---|
@@ -16,6 +16,7 @@ Four signal classes (P1 scan atoms). Each has a SOURCE and a DURABILITY, and dur
 | scan_failures | CI (`gh run`), gate findings (`readiness-report.md`), test/lint output | **durable** | on-demand read |
 | scan_corrections | git revert · PR reject/close · **in-session human correction** · **verify self-report↔runner gap** | **mixed** — git/PR durable; in-session **ephemeral** | durable part on-demand; ephemeral part **captured at occurrence** |
 | scan_transcript | CC transcript `~/.claude/projects/<enc-cwd>/*.jsonl` — repeated permission, tool errors, rediscovery, repeated cmd | **fragile** (undocumented format, lossy cwd encoding) | **best-effort** via bundled parser; degrade to durable on failure |
+| scan_engine | the engine's per-repo ledger (`engine.py records digest --json`) — the human's answers to its stops, rollbacks, leader escalations, loop-backs, setup stops | **durable** (engine home, kept by `records prune`; 1-year prune in `sprint retro`) | on-demand via bundled reader (Section G); degrade on failure |
 
 **Design rule — hybrid capture (the ① decision · kill-gate PASS):**
 - **Durable → read on-demand.** git/CI/gate/gh are already persisted and re-derivable; evolve reads them live when it runs. No capture infra, no drift.
@@ -146,6 +147,7 @@ The durable backbone needs no new storage — evolve reads it live. Reader-atom 
 - **scan_failures** — `gh run list` failure patterns + `readiness-report.md` gap findings + test/lint output. *(kill-gate: ci-gated-by-label, committed-secret #890.)*
 - **scan_corrections (durable part)** — git reverts + PR reject/close (`gh pr view --json state,mergedAt,baseRefName`) + the ground-truth log (Section D). It also returns two slim auxiliary lists for the model-tier scorecard — `execute_rejections[]` (active + consolidated log) and `merged_prs[]` (since the evolve `window-start`) — `_model_tiering.md` Section C. **Exclude AI self-reviews** (Section B). *(kill-gate: #893=#891 duplicate, PR#892 wrong-base close.)*
 - **scan_transcript** — via `scan_transcript.py` (Section F). Best-effort; degrade on failure.
+- **scan_engine** — via `scan_engine.py` (Section G). The engine's runs, which never reach the ground-truth log. Degrade on failure.
 
 Frequency discipline (all readers): repeated ≥K only (drop 1-offs), evidence required (no evidence → not a signal), local & read-only.
 
@@ -175,3 +177,26 @@ python3 <<SKILL_DIR>>/commands/atoms/scan_transcript.py --repo-cwd <abs-repo-pat
 - **Capture is append-only, minimal, at-occurrence** (Section C) — never a heavy inline scan on the spine; the stage-exit *Capture reconciliation* (a read-only count, and a tagged late capture of a missed entry) is the only in-stage read-back. ⚠ **One sanctioned exception**: `evolve`'s Phase 7 consolidation bridge (`evolve.md`) periodically moves entries out of `ground-truth.jsonl` into `consolidated.jsonl` once they're durably captured elsewhere (③/⑥/gates) — this is a rewrite, not an append, but it's the one place outside the Section C capture points allowed to touch this file, and only evolve (an occasional, human-supervised run) does it.
 - The ground-truth log is **advisory / low-weight** until evolve promotes with corroboration (HITL — INV1: application always needs human approval).
 - **Nothing here weakens verification** (INV2): the verify gate's behavior (`_handoff.md` Section E) is unchanged; ① only *logs* the gap it already computes.
+
+## Section G — Bundled engine reader (`scan_engine.py`)
+
+The engine's role sessions cannot write `.claude/**`, so they never call `capture_signal.py`: a repo developed through `/gld dev` would show evolve no corrections at all. The engine keeps its own per-repo ledger instead (one line per run end or stop, per triage meeting, per rollback); this reader turns it into ground-truth-shaped signals, without an LLM. One Bash call:
+```bash
+python3 <<SKILL_DIR>>/commands/atoms/scan_engine.py --repo <owner>/<repo>
+```
+(`--since YYYY-MM-DD` narrows the window; none = the whole ledger.) It runs `engine.py records digest --repo <owner>/<repo> --json` itself — read-only, no network — and never reads the engine home's files directly.
+
+| From the ledger | Signal `kind` | Notes |
+|---|---|---|
+| the human's answer `rerun` · `replan` · `close-as-decided` · an allowed test change | `correction` | a human changed the engine's course — same weight as a captured correction |
+| a rollback line (`rolled-back` · `reverted`) | `correction`, `surprise: true` | a human undid the run — the strongest kind, like a revert |
+| a leader call answered `escalate` | `escalation` | `role: leader`, by reason |
+| a step sent back ≥2 times | `loopback` | a role-instruction / standard candidate |
+| a stop by `base-red` · `rule-unfillable` | `friction` | the repo's setup stopped the run — a harness candidate |
+| model raises | `tiering` (a separate list) | shown, **never counted** — the model-tier rule stays `_model_tiering.md`'s |
+| a run that met an engine incident | `excluded` (counted apart) | an engine defect is the plugin's, not the harness's — the incident record and `sprint retro` handle it |
+
+- **Merged by (issue, stage, kind)** — one signal per key, with `count` (distinct events: a run's later lines repeat its earlier answers, and each is counted once). evolve merges these with the ground-truth log by the same key, so one event seen by both is one item.
+- Signal fields are the ground-truth entry's (`ts`, `kind`, `issue`, `stage`, `role`, `summary`, `evidence`, `surprise`, `escalated`) + `source: "engine"` + `count`. Everything is codes and numbers — the ledger holds no free text.
+- **Output**: `>>> RESULT <<<` + JSON `{scan: "engine", status: present|empty|degraded, lines, broken, degraded, signals[], counts, tiering[], excluded: {incident_lines, incidents[]}, summary, incidents}` — `counts` is per counted kind (`correction`, `escalation`, `loopback`, `friction`); `summary` is the engine's own (outcomes, stop reasons, cost).
+- **Exit codes**: `0` read (an `empty` ledger is normal — the engine never ran here, or only before 1.2.0: `engine.py records digest --backfill` fills it from the records left) · `1` unexpected exception · `2` the engine could not be called. Non-zero → the caller drops engine signals and proceeds; `degraded: true` with no signals is **not** a clean repo.

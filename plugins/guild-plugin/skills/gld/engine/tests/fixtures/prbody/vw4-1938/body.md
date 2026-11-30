@@ -24,7 +24,9 @@
 
 **범위 밖 발견**
 
-- [후속 이슈 — dry-run, 만들지 않음] D1 · test-gap · `test/features/kanji_detail_modal/controller/related_words_query_test.dart:374 (그룹 '조회 속도')` — 벽시계 시간 20ms 단언이라 전체 스위트를 동시 12개로 돌릴 때 부하로 흔들립니다. safety-net-proof에서는 麟의 warm-max가 23.6ms로 나와 `--fail-fast`가 나머지 테스트를 `did not complete`로 중단시켰습니다. 한자 모달 폴더만 돌렸을 때는 4~10ms였습니다. 이 이슈의 AC와는 무관해서 고치지 않았습니다.
+G = 이번 실행에서 역할이 찾은 범위 밖 발견 (Guild 발견 번호 — 이슈나 다른 PR의 번호와 무관)
+
+- [후속 이슈 — dry-run, 만들지 않음] G1 · test-gap · `test/features/kanji_detail_modal/controller/related_words_query_test.dart:374 (그룹 '조회 속도')` — 벽시계 시간 20ms 단언이라 전체 스위트를 동시 12개로 돌릴 때 부하로 흔들립니다. safety-net-proof에서는 麟의 warm-max가 23.6ms로 나와 `--fail-fast`가 나머지 테스트를 `did not complete`로 중단시켰습니다. 한자 모달 폴더만 돌렸을 때는 4~10ms였습니다. 이 이슈의 AC와는 무관해서 고치지 않았습니다.
 
 **분리한 후속 이슈**
 

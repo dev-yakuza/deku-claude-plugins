@@ -442,6 +442,7 @@ class FakeGithub(Delegate):
         self.calls = []
         self.issues = {}
         self.fail = {}
+        self.pr = "open"                   # RB2: pr_state of the recorded PR (a GhError when None)
 
     def _call(self, fn, **kw):
         self.calls.append(dict(kw, fn=fn))
@@ -492,6 +493,13 @@ class FakeGithub(Delegate):
                                  comment_followup=self.comment_followup,
                                  ensure_label=lambda gh, name, known: known.add(name)):
             return github.apply_followups(gh, items, **kw)
+
+    def pr_state(self, gh, number):
+        self._call("pr_state", number=number)
+        got = (self.pr.pop(0) if len(self.pr) > 1 else self.pr[0]) if isinstance(self.pr, list) else self.pr
+        if got is None:
+            raise github.GhError("fake pr_state: GitHub did not say")
+        return got
 
     def update_pr(self, gh, number, body, closes):
         self._call("update_pr", number=number, body=body, closes=closes)

@@ -49,9 +49,13 @@ FRAME_KINDS = ("work", "judge", "review")
 # Check ids the feature template uses, and what an engine rule may add (codes.RequiredCheck).
 # `covers_diff`: the I5-1 rule applies — `reviewed` must cover every changed file (except
 # docs/specs/<issue>/), else `output-format`.
+# `reuse_scope: code` (1.1.0 cost lever 1, reviewreuse.py): the check judges production code — a change to a path of
+# the repository's test-code rule alone does not touch its verdict. A review whose checks are ALL such checks may keep
+# its previous pass across a test-only change; any other check (or none) is the whole diff.
 CHECK_CATALOG = {
     "design-conformance": {
         "covers_diff": False,
+        "reuse_scope": "code",
         "summary": "the change honours the skeleton: module boundaries, seams, technical direction",
     },
     "test-quality": {
@@ -73,6 +77,7 @@ CHECK_CATALOG = {
     # stage 3 — the bug template (E8)
     "root-cause-addressed": {
         "covers_diff": False,
+        "reuse_scope": "code",
         "summary": "the change removes the root cause the diagnosis names, not only the symptom, and its blast radius stays safe",
     },
     "regression-proof": {
@@ -96,22 +101,27 @@ CHECK_CATALOG = {
     # `security-review` is also the check of the mandatory risk-area gate (rules, every stage)
     "ux-conformance": {
         "covers_diff": False,
+        "reuse_scope": "code",
         "summary": "every changed screen shows the required states, keeps the repository's components and stays accessible",
     },
     "security-review": {
         "covers_diff": False,
+        "reuse_scope": "code",
         "summary": "adversarial security read of the diff: authentication, authorisation, secrets, injection, exposure",
     },
     "data-integrity": {
         "covers_diff": False,
+        "reuse_scope": "code",
         "summary": "no data loss or corruption, migrations in a safe order with a rollback path, old readers keep working",
     },
     "i18n-completeness": {
         "covers_diff": False,
+        "reuse_scope": "code",
         "summary": "every new or changed user-facing text exists in every shipped language, nothing hard-coded",
     },
     "performance-regression": {
         "covers_diff": False,
+        "reuse_scope": "code",
         "summary": "no unbounded work, blocking call or lost cache on a hot path",
     },
     "infra-safety": {

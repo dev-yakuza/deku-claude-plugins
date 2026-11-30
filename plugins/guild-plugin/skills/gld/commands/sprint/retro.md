@@ -246,6 +246,17 @@ member's outcome there (an engine member never carries `guild:done`), a human wa
 정지 <n> · 이슈가 요구한 정지 <n> · 사람 판정 필요 <n>*. Exit 4 (not run here) → say *"엔진 기록 없음"*
 and use the sources below. Never open the files it names in this conversation for the metrics.
 
+**The triage meetings of the sprint (1.2.0, `features.triage`)** — one more read-only call (local):
+`python3 -I <<SKILL_DIR>>/engine/engine.py records digest --repo OWNER/REPO --kind triage --json --since <the tracker's
+creation date>`. One metrics line from `lines[]`: *트리아지 회의 <n>회(열림 <held>) · 결정 <decisions 합: 다음 스프린트 a ·
+백로그 b · 닫음 c · 중복 d> · $<cost_usd 합>* — the meetings' cost is theirs, not any member's (it is not in the member
+costs above); none → no line. Then `gh issue list --label guild:next-sprint --state open --json number --jq length` →
+*다음 plan 의 우선 후보 <n>건 (`guild:next-sprint`)* — the next `/gld sprint plan` starts its candidate list with them.
+⚠ In this edition a meeting cannot add a member to a running sprint (`this-sprint` is never decided) and opens only when
+a human runs `engine.py triage` — so there are no added members to count, and a sprint with follow-ups but no meeting
+is normal: say *"회의 없음 — 대기 <n>건"* with the `guild:triage` count
+(`gh issue list --label guild:triage --state open --json number --jq length`) when it is above 0.
+
 Sources, and **what each is honestly derived from**:
 
 | 지표 | 계산 | 출처 |
@@ -828,7 +839,7 @@ reason a finished sprint stays open. Each command its own Bash call (`_bash_rule
 size from Phase 2's report (`members[].worktree`) and leave removing them to the human. The container,
 the generated script and the run files below exist only for a sprint an older version ran.
 
-> ⚠ **Experimental engine — engine incidents and engine records (readiness R1).** Two more things this phase does,
+> ⚠ **The engine — engine incidents and engine records (readiness R1).** Two more things this phase does,
 > both through the engine and never by hand (no `rm` under `~/.gld`, no file there read into the conversation).
 > Each command its own Bash call, **outside the sandbox** like `dev` (`commands/engine/dev.md` step 1.3) — they remove
 > engine records.
@@ -852,7 +863,13 @@ the generated script and the run files below exist only for a sprint an older ve
 >   rows above were the answer). 6. Only the approved record rows: `python3 -I <<SKILL_DIR>>/engine/engine.py records prune
 >   --repo OWNER/REPO --tracker T --issue <n> --issue <m> … --apply`; none approved → do not run it. Report what each
 >   printed. A record kept because an incident named it is cleaned by a later retro once that incident is gone.
-> - **DRY**: the two inventory calls only — items 5 and 6 are skipped.
+> - **The engine's summary ledger (1.2.0)** — evolve and monitoring read it, so `records prune` never touches it; only
+>   lines older than a year go, and only here. In step 1 also
+>   `python3 -I <<SKILL_DIR>>/engine/engine.py records digest --repo OWNER/REPO --prune-older-than 365 --json`;
+>   `removed` > 0 → one row in step 2's table: `엔진 요약 장부 — 1년 넘은 줄 <removed>줄`, action *지움*
+>   (`removed` 0 → no row). In step 3, item 7, only when that row was approved: the same command with `--apply`
+>   instead of `--json`.
+> - **DRY**: the inventory calls only — items 5, 6 and 7 are skipped.
 
 ⚠ **Scope is this sprint and nothing else.** Only (a) worktrees inside this sprint's container,
 (b) the head branches of **confirmed** member and split-child PRs (step 1 says what confirms

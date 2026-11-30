@@ -70,6 +70,8 @@ Stage 2 (V11) decisions — all fail closed (listed as interpretations in the se
     layer like every role text (github.create_pr).
 """
 
+import re
+
 from . import acparse, codes, defaults, github, globs, repoconfig
 from . import procedure as procedure_mod
 
@@ -183,6 +185,25 @@ def _section(title, lines):
     return [f"**{title}**", ""] + (lines or [NONE_LINE]) + [""]
 
 
+_ENGINE_ID = re.compile(r"D(\d+)")
+DISCOVERY_LEGEND = "G = 이번 실행에서 역할이 찾은 범위 밖 발견 (Guild 발견 번호 — 이슈나 다른 PR의 번호와 무관)"
+"""C3 (B3-O2): the first line of 「범위 밖 발견」 when a G number is shown."""
+
+
+def shown_id(i):
+    """C3 (B3-O2): how a discovery id is SHOWN in the PR body — the engine's `D<n>` as `G<n>` (Guild discovery), so a
+    "D1" an Issue quotes from another PR does not read as this run's. Ids inside the engine (state, follow-up marker
+    keys, the leader's input and answer) stay `D<n>`."""
+    return "G" + i[1:] if isinstance(i, str) and _ENGINE_ID.fullmatch(i) else i
+
+
+def shown_text(text, ids):
+    """Leader text with this run's discovery ids (`ids`, engine form) shown as G numbers; any other "D1" as it is."""
+    if not text or not ids:
+        return text
+    return re.sub(r"(?<![\w-])D\d+(?![\w-])", lambda m: shown_id(m.group(0)) if m.group(0) in ids else m.group(0), text)
+
+
 # --- stage 2 (V11): the leader's part ------------------------------------------------------------
 
 def _cut(text, n):
@@ -221,7 +242,7 @@ def leader_note_key(call):
     return f"{call.get('kind')}:{call.get('situation')}:{call.get('k')}"
 
 
-def _decision_lines(state, results_by_step, proc, notes):
+def _decision_lines(state, results_by_step, proc, notes, ids=()):
     calls = [c for c in (state.get("leader_calls") or []) if isinstance(c, dict)]
     last = {}
     for c in calls:
@@ -240,7 +261,7 @@ def _decision_lines(state, results_by_step, proc, notes):
         else:
             what = f"`{c['answer']}`" + (f" → `{c['step']}`" if c.get("step") else "")
             what += f" · 이유 `{c.get('reason') or '?'}`"
-        first = _first_line(note)
+        first = shown_text(_first_line(note), ids)
         lines.append(f"- {c.get('kind')}#{c.get('k')} `{situation}`: {what}" + (f" — {first}" if first else ""))
     return lines
 
@@ -302,7 +323,8 @@ def _leader_discovery_lines(index, disp, public_repo):
         if not isinstance(d, dict) or (public_repo is not False and d.get("kind") == SECURITY_KIND):
             continue                                        # D27
         what = disp.get(d.get("id"))
-        line = f"{d.get('id')} · {d.get('kind')} · `{_one_line(d.get('where', ''))}` — {_one_line(d.get('note', ''))}"
+        line = (f"{shown_id(d.get('id'))} · {d.get('kind')} · `{_one_line(d.get('where', ''))}` — "
+                f"{_one_line(d.get('note', ''))}")
         if what == D.INCLUDE.value or (what is None and d.get("blocks_current_ac")):
             included.append(f"- {line}")
         elif what == D.FOLLOWUP.value:
@@ -314,10 +336,27 @@ def _leader_discovery_lines(index, disp, public_repo):
     return found, included
 
 
-def _stage3_discovery_lines(index, disp, followups):
-    """Stage 3 (E19–E21): (found, included, security count). A `security` discovery is never written in
-    any repository — only counted. followup / duplicate name what the op did (or will do)."""
+def _same_as(proc, results_by_step):
+    """C4: {grouped D id: representative D id} from the latest done-gate answer's `same_as` ({} when none)."""
+    st = _check_step(proc, codes.CheckKind.DONE_GATE.value)
+    res = _leader_answer(_latest(results_by_step.get(st.id))) if st else None
+    return {d["id"]: d["same_as"] for d in (res or {}).get("discoveries") or []
+            if isinstance(d, dict) and isinstance(d.get("id"), str) and isinstance(d.get("same_as"), str)}
+
+
+def _stage3_discovery_lines(index, disp, followups, same=None):
+    """Stage 3 (E19–E21): (found, included, security count, grouped). A `security` discovery is never written in
+    any repository — only counted. followup / duplicate name what the op did (or will do). C4: a discovery the leader
+    grouped under another (`same`) leaves the open list — the representative's line ends with `(같은 발견: G3·G4)` —
+    and its own line comes back in `grouped` (the folded 「리더 결정」 carries it)."""
     D = codes.DiscoveryDisposition
+    same = same or {}
+    shown = {d.get("id") for d in index if isinstance(d, dict) and d.get("kind") != SECURITY_KIND}
+    members = {}
+    for g, rep in same.items():
+        if g in shown and rep in shown:
+            members.setdefault(rep, []).append(g)
+    grouped = []
     made = {}
     for row in followups or ():
         if isinstance(row, dict) and isinstance(row.get("key"), str):
@@ -330,7 +369,13 @@ def _stage3_discovery_lines(index, disp, followups):
             security += 1
             continue
         what = disp.get(d.get("id"))
-        line = f"{d.get('id')} · {d.get('kind')} · `{_one_line(d.get('where', ''))}` — {_one_line(d.get('note', ''))}"
+        line = (f"{shown_id(d.get('id'))} · {d.get('kind')} · `{_one_line(d.get('where', ''))}` — "
+                f"{_one_line(d.get('note', ''))}")
+        if d.get("id") in members:
+            line += " (같은 발견: " + "·".join(shown_id(g) for g in members[d.get("id")]) + ")"
+        if same.get(d.get("id")) in members:
+            grouped.append(f"- [같은 발견 — {shown_id(same[d.get('id')])}로 묶음 (리더)] {line}")
+            continue
         row = made.get(d.get("id"))
         if what == D.INCLUDE.value or (what is None and d.get("blocks_current_ac")):
             included.append(f"- {line}")
@@ -352,7 +397,7 @@ def _stage3_discovery_lines(index, disp, followups):
             found.append(f"- [무시한 발견] {line}")
         else:
             found.append(f"- [리더 판정 없음] {line}")
-    return found, included, security
+    return found, included, security, grouped
 
 
 def _followup_lines(index, disp, followups, dry_run, is_private=None, deferred=0):
@@ -390,9 +435,9 @@ def _followup_lines(index, disp, followups, dry_run, is_private=None, deferred=0
         elif sid == "deferred":
             lines.append(f"- 미룬 요구 → 후속 이슈 #{r['number']}")
         elif r.get("disposition") == D.DUPLICATE.value:
-            lines.append(f"- {sid} · {r.get('kind')} → 기존 이슈 #{r['number']}에 댓글")
+            lines.append(f"- {shown_id(sid)} · {r.get('kind')} → 기존 이슈 #{r['number']}에 댓글")
         else:
-            lines.append(f"- {sid} · {r.get('kind')} → 후속 이슈 #{r['number']}")
+            lines.append(f"- {shown_id(sid)} · {r.get('kind')} → 후속 이슈 #{r['number']}")
     private = sum(1 for r in rows if r.get("private_path"))
     if private:
         lines.append(f"- 보안 발견 {private}건 — 비공개로 확인되지 않은 저장소라 GitHub에 쓰지 않았습니다(엔진 로컬 기록)")
@@ -757,6 +802,16 @@ _MUTATION_STATUS = {
 }
 
 
+def _epic_lines(parent):
+    """1.1.0 E4 (epic.md §4.12): a child of an epic names its parent — `Part of #P`, never a closing keyword (only
+    `Closes #<child>` closes; the epic engine closes the parent after its integration check). [] for no epic."""
+    if parent is None:
+        return []
+    if isinstance(parent, bool) or not isinstance(parent, int) or parent < 1:
+        raise PrBodyError(f"stage4.epic must be an Issue number, got {parent!r}")
+    return [f"**에픽 #{parent} 의 자식** — Part of #{parent} (자식의 순서·형제 의존·기다리는 것: #{parent} 의 엔진 요약 댓글)", ""]
+
+
 def _stack_lines(stack):
     """Stage 4 (§2.4): the stack block of a PR on another Issue's branch ([] when there is none). The markers are
     what `sprint sync` (stack_sync.py) looks for."""
@@ -829,7 +884,8 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                      gives the stage-4 layout (summary · checklist · assumptions open, the rest folded):
                      "stack" = None or {"issue": D, "tracker": T or None, "draft": bool} (the stack block with
                      defaults.SPRINT_STACK_MARKER … END), "allowed_test_changes" = [path] (H21: "allowed by a
-                     human"), "mutations" = the HEAD's mutation-record dict or None (VB9).
+                     human"), "mutations" = the HEAD's mutation-record dict or None (VB9); 1.1.0 E4: "epic" = the
+                     parent Issue of a child the epic supervisor started (state.epic), or None.
     Raises PrBodyError (fail-closed). The closing line is added by github.create_pr / update_pr.
     """
     leader = leader or {}
@@ -849,7 +905,7 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     changed = _changed_paths(proc, facts_by_step, state)
 
     # 6. out-of-scope discoveries (computed first: stage 3 also lists security follow-ups in 2)
-    found, included, seen = [], [], set()
+    found, included, seen, grouped = [], [], set(), []
     has_gate = _check_step(proc, codes.CheckKind.DONE_GATE.value) is not None
     index = leader.get("discoveries")
     numbered = has_gate and isinstance(index, list)
@@ -857,7 +913,8 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     security = 0
     if numbered and s3 is not None:
         # stage 3: E21 — no security content in any repository; followup / duplicate name the op's work
-        found, included, security = _stage3_discovery_lines(index, disp, s3.get("followups"))
+        found, included, security, grouped = _stage3_discovery_lines(index, disp, s3.get("followups"),
+                                                                     _same_as(proc, results_by_step))
     elif numbered:
         # stage 2: the engine-numbered discoveries with the leader's dispositions
         found, included = _leader_discovery_lines(index, disp, public_repo)
@@ -1001,6 +1058,9 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     if security:
         found.append(f"- 보안 발견 {security}건 — 내용은 PR 본문에 쓰지 않습니다(E21). 비공개 저장소면 후속 이슈, "
                      "아니면 엔진 로컬 기록(`/gld status`)")
+    if numbered and any(isinstance(d, dict) and shown_id(d.get("id")) != d.get("id") and d.get("kind") != SECURITY_KIND
+                        for d in index):
+        (found if found or not included else included)[:0] = [DISCOVERY_LEGEND, ""]          # C3
     add(P_FOUND, _section("범위 밖 발견", found))
     add(P_INCLUDED, _section("범위 밖이지만 포함한 수정", included))
 
@@ -1008,7 +1068,9 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     verdict = _verdict_lines(proc, results_by_step, an)
     if verdict is not None:
         add(P_VERDICTS, ["**인수 기준 판정 (리더)**", ""] + verdict + [""])
-    decisions = _decision_lines(state, results_by_step, proc, leader.get("notes"))
+    decisions = _decision_lines(state, results_by_step, proc, leader.get("notes"),
+                                ids={d.get("id") for d in index if isinstance(d, dict)} if numbered else ())
+    decisions += grouped                                   # C4: the grouped discoveries, folded, never lost
     if decisions:
         add(P_DECISIONS, _section("리더 결정", decisions))
 
@@ -1047,7 +1109,7 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
         warn = sum(len(f.get("warnings") or []) for v in facts_by_step.values() for f in _as_list(v))
     add(P_WARNINGS, [f"**측정용 사실 경고**: {warn}건"])
 
-    out = _stack_lines(s4.get("stack"))
+    out = _stack_lines(s4.get("stack")) + _epic_lines(s4.get("epic"))
     if stage4 is None:           # stages 1–3: the sections one after the other, byte for byte as before
         out += [ln for _, lines in parts for ln in lines]
     else:                        # stage 4 (R2 6단계): summary · checklist · assumptions on top, the rest folded

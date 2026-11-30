@@ -131,7 +131,7 @@ docs/adr/ , docs/specs/
 
 ### Feature switches
 
-A large new capability ships switched off. A repository turns it on in its engine settings (`.claude/guild/config.json`, committed): `"features": {"epics": true}`; once it has been checked, a later version makes it the default. A switch for a capability the installed version does not have changes nothing, and names it does not know are ignored. `engine.py init doctor` and `status` show the switches. In this version: `epics` (not in this version yet — an epic is refused, its children are developed one by one).
+A large new capability ships switched off. A repository turns it on in its engine settings (`.claude/guild/config.json`, committed): `"features": {"epics": true}`; once it has been checked, a later version makes it the default. A switch for a capability the installed version does not have changes nothing, and names it does not know are ignored. `engine.py init doctor` and `status` show the switches. In this version: `epics` (1.1.0 — `/gld dev <epic>` runs its children in order, waits for merges and closes the parent after an integration check; off, an epic is refused and its children are developed one by one).
 
 ## License
 

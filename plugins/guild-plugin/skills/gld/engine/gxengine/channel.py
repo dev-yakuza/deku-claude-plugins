@@ -38,8 +38,8 @@ TIMEOUT_S = 30
 VALUES = {SELF: {"writes_role_files": True, "writes_knowledge": True}}
 
 LEGACY_NOTICE = (f"{CHANNEL_FILE} says {OLD_CHANNEL} — the two-channel setup has ended: /{SELF} reads "
-                 f"{CONFIG_DIR[SELF]}/ (move the settings there with /{SELF} init if this repository only has "
-                 f"{OLD_CONFIG_DIR}/; the file can be deleted)")
+                 f"{CONFIG_DIR[SELF]}/ (run /{SELF} init migrate when {OLD_CONFIG_DIR}/ is still there — it carries "
+                 f"its settings over; the file can be deleted)")
 
 
 def value(name, channel=None):

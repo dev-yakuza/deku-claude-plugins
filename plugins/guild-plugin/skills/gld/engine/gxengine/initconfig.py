@@ -553,8 +553,14 @@ class _Run:
                 # FC M2: after `init migrate` the 0.98.x file is still there — "does not exist yet" read wrong
                 text = (f"{defaults.ENGINE_SETTINGS} still holds the 0.98.x settings (migrated {rec.get('at')}) — no "
                         "engine settings yet; `init write` replaces that file at the end of P2.9")
+            elif legacy:
+                text = legacy
+            elif none_yet:
+                text = f"{defaults.ENGINE_SETTINGS} does not exist yet (when it does: only `init propose --compare`)"
             else:
-                text = legacy or f"{defaults.ENGINE_SETTINGS} does not exist yet (when it does: only `init propose --compare`)"
+                # C5 (switch O1): the file is there — the old text said "does not exist yet" on this NO line
+                text = (f"{defaults.ENGINE_SETTINGS} already exists — init stops here (compare it: "
+                        "init propose --compare)")
             check("no-settings", none_yet, text)
         ok = all(r["ok"] for r in rows)
         feats = self.feature_state() if git_ok else None

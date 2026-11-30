@@ -2595,8 +2595,8 @@ hasfx "review(Q11): 한 줄 형식" "$FUMD" '`엔진이 등록한 후속 이슈:
 hasfx "review(Q11): 다시 묻지 않는다" "$FUMD" 'They are filed already: **never ask about them again**.'
 hasfx "review(Q11): 엔진 PR 의 (b) 는 비어 있어 정상" "$FUMD" 'The engine writes no `<!-- guild:followups -->` record, so on its PRs source (b) below is empty — normal'
 hasfx "review(Q11): 접힌 옛 본문도 찾는다" "$FUMD" '`<summary>분리한 후속 이슈</summary>`: match the title in either form'
-hasfx "review(Q11): include 수정 표시(계획)" "$FUMD" '**`이번 이슈 범위 밖이지만 함께 고친 것 (<F/D id>)`**'
-hasfx "review(Q11): include 수정 표시(헤더)" "$FUMD" 'a unit Step 3 marked out of scope adds ` — 이번 이슈 범위 밖이지만 함께 고친 것 (<F/D id>)`'
+hasfx "review(Q11): include 수정 표시(계획)" "$FUMD" '**`이번 이슈 범위 밖이지만 함께 고친 것 (<F/G id>)`**'
+hasfx "review(Q11): include 수정 표시(헤더)" "$FUMD" 'a unit Step 3 marked out of scope adds ` — 이번 이슈 범위 밖이지만 함께 고친 것 (<F/G id>)`'
 hasfx "review(Q11): include 는 PR 본문 절에서 읽는다" "$FUMD" 'the PR body'"'"'s `범위 밖이지만 포함한 수정` section lists them'
 if "$PY" - "$FUMD" <<'PYQ11'
 import sys

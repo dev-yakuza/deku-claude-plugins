@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "repo": "acme/app",
+  "meeting": 1,
+  "trigger": "run-end",
+  "dry_run": false,
+  "started_at": "2026-11-29T10:00:00Z",
+  "ended_at": "2026-11-29T10:03:10Z",
+  "candidates": [201, 202],
+  "skipped": {"not_engine": [204], "over_limit": []},
+  "held": true,
+  "failure": null,
+  "seats": [
+    {"seat": "product-owner", "session": 1, "end": "completed", "cost_usd": 0.21,
+     "opinions": [{"id": 201, "timing": "next-sprint", "priority": "P1", "size": "S", "duplicate_of": null, "reason": "users feel it"},
+                  {"id": 202, "timing": "backlog", "priority": "P3", "size": "S", "duplicate_of": null, "reason": "rare"}],
+     "note": "", "missing": null},
+    {"seat": "tech-lead", "session": 2, "end": "completed", "cost_usd": 0.25,
+     "opinions": [{"id": 201, "timing": "next-sprint", "priority": "P2", "size": "S", "duplicate_of": null, "reason": "small"},
+                  {"id": 202, "timing": "duplicate", "priority": "P3", "size": "S", "duplicate_of": 201, "reason": "same defect"}],
+     "note": "", "missing": null},
+    {"seat": "qa", "session": 3, "end": "error", "cost_usd": 0.02, "opinions": null, "note": null,
+     "missing": "session error"}
+  ],
+  "leader": [{"session": 4, "end": "completed", "cost_usd": 0.6, "errors": []}],
+  "decisions": [
+    {"id": 201, "decision": "next-sprint", "priority": "P1", "duplicate_of": null, "base_dep": null,
+     "reason": "Users lose settings on save.", "dissent": null},
+    {"id": 202, "decision": "duplicate", "priority": "P3", "duplicate_of": 201, "base_dep": null,
+     "reason": "The same defect as #201.", "dissent": "product-owner wanted backlog"}
+  ],
+  "note": "",
+  "applied": [
+    {"number": 201, "decision": "next-sprint", "priority": "P1", "status": "applied",
+     "actions": ["comment", "label guild:next-sprint", "unlabel guild:triage"], "comment_id": 5001, "error": null},
+    {"number": 202, "decision": "duplicate", "priority": "P3", "status": "failed",
+     "actions": ["comment", "close not_planned", "comment #201", "unlabel guild:triage"], "comment_id": null,
+     "error": "fake PATCH issues/202 failed"}
+  ],
+  "prs": [{"number": 77, "status": "updated", "notes": ["#201 · 회의: 다음 스프린트"]}],
+  "cost_usd": 1.08
+}

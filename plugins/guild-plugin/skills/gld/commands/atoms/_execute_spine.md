@@ -44,7 +44,7 @@ gh issue view <N> --json labels --jq '[.labels[].name] | map(select(startswith("
 
 ```
 >>> RESULT <<<
-FAIL: #<N> is a split parent (guild:children) — its work is its children's, not its own. Epics are not supported yet — develop its children one by one (`/gld dev <child>`).
+FAIL: #<N> is a split parent (guild:children) — its work is its children's, not its own. With the repository switch `features.epics` on, `/gld dev #<N>` runs its children in order; otherwise develop them one by one (`/gld dev <child>`).
 ```
 
 (`guild:child` is **not** this case — a child legitimately carries `guild:child` + its stage label and proceeds normally.)

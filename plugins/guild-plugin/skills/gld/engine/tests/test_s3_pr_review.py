@@ -51,6 +51,41 @@ class AfterPr(S.Stage3):
                        env=env, check=True)
         W.run_git(d, "push", "-q", *(["-f"] if force else []), "origin", "gld/42", env=env)
 
+    def test_rb2_a_pr_closed_by_a_human_gets_no_review_round(self):
+        self.finished(**{"pr-review": [answer("rerun", "change-request", "implement")]})
+        self.gh.reviews = [REVIEW]
+        self.gh.pr = "closed"
+        before = self.state()
+        rc = self.pr_review()
+        self.assertEqual(rc, driver.EXIT_REFUSED, self.w.out.getvalue())
+        self.assertIn("refused: PR #77 was closed without merge — reopen the PR to continue, or /gld rollback 42", self.w.out.getvalue())
+        self.assertEqual(self.calls("pr-review"), [], "no leader call")
+        self.assertNotIn("update_pr", self.gh.names())
+        self.assertEqual(self.state()["steps"], before["steps"])
+
+    def test_rb2_the_pr_closed_during_the_round_is_not_updated(self):
+        self.finished(**{"pr-review": [answer("rerun", "change-request", "implement")]})
+        self.gh.reviews = [REVIEW]
+        self.session.actions["implement"].append({"write": {"src/app.py": "y = 2\n"}, "commit": "fix: rename",
+                                                  "structured": S.result()})
+        head = self.w.repo.remote_head("gld/42")
+        self.gh.pr = ["open", "closed"]                 # open when the round starts, closed when the PR step comes
+        rc = self.pr_review()
+        self.assertEqual(rc, driver.EXIT_REFUSED, self.w.out.getvalue())
+        self.assertIn("PR #77 was closed without merge", self.w.out.getvalue())
+        self.assertNotIn("update_pr", self.gh.names())
+        self.assertEqual(self.w.repo.remote_head("gld/42"), head, "nothing pushed")
+
+    def test_rb2_github_silent_about_the_pr_is_no_refusal(self):
+        self.finished(**{"pr-review": [answer("rerun", "change-request", "implement")]})
+        self.gh.reviews = [REVIEW]
+        self.session.actions["implement"].append({"write": {"src/app.py": "y = 2\n"}, "commit": "fix: rename",
+                                                  "structured": S.result()})
+        self.gh.pr = None
+        self.ok(self.pr_review())
+        self.assertEqual([c["number"] for c in self.gh.calls if c["fn"] == "update_pr"], [77])
+        self.assertTrue(any("the state of PR #77 was not read" in (l.get("note") or "") for l in self.log("warning")))
+
     def test_tp1_a_change_request_reruns_and_updates_the_same_pr(self):
         self.finished(**{"pr-review": [answer("rerun", "change-request", "implement", ("review:5001", "comment:900"))]})
         self.gh.reviews = [REVIEW, NOTE]

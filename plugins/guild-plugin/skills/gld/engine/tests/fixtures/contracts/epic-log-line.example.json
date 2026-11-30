@@ -1,0 +1,4 @@
+{"format": 1, "ts": "2026-11-29T03:04:05Z", "parent": 158, "run": 2, "event": "member-blocked", "issue": 525,
+ "outcome": "blocked", "block": "dep-not-done", "cause": 516,
+ "note": "#525 waits for #516 (outside the epic), which is open — no stack on it",
+ "data": {"rc": null, "cost_usd": null, "pr": null, "stop_reason": null, "stop_detail": null}}

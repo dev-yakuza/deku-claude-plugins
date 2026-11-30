@@ -105,6 +105,66 @@ class IssueCost(Base):
         self.assertEqual(self.state["totals"]["cost_usd"], 4.5)
 
 
+class Ev1Split(Base):
+    """EV1 (evolve-monitoring §3): the total is re-read at every save and shown as roles · leader."""
+
+    def _check_session(self, step, cost):
+        g = _facts(step, 1, "role", cost)
+        g["kind"] = "check"
+        n = store.new_attempt(self.paths, self.state, step)
+        store.write_facts(self.paths, step, n, dict(g, attempt=n))
+
+    def _leader(self, k, cost):
+        d = os.path.join(self.paths.issue_dir, "leader", str(k))
+        os.makedirs(d)
+        h = _facts("design", k, "role", cost)
+        h["kind"] = "leader"
+        with open(os.path.join(d, "facts.json"), "w") as fh:
+            json.dump(h, fh)
+
+    def test_split_counts_check_sessions_and_leader_folders_as_the_leader(self):
+        self.put("design", "role", 2.0)
+        self.put("implement", "role", 4.24)
+        self._check_session("test", 0.23)              # plan-gate / done-gate leader session
+        self._leader(1, 0.57)
+        total, role, leader, warnings = budget.issue_cost_split(self.paths, self.state)
+        self.assertEqual((total, role, leader, warnings), (7.04, 6.24, 0.8, []))
+        self.assertEqual(budget.issue_cost(self.paths, self.state), (7.04, []))
+
+    def test_refresh_writes_the_split_into_totals(self):
+        self.put("design", "role", 1.5)
+        self._leader(1, 0.5)
+        budget.refresh(self.paths, self.state)
+        t = self.state["totals"]
+        self.assertEqual((t["cost_usd"], t["cost_role_usd"], t["cost_leader_usd"]), (2.0, 1.5, 0.5))
+
+    def test_the_state_schema_takes_the_split(self):
+        self.put("design", "role", 1.5)
+        budget.refresh(self.paths, self.state)
+        store.save_state(self.paths, self.state)          # validates against state.schema.json
+        self.assertEqual(store.load_state(self.paths)["totals"]["cost_leader_usd"], 0.0)
+
+    def test_a_save_after_the_last_leader_session_counts_it(self):
+        # #2034: the done-gate leader was the last session — the shown total missed its $0.57
+        from gxengine import driver
+        self.put("design", "role", 6.47)
+        env = driver.IssueEnv(self.paths, "acme/app", 7, codes.RunMode.UNATTENDED.value, None, {}, None, 4, None)
+        env.state = self.state
+        env.save()
+        self._check_session("test", 0.57)
+        env.save()
+        t = store.load_state(self.paths)["totals"]
+        self.assertEqual((t["cost_usd"], t["cost_role_usd"], t["cost_leader_usd"]), (7.04, 6.47, 0.57))
+
+    def test_the_status_and_summary_lines_show_the_split_and_an_old_record_does_not(self):
+        from gxengine import github
+        self.assertEqual(github.cost_split_text({"cost_usd": 7.04, "cost_role_usd": 6.24, "cost_leader_usd": 0.8}),
+                         " (roles $6.24 · leader $0.80)")
+        self.assertEqual(github.cost_split_text({"cost_usd": 7.04}), "")
+        self.assertEqual(github.cost_split_text(None), "")
+        self.assertEqual(github.cost_split_text({"cost_role_usd": True, "cost_leader_usd": 1.0}), "")
+
+
 class Check(unittest.TestCase):
     def st(self, cost):
         return {"totals": {"cost_usd": cost}}

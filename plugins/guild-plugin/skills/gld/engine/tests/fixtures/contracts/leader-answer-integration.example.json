@@ -1,0 +1,2 @@
+{"verdict": "gap", "reason": "AC2 asks for a json export and the default branch has none.",
+ "recommendation": "Develop the supplement child for the json writer, then resume the epic."}

@@ -34,9 +34,11 @@
 
 **범위 밖 발견**
 
-- [후속 이슈] D1 · bug · `lib/review_screen.dart` — select-all ignores #12 @alice
-- [무시한 발견] D2 · debt · `lib/settings.dart` — old layout helper
-- [중복] D4 · test-gap · `test/sheet_test.dart` — the sheet had no test
+G = 이번 실행에서 역할이 찾은 범위 밖 발견 (Guild 발견 번호 — 이슈나 다른 PR의 번호와 무관)
+
+- [후속 이슈] G1 · bug · `lib/review_screen.dart` — select-all ignores #12 @alice
+- [무시한 발견] G2 · debt · `lib/settings.dart` — old layout helper
+- [중복] G4 · test-gap · `test/sheet_test.dart` — the sheet had no test
 - 보안 발견 1건 — 내용은 PR 본문에 쓰지 않습니다(E21). 비공개 저장소면 후속 이슈, 아니면 엔진 로컬 기록(`/gld status`)
 
 **분리한 후속 이슈**

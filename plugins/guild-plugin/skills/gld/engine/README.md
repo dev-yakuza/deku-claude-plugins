@@ -87,6 +87,7 @@ engine/
 | `mutations` | `docs/specs/<N>/mutations.json` (committed by a developer step) | role — a declaration, never a claim | VB9 |
 | `mutation-record` | `<records>/…/<N>/mutations/<head>/record.json` | engine (`mutation`) | VB9 |
 | `incident` | `<home>/incidents/<slug>/incident.json` (+ `evidence/`) | engine (`incidents`) | readiness R1 |
+| `digest-line` | `<records>/<owner>/<repo>/digest.jsonl` (one line per run end / stop, triage meeting, rollback) | engine (`digest`) | 1.2.0 EV2 |
 | `fixed-defects` | `data/fixed-defects.json` | plugin (one entry per fixed engine defect, each with a `@fixes_defect` test) | readiness R1 |
 
 Every enum value lives in `gxengine/codes.py` (one module); `test_contracts.EnumSync`
@@ -102,10 +103,14 @@ same-layer edges drawn inside a layer below. Enforced by `test_contracts.ModuleB
 L4 orchestration     cli ─► driver ─► lifecycle        cli ─► lifecycle
                      cli ─► canaryrun ◄─ driver
                      cli ─► sprint ─► lifecycle · basecheck      cli ─► initconfig ─► basecheck · canaryrun
+                     sprint ─► memberrun ─► lifecycle                  (1.1.0 E3: one member engine, shared)
+                     driver · cli ─► epic ─► memberrun · lifecycle     (1.1.0 E4: the epic supervisor; no driver in it)
                      cli ─► basecheck         (stage 4; sprint never imports driver, H1)
                      cli ─► retention ─► lifecycle                     (readiness R1)
                      cli ─► channel                                    (single name: the old channel file's notice)
                      cli ─► initharness ─► channel · initconfig        (readiness T2)
+                     cli ─► triage                                     (1.2.0 TR2: the triage meeting)
+                     cli ─► rollback ─► lifecycle                      (1.2.0 RB1: undo an unmerged engine Issue)
                                │
                                ▼  (any lower layer)
 L3 step mechanics    results ─► facts    results ─► statemachine    rules ─► statemachine
@@ -114,6 +119,8 @@ L3 step mechanics    results ─► facts    results ─► statemachine    rule
                      testchange     mutation ─► runner                 (stage 4)
                      incidents                                         (readiness R1)
                      history ─► gitops · acparse                       (readiness E4)
+                     digest ─► budget                                  (1.2.0 EV2: the summary ledger)
+                     reviewreuse ─► instructions                       (1.1.0 cost lever 1)
                                │
                                ▼
 L2 boundary/outside  canary ─► render    github ─► outbound ─► gitops    instructions
@@ -122,6 +129,7 @@ L2 boundary/outside  canary ─► render    github ─► outbound ─► gitop
                                ▼
 L1 files and data    store ─► paths      procedure ─► catalog    repoconfig    acparse    ladder
                      sprintdag    issuerefs                            (stage 4)
+                     epicgraph ─► sprintdag                            (1.1.0 E2)
                                │
                                ▼
 L0 foundation        globs ─► defaults ─► codes        schema    fsafe    streamjson
@@ -163,18 +171,26 @@ L0 foundation        globs ─► defaults ─► codes        schema    fsafe  
 | `canaryrun` | L4 | P4 | the canaries as actions: paid role canary (`engine.py canary`), free srt canary (driver, before runs), records |
 | `cli` | L4 | U18 | command line, exit codes |
 | `sprintdag` | L1 | stage 4 VA1 (VA4: window) | member table, plan hash, order, dependency verdicts, base choice, window (pure) |
+| `epicgraph` | L1 | 1.1.0 E2 | an epic's children: the `Parent Issue:` key, the dependency line, sibling / outside, order and cycle, children hash, roster comparison, one child's base (outside dependency, several unmerged siblings → one stack top, depth cap) (pure) |
 | `issuerefs` | L1 | stage 4 VB4 | `#N` references of an Issue body (stage ≥ 4: ranges, a following Korean particle) |
 | `sprinttracker` | L2 | stage 4 VA2 | tracking Issue, run marker, dependency facts, merge settings, remote state |
 | `testchange` | L3 | stage 4 VB5 | E9-2: base test files a human allowed |
 | `mutation` | L3 | stage 4 VB9 | the engine runs declared mutations before the done-gate |
 | `history` | L3 | readiness E4 | read-only git facts of an Issue: bug evidence, related files, commits since it was written (no verdict) |
 | `sprint` | L4 | stage 4 VA4 | the supervisor: members as child engines, outcomes, quota, window, locks, status / report |
+| `epic` | L4 | 1.1.0 E4–E8 | the epic supervisor: the children in order as child engines (memberrun), their base (epicgraph), epic.json / epic-log.jsonl, the parent's summary comment, `epic-waiting`, the integration check and the parent's close (Q1), supplement children (Q2), `epic check`, `/gld dev <child>` |
+| `epicinteg` | L4 | 1.1.0 E5 | an epic's integration check: the input (the parent's AC, the children), a tech-lead review in a read-only detached tree of the default branch and a leader verdict (judge sessions, answer checks, a cap), the gaps for the supplement children |
+| `memberrun` | L4 | 1.1.0 E3 | one member engine of a supervisor (sprint, epic): the Issue-lock wait (H5), continue / start commands (quota, H8, H10, H6, TS3, D1), the child run and heartbeat, R8, the judgment |
 | `basecheck` | L4 | stage 4 VB1 | are the named commands green on a base commit — the one function A and B share |
 | `initconfig` | L4 | stage 4 VB3 | init: doctor · propose · answer · check · write |
 | `incidents` | L3 | readiness R1 | incident bundles of engine-caused / suspected needs_human stops: signature, evidence copy, secret removal, list, retro prune against `data/fixed-defects.json` |
+| `digest` | L3 | 1.2.0 EV2–EV3 | the repository's summary ledger `digest.jsonl`: the line of a finished / stopped run (codes and numbers only, once per stop), a triage meeting, a rollback; read, prune, backfill — `records prune` / `records stale` never remove it |
+| `reviewreuse` | L3 | 1.1.0 cost lever 1 | may a pending review keep its previous pass: same step, base and engine inputs (any leader / human answer since runs it), no changed path in its scope (`reuse_scope: code` checks ignore the test-code rule's paths; judge-owned docs/specs files are outside) — anything unknown runs it (pure) |
+| `rollback` | L4 | 1.2.0 RB1 | `engine.py rollback`: the case from facts (locked · no records · epic parent · merged → refused), then close the open PR, delete `gld/N` only at the engine's last push, remove a clean worktree and the local branch, take the engine labels off, mark the summary comment, list (or `--close-followups`) the follow-ups, archive the records as `<N>.rolled-back-<stamp>`; dry run by default, stops at the first step it cannot do; `--mark-reverted` |
 | `retention` | L4 | readiness R1 | records cleanup: a sprint's merged / closed members (retro), Issue records untouched for 90 days (status) |
 | `channel` | L4 | readiness T1 R4-14 → single name (11-28) | the edition values (role files, knowledge), the commit gate plan of init / migrate, the one-line notice when `.claude/guild-channel` still names the retired development channel (nothing is refused) |
 | `initharness` | L4 | readiness T2 | init's harness part the engine decides: role files to write (`writes_role_files`), the 0.98.x install migration (harness.json with the sprint history, backup, commit gate) |
+| `triage` | L4 | 1.2.0 TR2–TR4 | the triage meeting of the engine's waiting follow-ups: the queue (marker only), duplicate clues (search, same file and kind, shared title words), sprint / capacity facts, the allowed decisions (narrowing); the opinion seats and the leader decision (judge sessions in an empty room, answer checks, meeting cap); applying the decisions (decision comment with a marker, labels, close, duplicate, the origin PR line — a human wins), meeting.json, triage.lock, `engine.py triage` |
 
 Units outside the package: U15 `scripts/*`, `data/*`; U16 `tools/convert_config.py` and the
 three repositories' `.claude/guild/`; U18 the `/gld` skill docs; U19 `collect.py --log`

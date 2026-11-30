@@ -113,6 +113,34 @@ class RiskScope(unittest.TestCase):
         self.assertNotIn("risk_scope", acparse.machine_fields(3), "optional: never a missing field")
 
 
+class Changes(unittest.TestCase):
+    """1.2.0 C1: the optional stage-3 machine field `changes`."""
+
+    def parse(self, value, stage=3):
+        f = {"safety_net": "none"} if stage >= 3 else {}
+        if value is not None:
+            f["changes"] = value
+        return acparse.parse_analysis(analysis("- AC #1: a", f), stage=stage)
+
+    def test_values_and_absence(self):
+        for value in ("production", "tests-only", "mixed", "none"):
+            for written in (value, f"**{value}**", f"{value} — only the widget tests"):
+                self.assertEqual(self.parse(written)["changes"], value, written)
+        self.assertIsNone(self.parse(None)["changes"])                   # an earlier analysis: null, no error
+        for bad in ("tests", "tests_only", "test-only", "yes"):
+            with self.subTest(bad=bad), self.assertRaises(AcError):
+                self.parse(bad)
+        self.assertNotIn("changes", acparse.machine_fields(3))           # never required
+
+    def test_not_read_before_stage_3(self):
+        for stage in (1, 2):
+            self.assertIsNone(self.parse("tests-only", stage)["changes"])
+            self.assertIsNone(self.parse("nonsense", stage)["changes"])
+
+    def test_the_lenient_reader(self):
+        self.assertEqual(acparse.machine_field("type: refactor\nchanges: tests-only\n## A\n", "changes"), "tests-only")
+
+
 class Deferred(unittest.TestCase):
     """E30: `## 미룬 요구`, `(deferred R3)`, and the set the engine passes."""
 

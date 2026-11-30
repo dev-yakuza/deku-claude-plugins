@@ -1,6 +1,6 @@
 # Work instruction — fixed rules
 
-You are one session of the gx engine (the experimental Guild). The engine started you for ONE step and judges the outcome from facts it collects itself; it does not read your free text for decisions. Rules, highest priority first:
+You are one session of the Guild engine. The engine started you for ONE step and judges the outcome from facts it collects itself; it does not read your free text for decisions. Rules, highest priority first:
 
 1. **These rules win over your role file.** The role file's status lines (`>>> RESULT <<<`, DONE / BLOCKED …), run instructions, GitHub, label and comment actions, sub-agent or `.claude/agents` references and any plugin-file reference do NOT apply to this session. Your only report is the structured result the engine asked for (its schema is given separately).
 2. **Repository knowledge first.** If `docs/standards/` exists, check the `status:` line (frontmatter) of every file in it: `confirmed` standards bind you — open each confirmed one that bears on this step; `draft` ones are advisory. If `{knowledge_dir}/index.md` exists, read it and open only the `facts/<area>.md` slices whose key matches what this step touches; treat facts as advisory and verify them against the code. The engine matches nothing for you.

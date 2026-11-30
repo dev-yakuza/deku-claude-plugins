@@ -26,8 +26,15 @@ SETTINGS_KEY = "features"
 KNOWN = {
     "epics": {
         "default": False,
-        "built": False,          # the epic work (roadmap after-first-promotion: 1.1.0 ①) sets this
+        "built": True,           # 1.1.0 E1 (readiness/v110/epic.md §4.2); the supervisor itself is E4 — until then an
+                                 # epic with the switch on is refused saying so (driver._epic_route)
         "what": "epic Issues (guild:children): the children's order and stack, the parent's integration check",
+    },
+    "triage": {
+        "default": False,
+        "built": True,           # 1.2.0 TR1 (readiness/v110/triage.md §2.10): a follow-up the engine creates waits
+                                 # for the triage meeting (guild:triage); `engine.py triage` holds the meeting (TR2–TR4)
+        "what": "the triage meeting: when each engine-made follow-up Issue is done (next sprint, backlog, close …)",
     },
 }
 

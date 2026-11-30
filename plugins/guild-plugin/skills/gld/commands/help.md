@@ -45,6 +45,7 @@ Setup
                           Adopt newer central Guild improvements, preserving local evolution (also reinstalls the git hook after a fresh clone)
 
 Develop (spine: analyze → design → execute → test → qa)
+  /gld dev <epic>         1.1.0, features.epics on: the epic engine runs its children in order (stacks, waits for merges), then an integration check closes the parent; `engine.py epic check` shows what it would start
   /gld plan <doc|issue>   Intake (upstream of the spine): decompose a design-doc FILE or an epic ISSUE into a dependency-ordered dev-unit backlog. Default dry-run; --create to make the issues (file → flat + area labels; issue → children under it for /gld dev orchestration)
   /gld dev <issue>        Run the full flow on a GitHub Issue (auto-selects execute variant; leader convenes specialists by risk)
   /gld analyze <issue>    Stage 1: requirements (What/Why)
@@ -60,7 +61,7 @@ Develop (spine: analyze → design → execute → test → qa)
   /gld batch [issues]     Refused in this edition — use /gld sprint run (batch ran its sessions with the permission prompts switched off)
   /gld sprint plan        One goal, filled to capacity: goal picks, then other ready work; attended, one-answer decision questions turn waiting issues into ready ones. Orders by dependency (goal first on ties), opens the tracking Issue, commits + pushes the PO/tech-lead verdicts (dry-run; --create to create; --no-ask to skip the questions)
   /gld sprint run         Develop the members unattended to PRs — dependency-ordered, PR-stacked, one git worktree per issue. A rate limit whose reset is within 4h is waited out; a longer one blocks that member and the re-run picks it up. No args = resume the active sprint. --readiness shows the preflight
-  /gld sprint daily       Status: what to merge and in what order, what's waiting on you, what broke (read-only; also where a bare `/gld sprint` goes)
+  /gld sprint daily       Status: what to merge and in what order, what's waiting on you, what broke, the engine's follow-ups waiting for a triage meeting and the command that holds one (read-only; also where a bare `/gld sprint` goes)
   /gld sprint sync        After a merge: on a squash-only repo merge the default branch into the stacked PRs above it, verify, push, ready them; with a board, move merged members' cards to Done (--check = report only)
   /gld sprint retro       Metrics, capacity calibration, evolve, close the sprint, clean up its worktrees and branches (--cleanup <tracker> = cleanup alone for a closed sprint)
   /gld sprint board       Set up / inspect / reset the GitHub Projects kanban (optional)
@@ -71,10 +72,10 @@ Diagnose & grow (Outer Loop)
   /gld contribute         Upstream a proven flow improvement to the central plugin (sanitize · dedup · human review before send)
 
 On-demand & observe
-  /gld rollback <target>  Safely undo a Guild change (git revert / close PR / reset stage) — non-destructive, confirms first
+  /gld rollback <target>  Safely undo a Guild change (git revert / close PR / reset stage) — non-destructive, confirms first; an engine Issue number → the engine's rollback (closes its PR, deletes gld/N — kept when no PR was opened, unless you ask —, removes the worktree, archives the records — then /gld dev N starts over)
   /gld ask <question>     Cited Q&A over standards + ⑥ knowledge (no guessing)
   /gld onboard [area]     Guided, paced tour of the codebase for a human — teaches the WHY/principles from standards + ⑥ knowledge + hotspots, one stop per turn (ramps a new maintainer)
-  /gld monitoring [section] [--html]  Terminal snapshot: Guild 조직 · ⑥/④ status · evolution history · gates · active work. section = org|knowledge|gates|work|evolution|standards; --html also writes a self-contained dashboard file
+  /gld monitoring [section] [--html]  Terminal snapshot: Guild 조직 · ⑥/④ status · evolution history · gates · active work · the engine (running, waiting on you, 30-day outcomes and cost, incidents). section = org|knowledge|gates|work|evolution|standards|engine; --html also writes a self-contained dashboard file
 
   /gld help               This help
 ```

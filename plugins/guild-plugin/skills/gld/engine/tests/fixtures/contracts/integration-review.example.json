@@ -1,0 +1,12 @@
+{
+  "fill": {"{children}": [11, 12]},
+  "answer": {
+    "rows": [
+      {"ac": "AC1 export csv", "children": [11], "status": "met", "evidence": "src/export/csv.py:12 writes the header and rows"},
+      {"ac": "AC2 export json", "children": [12], "status": "gap", "evidence": "#12 added the menu entry, no writer"}
+    ],
+    "seams": ["#12 still calls the csv helper #11 renamed"],
+    "gaps": [{"key": "json-writer", "title": "JSON export writer", "body": "Write the json export (AC2).", "depends": [12]}],
+    "note": ""
+  }
+}

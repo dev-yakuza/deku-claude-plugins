@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/integration-review",
+  "title": "Epic integration check — the tech lead's review (1.1.0 E5, readiness/v110/epic.md §4.7)",
+  "description": "One row per acceptance criterion of the parent, the seams between children, the gaps (each a supplement-child candidate). ENUM TEMPLATE: \"{children}\" is replaced with the epic's children for each check (gxengine/epicinteg.py; schema.fill_enums). Keeps to type/properties/required/additionalProperties/items/enum (the CLI's structured-output subset). Rules a schema cannot say are checked by gxengine/epicinteg.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rows", "seams", "gaps", "note"],
+  "properties": {
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ac", "children", "status", "evidence"],
+        "properties": {
+          "ac": {"type": "string", "description": "The acceptance criterion of the parent, as it is written (short)."},
+          "children": {"type": "array", "items": {"enum": ["{children}"]}, "description": "The children that carry it."},
+          "status": {"enum": ["met", "gap", "decided"], "description": "met: the default branch does it · gap: it does not · decided: a child was closed as decided / not planned for it."},
+          "evidence": {"type": "string", "description": "Where you saw it (file:line, a child's PR) — one or two sentences."}
+        }
+      }
+    },
+    "seams": {"type": "array", "items": {"type": "string"}, "description": "Problems between children (an interface one changed and another did not follow) — empty when none."},
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "title", "body", "depends"],
+        "properties": {
+          "key": {"type": "string", "description": "a-z0-9 and -, at most 40 characters, unique in this answer."},
+          "title": {"type": "string", "description": "The title of the child that would close the gap."},
+          "body": {"type": "string", "description": "Its scope and acceptance criteria (markdown)."},
+          "depends": {"type": "array", "items": {"enum": ["{children}"]}, "description": "The children it builds on."}
+        }
+      }
+    },
+    "note": {"type": "string", "description": "Anything the leader should know (may be empty)."}
+  }
+}

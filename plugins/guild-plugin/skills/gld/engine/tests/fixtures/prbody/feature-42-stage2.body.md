@@ -51,10 +51,12 @@
 
 **범위 밖 발견**
 
-- [후속 이슈 후보 — 2단계는 만들지 않음] D1 · bug · `lib/review_screen.dart` — select-all ignores #12 @alice
-- [무시한 발견] D2 · debt · `lib/settings.dart` — old layout helper
-- [후속 이슈 후보 — 2단계는 만들지 않음] D3 · security · `lib/auth.dart` — token logged in debug builds
-- [후속 이슈 후보 — 2단계는 만들지 않음] D4 · test-gap · `test/sheet_test.dart` — the sheet had no test
+G = 이번 실행에서 역할이 찾은 범위 밖 발견 (Guild 발견 번호 — 이슈나 다른 PR의 번호와 무관)
+
+- [후속 이슈 후보 — 2단계는 만들지 않음] G1 · bug · `lib/review_screen.dart` — select-all ignores #12 @alice
+- [무시한 발견] G2 · debt · `lib/settings.dart` — old layout helper
+- [후속 이슈 후보 — 2단계는 만들지 않음] G3 · security · `lib/auth.dart` — token logged in debug builds
+- [후속 이슈 후보 — 2단계는 만들지 않음] G4 · test-gap · `test/sheet_test.dart` — the sheet had no test
 
 **범위 밖이지만 포함한 수정**
 

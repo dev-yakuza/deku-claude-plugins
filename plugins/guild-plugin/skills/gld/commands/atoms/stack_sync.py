@@ -17,6 +17,11 @@ base).
 
 Usage:
   python3 stack_sync.py --tracker <n> [--check] [--install-cmd <cmd>]... [--done-cards]
+  python3 stack_sync.py --epic <parent> [--check] [--install-cmd <cmd>]...
+
+`--epic` (1.1.0 E7): the stacks of an epic's children instead of a sprint's members — the children and the sibling
+each is stacked on come from `engine.py epic check --json` (read only; the engine decides which children there are),
+everything after that is the same.
 
 Run from the human's checkout. Output, one line per stacked member whose dependency merged and
 whose own PR is open (`--check` omits lines with nothing to act on):
@@ -142,6 +147,31 @@ def parse_members(body):
     if not out:
         die("member table in the tracker body has no rows")
     return out
+
+
+def members_from_check(rep):
+    """1.1.0 E7: `engine.py epic check --json` -> [(child, the sibling it is stacked on or None)] in the epic's
+    order — the same shape as parse_members."""
+    if not isinstance(rep, dict) or not isinstance(rep.get("children"), list):
+        die("epic check gave no children list")
+    out = []
+    for c in rep["children"]:
+        n, on = c.get("issue"), c.get("stacked_on")
+        if not isinstance(n, int) or (on is not None and not isinstance(on, int)):
+            die("epic check: a child row without numbers")
+        out.append((n, on))
+    if not out:
+        die("the epic has no children")
+    return out
+
+
+def epic_members(repo, parent):
+    p = run([sys.executable, "-I", "-B", ENGINE, "epic", "check", "--repo", repo, "--issue", str(parent), "--json"])
+    try:
+        rep = json.loads(p.stdout)
+    except ValueError:
+        raise EnvError("engine.py epic check: %s" % (p.stdout or p.stderr).strip()[:200])
+    return members_from_check(rep)
 
 
 def same_repo(ref, repo):
@@ -555,8 +585,8 @@ def merge_verify_push(ctx, issue, dep, branch, m_head, h_d):
     if conflicts:
         return "conflict", ",".join(conflicts[:5]) + (",…" if len(conflicts) > 5 else "")
     msg = ("Merge %s into %s\n\n#%d landed on %s without a merge commit; this brings its squashed "
-           "form in so the PR shows only #%d's own changes (gld sprint sync, tracker #%s).\n\n"
-           "%s: #%d\n%s: %s\n" % (default, branch, dep, default, issue, ctx["tracker"],
+           "form in so the PR shows only #%d's own changes (gld sprint sync, %s).\n\n"
+           "%s: #%d\n%s: %s\n" % (default, branch, dep, default, issue, ctx.get("what") or "tracker #" + ctx["tracker"],
                                    TRAILER, dep, BASE_TRAILER, cut))
     p = subprocess.run(["git", "-C", top, "commit-tree", tree, "-p", m_head, "-p", ref_default],
                        input=msg, capture_output=True, text=True)
@@ -661,14 +691,20 @@ def window_gap(prs, limit, member_nums):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--tracker", required=True)
+    ap.add_argument("--tracker")
+    ap.add_argument("--epic", help="1.1.0: an epic's children instead of a sprint's members")
     ap.add_argument("--check", action="store_true", help="classify only; change nothing")
     ap.add_argument("--install-cmd", action="append", default=[])
     ap.add_argument("--done-cards", action="store_true",
                     help="also print which members' board cards belong in Done")
     args = ap.parse_args(argv)
-    if not re.match(r"\A[0-9]+\Z", args.tracker):
-        die("--tracker must be digits only, got %r" % args.tracker)
+    if (args.tracker is None) == (args.epic is None):
+        die("give exactly one of --tracker and --epic")
+    what = args.tracker if args.tracker is not None else args.epic
+    if not re.match(r"\A[0-9]+\Z", what):
+        die("--%s must be digits only, got %r" % ("tracker" if args.tracker is not None else "epic", what))
+    if args.epic is not None and args.done_cards:
+        die("--done-cards goes with --tracker only (an epic has no board column of its own)")
     if not args.check and os.environ.get("GLD_UNATTENDED") == "1":
         die("refusing to push unattended — sync runs after a human merge (sprint/sync.md)")
     check_simple(args.install_cmd, "--install-cmd")
@@ -677,15 +713,20 @@ def main(argv=None):
         top = git_out(os.getcwd(), "rev-parse", "--show-toplevel")
         info = gh_json(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"])
         repo, default = info["nameWithOwner"], info["defaultBranchRef"]["name"]
-        ctx = {"top": top, "repo": repo, "default": default, "tracker": args.tracker,
+        key = args.tracker if args.tracker is not None else "epic-" + args.epic
+        ctx = {"top": top, "repo": repo, "default": default, "tracker": key,
+               "what": "tracker #" + args.tracker if args.tracker is not None else "epic #" + args.epic,
                "install": args.install_cmd, "notes": [],
-               "logdir": os.path.join(top, ".claude", "guild", ".sprint-logs", args.tracker)}
+               "logdir": os.path.join(top, ".claude", "guild", ".sprint-logs", key)}
         ctx["verify"], ctx["verify_err"] = load_verify_cmds(top)
 
-        tracker = gh_json(["issue", "view", args.tracker, "-R", repo, "--json", "body,labels"])
-        if "guild:sprint" not in [l["name"] for l in tracker.get("labels") or []]:
-            die("#%s is not a sprint tracking Issue (no guild:sprint label)" % args.tracker)
-        members = parse_members(tracker.get("body") or "")
+        if args.epic is not None:
+            members = epic_members(repo, args.epic)
+        else:
+            tracker = gh_json(["issue", "view", args.tracker, "-R", repo, "--json", "body,labels"])
+            if "guild:sprint" not in [l["name"] for l in tracker.get("labels") or []]:
+                die("#%s is not a sprint tracking Issue (no guild:sprint label)" % args.tracker)
+            members = parse_members(tracker.get("body") or "")
         member_nums = [n for n, _ in members]
         pr_list = ["pr", "list", "-R", repo, "--state", "all", "--json",
                    "number,headRefName,headRefOid,baseRefName,state,"

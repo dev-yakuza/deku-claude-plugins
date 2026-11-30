@@ -1,6 +1,6 @@
 # SCAN: failures (evolve P1 — durable signal reader)
 
-**Read-only failure-signal reader for `/gld evolve` Phase 1.** One of the four evolve scan atoms (`_signals.md` Section E). Derives **durable** failure signals — CI outcomes and recorded harness gaps — that are re-derivable any time, so evolve reads them live. Independently spawnable; returns a compact `>>> RESULT <<<` JSON that P2 (synthesize) consumes.
+**Read-only failure-signal reader for `/gld evolve` Phase 1.** One of the five evolve scans (`_signals.md` Section E). Derives **durable** failure signals — CI outcomes and recorded harness gaps — that are re-derivable any time, so evolve reads them live. Independently spawnable; returns a compact `>>> RESULT <<<` JSON that P2 (synthesize) consumes.
 
 > **Bash**: simple calls only (`_bash_rules.md`) — no `|`, `&&`, `$(...)`, redirections. Codebase discovery via Grep/Glob/Read. **Read-only**: no Edit/Write, no installs, no git mutations.
 > Model: **Haiku** (mostly mechanical reads); if CI-log ranking gets analytical, Sonnet is fine.

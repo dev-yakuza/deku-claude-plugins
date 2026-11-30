@@ -1,6 +1,7 @@
 """Readiness T1 P5 — `engine.py owned` (the stage commands' engine guard, `_preflight.md` Section 0) and the `exists`
 field of `engine.py status --json`. Read only: nothing is written to GitHub or the records."""
 
+import base64
 import io
 import json
 import tempfile
@@ -107,22 +108,28 @@ class Owned(unittest.TestCase):
         self.assertIs(json.loads(out.getvalue())["exists"], True)
 
 
+def settings_file(cfg):
+    text = json.dumps(cfg) if isinstance(cfg, dict) else cfg
+    return {"json": {"type": "file", "encoding": "base64", "content": base64.b64encode(text.encode()).decode()}}
+
+
 class Taken(unittest.TestCase):
     """Readiness T1 P7: `engine.py taken` — what sprint plan leaves out (an open pull request on any branch closes the
-    Issue; gld/N is on the remote). Two reads, nothing written."""
+    Issue; gld/N is on the remote) and, 1.1.0 E1, the default branch's feature switches. Three reads, nothing written."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.w = W.World(self._tmp.name)
 
-    def taken(self, prs=(), refs=(), fail=False, as_json=True):
+    def taken(self, prs=(), refs=(), fail=False, as_json=True, settings=None):
         q = f"repos/{W.REPO}/"
         pr_rule = {"args": ["pr", "list", "--repo", W.REPO, "--state", "open", "--limit", "*", "--json",
                             "number,headRefName,body,closingIssuesReferences"]}
         pr_rule.update({"exit_code": 1, "stderr": "HTTP 502"} if fail else {"json": list(prs)})
-        self.w.set_gh({"rules": [pr_rule, {"args": ["api", q + "git/matching-refs/heads/gld/", "--paginate"],
-                                           "json": [{"ref": r} for r in refs]}]})
+        extra = [dict({"args": ["api", q + "contents/.claude/guild/config.json"]}, **settings)] if settings else []
+        self.w.set_gh({"rules": extra + [pr_rule, {"args": ["api", q + "git/matching-refs/heads/gld/", "--paginate"],
+                                                   "json": [{"ref": r} for r in refs]}]})
         out = io.StringIO()
         rc = cli.main(["taken", "--repo", W.REPO] + (["--json"] if as_json else []), environ=self.w.environ, out=out,
                       units=W.units(self.w))
@@ -148,3 +155,34 @@ class Taken(unittest.TestCase):
         rc, text = self.taken(fail=True, as_json=False)
         self.assertEqual(rc, 4)
         self.assertIn("cannot tell which Issues are taken", text)
+
+    # 1.1.0 E1 (epic.md §4.2): `taken --json` carries the feature switches of the settings committed on the default
+    # branch — sprint plan asks `features.epics` with the call it already makes. One more read, nothing written.
+    def test_the_default_branch_settings(self):
+        rows = (
+            (settings_file({"format": 1, "features": {"epics": True}}), True, "repository"),
+            (settings_file({"format": 1, "features": {"epics": False}}), False, "repository"),
+            (settings_file({"format": 1}), False, "default"),
+            ({"exit_code": 1, "stderr": "gh: Not Found (HTTP 404)"}, False, "default"),     # no settings yet
+        )
+        for rule, on, source in rows:
+            with self.subTest(rule=str(rule)[:60]):
+                rc, rep = self.taken(settings=rule)
+                self.assertEqual(rc, 0)
+                self.assertEqual(rep["features"]["known"]["epics"],
+                                 {"on": on, "source": source, "built": True, "enabled": on})
+                self.assertFalse([c for c in self.w.gh_calls() if "-X" in c["argv"]])
+
+    def test_not_read_is_null_not_a_refusal(self):
+        for rule in ({"exit_code": 1, "stderr": "HTTP 502"}, settings_file("[1]"), settings_file("{"),
+                     {"json": {"type": "dir"}}, {"json": {"type": "file", "encoding": "base64", "content": "@@"}}):
+            with self.subTest(rule=str(rule)[:60]):
+                rc, rep = self.taken(settings=rule)
+                self.assertEqual(rc, 0)
+                self.assertIsNone(rep["features"])
+
+    def test_text(self):
+        rc, text = self.taken(settings=settings_file({"format": 1, "features": {"epics": True}}), as_json=False)
+        self.assertIn("features (default branch settings): epics on (repository), triage off (default)\n", text)
+        rc, text = self.taken(settings={"exit_code": 1, "stderr": "HTTP 502"}, as_json=False)
+        self.assertIn("features (default branch settings): not read — every switch counts as off\n", text)

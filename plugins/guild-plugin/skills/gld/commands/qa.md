@@ -22,7 +22,7 @@ Validate `$1` is an Issue. **Read current labels first** (its own Bash call): `g
 **Split-parent guard** (right here, before any other work): if that read contains `guild:children`, refuse — a parent at `guild:children` is in an *orchestration* state, not a stage (`_handoff.md` Section A: a parent never carries both `guild:children` and a stage label at once), so letting this stage run would transition the parent onto a stage label and destroy the link `dev.md` Phase 2b uses to drive its children:
 ```
 >>> RESULT <<<
-FAIL: #$1 is a split parent (guild:children) — its work is its children's, not its own. Epics are not supported yet — develop its children one by one (`/gld dev <child>`).
+FAIL: #$1 is a split parent (guild:children) — its work is its children's, not its own. With the repository switch `features.epics` on, `/gld dev #$1` runs its children in order; otherwise develop them one by one (`/gld dev <child>`).
 ```
 (`guild:child` is **not** this case — a child legitimately carries `guild:child` + its stage label and proceeds normally.)
 

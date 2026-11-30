@@ -1,0 +1,18 @@
+{
+  "fill": {
+    "{candidates}": [201, 202, 203],
+    "{timings}": ["next-sprint", "backlog", "close", "duplicate"],
+    "{targets}": [150, 201, 202, 203]
+  },
+  "answer": {
+    "opinions": [
+      {"id": 201, "timing": "next-sprint", "priority": "P1", "size": "S", "duplicate_of": null,
+       "reason": "Users lose their settings on save; small fix in the loader."},
+      {"id": 202, "timing": "duplicate", "priority": "P2", "size": "S", "duplicate_of": 201,
+       "reason": "The same trailing-comma defect in src/config.py."},
+      {"id": 203, "timing": "close", "priority": "P3", "size": "S", "duplicate_of": null,
+       "reason": "A typo nobody reads."}
+    ],
+    "note": ""
+  }
+}

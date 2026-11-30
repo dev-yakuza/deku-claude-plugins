@@ -55,7 +55,7 @@ Its exit code is the engine's once it has finished. Stage 4, a new Issue: its ow
 records here are taken off and the work starts from analyze — the engine labels it again itself.
 A `- notice:` line (stage 4: the Issue is a child of an
 epic — `guild:child`; it runs as a single Issue) is relayed to the human once, as it is, with the parent's
-number and state it names; it asks nothing and changes nothing.
+number and state it names; it asks nothing and changes nothing. An epic (1.1.0, `features.epics` on): section 4.
 
 | exit | meaning | what to do |
 |---|---|---|
@@ -63,7 +63,7 @@ number and state it names; it asks nothing and changes nothing.
 | 0 | finished — the PR line shows the pull request | report the PR and stop |
 | 10 | stopped `needs_human` | run section 3 |
 | 11 | stopped `needs_leader` (stage 2 only): the leader could not be reached — a quota stop past the wait limit, an infra failure of its session, or a judgment fact the engine could not collect | do **not** ask the human for an answer; tell them the leader will be called again and run `resume` without `--answer` (section 3, "Stage 2") once the cause is gone (quota reset, network) |
-| 4 | the engine refused to start (self check, closed Issue, settings, a leftover worktree; stage 4 also a leftover `gld/N` branch or open PR on the remote without engine state here — removing it is the human's; and `unsupported-epic`: the Issue is an epic (`guild:children`) — say *"에픽은 아직 지원하지 않음 — 자식을 하나씩 `/gld dev <자식>`"* (the repository feature switch `features.epics` does not change that in this version — the line says so when it is on), a `resume` of it is refused the same way; `open-closing-pr`: an open pull request on any branch already closes the Issue and this machine has no engine record of it — name the pull request(s) from the line and say the human reviews and merges or closes them first, the engine does not start a second one; `done-unconfirmed`: the Issue carries `guild:done`, is open, and no open pull request closes it — ask the human to close it when it is done or to remove `guild:done` to develop it again) | show the `refused:` reason from `status --json` (`last_events`) and stop. A self-check failure means the engine ran inside the sandbox: register the pattern from step 1.3 or approve the unsandboxed call, then run `/gld dev N` again |
+| 4 | the engine refused to start (self check, closed Issue, settings, a leftover worktree; stage 4 also a leftover `gld/N` branch or open PR on the remote without engine state here — removing it is the human's; and `unsupported-epic`: the Issue is an epic (`guild:children`) and the repository switch `features.epics` is off — say *"이 저장소는 에픽 기능이 꺼져 있음(`features.epics`) — 자식을 하나씩 `/gld dev <자식>`"* (or the epic has a single-Issue engine run of its own — the line says so); with the switch on a child whose sibling it depends on is not merged is refused without a code — relay the line (it names `/gld dev <parent>`, which stacks the children, or the sibling to merge first); `open-closing-pr`: an open pull request on any branch already closes the Issue and this machine has no engine record of it — name the pull request(s) from the line and say the human reviews and merges or closes them first, the engine does not start a second one; `done-unconfirmed`: the Issue carries `guild:done`, is open, and no open pull request closes it — ask the human to close it when it is done or to remove `guild:done` to develop it again) | show the `refused:` reason from `status --json` (`last_events`) and stop. A self-check failure means the engine ran inside the sandbox: register the pattern from step 1.3 or approve the unsandboxed call, then run `/gld dev N` again |
 
 ## 3. A stop: the resume flow (same conversation)
 
@@ -200,3 +200,37 @@ for `close-as-decided`, and `--reason CODE` (a leader reason code: `real-defect`
 `comment-no-effect`, `high-complexity`, `repeated-failure`, `other`) when the human gives one.
 Exit 4 = the answer was refused (the line says why — nothing changed); ask again. Exit 0 = the
 engine continues: go back to section 2.
+
+## 4. An epic (1.1.0 — `features.epics` on)
+
+`/gld dev <parent>` of an epic (`guild:children`) starts the **epic engine** the same way (section 1): it holds the
+parent's lock and runs the children (`guild:child` with `Parent Issue: #<parent>`) one after the other, each as its own
+unattended engine — in their dependency order (`Depends on:` / `선행:` lines), a child on its unmerged sibling's
+branch when that is the one stack top (a draft in a squash-only repository), at most 3 pull requests in one stack.
+`status` of the parent shows `Epic … ` with one line per child (its state, pull request, base) and what it waits for.
+It never asks inside a run: a child that stops stays stopped, the siblings that do not depend on it go on.
+
+- exit 0 — every child is in the default branch and the integration check (a tech-lead review of the parent's
+  acceptance criteria and a leader verdict) passed: the engine put `guild:done` on the parent and closed it. Report it.
+- exit 10 — the epic stopped; the status line names the stop. Relay the children's lines and:
+  - `epic-waiting` - it waits for `merge` (a child's pull request — the human merges it; in a squash-only
+    repository then `/gld sprint sync` with `--epic <parent>`), `answer` (a stopped child: run `/gld resume <child>`
+    for that child first), `outside` (an Issue outside the epic, another epic's child too, to be closed), `quota`,
+    `window` or `halt` (a stop signal, a changed engine). Once something moved, `/gld resume <parent>` WITHOUT an answer
+    looks at the children again — a look where nothing moved starts nothing and costs nothing.
+  - `epic-no-children` - no child names the parent: split it first (`/gld plan <parent> --create`); only `escalate`.
+  - `epic-unreadable` - the children's dependencies have a cycle (the note names them) or the child list was not read:
+    after the bodies are fixed, `/gld resume <parent>` without an answer.
+  - `integration-gap` - the integration check found gaps after the engine had already made its supplement children
+    once (or it came to no verdict). Show the note and the leader recommendation; the answers are `rerun` (check
+    again after a human fixed it), `close-as-decided` (accept the gap: the engine closes the parent; the human's note
+    as `--note-file` is posted), `escalate`.
+  The answer goes to the parent the usual way (`--answer` with one of the answers the status shows; no `--step`):
+  ```bash
+  python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --answer ANSWER --note-file NOTE_FILE
+  ```
+- `/gld dev <child>` by hand starts that child alone only when its dependencies leave it on the default branch.
+- What a run would do now, read only (no write, no session):
+  ```bash
+  python3 -I <<SKILL_DIR>>/engine/engine.py epic check --repo OWNER/REPO --issue N
+  ```

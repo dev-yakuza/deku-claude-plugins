@@ -226,6 +226,85 @@ class SprintPaths:
         self.supervisor_rc = os.path.join(self.dir, "supervisor.rc")
         self.lock = os.path.join(self.dir, "lock")
         self.repo_lock = os.path.join(root, "sprint.lock")
+        self.stop_asked = os.path.join(self.dir, "stop-asked")     # 1.1.0 E6: `sprint stop` for a running epic engine
+
+
+TRIAGE_DIR = "triage"
+TRIAGE_MEETING_FILE = "meeting.json"
+TRIAGE_SESSIONS_DIR = "sessions"
+
+
+class TriagePaths:
+    """1.2.0 TR3–TR4 (readiness/v110/triage.md §2.9): the triage meetings of one repository. Pure path arithmetic.
+
+        records/<owner>/<repo>/triage.lock                  one meeting at a time per repository (flock)
+        records/<owner>/<repo>/triage/<k>/                  meeting.json log.jsonl
+          sessions/<n>/                                     one meeting session (brief result facts stream stderr
+                                                            settings, in/) — n counts the meeting's sessions
+        tmp/<owner>/<repo>/triage-<k>/room/                 the sessions' working folder (no repository in it)
+        tmp/<owner>/<repo>/triage-<k>/main/                 an empty stand-in for the main checkout (the render's
+                                                            layout rules: own worktree = main/.git/worktrees/room)
+        tmp/<owner>/<repo>/triage-<k>/tmp/s<n>/             a session's temp folder
+    Issue folders are numbers, so `triage` / `triage-<k>` never clash with them."""
+
+    def __init__(self, engine_home, repo):
+        base = EnginePaths(engine_home, repo, 1)             # the same checks
+        self.repo, self.owner, self.name = base.repo, base.owner, base.name
+        self.engine_home, self.records, self.cache = base.engine_home, base.records, base.cache
+        self.repo_dir = os.path.join(base.records, base.owner, base.name)
+        self.root = os.path.join(self.repo_dir, TRIAGE_DIR)
+        self.lock = os.path.join(self.repo_dir, "triage.lock")
+        self.tmp_root = os.path.join(base.engine_home, "tmp", base.owner, base.name)
+
+    def meeting_dir(self, k):
+        return os.path.join(self.root, str(_attempt(k)))
+
+    def meeting_json(self, k):
+        return os.path.join(self.meeting_dir(k), TRIAGE_MEETING_FILE)
+
+    def log(self, k):
+        return os.path.join(self.meeting_dir(k), "log.jsonl")
+
+    def session_dir(self, k, n):
+        return os.path.join(self.meeting_dir(k), TRIAGE_SESSIONS_DIR, str(_attempt(n)))
+
+    def in_dir(self, k, n):
+        return os.path.join(self.session_dir(k, n), "in")
+
+    def session_file(self, k, n, name):
+        if not isinstance(name, str) or not _FILE.match(name) or name == "in":
+            raise ValueError(f"bad session file name: {name!r}")
+        return os.path.join(self.session_dir(k, n), name)
+
+    def room(self, k):
+        return os.path.join(self.tmp_root, f"triage-{_attempt(k)}", "room")
+
+    def main(self, k):
+        return os.path.join(self.tmp_root, f"triage-{_attempt(k)}", "main")
+
+    def run_tmp(self, k, n):
+        return os.path.join(self.tmp_root, f"triage-{_attempt(k)}", "tmp", f"s{_attempt(n)}")
+
+
+DIGEST_FILE = "digest.jsonl"
+DIGEST_LOCK = "digest.lock"
+
+
+def repo_records(engine_home, repo):
+    """records/<owner>/<repo>/ — the folder of one repository's Issue, sprint and triage records."""
+    p = EnginePaths(engine_home, repo, 1)
+    return os.path.join(p.records, p.owner, p.name)
+
+
+def digest_file(engine_home, repo):
+    """1.2.0 EV2 (readiness/v110/evolve-monitoring.md §4.1): records/<owner>/<repo>/digest.jsonl — one line per
+    Issue run end / stop, triage meeting, rollback. `records prune` / `records stale` never remove it."""
+    return os.path.join(repo_records(engine_home, repo), DIGEST_FILE)
+
+
+def digest_lock(engine_home, repo):
+    """records/<owner>/<repo>/digest.lock (flock — the same-line check and the append are one step)."""
+    return os.path.join(repo_records(engine_home, repo), DIGEST_LOCK)
 
 
 INCIDENTS_DIR = "incidents"

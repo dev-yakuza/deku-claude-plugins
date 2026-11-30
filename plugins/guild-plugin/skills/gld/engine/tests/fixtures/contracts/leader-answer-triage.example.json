@@ -1,0 +1,19 @@
+{
+  "fill": {
+    "{candidates}": [201, 202, 203],
+    "{decisions}": ["this-sprint", "next-sprint", "backlog", "close", "duplicate"],
+    "{targets}": [150, 201, 202, 203],
+    "{bases}": [42]
+  },
+  "answer": {
+    "decisions": [
+      {"id": 201, "decision": "this-sprint", "priority": "P1", "duplicate_of": null, "base_dep": 42,
+       "reason": "Builds on #42's open PR, which touches the same loader.", "dissent": "qa wanted next-sprint"},
+      {"id": 202, "decision": "duplicate", "priority": "P2", "duplicate_of": 201, "base_dep": null,
+       "reason": "The same defect as #201.", "dissent": null},
+      {"id": 203, "decision": "backlog", "priority": "P3", "duplicate_of": null, "base_dep": null,
+       "reason": "Unclear value; easy to pick up later.", "dissent": "product-owner wanted close"}
+    ],
+    "note": ""
+  }
+}

@@ -67,7 +67,7 @@ import sys
 ENGINE_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, ENGINE_ROOT)
 
-from gxengine import codes, defaults, instructions, repoconfig  # noqa: E402
+from gxengine import codes, defaults, instructions, jsontext, repoconfig  # noqa: E402
 
 TOOL_VERSION = 1
 STABLE_CONFIG = ".claude/guild/config.json"
@@ -1664,7 +1664,7 @@ def build(src, host_os=None, now=None, template_text=None, repo_name=None, moved
         cfg = {}
     else:
         try:
-            cfg = json.loads(stable_text)
+            cfg = jsontext.loads(stable_text)          # C11: a number keeps its text into the draft
         except ValueError as e:
             raise SystemExit(f"error: {STABLE_CONFIG} is not valid JSON: {e}")
         if not isinstance(cfg, dict):
@@ -2463,7 +2463,7 @@ def main(argv):
     if decisions and decisions.get("repo") not in (None, repo):
         raise SystemExit(f"error: --decisions is for {decisions['repo']!r}, not {repo!r}")
     report = render_report(repo, cfg, rep, src.label, note)
-    cfg_text = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    cfg_text = jsontext.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
     cand = candidate_config(cfg, args.candidate_exception) if args.candidate_exception else None
     if args.dry_run:
         sys.stdout.write(cfg_text + "\n" + report + "\n")
@@ -2562,7 +2562,7 @@ def main_init(args):
     home = os.path.realpath(os.path.expanduser("~"))
     draft = propose(src, decisions, host_os=args.host_os, now=src.at(),
                     exists=lambda p: os.path.isdir(repoconfig.resolve_home(p, home)))
-    draft.update(format=1, sha=src.sha, config_text=json.dumps(draft["config"], indent=2, ensure_ascii=False) + "\n")
+    draft.update(format=1, sha=src.sha, config_text=jsontext.dumps(draft["config"], indent=2, ensure_ascii=False) + "\n")
     sys.stdout.write(json.dumps(draft, ensure_ascii=False, indent=1) + "\n")
     return 0
 
@@ -2593,7 +2593,7 @@ def main_stage3(args):
     cfg, rep, _ = build(src, host_os=args.host_os, moved_not_local=moved, decisions=decisions, stage=3)
     templates = stage3_templates(cfg, rep, moved=set(moved))
     report = render_report_stage3(repo, cfg, rep, src.label, templates)
-    cfg_text = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    cfg_text = jsontext.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
     if args.dry_run:
         sys.stdout.write(cfg_text + "\n" + report + "\n")
         return 0

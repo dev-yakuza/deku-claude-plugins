@@ -1,0 +1,397 @@
+"""Running one member engine (1.1.0 E3, epic.md §4.3) — taken out of sprint.py unchanged, shared by the sprint
+supervisor and the epic supervisor (E4).
+
+A member is a CHILD engine process (`engine.py dev|resume --foreground --mode unattended …`, H1), judged by its exit
+code, its state.json, the named codes of its log and the lock file (D3). This module imports no driver on purpose.
+
+MemberRunner is the part of a supervisor that looks at one member once: the wait for another engine's Issue lock (H5),
+the continue command of an Issue with engine state (quota, H8 rerun, D24), the start on a base (H10, H6, TS3, D1), the
+child run with its heartbeat, the engine-file check (R8) and the judgment. The supervisor (sprint._Run, epic) holds the
+record (`self.s`: state, quota_reset_at, engine_sha256), the options `self.o` (repo, checkout, plugin_root, environ,
+engine_home), the units `self.u` (spawn_member, tracker, git, now, sleep), `self.gh`, `self.ctx`,
+`self.default_branch`, `self.spent`, and these methods:
+  say / warn / log(event, **fields) / save / beat(force=False) / check() / sleep()
+  attempt(row) → True | the live lock holder | None      (its own facts and dependency rule)
+  record(row)                                            (the row's log line and output)
+  member_flags() → the argv tail that names the run (`--sprint T`, `--epic P …`)
+  member_waiting(waiting) / member_returned()            (the record's state while a member waits for quota)
+  engine_changed() → the exception that ends the run (R8)
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+import threading
+
+from . import codes, defaults, fsafe, gitops, github, instructions, lifecycle, paths as pathsmod, sprinttracker, store
+
+MEMBER_OK, MEMBER_LOCKED, MEMBER_REFUSED, MEMBER_STOPPED = 0, 3, 4, (10, 11)      # driver.EXIT_* of a member engine
+CODE_ROOTS = (os.path.join("skills", "gld", "engine"), os.path.join("skills", "gld", "gates"), ".claude-plugin")
+CODE_SKIP = ("tests", "__pycache__", "out")
+DONE_STATUSES = (codes.StepStatus.DONE.value, codes.StepStatus.SKIPPED.value)
+UNREADABLE = (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath)
+
+B, O, EV = codes.MemberBlock, codes.MemberOutcome, codes.SprintEvent
+
+
+def engine_sha256(plugin_root):
+    """R8: sha256 over the engine's code files (sorted relative paths + contents) of the plugin root."""
+    files = []
+    for base in CODE_ROOTS:
+        for d, dirs, names in os.walk(os.path.join(plugin_root, base)):
+            dirs[:] = [x for x in dirs if x not in CODE_SKIP]
+            files += [os.path.join(d, n) for n in names if not n.endswith(".pyc")]
+    if not files:
+        raise ValueError(f"no engine files under {plugin_root!r}")
+    h = hashlib.sha256()
+    for path in sorted(files):
+        rel = os.path.relpath(path, plugin_root).encode("utf-8", "surrogateescape")
+        if os.path.islink(path):
+            data = b"-> " + os.fsencode(os.readlink(path))
+        else:
+            with open(path, "rb") as f:
+                data = f.read()
+        h.update(b"%d:%s%d:" % (len(rel), rel, len(data)))
+        h.update(data)
+    return h.hexdigest()
+
+
+def plugin_version(plugin_root):
+    try:
+        with open(os.path.join(plugin_root, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            v = json.load(f).get("version")
+    except (OSError, ValueError, AttributeError):
+        v = None
+    return v if isinstance(v, str) and v else "unknown"
+
+
+def spawn_member(argv, *, log_file, rc_file, env, cwd, on_tick):
+    """SprintUnits.spawn_member (D5)."""
+    try:
+        os.unlink(rc_file)
+    except FileNotFoundError:
+        pass
+    log = lifecycle._open_log(log_file)
+    try:
+        try:
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=dict(env), cwd=cwd,
+                                 close_fds=True, start_new_session=True)
+        except OSError as e:
+            os.write(log, f"engine could not start: {e}\n".encode())
+            rc = 127
+        else:
+            while True:
+                try:
+                    rc = p.wait(timeout=defaults.SPRINT_POLL_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    on_tick()
+    finally:
+        os.close(log)
+    fsafe.write_text(rc_file, f"{rc}\n", root=os.path.dirname(rc_file), mode=0o600)
+    return rc
+
+
+def finished(state):
+    """Every step of the Issue is done (or skipped), nothing waits, and its pull request exists."""
+    return (state is not None and not state.get("stop") and not state.get("closed")
+            and all(s["status"] in DONE_STATUSES for s in state["steps"])
+            and bool((state.get("github") or {}).get("pr_number")))
+
+
+def _total_cost(state):
+    """totals.cost_usd of a state.json object, or None."""
+    cost = ((state or {}).get("totals") or {}).get("cost_usd")
+    return cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+
+
+def _cost_split(state):
+    """EV1: {"role", "leader"} of a state.json's totals (budget.refresh), or None (an older record)."""
+    t = (state or {}).get("totals") or {}
+    role, leader = t.get("cost_role_usd"), t.get("cost_leader_usd")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (role, leader)):
+        return None
+    return {"role": role, "leader": leader}
+
+
+def local_facts(state):
+    """sprintdag.DepFacts.local of a state.json object (None = there is none on this machine)."""
+    if state is None:
+        return None
+    return {"finished": finished(state), "stopped": bool(state.get("stop")),
+            "pr_number": (state.get("github") or {}).get("pr_number")}
+
+
+def judge(rc, state):
+    """(MemberOutcome value, MemberBlock value or None) of a member engine's exit code and the state.json it left
+    (§2.2; exit 3 is not judged here). Anything that does not fit is `failed` — never a pass."""
+    stop = (state or {}).get("stop")
+    if rc == MEMBER_OK and state is not None and not stop:
+        if state.get("closed"):
+            return O.CLOSED.value, None
+        if finished(state):
+            return O.DONE.value, None
+    if rc in MEMBER_STOPPED and stop:
+        if stop.get("detail") == codes.SPRINT_RERUN_DETAIL:
+            return O.BLOCKED.value, B.QUOTA.value
+        return O.STOPPED.value, None
+    if rc == MEMBER_REFUSED:
+        return O.REFUSED.value, None
+    return O.FAILED.value, None
+
+
+def _refused_code(lines):
+    """The StopReason code of the last `data.refused` log line (D3), or None."""
+    code = None
+    for line in lines:
+        if (line.get("data") or {}).get("refused") is True:
+            code = line.get("code")
+    return code if code in codes.StopReason.values() else None
+
+
+class MemberRunner:
+    """One member at a time (see the module text)."""
+
+    def in_thread(self, fn):
+        """Run `fn` beside the heartbeat. A signal waits for its end (nothing is killed)."""
+        box = {}
+
+        def body():
+            try:
+                box["value"] = fn()
+            except BaseException as e:  # noqa: BLE001 — re-raised in the caller
+                box["error"] = e
+        t = threading.Thread(target=body, daemon=True)
+        t.start()
+        while t.is_alive():
+            t.join(timeout=defaults.SPRINT_POLL_S)
+            self.beat()
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
+
+    def paths(self, issue):
+        return pathsmod.EnginePaths(self.o.engine_home, self.o.repo, issue)
+
+    def state(self, issue):
+        return store.load_state(self.paths(issue))
+
+    def end(self, row, outcome, block=None, cause=None, stop_reason=None, stop_detail=None):
+        row.update(outcome=outcome.value, block=block, cause=cause, stop_reason=stop_reason, stop_detail=stop_detail)
+        return True
+
+    def blocked(self, row, block, cause=None):
+        return self.end(row, O.BLOCKED, getattr(block, "value", block), cause)
+
+    def fill(self, row, state):
+        """The facts of the Issue's state.json that belong to its row."""
+        if state is None:
+            return
+        row["pr"] = (state.get("github") or {}).get("pr_number")
+        row["cost_usd"] = _total_cost(state)
+        row["draft"] = bool(state.get("draft"))
+        branch, sha = state.get("base_branch") or self.default_branch, state.get("base_sha")
+        if branch and sha:
+            num = branch[len(sprinttracker.BRANCH_PREFIX):] if branch.startswith(sprinttracker.BRANCH_PREFIX) else ""
+            row["base"] = {"branch": branch, "sha": sha, "stacked_on": int(num) if num.isdigit() else None}
+
+    def member(self, issue):
+        """Look at one member once (§2.2). Waits (H5) start over from fresh facts."""
+        row, deadline, quick = self.rows[issue], None, False
+        while True:
+            try:
+                got = self.attempt(row)
+            except UNREADABLE as e:
+                self.warn(f"#{issue}: {type(e).__name__}: {e}")
+                got = self.end(row, O.FAILED)
+            if got is True:
+                break
+            # another engine holds this member's Issue lock (H5, 1.0.1); got = its live holder, or None (already gone)
+            now = self.u.now()
+            if deadline is None:
+                deadline = now + defaults.SPRINT_REPO_BUSY_MAX_S
+                self.say(f"#{issue}: another engine is developing #{issue} (a human's dev/resume) — waiting")
+                self.log(EV.WAIT, issue=issue, data={"for": "issue-lock", "until": store.now_ts(deadline),
+                                                     "pid": (got or {}).get("pid")})
+            if now >= deadline:
+                self.blocked(row, B.REPO_BUSY)
+                break
+            if got is not None or quick:
+                self.sleep()
+            quick = got is None
+        self.record(row)
+
+    def stopped_without_change(self, issue, dep):
+        """1.0.4 (jli #222 → #226): True when the dependency `dep` stopped (its state.json has a stop and no engine
+        holds its lock) and its branch holds no change outside its own docs/specs/<dep>/ — nothing for `issue` to
+        build on (an Issue already settled, a close-as-decided candidate, a reproduction that could not run): `issue`
+        starts on the default branch instead of waiting. A dependency that left any other change (a commit of code
+        or a test), or whose change cannot be read, keeps it waiting (dep-stopped, as before).
+
+        The change is read up to the tip of the dependency's branch (state.branch), not last_head: last_head is the
+        HEAD the stopping attempt STARTED on, so a commit that attempt made before it stopped (transform committed
+        code, then blocked) would not be seen. No such branch → waiting.
+
+        1.0.6 (word_app epic #1405: #1619 stopped at the plan-gate, #1620..#1623 each started on main): only a stop
+        after the plan counts (past_plan) — a dependency that stopped in its start procedure (analyze · ac-format ·
+        plan) has not begun its work yet, so of course it changed nothing; it keeps its dependants waiting. Except a
+        stop the leader recommended closing (recommendation.answer close-as-decided: an Issue already settled)."""
+        state = self.state(dep)
+        stop = (state or {}).get("stop")
+        if not stop or lifecycle.lock_holder(self.paths(dep)) is not None:
+            return False
+        rec = stop.get("recommendation")
+        settled = isinstance(rec, dict) and rec.get("answer") == codes.LeaderAnswer.CLOSE_AS_DECIDED.value
+        if not settled and not self.past_plan(state, stop):
+            return False
+        base = state.get("effective_base") or state.get("base_sha")
+        branch = state.get("branch")
+        if not (isinstance(base, str) and isinstance(branch, str)):
+            return False
+        try:
+            head = self.u.git.local_branch_sha(self.ctx, branch)
+            if head is None:
+                raise gitops.GitError(f"no branch {branch}")
+            changed = sorted(self.u.git.changed_between(self.ctx, base, head))
+        except (gitops.GitError, ValueError) as e:
+            self.warn(f"#{issue}: dependency #{dep}: its change is not readable ({e}) — waiting for it")
+            return False
+        own = pathsmod.specs_dir(dep) + "/"
+        others = [p for p in changed if not p.startswith(own)]
+        if others:
+            return False
+        why = ", recommended close-as-decided" if settled else ""
+        self.warn(f"#{issue}: dependency #{dep} stopped at {stop.get('step')} ({stop.get('reason')}{why}) without a "
+                  f"change outside {own} — #{issue} starts on {self.default_branch} instead of waiting for it")
+        return True
+
+    def past_plan(self, state, stop):
+        """1.0.6: True when the stop came after the plan — its step is not one of the start procedure (analyze ·
+        ac-format · plan) and the plan step is done, so a procedure was chosen and its work began. A stop without a
+        step, a state without a procedure, or a plan step not done is before the plan (waiting, the safe side)."""
+        start = [s["id"] for s in instructions.load_start_procedure(self.o.stage)["steps"]]
+        step = stop.get("step")
+        if not isinstance(step, str) or step in start or not isinstance(state.get("procedure"), dict):
+            return False
+        steps = state.get("steps") if isinstance(state.get("steps"), list) else []
+        return any(isinstance(s, dict) and s.get("id") == start[-1] and s.get("status") == codes.StepStatus.DONE.value
+                   for s in steps)
+
+    def quota_waits(self):
+        """§2.5: the whole account waits — no new member before the reset (or, unknown, in this run)."""
+        reset = self.s["quota_reset_at"]
+        return self.quota_unknown or (reset is not None and self.u.now() < reset)
+
+    def note_quota(self, stop):
+        reset = stop.get("reset_at")
+        if isinstance(reset, (int, float)) and not isinstance(reset, bool):
+            self.s["quota_reset_at"] = max(self.s["quota_reset_at"] or 0, reset)
+        else:
+            self.quota_unknown = True
+
+    def continue_argv(self, row, state):
+        """The command that continues an Issue with engine state, or None (the row has its outcome)."""
+        issue, stop = row["issue"], state.get("stop")
+        if stop and stop.get("detail") == codes.SPRINT_RERUN_DETAIL:
+            reset = stop.get("reset_at")
+            if isinstance(reset, (int, float)) and self.u.now() < reset:                                 # TQ4
+                self.note_quota(stop)
+                self.blocked(row, B.QUOTA)
+                row.update(stop_reason=stop["reason"], stop_detail=stop["detail"])
+                return None
+        if stop and stop["status"] == codes.StepStatus.NEEDS_HUMAN.value:
+            if lifecycle.sprint_rerun_problem(state, codes.LeaderAnswer.RERUN.value, self.u.now()) is None:
+                return ["resume", "--repo", self.o.repo, "--issue", str(issue), "--foreground",
+                        "--answer", codes.LeaderAnswer.RERUN.value] + self.member_flags()            # H8, D6
+            self.end(row, O.STOPPED, stop_reason=stop["reason"], stop_detail=stop.get("detail"))
+            return None
+        return self.dev_argv(issue)           # crashed mid-step (S9), or the leader is called again (D24)
+
+    def dev_argv(self, issue):
+        return ["dev", "--repo", self.o.repo, "--issue", str(issue), "--mode", codes.RunMode.UNATTENDED.value,
+                "--checkout", self.o.checkout, "--foreground"]
+
+    def start_on(self, row, choice, pr_head_sha, dep):
+        """The command that starts a new Issue on `choice` (a sprintdag.BaseChoice), or None (the row has its
+        outcome): no engine branch / closing pull request on the remote (H10), the base fetched (H6), a stack
+        base at the head its pull request names (TS3) that changes no control file (D1). `dep` = the cause of a
+        base-unresolved block."""
+        issue, u = row["issue"], self.u
+        try:
+            remote = u.tracker.remote_state(self.gh, issue)                                              # H10
+            if remote["branch"] or remote["open_pr"] is not None:
+                self.blocked(row, B.REMOTE_BRANCH_EXISTS)
+                return None
+            got = u.git.fetch_branches(self.ctx, sorted({self.default_branch, choice.branch}))           # H6
+            sha = got[choice.branch]
+            if choice.stacked_on is not None:
+                if sha != pr_head_sha:                                                        # TS3
+                    raise gitops.GitError(f"{choice.branch} is {sha[:12]}, its pull request says {pr_head_sha[:12]}")
+                moved = u.git.control_changes(self.ctx, got[self.default_branch], sha, issue)            # D1
+                if moved:
+                    raise gitops.GitError(f"{choice.branch} changes control files: {', '.join(moved)}")
+        except (github.GhError, gitops.GitError, OSError) as e:
+            self.warn(f"#{issue}: {e}")
+            self.blocked(row, B.BASE_UNRESOLVED, dep)
+            return None
+        row["base"] = {"branch": choice.branch, "sha": sha, "stacked_on": choice.stacked_on}
+        row["draft"] = choice.draft
+        return (self.dev_argv(issue) + ["--base-sha", sha, "--base-branch", choice.branch]
+                + (["--draft"] if choice.draft else []) + self.member_flags())
+
+    def run_member(self, row, paths, argv, extra):
+        self.check()
+        if engine_sha256(self.o.plugin_root) != self.s["engine_sha256"]:                                 # R8
+            raise self.engine_changed()
+        issue, first = row["issue"], row["started"] is None
+        if first:
+            row["started"] = store.now_ts()
+            self.save()
+        base = row["base"]
+        self.log(EV.MEMBER_START, issue=issue, data=dict(
+            {"base": None if base is None else dict(base), "draft": row["draft"]}, **extra))
+        self.say(f"#{issue}: {argv[0]}" + (f" on {base['branch']}@{base['sha'][:12]}" if base else ""))
+        self.beat(force=first)
+        fsafe.make_dirs(paths.issue_dir, root=store._root(paths))
+        seen = sum(1 for _ in store.read_log(paths))
+        before = _total_cost(self.state(issue)) or 0.0
+        rc = self.u.spawn_member(lifecycle.engine_argv(self.o.plugin_root, argv), log_file=paths.engine_log,
+                                 rc_file=paths.engine_rc, env=self.o.environ, cwd=self.o.checkout,
+                                 on_tick=lambda: self.tick(paths))
+        self.member_returned()
+        if rc == MEMBER_LOCKED:                            # another engine took the Issue lock first: nothing ran,
+            row["started"] = None                          # the same wait as before a start (H5, 1.0.1)
+            return lifecycle.lock_holder(paths)
+        row["rc"] = rc
+        state = self.state(issue)
+        self.fill(row, state)
+        after = _total_cost(state)
+        if after is not None:                  # this run's spend only: a re-run never counts an earlier run again
+            self.spent[issue] = round((self.spent.get(issue) or 0.0) + max(0.0, after - before), 6)
+        outcome, block = self.judge_member(rc, state, issue)
+        stop = (state or {}).get("stop") or {}
+        code, detail = None, None
+        if outcome == O.STOPPED.value or block == B.QUOTA.value:
+            code, detail = stop.get("reason") or row.get("stop_reason"), stop.get("detail")
+        elif outcome == O.REFUSED.value:
+            code = _refused_code(list(store.read_log(paths))[seen:])
+        if block == B.QUOTA.value:
+            self.note_quota(stop)
+        return self.end(row, O(outcome), block, stop_reason=code, stop_detail=detail)
+
+    def judge_member(self, rc, state, issue):
+        """(MemberOutcome value, MemberBlock value or None) of a member that ran — judge() unless the supervisor
+        judges some members its own way (the sprint's epic members, E6)."""
+        return judge(rc, state)
+
+    def tick(self, paths):
+        """While a member runs: the heartbeat; `waiting-for-quota` is shown while its last log line is a wait."""
+        try:
+            last = None
+            for last in store.read_log(paths):
+                pass
+            self.member_waiting(last is not None and last.get("event") == codes.LogEvent.WAIT.value)
+        except UNREADABLE + (OSError,):
+            pass                                            # a line being written; the next tick sees it
+        self.beat()

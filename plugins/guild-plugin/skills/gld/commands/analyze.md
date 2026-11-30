@@ -25,7 +25,7 @@ gh issue view $1 --json labels --jq '[.labels[].name] | map(select(startswith("g
 **Split-parent guard** (right here, before any other work): if that read contains `guild:children`, refuse — a parent at `guild:children` is in an *orchestration* state, not a stage (`_handoff.md` Section A: a parent never carries both `guild:children` and a stage label at once), so the "non-empty → proceed anyway" branch below must never swallow it: Step 5's transition would remove `guild:children` and destroy the link `dev.md` Phase 2b uses to drive the children.
 ```
 >>> RESULT <<<
-FAIL: #$1 is a split parent (guild:children) — its work is its children's, not its own. Epics are not supported yet — develop its children one by one (`/gld dev <child>`).
+FAIL: #$1 is a split parent (guild:children) — its work is its children's, not its own. With the repository switch `features.epics` on, `/gld dev #$1` runs its children in order; otherwise develop them one by one (`/gld dev <child>`).
 ```
 (`guild:child` is **not** this case — a child legitimately carries `guild:child` + its stage label and proceeds normally.)
 

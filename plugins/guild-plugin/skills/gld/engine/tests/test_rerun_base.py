@@ -146,6 +146,36 @@ class HumanRerunOfAnalyze(S.Stage3):
         self.assertEqual(self.sstep("analyze")["latest_attempt"], 2)       # the answer stands: analyze ran again
 
 
+class EpicChild(S.Stage3):
+    """1.1.0 dev line: an epic's child (started by the epic supervisor, start input epic=<parent>, unattended) — the
+    #1620 shape itself — is answered by a human like any Issue: `/gld resume <child> --answer rerun --step analyze`."""
+
+    PARENT = 41
+    main_moves = HumanRerunOfAnalyze.main_moves
+    stopped = HumanRerunOfAnalyze.stopped
+
+    def run_child(self, ld, answer=None, start=None):
+        from tests.test_stage4_wiring import Prbody4, Runner4
+        self.runner, self.prbody = Runner4(), Prbody4()
+        u = self.units(ld)
+        return driver.run_issue(W.REPO, W.ISSUE, "unattended", W.PLUGIN_ROOT, self.w.environ, checkout=self.w.repo.path,
+                                units=u, out=self.w.out, answer=answer, stage=4, start=start)
+
+    def test_a_childs_human_rerun_of_analyze_takes_the_merged_dependency(self):
+        ld = self.leader({"plan-gate": [ESCALATE]})
+        sha = self.w.repo.git("rev-parse", "main", cwd=self.w.repo.remote)
+        self.stopped(self.run_child(ld, start=driver.StartOptions(sha, "main", epic=self.PARENT)), "plan-gate")
+        st = self.state()
+        self.assertEqual((st["epic"], st["base_branch"], st["mode"]), (self.PARENT, "main", "unattended"))
+        tip = self.main_moves()                                       # the dependency (#7) merged
+        self.stopped(self.run_child(ld, answer=HUMAN_RERUN), "plan-gate")
+        st = self.state()
+        self.assertEqual((st["base_sha"], st.get("effective_base")), (sha, tip))
+        self.assertEqual([(m["data"]["from"], m["data"]["to"]) for m in self.log("base-merged")], [(sha, tip)])
+        self.assertEqual(self.brief("analyze", 2)["base_sha"], tip)
+        self.assertTrue(os.path.isfile(os.path.join(self.w.worktree, "src", "dep.py")))
+
+
 class MergeBaseTip(unittest.TestCase):
     """gitops.merge_base_tip: a --no-ff merge, aborted (HEAD unchanged) on a conflict."""
 

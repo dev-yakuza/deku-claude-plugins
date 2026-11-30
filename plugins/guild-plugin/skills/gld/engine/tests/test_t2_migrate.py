@@ -10,6 +10,7 @@ import argparse
 import copy
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -224,6 +225,179 @@ class DryRun(Base):
         self.assertIn(f"stays the 0.98.x file until P2.9 `init write` replaces it", text)
 
 
+class KeptInsideKnownFolders(Base):
+    """C7 (switch O5): app_a's `gates/scripts/test_gate_precommit.py` (fixtures/init/app_a_vw1.json) — a file inside
+    the `gates/` folder the migration knows — is untouched and the report says so."""
+
+    def test_an_unknown_file_inside_gates_is_named_as_kept(self):
+        with open(os.path.join(ENGINE, "tests", "fixtures", "init", "app_a_vw1.json"), encoding="utf-8") as f:
+            paths = json.load(f)["paths"]
+        rel = next(p for p in paths if p.endswith("test_gate_precommit.py"))
+        self.repo.write(rel, "# the 0.98.7 gate's tests\n")
+        self.repo.write(f"{D}/gates/scripts/__pycache__/gate_precommit.cpython-315.pyc", "x")
+        rep = self.migrate()
+        lines = [k["line"] for k in rep["kept"] if k["path"] == f"{D}/"]
+        self.assertIn("kept (untouched): gates/scripts/test_gate_precommit.py", lines)
+        self.assertFalse(any("__pycache__" in x or "gate_precommit.py," in x or "rules" in x.split(": ")[-1]
+                             for x in lines if x.startswith("kept (untouched)")), lines)
+        rc, text = self.cli("init", "migrate", "--repo", REPO, "--checkout", self.top)
+        self.assertIn(f"  keep    {D}/ — kept (untouched): gates/scripts/test_gate_precommit.py\n", text)
+        before = self.read(rel)
+        self.migrate("--apply")
+        self.assertEqual(self.read(rel), before)
+
+    def test_nothing_unknown_no_line(self):
+        rep = self.migrate()
+        self.assertFalse([k for k in rep["kept"] if k["line"].startswith("kept (untouched)")])
+
+
+OLD = channel.OLD_CONFIG_DIR
+OLD_ENV = "GX" + "_HOME"                  # the development channel's environment name, spelled so no line names it
+OLD_MARK = "<!-- " + "gx" + ":"           # its marker prefix
+
+
+def old_config_text():
+    """The development channel's engine settings as its `init write` left them (omc / word_app shape): indent 2,
+    numbers as written, its env names, `followups_dry_run` the last member."""
+    return ('{\n  "format": 1,\n  "commands": {\n    "test": {\n      "cmd": "export HOME=\\"$' + OLD_ENV + '\\"; make test",\n'
+            '      "description": "the tests (followups_dry_run = validation repositories only)"\n    }\n  },\n'
+            '  "cache_env": {\n    "' + OLD_ENV + '": "{cache}/home"\n  },\n'
+            '  "followups_dry_run": true\n}\n')
+
+
+def old_leader():
+    from gxengine import instructions
+    return instructions.default_role_file("leader").replace(defaults.MARKER_PREFIX, OLD_MARK)
+
+
+def feature_template():
+    from gxengine import instructions
+    return json.dumps(instructions.load_default_template("feature", stage=defaults.ENGINE_STAGE), indent=2) + "\n"
+
+
+class Inherit(Base):
+    """C12 (switch O2 — omc): the retired development channel's validated engine settings in its own folder are
+    carried over the way word_app #2046 / poc-service #253 were switched by hand (readiness/switch/word_app.md §2,
+    poc-service.md §2): config.json and procedures/ move (names renamed, `followups_dry_run` gone), roles/leader.md is
+    the plugin default once renamed (not carried), the old folder is deleted, harness.json comes from 0.98.x."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo.write(f"{OLD}/config.json", old_config_text())
+        self.repo.write(f"{OLD}/procedures/feature.yaml", feature_template())
+        self.repo.write(f"{OLD}/roles/leader.md", old_leader())
+        self.repo.write(f"{OLD}/harness.json", '{"version": "1.0.0-exp.5", "language": "ko"}\n')
+        self.repo.commit("development channel settings")
+
+    def expected_config(self):
+        return (old_config_text().replace(OLD_ENV, "GLD_HOME")
+                .replace('  },\n  "followups_dry_run": true\n', '  }\n'))
+
+    def test_dry_run(self):
+        before = snapshot(self.top, self.hook)
+        rep = self.migrate()
+        self.assertEqual(snapshot(self.top, self.hook), before, "a dry run writes nothing")
+        acts = [(c["action"], c["path"]) for c in rep["changes"]]
+        self.assertIn(("replace", defaults.ENGINE_SETTINGS), acts)
+        self.assertIn(("write", ".claude/guild/procedures/feature.yaml"), acts)
+        self.assertIn(("write", defaults.HARNESS_SETTINGS), acts)
+        self.assertEqual(sorted(p for a, p in acts if a == "delete"),
+                         [f"{OLD}/config.json", f"{OLD}/harness.json", f"{OLD}/procedures/feature.yaml",
+                          f"{OLD}/roles/leader.md"])
+        self.assertNotIn(("change", defaults.ENGINE_SETTINGS), acts, "no `gates taken out` — the file is replaced")
+        self.assertNotIn((".claude/guild/roles/leader.md"), [p for _, p in acts])
+        inh = rep["inherit"]
+        self.assertEqual((inh["from"], inh["renamed"], inh["dropped"], inh["residue"]),
+                         (OLD, 2, ["followups_dry_run"], []))
+        self.assertEqual(inh["roles"], [{"path": f"{OLD}/roles/leader.md", "carried": False}])
+        rc, text = self.cli("init", "migrate", "--repo", REPO, "--checkout", self.top)
+        self.assertIn(f"the development channel's engine settings in {OLD}/ — the migration would:\n", text)
+        self.assertIn(f"  replace {defaults.ENGINE_SETTINGS} — the engine settings of {OLD}/config.json (format 1, the "
+                      "development channel's `init write`) — 2 old name(s) renamed (GX_ → GLD_ …) — "  # old-channel: the line
+                      "`followups_dry_run` taken out\n", text)
+        self.assertIn("P2.9 is not needed", text)
+
+    def test_apply_gives_the_hand_switch_files(self):
+        rep = self.migrate("--apply")
+        self.assertTrue(rep["done"])
+        self.assertEqual(self.read(defaults.ENGINE_SETTINGS), self.expected_config(), "only the names and the line")
+        self.assertEqual(self.read(".claude/guild/procedures/feature.yaml"), feature_template())
+        self.assertFalse(os.path.lexists(os.path.join(self.top, OLD)), "the old folder is gone")
+        self.assertFalse(os.path.lexists(os.path.join(self.top, D, "roles")), "the default leader is not carried")
+        h = self.readj(defaults.HARNESS_SETTINGS)
+        self.assertEqual((h["language"], len(h["sprint"]["history"])), ("ko", 10), "harness.json from the 0.98.x file")
+        st = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=self.top, capture_output=True,
+                            text=True, env=self.environ, check=True).stdout
+        changed = sorted(ln[3:] for ln in st.splitlines() if not ln[3:].startswith((f"{D}/memory", f"{D}/.sprint-logs")))
+        self.assertEqual(changed, sorted([f"{OLD}/config.json", f"{OLD}/harness.json", f"{OLD}/procedures/feature.yaml",
+                                          f"{OLD}/roles/leader.md", defaults.ENGINE_SETTINGS, initharness.GATE_REL,
+                                          initharness.GITIGNORE_REL, defaults.HARNESS_SETTINGS,
+                                          ".claude/guild/procedures/feature.yaml"]))
+        self.assertEqual(initharness.read_record(self.engine_home, REPO)["inherited"], OLD)
+        self.assertEqual(self.migrate()["state"], "initialized", "the engine settings are in place")
+        man = load(os.path.join(rep["backup"], "manifest.json"))
+        initharness._restore({"top": self.top, "backup": rep["backup"]}, man["files"])
+        self.assertEqual(self.read(f"{OLD}/config.json"), old_config_text(), "the backup puts the old folder back")
+
+    def test_a_changed_leader_is_carried_renamed(self):
+        self.repo.write(f"{OLD}/roles/leader.md", old_leader() + "\nmine\n")
+        rep = self.migrate("--apply")
+        self.assertEqual(rep["inherit"]["roles"][0]["carried"], True)
+        text = self.read(f"{D}/roles/leader.md")
+        self.assertTrue(text.endswith("\nmine\n"))
+        self.assertNotIn(OLD_MARK, text)
+
+    def test_settings_the_engine_refuses_are_not_moved(self):
+        self.repo.write(f"{OLD}/config.json", '{"format": 1, "commands": {}}\n')
+        before = snapshot(self.top, self.hook)
+        self.assertIn("does not pass the engine's settings check once moved", self.migrate("--apply", want=4))
+        self.assertEqual(snapshot(self.top, self.hook), before)
+
+    def test_a_different_procedure_in_the_way_is_refused(self):
+        self.repo.write(".claude/guild/procedures/feature.yaml", "{}\n")
+        before = snapshot(self.top, self.hook)
+        self.assertIn("exists and differs from", self.migrate("--apply", want=4))
+        self.assertEqual(snapshot(self.top, self.hook), before)
+
+    def test_only_the_old_folder(self):
+        """No 0.98.x settings (state none): harness.json comes from the old folder's, with this plugin's version."""
+        os.unlink(os.path.join(self.top, D, "config.json"))
+        rep = self.migrate("--apply")
+        self.assertEqual(rep["state"], "none")
+        self.assertEqual(self.read(defaults.ENGINE_SETTINGS), self.expected_config())
+        self.assertEqual(self.readj(defaults.HARNESS_SETTINGS),
+                         {"version": initharness.plugin_version(PLUGIN_ROOT), "language": "ko"})
+        self.assertFalse(os.path.lexists(os.path.join(self.top, OLD)))
+
+    def test_a_left_over_old_folder_is_only_named(self):
+        self.migrate("--apply")
+        self.repo.write(f"{OLD}/config.json", old_config_text())
+        before = snapshot(self.top, self.hook)
+        rep = self.migrate("--apply")
+        self.assertEqual(rep["state"], "initialized")
+        self.assertTrue(any(n.startswith(f"{OLD}/ is left over") for n in rep["notes"]), rep["notes"])
+        self.assertEqual(snapshot(self.top, self.hook), before)
+
+
+class DropTopKey(unittest.TestCase):
+    def test_the_last_member(self):
+        t = '{\n  "a": 0.10,\n  "b": {"x": 1},\n  "followups_dry_run": true\n}\n'
+        self.assertEqual(initharness.drop_top_key(t, "followups_dry_run"),
+                         ('{\n  "a": 0.10,\n  "b": {"x": 1}\n}\n', "line"))
+
+    def test_a_middle_member(self):
+        t = '{\n  "followups_dry_run": false,\n  "a": 0.10\n}\n'
+        self.assertEqual(initharness.drop_top_key(t, "followups_dry_run"), ('{\n  "a": 0.10\n}\n', "line"))
+
+    def test_nested_or_quoted_is_not_the_key(self):
+        t = '{\n  "n": {\n    "followups_dry_run": true\n  },\n  "s": "followups_dry_run"\n}\n'
+        self.assertEqual(initharness.drop_top_key(t, "followups_dry_run"), (t, None))
+
+    def test_one_line_json_is_rewritten_with_its_numbers(self):
+        out, how = initharness.drop_top_key('{"a": 0.10, "followups_dry_run": true}', "followups_dry_run")
+        self.assertEqual((out, how), ('{\n  "a": 0.10\n}\n', "rewritten"))
+
+
 class GatesOn(Base):
     gates_on = True
 
@@ -410,6 +584,25 @@ class NumberTexts(unittest.TestCase):
     def test_a_nul_escape_falls_back_to_plain_numbers(self):
         raw = b'{"a": "x\\u0000y", "n": 0.10, "gates": {}}'
         self.assertEqual(json.loads(initharness._without_keys(raw, initharness.REMOVED)), {"a": "x\x00y", "n": 0.1})
+
+    def test_the_shared_writer(self):
+        """C11: jsontext is the one number-keeping reader / writer (init migrate and the settings draft)."""
+        import copy
+        from gxengine import jsontext
+        obj = jsontext.loads('{"a": 0.10, "b": [1.50, 2, -2E3], "c": {"d": 1e-7, "e": 3.0}, "s": "0.10"}')
+        self.assertEqual(obj, {"a": 0.1, "b": [1.5, 2, -2000.0], "c": {"d": 1e-7, "e": 3.0}, "s": "0.10"})
+        self.assertEqual(jsontext.dumps(obj), '{"a": 0.10, "b": [1.50, 2, -2E3], "c": {"d": 1e-7, "e": 3.0}, "s": "0.10"}')
+        self.assertEqual(jsontext.dumps(copy.deepcopy(obj)), jsontext.dumps(obj), "a copy keeps the texts")
+        self.assertEqual(jsontext.dumps({"x": 0.1, "y": [1.0]}), json.dumps({"x": 0.1, "y": [1.0]}), "plain floats")
+        self.assertEqual(obj["a"] + 1, 1.1)
+
+    def test_the_settings_draft_writes_with_it(self):
+        """C11: tools/convert_config.py writes the settings text (`init write` commits it) through jsontext and reads
+        the 0.98.x settings with it — no `json.dumps` of the settings is left."""
+        with open(os.path.join(ENGINE, "tools", "convert_config.py"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertNotRegex(text, r"cfg_text = json\.dumps|config_text=json\.dumps|cfg = json\.loads\(stable_text\)")
+        self.assertEqual(len(re.findall(r"jsontext\.dumps\((cfg|draft\[\"config\"\])", text)), 3)
 
 
 class History(unittest.TestCase):

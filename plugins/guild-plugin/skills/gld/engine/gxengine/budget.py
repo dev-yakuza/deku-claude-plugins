@@ -51,7 +51,16 @@ def issue_cost(paths, state):
     read (no facts.json, unreadable facts.json, or a role attempt with a null cost). Corrupt
     records are reported, never guessed (the total stays a lower bound).
     """
+    total, _role, _leader, warnings = issue_cost_split(paths, state)
+    return total, warnings
+
+
+def issue_cost_split(paths, state):
+    """issue_cost split (EV1): (total, role, leader, warnings). `leader` = the leader sessions —
+    a check attempt's session (plan-gate / done-gate, D13) and every <records>/leader/<k>/;
+    `role` = the role attempts. total = role + leader (rounded the same way)."""
     total = 0.0
+    leader = 0.0
     warnings = []
     for step_id, n in _attempt_dirs(paths, state):
         where = f"runs/{step_id}/{n}"
@@ -74,6 +83,8 @@ def issue_cost(paths, state):
             warnings.append({"fact": "cost_usd", "note": f"{where}: session cost not recorded"})
             continue
         total += float(cost)
+        if kind == _CHECK:
+            leader += float(cost)
     for k in _leader_dirs(paths):
         where = f"{_LEADER}/{k}"
         path = paths.leader_file(k, "facts.json")
@@ -90,7 +101,9 @@ def issue_cost(paths, state):
             warnings.append({"fact": "cost_usd", "note": f"{where}: session cost not recorded"})
             continue
         total += float(cost)
-    return round(total, 6), warnings
+        leader += float(cost)
+    total, leader = round(total, 6), round(leader, 6)
+    return total, round(max(total - leader, 0.0), 6), leader, warnings
 
 
 def _leader_dirs(paths):
@@ -126,8 +139,14 @@ def check(state, mode, soft_acknowledged=False):
 
 
 def refresh(paths, state):
-    """Recompute totals.cost_usd in `state` (in memory); return the cost warnings."""
-    cost, warnings = issue_cost(paths, state)
+    """Recompute totals.cost_usd in `state` (in memory) and its split cost_role_usd / cost_leader_usd (EV1);
+    return the cost warnings. EV1: the driver calls this before every attempt and leader call AND after
+    each attempt's facts, after each recorded leader call and before a stop / finish is saved — the shown
+    total used to stop before the last session (often the done-gate or escalate leader)."""
+    cost, role, leader, warnings = issue_cost_split(paths, state)
     totals = state.setdefault("totals", {})
     totals["cost_usd"] = cost
+    totals["cost_role_usd"] = role
+    totals["cost_leader_usd"] = leader
     return warnings
+

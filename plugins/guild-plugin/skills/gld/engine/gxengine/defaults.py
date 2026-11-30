@@ -158,6 +158,27 @@ FOLLOWUP_TYPE_LABELS = {
     DEFERRED_REQUIREMENT_KIND: "type:feature",
 }
 """Put on a follow-up Issue only when the repository already has that label."""
+TRIAGE_LABEL_NAME = "triage"            # 1.2.0 TR1: LABEL_PREFIX + name = an engine follow-up waits for the triage
+                                        # meeting (put on by create-followups while features.triage is on)
+NEXT_SPRINT_LABEL_NAME = "next-sprint"  # 1.2.0 TR1: the meeting's `next-sprint` — sprint plan's first candidates
+BACKLOG_LABEL_NAME = "backlog"          # 1.2.0 TR1: the meeting's `backlog`
+# 1.2.0 TR2–TR4: the triage meeting (readiness/v110/triage.md §2.4–§2.9). Provisional numbers.
+TRIAGE_CANDIDATES_MAX = 20         # follow-ups one meeting takes (oldest first); the rest wait for the next one
+TRIAGE_FOLLOWUPS_OPEN_MAX = 100    # open guild:followup Issues shown as duplicate clues (done-gate shows 30)
+TRIAGE_SEARCH_HITS_MAX = 5         # `gh search issues` hits per candidate
+TRIAGE_SEARCH_WORDS = 3            # title words searched (all of them) per candidate
+TRIAGE_TITLE_WORDS_MAX = 5         # title words compared between two candidates
+TRIAGE_SHARED_WORDS_MIN = 2        # shared title words that make a "pair to look at"
+TRIAGE_BODY_MAX = 3000             # characters of a candidate's body in the meeting input
+TRIAGE_LOCK_WAIT_S = 600           # records/<o>/<r>/triage.lock: wait this long, then the meeting is not held
+TRIAGE_MEETING_MAX_USD = 3.0       # a meeting stops (fails, the queue stays) before a session once it spent this
+TRIAGE_OPINION_BUDGET_KEY = "triage-opinion"
+TRIAGE_INPUT_FILE = "triage-input.json"   # the one in/ file every meeting session reads
+TRIAGE_SEATS = ("product-owner", "tech-lead", "qa")   # the opinion seats (QT2); "security" joins for a security follow-up
+TRIAGE_SECURITY_SEAT = "security"
+TRIAGE_SEAT_MODEL_EFFORT = ("sonnet", "medium")       # an opinion seat; the leader decides on MODEL_EFFORT["leader"]
+TRIAGE_LEADER_FORMAT_TRIES = 2     # leader answers the engine refuses this many times → the meeting fails (the queue stays)
+TRIAGE_SESSION_WALL_CLOCK_S = 1800 # one meeting session (a judge reading one input file)
 FOLLOWUPS_DRY_RUN_FILE = "followups-dry-run.jsonl"   # <records>/…/<N>/ — what a dry run would have written
 SECURITY_FINDINGS_FILE = "security-findings.md"      # <records>/…/<N>/ — public repositories (E21)
 TOTAL_ATTEMPTS_PER_STEP = 4        # absolute attempt cap = steps of the procedure × this (P3-Z,
@@ -206,6 +227,7 @@ STAGE3_SESSION_MAX_BUDGET_USD = dict(SESSION_MAX_BUDGET_USD, **{
     "i18n": 8.0,
     "performance": 8.0,
     "infra": 8.0,
+    TRIAGE_OPINION_BUDGET_KEY: 1.0,    # 1.2.0 TR3: one opinion seat of the triage meeting (triage.md §2.5)
 })
 
 
@@ -332,6 +354,14 @@ SPRINT_PLAN_HASH_LEN = 12                   # 0.98.7 sprint_dag.py --mode hash
 NEEDS_HUMAN_LABEL_NAME = "needs-human"      # H9: LABEL_PREFIX + name; never a stage label (set_stage_label keeps it)
 EPIC_LABEL_NAME = "children"                # H3: LABEL_PREFIX + name on a member → unsupported-epic
 CHILD_LABEL_NAME = "child"                  # readiness T1 P3: LABEL_PREFIX + name = a child of an epic (runs alone)
+EPIC_ROSTER_MARKER = "<!-- guild:children:output -->"  # 1.1.0 E2: the parent's roster comment (0.98.7) — shown, not an input
+EPIC_STACK_MAX_DEPTH = 3                    # 1.1.0 E2: PRs in one stack of an epic's children (0.98.7 squash-sync cap 3)
+EPIC_HASH_LEN = 12                          # 1.1.0 E2: epicgraph.children_hash
+EPIC_SUPPLEMENTS_MAX = 5                    # 1.1.0 E5 (Q2): supplement children one integration gap makes at most
+EPIC_INTEGRATION_MAX_USD = 10.0             # 1.1.0 E5: spent before a session of the integration check (epic.md §4.7: $1–3)
+EPIC_INTEGRATION_MODEL_EFFORT = ("sonnet", "high")   # 1.1.0 E5: the tech-lead review; the verdict is MODEL_EFFORT["leader"]
+EPIC_FILE = "epic.json"                     # 1.1.0 E4: records/<o>/<r>/<parent>/ — the epic supervisor's record
+EPIC_LOG_FILE = "epic-log.jsonl"            # 1.1.0 E4: its log (schema epic-log-line; log.jsonl is the driver's)
 DONE_LABEL_NAME = "done"                    # readiness T1 R4-12: LABEL_PREFIX + name = finished by an earlier run
 REF_RANGE_MAX = 20                          # H20: `#a~#b` is expanded when a < b and b - a <= this
 ENGINE_SETTINGS = ".claude/guild/config.json"     # H13: the engine's only (schemas/repo-config)

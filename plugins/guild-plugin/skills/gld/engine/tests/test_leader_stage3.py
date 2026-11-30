@@ -182,6 +182,33 @@ class PlanNarrowing(unittest.TestCase):
         self.assertEqual(al.answers, ["rerun", "close-as-decided", "escalate"])
         self.assertEqual(al.narrowed, [("template-unusable", ("plan",))])
 
+    def test_tests_only_takes_the_frozen_templates_out(self):                     # 1.2.0 C1
+        frozen = [dict(t, steps=t["steps"][:-2] + ["verification-frozen"] + t["steps"][-2:])
+                  if t["name"] in ("refactor", "refactor-net") else t for t in ALL_TEMPLATES]
+        an = {"type": "refactor", "safety_net": "none", "changes": "tests-only"}
+        self.assertEqual(leader._row_templates(an, frozen), [])
+        self.assertEqual(leader._row_templates(an, ALL_TEMPLATES)[0]["name"], "refactor")   # nothing frozen there
+        self.assertEqual(leader._row_templates(dict(an, safety_net="only"), frozen)[0]["name"], "safety-net")
+        self.assertEqual(leader._row_templates(dict(an, changes="mixed"), frozen)[0]["name"], "refactor")
+        al = self.allowed("refactor", templates=frozen, changes="tests-only")
+        self.assertNotIn("plan", al.answers)
+        self.assertEqual(al.narrowed, [("tests-only-frozen", ("plan",))])
+        self.assertIn("plan", al.human_answers)                                   # a human may still plan it
+        self.assertEqual(self.allowed("refactor", "with-refactor", templates=frozen, changes="tests-only").narrowed,
+                         [("tests-only-frozen", ("plan",))])
+        self.assertIn("plan", self.allowed("refactor", "only", templates=frozen, changes="tests-only").answers)
+        self.assertIn("plan", self.allowed("refactor", templates=frozen, changes=None).answers)   # earlier analysis
+        self.assertIn("plan", self.allowed("feature", templates=frozen, changes="tests-only").answers)
+        self.assertEqual(self.allowed("refactor", templates=[FEATURE], changes="tests-only").narrowed,
+                         [("template-unusable", ("plan",))])                     # not the frozen rule's doing
+        # trunk (× 1.0.4 templates_note): a template taken out for tests-only is not called unusable
+        note = leader.templates_note(an, [], [], None)
+        self.assertEqual(len(note), 1)
+        self.assertIn("changes: tests-only", note[0])
+        self.assertNotIn("cannot run", note[0])
+        note = leader.templates_note(an, [], [{"name": "refactor", "reasons": ["no test command"]}], None)
+        self.assertIn("cannot run in this repository: no test command", note[0])
+
     def test_origin_template(self):                                               # L22 in stage 3
         self.assertIn("plan", self.allowed("bug", origin="bug").answers)
         al = self.allowed("feature", origin="bug")       # the type changed under a running template
@@ -302,6 +329,17 @@ class PlanGate(Stage3Case):
                          {"catalog_adds": 0, "catalog_adds_max": 3, "followups": 0, "followups_max": 5})
         for k in ("defer", "removal", "add_limit", "pr_review"):
             self.assertIsNone(inp[k])
+
+    def test_input_carries_changes_only_when_the_analysis_has_it(self):          # 1.2.0 C1
+        w = plan_world(self.tmp)
+        self.assertNotIn("changes", self.build(plan_request(w))[0]["plan_gate"]["analysis"])
+        w = World3(self.subdir(), procedure=TL.START,
+                   analysis=analysis_text().replace("safety_net: none\n", "safety_net: none\nchanges: tests-only\n"))
+        w.done_upto("ac-format")
+        w.set("plan", "running", attempts=0)
+        inp, _ = self.build(plan_request(w))
+        self.assertEqual(inp["plan_gate"]["analysis"]["changes"], "tests-only")
+        schema.validate(inp, "leader-input")
 
     def test_schema(self):                                                        # TM6: allow-list values only
         w = plan_world(self.tmp)
@@ -761,6 +799,25 @@ class Dispositions(Stage3Case):
         self.assertEqual(set(chk(disc("D1", "duplicate", None, 5))), {F.ANSWER_SCHEMA.value})   # not a candidate
         self.assertEqual(self.check(r, dg(discoveries=[disc("D1", "ignore")])), [F.DISCOVERIES_NOT_COVERING.value])
 
+    def test_same_as(self):                                                       # C4 (B3-O3)
+        w = dg_world(self.tmp)
+        r = self.six(w)
+        self.assertEqual(self.props(r)["same_as"]["enum"], ["D1", "D2", "D3", "D4", "D5", "D6", None])
+
+        def chk(*same):
+            rows = [disc(f"D{n}", "ignore") for n in range(1, 7)]
+            rows[0] = disc("D1", "followup", "t1")
+            for i, t, *how in same:
+                rows[i - 1] = dict(rows[i - 1], same_as=t, **({"disposition": how[0]} if how else {}))
+            return self.check(r, dg(discoveries=rows))
+        self.assertEqual(chk(), [], "no same_as at all — an older answer")
+        self.assertEqual(chk((3, "D1"), (4, "D1"), (5, None)), [])
+        self.assertEqual(chk((3, "D3")), [F.SAME_AS_INVALID.value], "itself")
+        self.assertIn(F.SAME_AS_INVALID.value, chk((3, "D1", "followup")), "a grouped one is ignore")
+        self.assertEqual(chk((3, "D2")), [F.SAME_AS_INVALID.value], "the representative is ignore")
+        self.assertEqual(chk((3, "D1"), (4, "D3")), [F.SAME_AS_INVALID.value], "a chain")
+        self.assertEqual(set(chk((3, "D9"))), {F.ANSWER_SCHEMA.value}, "not a discovery of this call")
+
     def six(self, w):
         w.write_role("test-cases", 1, TL.work_result(outputs=[f"{SPECS}/test-cases.md"], discoveries=[
             dict(D2, where=f"lib/{n}.dart") for n in range(2, 7)]))
@@ -1102,6 +1159,7 @@ class Stage3Table(Stage3Case):
         two = disc("D2", "ignore")
         for over in ({"included_fixes": []}, {"included_fixes": [{"id": "F1", "verdict": "out-of-scope"}]},
                      {"discoveries": [disc("D1", "followup"), two]}, {"discoveries": [disc("D1", "duplicate"), two]},
+                     {"discoveries": [disc("D1", "ignore"), dict(two, same_as="D2")]},                     # C4
                      {"ac_verdicts": [{"ac": 1, "status": "met", "evidence": "e", "why_not_automated": None},
                                       {"ac": 2, "status": "manual", "evidence": "e", "why_not_automated": " "}]},
                      {"summary": []}):

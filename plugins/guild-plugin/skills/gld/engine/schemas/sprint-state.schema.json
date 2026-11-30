@@ -293,6 +293,10 @@
               "unsupported-epic",
               "open-closing-pr",
               "done-unconfirmed",
+              "epic-waiting",
+              "epic-no-children",
+              "epic-unreadable",
+              "integration-gap",
               null
             ],
             "description": "outcome stopped / refused: the engine's code."

@@ -6,6 +6,8 @@
     python3 -I <plugin>/skills/gld/engine/engine.py status --repo owner/name --issue N [--json] [--wait SECONDS]
     python3 -I <plugin>/skills/gld/engine/engine.py owned  --repo owner/name --issue N [--json]     (readiness T1 P5)
     python3 -I <plugin>/skills/gld/engine/engine.py taken  --repo owner/name [--json]               (readiness T1 P7)
+    python3 -I <plugin>/skills/gld/engine/engine.py rollback --repo owner/name --issue N [--apply] [--keep-remote] [--delete-remote] [--close-followups] [--json]   (1.2.0 RB1)
+    python3 -I <plugin>/skills/gld/engine/engine.py rollback --repo owner/name --issue N --mark-reverted PR [--json]
     python3 -I <plugin>/skills/gld/engine/engine.py canary [--role-class work|judge] [--srt-only|--no-srt] [--config FILE] [--model M] [--effort E] [--max-usd X] [--budget-probe] [--json]
 
 `dev`/`resume` detach (lifecycle.spawn_detached) unless --foreground, print the engine
@@ -75,6 +77,11 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
     engine.py records prune --repo O/N --tracker T [--issue N …] [--apply] [--json]   retro: finished members' records
     engine.py records stale [--days 90] [--json]          status: Issue records untouched for --days
     engine.py records stale --apply --pick O/N#M …        status: remove the ones a human picked (checked again)
+    engine.py records digest --repo O/N [--since YYYY-MM-DD] [--issue N …] [--kind K] [--json]   1.2.0 EV3: the
+                                                          summary ledger (text: the last 30 days unless --since;
+                                                          --json: the lines + this repository's incidents)
+    engine.py records digest --repo O/N --backfill [--json]   one line per finished / stopped state.json it lacks
+    engine.py records digest --repo O/N --prune-older-than DAYS [--apply] [--json]   retro: drop lines older than DAYS
 
 `sprint run` detaches like dev (supervisor.log / supervisor.rc in the sprint's records; under `caffeinate -i`
 with a window); `--foreground` is the supervisor itself. Exit: 0 finished / detached, 3 another supervisor of the
@@ -93,10 +100,12 @@ import subprocess
 import sys
 import time
 
-from . import (basecheck, canary, canaryrun, channel as channelmod, codes, defaults, driver, features as featuresmod,
-               fsafe, github, gitops,
-               incidents, initconfig, initharness, lifecycle, paths as pathsmod, repoconfig, retention, sprint as sprintmod,
-               sprintdag, sprinttracker, store, testchange)
+from . import (basecheck, canary, canaryrun, channel as channelmod, codes, defaults, digest as digestmod, driver,
+               epic as epicmod, epicgraph,
+               features as featuresmod, fsafe, github, gitops,
+               incidents, initconfig, initharness, lifecycle, paths as pathsmod, repoconfig, retention,
+               rollback as rollbackmod, sprint as sprintmod,
+               sprintdag, sprinttracker, store, testchange, triage as triagemod)
 
 EXIT_OK = driver.EXIT_OK
 EXIT_USAGE = driver.EXIT_USAGE
@@ -160,6 +169,9 @@ def build_parser():
     d.add_argument("--base-branch", help=argparse.SUPPRESS)
     d.add_argument("--draft", action="store_true", help=argparse.SUPPRESS)
     d.add_argument("--sprint", type=_issue_number, help=argparse.SUPPRESS)
+    d.add_argument("--epic", type=_issue_number, help=argparse.SUPPRESS)          # 1.1.0 E4: the epic supervisor's child
+    d.add_argument("--epic-run", type=_issue_number, help=argparse.SUPPRESS)      # 1.1.0 E6: a sprint runs this epic
+    d.add_argument("--until", type=float, help=argparse.SUPPRESS)                 # 1.1.0 E6: no new child after it
 
     r = sub.add_parser("resume", help="answer a stop and continue")
     common(r)
@@ -181,6 +193,7 @@ def build_parser():
     r.add_argument("--foreground", action="store_true")
     r.add_argument("--note-from-records", action="store_true", help=argparse.SUPPRESS)
     r.add_argument("--sprint", type=_issue_number, help=argparse.SUPPRESS)     # stage 4 (D6): the sprint seat
+    r.add_argument("--epic", type=_issue_number, help=argparse.SUPPRESS)       # 1.1.0 E4: the epic supervisor's seat
 
     s = sub.add_parser("status", help="state + log + attempts of an Issue")
     common(s)
@@ -188,14 +201,42 @@ def build_parser():
     s.add_argument("--wait", type=float, default=0.0, help="wait up to SECONDS for the engine to finish")
 
     tk = sub.add_parser("taken", help="readiness T1 P7: the Issues an open pull request closes (any branch) or whose "
-                                      "gld/N is on the remote — read only, for sprint plan")
+                                      "gld/N is on the remote, and the default branch's feature switches (1.1.0 E1) "
+                                      "— read only, for sprint plan")
     tk.add_argument("--repo", required=True, type=_repo, help="owner/name")
     tk.add_argument("--json", action="store_true")
+
+    ep = sub.add_parser("epic", help="1.1.0: an epic's children — check (read only: order, dependencies, what starts now)")
+    ep.add_argument("action", choices=("check",))
+    common(ep)
+    ep.add_argument("--json", action="store_true")
+
+    tr = sub.add_parser("triage", allow_abbrev=False,
+                        help="1.2.0: the triage meeting of the engine's waiting follow-up Issues (features.triage) — "
+                             "--facts-only builds its input and holds no meeting (read only, no session)")
+    tr.add_argument("--repo", required=True, type=_repo, help="owner/name")
+    tr.add_argument("--facts-only", action="store_true", help="print the meeting input only (no session, no write)")
+    tr.add_argument("--dry-run", action="store_true",
+                    help="hold the meeting (PAID sessions) but write nothing to GitHub — the decisions are recorded")
+    tr.add_argument("--json", action="store_true")
 
     o = sub.add_parser("owned", help="readiness T1 P5: is the Issue the engine's? (records here, gld/N on the remote, "
                                      "an engine summary comment) — read only; exit 0 no, 4 yes or unknown")
     common(o)
     o.add_argument("--json", action="store_true")
+
+    rb = sub.add_parser("rollback", help="1.2.0 RB1: undo an engine Issue that is not merged (dry run unless "
+                                         "--apply); exit 0, 3 locked, 4 refused / stopped")
+    common(rb)
+    rb.add_argument("--apply", action="store_true", help="do it (without it: say what each step would do)")
+    rb.add_argument("--keep-remote", action="store_true", help="leave gld/N on GitHub when a human pushed to it")
+    rb.add_argument("--delete-remote", action="store_true",
+                    help="delete gld/N on GitHub even when no pull request keeps its commits (kept by default)")
+    rb.add_argument("--close-followups", action="store_true",
+                    help="close (not planned) the follow-up Issues no human touched and no triage meeting decided")
+    rb.add_argument("--mark-reverted", type=_issue_number, metavar="PR",
+                    help="the merged engine PR was reverted by this PR: one digest line, nothing else")
+    rb.add_argument("--json", action="store_true")
 
     c = sub.add_parser("canary", help="boundary canary (P4) — the role canary is a PAID call")
     c.add_argument("--repo", type=_repo)
@@ -236,6 +277,17 @@ def _retention_parsers(sub):
     x.add_argument("--days", type=int, default=retention.STALE_DAYS)
     x.add_argument("--apply", action="store_true", help="remove the --pick ones (checked again first)")
     x.add_argument("--pick", action="append", metavar="OWNER/REPO#N", default=[])
+    x.add_argument("--json", action="store_true")
+    x = rec.add_parser("digest", allow_abbrev=False, help="1.2.0 EV3: the repository's summary ledger (read-only "
+                                                          "unless --backfill / --prune-older-than --apply)")
+    x.add_argument("--repo", required=True, type=_repo, help="owner/name")
+    x.add_argument("--since", metavar="YYYY-MM-DD", help="lines from this day (text default: the last 30 days)")
+    x.add_argument("--issue", action="append", type=_issue_number, help="only these Issues (one each)")
+    x.add_argument("--kind", choices=digestmod.KINDS)
+    x.add_argument("--backfill", action="store_true", help="add the line of every finished / stopped state.json the "
+                                                           "ledger lacks (runs before 1.2.0)")
+    x.add_argument("--prune-older-than", type=int, metavar="DAYS", help="drop lines older than DAYS (with --apply)")
+    x.add_argument("--apply", action="store_true")
     x.add_argument("--json", action="store_true")
 
 
@@ -326,7 +378,13 @@ def status_report(paths, stage=None):
            "requests": [], "irreversible": None, "raised": [], "included_fixes": [], "followups": [],
            "security_findings": None, "notices": _notices(log),
            "exists": state is not None,   # readiness T1 P5: this machine has engine records (a state.json) of the Issue
-           "features": None}
+           "features": None, "epic": None}
+    try:
+        out["epic"] = epicmod.status_object(paths.engine_home, paths.repo, paths.issue)     # 1.1.0 E8: a parent
+    except (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath) as e:
+        out["epic"] = {"problem": f"{type(e).__name__}: {e}"[:300]}
+    if out["epic"] is not None:
+        out["exists"] = True
     if state is None:
         return out
     out["features"] = _base_features(state)
@@ -437,7 +495,15 @@ def _format_status(rep):
         lines.append(f"- notice: {n['note']}")
     if rep.get("features") and not featuresmod.is_default(rep["features"]):
         lines.append(f"- features: {featuresmod.describe(rep['features'])}")
-    if rep["state"] is None:
+    ep = rep.get("epic")
+    if ep is not None:                                   # 1.1.0 E8: an epic parent (epic.json)
+        if ep.get("problem"):
+            lines.append(f"- epic.json unreadable: {ep['problem']}")
+        else:
+            lines += ["- " + line if i == 0 else line for i, line in enumerate(epicmod.status_text(ep).rstrip("\n").split("\n"))]
+    if rep["state"] is None and ep is not None:
+        pass
+    elif rep["state"] is None:
         lines.append("- no engine state (not started)")
         refused = [e for e in rep["last_events"] if (e.get("data") or {}).get("refused")]
         if refused:
@@ -475,7 +541,7 @@ def _format_status(rep):
                              + (f" ${c['cost_usd']:.2f}" if isinstance(c.get("cost_usd"), (int, float)) else ""))
         lines += _stage3_lines(rep)
         t = rep["totals"] or {}
-        lines.append(f"- attempts {t.get('attempts', 0)}, cost ${t.get('cost_usd', 0.0):.2f}, "
+        lines.append(f"- attempts {t.get('attempts', 0)}, cost ${t.get('cost_usd', 0.0):.2f}{github.cost_split_text(t)}, "
                      f"warnings {t.get('warnings', 0)}")
         for s in rep["steps"]:
             lines.append(f"  {s['id']:<16} {s['status']:<12} attempt {s['latest_attempt'] or '—'}"
@@ -512,6 +578,7 @@ def owned_report(paths, gh):
         records = os.path.lexists(paths.state) and store.load_state(paths) is not None
     except (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath):
         records = True                                   # a broken state.json is still the engine's
+    records = records or epicmod.has_record(paths.engine_home, paths.repo, paths.issue)     # 1.1.0 E8: an epic
     rep = {"repo": paths.repo, "issue": paths.issue, "owned": None, "records": records, "remote_branch": None,
            "open_pr": None, "summary_comment": None, "problem": None}
     try:
@@ -521,7 +588,7 @@ def owned_report(paths, gh):
         if not isinstance(rows, list):
             raise github.GhError("comments: not a list")
         ids = [c.get("id") for c in rows if isinstance(c, dict)
-               and (c.get("body") or "").split("\n", 1)[0].strip() == github.SUMMARY_MARKER]
+               and (c.get("body") or "").split("\n", 1)[0].strip() in (github.SUMMARY_MARKER, epicmod.SUMMARY_MARKER)]
         rep["summary_comment"] = min(ids) if ids else None
     except github.GhError as e:
         rep["problem"] = str(e)[:300]
@@ -550,20 +617,101 @@ def _owned(args, environ, out, units=None):
     return EXIT_OK if rep["owned"] is False else EXIT_REFUSED
 
 
+# --- 1.2.0 RB1: rollback ------------------------------------------------------------------------------------------------
+
+def _rollback(args, environ, out, units=None):
+    home = pathsmod.engine_home(environ)
+    if args.mark_reverted is not None:
+        if args.apply or args.keep_remote or args.delete_remote or args.close_followups:
+            out.write("refused: --mark-reverted takes no --apply / --keep-remote / --delete-remote / "
+                      "--close-followups\n")
+            return EXIT_REFUSED
+        wrote = rollbackmod.mark_reverted(home, args.repo, args.issue, args.mark_reverted)
+        rep = {"repo": args.repo, "issue": args.issue, "revert_pr": args.mark_reverted, "recorded": wrote}
+        out.write(json.dumps(rep, indent=2) + "\n" if args.json else
+                  f"#{args.issue}: reverted by PR #{args.mark_reverted} — "
+                  + ("recorded in the digest\n" if wrote else "the digest had it already\n"))
+        return EXIT_OK
+    if args.keep_remote and args.delete_remote:
+        out.write("refused: --keep-remote and --delete-remote say opposite things — pick one\n")
+        return EXIT_REFUSED
+    gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
+    rc, rep = rollbackmod.Rollback(home, args.repo, args.issue, gh, environ=environ, keep_remote=args.keep_remote,
+                                   delete_remote=args.delete_remote,
+                                   close_followups=args.close_followups).run(apply=args.apply)
+    if args.json:
+        out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n")
+        return rc
+    out.write(_rollback_text(rep))
+    return rc
+
+
+def _rollback_text(rep):
+    head = f"rollback {rep['repo']}#{rep['issue']}"
+    if rep["case"] != rollbackmod.CASE_UNDO or not rep["steps"]:
+        return f"{head}: refused ({rep['case']}): {rep['problem']}\n"
+    lines = [head + (" — applied" if rep["applied"] else " — dry run (nothing changed; --apply does it)")]
+    for s in rep["steps"]:
+        lines.append(f"  {s['step']}: {s['status']} — {s['detail']}")
+    for f in rep["followups"]:
+        if f["action"] != "listed":
+            lines.append(f"    follow-up #{f['number']}: {f['action']}" + (f" ({f['why']})" if f["why"] else ""))
+    for w in rep["warnings"]:
+        lines.append(f"  warning: {w}")
+    if rep["stopped_at"]:
+        lines.append(f"stopped at {rep['stopped_at']} — what is above it is done; run it again after fixing that")
+    elif rep["applied"]:
+        lines.append(f"rolled back — /gld dev {rep['issue']} starts over")
+    return "\n".join(lines) + "\n"
+
+
+def _default_branch_features(gh):
+    """1.1.0 E1: the feature switches (features.state) of the engine settings committed on the default branch — what a
+    run starting now reads (sprint plan asks `features.epics`, epic.md §4.2). No settings file → the defaults; GitHub
+    not answering or a file that is not a JSON object → None (the plan reads None as every switch off)."""
+    try:
+        text = github.default_branch_file(gh, repoconfig.CONFIG_PATH)
+    except github.GhError:
+        return None
+    return featuresmod.state(None) if text is None else featuresmod.from_text(text)
+
+
+def _epic(args, environ, out, units=None):
+    """`engine.py epic check` (1.1.0 E8, epic.md §4.14): the children of epic `--issue`, their order, the sibling /
+    outside dependencies, what a run would start now and on which base, why the rest waits — GitHub and this
+    machine's records read only (no write, no session). Exit 0; 4 when GitHub does not answer or the dependencies
+    have a cycle."""
+    u = units or driver.Units()
+    gh = u.make_gh(args.repo, environ, _plugin_root())
+    try:
+        default = sprinttracker.default_branch(gh)
+        rep = epicmod.look(gh, u.epic or epicmod.default_units(None), pathsmod.engine_home(environ), args.repo,
+                           args.issue, default)
+    except (github.GhError, epicgraph.EpicGraphError) as e:
+        out.write(f"refused: {e}\n")
+        return EXIT_REFUSED
+    out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n" if args.json else epicmod.check_text(rep))
+    return EXIT_OK
+
+
 def _taken(args, environ, out, units=None):
-    """`engine.py taken`: {closing_prs: {N: [{number, head, via}]}, engine_branches: [N]}. Exit 0; 4 when GitHub
-    does not answer (sprint plan then decides nothing from it)."""
+    """`engine.py taken`: {closing_prs: {N: [{number, head, via}]}, engine_branches: [N], features: features.state of
+    the default branch's settings or null}. Exit 0; 4 when GitHub does not answer the first two (sprint plan then
+    decides nothing from it) — the switches not read are null, no refusal."""
     gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
     try:
         closing, branches = github.open_closing_map(gh), sprinttracker.engine_branches(gh)
     except github.GhError as e:
         out.write(f"refused: cannot tell which Issues are taken: {e}\n")
         return EXIT_REFUSED
+    feats = _default_branch_features(gh)
     if args.json:
         out.write(json.dumps({"closing_prs": {str(n): v for n, v in sorted(closing.items())},
-                              "engine_branches": branches}, ensure_ascii=False, indent=2) + "\n")
+                              "engine_branches": branches, "features": feats}, ensure_ascii=False, indent=2) + "\n")
         return EXIT_OK
     taken = sorted(set(closing) | set(branches))
+    out.write("features (default branch settings): "
+              + (featuresmod.describe(feats) if feats else "not read — every switch counts as off") + "\n")
     out.write(f"taken Issues of {args.repo}: {len(taken)}\n")
     for n in taken:
         what = []
@@ -572,6 +720,99 @@ def _taken(args, environ, out, units=None):
         if n in branches:
             what.append(f"{driver.BRANCH_PREFIX}{n} on the remote")
         out.write(f"  #{n}: {' · '.join(what)}\n")
+    return EXIT_OK
+
+
+# --- 1.2.0 triage (readiness/v110/triage.md) -----------------------------------------------------------------------
+
+def _triage_facts_text(inp, feats):
+    out = ["features (default branch settings): "
+           + (featuresmod.describe(feats) if feats else "not read — every switch counts as off"),
+           f"triage queue of {inp['repo']}: {len(inp['candidates'])} engine follow-up(s) waiting"]
+    for c in inp["candidates"]:
+        d, o = c["discovery"], c["origin"]
+        pr = f" (PR #{o['pr']} {o['pr_state'] or 'state unknown'})" if o["pr"] else ""
+        out.append(f"  #{c['number']} {c['title']} — from #{o['issue']}{pr} · {d['kind'] or '?'} · {d['where'] or '?'}")
+        hits = inp["clues"]["search"].get(str(c["number"]))
+        shown = "not answered" if hits is None else (", ".join(f"#{h['number']} ({h['state']})" for h in hits)
+                                                     or "no hit")
+        out.append("    search: " + shown)
+    sk = inp["skipped"]
+    if sk["not_engine"]:
+        out.append("  not the engine's (no marker — never in a meeting): " + ", ".join(f"#{n}" for n in sk["not_engine"]))
+    if sk["over_limit"]:
+        out.append("  over this meeting's limit (next meeting): " + ", ".join(f"#{n}" for n in sk["over_limit"]))
+    out.append(f"pairs to look at: {len(inp['clues']['pairs'])}")
+    out += [f"  #{p['a']} · #{p['b']}: {'; '.join(p['why'])}" for p in inp["clues"]["pairs"]]
+    out.append(f"open follow-ups shown as clues: {len(inp['clues']['open_followups'])}")
+    a = inp["allowed"]
+    out.append("allowed: " + ", ".join(a["decisions"]) + "".join(f" (no {d}: {why})" for d, why in a["narrowed"]))
+    return "\n".join(out) + "\n"
+
+
+def _triage_report_text(rep, dry):
+    if rep["failure"]:
+        where = f"meeting {rep['meeting']} " if rep["meeting"] else ""
+        return (f"triage {where}not held: {rep['failure']['code']} — {rep['failure']['detail']} "
+                "(the follow-ups keep waiting)\n")
+    if rep["meeting"] is None:
+        return "triage: nothing waiting\n"
+    out = [f"triage meeting {rep['meeting']} held{' (dry run — nothing written to GitHub)' if dry else ''}: "
+           f"{len(rep['applied'])} decision(s), ${rep['cost_usd']:.2f}"]
+    for r in rep["applied"]:
+        out.append(f"  #{r['number']}: {r['decision']} ({r['priority']}) — {r['status']}"
+                   + (f": {r['error']}" if r["error"] else ""))
+    for p in rep["prs"]:
+        out.append(f"  PR #{p['number']}: {p['status']}")
+    return "\n".join(out) + "\n"
+
+
+def _triage_meeting(args, environ, out, units, gh):
+    """`engine.py triage` without --facts-only (TR4): the switch and the settings of the default branch, then one
+    meeting (triage.run). Exit 0 held or nothing waiting · 4 switched off, settings unreadable, meeting not held · 3
+    another meeting holds the lock."""
+    try:
+        text = github.default_branch_file(gh, repoconfig.CONFIG_PATH)
+        raw = json.loads(text) if text is not None else None
+    except (github.GhError, ValueError) as e:
+        out.write(f"refused: cannot read the engine settings of the default branch: {e}\n")
+        return EXIT_REFUSED
+    if not featuresmod.enabled(raw, "triage"):
+        out.write(f"refused: switched off — {featuresmod.off_reason(raw, 'triage')}\n")
+        return EXIT_REFUSED
+    cfg = repoconfig.RepoConfig(raw)
+    dry = bool(args.dry_run or cfg.followups_dry_run())
+    tp = pathsmod.TriagePaths(pathsmod.engine_home(environ), args.repo)
+    factory = getattr(units, "triage_seats", None) or (lambda t, k: triagemod.SessionSeats(
+        t, k, environ=environ, plugin_root=_plugin_root(), config_raw=cfg.raw))
+    say = (lambda line: None) if args.json else (lambda line: out.write(line + "\n"))
+    rep = triagemod.run(gh, tp, trigger=triagemod.MANUAL, dry_run=dry, seats_factory=factory, say=say)
+    if args.json:
+        out.write(json.dumps(dict(rep, dry_run=dry), ensure_ascii=False, indent=2) + "\n")
+    else:
+        out.write(_triage_report_text(rep, dry))
+    if rep["failure"] and rep["failure"]["code"] == "lock-busy":
+        return EXIT_LOCKED
+    return EXIT_REFUSED if rep["failure"] else EXIT_OK
+
+
+def _triage(args, environ, out, units=None):
+    """`engine.py triage`: --facts-only reads the queue and the clues and prints the meeting input — no session, no
+    GitHub write, whatever the switch says (the switch is shown); otherwise one meeting (_triage_meeting)."""
+    units = units or driver.Units()
+    gh = units.make_gh(args.repo, environ, _plugin_root())
+    if not args.facts_only:
+        return _triage_meeting(args, environ, out, units, gh)
+    feats = _default_branch_features(gh)
+    try:
+        inp = triagemod.collect(gh, trigger=triagemod.MANUAL)
+    except github.GhError as e:
+        out.write(f"refused: cannot read the triage queue: {e}\n")
+        return EXIT_REFUSED
+    if args.json:
+        out.write(json.dumps({"features": feats, "input": inp}, ensure_ascii=False, indent=2) + "\n")
+    else:
+        out.write(_triage_facts_text(inp, feats))
     return EXIT_OK
 
 
@@ -603,8 +844,8 @@ def _mode_problem(args, stage):
         return "--pr-review and --dismiss exist from stage 3"
     if args.pr_review and args.dismiss:
         return "--pr-review and --dismiss are two different resumes"
-    if args.allow_test_change or args.sprint:
-        return "--pr-review / --dismiss take no --allow-test-change or --sprint"
+    if args.allow_test_change or args.sprint or args.epic:
+        return "--pr-review / --dismiss take no --allow-test-change, --sprint or --epic"
     if args.answer or args.step or args.close_reason or args.template or args.note_file or args.reason:
         return "--pr-review / --dismiss take no answer, step, note or reason code"
     if args.dismiss and not (args.reason_file or args.note_from_records):
@@ -614,11 +855,12 @@ def _mode_problem(args, stage):
 
 def _stage4_problem(args, stage, note):
     """Stage 4: --allow-test-change (H21) and --sprint (D6) of a resume. None when the arguments fit together."""
-    if args.sprint:
+    if args.sprint or args.epic:
+        flag = "--sprint" if args.sprint else "--epic"
         if stage < codes.STAGE4:
-            return "--sprint exists from stage 4"
+            return f"{flag} exists from stage 4"
         if not args.foreground or args.answer != codes.LeaderAnswer.RERUN.value or args.step or args.allow_test_change:
-            return "--sprint goes with --foreground --answer rerun and nothing else"
+            return f"{flag} goes with --foreground --answer rerun and nothing else"
     if args.allow_test_change:
         if stage < codes.STAGE4:
             return "--allow-test-change exists from stage 4"
@@ -651,6 +893,8 @@ def _check_resume(args, paths, out, stage=None):
         out.write(f"refused: {e}\n")
         return EXIT_REFUSED
     if state is None:
+        if epicmod.has_record(paths.engine_home, paths.repo, paths.issue) and not _pr_mode(args):
+            return _check_epic_resume(args, paths, out)
         out.write("refused: there is no engine state for this Issue (run dev first)\n")
         return EXIT_REFUSED
     if _pr_mode(args):
@@ -688,6 +932,31 @@ def _check_resume(args, paths, out, stage=None):
     return None
 
 
+def _check_epic_resume(args, paths, out):
+    """1.1.0 E4: a resume of an epic parent (epic.json, no state.json). Without an answer the children are looked at
+    again; an answer must fit the epic's stop (codes.EPIC_ALLOWED_ANSWERS)."""
+    try:
+        rec = store.load_epic(paths)
+    except (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath) as e:
+        out.write(f"refused: epic.json: {e}\n")
+        return EXIT_REFUSED
+    stop = (rec or {}).get("stop")
+    if args.step or args.close_reason or args.template or args.allow_test_change or args.reason:
+        out.write("refused: an epic's answer takes no --step, --reason, --close-reason, --template or "
+                  "--allow-test-change\n")
+        return EXIT_REFUSED
+    if not args.answer:
+        return None
+    if not stop:
+        out.write(f"refused: epic #{paths.issue} is not stopped — nothing to answer\n")
+        return EXIT_REFUSED
+    allowed = epicmod.allowed_answers(stop)
+    if args.answer not in allowed:
+        out.write(f"refused: answer {args.answer!r} is not allowed for {stop['reason']}; allowed: {', '.join(allowed)}\n")
+        return EXIT_REFUSED
+    return None
+
+
 def _detach(paths, argv_tail, environ, out):
     root = store._root(paths)
     fsafe.make_dirs(paths.issue_dir, root=root)
@@ -708,6 +977,13 @@ def _dev(args, environ, out, units=None, stage=None):
     tail += ["--checkout", checkout]
     stage = defaults.ENGINE_STAGE if stage is None else stage
     start = _start_options(args)
+    epic_run = None
+    if args.epic_run is not None or args.until is not None:
+        if args.epic_run is None or start is not None or not args.foreground or \
+                args.mode != codes.RunMode.UNATTENDED.value:
+            out.write("refused: --epic-run [--until] goes with --foreground --mode unattended and no start input\n")
+            return EXIT_REFUSED
+        epic_run = {"sprint": args.epic_run, "until": args.until}
     if start is not None:
         problem = start.problem(args.mode, stage) or (
             None if args.foreground else "a sprint member runs in the foreground (the supervisor starts it)")
@@ -717,14 +993,16 @@ def _dev(args, environ, out, units=None, stage=None):
     if not args.foreground:
         return _detach(paths, tail, environ, out)
     return driver.run_issue(args.repo, args.issue, args.mode, _plugin_root(), environ, checkout=checkout,
-                            units=units, out=out, stage=stage, **({"start": start} if start is not None else {}))
+                            units=units, out=out, stage=stage, **({"start": start} if start is not None else {}),
+                            **({"epic_run": epic_run} if epic_run is not None else {}))
 
 
 def _start_options(args):
     """driver.StartOptions of the hidden sprint arguments, or None when none was given."""
-    if args.base_sha is None and args.base_branch is None and not args.draft and args.sprint is None:
+    if args.base_sha is None and args.base_branch is None and not args.draft and args.sprint is None \
+            and args.epic is None:
         return None
-    return driver.StartOptions(args.base_sha, args.base_branch, args.draft, args.sprint)
+    return driver.StartOptions(args.base_sha, args.base_branch, args.draft, args.sprint, args.epic)
 
 
 def _resume(args, environ, out, units=None, stage=None):
@@ -791,6 +1069,8 @@ def _resume(args, environ, out, units=None, stage=None):
             answer["allow_test_change"] = list(args.allow_test_change)
         if args.sprint:
             answer["sprint"] = args.sprint
+        if args.epic:
+            answer["epic"] = args.epic
     elif args.pr_review:
         answer = {"pr_review": True}
     elif args.dismiss:
@@ -1013,8 +1293,70 @@ def _member_pr_facts(gh):
     return facts
 
 
+DIGEST_TEXT_DAYS = 30
+
+
+def _records_digest(args, home, out):
+    """1.2.0 EV3 (readiness/v110/evolve-monitoring.md §4.2): read the ledger (no network), or --backfill /
+    --prune-older-than. Exit 0, or 4 (refused)."""
+    if args.backfill and args.prune_older_than is not None:
+        out.write("refused: --backfill and --prune-older-than are two commands\n")
+        return EXIT_REFUSED
+    if args.apply and args.prune_older_than is None:
+        out.write("refused: --apply goes with --prune-older-than DAYS\n")
+        return EXIT_REFUSED
+    if args.prune_older_than is not None:
+        rep = digestmod.prune(home, args.repo, args.prune_older_than, apply=args.apply)
+        if args.json:
+            out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n")
+        else:
+            verb = "removed" if args.apply else "would remove"
+            out.write(f"digest {args.repo}: {verb} {rep['removed']} line(s) older than {args.prune_older_than} days, "
+                      f"kept {rep['kept']}" + (f" ({rep['broken']} unreadable, kept)" if rep["broken"] else "") + "\n")
+        return EXIT_OK
+    if args.backfill:
+        rep = digestmod.backfill(home, args.repo)
+        if args.json:
+            out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n")
+        else:
+            out.write(f"digest {args.repo}: added {len(rep['added'])}, already there {len(rep['present'])}, "
+                      f"skipped {len(rep['skipped'])}\n")
+            for s in rep["skipped"]:
+                out.write(f"  #{s['issue']}: {s['why']}\n")
+        return EXIT_OK
+    lines, broken = digestmod.read(home, args.repo)
+    since = args.since
+    if since is None and not args.json:
+        since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - DIGEST_TEXT_DAYS * 86400))
+    got = digestmod.select(lines, since=since, issues=set(args.issue or ()), kind=args.kind)
+    if args.json:
+        inc = [r for r in incidents.summaries(home) if (r.get("last") or {}).get("repo") == args.repo]
+        out.write(json.dumps({"repo": args.repo, "since": since, "lines": got, "broken": broken,
+                              "summary": digestmod.summary(got), "incidents": inc}, ensure_ascii=False, indent=2) + "\n")
+        return EXIT_OK
+    s = digestmod.summary(got)
+    i = s["issues"]
+    out.write(f"digest {args.repo} since {since}: {i['count']} Issue(s), {i['lines']} line(s)"
+              + (f" · {broken} unreadable line(s)" if broken else "") + "\n")
+    if i["count"]:
+        out.write("  outcome: " + " · ".join(f"{k} {v}" for k, v in sorted(i["by_outcome"].items()))
+                  + f" · automated (PR, no human answer) {i['automated']}\n")
+        out.write(f"  cost: ${i['cost']['total']:.2f} (roles ${i['cost']['role']:.2f} · leader "
+                  f"${i['cost']['leader']:.2f})\n")
+    if i["stop_reasons"]:
+        out.write("  stops: " + " · ".join(f"{r} {n}" for r, n in i["stop_reasons"]) + "\n")
+    if s["triage"]["meetings"]:
+        out.write(f"  triage: {s['triage']['meetings']} meeting(s), {s['triage']['held']} held, "
+                  f"${s['triage']['cost_usd']:.2f}\n")
+    if s["rollback"]["rolled_back"] or s["rollback"]["reverted"]:
+        out.write(f"  rollback: {s['rollback']['rolled_back']} rolled back · {s['rollback']['reverted']} reverted\n")
+    return EXIT_OK
+
+
 def _records(args, environ, out, units=None):
     home = pathsmod.engine_home(environ)
+    if args.action == "digest":
+        return _records_digest(args, home, out)
     if args.action == "prune":
         gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
         try:
@@ -1107,8 +1449,14 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
             return _status(args, environ, out, stage)
         if args.command == "owned":
             return _owned(args, environ, out, units)
+        if args.command == "rollback":
+            return _rollback(args, environ, out, units)
         if args.command == "taken":
             return _taken(args, environ, out, units)
+        if args.command == "epic":
+            return _epic(args, environ, out, units)
+        if args.command == "triage":
+            return _triage(args, environ, out, units)
         if args.command == "dev":
             return _dev(args, environ, out, units, stage)
         if args.command == "resume":

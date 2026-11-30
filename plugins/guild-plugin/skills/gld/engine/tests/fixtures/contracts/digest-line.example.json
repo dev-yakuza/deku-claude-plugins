@@ -1,0 +1,15 @@
+{
+  "format": 1, "kind": "issue", "key": "needs_human@2026-11-20T03:04:05Z", "repo": "acme/app", "issue": 42,
+  "at": "2026-11-20T03:04:06Z", "plugin_version": "1.2.0-dev.1", "mode": "attended", "sprint": null, "epic": null,
+  "outcome": "needs_human",
+  "stop": {"status": "needs_human", "reason": "plan-gate", "step": "plan-gate", "detail": null,
+           "escalate_reason": "needs-human-decision", "leader_failed": null},
+  "template": null, "template_version": null, "new_template_candidate": null,
+  "steps": [{"id": "analyze", "status": "done", "attempts": 1, "returns": 0, "on_fail_count": 0},
+            {"id": "plan-gate", "status": "needs_human", "attempts": 1, "returns": 0, "on_fail_count": 0}],
+  "roles": [{"role": "analyst", "attempts": 1, "model_raises": 0}],
+  "leader": [{"situation": "plan-gate", "step": null, "answer": "escalate", "reason": "needs-human-decision", "failed": false}],
+  "human_answers": [], "included_fixes": 0, "followups": {"created": 0, "commented": 0}, "tests_changed_allowed": 0,
+  "irreversible": 0, "pr": null, "cost": {"total": 0.71, "role": 0.48, "leader": 0.23}, "duration_s": 512,
+  "incident": null
+}

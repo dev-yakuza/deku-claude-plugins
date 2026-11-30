@@ -19,7 +19,7 @@ gh issue view $1 --json labels --jq '[.labels[].name] | map(select(startswith("g
 **Split-parent guard** (right here, before any other work): if that read contains `guild:children`, refuse — a parent at `guild:children` is in an *orchestration* state, not a stage (`_handoff.md` Section A: a parent never carries both `guild:children` and a stage label at once), so Step 4's transition would destroy the link `dev.md` Phase 2b uses to drive the children:
 ```
 >>> RESULT <<<
-FAIL: #$1 is a split parent (guild:children) — its work is its children's, not its own. Epics are not supported yet — develop its children one by one (`/gld dev <child>`).
+FAIL: #$1 is a split parent (guild:children) — its work is its children's, not its own. With the repository switch `features.epics` on, `/gld dev #$1` runs its children in order; otherwise develop them one by one (`/gld dev <child>`).
 ```
 (`guild:child` is **not** this case — see the next bullet; a child legitimately carries two labels.)
 
@@ -156,7 +156,7 @@ When children were created (or re-derived) above, the parent does **not** advanc
 >>> RESULT <<<
 OK SPLIT: N children
 ```
-Epics are not supported yet in this edition: `/gld dev` and `/gld resume` refuse the parent (`unsupported-epic`) — tell the human to develop the children one by one (`/gld dev <child>`) and to close the parent when they are done (no parent-integration check runs).
+With the repository switch `features.epics` on (1.1.0), tell the human that `/gld dev <parent>` runs the children in their order and closes the parent after its integration check. Off: `/gld dev` and `/gld resume` refuse the parent (`unsupported-epic`) — tell the human to develop the children one by one (`/gld dev <child>`) and to close the parent when they are done (no parent-integration check runs).
 
 ## Hard rules
 - **Tester independence**: the tester MUST NOT see the skeleton (spawn prompt enforces this). This is the anti-bias core of design.

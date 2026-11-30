@@ -170,6 +170,17 @@
               null
             ],
             "description": "The candidate Issue this duplicates — set exactly when disposition is duplicate."
+          },
+          "same_as": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "{discovery_ids}",
+              null
+            ],
+            "description": "Optional (C4): the other discovery of this answer that reports the same defect (its representative, not itself ignore and not grouped itself) — only with disposition ignore; the pull request then shows this one under the representative."
           }
         }
       },

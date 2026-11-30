@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/leader-answer-integration",
+  "title": "Epic integration check — the leader's verdict (1.1.0 E5, readiness/v110/epic.md §4.7)",
+  "description": "pass: the parent's acceptance criteria are met in the default branch (the engine closes the parent, Q1) · gap: they are not (the engine makes one supplement child per gap of the review once per epic, Q2; then a human). Keeps to type/properties/required/additionalProperties/enum.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "reason", "recommendation"],
+  "properties": {
+    "verdict": {"enum": ["pass", "gap"]},
+    "reason": {"type": "string", "description": "One or two sentences — why."},
+    "recommendation": {"type": ["string", "null"], "description": "For a human when the gap stays (what to do), else null."}
+  }
+}

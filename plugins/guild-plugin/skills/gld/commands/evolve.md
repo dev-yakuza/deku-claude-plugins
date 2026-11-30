@@ -13,7 +13,7 @@
 
 Args: `--dry-run` (propose only) | `--apply` (run the approval+apply pipeline). Default: propose, then ask.
 
-> **Bash**: simple calls only (`<<SKILL_DIR>>/commands/atoms/_bash_rules.md`) — **except** the bundled Python tools (`scan_transcript.py`, `ledger.py`, `harness_size.py`), each run as ONE `python3` call (atomic-bash exception). Signal contract: `<<SKILL_DIR>>/commands/atoms/_signals.md`. Handoff/RESULT + owner/repo: `<<SKILL_DIR>>/commands/atoms/_handoff.md`.
+> **Bash**: simple calls only (`<<SKILL_DIR>>/commands/atoms/_bash_rules.md`) — **except** the bundled Python tools (`scan_transcript.py`, `scan_engine.py`, `ledger.py`, `harness_size.py`), each run as ONE `python3` call (atomic-bash exception). Signal contract: `<<SKILL_DIR>>/commands/atoms/_signals.md`. Handoff/RESULT + owner/repo: `<<SKILL_DIR>>/commands/atoms/_handoff.md`.
 > **Output language (all phases — this is a long, multi-phase command; do NOT drift to English after Phase 1)**: EVERY human-readable output — proposals (P3), **panel verdicts (P4), approval-gate questions (P5), apply/ledger report (P6/P7)**, and nudges — MUST be in `config.language` (`_handoff.md` Section K). **The Phase 4 panel sub-agents must be told to return their verdicts + reasons in `config.language`** (a spawned agent defaults to English otherwise, and the leader would relay it in English). Only machine tokens stay ASCII: file paths, `RESULT`/verdict enums (`keep`/`drop`/`edit`), SHA/PR#.
 > **Plain language for the human reader (P3/P5/P7 — separate from the language rule above)**: this document's own vocabulary — `Phase N`, `P1–P7`, `INV1/2/3`, `Tier A/B/C`, `Axis 1/2`, ladder-rung terms (patch/umbrella-extend/reference-add/new), lens names (correctness/degradation/redundancy) — is **internal authoring shorthand for whoever edits this skill file. None of it may appear verbatim in what the human actually reads.** Every proposal, panel-verdict summary, and report line shown to the human must read like something a non-specialist colleague would say out loud, in one pass, with no glossary needed:
 > - **Tier** → say the priority in plain words ("우선순위 높음: 바로 확인해 주세요" / "참고용: 급하지 않음"), never the bare letter.
@@ -76,7 +76,7 @@ Args: `--dry-run` (propose only) | `--apply` (run the approval+apply pipeline). 
 
 ## Phase 1 — Signal scan (fan-out, read-only)
 
-Run the four scans. The three Markdown scan atoms are **spawned as sub-agents in parallel** (each returns one `>>> RESULT <<<` JSON); the transcript parser is a **bundled Python call** you run directly. All are read-only.
+Run the five scans. The three Markdown scan atoms are **spawned as sub-agents in parallel** (each returns one `>>> RESULT <<<` JSON); the transcript parser and the engine reader are **bundled Python calls** you run directly. All are read-only.
 
 **Spawn in parallel** (Agent tool, one message, `subagent_type: general-purpose`):
 
@@ -96,6 +96,14 @@ python3 <<SKILL_DIR>>/commands/atoms/scan_transcript.py --repo-cwd <abs-repo-pat
 - Exit 0 → parse its `>>> RESULT <<<` JSON (`signals[]`).
 - **Exit non-zero → degrade silently**: the transcript source is fragile (undocumented format, lossy cwd encoding — `_signals.md` Section F). Note "transcript signals unavailable — proceeding on durable backbone" and continue. **The durable backbone (git/CI/corrections) stands alone** (kill-gate confirmed: the top signals came from git+PR without transcripts).
 
+**Engine scan** (the engine's runs of this repo — its own Bash call; `_signals.md` Section G):
+```bash
+python3 <<SKILL_DIR>>/commands/atoms/scan_engine.py --repo <owner>/<repo>
+```
+The engine's role sessions never write the ground-truth log, so a repo developed through `/gld dev` shows its corrections here and nowhere else: the human's `rerun`/`replan`/`close-as-decided`/test-change answers and rollbacks (`correction`), the leader's escalations (`escalation`), steps sent back twice or more (`loopback`), stops the repo's setup caused (`friction`), each already merged by (issue, stage, kind) with a `count`. `tiering` (model raises) is shown, never counted; runs that met an engine defect are `excluded` (the plugin's problem, not this repo's harness — the incident record and `sprint retro` handle them).
+- Exit 0 → parse its RESULT (`status` `present` | `empty` — an empty ledger is normal on a repo the engine never ran on).
+- **Exit non-zero → degrade silently** like the transcript scan: note "engine signals unavailable" and continue on the rest.
+
 **Collect** all available scan RESULTs. Any single scan may return empty/degraded — proceed with whatever succeeded. evolve must produce output even if only `scan_git` succeeded.
 
 **docs/specs mining (⑥-fact source — "금광")**: also skim `docs/specs/<recent-issue>/` (skeleton · ux · test-cases · qa notes) from the last few dev runs — they are a rich source of ⑥ facts (theme-token pitfalls, verified contrast pairs, call-site geography) and cross-role corrections. ⚠ **Mining discipline**: specs are long narrative → do NOT whole-load; extract only the **final adopted values · leader arbitrations · qa정정** (high-trust), never the tentative proposals (back-patting anchor). Feed extracted facts into P3 as ⑥-fact proposals.
@@ -104,7 +112,7 @@ python3 <<SKILL_DIR>>/commands/atoms/scan_transcript.py --repo-cwd <abs-repo-pat
 
 ## Phase 1.5 — Data-sufficiency gate (⚠ evolve is the only consumer that blocks — it mutates)
 
-Compute data-sufficiency per `<<SKILL_DIR>>/commands/atoms/_data_sufficiency.md` — this is the **authoritative** measure (Section B: **Axis 1 counted after the Phase 1 scans**, so durable git/CI signals count, not just the captured log; **Axis 2** from the ledger's prior-run count, Phase 0). Emit the **banner** (Section D) at the top of this run's output, then gate:
+Compute data-sufficiency per `<<SKILL_DIR>>/commands/atoms/_data_sufficiency.md` — this is the **authoritative** measure (Section B: **Axis 1 counted after the Phase 1 scans**, so durable git/CI signals and the engine's signals count, not just the captured log; **Axis 2** from the ledger's prior-run count, Phase 0). Emit the **banner** (Section D) at the top of this run's output, then gate:
 
 - **Axis 1 `none` (0 signals)** → **HARD BLOCK.** Present the banner + *"성장시킬 ground-truth가 없습니다 — 먼저 `/gld dev`(또는 `batch`)로 실제 작업 흔적을 쌓으세요."* and **stop** (no Phase 2+). Shallow-data growth injects wrong habits/rules; refusing is the safe act.
 - **Axis 1 `shallow` (1–4)** → **DRY-RUN ONLY.** If `--apply`/approval was requested, **refuse it** → downgrade to dry-run with the reason; stamp every Phase 3 proposal **`미검증 후보 — 적용 보류`**. Proceed to propose (the human sees what is accumulating) but nothing applies.
@@ -121,6 +129,7 @@ Converge the scan outputs into ranked themes. This is inline leader judgment (no
 
 1. **Dedup** — the same underlying signal often appears in >1 scan. Merge by **evidence identity**:
    - a revert SHA in both `scan_git.reverts` and `scan_corrections.reverts` → one item.
+   - an engine signal (`scan_engine`) and a ground-truth entry with the same (issue, stage, kind) → one item (keep the higher `count`); an engine `correction` from a `reverted` rollback and the revert SHA that undid the same PR → one item.
    - a hotspot area that also shows up as a correction → one item, carrying both evidences.
    Keep the union of evidence; do not double-count frequency.
 

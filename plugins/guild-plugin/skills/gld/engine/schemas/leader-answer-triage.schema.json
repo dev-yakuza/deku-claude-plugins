@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/leader-answer-triage",
+  "title": "Leader answer — the triage meeting decision (1.2.0 TR3, readiness/v110/triage.md §2.5)",
+  "description": "One decision per candidate after reading the seats' opinions. The engine acts on id, decision, priority, duplicate_of and base_dep only; reason and dissent go into the decision comment. ENUM TEMPLATE: values like \"{candidates}\" are placeholders that schema.fill_enums replaces for each meeting (gxengine/triage.py); an enum that comes out empty drops the nearest nullable property (read as null). Keeps to type/properties/required/additionalProperties/items/enum (the CLI's structured-output subset). Rules a schema cannot say are checked by gxengine/triage.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decisions", "note"],
+  "properties": {
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "decision", "priority", "duplicate_of", "base_dep", "reason", "dissent"],
+        "properties": {
+          "id": {"enum": ["{candidates}"], "description": "The candidate's Issue number — every candidate exactly once."},
+          "decision": {"enum": ["{decisions}"], "description": "One of the decisions the engine allows in this meeting."},
+          "priority": {"enum": ["P1", "P2", "P3"], "description": "P1 urgent · P2 normal · P3 can wait (written in the decision comment only)."},
+          "duplicate_of": {
+            "type": ["integer", "null"],
+            "enum": ["{targets}", null],
+            "description": "Set exactly when decision is duplicate: the Issue that stays (older than this one when it is a candidate too)."
+          },
+          "base_dep": {
+            "type": ["integer", "null"],
+            "enum": ["{bases}", null],
+            "description": "this-sprint only: the sprint member whose unmerged PR this one builds on, else null."
+          },
+          "reason": {"type": "string", "description": "Why — one or two sentences (the decision comment)."},
+          "dissent": {
+            "type": ["string", "null"],
+            "description": "When the opinions disagreed: whose and how, in one sentence; null when they agreed."
+          }
+        }
+      }
+    },
+    "note": {"type": "string", "description": "Free text for the meeting record (may be empty)."}
+  }
+}

@@ -12,7 +12,8 @@
 touch an Issue the engine works on.** The engine owns that Issue's labels, comments and branch: a stage label this
 command removes or adds breaks the engine's state, one comment stops a running engine (`new-collaborator-comment`),
 and an analyze can even close the Issue under it. So before Item 1, before reading a label, before anything that
-writes, run the guard for the Issue number `<N>` (rollback: see its step 0):
+writes, run the guard for the Issue number `<N>` (rollback: see its step 0 — there an engine Issue goes to the
+engine's own rollback, `rollback.md` section E, instead of being refused):
 
 1. Resolve `<owner>/<repo>` (`_handoff.md` Section F) — its own Bash call.
 2. Ask the engine — read only, inside the sandbox is fine (its own Bash call):

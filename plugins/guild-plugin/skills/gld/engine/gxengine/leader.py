@@ -494,7 +494,16 @@ def _row_templates(analysis, templates, origin_template=None):
     if templates is None:
         raise ValueError("stage 3 plan-gate needs the usable templates ([] when there is none)")
     row = codes.templates_for(analysis["type"], analysis["safety_net"])
-    return [t for t in templates if t["name"] in row and origin_template in (None, t["name"])]
+    got = [t for t in templates if t["name"] in row and origin_template in (None, t["name"])]
+    if analysis.get("changes") == codes.Changes.TESTS_ONLY.value:
+        got = [t for t in got if not _freezes_tests(t)]          # 1.2.0 C1: it would block at verification-frozen
+    return got
+
+
+def _freezes_tests(template):
+    """1.2.0 C1: the template has the plugin run verification-frozen (its step id is the command name in every
+    shipped template — refactor, refactor-net)."""
+    return codes.PluginCommand.VERIFICATION_FROZEN.value in (template.get("steps") or ())
 
 
 def _counter(state, name):
@@ -554,6 +563,9 @@ def _narrow_conditions_s3(out, situation, state, analysis, templates, origin_tem
         usable = _row_templates(analysis, templates, origin_template)
         if not codes.templates_for(analysis["type"], analysis["safety_net"]):
             out.add(N.NO_TEMPLATE_FOR_TYPE.value)
+        elif not usable and analysis.get("changes") == codes.Changes.TESTS_ONLY.value and \
+                _row_templates(dict(analysis, changes=None), templates, origin_template):
+            out.add(N.TESTS_ONLY_FROZEN.value)          # 1.2.0 C1: a human decides (plan + --allow-test-change)
         elif not usable:
             out.add(N.TEMPLATE_UNUSABLE.value)
     elif situation == SR.STEP_REMOVAL_REQUEST.value:
@@ -823,12 +835,35 @@ def _disposition_rules(disc, inp, made):
     bad = [d["id"] for d in disc if (d["disposition"] == D.DUPLICATE.value) != (d["duplicate_of"] is not None)]
     if bad:
         out.append((F.DUPLICATE_MISMATCH.value, f"{bad}: duplicate_of is set exactly when the disposition is duplicate"))
+    out += _same_as_rules(disc)
     used, most = inp["counters"]["followups"], inp["counters"]["followups_max"]
     new = {d["id"] for d in follow} - set(made)
     if new and used + len(new) > most:
         out.append((F.FOLLOWUP_OVER_CAP.value, f"{len(new)} new follow-up(s); {used} of at most {most} per Issue are "
                     "already made: make the others ignore or duplicate"))
     return out
+
+
+def _same_as_rules(disc):
+    """C4 (B3-O3): `same_as` groups a discovery under another of the same answer that reports the same defect — the
+    grouped one is `ignore`, the representative is another id, not `ignore` and not grouped itself (no chain, no
+    cycle)."""
+    D = codes.DiscoveryDisposition
+    by = {d["id"]: d for d in disc}
+    bad = []
+    for d in disc:
+        t = d.get("same_as")
+        if t is None:
+            continue
+        if t == d["id"] or t not in by:
+            bad.append(f"{d['id']}: same_as {t!r} is itself or no discovery of this answer")
+        elif d["disposition"] != D.IGNORE.value:
+            bad.append(f"{d['id']}: same_as with disposition {d['disposition']!r} — a grouped discovery is ignore")
+        elif by[t].get("same_as") is not None:
+            bad.append(f"{d['id']}: same_as {t}, which is grouped itself — name its representative")
+        elif by[t]["disposition"] == D.IGNORE.value:
+            bad.append(f"{d['id']}: same_as {t}, which is ignore — group under the discovery that carries the decision")
+    return [(codes.LeaderFormatReason.SAME_AS_INVALID.value, "; ".join(bad))] if bad else []
 
 
 _SESSION_REASONS = (codes.LeaderReason.HIGH_COMPLEXITY.value, codes.LeaderReason.REPEATED_FAILURE.value,
@@ -943,7 +978,8 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
         fields = ("type", "size", "risk", "split", "prerequisite_open") + (("safety_net",) if r.stage >= 3 else ())
         obj["plan_gate"] = {
             "analysis": dict({k: analysis[k] for k in fields},
-                             **({"risk_scope": analysis.get("risk_scope")} if r.stage >= 3 else {})),
+                             **({"risk_scope": analysis.get("risk_scope")} if r.stage >= 3 else {}),
+                             **({"changes": analysis["changes"]} if r.stage >= 3 and analysis.get("changes") else {})),
             "acs": list(analysis["acs"]),
             "requirement_rows": _requirement_rows(analysis, prior),
             "assumptions": [_clip(a) for a in analysis.get("assumptions") or []],
@@ -1019,8 +1055,13 @@ def templates_note(analysis, offered, unusable, current):
     if not row:
         out.append(f"the analysis type {analysis['type']!r} has no template in this stage: `plan` is not offered "
                    "(rerun analyze when the type is wrong; otherwise close-as-decided or escalate)")
+    tests_only = analysis.get("changes") == codes.Changes.TESTS_ONLY.value
     for n in row:
-        if n not in names:
+        if n not in names and n not in bad and tests_only:
+            # trunk (1.2.0 C1 × 1.0.4): taken out by _row_templates, not unusable
+            out.append(f"template {n!r} (the analysis type's) freezes the base tests (verification-frozen) and the "
+                       "analysis says changes: tests-only — taken out (allowed.narrowed tests-only-frozen)")
+        elif n not in names:
             why = "; ".join(bad.get(n) or ["not assembled for this repository"])
             out.append(f"template {n!r} (the analysis type's) cannot run in this repository: {why}")
     if current is not None:
@@ -1476,6 +1517,15 @@ def _read_json_file(r, path):
         return None
 
 
+def _kept_from(r, step_id, sstate):
+    """1.1.0 cost lever 1: {"reused_from": <HEAD>} when the review's verdict was kept (driver._keep_review: the
+    step's start_head moved on, its latest attempt ran at an earlier HEAD), else {}."""
+    n = sstate.get("latest_attempt")
+    fx = _read_facts(r, step_id, n, required=False) if n else None
+    ran_at, now = (fx or {}).get("start_head"), sstate.get("start_head")
+    return {"reused_from": ran_at} if ran_at and now and ran_at != now else {}
+
+
 def _latest_result(r, step_id):
     n = (_state_steps(r).get(step_id) or {}).get("latest_attempt")
     if not n:
@@ -1550,12 +1600,12 @@ def _done_gate_section(r, head, analysis, prior):
         if p.is_review and done:
             if not isinstance(res, dict) or "verdict" not in res:
                 raise facts.FactMissing("reviews", f"review step {p.id!r} is done without its result")
-            reviews.append({
+            reviews.append(dict({
                 "step": p.id, "role": p.name, "verdict": res["verdict"],
                 "checks": [{"id": c["id"], "result": c["result"]} for c in res.get("checks") or []],
                 "findings": [{"severity": f["severity"], "file": _clip(f["file"]), "line": f["line"],
                               "text": _clip(f["text"])} for f in res.get("findings") or []],
-            })
+            }, **_kept_from(r, p.id, st.get(p.id) or {})))
         for q in ((res or {}).get("requests") or []) if r.stage < 3 else ():
             requests.append({"from_step": p.id, "op": q["op"], "step": _clip(q["step"]), "trigger": q["trigger"],
                              "note": _clip(q["note"])})

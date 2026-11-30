@@ -36,7 +36,10 @@ LEADER_ANSWER_NAMES = ("leader-answer", "leader-answer-plan-gate", "leader-answe
 S3_LEADER_ANSWER_NAMES = ("leader-answer-s3", "leader-answer-plan-gate-s3", "leader-answer-done-gate-s3",
                           "leader-answer-step-removal", "leader-answer-pr-review")
 S3_RESULT_NAMES = ("result-work-s3", "result-review-s3")
-TEMPLATE_NAMES = LEADER_ANSWER_NAMES + S3_LEADER_ANSWER_NAMES + S3_RESULT_NAMES      # enum templates
+TRIAGE_NAMES = ("triage-opinion", "leader-answer-triage")                            # 1.2.0 TR3
+INTEGRATION_NAMES = ("integration-review",)                                          # 1.1.0 E5
+TEMPLATE_NAMES = (LEADER_ANSWER_NAMES + S3_LEADER_ANSWER_NAMES + S3_RESULT_NAMES + TRIAGE_NAMES
+                  + INTEGRATION_NAMES)                                                # enum templates
 
 
 def filled(name, fill):
@@ -50,7 +53,15 @@ class SchemaFiles(unittest.TestCase):
                 # stage 4 (V1)
                 "sprint-state", "sprint-log-line", "base-green", "init-decisions", "mutations", "mutation-record",
                 # readiness R1
-                "incident", "fixed-defects"}
+                "incident", "fixed-defects",
+                # 1.2.0 TR4
+                "triage-meeting",
+                # 1.2.0 EV2
+                "digest-line",
+                # 1.1.0 E4
+                "epic-state", "epic-log-line",
+                # 1.1.0 E5 (integration-review is an enum template)
+                "leader-answer-integration"}
 
     def test_every_schema_present_and_keyword_checked(self):
         self.assertEqual(set(S.schema_names()), self.EXPECTED)
@@ -806,9 +817,9 @@ class Stage4Tables(unittest.TestCase):
         self.assertIs(codes.leader_answer_schemas(4), codes.STAGE3_LEADER_ANSWER_SCHEMAS)
         self.assertIs(codes.result_schemas(4), codes.STAGE3_RESULT_SCHEMAS)
         self.assertEqual(codes.stage_ops(4), codes.STAGE3_OPS)
-        self.assertEqual(len(codes.StopReason.values()), 32,
-                         "no new stop reason but readiness E4's not-reproduced, readiness T1's three and 1.0.4's "
-                         "issue-closed (D4); init-mismatch removed (FC decision D)")
+        self.assertEqual(len(codes.StopReason.values()), 36,
+                         "no new stop reason but readiness E4's not-reproduced, readiness T1's three, 1.0.4's "
+                         "issue-closed (D4) and 1.1.0 E4's four epic stops; init-mismatch removed (FC decision D)")
         self.assertNotIn("init-mismatch", codes.StopReason.values())
         t1 = ("unsupported-epic", "open-closing-pr", "done-unconfirmed")
         for reason in t1:              # T1: start refusals of stage >= 4 — never a leader situation, never answered
@@ -837,7 +848,8 @@ class Stage4Tables(unittest.TestCase):
     def test_stubs(self):
         """The stage-4 modules: every public name of the contract exists and has its docstring."""
         import inspect
-        from gxengine import basecheck, initconfig, issuerefs, mutation, sprint, sprintdag, sprinttracker, testchange
+        from gxengine import (basecheck, initconfig, issuerefs, memberrun, mutation, sprint, sprintdag, sprinttracker,
+                              testchange)
         want = {
             sprintdag: {"parse_table", "stored_plan_hash", "stack_reason_token", "plan_hash", "order", "member_state",
                         "base_for", "effective_stack_reason", "parse_window", "in_window"},
@@ -845,7 +857,8 @@ class Stage4Tables(unittest.TestCase):
             sprinttracker: {"read", "write_marker", "merge_settings", "issue_facts", "dep_facts", "remote_state"},
             testchange: {"args_problem", "apply", "allowed"},
             mutation: {"declaration_path", "prove", "load"},
-            sprint: {"engine_sha256", "run", "status", "report", "check", "stop"},
+            sprint: {"run", "status", "report", "check", "stop"},
+            memberrun: {"engine_sha256", "spawn_member", "judge", "finished"},      # 1.1.0 E3: out of sprint.py
             basecheck: {"check", "run_cli"},
             initconfig: {"run"},
         }
@@ -1223,10 +1236,12 @@ class RenderFixtures(unittest.TestCase):
 LAYERS = {
     # L0 foundation
     "codes": 0, "defaults": 0, "schema": 0, "fsafe": 0, "streamjson": 0, "globs": 0, "features": 0,
+    "jsontext": 0,                                                              # C11 (1.1.0)
     # L1 files and data
     "paths": 1, "store": 1, "procedure": 1, "repoconfig": 1, "acparse": 1,
     "catalog": 1, "ladder": 1,                                                  # stage 3 (V1)
     "sprintdag": 1, "issuerefs": 1,                                             # stage 4 (V1)
+    "epicgraph": 1,                                                             # 1.1.0 E2
     # L2 boundary and the outside world
     "render": 2, "gitops": 2, "outbound": 2, "github": 2, "canary": 2, "instructions": 2,
     "sprinttracker": 2,                                                         # stage 4 (V1)
@@ -1236,12 +1251,19 @@ LAYERS = {
     "testchange": 3, "mutation": 3,                                             # stage 4 (V1)
     "incidents": 3,                                                             # readiness R1
     "history": 3,                                                               # readiness E4
+    "digest": 3,                                                                # 1.2.0 EV2
+    "reviewreuse": 3,                                                           # 1.1.0 cost lever 1
     # L4 orchestration
     "lifecycle": 4, "driver": 4, "cli": 4, "canaryrun": 4,
     "sprint": 4, "basecheck": 4, "initconfig": 4,                               # stage 4 (V1)
     "retention": 4,                                                             # readiness R1
     "channel": 4,                                                               # readiness T1 R4-14, single name
     "initharness": 4,                                                           # readiness T2
+    "triage": 4,                                                                # 1.2.0 TR2
+    "rollback": 4,                                                              # 1.2.0 RB1
+    "memberrun": 4,                                                             # 1.1.0 E3
+    "epic": 4,                                                                  # 1.1.0 E4
+    "epicinteg": 4,                                                             # 1.1.0 E5
 }
 SAME_LAYER = {
     ("defaults", "codes"), ("globs", "codes"), ("globs", "defaults"),
@@ -1254,6 +1276,7 @@ SAME_LAYER = {
     ("driver", "canaryrun"), ("cli", "canaryrun"),
     # stage 4 (V1). `sprint` imports no driver (H1): a member is a child process.
     ("sprinttracker", "github"), ("mutation", "runner"),
+    ("epicgraph", "sprintdag"),                                                 # 1.1.0 E2: one child's base
     ("sprint", "lifecycle"), ("sprint", "basecheck"),
     ("initconfig", "basecheck"), ("initconfig", "canaryrun"),
     ("cli", "sprint"), ("cli", "initconfig"), ("cli", "basecheck"),
@@ -1263,6 +1286,14 @@ SAME_LAYER = {
     ("cli", "channel"),
     # readiness T2: role files, the 0.98.x migration — the edition values decide; init's settings part is shared
     ("initharness", "channel"), ("initharness", "initconfig"), ("cli", "initharness"),
+    ("cli", "triage"),                                                          # 1.2.0 TR2: engine.py triage
+    ("triage", "canaryrun"),                                                    # 1.2.0 TR3: the judge canary record
+    ("digest", "budget"),                                                       # 1.2.0 EV2: the run's cost, re-read
+    ("rollback", "lifecycle"), ("cli", "rollback"),                             # 1.2.0 RB1: the Issue lock
+    ("sprint", "memberrun"), ("memberrun", "lifecycle"),                        # 1.1.0 E3: one member engine
+    ("epic", "memberrun"), ("epic", "lifecycle"), ("driver", "epic"), ("cli", "epic"),   # 1.1.0 E4 (no driver in epic)
+    ("epicinteg", "canaryrun"), ("driver", "epicinteg"),                        # 1.1.0 E5: the judge canary record
+    ("sprint", "epic"),                                                         # 1.1.0 E6: sprint check's epic note
 }
 
 
@@ -1305,6 +1336,17 @@ class ModuleBoundaries(unittest.TestCase):
                     self.assertIn(dep, LAYERS, f"{mod} imports unknown gxengine module {dep}")
                     ok = LAYERS[dep] < layer or (mod, dep) in SAME_LAYER
                     self.assertTrue(ok, f"{mod} (L{layer}) may not import {dep} (L{LAYERS[dep]})")
+
+    def test_no_module_defines_a_name_twice(self):
+        """1.2.0: TR4 added a second github.close_issue that silently replaced close-as-decided's (other arguments)."""
+        for f in sorted(os.listdir(PKG)):
+            if not f.endswith(".py"):
+                continue
+            with open(os.path.join(PKG, f), encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            seen = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+            with self.subTest(module=f):
+                self.assertEqual(sorted({n for n in seen if seen.count(n) > 1}), [])
 
     def test_the_supervisor_imports_no_driver(self):
         """H1 (stage 4): sprint / basecheck / initconfig never call run_issue — one path for a member."""

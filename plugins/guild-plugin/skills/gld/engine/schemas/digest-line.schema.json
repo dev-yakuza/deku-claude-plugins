@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/digest-line",
+  "title": "records/<owner>/<repo>/digest.jsonl — one line of the repository's summary ledger (1.2.0 EV2, readiness/v110/evolve-monitoring.md §4.1)",
+  "description": "Written when an Issue engine finishes or stops, a triage meeting ends, or a rollback is applied (digest.py). Codes, numbers and short reason codes only — no free text. (kind, issue, key) is written once. `records prune` / `records stale` never remove the ledger; `records digest --prune-older-than` does (a human's choice).",
+  "oneOf": [{"$ref": "#/$defs/issue"}, {"$ref": "#/$defs/triage"}, {"$ref": "#/$defs/rollback"}],
+  "$defs": {
+    "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
+    "ts": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "code": {"type": ["string", "null"], "maxLength": 100},
+    "count": {"type": "integer", "minimum": 0},
+    "usd": {"type": "number", "minimum": 0},
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "kind", "key", "repo", "issue", "at", "plugin_version", "mode", "sprint", "epic", "outcome",
+                   "stop", "template", "template_version", "new_template_candidate", "steps", "roles", "leader",
+                   "human_answers", "included_fixes", "followups", "tests_changed_allowed", "irreversible", "pr", "cost",
+                   "duration_s", "incident"],
+      "properties": {
+        "format": {"enum": [1]},
+        "kind": {"const": "issue"},
+        "key": {"type": "string", "minLength": 1, "maxLength": 200, "description": "<outcome>@<stop.at | closed.at | last_head>: the same stop reported twice is one line; a done run is one line per HEAD."},
+        "repo": {"$ref": "#/$defs/repo"},
+        "issue": {"type": "integer", "minimum": 1},
+        "at": {"$ref": "#/$defs/ts"},
+        "plugin_version": {"type": ["string", "null"]},
+        "mode": {"type": ["string", "null"]},
+        "sprint": {"type": ["integer", "null"]},
+        "epic": {"type": ["integer", "null"], "description": "The epic parent (null until the epic engine writes it)."},
+        "outcome": {"enum": ["done", "stopped", "needs_human", "closed-as-decided"], "description": "stopped = waiting for the leader (exit 11)."},
+        "stop": {
+          "anyOf": [{"type": "null"}, {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "reason", "step", "detail", "escalate_reason", "leader_failed"],
+            "properties": {
+              "status": {"enum": ["needs_leader", "needs_human"]},
+              "reason": {"$ref": "#/$defs/code"},
+              "step": {"$ref": "#/$defs/code"},
+              "detail": {"$ref": "#/$defs/code"},
+              "escalate_reason": {"$ref": "#/$defs/code"},
+              "leader_failed": {"$ref": "#/$defs/code"}
+            }
+          }]
+        },
+        "template": {"$ref": "#/$defs/code"},
+        "template_version": {"$ref": "#/$defs/code"},
+        "new_template_candidate": {"type": ["boolean", "null"]},
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "status", "attempts", "returns", "on_fail_count"],
+            "properties": {
+              "id": {"type": "string"}, "status": {"type": "string"}, "attempts": {"$ref": "#/$defs/count"},
+              "returns": {"$ref": "#/$defs/count"}, "on_fail_count": {"$ref": "#/$defs/count"}
+            }
+          }
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "attempts", "model_raises"],
+            "properties": {"role": {"type": "string"}, "attempts": {"$ref": "#/$defs/count"}, "model_raises": {"$ref": "#/$defs/count"}}
+          }
+        },
+        "leader": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["situation", "step", "answer", "reason", "failed"],
+            "properties": {
+              "situation": {"$ref": "#/$defs/code"}, "step": {"$ref": "#/$defs/code"}, "answer": {"$ref": "#/$defs/code"},
+              "reason": {"$ref": "#/$defs/code"}, "failed": {"type": "boolean"}
+            }
+          }
+        },
+        "human_answers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["answer", "step", "stop_reason", "at"],
+            "properties": {
+              "answer": {"$ref": "#/$defs/code"}, "step": {"$ref": "#/$defs/code"}, "stop_reason": {"$ref": "#/$defs/code"},
+              "at": {"type": ["string", "null"]}
+            }
+          }
+        },
+        "included_fixes": {"$ref": "#/$defs/count"},
+        "followups": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["created", "commented"],
+          "properties": {"created": {"$ref": "#/$defs/count"}, "commented": {"$ref": "#/$defs/count"}}
+        },
+        "tests_changed_allowed": {"$ref": "#/$defs/count"},
+        "irreversible": {"$ref": "#/$defs/count"},
+        "pr": {"type": ["integer", "null"]},
+        "cost": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total", "role", "leader"],
+          "description": "total = every session of the run (re-read from the attempt facts when the line is written); leader = the leader calls; role = total - leader.",
+          "properties": {"total": {"$ref": "#/$defs/usd"}, "role": {"$ref": "#/$defs/usd"}, "leader": {"$ref": "#/$defs/usd"}}
+        },
+        "duration_s": {"type": ["integer", "null"], "minimum": 0},
+        "incident": {"$ref": "#/$defs/code"}
+      }
+    },
+    "triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "kind", "key", "repo", "issue", "at", "meeting", "trigger", "dry_run", "held", "failure",
+                   "candidates", "decisions", "applied", "cost_usd"],
+      "properties": {
+        "format": {"enum": [1]},
+        "kind": {"const": "triage"},
+        "key": {"type": "string", "minLength": 1, "maxLength": 200},
+        "repo": {"$ref": "#/$defs/repo"},
+        "issue": {"type": "null"},
+        "at": {"$ref": "#/$defs/ts"},
+        "meeting": {"type": "integer", "minimum": 1},
+        "trigger": {"$ref": "#/$defs/code"},
+        "dry_run": {"type": "boolean"},
+        "held": {"type": "boolean"},
+        "failure": {"$ref": "#/$defs/code"},
+        "candidates": {"$ref": "#/$defs/count"},
+        "decisions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
+        "applied": {"$ref": "#/$defs/count"},
+        "cost_usd": {"$ref": "#/$defs/usd"}
+      }
+    },
+    "rollback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "kind", "key", "repo", "issue", "at", "action", "archived", "pr", "revert_pr"],
+      "properties": {
+        "format": {"enum": [1]},
+        "kind": {"const": "rollback"},
+        "key": {"type": "string", "minLength": 1, "maxLength": 200},
+        "repo": {"$ref": "#/$defs/repo"},
+        "issue": {"type": "integer", "minimum": 1},
+        "at": {"$ref": "#/$defs/ts"},
+        "action": {"enum": ["rolled-back", "reverted"]},
+        "archived": {"type": ["string", "null"], "description": "rolled-back: the records folder's new name (<N>.rolled-back-<stamp>)."},
+        "pr": {"type": ["integer", "null"]},
+        "revert_pr": {"type": ["integer", "null"], "description": "reverted: the revert pull request."}
+      }
+    }
+  }
+}

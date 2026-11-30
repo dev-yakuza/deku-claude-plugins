@@ -54,6 +54,17 @@ class ClosedWhileRunning(S.Stage3):
         self.w.set_gh(W.gh_rules())                      # reopened
         self.ok(self.run3(ld, answer={"answer": "rerun"}))
 
+    def test_escalate_while_still_closed_is_not_refused(self):
+        """trunk (RB2 × D4): RB2 refuses a resume of an unfinished run of a closed Issue, but not at this stop —
+        escalate is the documented way to stop for good while the Issue stays closed."""
+        self.w.set_gh(rules(open_reads=2))
+        ld = self.leader()
+        self.assertEqual(self.run3(ld), driver.EXIT_NEEDS_HUMAN)
+        self.w.set_gh(rules())
+        code = self.run3(ld, answer={"answer": "escalate", "reason": "needs-human-decision", "note": "not now"})
+        self.assertNotEqual(code, driver.EXIT_REFUSED, self.w.out.getvalue())
+        self.assertNotIn("reopen it to continue", self.w.out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

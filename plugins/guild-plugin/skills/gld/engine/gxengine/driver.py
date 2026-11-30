@@ -96,13 +96,14 @@ import threading
 import time
 import traceback
 
-from . import (acparse, budget, canary, canaryrun, catalog as catalogmod, codes, defaults, facts as factsmod,
+from . import (acparse, budget, canary, canaryrun, catalog as catalogmod, codes, defaults, digest as digestmod,
+               epic as epicmod, epicgraph, epicinteg as epicintegmod, facts as factsmod,
                features as featuresmod, fsafe,
                github, gitops, globs, history, incidents as incidentsmod, instructions, ladder as laddermod,
                leader as leadermod, lifecycle,
                mutation as mutationmod, outbound, paths as pathsmod, prbody as prbodymod, procedure as procmod,
-               render, repoconfig, results as resultsmod, rules, runner as runnermod, session as sessionmod,
-               statemachine, store, testchange as testchangemod)
+               render, repoconfig, results as resultsmod, reviewreuse, rules, runner as runnermod,
+               session as sessionmod, statemachine, store, testchange as testchangemod)
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -141,11 +142,13 @@ class Refused(Exception):
 
 class StartOptions:
     """The start input a sprint gives a member (stage-4 scope H6): base_sha (the fetched base commit),
-    base_branch (the PR base), draft (U1), sprint (the tracking Issue). Only in unattended mode (TS9);
+    base_branch (the PR base), draft (U1), sprint (the tracking Issue); 1.1.0 E4: epic (the parent Issue whose epic
+    supervisor starts this child) — a start input names its sprint, its epic or both. Only in unattended mode (TS9);
     recorded in state.json at the start — afterwards only the state is read."""
 
-    def __init__(self, base_sha, base_branch, draft=False, sprint=None):
+    def __init__(self, base_sha, base_branch, draft=False, sprint=None, epic=None):
         self.base_sha, self.base_branch, self.draft, self.sprint = base_sha, base_branch, bool(draft), sprint
+        self.epic = epic
 
     def problem(self, mode, stage):
         """Why these options cannot start an Issue, or None."""
@@ -158,8 +161,11 @@ class StartOptions:
         b = self.base_branch
         if not isinstance(b, str) or not b or b.startswith("-") or any(c.isspace() for c in b):
             return f"--base-branch is not a branch name: {b!r}"
-        if isinstance(self.sprint, bool) or not isinstance(self.sprint, int) or self.sprint < 1:
-            return "a start input names its sprint (the tracking Issue)"
+        for v in (self.sprint, self.epic):
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+                return f"a start input names its sprint (the tracking Issue) or its epic by number, not {v!r}"
+        if self.sprint is None and self.epic is None:
+            return "a start input names its sprint (the tracking Issue) or its epic (the parent Issue, 1.1.0)"
         return None
 
 
@@ -273,6 +279,7 @@ class Units:
         self.srt_canary_ok = default_srt_canary_ok
         self.make_gh = lambda repo, environ, plugin_root: github.Gh(repo, env=environ, plugin_root=plugin_root)
         self.incidents = incidentsmod    # readiness R1: record_stop of an engine-caused / suspected stop
+        self.epic = None                 # 1.1.0 E4: epic.EpicUnits of the epic supervisor (None = epic.default_units)
         self.sleep = time.sleep
         self.now = time.time
         for k, v in over.items():
@@ -339,6 +346,9 @@ class IssueEnv:
 
     def save(self):
         self.state["updated_at"] = store.now_ts()
+        # EV1: every save re-reads the cost from the attempt / leader folders — the last session (a done-gate or
+        # escalate leader, a role attempt that ended the run) is in the total the status / summary / sprint show.
+        budget.refresh(self.paths, self.state)
         store.save_state(self.paths, self.state)
 
     @property
@@ -357,6 +367,17 @@ def _git_plain(cwd, *args, environ=None):
         raise gitops.GitError(f"git {' '.join(args)}: rc={p.returncode}: {p.stderr.strip()[:300]}",
                               args, p.returncode, p.stderr)
     return p.stdout.strip()
+
+
+def _procedure_ref(proc, rel, sha):
+    """state.procedure: the committed file + (1.2.0 EV2) the template it follows — null before the plan answer —
+    so the digest line keeps it after the worktree is gone."""
+    origin = getattr(proc, "origin", None) or {}
+    named = origin.get("template") not in (None, procmod.START_TEMPLATE)
+    candidate = getattr(proc, "new_template_candidate", None)
+    return {"path": rel, "commit": sha, "template": origin.get("template") if named else None,
+            "template_version": origin.get("version") if named else None,
+            "new_template_candidate": candidate if isinstance(candidate, bool) else None}
 
 
 def _plugin_version(plugin_root):
@@ -749,7 +770,6 @@ def _start(env, checkout):
     if data.get("state") != "OPEN":
         raise Refused(f"the Issue is {data.get('state')!r}, not open")
     if env.stage >= codes.STAGE4:
-        _epic_guard(env, data)
         _closing_pr_guard(env)
         _done_label_guard(env, data)
     env.issue_data = data
@@ -762,6 +782,7 @@ def _start(env, checkout):
     if not _remote_matches(url, env.repo):
         raise Refused(f"the checkout's origin {url!r} is not {env.repo}")
     default = _default_branch(env)
+    env.default_branch = default
     base_branch, base_sha = _start_base(env, checkout, default)
     common = os.path.realpath(_git_plain(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir",
                                          environ=env.environ))
@@ -770,6 +791,10 @@ def _start(env, checkout):
     _remote_free(env, mctx)
 
     env.config = _load_config(mctx, base_sha, env.units.repoconfig, _env_catalog(env))
+    if env.stage >= codes.STAGE4:
+        _epic_guard(env, data)              # 1.1.0 E1: after the settings — the base commit's features.epics counts
+        if getattr(env, "epic_run", None):
+            raise Refused(f"--epic-run is a sprint's run of an epic, and #{env.issue} is no epic with features.epics on")
     unusable = None
     try:
         start = instructions.load_start_procedure(env.stage)
@@ -811,12 +836,14 @@ def _start(env, checkout):
     env.state = store.new_state(
         env.issue, proc.revision, proc.step_ids, head,
         repo=env.repo, mode=env.mode, plugin_version=_plugin_version(env.plugin_root),
-        procedure={"path": rel, "commit": pcommit},
+        procedure=_procedure_ref(proc, rel, pcommit),
         github=dict({"summary_comment_id": None, "engine_comment_ids": [],
                      "last_seen_comment_id": github.comment_watermark(data), "pr_number": None, "pr_url": None},
                     **({"is_private": _read_is_private(env)} if env.stage >= 3 else {})),
         **({"developer_started": False} if env.stage >= 3 else {}),
-        **({"base_branch": base_branch, "draft": env.start.draft, "sprint": env.start.sprint} if env.start else {}),
+        **({"base_branch": base_branch, "draft": env.start.draft} if env.start else {}),
+        **({"sprint": env.start.sprint} if env.start and env.start.sprint is not None else {}),
+        **({"epic": env.start.epic} if env.start and env.start.epic is not None else {}),
         totals={"attempts": 0, "cost_usd": 0.0, "leader_calls": 0, "warnings": 0},
         stop=None, created_at=now, updated_at=now, **env.ctx.state_fields())
     env.save()
@@ -824,8 +851,9 @@ def _start(env, checkout):
             data=dict({"base_sha": base_sha, "base_branch": base_branch, "branch": branch, "worktree": env.ctx.work_tree,
                        "copied": copied}, **({"templates_unusable": unusable} if unusable else {})))
     if env.start is not None:
-        env.log(codes.LogEvent.SPRINT_MEMBER.value, data={"tracker": env.start.sprint, "base_sha": base_sha,
-                                                          "base_branch": base_branch, "draft": env.start.draft})
+        env.log(codes.LogEvent.SPRINT_MEMBER.value, data=dict({"tracker": env.start.sprint, "base_sha": base_sha,
+                                                               "base_branch": base_branch, "draft": env.start.draft},
+                                                              **({"epic": env.start.epic} if env.start.epic else {})))
     env.log(codes.LogEvent.PROCEDURE_WRITTEN.value,
             data=_written(env, codes.ProcedureSource.START.value, revision=proc.revision, origin=proc.origin,
                           commit=pcommit))
@@ -840,20 +868,69 @@ EPIC_CHILD_NOTICE = "epic-child"
 """Readiness T1 P3: `data.kind` of the warning log line an attended run of a child writes (status shows it)."""
 
 
+class EpicRoute(Exception):
+    """1.1.0 E4: the Issue is an epic and `features.epics` is on — run_issue hands it to the epic supervisor (epic.py)
+    with the parent's Issue lock it holds. `data` = the parent as github.read_issue gave it."""
+
+    def __init__(self, data):
+        self.data = data
+        super().__init__("epic")
+
+
+def _epic_route(env, data):
+    """1.1.0 E4: an epic with `features.epics` on goes to the epic supervisor (epic.md §4.3). A parent that has a
+    single-Issue engine record (state.json — it was developed before it became an epic) is refused: its run is not
+    the children's."""
+    if env.state is not None:
+        raise Refused(f"the Issue is an epic ({github.EPIC_LABEL}) and has a single-Issue engine run (state.json) — "
+                      f"finish or roll it back (/gld rollback {env.issue}) before its children run as an epic",
+                      SR.UNSUPPORTED_EPIC.value)
+    raise EpicRoute(data)
+
+
+def _child_rule(env, data, parent):
+    """1.1.0 E4 (epic.md §4.5 end): a human's `/gld dev <child>` (no start input, no engine record) with the switch on
+    starts only when the child's dependencies leave it on the default branch; a child that needs a stack or waits is
+    refused (exit 4, no code) naming `/gld dev <parent>`. The epic supervisor's and a sprint's children are theirs."""
+    try:
+        ok, text = epicmod.child_rule(env.gh, env.units.epic or epicmod.default_units(None), env.paths.engine_home, env.repo, env.issue,
+                                      parent, env.default_branch or _default_branch(env))
+    except (github.GhError, epicgraph.EpicGraphError) as e:
+        raise Refused(f"#{env.issue} is a child of epic #{parent} and its siblings could not be read: {e}"[:800]) \
+            from None
+    if not ok:
+        raise Refused(f"{text}")
+    return text
+
+
 def _epic_guard(env, data):
-    """Readiness T1 P3 (stage >= 4, dev and resume): an epic (`guild:children`) is refused (`unsupported-epic`) while the
-    feature switch `epics` does not run here (features.py: off for the repository, or not in this version — now always
-    the latter): its children are developed one by one. A child (`guild:child`) runs as a single Issue; an attended run
-    says so once, with the parent's number and state (status shows the notice). Unattended: no word.
-    A new start (`_start`) calls this BEFORE the settings are loaded (env.config is None: the switch's default) — the
-    epic work must move that call after `_load_config` so a repository's `features.epics` counts there too."""
-    if github.has_label(data, github.EPIC_LABEL) and not featuresmod.enabled(getattr(env, "config", None), "epics"):
-        why = featuresmod.off_reason(getattr(env, "config", None), "epics")
-        raise Refused(f"the Issue is an epic ({github.EPIC_LABEL}) — {why}: develop its "
-                      f"children one by one (/gld dev <child>)", SR.UNSUPPORTED_EPIC.value)
-    if not github.has_label(data, github.CHILD_LABEL) or env.mode != codes.RunMode.ATTENDED.value:
+    """Readiness T1 P3 → 1.1.0 E1 (stage >= 4, dev and resume, AFTER the settings are loaded: env.config is the base
+    commit's, so a repository's `features.epics` counts). An epic (`guild:children`): switch off (features.py) → refused
+    `unsupported-epic`, its children are developed one by one; switch on → `_epic_route`. A child (`guild:child`) runs
+    as a single Issue; an attended run says so once, with the parent's number and state (status shows the notice).
+    Unattended: no word."""
+    config = getattr(env, "config", None)
+    if github.has_label(data, github.EPIC_LABEL):
+        if not featuresmod.enabled(config, "epics"):
+            raise Refused(f"the Issue is an epic ({github.EPIC_LABEL}) — {featuresmod.off_reason(config, 'epics')}: "
+                          "develop its children one by one (/gld dev <child>)", SR.UNSUPPORTED_EPIC.value)
+        _epic_route(env, data)
+        return
+    if epicmod.has_record(env.paths.engine_home, env.repo, env.issue):
+        raise Refused(f"#{env.issue} has an epic record (epic.json) but is no epic now (no {github.EPIC_LABEL}) — put the "
+                      "label back to run its children, or remove the record")
+    if not github.has_label(data, github.CHILD_LABEL):
         return
     parent = github.parent_issue(data.get("body"))
+    if featuresmod.enabled(config, "epics") and parent is not None and env.state is None and env.start is None:
+        text = _child_rule(env, data, parent)
+        if env.mode == codes.RunMode.ATTENDED.value:
+            env.say(f"notice: {text}")
+            env.log(codes.LogEvent.WARNING.value, note=text[:1000], data={"kind": EPIC_CHILD_NOTICE, "parent": parent,
+                                                                          "parent_state": None})
+        return
+    if env.mode != codes.RunMode.ATTENDED.value:
+        return
     state = None
     if parent is not None:
         try:
@@ -861,8 +938,9 @@ def _epic_guard(env, data):
         except github.GhError as e:
             env.log(codes.LogEvent.WARNING.value, note=f"parent #{parent} not read: {e}"[:500])
     where = f"epic #{parent} ({(state or 'state unknown').lower()})" if parent else "an epic (no `Parent Issue:` line)"
-    note = (f"#{env.issue} is a child of {where} — epics are not supported yet: it runs as a single Issue, "
-            "the order of its siblings is not checked")
+    why = featuresmod.off_reason(config, "epics")
+    note = (f"#{env.issue} is a child of {where} — " + (f"{why}: it runs as a single Issue, the order of its siblings "
+                                                         "is not checked" if why else "it runs as a single Issue"))
     env.say(f"notice: {note}")
     env.log(codes.LogEvent.WARNING.value, note=note, data={"kind": EPIC_CHILD_NOTICE, "parent": parent,
                                                            "parent_state": state})
@@ -992,6 +1070,43 @@ def _written(env, source, **data):
     return dict(data, source=source) if env.stage >= 3 else data
 
 
+def _unfinished(st):
+    """A recorded stop, or a step that is neither done nor skipped."""
+    return bool(st.get("stop")) or any(s.get("status") not in (codes.StepStatus.DONE.value, codes.StepStatus.SKIPPED.value)
+                                       for s in st.get("steps") or ())
+
+
+def _closed_guard(env, data):
+    """RB2 (rollback-cleanups §1.2): a resume does not bring back what a human closed — an unfinished run of an Issue
+    closed by hand (not by the engine's close-as-decided) or of a recorded PR closed without merge is refused.
+    Not at the 1.0.4 (D4) `issue-closed` stop: its answers are the way out of exactly this case — rerun (the check
+    before the step stops again at once while the Issue is closed, nothing runs) or escalate (stops for good); the
+    PR is still guarded before a push (_run_pr) and a review round."""
+    st = env.state
+    if not _unfinished(st) or (st.get("stop") or {}).get("reason") == SR.ISSUE_CLOSED.value:
+        return
+    if data.get("state") != "OPEN" and not st.get("closed"):
+        raise Refused(f"issue #{env.issue} is closed — reopen it to continue, or /gld rollback {env.issue} (a resume "
+                      "does not bring back what a human closed)")
+    _closed_pr_guard(env)
+
+
+def _closed_pr_guard(env):
+    """RB2: refused when the PR this run recorded was closed without merge (a PATCH would "update" a closed PR and
+    pass the step). GitHub not saying is no refusal — the run goes on as before (a warning in the log)."""
+    number = (env.state.get("github") or {}).get("pr_number")
+    if env.stage < 3 or not number:
+        return
+    try:
+        got = env.units.github.pr_state(env.gh, number)
+    except github.GhError as e:
+        env.log(codes.LogEvent.WARNING.value, note=f"the state of PR #{number} was not read: {e}"[:500])
+        return
+    if got == "closed":
+        raise Refused(f"PR #{number} was closed without merge — reopen the PR to continue, or /gld rollback "
+                      f"{env.issue} (a resume does not update a closed PR)")
+
+
 def _reopen(env):
     env.say(f"continue Issue {env.repo}#{env.issue} (existing state)")
     st = env.state
@@ -1016,6 +1131,7 @@ def _reopen(env):
         raise Refused("state.json does not follow the committed procedure.yaml")
     env.gh = env.units.make_gh(env.repo, env.environ, env.plugin_root)
     data = github.read_issue(env.gh, env.issue)
+    _closed_guard(env, data)
     if env.stage >= codes.STAGE4:
         _epic_guard(env, data)
     env.issue_data = data
@@ -1239,10 +1355,26 @@ def _record_incident(env, refused=None):
         sl = env.units.incidents.record_stop(env.paths, env.state, plugin_root=env.plugin_root, environ=env.environ,
                                              refused=refused)
         if sl:
+            env.incident_slug = sl                     # 1.2.0 EV2: the digest line names it
             env.say(f"engine incident recorded: {sl}")
     except Exception as e:  # noqa: BLE001 — the record of a stop must never become a second failure
         try:
             env.out.write(f"engine incident not recorded: {type(e).__name__}: {e}\n"[:1000])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _record_digest(env, rc):
+    """1.2.0 EV2: a run that finished (exit 0) or stopped (10 / 11) leaves one line in records/<o>/<r>/digest.jsonl
+    (digest.record_issue — the same stop twice is one line). Like the incident record it never changes the result:
+    a failure is one line in engine.log."""
+    if rc not in (EXIT_OK, EXIT_NEEDS_HUMAN, EXIT_NEEDS_LEADER) or env is None or not env.state:
+        return
+    try:
+        digestmod.record_issue(env.paths, env.state, incident=getattr(env, "incident_slug", None))
+    except Exception as e:  # noqa: BLE001 — the ledger must never become a second failure
+        try:
+            env.out.write(f"digest line not recorded: {type(e).__name__}: {e}\n"[:1000])
         except Exception:  # noqa: BLE001
             pass
 
@@ -1388,7 +1520,7 @@ def _follow_revision(env, proc, source, what, **data):
     rel, sha = _commit_procedure(env, proc, f"chore: gld procedure for issue {env.issue} "
                                             f"(revision {proc.revision}, {what})")
     added = statemachine.follow_procedure(env.state, proc)
-    env.state["procedure"] = {"path": rel, "commit": sha}
+    env.state["procedure"] = _procedure_ref(proc, rel, sha)
     env.proc = proc
     env.log(codes.LogEvent.PROCEDURE_WRITTEN.value, data=_written(env, source, revision=proc.revision, commit=sha,
                                                                  steps=added, **data))
@@ -1712,7 +1844,7 @@ def _apply_rules(env, step_id, after=None):
         added = [i for i in new_proc.step_ids if i not in env.proc.step_ids]
         rel, sha = _commit_procedure(env, new_proc, f"chore: gld procedure for issue {env.issue} "
                                                     f"(revision {new_proc.revision}, mandatory rule)")
-        env.state["procedure"] = {"path": rel, "commit": sha}
+        env.state["procedure"] = _procedure_ref(new_proc, rel, sha)
         env.proc = new_proc
         if env.stage >= 3:
             # E15-5: a mandatory gate counts against the catalog cap (and is never blocked by it). rules.apply
@@ -2877,6 +3009,8 @@ def _pr_body(env, head, followups=None):
     if env.stage >= codes.STAGE4:
         extra["stage4"] = {"stack": _stack(env), "allowed_test_changes": list(env.units.testchange.allowed(env.state)),
                            "mutations": env.units.mutation.load(env.paths, head)}          # prbody.build's stage-4 dict
+        if env.state.get("epic") is not None:
+            extra["stage4"]["epic"] = env.state["epic"]                                     # 1.1.0 E4
     return env.units.prbody.build(env.proc, env.state, _latest_facts(env), _latest_results(env), env.config,
                                   _qa_checklist(env, head), _analysis(env, head), **extra)
 
@@ -2893,6 +3027,7 @@ def _run_pr(env, step, attempt, head):
     if not gitops.tree_state(env.ctx)["clean"]:
         return statemachine.Outcome("failed", code=F.CHECK_FAILED.value,
                                     detail=codes.CheckFailedReason.DIRTY_TREE.value), done_facts()
+    _closed_pr_guard(env)                  # RB2: no push and no PATCH for a recorded PR a human closed meanwhile
     try:
         outbound.check_push_range(env.ctx, head, env.plugin_root)
     except outbound.SecretDetected:
@@ -3012,6 +3147,13 @@ def _followup_work(env, step, attempt):
     return out, index, answer
 
 
+def _triage_pending_kw(env):
+    """1.2.0 TR1 (triage.md §2.2): with the base commit's `features.triage` on, every follow-up Issue this run creates
+    waits for the triage meeting — apply_followups puts github.TRIAGE_LABEL on it. Off: no argument (as before)."""
+    cfg = env.config
+    return {"pending_label": github.TRIAGE_LABEL} if cfg is not None and cfg.feature("triage") else {}
+
+
 def _run_followups(env, step, attempt, head):
     """op create-followups (E20, E21, A4): github.apply_followups over prbody.followup_items, then the PR body
     and the completion comment.
@@ -3025,12 +3167,13 @@ def _run_followups(env, step, attempt, head):
     start = u.facts.start_facts(env.ctx, step.id, attempt, env.issue, OP)
     items, index, answer = _followup_work(env, step, attempt)
     security_md = u.prbody.security_findings_md(env.issue, index, answer, env.gstate.get("is_private"))
+    pending = _triage_pending_kw(env)
     rows = u.github.apply_followups(
         env.gh, items, issue=env.issue, dry_run=bool(env.config.followups_dry_run()),
         done_keys=[f["key"] for f in env.state.get("followups") or ()], on_row=lambda r: _record_followup(env, r),
         dry_run_path=env.paths.followups_dry_run, security_md=security_md,
         security_path=env.paths.security_findings if security_md is not None else None,
-        root=store._root(env.paths))
+        root=store._root(env.paths), **pending)
     private = [r for r in rows if r["private_path"]]
     if private:
         env.log(codes.LogEvent.SECURITY_PRIVATE_PATH.value, step=step.id, attempt=attempt, data={"count": len(private)})
@@ -3063,6 +3206,77 @@ def _record_facts(env, step_id, attempt, facts, outcome, status):
             env.log(codes.LogEvent.WARNING.value, step=step_id, attempt=attempt, note=f"{w.get('fact')}: {w.get('note')}")
 
 
+def _in_text_of(env, step_id, attempt, name):
+    """The text an attempt's in/<name> held (None: missing / unreadable)."""
+    try:
+        raw = fsafe.read_bytes(os.path.join(env.paths.in_dir(step_id, attempt), name), root=store._root(env.paths),
+                               max_bytes=store.MAX_RECORD_BYTES)
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+    return raw.decode("utf-8", "surrogateescape")
+
+
+def _review_reuse(env, step, head):
+    """1.1.0 cost lever 1: reviewreuse.decide over this review's latest attempt and the tree now. Any fact the
+    engine cannot read comes back as a reason to run the review (never as a reuse)."""
+    s = _sstate(env, step.id)
+    n = s.get("latest_attempt")
+    brief = store.read_brief_or_none(env.paths, step.id, n)
+    try:
+        status = (store.read_facts(env.paths, step.id, n).get("outcome") or {}).get("status")
+    except (FileNotFoundError, store.CorruptFile, store.FormatMismatch, ValueError):
+        status = None
+    checks = rules.step_checks(step, s)[0]
+    names = reviewreuse.compared_in_files(step, checks) or []
+    in_now, in_prev = {}, {}
+    for name in names:
+        in_prev[name] = _in_text_of(env, step.id, n, name)
+        if name == codes.InFile.LEADER_DECISION.value:
+            in_now[name] = lifecycle.read_leader_decision(env.paths)
+        elif name == codes.InFile.REPRO_EVIDENCE.value:
+            in_now[name] = _repro_evidence(env)
+    changed = None
+    from_head = (brief or {}).get("start_head")
+    if from_head:
+        try:
+            changed = sorted(set(gitops.changed_between(env.ctx, from_head, head))
+                             | set(gitops.tree_state(env.ctx)["dirty_files"]))
+        except (gitops.GitError, ValueError):
+            changed = None
+    test_code = env.config.path_rules(codes.PathRuleKind.TEST_CODE.value)
+
+    def judge_owned(path):
+        owner = env.proc.owner_of(path)
+        return owner is not None and env.proc.step(owner).is_judge
+
+    v = reviewreuse.decide(
+        step, checks, prev_brief=brief, prev_result=_read_result(env, step.id, n), prev_status=status,
+        returned=bool(env.returned.get(step.id) or s.get("return_sources")), base_sha=env.ctx.base_sha,
+        in_now=in_now, in_prev=in_prev, changed=changed,
+        specs_dir=defaults.SPECS_DIR.replace("{issue}", str(env.issue)) + "/", judge_owned=judge_owned,
+        is_test_code=lambda p: bool(test_code) and bool(env.config.matches(codes.PathRuleKind.TEST_CODE.value, p)))
+    v.data.setdefault("from_head", from_head)
+    return v
+
+
+def _keep_review(env, step, head, verdict):
+    """The review keeps its latest attempt's pass at `head` (statemachine.mark_reused) — no session, no cost; the
+    log says why. Then what a done step leads to (step_once's tail for next / finish)."""
+    n = _sstate(env, step.id)["latest_attempt"]
+    events = statemachine.mark_reused(env.state, env.proc, step.id, head)
+    env.log(codes.LogEvent.REVIEW_REUSED.value, step=step.id, attempt=n,
+            note="nothing in this review's scope changed since its last pass",
+            data=dict(verdict.data, reason=verdict.reason, head=head))
+    env.log_events(events)
+    env.save()
+    env.say(f"step {step.id}: the pass of attempt {n} is kept (nothing in its scope changed)")
+    nxt = statemachine.next_runnable(env.state, env.proc)
+    decision = statemachine.Decision("finish" if nxt is None else "next", step=nxt)
+    _detect_paths(env, step.id)
+    _apply_rules(env, decision.step, after=step.id)
+    return decision
+
+
 def step_once(env, step_id):
     """Run one attempt of one step and apply its outcome (the loop body). Returns the Decision."""
     step = env.proc.step(step_id)
@@ -3082,11 +3296,21 @@ def step_once(env, step_id):
         env.save()
         env.say(f"step {step_id}: leader judgment ({step.name})")
         return decision
+    rerun = None
+    if env.stage >= 3 and step.kind == ROLE and step.is_review and _sstate(env, step_id).get("latest_attempt"):
+        rerun = _review_reuse(env, step, head)           # 1.1.0 cost lever 1
+        if rerun.reuse:
+            return _keep_review(env, step, head, rerun)
     prior_head = env.state.get("last_head")
     attempt = store.new_attempt(env.paths, env.state, step_id)
     if env.stage >= 3 and step.kind == ROLE and step.role_class == codes.RoleClass.WORK.value:
         env.state["developer_started"] = True            # K8-3: saved before the session starts, never unset
-    env.log_events(statemachine.mark_running(env.state, step_id, attempt, head))
+    started = statemachine.mark_running(env.state, step_id, attempt, head)
+    if rerun is not None:
+        for event, fields in started:
+            if event == codes.LogEvent.ATTEMPT_START.value:
+                fields["data"].update(rerun_reason=rerun.reason, **({"rerun_detail": rerun.data} if rerun.data else {}))
+    env.log_events(started)
     env.save()
     env.say(f"step {step_id} attempt {attempt}")
     facts = None
@@ -3356,7 +3580,7 @@ def _after_plan(env, new_proc, who, reason, note, plan=None, added=()):
                 del env.state["model_overrides"][k]
             for k in [k for k in env.returned if k not in ids]:
                 del env.returned[k]
-        env.state["procedure"] = {"path": rel, "commit": sha}
+        env.state["procedure"] = _procedure_ref(new_proc, rel, sha)
         env.proc = new_proc
         data = {"revision": new_proc.revision, "origin": new_proc.origin, "commit": sha}
         if replaced is not None:
@@ -4395,8 +4619,30 @@ def _interrupted(env, paths, signum):
         env.out.write("the interruption could not be recorded:\n" + traceback.format_exc())
 
 
+def _integration_check(env, checkout):
+    """1.1.0 E5: the epic's integration check with real judge sessions (epicinteg)."""
+    return epicintegmod.make_check(checkout=os.path.realpath(checkout or os.getcwd()), environ=env.environ,
+                                   plugin_root=env.plugin_root, config_raw=env.config.raw)
+
+
+def _run_epic(env, data, answer, checkout, epic_run):
+    """1.1.0 E4: the epic supervisor under the parent's Issue lock (epic.run). `epic_run` = {"sprint", "until"} of a
+    sprint seat (E6) or None."""
+    try:
+        rec = store.load_epic(env.paths)
+    except (store.CorruptFile, store.FormatMismatch) as e:
+        raise Refused(f"epic.json: {e}") from None
+    opts = epicmod.EpicOptions(
+        repo=env.repo, parent=env.issue, mode=(rec or {}).get("mode") or env.mode, checkout=os.path.realpath(checkout or os.getcwd()),
+        plugin_root=env.plugin_root, engine_home=env.paths.engine_home, environ=env.environ, out=env.out,
+        stage=env.stage, gh=env.gh, issue=data, default_branch=env.default_branch or _default_branch(env),
+        config=env.config, answer=answer, sprint=(epic_run or {}).get("sprint"), until=(epic_run or {}).get("until"))
+    units = env.units.epic or epicmod.default_units(_integration_check(env, checkout))
+    return epicmod.run(opts, units)
+
+
 def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None, stage=1, out=None,
-              answer=None, start=None):
+              answer=None, start=None, epic_run=None):
     """Run (or continue) one Issue until it finishes or stops. Returns the exit status code.
 
     Stage 4: `start` = StartOptions of a sprint member (H6; None = today's start). `answer` may carry
@@ -4419,6 +4665,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         return EXIT_LOCKED
     env = IssueEnv(paths, repo, issue, mode, plugin_root, environ, units, stage, out)
     env.start = start
+    env.epic_run = epic_run
     rc = EXIT_NEEDS_HUMAN
     guard = _interruptible()
     try:
@@ -4436,9 +4683,13 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         except store.CorruptFile as e:
             raise Refused(f"state.json is corrupt: {e}") from None
         if env.state is None:
-            if answer is not None:
+            if answer is not None and not epicmod.has_record(home, repo, issue):
                 raise Refused("there is no engine state for this Issue to resume (run dev first)")
-            _start(env, checkout or os.getcwd())
+            try:
+                _start(env, checkout or os.getcwd())
+            except EpicRoute as e:              # 1.1.0 E4: the parent's lock is held — its children run now
+                rc = _run_epic(env, e.data, answer, checkout, epic_run)
+                return rc
         elif start is not None:
             raise Refused("a start input is for a new Issue — this one has engine state (continue it without one)")
         else:
@@ -4450,6 +4701,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
                 rc = _stopped(env)
                 return rc
             if answer is not None and answer.get("pr_review"):
+                _closed_pr_guard(env)              # RB2: no review round on a PR a human closed
                 action = start_pr_review(env)
                 if action != "stop":
                     env.say("no new pull request review and no new commit" if action == "nothing" else action)
@@ -4465,12 +4717,13 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
                                       note=answer.get("note") or "", close_reason=answer.get("close_reason"),
                                       template=answer.get("template"),
                                       test_changes=answer.get("allow_test_change") if planned else None,
-                                      **({"who": lifecycle.SPRINT} if answer.get("sprint") else {}))
+                                      **({"who": lifecycle.SPRINT} if answer.get("sprint") or answer.get("epic")
+                                         else {}))
                 env.log_events(events)
                 if action == "stopped":
                     rc = _stopped(env)
                     return rc
-                if answer["answer"] == codes.LeaderAnswer.RERUN.value and not answer.get("sprint"):
+                if answer["answer"] == codes.LeaderAnswer.RERUN.value and not (answer.get("sprint") or answer.get("epic")):
                     _supersede_mutation_proof(env)
         if (env.state.get("stop") or {}).get("status") != codes.StepStatus.NEEDS_HUMAN.value:
             _needs_human_label(env, False)
@@ -4504,6 +4757,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         rc = _engine_error(env, paths, e)
         return rc
     finally:
+        _record_digest(env, rc)
         try:
             env.log(codes.LogEvent.ENGINE_EXIT.value, data={"rc": rc})
         except Exception:  # noqa: BLE001

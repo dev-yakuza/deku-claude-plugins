@@ -164,7 +164,7 @@ class FollowupsEndToEnd(Base):
         # the PR body is PATCHed with what the op made, then the completion comment (E20)
         patch = self.w.posts("/pulls/77")
         self.assertEqual(len(patch), 1)
-        self.assertIn("D1 · debt → 후속 이슈", patch[0]["body"])
+        self.assertIn("G1 · debt → 후속 이슈", patch[0]["body"])          # C3: Guild discoveries are shown as G<n>
         self.assertTrue(patch[0]["body"].rstrip().endswith("Closes #42"))
         log = self.w.log()
         order = [l["event"] + ":" + str((l.get("data") or {}).get("kind")) for l in log]

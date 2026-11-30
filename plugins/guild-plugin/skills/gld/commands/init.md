@@ -30,7 +30,7 @@ These govern every file init writes — role agents, standards, CLAUDE.md, confi
    ls .claude/guild/harness.json
    ```
 2. **If it exists** → Guild is already initialized. Report: "Guild is already initialized in this repo. Use `/gld update` to adopt central improvements, or edit `.claude/guild/harness.json` / `docs/standards/` directly." Then look at the engine settings (`ls .claude/guild/config.json`): absent → offer **P2.9 alone** (its draft and answers are resumed); present → `init migrate --json` (P0b step 1): `state: migrated` (a 0.98.x install moved here, its old config.json not yet replaced) → offer **P2.9 alone**; otherwise P2.9 step 0 only (`init propose --compare`, nothing is written). **Stop.** (Do not re-scan or overwrite.)
-3. **If absent** → `ls .claude/guild/config.json` (its own Bash call): present → a 0.98.x Guild may have set this folder up — do **P0b** (after P2.9 below) first; absent → proceed to P1.
+3. **If absent** → `ls .claude/guild/config.json .claude/guild-exp/config.json` (its own Bash call): present → a 0.98.x Guild may have set this folder up — do **P0b** (after P2.9 below) first (the second path alone too: the retired development channel's engine settings, which P0b carries over); neither → proceed to P1. <!-- old-channel: its settings folder, which init migrate carries over (C12) -->
 4. Verify this is a GitHub repo (needed for the dev flow's state model):
    ```bash
    gh repo view --json nameWithOwner -q .nameWithOwner
@@ -357,7 +357,13 @@ real run. Hold `<owner>/<repo>` (P0 step 4 — run it now if it has not run).
    ```bash
    python3 -I <<SKILL_DIR>>/engine/engine.py init migrate --repo <owner>/<repo> --json
    ```
-   - `state: none` / `initialized` → nothing to migrate: back to P0 (step 2 when `harness.json` exists, else P1).
+   - `state: none` / `initialized` and `inherit_from: null` → nothing to migrate: back to P0 (step 2 when
+     `harness.json` exists, else P1). A `notes[]` line saying the development channel's folder is left over: show it.
+   - `inherit_from` set (C12 — the retired development channel's validated engine settings, with or without a 0.98.x
+     `config.json`): the plan below also has `replace` config.json (those engine settings: how many old names it
+     renames, `followups_dry_run` taken out — follow-up Issues are filed from now on), `write` procedures/ (moved,
+     content the same), a role file it carries or not (`notes[]`), and `delete` for every file of the old folder.
+     Show those lines too and say that **P2.9 is not needed** — the engine settings are already the validated ones.
    - `state: migrated` → moved already on this machine: offer **P2.9 alone** (P0 step 2).
    - exit 4 (`refused: …`) → show the line and **stop**; nothing was written. (A `harness.json` without this
      machine's record, a `config.json` that is no JSON object, a `sprint.history` that is no list — a human decides.)
@@ -385,6 +391,9 @@ real run. Hold `<owner>/<repo>` (P0 step 4 — run it now if it has not run).
      and description);
    - Ask the human to **commit** the migration (harness.json, the changed config.json / .gitignore / gate script, a
      changed hook-manager config) — P2.9's draft is of the commit at HEAD;
+   - with `inherit_from` set: ask the human to commit the changed **and deleted** files too, then only `init doctor`
+     (its `no-settings` line says the settings exist — expected) and, if the human wants, `init propose --compare`
+     (nothing is written); **no** P2.9 — skip the next item;
    - **P2.9 in full** — `init doctor` now passes `no-settings`; the draft tool reads the 0.98.x `commands`, `visual`
      and `engine` keys from the committed `config.json`; `init write` replaces that file with the engine settings
      (one more copy of it goes into the backup folder first) and writes `procedures/`, `roles/leader.md`;

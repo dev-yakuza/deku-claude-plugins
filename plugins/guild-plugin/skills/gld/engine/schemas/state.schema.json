@@ -40,7 +40,10 @@
       "required": ["path", "commit"],
       "properties": {
         "path": {"type": "string", "description": "docs/specs/<N>/procedure.yaml"},
-        "commit": {"anyOf": [{"$ref": "#/$defs/sha"}, {"type": "null"}], "description": "The engine's last commit of procedure.yaml (control-file comparison base, §7.12 S3)."}
+        "commit": {"anyOf": [{"$ref": "#/$defs/sha"}, {"type": "null"}], "description": "The engine's last commit of procedure.yaml (control-file comparison base, §7.12 S3)."},
+        "template": {"type": ["string", "null"], "description": "1.2.0 EV2: the template the procedure follows (null before the plan answer — the start procedure). Kept here so the digest line has it after the worktree is gone; absent in an earlier engine's state."},
+        "template_version": {"type": ["string", "null"]},
+        "new_template_candidate": {"type": ["boolean", "null"], "description": "1.2.0 EV2: the plan's new-template-candidate mark (evolve input)."}
       }
     },
     "github": {
@@ -61,6 +64,8 @@
       "properties": {
         "attempts": {"type": "integer", "minimum": 0},
         "cost_usd": {"type": "number", "minimum": 0},
+        "cost_role_usd": {"type": "number", "minimum": 0, "description": "EV1: the role sessions' part of cost_usd (absent in an older record)."},
+        "cost_leader_usd": {"type": "number", "minimum": 0, "description": "EV1: the leader sessions' part of cost_usd — plan-gate / done-gate check sessions and leader/<k> calls."},
         "leader_calls": {"type": "integer", "minimum": 0},
         "warnings": {"type": "integer", "minimum": 0, "description": "Measurement-fact warnings so far (§9.3); always shown in the run result."}
       }
@@ -357,6 +362,7 @@
     "base_branch": {"type": "string", "minLength": 1, "description": "Stage 4 (H6): the PR base this Issue was started for (a sprint's default branch, or gld/<D> of a stacked member). Absent = the repository's default branch, read from GitHub at every engine start (stages 1–3, a human's dev)."},
     "draft": {"type": "boolean", "description": "Stage 4 (U1): open the PR as a draft (a stacked member of a squash / rebase-only repository)."},
     "sprint": {"type": "integer", "minimum": 1, "description": "Stage 4 (H6): the tracking Issue of the sprint that started this Issue."},
+    "epic": {"type": "integer", "minimum": 1, "description": "1.1.0 E4: the parent Issue whose epic supervisor started this child (StartOptions)."},
     "allowed_test_changes": {
       "type": "array",
       "description": "Stage 4 (H21, E9-2): base verification files a HUMAN allowed this Issue to modify (content only). Never a glob.",
@@ -388,7 +394,8 @@
       "unsafe-path", "secret-detected", "close-keyword", "remote-diverged", "absolute-limit", "infra-stop",
       "engine-error", "format-mismatch", "stable-label",
       "step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced", "issue-closed",
-      "unsupported-epic", "open-closing-pr", "done-unconfirmed"
+      "unsupported-epic", "open-closing-pr", "done-unconfirmed",
+      "epic-waiting", "epic-no-children", "epic-unreadable", "integration-gap"
     ]},
     "step": {
       "type": "object",

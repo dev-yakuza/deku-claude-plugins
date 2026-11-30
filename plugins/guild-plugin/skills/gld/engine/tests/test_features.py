@@ -1,8 +1,10 @@
 """Feature switches (the 11-28 distribution decision ④, readiness/transition/single-name.md §4): the switch table,
 defaults, "not in this version", unknown names, the settings schema, the epic guard and the sprint block that ask the
-switch, and where init and status show it. The epic capability itself is not in this version."""
+switch, and where init and status show it. 1.1.0 E1: this version has the epic switch (built); the supervisor is E4 —
+until then an epic with the switch on is refused saying so."""
 
 import json
+import shutil
 import os
 import subprocess
 import tempfile
@@ -11,6 +13,7 @@ import unittest
 from unittest import mock
 
 from gxengine import cli, codes, driver, features, repoconfig, sprint
+from tests import test_sprint as sprint_case
 from tests.helpers.gitrepo import GitRepo
 from tests.test_initconfig import World
 
@@ -27,22 +30,36 @@ def default_on():
 
 
 class Table(unittest.TestCase):
-    def test_epics_is_off_and_not_in_this_version(self):
+    def test_epics_is_off_and_in_this_version(self):
         self.assertEqual(features.KNOWN["epics"]["default"], False)
-        self.assertEqual(features.KNOWN["epics"]["built"], False)
+        self.assertEqual(features.KNOWN["epics"]["built"], True)
         with self.assertRaises(KeyError):
-            features.enabled(None, "triage")
+            features.enabled(None, "epcis")
+
+    def test_triage_is_off_and_in_this_version(self):
+        """1.2.0 TR1 (triage.md §2.10): the triage switch, off by default."""
+        self.assertEqual((features.KNOWN["triage"]["default"], features.KNOWN["triage"]["built"]), (False, True))
+        self.assertIs(features.enabled(None, "triage"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"triage": True}), "triage"), True)
+        self.assertEqual(features.off_reason(BASE, "triage"),
+                         "triage are switched off for this repository (features.triage in .claude/guild/config.json)")
+        self.assertEqual(features.state(None)["known"]["triage"],
+                         {"on": False, "source": "default", "built": True, "enabled": False})
 
     def test_absent_settings_mean_every_default(self):
         for cfg in (None, {}, BASE, dict(BASE, features={})):
             with self.subTest(cfg=cfg):
                 st = features.state(cfg)
-                self.assertEqual(st["known"]["epics"], {"on": False, "source": "default", "built": False, "enabled": False})
+                self.assertEqual(st["known"]["epics"], {"on": False, "source": "default", "built": True, "enabled": False})
                 self.assertTrue(features.is_default(st))
                 self.assertIs(features.enabled(cfg, "epics"), False)
 
     def test_a_switch_on_for_a_capability_this_version_lacks_changes_nothing(self):
         cfg = dict(BASE, features={"epics": True})
+        with built(False):
+            self.lacking(cfg)
+
+    def lacking(self, cfg):
         st = features.state(cfg)
         self.assertEqual(st["known"]["epics"], {"on": True, "source": "repository", "built": False, "enabled": False})
         self.assertFalse(features.is_default(st))
@@ -64,17 +81,24 @@ class Table(unittest.TestCase):
                               "a repository that wrote false keeps it off")
 
     def test_unknown_names_are_ignored_and_shown(self):
-        cfg = dict(BASE, features={"triage": True, "epcis": True})
+        cfg = dict(BASE, features={"triag": True, "epcis": True})
         st = features.state(cfg)
-        self.assertEqual(st["unknown"], ["epcis", "triage"])
+        self.assertEqual(st["unknown"], ["epcis", "triag"])
         self.assertIs(features.enabled(cfg, "epics"), False)
         self.assertEqual(features.describe(st),
-                         "epics off (default; not in this version); unknown: epcis, triage (ignored)")
+                         "epics off (default), triage off (default); unknown: epcis, triag (ignored)")
+        with built(False):
+            self.assertEqual(features.describe(st), "epics off (default), triage off (default); unknown: epcis, triag "
+                             "(ignored)", "a state keeps what it was made with")
+            self.assertEqual(features.describe(features.state(cfg)), "epics off (default; not in this version), "
+                             "triage off (default); unknown: epcis, triag (ignored)")
 
     def test_describe_and_text(self):
-        self.assertEqual(features.describe(features.state(None)), "epics off (default; not in this version)")
+        self.assertEqual(features.describe(features.state(None)), "epics off (default), triage off (default)")
         self.assertEqual(features.describe(features.state({"features": {"epics": True}})),
-                         "epics on (repository; not in this version)")
+                         "epics on (repository), triage off (default)")
+        self.assertEqual(features.describe(features.state({"features": {"triage": True}})),
+                         "epics off (default), triage on (repository)")
         self.assertIsNone(features.from_text("not json"))
         self.assertIsNone(features.from_text("[1]"))
         self.assertEqual(features.from_text(json.dumps(dict(BASE, features={"epics": True})))["known"]["epics"]["on"],
@@ -86,9 +110,9 @@ class Settings(unittest.TestCase):
 
     def test_accepted(self):
         cfg = repoconfig.RepoConfig(dict(BASE, features={"epics": True, "future-thing": False}))
-        self.assertIs(cfg.feature("epics"), False, "on, but not in this version")
-        with built():
-            self.assertIs(cfg.feature("epics"), True)
+        self.assertIs(cfg.feature("epics"), True)
+        with built(False):
+            self.assertIs(cfg.feature("epics"), False, "on, but not in that version")
         self.assertIs(repoconfig.RepoConfig(dict(BASE)).feature("epics"), False)
 
     def test_refused(self):
@@ -101,24 +125,48 @@ class EpicGuard(unittest.TestCase):
     """driver._epic_guard asks the switch (dev and resume, stage 4)."""
     EPIC = {"labels": [{"name": "guild:children"}], "body": ""}
 
-    def env(self, cfg):
+    def env(self, cfg, state=None):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
         return types.SimpleNamespace(config=None if cfg is None else repoconfig.RepoConfig(cfg),
-                                     mode=codes.RunMode.UNATTENDED.value)
+                                     mode=codes.RunMode.UNATTENDED.value, state=state, start=None, repo="acme/app",
+                                     issue=42, paths=types.SimpleNamespace(engine_home=os.path.realpath(home)))
+
+    def refusal(self, cfg):
+        with self.assertRaises(driver.Refused) as cm:
+            driver._epic_guard(self.env(cfg), self.EPIC)
+        self.assertEqual(cm.exception.reason, "unsupported-epic")
+        return str(cm.exception)
 
     def test_off_refuses_unsupported_epic(self):
-        for cfg, why in ((None, "epics are not supported yet: develop"),
-                         (dict(BASE, features={"epics": True}), "this version has no epics support): develop")):
-            with self.subTest(cfg=cfg), self.assertRaises(driver.Refused) as cm:
-                driver._epic_guard(self.env(cfg), self.EPIC)
-            self.assertEqual(cm.exception.reason, "unsupported-epic")
-            self.assertIn(why, str(cm.exception))
+        for cfg in (None, BASE, dict(BASE, features={"epics": False})):
+            with self.subTest(cfg=cfg):
+                self.assertEqual(self.refusal(cfg), "the Issue is an epic (guild:children) — epics are switched off for "
+                                 "this repository (features.epics in .claude/guild/config.json): develop its children "
+                                 "one by one (/gld dev <child>)")
 
-    def test_on_and_built_lets_the_epic_through(self):
-        with built():
-            driver._epic_guard(self.env(dict(BASE, features={"epics": True})), self.EPIC)
-            with self.assertRaises(driver.Refused) as cm:
+    def test_on_goes_to_the_epic_route(self):
+        """E1 → E4: the switch on routes the epic (driver._epic_route) to the supervisor (driver.EpicRoute, caught by
+        run_issue under the parent's lock); an Issue with a single-Issue run of its own is refused."""
+        on = dict(BASE, features={"epics": True})
+        with self.assertRaises(driver.EpicRoute) as cm:
+            driver._epic_guard(self.env(on), self.EPIC)
+        self.assertEqual(cm.exception.data, self.EPIC)
+        with self.assertRaises(driver.Refused) as cm:
+            driver._epic_guard(self.env(on, state={"stop": None}), self.EPIC)
+        self.assertEqual(cm.exception.reason, "unsupported-epic")
+        self.assertIn("has a single-Issue engine run", str(cm.exception))
+        routed = []
+        with mock.patch.object(driver, "_epic_route", lambda env, data: routed.append(data)):
+            driver._epic_guard(self.env(on), self.EPIC)
+            with self.assertRaises(driver.Refused):
                 driver._epic_guard(self.env(BASE), self.EPIC)
-            self.assertIn("switched off for this repository", str(cm.exception))
+        self.assertEqual(routed, [self.EPIC])
+
+    def test_not_in_this_version(self):
+        with built(False):
+            self.assertIn("epics are not supported yet: develop", self.refusal(None))
+            self.assertIn("this version has no epics support): develop", self.refusal(dict(BASE, features={"epics": True})))
 
     def test_a_plain_issue_never_asks(self):
         driver._epic_guard(self.env(None), {"labels": [], "body": ""})
@@ -130,6 +178,52 @@ class SprintBlock(unittest.TestCase):
         self.assertEqual(sprint._raw_config((None, None, text))["features"], {"epics": True})
         for got in (None, (None, None, None), (None, None, b"{"), (None, None, b"[]")):
             self.assertIsNone(sprint._raw_config(got))
+
+
+class SprintSwitch(sprint_case.Case):
+    """1.1.0 E1 × sprint run: the supervisor asks the base commit's switch (sprint.py, unchanged). Off: an epic member is
+    blocked `unsupported-epic` and never started. On: it is started like any member and its child engine decides —
+    in this build `dev <epic>` refuses (exit 4, driver._epic_route) → `refused`, its dependents `dep-failed`. The
+    epic member's own run (epic.md §4.10, E6) and `sprint check` reading the settings come with the sprint work after
+    the 1.0.1 merge. 1.1.0 E6: on, the member runs as `dev --epic-run T` and is judged from its epic.json."""
+    ON = b'{"format": 1, "features": {"epics": true}}\n'
+
+    def run_epic(self, config_text):
+        self.tracker.issues = {101: {"labels": ["guild:children"]}}
+        self.git.config = ("100644", "x", config_text)
+        self.script[101] = [(driver.EXIT_REFUSED, None)]
+        self.run_sprint()
+
+    def test_off_by_default(self):
+        self.run_epic(sprint_case.CONFIG)
+        self.assertEqual(self.outcomes(), {101: "unsupported-epic", 102: "upstream", 103: "done"})
+        self.assertNotIn(101, self.started())
+
+    def test_off_in_the_repository(self):
+        self.run_epic(b'{"format": 1, "features": {"epics": false}}\n')
+        self.assertEqual(self.outcomes()[101], "unsupported-epic")
+        self.assertNotIn(101, self.started())
+
+    def test_on_runs_the_epic_engine_and_its_answer_counts(self):
+        """1.1.0 E6: the epic member is `dev --epic-run T` (no base input — its engine gives each child its own)."""
+        self.run_epic(self.ON)
+        self.assertEqual(self.outcomes(), {101: "refused", 102: "dep-failed", 103: "done"})
+        self.assertEqual(self.spawned[0][1][:5], ["dev", "--repo", sprint_case.REPO, "--issue", "101"])
+        self.assertIn("--epic-run", self.spawned[0][1])
+        self.assertNotIn("--base-sha", self.spawned[0][1])
+
+    def test_check_asks_the_switch_it_is_given(self):
+        """member_blocks: the switch in `config` decides the epic line; `sprint check` passes none yet (the default)."""
+        facts = {"number": 101, "state": "OPEN", "state_reason": None, "labels": ["guild:children"]}
+        with mock.patch.object(sprint.github, "open_closing_map", return_value={}), \
+                mock.patch.object(sprint.sprinttracker, "engine_branches", return_value=[]), \
+                mock.patch.object(sprint.sprinttracker, "issue_facts", return_value=facts):
+            off = sprint.member_blocks(None, [101], None)
+            on = sprint.member_blocks(None, [101], None, config=json.loads(self.ON))
+        self.assertEqual([(i, b) for i, b, _ in off], [(101, True)])
+        self.assertIn("(unsupported-epic)", off[0][2])
+        self.assertEqual([(i, b) for i, b, _ in on], [(101, False)])            # 1.1.0 E6: a note, never a block
+        self.assertIn("epic — its children were not read", on[0][2])
 
 
 class StatusLine(unittest.TestCase):
@@ -155,7 +249,7 @@ class StatusLine(unittest.TestCase):
         rep = {"repo": "acme/app", "issue": 42, "running": False, "rc": None, "lock": None, "notices": [],
                "state": None, "last_events": [], "records": "/r", "engine_log": "/r/engine.log",
                "features": features.state({"features": {"epics": True}})}
-        self.assertIn("- features: epics on (repository; not in this version)", cli._format_status(rep))
+        self.assertIn("- features: epics on (repository), triage off (default)\n", cli._format_status(rep) + "\n")
         rep["features"] = features.state(None)
         self.assertNotIn("features", cli._format_status(rep))
 
@@ -163,13 +257,13 @@ class StatusLine(unittest.TestCase):
 class InitShows(World):
     def test_doctor_and_propose_name_the_switches(self):
         d = self.init("doctor")
-        self.assertEqual(d["features"]["known"]["epics"], {"on": False, "source": "default", "built": False,
+        self.assertEqual(d["features"]["known"]["epics"], {"on": False, "source": "default", "built": True,
                                                            "enabled": False})
         text = self.init("doctor", json_out=False)
-        self.assertIn("    features: epics off (default; not in this version)", text)
+        self.assertIn("    features: epics off (default), triage off (default)\n", text)
         p = self.init("propose")
         self.assertTrue(features.is_default(p["features"]))
-        self.assertIn("features: epics off (default; not in this version)", self.init("propose", json_out=False))
+        self.assertIn("features: epics off (default), triage off (default) —", self.init("propose", json_out=False))
 
     def test_doctor_reads_the_committed_switches(self):
         self.repo.write(repoconfig.CONFIG_PATH, json.dumps(dict(BASE, features={"epics": True, "x": False})) + "\n")

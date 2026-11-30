@@ -25,6 +25,8 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
    python3 -I <<SKILL_DIR>>/engine/engine.py status --repo OWNER/REPO --issue N
    ```
    - `no engine state` → nothing to resume; suggest `/gld dev N`. Stop.
+   - `Epic …` (1.1.0: the Issue is an epic parent) → `commands/engine/dev.md` section 4: without an answer the
+     engine looks at the children again; an answer only for the stop it shows (`--answer` with one of its answers).
    - `engine running` → an engine is already on it; follow `commands/engine/dev.md` section 2. Stop.
    - `the engine died while … was running` → resume WITHOUT an answer (step 3 without
      `--answer`/`--note-file`).
@@ -47,7 +49,10 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
 
 `--allow-test-change` (stage 4, with `--answer rerun --step STEP` — or with `--answer plan` / `--answer replan`
 and no `--step` — and `--note-file`; one per file) is a
-human's permission to change a base test file — `commands/engine/dev.md` section 3 says when. **Write the
+human's permission to change a base test file — `commands/engine/dev.md` section 3 says when. With
+`--answer plan [--template NAME]` at a `plan-gate` stop it is given ahead — also the case where the analysis says
+`changes: tests-only` and the leader could not plan (`tests-only-frozen`): the same per-file, content-only
+permission, so the run does not block later at `verification-frozen`. **Write the
 file names in the note** (with why each may change): the developer of the rerun learns them from the note's
 `leader-decision.md` only — the list itself goes to the engine's checks and the PR, not to the session. A member
 of a sprint that stopped is answered here like any other Issue; then `/gld sprint run` goes on.

@@ -26,6 +26,8 @@ sync, but nothing else moves those cards once the run has ended (`retro.md` Phas
    ```
    `--install-cmd`: one per install step from `config.commands`, quoted as one argument
    (`--install-cmd 'yarn install'`); none → omit. Add `--check` when `$1` is `--check`.
+   An epic's children (1.1.0, `features.epics` on — `/gld dev <parent>` stacked them): `--epic <parent>` instead of
+   `--tracker <n>` (no `--done-cards`); the script reads the children from `engine.py epic check`.
    Add `--done-cards` when `config.sprint.board` is set (with or without `--check`): the script
    then ends with one `done-cards …` line for step 5. Without a board, leave it out — it costs
    one `gh issue view` per merged member.

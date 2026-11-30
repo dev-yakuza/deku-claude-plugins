@@ -132,6 +132,12 @@ class Doctor(World):
         self.repo.write(defaults.ENGINE_SETTINGS, "{}")
         d = self.init("doctor", want=4)
         self.assertEqual([c["check"] for c in d["checks"] if not c["ok"]], ["no-settings"])
+        # C5 (switch O1): the NO line says what is there, not "does not exist yet"
+        row = next(c for c in d["checks"] if c["check"] == "no-settings")
+        self.assertEqual(row["text"], f"{defaults.ENGINE_SETTINGS} already exists — init stops here (compare it: "
+                                      "init propose --compare)")
+        text = self.init("doctor", want=4, json_out=False)
+        self.assertIn(f"NO  no-settings: {defaults.ENGINE_SETTINGS} already exists — init stops here", text)
 
 
 class Propose(World):

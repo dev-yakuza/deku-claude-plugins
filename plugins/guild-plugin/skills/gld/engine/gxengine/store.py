@@ -505,3 +505,54 @@ def read_record(paths, path, schema_name):
         return _read_json(paths, path, schema_name, schema_name)
     except FileNotFoundError:
         return None
+
+
+# --- 1.1.0 E4: the epic supervisor's record ------------------------------------------------------------------
+
+def epic_file(paths):
+    """records/<o>/<r>/<parent>/epic.json (defaults.EPIC_FILE)."""
+    return os.path.join(paths.issue_dir, defaults.EPIC_FILE)
+
+
+def epic_log_file(paths):
+    return os.path.join(paths.issue_dir, defaults.EPIC_LOG_FILE)
+
+
+def save_epic(paths, obj):
+    """Validate against schemas/epic-state and write epic.json (the epic supervisor only)."""
+    obj = _plain(obj)
+    _validate(obj, "epic-state", "epic.json")
+    if obj["repo"] != paths.repo or obj["parent"] != paths.issue:
+        raise ValueError("epic.json: repo / parent differ from its folder")
+    if (obj["state"] in (codes.EpicState.WAITING.value, codes.EpicState.STOPPED.value)) != (obj["stop"] is not None):
+        raise ValueError("epic.json: `stop` is set exactly when state = waiting / stopped")
+    for m in obj["children"]:
+        if (m["outcome"] == codes.MemberOutcome.BLOCKED.value) != (m["block"] is not None):
+            raise ValueError(f"epic.json: child {m['issue']}: `block` is set exactly when outcome = blocked")
+    fsafe.make_dirs(paths.issue_dir, root=_root(paths))
+    return _write_json(paths, epic_file(paths), obj)
+
+
+def load_epic(paths):
+    """epic.json, or None when this parent has not been run as an epic on this machine."""
+    try:
+        return _read_json(paths, epic_file(paths), "epic-state", "epic-state")
+    except FileNotFoundError:
+        return None
+
+
+def append_epic_log(paths, run, event, **fields):
+    """Append one validated epic log line {format, ts, parent, run, event, …fields} (None fields left out)."""
+    line = {"format": defaults.FORMAT, "ts": fields.pop("ts", None) or now_ts(), "parent": paths.issue, "run": run,
+            "event": event}
+    for k, v in fields.items():
+        if k in line:
+            raise ValueError(f"epic log field {k!r} is set by the engine")
+        if v is not None:
+            line[k] = v
+    line = _plain(line)
+    _validate(line, "epic-log-line", "epic log line")
+    root = _root(paths)
+    fsafe.make_dirs(paths.issue_dir, root=root)
+    fsafe.append_line(epic_log_file(paths), json.dumps(line, ensure_ascii=False, separators=(",", ":")), root=root)
+    return line

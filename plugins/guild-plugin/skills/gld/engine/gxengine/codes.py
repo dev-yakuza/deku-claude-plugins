@@ -257,6 +257,12 @@ class StopReason(_Str):
     UNSUPPORTED_EPIC = "unsupported-epic"     # P3: the Issue is an epic (<prefix>children) — develop its children
     OPEN_CLOSING_PR = "open-closing-pr"       # P2: an open pull request (any branch) already closes the new Issue
     DONE_UNCONFIRMED = "done-unconfirmed"     # R4-12: <prefix>done on an open Issue, no engine record, no open PR
+    # 1.1.0 E4 (readiness/v110/epic.md §4.9): the epic supervisor's stops — epic.json's `stop`, never a state.stop;
+    # answered with EPIC_ALLOWED_ANSWERS (no leader seat)
+    EPIC_WAITING = "epic-waiting"             # children wait for a merge, an answer, an outside Issue, quota, the window
+    EPIC_NO_CHILDREN = "epic-no-children"     # the parent has no child (guild:child + Parent Issue: #P)
+    EPIC_UNREADABLE = "epic-unreadable"       # the children's dependencies have a cycle, or the list was not read
+    INTEGRATION_GAP = "integration-gap"       # the integration check found gaps (after the supplement children, Q2)
 
 
 LEADER_SITUATIONS = frozenset(r.value for r in (
@@ -401,6 +407,8 @@ class NarrowReason(_Str):
     CLOSE_RISK = "close-risk"                       # K8-3: blocked — the committed analysis says risk high (or no risk)
     # readiness E4 (#1910): a bug Issue (label / analysis record) may not be planned on a template without repro-red
     BUG_WITHOUT_REPRO = "bug-without-repro-red"
+    # 1.2.0 C1 (#2018, B2-O1): `changes: tests-only` and every template of the row freezes the base tests
+    TESTS_ONLY_FROZEN = "tests-only-frozen"
 
 
 NARROWING = {
@@ -426,6 +434,7 @@ NARROWING = {
     NarrowReason.DEVELOPER_STARTED.value: ("close-as-decided",),
     NarrowReason.CLOSE_RISK.value: ("close-as-decided",),    # A2 / RISK_HIGH for blocked: closing it is a human's
     NarrowReason.BUG_WITHOUT_REPRO.value: ("plan",),
+    NarrowReason.TESTS_ONLY_FROZEN.value: ("plan",),
 }
 """NarrowReason → answers it removes from the leader's enum (the order of the table row is kept)."""
 
@@ -461,6 +470,7 @@ NARROWING_SITUATIONS = {
     NarrowReason.DEVELOPER_STARTED.value: (StopReason.BLOCKED.value,),
     NarrowReason.CLOSE_RISK.value: (StopReason.BLOCKED.value,),
     NarrowReason.BUG_WITHOUT_REPRO.value: (StopReason.PLAN_GATE.value,),
+    NarrowReason.TESTS_ONLY_FROZEN.value: (StopReason.PLAN_GATE.value,),
 }
 """Where each NarrowReason may apply (leader.allowed_answers refuses any other use)."""
 
@@ -578,6 +588,7 @@ class LeaderFormatReason(_Str):
     DUPLICATE_MISMATCH = "duplicate-mismatch"             # duplicate ⇔ duplicate_of ≠ null
     FOLLOWUP_OVER_CAP = "followup-over-cap"
     DEFER_INVALID = "defer-invalid"                       # E30
+    SAME_AS_INVALID = "same-as-invalid"                   # C4: same_as names another non-ignore D of this answer
     REVIEWS_NOT_COVERING = "reviews-not-covering"         # pr-review (E31)
     CONTINUE_WITH_CHANGE_REQUEST = "continue-with-change-request"
     SKIP_STEP_MISMATCH = "skip-step-mismatch"             # step-removal (review-q0 D7): skip ⇔ skip_step ≠ null
@@ -592,7 +603,7 @@ STAGE3_LEADER_FORMAT_REASONS = frozenset(r.value for r in (
     LeaderFormatReason.DUPLICATE_MISMATCH, LeaderFormatReason.FOLLOWUP_OVER_CAP, LeaderFormatReason.DEFER_INVALID,
     LeaderFormatReason.REVIEWS_NOT_COVERING, LeaderFormatReason.CONTINUE_WITH_CHANGE_REQUEST,
     LeaderFormatReason.SKIP_STEP_MISMATCH, LeaderFormatReason.MANUAL_REASON_MISMATCH,
-    LeaderFormatReason.SUMMARY_INVALID))
+    LeaderFormatReason.SUMMARY_INVALID, LeaderFormatReason.SAME_AS_INVALID))
 """The reasons only a stage ≥ 3 answer can have."""
 
 
@@ -846,6 +857,16 @@ class SafetyNet(_Str):
     ONLY = "only"
 
 
+class Changes(_Str):
+    """1.2.0 C1 (readiness/v110/rollback-cleanups.md C1): the optional `analysis.md` machine field `changes` (stage 3) —
+    which files the Issue changes. Absent (an earlier analysis) = null = no narrowing. `tests-only` takes the templates
+    with a verification-frozen run out of the leader's plan rows (NarrowReason.TESTS_ONLY_FROZEN)."""
+    PRODUCTION = "production"
+    TESTS_ONLY = "tests-only"
+    MIXED = "mixed"
+    NONE = "none"
+
+
 STAGE3_TEMPLATES = ("feature", "bug", "refactor", "refactor-net", "safety-net")
 
 TYPE_TEMPLATES = {
@@ -1033,6 +1054,8 @@ class LogEvent(_Str):
     REMOTE_FAST_FORWARD = "remote-fast-forward"       # D3: before the PR push, fast-forwarded to the remote Issue branch
     # 1.0.7
     BASE_MERGED = "base-merged"                       # a human's rerun of analyze: the latest base branch merged in (#1620)
+    # 1.1.0
+    REVIEW_REUSED = "review-reused"                   # cost lever 1: a pending review kept its previous pass (reviewreuse)
 
 
 class FileChange(_Str):
@@ -1188,6 +1211,56 @@ class SprintEvent(_Str):
     WARNING = "warning"                  # e.g. a dependency outside the member table (0.98.7 rule, dropped)
 
 
+class EpicState(_Str):
+    """1.1.0 E4: epic.json `state`."""
+    RUNNING = "running"
+    WAITING = "waiting"              # stop epic-waiting
+    INTEGRATING = "integrating"
+    DONE = "done"                    # the parent is closed (Q1)
+    STOPPED = "stopped"              # any other stop
+
+
+class EpicWait(_Str):
+    """1.1.0 E4: what an `epic-waiting` stop waits for (its `detail`, epic.md §4.6)."""
+    MERGE = "merge"                  # a child's pull request (or a stack below it) to merge
+    ANSWER = "answer"                # a stopped child (/gld resume <child> --answer …) or a block only a human lifts
+    OUTSIDE = "outside"              # an Issue outside the epic (another epic's child too) to be closed as completed
+    QUOTA = "quota"
+    WINDOW = "window"                # the sprint's window (--until) ended before every child was looked at
+    HALT = "halt"                    # a signal (sprint stop), a changed engine (R8), a boundary stop of a child
+
+
+class IntegrationStatus(_Str):
+    """1.1.0 E5: epic.json `integration.status`."""
+    PENDING = "pending"
+    PASS = "pass"
+    GAP = "gap"
+    DECIDED = "decided"              # closed as decided by a human
+
+
+class EpicEvent(_Str):
+    """1.1.0 E4: `event` of an epic's epic-log.jsonl (schema epic-log-line) — the member events are SprintEvent's."""
+    EPIC_START = "epic-start"
+    EPIC_END = "epic-end"
+    ANSWER = "answer"
+    INTEGRATION_START = "integration-start"
+    INTEGRATION_END = "integration-end"
+    SUPPLEMENT = "supplement"
+    PARENT_CLOSED = "parent-closed"
+
+
+EPIC_ALLOWED_ANSWERS = {
+    StopReason.EPIC_WAITING.value: ("rerun", "escalate"),
+    StopReason.EPIC_NO_CHILDREN.value: ("escalate",),
+    StopReason.EPIC_UNREADABLE.value: ("rerun", "escalate"),
+    StopReason.INTEGRATION_GAP.value: ("rerun", "close-as-decided", "escalate"),
+    StopReason.ENGINE_ERROR.value: ("rerun", "escalate"),
+}
+"""1.1.0 E4 (epic.md §4.9): a human's answers to an epic's stop (`/gld resume <parent> --answer …`). A resume without
+an answer looks at the children again (epic-waiting, epic-unreadable, epic-no-children; an escalated stop and
+integration-gap stay)."""
+
+
 class StopCause(_Str):
     """User decision A13: metrics report engine-caused stops and stops the Issue itself demands apart."""
     ENGINE = "engine"
@@ -1212,6 +1285,10 @@ STOP_CAUSE = {
     StopReason.UNSUPPORTED_EPIC.value: StopCause.ISSUE.value,
     StopReason.OPEN_CLOSING_PR.value: StopCause.ISSUE.value,
     StopReason.DONE_UNCONFIRMED.value: StopCause.ISSUE.value,
+    # 1.1.0 E4: an epic waits for its children / a human (the Issue's own state), its integration gap is a human's call
+    StopReason.EPIC_WAITING.value: StopCause.ISSUE.value,
+    StopReason.EPIC_NO_CHILDREN.value: StopCause.ISSUE.value,
+    StopReason.EPIC_UNREADABLE.value: StopCause.ISSUE.value,
 }
 
 

@@ -372,6 +372,30 @@ class Budget(Base):
         self.assertEqual(sum(1 for l in self.w.log() if l["event"] == "answer"), 2)
 
 
+class ResumeClosedIssue(Base):
+    """RB2 (rollback-cleanups §1.2): a resume does not bring back an Issue a human closed."""
+
+    def test_a_stopped_run_of_a_closed_issue_is_refused_then_reopened(self):
+        seq = [[]] * 4 + [[W.collab(9001)]]
+        self.w.set_gh(W.gh_rules(comments_seq=seq))
+        self.assertEqual(self.w.run(W.units(self.w)), driver.EXIT_NEEDS_HUMAN)
+        before = self.w.state()
+        self.w.set_gh(W.gh_rules(issue_state="CLOSED", comments_seq=[[W.collab(9001)]]))
+        rc = self.w.run(W.units(self.w), answer={"answer": "continue"})
+        self.assertEqual(rc, driver.EXIT_REFUSED, self.w.out.getvalue())
+        self.assertIn("refused: issue #42 is closed — reopen it to continue, or /gld rollback 42", self.w.out.getvalue())
+        after = self.w.state()
+        self.assertEqual((after["stop"], after["steps"]), (before["stop"], before["steps"]), "nothing moved")
+        self.w.set_gh(W.gh_rules(comments_seq=[[W.collab(9001)]]))           # a human reopened it
+        rc = self.w.run(W.units(self.w), answer={"answer": "continue"})
+        self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue())
+
+    def test_a_finished_run_is_no_refusal(self):
+        self.assertEqual(self.w.run(W.units(self.w)), driver.EXIT_OK, self.w.out.getvalue())
+        self.w.set_gh(W.gh_rules(issue_state="CLOSED"))                       # the PR merged and closed it
+        self.assertEqual(self.w.run(W.units(self.w)), driver.EXIT_OK, self.w.out.getvalue())
+
+
 class Comments(Base):
     def test_e8_new_collaborator_comment_stops_then_continue(self):
         seq = [[]] * 4 + [[W.collab(9001)]]       # appears after a few step transitions

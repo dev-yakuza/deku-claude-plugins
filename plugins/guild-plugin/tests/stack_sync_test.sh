@@ -1042,6 +1042,17 @@ echo "── the marker the sync looks for is the engine's (draft stacks, U1) �
 eq "STACK_MARKER = defaults.SPRINT_STACK_MARKER" \
   "$("$PY" -I -B -c "import sys; sys.path.insert(0, '$HERE/../skills/gld/engine'); from gxengine import defaults; print(defaults.SPRINT_STACK_MARKER)")" \
   "$("$PY" -B -c "import sys; sys.path.insert(0, '$(dirname "$SYNC")'); import stack_sync; print(stack_sync.STACK_MARKER)")"
+echo "── --epic (1.1.0 E7): the children's stacks from engine.py epic check ──"
+EPIC_OUT="$("$PY" -B -c "import sys; sys.path.insert(0, '$(dirname "$SYNC")'); import stack_sync
+print(stack_sync.members_from_check({'children': [{'issue': 11, 'stacked_on': None}, {'issue': 12, 'stacked_on': 11}]}))")"
+eq "--epic: members are (child, the sibling it is stacked on)" "$EPIC_OUT" "[(11, None), (12, 11)]"
+"$PY" -B "$SYNC" --tracker 1 --epic 2 >/dev/null 2>"$WORK/epic.err"; RC=$?
+eq "--epic: with --tracker is a usage error" "$RC:$(cat "$WORK/epic.err")" "64:stack_sync: give exactly one of --tracker and --epic"
+"$PY" -B "$SYNC" --epic x >/dev/null 2>"$WORK/epic.err"; RC=$?
+eq "--epic: digits only" "$RC" "64"
+"$PY" -B "$SYNC" --epic 5 --done-cards >/dev/null 2>"$WORK/epic.err"; RC=$?
+has "--epic: no --done-cards" "$RC:$(cat "$WORK/epic.err")" "64:stack_sync: --done-cards goes with --tracker only"
+
 # Only OUR module: other suites import their own, and a shared directory check would blame this one.
 PYC="$(ls "$(dirname "$SYNC")"/__pycache__/stack_sync.* 2>/dev/null)"
 [ -z "$PYC" ] && ok "no stack_sync .pyc written beside the plugin's scripts" || bad "pycache" "$PYC"
@@ -1050,7 +1061,7 @@ echo
 echo "stack_sync: $PASS passed, $FAIL failed"
 # ⚠ Keep equal to the measured PASS count; raise it only when checks are added on purpose. A
 #   quote that swallows the rest of the file runs fewer checks and still ends green otherwise.
-SYNC_MIN_CHECKS=167
+SYNC_MIN_CHECKS=171
 if [ "$((PASS + FAIL))" -lt "$SYNC_MIN_CHECKS" ]; then
   echo "FAIL  실행된 검사가 $((PASS + FAIL))건뿐입니다 (최소 ${SYNC_MIN_CHECKS}건)."
   exit 1

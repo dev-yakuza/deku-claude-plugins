@@ -100,7 +100,7 @@ class Layout(unittest.TestCase):
         b = prbody.build(proc, state, fb, results, cfg, QA, analysis, leader=lead,
                          stage3={"is_private": True, "dry_run": False, "followups": made}, stage4=FULL)
         t = top(b)
-        for ln in ("**분리한 후속 이슈**", "- D1 · test-gap → 후속 이슈 #77", "- D2 · bug → 기존 이슈 #12에 댓글",
+        for ln in ("**분리한 후속 이슈**", "- G1 · test-gap → 후속 이슈 #77", "- G2 · bug → 기존 이슈 #12에 댓글",
                    "- 미룬 요구 → 후속 이슈 #78"):
             self.assertIn(ln, t)
         self.assertLess(t.index("**범위 밖 발견**"), t.index("**분리한 후속 이슈**"))
@@ -230,7 +230,7 @@ class ReviewReadsTheBody(unittest.TestCase):
                 {"key": "deferred:z", "disposition": "followup", "kind": None, "number": 78},
                 {"key": "D3:s", "disposition": "followup", "kind": "security", "number": 79}]
         lines = prbody._followup_lines([], {}, made, False)
-        self.assertEqual(lines, ["- D1 · test-gap → 후속 이슈 #77", "- D2 · bug → 기존 이슈 #12에 댓글",
+        self.assertEqual(lines, ["- G1 · test-gap → 후속 이슈 #77", "- G2 · bug → 기존 이슈 #12에 댓글",
                                  "- 미룬 요구 → 후속 이슈 #78", "- 보안 후속 이슈 #79 — 내용은 이슈에서"])
         for quoted in ("`→ 후속 이슈 #<n>`", "`미룬 요구 → 후속 이슈 #<n>`", "`보안 후속 이슈 #<n>`", "`→ 기존 이슈 #<c>에 댓글`"):
             self.assertIn(quoted, self.doc)

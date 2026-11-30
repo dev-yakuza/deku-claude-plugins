@@ -253,6 +253,7 @@ REVIEW_CHECKS = {
 }
 GOOD_APP = {"feature": "x = 2\n", "bug": "x = 2\n", "refactor": "VALUE = 1\nx = VALUE\n",
             "refactor-net": "VALUE = 1\nx = VALUE\n"}
+REVIEWS = ("review-design", "review-tests", "review-audit", "qa")
 REVIEWED = ("src/app.py", "tests/test_app.py", "tests/test_bug.py", "tests/test_safety_net_x.py", "tests/test_keep.py")
 KEEP_TEST = "assert 1 + 1 == 2\nprint('OK keep')\n"
 TEST_CASES_BAD = f"# Test cases — #{Z.ISSUE}\n\n## The value of x (AC #2)\n\n- C1 (AC #2): x is 2.\n"
@@ -262,12 +263,25 @@ STRONGER_REPRO = Z.REGRESSION_TEST.replace("print(", "assert isinstance(app.x, i
 BASE_TEST_APP = "import sys\nsys.path.insert(0, 'src')\nimport app\nprint('OK')\n"     # z_world's base test
 
 
+# 1.1.0 cost lever 1 (reviewreuse): the reviews whose pass the engine keeps on the way back to the end, per world —
+# nothing in their scope changed since they passed (no session, a review-reused log line). Every other world runs
+# every review again: a production change, an input document of the review, the review itself being the source,
+# or a done-gate rerun (a leader answer: leader-decision.md changed).
+KEPT = {
+    ("bug", "review-tests", "reproduce", "owner"): {"review-design"},      # test only → root-cause-addressed kept
+    ("feature", "qa", "test-cases", "owner"): {"review-design"},           # test-cases.md: not design-conformance's
+    ("feature", "verify-gate", "implement", "verify-gate"): {"review-design"},   # tests/test_keep.py restored
+    ("feature", "review-audit", "design", "owner"): {"review-tests"},      # skeleton.md: no input of review-tests
+}
+
+
 class Script:
     """The fake-claude sessions of one world run, in the order the engine will ask for them.
 
     `walk` follows the procedure from the start: every role step is one session, the plan-gate and the done-gate
     a leader session; at the first visit of `source` it goes back to `target` (the return the world makes) and
-    then on to the end. `writes` = [(step, attempt, paths the session wrote)] of the role sessions."""
+    then on to the end. `writes` = [(step, attempt, paths the session wrote)] of the role sessions. A review the
+    engine keeps (KEPT) has no session on its second visit."""
 
     def __init__(self, template, source, target, how):
         self.t, self.source, self.target, self.how = template, source, target, how
@@ -275,6 +289,7 @@ class Script:
         self.visits = {}
         self.scenarios, self.writes = [], []
         self.returned = False
+        self.kept = KEPT.get((template, source, target, how), set())
 
     def walk(self):
         ids = [s["id"] for s in self.steps]
@@ -282,8 +297,11 @@ class Script:
         while i < len(self.steps):
             s = self.steps[i]
             sid = s["id"]
-            n = self.visits[sid] = self.visits.get(sid, 0) + 1
             back = sid == self.source and not self.returned
+            if sid in self.kept and self.visits.get(sid):
+                i += 1                     # kept by the engine: no session, the attempt number stays
+                continue
+            n = self.visits[sid] = self.visits.get(sid, 0) + 1
             if "role" in s:
                 self._role(s, n, back)
             elif s.get("check") == codes.CheckKind.PLAN_GATE.value:
@@ -475,6 +493,14 @@ class Worlds(unittest.TestCase):
         self.assertTrue(all(s["status"] == "done" for s in st["steps"]), {s["id"]: s["status"] for s in st["steps"]})
         backs = [(l["data"]["target"], l["data"].get("cause")) for l in self.w.log() if l["event"] == "back-to"]
         self.assertEqual(backs, [(target, source)], "exactly the one return the world made")
+        kept = [l for l in self.w.log() if l["event"] == "review-reused"]
+        self.assertEqual(sorted(l["step"] for l in kept), sorted(sc.kept), "the reviews the engine kept (KEPT)")
+        for l in kept:
+            self.assertEqual((l["attempt"], l["data"]["reason"]), (1, "nothing-in-scope-changed"), l)
+            self.assertEqual(st["steps"][[s["id"] for s in st["steps"]].index(l["step"])]["latest_attempt"], 1)
+        for l in self.w.log():                 # every review that ran again says why it was not kept
+            if l["event"] == "attempt-start" and l["step"] in REVIEWS and l["attempt"] > 1:
+                self.assertIn("rerun_reason", l["data"], l)
         self.assert_own_changes(sc)
         return st
 
@@ -560,10 +586,27 @@ class Worlds(unittest.TestCase):
         """jli #224's edge, the returned reproduce changing its test only (#224's stop came from reverting the fix:
         feat/gld-1.0.3)."""
         self.go("bug", "review-tests", "reproduce", "owner")
+        # 1.1.0 cost lever 1: the returned reproduce changed its test only — review-design (root cause) kept its pass,
+        # and the done-gate leader is told which HEAD that pass was given at
+        p = self.w.paths()
+        ran_at = store.read_facts(p, "review-design", 1)["start_head"]
+        kept = [l for l in self.w.log() if l["event"] == "review-reused"][0]
+        self.assertEqual((kept["data"]["from_head"], kept["data"]["scope"], kept["data"]["outside"]),
+                         (ran_at, "code", ["tests/test_bug.py"]))
+        n = max(store.attempt_numbers(p, "done-gate"))
+        with open(os.path.join(p.attempt_dir("done-gate", n), "in", "leader-input.json"), encoding="utf-8") as f:
+            reviews = {r["step"]: r for r in json.load(f)["done_gate"]["reviews"]}
+        self.assertEqual(reviews["review-design"].get("reused_from"), ran_at)
+        self.assertNotIn("reused_from", reviews["review-tests"])
 
     # leader: the done-gate answers rerun --step
     def test_done_gate_rerun_back_to_implement(self):
         self.go("feature", "done-gate", "implement", "leader")
+        # a leader answer since the reviews passed runs every review again (leader-decision.md changed)
+        why = {l["step"]: l["data"].get("rerun_reason") for l in self.w.log()
+               if l["event"] == "attempt-start" and l["step"] in REVIEWS and l["attempt"] == 2}
+        self.assertEqual(why, {"review-design": "engine-input-changed", "review-tests": "engine-input-changed",
+                               "review-audit": "engine-input-changed", "qa": "review-with-outputs"})
 
 
 if __name__ == "__main__":

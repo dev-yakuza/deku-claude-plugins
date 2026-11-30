@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/epic-log-line",
+  "title": "One line of an epic's epic-log.jsonl (1.1.0 E4, readiness/v110/epic.md §4.8)",
+  "description": "Append only, engine-local, records/<owner>/<repo>/<parent>/epic-log.jsonl (the parent's log.jsonl keeps the driver's lines). The sprint log line widened: `parent` instead of `tracker`, the epic's events. `data`: epic-start {order, children_hash, answer, sprint, plugin_version}; member-start {base, draft, resumed, rerun}; member-end / member-blocked {rc, cost_usd, pr, stop_reason, stop_detail}; wait {for: issue-lock, until, pid}; epic-end {state, reason, detail}; answer {answer, reason}; integration-start {attempt}; integration-end {verdict, failed, cost_usd, gaps}; supplement {key, depends}; parent-closed {decided}.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "ts", "parent", "run", "event"],
+  "properties": {
+    "format": {"const": 1},
+    "ts": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "parent": {"type": "integer", "minimum": 1},
+    "run": {"type": "integer", "minimum": 1},
+    "event": {"enum": ["epic-start", "member-start", "member-end", "member-blocked", "wait", "warning", "epic-end",
+                       "answer", "integration-start", "integration-end", "supplement", "parent-closed"]},
+    "issue": {"type": "integer", "minimum": 1},
+    "outcome": {"enum": ["done", "closed", "stopped", "blocked", "skipped-locked", "refused", "failed", "dropped"]},
+    "block": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 100},
+    "cause": {"type": "integer", "minimum": 1},
+    "note": {"type": "string", "maxLength": 1000},
+    "data": {"type": "object"}
+  }
+}

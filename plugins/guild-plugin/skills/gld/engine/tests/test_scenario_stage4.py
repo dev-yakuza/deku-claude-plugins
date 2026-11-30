@@ -230,10 +230,16 @@ class Settings(unittest.TestCase):
                     hits.append(f)
         # readiness T2 P4: initharness WRITES it once (init migrate, from 0.98.x settings) and asks only whether it is
         # there (os.path.lexists) — never reads it. (channel.py named it until the single name, 11-28.)
-        self.assertEqual(hits, ["defaults.py", "initharness.py"])
+        # 1.2.0 TR2 (triage.md §2.4): triage.harness_capacity parses `sprint.capacity` out of a harness.json TEXT its
+        # caller hands it (TR5/TR6, from a checkout) — it names the file, opens nothing. Revisit when TR5 reads it.
+        self.assertEqual(hits, ["defaults.py", "initharness.py", "triage.py"])
         with open(os.path.join(pkg, "initharness.py"), encoding="utf-8") as fh:
             text = fh.read()
         self.assertFalse(re.search(r"(read\w*|open|load\w*)\([^)]*HARNESS_SETTINGS", text), "initharness reads harness.json")
+        with open(os.path.join(pkg, "triage.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("HARNESS_SETTINGS", text)
+        self.assertFalse(re.search(r"(open|read_\w*|load_\w*)\([^)]*harness", text), "triage reads harness.json")
         self.assertNotEqual(defaults.HARNESS_SETTINGS, defaults.ENGINE_SETTINGS)
 
 

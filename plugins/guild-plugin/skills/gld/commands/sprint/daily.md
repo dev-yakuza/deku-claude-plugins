@@ -12,7 +12,7 @@ subcommand routes to.
 > reused from `monitoring.md` (actionable-first).
 > **Output language**: `config.language`; counts, paths, `#N` and machine tokens stay ASCII.
 
-> ⚠ **Experimental engine (stage 4) — read this before the process below.** The sections below were
+> ⚠ **The engine (stage 4) — read this before the process below.** The sections below were
 > written for the 0.98.7 generated bash supervisor. In this edition `sprint run` is the engine's
 > supervisor (`commands/engine/sprint.md`), and where this box and the text below disagree, **this box wins**:
 > - **Facts first**: `python3 -I <<SKILL_DIR>>/engine/engine.py sprint status --repo OWNER/REPO --tracker T --json`
@@ -32,7 +32,7 @@ subcommand routes to.
 >   `state.json` has no stop, every step done and a PR. `completion` is `{outcome: [issue …]}` in the marker, and
 >   `engine.py sprint report --repo OWNER/REPO --tracker T --json` has costs, stops and kept worktrees.
 > - **The board**: the engine's supervisor projects nothing (U5); render the board line as *"보드 투영 없음 (실험판 엔진)"*.
-> - **▎엔진 결함 의심 — the only place engine incidents are shown** (readiness R1). The same `sprint status … --json`
+> - **▎엔진 결함 의심 — where engine incidents are shown** (readiness R1; `/gld monitoring` renders this repo's the same way). The same `sprint status … --json`
 >   output has `incidents` (a list) and `incidents_problem` (null or a text). **Render the list as it is — daily judges
 >   nothing**: no reordering, no merging, no guess at a cause, and never open the folder it names (it holds copied session
 >   transcripts — for the human, not this conversation). The engine made one entry per incident signature:
@@ -46,6 +46,31 @@ subcommand routes to.
 >   - `defect` = the stop code itself is engine-caused (A13); `suspect` = a leader escalate with `env-problem` or a leader
 >     that could not answer — say *"의심"* exactly, never *"결함"*, for those. Place the section just above **▎진행**.
 >     Nothing here asks the human to act; removal is `/gld sprint retro`'s (fixed ones) — say nothing else about it.
+> - **▎트리아지 — the engine's triage meeting (1.2.0, `features.triage`).** Two read-only calls, each its own Bash call:
+>   `python3 -I <<SKILL_DIR>>/engine/engine.py triage --repo OWNER/REPO --facts-only --json` (GitHub reads only — no
+>   session, no write, whatever the switch says) and
+>   `python3 -I <<SKILL_DIR>>/engine/engine.py records digest --repo OWNER/REPO --kind triage --json` (local).
+>   - **대기**: `input.candidates` non-empty → `▎트리아지 대기 <n>건 — 회의: python3 -I <<SKILL_DIR>>/engine/engine.py triage
+>     --repo OWNER/REPO (유료, 약 $1–3)`. ⚠ This edition opens a meeting **only when a human runs that command** — nothing
+>     starts it on its own yet (not between sprint members, not at a run's end), so say the command and never "the
+>     meeting will run". `features.triage` false → add ` — 스위치 꺼짐: 회의는 거부됩니다(/gld config 로 켜거나 라벨을
+>     떼세요)`. `input.skipped` is not shown. Empty → no line. Exit 4 → `▎트리아지 — 대기열을 읽지 못했습니다`.
+>   - **회의**: each `lines[]` entry whose `at` is within the last 24 hours, one line: `  회의 <meeting>: <held → 열림 ·
+>     failure → 실패(<failure>)> · 후보 <candidates> · 결정 <decisions 를 "<결정> <n>" 으로, ·로> · 적용 <applied> ·
+>     $<cost_usd>` (+ ` · dry-run` when `dry_run`). A failed meeting left its candidates waiting — they show in 대기 above.
+>   - **회의가 닫은 것** — only within 14 days of the first meeting (`lines[0].at`; no line → nothing), so a wrong close
+>     is seen while it is fresh. Each its own Bash call, each command on one line:
+>     ```bash
+>     gh issue list --label guild:followup --state closed --search "closed:>=<yesterday>" --json number,title,stateReason --limit 50
+>     ```
+>     then for each `NOT_PLANNED` one (at most 10, the rest `외 <n>건`):
+>     ```bash
+>     gh api repos/OWNER/REPO/issues/<n>/comments --paginate --jq '.[] | select(.body | startswith("<!-- guild:triage meeting=")) | .body | split("\n")[1]'
+>     ```
+>     A line (`**Guild (gld) 트리아지 회의 <k> — 결정: 닫음 (P3)**`) → list `  닫힘 #<n> <title> — 회의 <k> <닫음|중복 #m>`;
+>     none → a human or a rollback closed it — not listed. One closing line: `다시 열면 회의는 그 이슈를 다시 다루지
+>     않습니다`.
+>   - Nothing in all three → no section. Place it just below **▎엔진 결함 의심**.
 > - **`failures.jsonl` is never this engine's** (readiness T3 P8). The engine writes no `.sprint-logs/`. When
 >   `sprint status … --json` has a `sprint` (not `null` — the engine ran this tracker here), **skip step 4**: a
 >   `.sprint-logs/<tracker>/failures.jsonl` beside it was written by the 0.98.7 supervisor before the engine took the

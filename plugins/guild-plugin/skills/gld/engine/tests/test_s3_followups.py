@@ -234,5 +234,64 @@ class DryRun(Followups):
         self.assertIsNone(self.local(defaults.FOLLOWUPS_DRY_RUN_FILE))
 
 
+class TriagePending(Followups):
+    """1.2.0 TR1 (triage.md §2.2): with the base commit's `features.triage` on, every Issue create-followups makes also
+    carries `guild:triage` (waits for the meeting); a duplicate comment on an existing Issue does not. TT7: off (the
+    other classes) = no label, exactly as before."""
+    cfg = S.config(features={"triage": True})
+
+    test_tf9_public_repository_nothing_of_a_security_discovery_leaves = None
+    test_tf5_tf10_a_failure_stops_infra_and_resume_repeats_nothing = None
+    test_nothing_to_do_is_done_with_the_completion_comment = None
+    test_a_human_approval_uses_no_leader_disposition = None
+    test_an_answer_over_the_cap_creates_nothing = None
+    test_the_issue_cap_holds_over_pr_reentry = None
+    test_q11_a_security_duplicate_on_a_public_repository_comments_nothing = None
+    test_q11_every_github_failure_of_the_op_is_infra_and_resume_repeats_nothing = None
+
+    def test_tf4_tf6_tf8_created_commented_and_the_private_security_issue(self):
+        self.gh.candidates = [{"number": 77, "title": "Old", "labels": ["guild:followup"]}]
+        self.ok(self.run_with(disp(D1, "followup", "Merge the parsing code"), disp(D2, "duplicate", None, 77),
+                              disp(D3, "followup", "Hide the exception text"), disp(D4, "ignore")))
+        self.assertEqual(self.gh.issues[900]["labels"], ["guild:followup", "type:refactor", "guild:triage"])
+        self.assertEqual(self.gh.issues[901]["labels"], ["guild:followup", "guild:security", "type:bug", "guild:triage"])
+        self.assertEqual([c["number"] for c in self.gh.calls if c["fn"] == "comment_followup"], [77])
+        self.assertNotIn("add_label", self.gh.names(), "the duplicate's existing Issue is not put in the queue")
+
+    def test_the_deferred_requirement_waits_too(self):
+        items = [{"key": "deferred:0000abcd", "kind": "deferred-requirement", "disposition": "followup",
+                  "title": "rows", "body": "b", "labels": ["guild:followup"], "type_label": None, "target": None,
+                  "private_path": False}]
+        rows = self.gh.apply_followups(None, items, issue=42, dry_run=False, pending_label="guild:triage")
+        self.assertEqual(self.gh.issues[rows[0]["number"]]["labels"], ["guild:followup", "guild:triage"])
+
+
+class TriagePendingDryRun(DryRun):
+    cfg = S.config(followups_dry_run=True, features={"triage": True})
+    test_a_secret_in_a_dry_run_stops_like_a_real_write = None
+
+    def test_tf11_records_only(self):
+        self.ok(self.run_with(disp(D1, "followup", "Tell @bob"), disp(D2, "duplicate", None, 77),
+                              discoveries=(D1, D2)))
+        lines = [json.loads(x) for x in self.local(defaults.FOLLOWUPS_DRY_RUN_FILE).splitlines()]
+        self.assertEqual([x["labels"] for x in lines], [["guild:followup", "type:refactor", "guild:triage"], []])
+        self.assertIn("guild:triage", lines[0]["labels_to_create"])
+
+
+class TriageSwitchKw(unittest.TestCase):
+    def test_only_an_enabled_switch_passes_the_label(self):
+        from gxengine import repoconfig
+        base = {"format": 1, "commands": {"test": {"cmd": "true"}}}
+        on = types_env(repoconfig.RepoConfig(dict(base, features={"triage": True})))
+        self.assertEqual(driver._triage_pending_kw(on), {"pending_label": "guild:triage"})
+        for cfg in (None, repoconfig.RepoConfig(base), repoconfig.RepoConfig(dict(base, features={"triage": False}))):
+            self.assertEqual(driver._triage_pending_kw(types_env(cfg)), {})
+
+
+def types_env(cfg):
+    import types
+    return types.SimpleNamespace(config=cfg)
+
+
 if __name__ == "__main__":
     unittest.main()

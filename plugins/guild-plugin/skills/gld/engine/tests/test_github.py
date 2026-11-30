@@ -456,6 +456,20 @@ class Followups(Base):
         with self.assertRaises(ValueError):
             github.add_label(g, 42, "bad\nlabel")
 
+    def test_pr_state(self):
+        """RB2: open · merged · closed (without merge); an answer without a state is a GhError."""
+        path = self.rules([
+            {"args": ["api", "repos/acme/app/pulls/1"], "json": {"number": 1, "state": "open", "merged_at": None}},
+            {"args": ["api", "repos/acme/app/pulls/2"], "json": {"number": 2, "state": "closed",
+                                                                 "merged_at": "2026-11-29T01:00:00Z"}},
+            {"args": ["api", "repos/acme/app/pulls/3"], "json": {"number": 3, "state": "closed", "merged_at": None}},
+            {"args": ["api", "repos/acme/app/pulls/4"], "json": {"number": 5, "state": "open"}}])
+        g = self.gh(path)
+        self.assertEqual([github.pr_state(g, n) for n in (1, 2, 3)], ["open", "merged", "closed"])
+        with self.assertRaises(github.GhError):
+            github.pr_state(g, 4)
+        self.assertEqual(self.writes(), [])
+
     def test_prbody_items_run_through_the_op(self):
         from gxengine import prbody
         index = [{"id": "D1", "kind": "bug", "where": "a.py", "blocks_current_ac": False, "role": "auditor",

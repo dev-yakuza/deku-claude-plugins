@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/triage-opinion",
+  "title": "Triage meeting — one seat's opinion (1.2.0 TR3, readiness/v110/triage.md §2.5)",
+  "description": "One row per candidate of the meeting: when to do it, how urgent, how big, and a duplicate it repeats. ENUM TEMPLATE: values like \"{candidates}\" are placeholders that schema.fill_enums replaces for each meeting (gxengine/triage.py); an enum that comes out empty drops the nearest nullable property (read as null). Keeps to type/properties/required/additionalProperties/items/enum (the CLI's structured-output subset). Rules a schema cannot say are checked by gxengine/triage.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["opinions", "note"],
+  "properties": {
+    "opinions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "timing", "priority", "size", "duplicate_of", "reason"],
+        "properties": {
+          "id": {"enum": ["{candidates}"], "description": "The candidate's Issue number."},
+          "timing": {"enum": ["{timings}"], "description": "When you would do it (a decision the engine allows in this meeting)."},
+          "priority": {"enum": ["P1", "P2", "P3"], "description": "P1 urgent · P2 normal · P3 can wait."},
+          "size": {"enum": ["S", "M", "L"], "description": "Rough size of the work."},
+          "duplicate_of": {
+            "type": ["integer", "null"],
+            "enum": ["{targets}", null],
+            "description": "The Issue it repeats (a number from the clue table or another candidate) — set exactly when timing is duplicate."
+          },
+          "reason": {"type": "string", "description": "One or two sentences — why."}
+        }
+      }
+    },
+    "note": {"type": "string", "description": "Anything the leader should know across the candidates (may be empty)."}
+  }
+}

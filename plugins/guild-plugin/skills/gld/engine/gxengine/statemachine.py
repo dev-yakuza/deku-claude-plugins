@@ -307,6 +307,25 @@ def mark_running(state, step_id, attempt, head):
     return events
 
 
+def mark_reused(state, procedure, step_id, head):
+    """1.1.0 cost lever 1 (reviewreuse.decide said so): a pending review step goes done WITHOUT an attempt — its
+    latest attempt (a pass) stands for `head`, recorded as the step's start_head so §4.4-3 looks only at what
+    changes after now. No counter moves (no attempt, no return). Returns the log events."""
+    _aligned(state, procedure)
+    s = _sstep(state, step_id)
+    if not procedure.step(step_id).is_review:
+        raise StateError(f"step {step_id!r} is not a review")
+    if s["status"] not in (S.PENDING.value, S.READY.value) or not s.get("latest_attempt"):
+        raise StateError(f"step {step_id!r} is {s['status']} without a previous attempt — nothing to keep")
+    if next_runnable(state, procedure) != step_id:
+        raise StateError(f"step {step_id!r} is not the next runnable step")
+    events = []
+    s["start_head"] = head
+    s["output_format_retries"] = 0
+    _set_status(s, S.DONE.value, events, note="previous pass kept (review-reused)")
+    return events
+
+
 def apply(state, procedure, step_id, outcome, stage=1, now=None):
     """Apply an Outcome to `state` in place and return the Decision (§5.1 table)."""
     _aligned(state, procedure)

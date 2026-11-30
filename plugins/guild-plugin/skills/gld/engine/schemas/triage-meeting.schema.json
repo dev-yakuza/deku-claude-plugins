@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/triage-meeting",
+  "title": "records/<owner>/<repo>/triage/<k>/meeting.json — one triage meeting (1.2.0 TR4, readiness/v110/triage.md §2.9)",
+  "description": "What the meeting read (candidate numbers; the full input is input.json and each session's in/), each seat's opinion, the leader's decision, what the engine applied to GitHub (or would have, dry run) and the cost. Engine-local, never sent. A meeting that was not held has `failure` and nothing applied — its candidates still wait.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "repo", "meeting", "trigger", "dry_run", "started_at", "ended_at", "candidates", "skipped",
+               "held", "failure", "seats", "leader", "decisions", "note", "applied", "prs", "cost_usd"],
+  "properties": {
+    "format": {"enum": [1]},
+    "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
+    "meeting": {"type": "integer", "minimum": 1},
+    "trigger": {"enum": ["member", "sprint-end", "run-end", "manual"]},
+    "dry_run": {"type": "boolean"},
+    "started_at": {"type": "string"},
+    "ended_at": {"type": ["string", "null"]},
+    "candidates": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+    "skipped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["not_engine", "over_limit"],
+      "properties": {
+        "not_engine": {"type": "array", "items": {"type": "integer"}},
+        "over_limit": {"type": "array", "items": {"type": "integer"}}
+      }
+    },
+    "held": {"type": "boolean"},
+    "failure": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["code", "detail"],
+      "properties": {
+        "code": {"enum": ["meeting-budget", "no-opinion", "leader-format", "leader-budget", "leader-session", "boundary",
+                          "canary", "session-start"]},
+        "detail": {"type": "string"}
+      }
+    },
+    "seats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seat", "session", "end", "cost_usd", "opinions", "note", "missing"],
+        "properties": {
+          "seat": {"enum": ["product-owner", "tech-lead", "qa", "security"]},
+          "session": {"type": "integer", "minimum": 1},
+          "end": {"type": ["string", "null"]},
+          "cost_usd": {"type": ["number", "null"]},
+          "opinions": {"type": ["array", "null"], "items": {"type": "object"}},
+          "note": {"type": ["string", "null"]},
+          "missing": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "leader": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session", "end", "cost_usd", "errors"],
+        "properties": {
+          "session": {"type": "integer", "minimum": 1},
+          "end": {"type": ["string", "null"]},
+          "cost_usd": {"type": ["number", "null"]},
+          "errors": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
+        }
+      }
+    },
+    "decisions": {"type": ["array", "null"], "items": {"type": "object"}},
+    "note": {"type": ["string", "null"]},
+    "applied": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "decision", "priority", "status", "actions", "comment_id", "error"],
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "decision": {"enum": ["this-sprint", "next-sprint", "backlog", "close", "duplicate"]},
+          "priority": {"enum": ["P1", "P2", "P3"]},
+          "status": {"enum": ["applied", "dry-run", "human-changed", "failed"]},
+          "actions": {"type": "array", "items": {"type": "string"}},
+          "comment_id": {"type": ["integer", "null"]},
+          "error": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "prs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "status", "notes"],
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "status": {"enum": ["updated", "dry-run", "not-open", "unchanged", "edited-by-a-human", "failed"]},
+          "notes": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "cost_usd": {"type": "number"}
+  }
+}

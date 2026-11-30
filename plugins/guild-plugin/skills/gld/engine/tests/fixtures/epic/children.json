@@ -1,0 +1,969 @@
+{
+ "about": "one-man-company (omc) and word_app (wa) guild:child Issues read 2026-11-29 (gh, read only): per child only its Parent Issue line and dependency lines; `others` = the parents and outside Issues' states",
+ "repos": {
+  "omc": {
+   "parents": [
+    154,
+    158,
+    159,
+    213,
+    216
+   ],
+   "children": [
+    {
+     "number": 192,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #132\n"
+    },
+    {
+     "number": 193,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "## 의존성\nDepends on: 자식 #132-① (마스터-디테일 표시/상세 패널 — 액션을 붙일 UI 필요).\nParent Issue: #132\n"
+    },
+    {
+     "number": 207,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #150\n## 의존성\n- Depends on #125 (SQLite/ChangeBus) — done, #128 (AppSettings KV) 확인, #126 (앱 셸) — done.\n"
+    },
+    {
+     "number": 208,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #150\n## 의존성\n- **Depends on #207** (슬라이스 A — 서버 코어·라우터·미들웨어·lifecycle). A 머지 후 착수.\n"
+    },
+    {
+     "number": 448,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #125\nParent Issue: #167\n"
+    },
+    {
+     "number": 449,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #448 (백업 내보내기) — 그 PR 머지(또는 스택) 후 진행.\nParent Issue: #167\n"
+    },
+    {
+     "number": 477,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #143\n"
+    },
+    {
+     "number": 478,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #143\n"
+    },
+    {
+     "number": 499,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #483\n## 의존성\nDepends on: #496 (시작 전 관문 단일화 — 이 이슈가 조건을 추가할 지점)\n"
+    },
+    {
+     "number": 500,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #483\n## 의존성\nDepends on: #496 (시작 전 관문 단일화), #499 (같은 파일 직렬)\n"
+    },
+    {
+     "number": 501,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #483\n"
+    },
+    {
+     "number": 502,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #459\n"
+    },
+    {
+     "number": 503,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #459\n## 의존성\nDepends on: #496 (시작 전 관문 단일화 — `_pausedUntil` 재사용 지점), #495 (일시정지도 프로세스 종료이므로 손자 프로세스까지 종료돼야 함), #502 (세션 ID 저장·`--resume` 검증)\n"
+    },
+    {
+     "number": 504,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #459\n## 의존성\nDepends on: #503 (재개 메커니즘이 일시정지 방식에 따라 정해짐), #496. #146(종결 후 재시도 분기)과 같은 엔진 구간이라 순서를 조율한다.\n"
+    },
+    {
+     "number": 505,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #459\n"
+    },
+    {
+     "number": 506,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #161\n"
+    },
+    {
+     "number": 507,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #506\nParent Issue: #161\n"
+    },
+    {
+     "number": 508,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #506, #507\nParent Issue: #161\n"
+    },
+    {
+     "number": 509,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #506, #507\nParent Issue: #161\n"
+    },
+    {
+     "number": 510,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #506, #507\nParent Issue: #161\n"
+    },
+    {
+     "number": 511,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #506\nParent Issue: #161\n"
+    },
+    {
+     "number": 512,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #506, #507, #146\nParent Issue: #161\n"
+    },
+    {
+     "number": 513,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #154\n"
+    },
+    {
+     "number": 514,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #154\nDepends on: #513\n"
+    },
+    {
+     "number": 515,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #154\nDepends on: #514\n"
+    },
+    {
+     "number": 516,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #154\nDepends on: #515\n"
+    },
+    {
+     "number": 517,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #154\nDepends on: #515\n"
+    },
+    {
+     "number": 518,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #154\nDepends on: #517\n"
+    },
+    {
+     "number": 519,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\n- 선행: #150(완료). #154 의존 없음.\n"
+    },
+    {
+     "number": 520,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\n- 선행: #156·#157(완료). #154 의존 없음(셀렉터는 포트 + Fake).\n"
+    },
+    {
+     "number": 521,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #520\n"
+    },
+    {
+     "number": 522,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #520. 실제 WebView 경로에서의 \"즉시\" 확인은 실셀렉터 연결 이슈의 실기 E2E에서 한다.\n"
+    },
+    {
+     "number": 523,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #519, #520. #154 의존 없음(셀렉터 미사용).\n"
+    },
+    {
+     "number": 524,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #523. #154 의존 없음(Fake 셀렉터). 실데이터 연결은 실셀렉터 연결 이슈 몫.\n"
+    },
+    {
+     "number": 525,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #521, #522, #524 · **#513**(셀렉터 저장 모델), **#516**(업로드 단계 실저장 — 이게 없으면 실데이터 E2E 불가)\n"
+    },
+    {
+     "number": 526,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #525 · **#516**(이미지 첨부 단계 저장 형태 — 저장 시점 셀렉터인지 실행 시점 탐색 표시인지에 따라 엔진 동작이 갈린다)\n"
+    },
+    {
+     "number": 527,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #519, #524\n"
+    },
+    {
+     "number": 528,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #524\n"
+    },
+    {
+     "number": 529,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #158\n## 의존성\nDepends on: #525 · **#513**(지정 상태 실데이터), **#518**(깨짐 기록 진입점)\n"
+    },
+    {
+     "number": 530,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "- Depends on: #143, #144\nParent Issue: #146\n"
+    },
+    {
+     "number": 531,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "- Depends on: #530\nParent Issue: #146\n"
+    },
+    {
+     "number": 532,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "- Depends on: #531\nParent Issue: #146\n"
+    },
+    {
+     "number": 533,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #159\n## 의존성\n- 선행: #520(실행 모델), #524(성공 판정 정의). #528(후보 id·커밋 계약)과 키 정합 확인.\n"
+    },
+    {
+     "number": 534,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #159\n## 의존성\n- 선행: #520(상태머신), #522(취소 전파), #523(만료 판정 지점). 게시 도중 감지까지 닫으려면 #524 이후.\n"
+    },
+    {
+     "number": 535,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #159\n## 의존성\n- 선행: #533(체크포인트 원장), #522(판정 불가 표기). 선택적으로 #534(재시도 중 만료 처리).\n"
+    },
+    {
+     "number": 536,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #159\n## 의존성\n- 선행: #534(재로그인 엔진), #519(세션 락 정책), #525(실셀렉터 연결 — 실기 E2E 전제).\n"
+    },
+    {
+     "number": 537,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #159\n## 의존성\n- 선행: #535(재시도 엔진), #525(실셀렉터 연결 — 실기 E2E 전제). #528 커밋 계약과 정합 확인.\n"
+    },
+    {
+     "number": 539,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "## 의존성\nParent Issue: #164\n"
+    },
+    {
+     "number": 540,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "## 의존성\n- Depends on: #539 (알림 섹션 골격 + 데스크탑(OS) 알림 전체 on/off)\nParent Issue: #164\n"
+    },
+    {
+     "number": 573,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "## 의존성\nParent Issue: #244\n"
+    },
+    {
+     "number": 574,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "## 의존성\n- Depends on: #573 (FocusRing 공용 시맨틱 테스트 헬퍼 + 정적 계약 가드)\nParent Issue: #244\n"
+    },
+    {
+     "number": 575,
+     "state": "CLOSED",
+     "state_reason": "NOT_PLANNED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "## 의존성\n- Depends on: #574 (FocusRing 소비처 전수 시맨틱 감사 — 분류표로 샘플 선정)\nParent Issue: #244\n"
+    },
+    {
+     "number": 576,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #213\n"
+    },
+    {
+     "number": 577,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #213\n"
+    },
+    {
+     "number": 578,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #216\n"
+    },
+    {
+     "number": 579,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #216\n"
+    },
+    {
+     "number": 580,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #216\nDepends on: #579\n"
+    },
+    {
+     "number": 581,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #216\nDepends on: #580\n"
+    },
+    {
+     "number": 582,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #216\nDepends on: #581\n"
+    }
+   ],
+   "others": {
+    "150": [
+     "CLOSED",
+     "COMPLETED"
+    ],
+    "154": [
+     "OPEN",
+     null
+    ],
+    "156": [
+     "CLOSED",
+     "COMPLETED"
+    ],
+    "157": [
+     "CLOSED",
+     "COMPLETED"
+    ],
+    "158": [
+     "OPEN",
+     null
+    ],
+    "159": [
+     "OPEN",
+     null
+    ],
+    "213": [
+     "OPEN",
+     null
+    ],
+    "216": [
+     "OPEN",
+     null
+    ]
+   }
+  },
+  "wa": {
+   "parents": [
+    1048,
+    1386,
+    1405,
+    1578
+   ],
+   "children": [
+    {
+     "number": 901,
+     "state": "CLOSED",
+     "state_reason": "NOT_PLANNED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #900\n"
+    },
+    {
+     "number": 902,
+     "state": "CLOSED",
+     "state_reason": "NOT_PLANNED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #900\n슬라이스 1(데이터 계층, Parent Issue #900의 다른 child)이 `guild:done`이어야 착수한다 — `study_sessions` 테이블·`StudySessionService`에 의존.\n"
+    },
+    {
+     "number": 1033,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "- Parent Issue: #1032\n"
+    },
+    {
+     "number": 1034,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "- Parent Issue: #1032\n- Depends on: #1033 (Child A)\n"
+    },
+    {
+     "number": 1035,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "- Parent Issue: #1032\n"
+    },
+    {
+     "number": 1036,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "- Parent Issue: #1032\n"
+    },
+    {
+     "number": 1601,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #1578\n"
+    },
+    {
+     "number": 1602,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1601\nParent Issue: #1578\n"
+    },
+    {
+     "number": 1603,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1602\nParent Issue: #1578\n"
+    },
+    {
+     "number": 1604,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1603\nParent Issue: #1578\n"
+    },
+    {
+     "number": 1605,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1601, #1603, #1604\nParent Issue: #1578\n"
+    },
+    {
+     "number": 1606,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1601\nParent Issue: #1578\n"
+    },
+    {
+     "number": 1607,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1606\nParent Issue: #1578\n"
+    },
+    {
+     "number": 1608,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1606\nParent Issue: #1578\n"
+    },
+    {
+     "number": 1609,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1608\nParent Issue: #1578\n"
+    },
+    {
+     "number": 1610,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #1386\n"
+    },
+    {
+     "number": 1611,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #1386\n"
+    },
+    {
+     "number": 1612,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1610\nParent Issue: #1386\n"
+    },
+    {
+     "number": 1613,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1610, #1611\nParent Issue: #1386\n"
+    },
+    {
+     "number": 1614,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1611\nParent Issue: #1386\n"
+    },
+    {
+     "number": 1615,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1610, #1613\nParent Issue: #1386\n"
+    },
+    {
+     "number": 1616,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1610\nParent Issue: #1386\n"
+    },
+    {
+     "number": 1617,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1610, #1613\nParent Issue: #1386\n"
+    },
+    {
+     "number": 1619,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #1405\n"
+    },
+    {
+     "number": 1620,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1619\nParent Issue: #1405\n"
+    },
+    {
+     "number": 1621,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1619, #1620\nParent Issue: #1405\n"
+    },
+    {
+     "number": 1622,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1620\nParent Issue: #1405\n"
+    },
+    {
+     "number": 1623,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1619, #1620\nParent Issue: #1405\n"
+    },
+    {
+     "number": 1624,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1619, #1615\nParent Issue: #1405\n"
+    },
+    {
+     "number": 1626,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #1048\n"
+    },
+    {
+     "number": 1627,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1626\nParent Issue: #1048\n"
+    },
+    {
+     "number": 1628,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1626, #1627\nParent Issue: #1048\n"
+    },
+    {
+     "number": 1629,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1628\nParent Issue: #1048\n"
+    },
+    {
+     "number": 1630,
+     "state": "OPEN",
+     "state_reason": null,
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1627\nParent Issue: #1048\n"
+    },
+    {
+     "number": 1933,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #1123\n"
+    },
+    {
+     "number": 1934,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1933\nParent Issue: #1123\n"
+    },
+    {
+     "number": 1935,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1933, #1934\nParent Issue: #1123\n"
+    },
+    {
+     "number": 1936,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Depends on: #1934, #1935\nParent Issue: #1123\n"
+    },
+    {
+     "number": 1955,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #1952\n"
+    },
+    {
+     "number": 1956,
+     "state": "CLOSED",
+     "state_reason": "COMPLETED",
+     "labels": [
+      "guild:child"
+     ],
+     "body": "Parent Issue: #1952\n"
+    }
+   ],
+   "others": {
+    "1048": [
+     "OPEN",
+     null
+    ],
+    "1386": [
+     "OPEN",
+     null
+    ],
+    "1405": [
+     "OPEN",
+     null
+    ],
+    "1578": [
+     "OPEN",
+     null
+    ]
+   }
+  }
+ }
+}

@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/epic-state",
+  "title": "epic.json — one epic (parent Issue) on this machine (1.1.0 E4, readiness/v110/epic.md §4.8)",
+  "description": "records/<owner>/<repo>/<parent>/epic.json, written by the epic supervisor only (epic.py). The parent has no state.json. `children` is what the last run saw, in `order`; a run decides again from GitHub and each child's state.json. `stop` is set exactly when state is waiting / stopped.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "repo", "parent", "mode", "sprint", "run", "plugin_version", "engine_sha256", "started", "updated",
+               "state", "stop", "children_hash", "order", "quota_reset_at", "children", "integration",
+               "summary_comment_id", "closed", "totals"],
+  "properties": {
+    "format": {"const": 1},
+    "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
+    "parent": {"$ref": "#/$defs/issue"},
+    "mode": {"enum": ["attended", "unattended"]},
+    "sprint": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/issue"}], "description": "the tracking Issue whose sprint ran this epic (E6), or null"},
+    "run": {"type": "integer", "minimum": 1},
+    "plugin_version": {"type": "string", "minLength": 1, "maxLength": 100},
+    "engine_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "started": {"$ref": "#/$defs/ts"},
+    "updated": {"$ref": "#/$defs/ts"},
+    "state": {"enum": ["running", "waiting", "integrating", "done", "stopped"]},
+    "stop": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "reason", "detail", "note", "at", "escalated", "recommendation"],
+          "properties": {
+            "status": {"const": "needs_human"},
+            "reason": {"enum": ["epic-waiting", "epic-no-children", "epic-unreadable", "integration-gap", "engine-error"]},
+            "detail": {"type": "array", "uniqueItems": true, "items": {"enum": ["merge", "answer", "outside", "quota", "window", "halt"]}},
+            "note": {"type": "string", "maxLength": 1000},
+            "at": {"$ref": "#/$defs/ts"},
+            "escalated": {"type": "boolean"},
+            "recommendation": {"anyOf": [{"type": "null"}, {"type": "string", "maxLength": 2000}]}
+          }
+        }
+      ]
+    },
+    "children_hash": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^[0-9a-f]{12}$"}]},
+    "order": {"type": "array", "items": {"$ref": "#/$defs/issue"}},
+    "quota_reset_at": {"anyOf": [{"type": "null"}, {"type": "number"}]},
+    "children": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["issue", "siblings", "outside", "outcome", "block", "cause", "stop_reason", "stop_detail", "note",
+                     "base", "pr", "draft", "rc", "merged", "started", "ended", "cost_usd"],
+        "properties": {
+          "issue": {"$ref": "#/$defs/issue"},
+          "siblings": {"type": "array", "items": {"$ref": "#/$defs/issue"}},
+          "outside": {"type": "array", "items": {"$ref": "#/$defs/issue"}},
+          "outcome": {"enum": ["done", "closed", "stopped", "blocked", "skipped-locked", "refused", "failed", "dropped", null]},
+          "block": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 100}]},
+          "cause": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/issue"}]},
+          "stop_reason": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 100}]},
+          "stop_detail": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 100}]},
+          "note": {"anyOf": [{"type": "null"}, {"type": "string", "maxLength": 1000}]},
+          "base": {
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["branch", "sha", "stacked_on"],
+                "properties": {
+                  "branch": {"type": "string", "minLength": 1, "maxLength": 255},
+                  "sha": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+                  "stacked_on": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/issue"}]}
+                }
+              }
+            ]
+          },
+          "pr": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/issue"}]},
+          "draft": {"type": "boolean"},
+          "rc": {"anyOf": [{"type": "null"}, {"type": "integer"}]},
+          "merged": {"type": "boolean"},
+          "started": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/ts"}]},
+          "ended": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/ts"}]},
+          "cost_usd": {"anyOf": [{"type": "null"}, {"type": "number", "minimum": 0}]}
+        }
+      }
+    },
+    "integration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "attempts", "comment_id", "cost_usd", "supplements", "gaps"],
+      "properties": {
+        "status": {"enum": ["pending", "pass", "gap", "decided"]},
+        "attempts": {"type": "integer", "minimum": 0},
+        "comment_id": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+        "cost_usd": {"type": "number", "minimum": 0},
+        "supplements": {"type": "array", "items": {"$ref": "#/$defs/issue"}, "description": "Q2: the supplement children the engine made (once per epic)"},
+        "gaps": {
+          "type": "array", "maxItems": 20,
+          "items": {"type": "object", "additionalProperties": false, "required": ["key", "title"],
+                    "properties": {"key": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"},
+                                   "title": {"type": "string", "minLength": 1, "maxLength": 200}}}
+        }
+      }
+    },
+    "summary_comment_id": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+    "closed": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "object", "additionalProperties": false, "required": ["at", "decided"],
+         "properties": {"at": {"$ref": "#/$defs/ts"}, "decided": {"type": "boolean"}}}
+      ]
+    },
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cost_usd"],
+      "properties": {"cost_usd": {"type": "number", "minimum": 0, "description": "the epic's own sessions (the integration check); each child's cost is in its state.json"}}
+    }
+  },
+  "$defs": {
+    "issue": {"type": "integer", "minimum": 1},
+    "ts": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
+  }
+}

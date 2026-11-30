@@ -101,14 +101,14 @@ Create issues in **dependency order** (temp-file body per `_bash_rules.md`; each
 
 **Record the manifest (idempotency + humans):**
 - **file mode**: write `docs/specs/PLAN-<doc-slug>.md` — the created issues (`#<n>` · epic · title · one-line scope · order · depends-on). Committed with the work.
-- **issue mode**: post the roster on the parent under `<!-- guild:children:output -->` … `<!-- /guild:children:output -->` (one row per child) — the label was already set above, right after the last child was created. Epics are not supported yet — develop the children one by one (`/gld dev <child>`); `/gld dev $1` refuses the parent (`unsupported-epic`), and a human closes it when its children are done.
+- **issue mode**: post the roster on the parent under `<!-- guild:children:output -->` … `<!-- /guild:children:output -->` (one row per child) — the label was already set above, right after the last child was created. With the repository switch `features.epics` on, `/gld dev $1` runs the children in their order and closes the parent after its integration check; off, develop the children one by one (`/gld dev <child>`) — `/gld dev $1` refuses the parent (`unsupported-epic`) and a human closes it when its children are done.
 
 ## Phase 4 — Return + next steps
 
 - **dry-run** (no `--create`): present the proposed set + *"확정하려면 `--create`로 다시 실행하세요."* Return `OK: proposed N issues (dry-run)`.
 - **created**: report the created issues (#s, titles, order) + the next command:
   - **file mode** → *"`/gld batch <issues>`로 일괄 개발하거나, 순서대로 `/gld dev <첫 이슈>`부터 시작하세요."*
-  - **issue mode** → *"에픽은 아직 지원하지 않습니다 — 자식을 의존성 순서대로 하나씩 `/gld dev <자식>` 으로 개발하세요 (부모 `/gld dev #$1` 은 `unsupported-epic` 으로 거부됩니다). 자식이 모두 끝나면 부모는 사람이 닫습니다."*
+  - **issue mode** → *"저장소 설정 `features.epics` 가 켜져 있으면 `/gld dev #$1` 이 자식을 의존성 순서대로 돌리고, 모두 머지되면 통합 점검 뒤 부모를 닫습니다. 꺼져 있으면 자식을 의존성 순서대로 하나씩 `/gld dev <자식>` 으로 개발하세요 (부모 `/gld dev #$1` 은 `unsupported-epic` 으로 거부됩니다)."*
 
 Returns: `OK: created N issues` · `OK: proposed N issues (dry-run)` · `NEEDS_HUMAN: <...>` · `FAIL: <reason>`.
 

@@ -5,7 +5,8 @@
     kept (its tmp goes). An Issue an engine runs on, or whose pull requests could not be read, is not touched.
   - `stale` / `remove_stale` (`/gld status`): Issue records whose last activity (state.json, log.jsonl, engine.rc)
     is older than `days` are listed; only the ones a human picked are removed, each checked again right before.
-Sprint records (sprints/, base-green/), canary/ and init/ are never removed here. Nothing is removed without
+Sprint records (sprints/, base-green/), the summary ledger digest.jsonl (1.2.0 EV2), canary/ and init/ are never
+removed here. Nothing is removed without
 `apply`.
 """
 

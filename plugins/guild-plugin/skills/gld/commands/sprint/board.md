@@ -13,7 +13,7 @@ Phase 0 step 0.
 > **Output language**: all human-readable output in `config.language` (`_handoff.md` Section K).
 > Machine tokens (column tokens, reason tokens, `state:` values) stay ASCII.
 
-> ⚠ **Experimental engine (stage 4).** "The supervisor" below is the 0.98.7 generated bash supervisor. This
+> ⚠ **The engine (stage 4).** "The supervisor" below is the 0.98.7 generated bash supervisor. This
 > edition's supervisor is the engine (`commands/engine/sprint.md`) and it **projects nothing onto a board** (U5 —
 > no card writes, no `board_*` keys in the run marker, no `.board` file read at launch). A board set up here is
 > written by `plan` and `sync` only; tell the human so when they set one up for a sprint the engine will run.

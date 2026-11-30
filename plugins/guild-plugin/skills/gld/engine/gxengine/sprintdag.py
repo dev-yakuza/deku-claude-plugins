@@ -330,3 +330,17 @@ def in_window(window, hhmm):
     if start < end:
         return start <= hhmm < end
     return hhmm >= start or hhmm < end
+
+
+def window_end(window, now):
+    """1.1.0 E6: the epoch second at which `window` ("HH:MM-HH:MM", local time) next ends after `now`, or None (no
+    window) — an epic member's `--until`: no new child after it."""
+    import time
+    if window is None:
+        return None
+    t = time.localtime(now)
+    hh, mm = int(window[6:8]), int(window[9:11])
+    end = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, hh, mm, 0, 0, 0, -1))
+    if end <= now:
+        end = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, hh, mm, 0, 0, 0, -1))
+    return end
