@@ -42,7 +42,8 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
    ```
    `close-as-decided` also needs `--close-reason completed|not-planned` (the note file is the
    closing comment). `--step` also names the step of a `skip` answer, `--template` another template
-   for `plan` (stage 3 — `commands/engine/dev.md` section 3). A `not-reproduced` stop and a `plan-gate` stop
+   for `plan` (stage 3 — `commands/engine/dev.md` section 3), `--add STEP` (repeatable, `plan` only) a catalog
+   step that plan adds — e.g. the step the leader's recommendation names. A `not-reproduced` stop and a `plan-gate` stop
    whose note starts `bug-without-repro-red:` are answered as `commands/engine/dev.md` section 3 ("A bug Issue
    keeps its red reproduction") says — the engine never concludes "already fixed"; the human does. Exit 4 → the answer was refused (nothing changed): show the line and ask
    again. Exit 3 → locked. Exit 0 → continue with `commands/engine/dev.md` section 2 (wait).

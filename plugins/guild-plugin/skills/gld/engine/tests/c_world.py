@@ -474,7 +474,7 @@ class FakePrbody:
         self.calls.append({"facts": sorted(facts_by_step), "acs": analysis["acs"]})
         return "**AC**\n\n- AC 1\n"
 
-    def title(self, issue_title, issue):
+    def title(self, issue_title, issue, rule=None, template=None):
         return f"feat: {issue_title}"
 
 

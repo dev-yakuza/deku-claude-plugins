@@ -165,6 +165,12 @@ class RepoConfig:
                 raise ConfigError(f"commands.{name}.files_cmd: only the `test` command runs single files (B4)")
             if fc.count("{files}") != 1:
                 raise ConfigError("commands.test.files_cmd must contain {files} exactly once")
+        pattern = (raw.get("pr_title") or {}).get("pattern")
+        if pattern is not None:
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                raise ConfigError(f"pr_title.pattern is not a regular expression: {e} (1.1.2)") from e
         seen = set()
         for e in raw.get("outside_checks") or []:
             if e["name"] in seen:
@@ -240,6 +246,12 @@ class RepoConfig:
     def feature(self, name):
         """The feature switch `name` (features.py): on for this repository and in this version."""
         return featuresmod.enabled(self.raw, name)
+
+    def pr_title(self):
+        """1.1.2: the pull request title rule {"pattern"?, "prefix"?} (prbody.title), or None — absent = the Issue
+        title as before. word_app: 7 engine PRs from engine-written follow-up Issues failed CI's `type: …` title check."""
+        rule = self.raw.get("pr_title")
+        return copy.deepcopy(rule) if rule is not None else None
 
     def followups_dry_run(self):
         """Stage 3 (A4): True = create-followups only records what it would write."""

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import unittest
+from unittest import mock
 
 from gxengine import cli, codes
 from tests import c_world as W
@@ -81,6 +82,31 @@ class Cli3(S.Stage3):
         rc, out = self.resume("--answer", "plan", "--template", "refactor", leader=self.leader())
         self.assertEqual(self.procedure()["origin"]["template"], "refactor")
 
+    def test_plan_add_arguments_and_the_background_tail(self):
+        """1.1.2: `--add STEP` goes with `--answer plan` only (stage 3; a replan goes back to the plan gate) and
+        reaches the detached engine."""
+        ld = self.leader({"plan-gate": [{"called": False}]})
+        self.assertEqual(self.dev(ld)[0], cli.EXIT_NEEDS_HUMAN)
+        for args, stage in ((["--answer", "rerun", "--add", "ux-review"], 3),
+                            (["--answer", "replan", "--add", "ux-review"], 3),
+                            (["--add", "ux-review"], 3),
+                            (["--answer", "plan", "--add", "ux-review"], 2)):
+            with self.subTest(args=args, stage=stage):
+                rc, out = self.resume(*args, stage=stage)
+                self.assertEqual(rc, cli.EXIT_REFUSED)
+                self.assertIn("--add goes with --answer plan only", out)
+        rc, out = self.resume("--answer", "replan", "--add", "ux-review", leader=ld)
+        self.assertEqual(rc, cli.EXIT_REFUSED)
+        self.assertIn("--add goes with --answer plan only", out)
+        with mock.patch.object(cli, "_detach", return_value=cli.EXIT_OK) as det:
+            rc, out = self.resume("--answer", "plan", "--add", "ux-review", "--add", "product-review")
+        self.assertEqual(rc, cli.EXIT_OK, out)
+        tail = det.call_args[0][1]
+        self.assertEqual(tail[tail.index("--add") + 1], "ux-review")
+        self.assertEqual(tail[tail.index("--add", tail.index("--add") + 1) + 1], "product-review")
+        rc, out = self.resume("--answer", "plan", "--add", "ux-review", leader=self.leader())
+        self.assertIn("ux-review", [s["id"] for s in self.procedure()["steps"]])
+
 
 class SkillDocs(unittest.TestCase):
     def test_the_stage3_flow_names_only_real_arguments_answers_and_stops(self):
@@ -100,7 +126,9 @@ class SkillDocs(unittest.TestCase):
         self.assertEqual(set(next(a for a in sub._actions if a.dest == "template").choices),
                          set(codes.STAGE3_TEMPLATES))
         with open(os.path.join(SKILL, "commands/engine/resume.md"), encoding="utf-8") as f:
-            self.assertIn("`--template`", f.read())
+            text = f.read()
+        self.assertIn("`--template`", text)
+        self.assertIn("`--add STEP`", text)
 
 
 if __name__ == "__main__":

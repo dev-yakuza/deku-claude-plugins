@@ -248,6 +248,37 @@ class RunEnv(unittest.TestCase):
                     load(self.with_env(env))
 
 
+WORD_APP_PATTERN = r"(feat|fix|style|refactor|test|chore|docs|ci|deps|dependencies|bump): (?!.*\(#\d+(?:[\s,]+#\d+)*\)\s*$).+$"
+
+
+class PrTitle(unittest.TestCase):
+    """1.1.2: the pull request title rule (word_app: 7 engine PRs failed CI's `type: …` title check)."""
+
+    def test_absent_is_none_and_valid_rule_is_read(self):
+        raw = example()
+        raw.pop("pr_title", None)
+        self.assertIsNone(load(raw).pr_title())
+        raw["pr_title"] = {"pattern": WORD_APP_PATTERN, "prefix": {"bug": "fix", "feature": "feat", "refactor": "refactor",
+                                                                   "refactor-net": "refactor", "safety-net": "test"}}
+        self.assertEqual(load(raw).pr_title(), raw["pr_title"])
+        raw["pr_title"] = {"prefix": {"bug": "fix"}}
+        self.assertEqual(load(raw).pr_title(), {"prefix": {"bug": "fix"}})
+
+    def test_bad_regex_unknown_template_and_bad_word_are_refused(self):
+        for rule in ({"pattern": "(feat|fix: .+"}, {"pattern": ""}, {"prefix": {"chore": "chore"}},
+                     {"prefix": {"bug": "Fix it"}}, {"other": 1}):
+            raw = example()
+            raw["pr_title"] = rule
+            with self.subTest(rule=rule), self.assertRaises(ConfigError):
+                load(raw)
+
+    def test_prefix_keys_are_the_stage3_templates(self):
+        with open(os.path.join(ENGINE, "schemas", "repo-config.schema.json"), encoding="utf-8") as f:
+            sch = json.load(f)
+        names = sch["properties"]["pr_title"]["properties"]["prefix"]["propertyNames"]["enum"]
+        self.assertEqual(tuple(names), codes.STAGE3_TEMPLATES)
+
+
 class Queries(unittest.TestCase):
     def setUp(self):
         self.cfg = load(example())

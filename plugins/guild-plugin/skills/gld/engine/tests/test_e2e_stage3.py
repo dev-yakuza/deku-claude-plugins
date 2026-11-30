@@ -123,6 +123,37 @@ class BugEndToEnd(Base):
                          [("plan-gate", "plan"), ("done-gate", "approve")])
 
 
+class PrTitleRule(Base):
+    """1.1.2: the repository's pr_title rule reaches the PR step with the running template (word_app: 7 engine PRs
+    failed CI's `type: …` title check)."""
+    cfg_extra = {"pr_title": {"pattern": r"^(feat|fix|test|refactor): (?!.*\(#\d+\)\s*$).+$",
+                              "prefix": {"bug": "fix", "feature": "feat"}}}
+
+    def test_bug_pr_title_gets_the_fix_prefix(self):
+        self.bug_until_done_gate()
+        self.leader("done-gate", Z.approve3())
+        self.assertEqual(self.w.run(), driver.EXIT_OK, self.out())
+        prs = self.w.posts("/pulls")
+        self.assertEqual([p["title"] for p in prs], ["fix: Show the quiz type"])
+        self.assertEqual([e for e in events(self.w.log(), "warning") if (e.get("data") or {}).get("kind") == "pr-title"], [])
+
+
+
+class PrTitleRuleUnmatched(Base):
+    """1.1.2: no prefix for the running template and a pattern the title misses — the PR is made, a warning logged."""
+    cfg_extra = {"pr_title": {"pattern": r"^(feat|fix): .+$", "prefix": {"feature": "feat"}}}
+
+    def test_unmatched_title_warns_and_the_pr_is_still_made(self):
+        self.bug_until_done_gate()
+        self.leader("done-gate", Z.approve3())
+        self.assertEqual(self.w.run(), driver.EXIT_OK, self.out())
+        self.assertEqual([p["title"] for p in self.w.posts("/pulls")], ["Show the quiz type"])
+        warns = [e for e in events(self.w.log(), "warning") if (e.get("data") or {}).get("kind") == "pr-title"]
+        self.assertEqual(len(warns), 1)
+        self.assertIn("template bug", warns[0]["note"])
+        self.assertIn("warning: the PR title", self.out())
+
+
 DEBT = {"kind": "debt", "where": "src/legacy.py", "note": "duplicated parsing, see @bob", "blocks_current_ac": False}
 BUG2 = {"kind": "bug", "where": "src/other.py", "note": "the same off-by-one as #61", "blocks_current_ac": False}
 DISPOSITIONS = [{"id": "D1", "disposition": "followup", "title": "Merge the parsing of src/legacy.py", "duplicate_of": None},

@@ -169,6 +169,43 @@ class PlanAnswer(S.Stage3):
         self.assertEqual(self.state()["stop"]["reason"], "plan-gate")
         self.ok(self.run3(ld, answer={"answer": "plan", "template": "feature"}))
 
+    def analyze_requests_ux_review(self):
+        return self.sess(analyze=[{"write": {f"{S.SPECS}/analysis.md": S.analysis()},
+                                   "structured": S.result(requests=[S.request("ux-review", note="the quiz screen")])}])
+
+    def test_human_plan_add_puts_the_requested_step_in(self):
+        """1.1.2: the leader recommended "plan, and add ux-review" (analyze's deferred-to-plan request); the human's
+        `--answer plan --add ux-review` adds it as the leader's adjust would."""
+        ld = self.leader({"plan-gate": [{"called": False}]})
+        self.assertEqual(self.run3(ld, session=self.analyze_requests_ux_review()), driver.EXIT_NEEDS_HUMAN)
+        self.ok(self.run3(ld, answer={"answer": "plan", "add": ["ux-review"]}))
+        self.assertIn("ux-review", [s["id"] for s in self.procedure()["steps"]])
+        self.assertEqual(S.steps_of(self.state())["ux-review"], "done")
+        self.assertEqual([(a["step"], a["source"]) for a in self.state()["catalog_adds"]], [("ux-review", "leader-plan")])
+        self.assertNotIn("requested step(s) not added", self.w.out.getvalue())
+
+    def test_human_plan_add_is_checked_like_the_leaders_adjust(self):
+        ld = self.leader({"plan-gate": [{"called": False}]})
+        self.assertEqual(self.run3(ld), driver.EXIT_NEEDS_HUMAN)
+        for adds, why in ((["nope"], "not a catalog step"), (["fix-discovery"], "not a catalog step"),
+                          (["i18n-review"], "cannot run"), (["ux-review", "ux-review"], "named twice"),
+                          (["product-review", "ux-design", "ux-review", "security-review"], "at most 3")):
+            with self.subTest(adds=adds):
+                self.assertEqual(self.run3(ld, answer={"answer": "plan", "add": adds}), driver.EXIT_REFUSED)
+                self.assertIn(why, self.w.out.getvalue())
+                st = self.state()
+                self.assertEqual((st["stop"]["reason"], st["revision"]), ("plan-gate", 1))
+        self.assertEqual(self.run3(ld, answer={"answer": "rerun", "add": ["ux-review"]}), driver.EXIT_REFUSED)
+        self.assertEqual(self.state()["revision"], 1)
+
+    def test_human_plan_without_add_names_the_requested_steps_left_out(self):
+        ld = self.leader({"plan-gate": [{"called": False}]})
+        self.assertEqual(self.run3(ld, session=self.analyze_requests_ux_review()), driver.EXIT_NEEDS_HUMAN)
+        self.ok(self.run3(ld, answer={"answer": "plan"}))
+        self.assertNotIn("ux-review", [s["id"] for s in self.procedure()["steps"]])
+        self.assertIn("notice: requested step(s) not added: ux-review - `--answer plan --add <step>` adds them",
+                      self.w.out.getvalue())
+
     def test_template_goes_with_plan_only(self):
         ld = self.leader({"plan-gate": [{"called": False}]})
         self.assertEqual(self.run3(ld), driver.EXIT_NEEDS_HUMAN)

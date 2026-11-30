@@ -129,9 +129,10 @@ follow-ups and (public repository) the security findings - relay those lines wit
 - `skip` — step-removal-request only: skip the step given with `--step` (only a step the catalog
   added and that has not run; a mandatory gate or a template step cannot be skipped).
 - `plan` at the plan-gate takes the template of the analysis type; `--template` names another
-  (`feature`, `bug`, `refactor`, `refactor-net`, `safety-net`) - always as it is, without
-  adjustments. A stop note `templates unusable: …` says which ones this repository cannot run
-  and why (usually a missing path rule or role file).
+  (`feature`, `bug`, `refactor`, `refactor-net`, `safety-net`). `--add STEP` (one per step) adds a catalog
+  step to it - when the leader recommends adding a step (a role's request waits for the plan), pass it, or the
+  step does not run (the engine prints the requested steps left out). A stop note `templates unusable: …` says
+  which ones this repository cannot run and why (usually a missing path rule or role file).
 
 **A bug Issue keeps its red reproduction** (readiness E4, both modes; the leader never answers these):
 - `plan-gate` with a note starting `bug-without-repro-red:` — the Issue is a bug Issue (a bug label such as

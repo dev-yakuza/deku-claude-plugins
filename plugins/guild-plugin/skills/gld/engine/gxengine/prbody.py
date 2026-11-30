@@ -1218,11 +1218,34 @@ def _stage4_layout(parts, summary, labels):
     return out
 
 
-def title(issue_title, issue):
-    """The PR title: the Issue title on one line (neutralised by github.create_pr), else `Issue <N>`."""
+_TITLE_ISSUE_SUFFIX = re.compile(r"\s*\(#\d+(?:[\s,]+#\d+)*\)\s*$")
+_TITLE_TYPE_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9-]*(?:\([^()]*\))?!?: ")
+
+
+def title(issue_title, issue, rule=None, template=None):
+    """The PR title: the Issue title on one line (neutralised by github.create_pr), else `Issue <N>`.
+
+    1.1.2 `rule` (repoconfig.pr_title, None = the above byte for byte): word_app's CI (validate_pr) wants
+    `type: …` with no trailing `(#N)`; the follow-up Issues the engine writes have neither prefix, and 7 engine
+    PRs failed it (the leader used to fix the title by habit; the PR step is mechanical). A trailing ` (#N)` /
+    ` (#N, #M)` is dropped; a title `pattern` matches is kept; else `prefix[template]` goes in front unless the
+    title already starts with `<word>: `. Whether `pattern` still misses is title_misses (the driver warns)."""
     t = _one_line(issue_title or "")
+    if rule is not None:
+        t = _TITLE_ISSUE_SUFFIX.sub("", t)
     if not t:
         if isinstance(issue, bool) or not isinstance(issue, int) or issue < 1:
             raise PrBodyError(f"bad issue number {issue!r}")
-        return f"Issue {issue}"
+        t = f"Issue {issue}"
+        if rule is None:
+            return t
+    if rule is not None and not (rule.get("pattern") and re.search(rule["pattern"], t)):
+        word = (rule.get("prefix") or {}).get(template)
+        if word and not _TITLE_TYPE_PREFIX.match(t):
+            t = f"{word}: {t}"
     return t[:TITLE_MAX]
+
+
+def title_misses(t, rule):
+    """1.1.2: True when the rule names a `pattern` the PR title does not match (the PR is still created)."""
+    return bool(rule and rule.get("pattern")) and re.search(rule["pattern"], t) is None

@@ -1111,5 +1111,60 @@ class Title(unittest.TestCase):
             prbody.title("", 0)
 
 
+    PATTERN = r"(feat|fix|style|refactor|test|chore|docs|ci|deps|dependencies|bump): (?!.*\(#\d+(?:[\s,]+#\d+)*\)\s*$).+$"
+    PREFIX = {"bug": "fix", "feature": "feat", "refactor": "refactor", "refactor-net": "refactor", "safety-net": "test"}
+
+    def rule(self, pattern=True, prefix=True):
+        return {**({"pattern": self.PATTERN} if pattern else {}), **({"prefix": dict(self.PREFIX)} if prefix else {})}
+
+    def test_no_rule_is_unchanged(self):
+        # 1.1.2: without the repository rule the title is the Issue title, `(#N)` and all
+        self.assertEqual(prbody.title("Show the type (#12)", 7), "Show the type (#12)")
+        self.assertEqual(prbody.title("Show the type", 7, rule=None, template="bug"), "Show the type")
+        self.assertFalse(prbody.title_misses("Show the type", None))
+
+    def test_prefix_added_from_the_template(self):
+        self.assertEqual(prbody.title("Show the type", 7, rule=self.rule(), template="bug"), "fix: Show the type")
+        self.assertEqual(prbody.title("Show the type", 7, rule=self.rule(), template="safety-net"), "test: Show the type")
+        self.assertEqual(prbody.title("Show the type", 7, rule=self.rule(pattern=False), template="feature"),
+                         "feat: Show the type")
+        self.assertEqual(prbody.title("", 7, rule=self.rule(), template="bug"), "fix: Issue 7")
+        # no prefix for the template (or no running template): the title stays
+        self.assertEqual(prbody.title("Show the type", 7, rule={"prefix": {"bug": "fix"}}, template="feature"),
+                         "Show the type")
+        self.assertEqual(prbody.title("Show the type", 7, rule=self.rule(), template=None), "Show the type")
+
+    def test_conforming_title_kept(self):
+        for t in ("feat: Show the type", "chore: bump the SDK"):
+            self.assertEqual(prbody.title(t, 7, rule=self.rule(), template="bug"), t)
+        # without a pattern a `<word>: ` (or `<word>(scope): `) start is enough
+        for t in ("docs: the README", "fix(gld): the title"):
+            self.assertEqual(prbody.title(t, 7, rule=self.rule(pattern=False), template="bug"), t)
+
+    def test_issue_number_suffix_dropped(self):
+        self.assertEqual(prbody.title("fix: Show the type (#12)", 7, rule=self.rule(), template="bug"), "fix: Show the type")
+        self.assertEqual(prbody.title("Show the type (#12, #13)", 7, rule=self.rule(), template="bug"),
+                         "fix: Show the type")
+        self.assertEqual(prbody.title("(#12)", 7, rule=self.rule(), template="bug"), "fix: Issue 7")
+
+    def test_epic_child_title_gets_the_prefix(self):
+        t = prbody.title("[Guild子] 복습 문제 유형 선택 (#1965)", 1970, rule=self.rule(), template="feature")
+        self.assertEqual(t, "feat: [Guild子] 복습 문제 유형 선택")
+        self.assertFalse(prbody.title_misses(t, self.rule()))
+
+    def test_cut_after_prefixing(self):
+        t = prbody.title("x" * 500, 7, rule=self.rule(), template="bug")
+        self.assertEqual(len(t), prbody.TITLE_MAX)
+        self.assertTrue(t.startswith("fix: x"))
+
+    def test_pattern_still_unmatched_is_reported_not_raised(self):
+        # a template without a prefix and a title the pattern refuses: the title is used, title_misses says so
+        rule = {"pattern": self.PATTERN, "prefix": {"bug": "fix"}}
+        t = prbody.title("Show the type", 7, rule=rule, template="feature")
+        self.assertEqual(t, "Show the type")
+        self.assertTrue(prbody.title_misses(t, rule))
+        self.assertFalse(prbody.title_misses(t, {"prefix": {"bug": "fix"}}))
+
+
 if __name__ == "__main__":
     unittest.main()

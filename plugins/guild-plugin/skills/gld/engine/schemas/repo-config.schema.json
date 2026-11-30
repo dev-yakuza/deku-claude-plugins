@@ -154,6 +154,20 @@
       "additionalProperties": {"enum": ["human-decision", "notify", "proceed"]}
     },
     "followups_dry_run": {"type": "boolean", "description": "Stage 3 (user decision A4): true = create-followups only records what it would write (no Issue, comment or label). Absent = false = really create."},
+    "pr_title": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "1.1.2: the repository's pull request title rule (word_app's CI validate_pr requires `type: …` without a trailing `(#N)`; 7 engine PRs made from engine-written follow-up Issues failed it). Absent = the PR title is the Issue title as before. Set: a trailing ` (#N)` / ` (#N, #M)` is dropped; a title `pattern` already matches is kept; else the running template's `prefix` word is put in front (`<word>: `) unless the title already starts with `<word>: `. A title that still does not match `pattern` is used anyway with a log warning — the PR step never fails over its title. The PR body update (E31) never changes the title.",
+      "properties": {
+        "pattern": {"type": "string", "minLength": 1, "description": "A Python regular expression (re.search) a conforming title matches; checked to compile when the settings are read."},
+        "prefix": {
+          "type": "object",
+          "description": "Template name (codes.STAGE3_TEMPLATES) → the type word put in front of a title that has none, e.g. {\"bug\": \"fix\", \"feature\": \"feat\"}.",
+          "propertyNames": {"enum": ["feature", "bug", "refactor", "refactor-net", "safety-net"]},
+          "additionalProperties": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,19}$"}
+        }
+      }
+    },
     "features": {"type": "object", "description": "Feature switches (11-28 distribution decision 4, gxengine/features.py): a large new capability is off until a repository turns it on here; names this version does not know are ignored (a newer version's switch), values must be booleans. Absent = every switch at its default.", "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"}, "additionalProperties": {"type": "boolean"}},
     "registry_hosts": {
       "type": "array",

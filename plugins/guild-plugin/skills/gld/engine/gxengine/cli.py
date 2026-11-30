@@ -1,7 +1,7 @@
 """Engine command line (design §7.3, U18) — U18.
 
     python3 -I <plugin>/skills/gld/engine/engine.py dev    --repo owner/name --issue N [--mode attended|unattended] [--checkout DIR] [--foreground]
-    python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N [--answer <answer>] [--step S] [--reason R] [--note-file F] [--close-reason completed|not-planned] [--template NAME] [--foreground]
+    python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N [--answer <answer>] [--step S] [--reason R] [--note-file F] [--close-reason completed|not-planned] [--template NAME] [--add STEP ...] [--foreground]
     python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N --pr-review | --dismiss STEP --reason-file F [--foreground]
     python3 -I <plugin>/skills/gld/engine/engine.py status --repo owner/name --issue N [--json] [--wait SECONDS]
     python3 -I <plugin>/skills/gld/engine/engine.py owned  --repo owner/name --issue N [--json]     (readiness T1 P5)
@@ -49,7 +49,10 @@ Stage 3 (scope §2.12, V15): resume takes `continue` / `rerun` at an irreversibl
 (a human decides, no leader), `continue` / `skip` (with `--step` = the step to skip) /
 `escalate` at step-removal-request, `continue` / `escalate` at step-add-limit. `--template`
 goes with `--answer plan` only: the template as it is (without it: the one of the analysis
-type). `status` adds the role requests and how they ended, the irreversible changes, the
+type). 1.1.2: `--add STEP` (repeatable, `--answer plan` only) adds catalog steps to that template — the
+leader's `adjust`, with its checks (a human's plan had no way to add the `ux-review` a role's request
+deferred to the plan; `replan` takes no `--add`: it sends the Issue back to the plan gate, whose plan
+answer adds them). `status` adds the role requests and how they ended, the irreversible changes, the
 retry raises, the included fixes, the follow-ups and — public repository — the engine-local
 security findings. `--pr-review` (a finished Issue with a PR: the collaborators' new reviews go
 to the leader, the same PR is updated) and `--dismiss STEP --reason-file F` (a human overrules
@@ -183,6 +186,9 @@ def build_parser():
                    help="stage 2: close-as-decided only (the note file is the closing comment)")
     r.add_argument("--template", choices=codes.STAGE3_TEMPLATES,
                    help="stage 3: plan only - this template instead of the analysis type's")
+    r.add_argument("--add", action="append", metavar="STEP",
+                   help="stage 3: plan only - a catalog step to add to the template (one per --add; replan takes "
+                        "none - it goes back to the plan gate, whose plan answer adds steps)")
     r.add_argument("--pr-review", action="store_true",
                    help="stage 3: after the PR - the leader looks at the new pull request reviews")
     r.add_argument("--dismiss", metavar="STEP", help="stage 3: overrule the block of this review step (needs --reason-file)")
@@ -846,7 +852,7 @@ def _mode_problem(args, stage):
         return "--pr-review and --dismiss are two different resumes"
     if args.allow_test_change or args.sprint or args.epic:
         return "--pr-review / --dismiss take no --allow-test-change, --sprint or --epic"
-    if args.answer or args.step or args.close_reason or args.template or args.note_file or args.reason:
+    if args.answer or args.step or args.close_reason or args.template or args.add or args.note_file or args.reason:
         return "--pr-review / --dismiss take no answer, step, note or reason code"
     if args.dismiss and not (args.reason_file or args.note_from_records):
         return "--dismiss needs --reason-file"
@@ -868,6 +874,11 @@ def _stage4_problem(args, stage, note):
     return None
 
 
+ADD_REFUSED = ("refused: --add goes with --answer plan only (from stage 3) - a replan goes back to the plan gate, "
+               "whose plan answer adds steps\n")
+"""1.1.2: a human's `--add STEP` (catalog steps the plan adds, the leader's `adjust`) with any other answer."""
+
+
 def _check_resume(args, paths, out, stage=None):
     """Validate a resume before detaching. Returns an exit code or None (go on).
 
@@ -882,6 +893,9 @@ def _check_resume(args, paths, out, stage=None):
         return EXIT_REFUSED
     if args.template and (args.answer != codes.LeaderAnswer.PLAN.value or stage < 3):
         out.write("refused: --template goes with --answer plan only (from stage 3)\n")
+        return EXIT_REFUSED
+    if args.add and (args.answer != codes.LeaderAnswer.PLAN.value or stage < 3):
+        out.write(ADD_REFUSED)
         return EXIT_REFUSED
     holder = lifecycle.lock_holder(paths)
     if holder is not None:
@@ -941,8 +955,8 @@ def _check_epic_resume(args, paths, out):
         out.write(f"refused: epic.json: {e}\n")
         return EXIT_REFUSED
     stop = (rec or {}).get("stop")
-    if args.step or args.close_reason or args.template or args.allow_test_change or args.reason:
-        out.write("refused: an epic's answer takes no --step, --reason, --close-reason, --template or "
+    if args.step or args.close_reason or args.template or args.add or args.allow_test_change or args.reason:
+        out.write("refused: an epic's answer takes no --step, --reason, --close-reason, --template, --add or "
                   "--allow-test-change\n")
         return EXIT_REFUSED
     if not args.answer:
@@ -1034,6 +1048,10 @@ def _resume(args, environ, out, units=None, stage=None):
     if args.foreground and args.template and args.answer != codes.LeaderAnswer.PLAN.value:
         out.write("refused: --template goes with --answer plan only (from stage 3)\n")
         return EXIT_REFUSED
+    if args.foreground and args.add and (args.answer != codes.LeaderAnswer.PLAN.value
+                                         or (defaults.ENGINE_STAGE if stage is None else stage) < 3):
+        out.write(ADD_REFUSED)
+        return EXIT_REFUSED
     if not args.foreground:
         rc = _check_resume(args, paths, out, stage)
         if rc is not None:
@@ -1049,6 +1067,8 @@ def _resume(args, environ, out, units=None, stage=None):
             tail += ["--close-reason", args.close_reason]
         if args.template:
             tail += ["--template", args.template]
+        for a in args.add or ():
+            tail += ["--add", a]
         for p in args.allow_test_change or ():
             tail += ["--allow-test-change", p]
         if args.pr_review:
@@ -1065,6 +1085,8 @@ def _resume(args, environ, out, units=None, stage=None):
     if args.answer:
         answer = {"answer": args.answer, "step": args.step, "reason": args.reason, "note": note,
                   "close_reason": args.close_reason, "template": args.template}
+        if args.add:
+            answer["add"] = list(args.add)
         if args.allow_test_change:
             answer["allow_test_change"] = list(args.allow_test_change)
         if args.sprint:

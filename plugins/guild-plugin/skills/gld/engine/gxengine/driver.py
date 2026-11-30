@@ -3060,7 +3060,7 @@ def _run_pr(env, step, attempt, head):
         if not _followups_step(env):
             _done_comment(env, step.id)
         return statemachine.Outcome("done"), done_facts()
-    title = u.prbody.title(env.issue_data.get("title") or "", env.issue)
+    title = _pr_title(env)
     pr = github.create_pr(env.gh, env.ctx.branch, env.base_branch, title, body, closes=env.issue,
                           not_before=env.state.get("created_at"), **({"draft": True} if env.state.get("draft") else {}))
     env.gstate["pr_number"] = pr["number"]
@@ -3069,6 +3069,23 @@ def _run_pr(env, step, attempt, head):
     if not (env.stage >= 3 and _followups_step(env)):      # E20: the completion comment moves behind the follow-ups
         _done_comment(env, step.id)
     return statemachine.Outcome("done"), done_facts()
+
+
+def _pr_title(env):
+    """The PR title (prbody.title). 1.1.2: with the repository's pr_title rule the running template picks the
+    type prefix (word_app: 7 engine PRs failed CI's `type: …` title check); a title the rule's pattern still
+    misses is used anyway with a warning line — the PR step never fails over its title. No rule = as before."""
+    q = getattr(env.config, "pr_title", None)
+    rule = q() if callable(q) else None
+    if rule is None:
+        return env.units.prbody.title(env.issue_data.get("title") or "", env.issue)
+    template = None if procmod.is_start_only(env.proc) else env.proc.origin.get("template")
+    title = env.units.prbody.title(env.issue_data.get("title") or "", env.issue, rule=rule, template=template)
+    if prbodymod.title_misses(title, rule):
+        note = f"the PR title {title!r} does not match pr_title.pattern (template {template}); created anyway"
+        env.say(f"warning: {note}")
+        env.log(codes.LogEvent.WARNING.value, note=note[:500], data={"kind": "pr-title"})
+    return title
 
 
 def _done_comment(env, step_id):
@@ -3542,9 +3559,11 @@ def _plan_procedure_s3(env, plan):
         raise lifecycle.AnswerRefused(f"the planned procedure does not pass its checks: {e}") from None
 
 
-def _human_plan(env, template):
-    """§2.12: a human's plan = a template as it is (no adjustment): the named one, else the one
-    template the type table gives."""
+def _human_plan(env, template, adds=()):
+    """§2.12: a human's plan = a template (the named one, else the one template the type table gives) plus,
+    1.1.2, the catalog steps of `--add` (`adds`) as the leader's `adjust` (_human_adjust). Incident: the leader
+    escalated "plan, and add `ux-review`" (analyze's request, deferred-to-plan); the human's
+    `--answer plan --template bug` had no way to add it and ux-review silently did not run."""
     plan = {"template": template, "adjust": [], "models": [], "new_template_candidate": False}
     if template is None and (procmod.is_start_only(env.proc) or env.stage >= 3):
         try:
@@ -3552,12 +3571,62 @@ def _human_plan(env, template):
         except factsmod.FactMissing as e:
             raise lifecycle.AnswerRefused(f"name the template (--template): {e}") from None
         if not procmod.is_start_only(env.proc) and env.proc.origin["template"] in row:
-            return plan                   # the Issue's own template still fits its type: keep it (no revision)
-        if len(row) != 1:
+            if not adds:
+                return plan               # the Issue's own template still fits its type: keep it (no revision)
+            plan["template"] = env.proc.origin["template"]      # the same template with the added steps
+        elif len(row) != 1:
             raise lifecycle.AnswerRefused("the analysis type has no template of its own - name one (--template "
                                           + "|".join(codes.STAGE3_TEMPLATES) + ")")
-        plan["template"] = row[0]
+        else:
+            plan["template"] = row[0]
+    if adds:
+        plan["adjust"] = _human_adjust(env, plan["template"], list(adds))
     return plan
+
+
+def _deferred_step_requests(env):
+    """The `add` requests a start step's role made that wait for the plan (deferred-to-plan), state order."""
+    return [q for q in env.state.get("requests") or ()
+            if q["outcome"] == codes.RequestOutcome.DEFERRED_TO_PLAN.value and q["op"] == codes.RequestOp.ADD.value]
+
+
+def _human_adjust(env, template, ids):
+    """1.1.2: a human's `--add` ids → the plan's `adjust` entries, with the checks the leader's adjust gets
+    (leader._plan_rules, _plan_procedure_s3): a requestable catalog id, a role this repository can run, each once,
+    not already a step of `template`, within CATALOG_ADDS_MAX. AnswerRefused (nothing applied) otherwise. The
+    trigger / note come from the matching deferred-to-plan request, else `other` and a human note."""
+    known = set(env.units.catalog.requestable_ids(env.catalog))
+    can = set(env.units.catalog.usable_ids(env.catalog, _roles(env)))
+    usable, _unusable = _template_candidates(env)
+    have = {s["id"] for s in (usable.get(template) or {}).get("steps") or ()}
+    bad = [f"{i!r} is not a catalog step a plan may add" for i in ids if i not in known]
+    bad += [f"{i!r} needs a role this repository cannot run" for i in ids if i in known and i not in can]
+    bad += [f"{i!r} is named twice" for i in sorted({i for i in ids if ids.count(i) > 1})]
+    bad += [f"template {template!r} already has {i!r}" for i in ids if i in have]
+    used = len(_catalog_added(env))
+    if used + len(ids) > defaults.CATALOG_ADDS_MAX:
+        bad.append(f"{len(ids)} step(s) to add; {used} of at most {defaults.CATALOG_ADDS_MAX} catalog steps are "
+                   "already used")
+    if bad:
+        raise lifecycle.AnswerRefused("--add: " + "; ".join(bad))
+    asked = {q["step"]: q for q in reversed(_deferred_step_requests(env))}      # the first request of a step wins
+    out = []
+    for i in ids:
+        q = asked.get(i)
+        out.append({"op": codes.RequestOp.ADD.value, "step": i,
+                    "trigger": q["trigger"] if q else codes.Trigger.OTHER.value,
+                    "note": (f"added by a human (--add), requested by {q['from_step']}: {q['note']}" if q
+                             else "added by a human (--add)")[:500]})
+    return out
+
+
+def _say_requests_left_out(env, proc):
+    """1.1.2: a human's plan without `--add` adds no step; say which deferred-to-plan requests stay out (the ux-review
+    incident was silent)."""
+    have = set(proc.step_ids)
+    left = list(dict.fromkeys(q["step"] for q in _deferred_step_requests(env) if q["step"] not in have))
+    if left:
+        env.say(f"notice: requested step(s) not added: {', '.join(left)} - `--answer plan --add <step>` adds them")
 
 
 def _check_models(env, proc, models):
@@ -3668,7 +3737,7 @@ def _close_issue(env, close_reason, note):
 
 def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUMAN, recommendation=None,
                  log_data=None, close_reason=None, plan=None, template=None, skip_step=None,
-                 session=None, defer=None, test_changes=None):
+                 session=None, defer=None, test_changes=None, adds=None):
     """One answer of either seat → lifecycle.apply_answer, then the engine work it needs
     (stage 2: the plan answer's revision 2 and assumption comment; close-as-decided closes the
     Issue on GitHub first — D18). Returns the action ("stopped" also when the close stopped).
@@ -3677,7 +3746,8 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
     Stage 3: `plan` = the leader's plan object; a human's plan names at most a `template`; `session`
     = the leader's {"model", "effort"} for the rerun step (E28 layer 5).
     1.0.4 (audit C): `test_changes` = a human's `--answer plan --allow-test-change` paths, checked against the
-    procedure this plan makes before anything is applied (_allow_test_changes)."""
+    procedure this plan makes before anything is applied (_allow_test_changes).
+    1.1.2: `adds` = a human's `--add` catalog steps (plan only, stage ≥ 3: the plan's `adjust`, _human_adjust)."""
     close = answer == codes.LeaderAnswer.CLOSE_AS_DECIDED.value
     cid = None
     if close:
@@ -3692,11 +3762,15 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
     new_proc, added = None, []
     if template is not None and (answer != codes.LeaderAnswer.PLAN.value or env.stage < 3):
         raise lifecycle.AnswerRefused("--template goes with --answer plan only (from stage 3)")
+    if adds and (answer != codes.LeaderAnswer.PLAN.value or env.stage < 3 or plan is not None):
+        raise lifecycle.AnswerRefused("--add goes with a human's --answer plan only (from stage 3)")
+    human_plan = False
     if answer == codes.LeaderAnswer.PLAN.value and env.stage >= 3:
         # every check comes before the answer is applied (nothing half-done on a refusal)
         lifecycle.validate_answer(env.state, answer, step=step, reason=reason, note=note or "", procedure=env.proc,
                                   stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths, env.state), who=who)
-        plan = _human_plan(env, template) if plan is None else plan
+        human_plan = plan is None
+        plan = _human_plan(env, template, adds or ()) if plan is None else plan
         new_proc, added = _plan_procedure_s3(env, plan)
         _check_models(env, new_proc or env.proc, plan.get("models") or ())
     elif answer == codes.LeaderAnswer.PLAN.value:
@@ -3737,6 +3811,8 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
             and target == defaults.PLAN_GATE_RERUN_TARGET:
         _merge_base_for_analyze(env)
     if answer == codes.LeaderAnswer.PLAN.value and env.stage >= 2:
+        if human_plan and not adds:
+            _say_requests_left_out(env, new_proc or env.proc)
         _after_plan(env, new_proc, who, reason or codes.LeaderReason.OTHER.value, note, plan, added)
     return action
 
@@ -4728,7 +4804,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
                 events = _allow_test_changes(env, answer) if answer.get("allow_test_change") and not planned else []
                 action = apply_answer(env, answer["answer"], step=answer.get("step"), reason=answer.get("reason"),
                                       note=answer.get("note") or "", close_reason=answer.get("close_reason"),
-                                      template=answer.get("template"),
+                                      template=answer.get("template"), adds=answer.get("add"),
                                       test_changes=answer.get("allow_test_change") if planned else None,
                                       **({"who": lifecycle.SPRINT} if answer.get("sprint") or answer.get("epic")
                                          else {}))
