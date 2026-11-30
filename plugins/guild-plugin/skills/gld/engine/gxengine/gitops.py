@@ -768,6 +768,28 @@ def fast_forward(ctx):
     return {"from": local, "to": remote, "commits": commits}
 
 
+def merge_base_tip(ctx, tip, message):
+    """1.0.7 (word_app #1620): merge the base branch commit `tip` into the Issue worktree's HEAD — `--no-ff`, so the
+    first parent stays the Issue's own line (effective_base takes `tip` as the new base, P1). Hooks are off (S4,
+    `--no-verify` too). A conflict or a local file the merge would overwrite → the merge is aborted, HEAD unchanged,
+    GitError. Returns the merge commit."""
+    _need_sha(tip, "tip")
+    if not isinstance(message, str) or not message.strip():
+        raise GitError("merge_base_tip: empty message")
+    before = head(ctx)
+    p = _run(ctx, ("merge", "--no-ff", "--no-verify", "--no-edit", "-q", "-m", message, tip), check=False)
+    if p.returncode != 0:
+        if _run(ctx, ("rev-parse", "--verify", "--quiet", "MERGE_HEAD"), check=False).returncode == 0:
+            _run(ctx, ("merge", "--abort"), check=False)
+        err = _decode(p.stderr).strip() or _decode(p.stdout).strip()
+        raise GitError(f"git merge {tip[:12]}: rc={p.returncode}: {err[:500]}", ("merge",), p.returncode, err)
+    after = head(ctx)
+    parents = git(ctx, "rev-list", "--parents", "-n", "1", after).split()
+    if parents != [after, before, tip]:
+        raise GitError(f"the merge of {tip[:12]} did not make a merge commit on {before[:12]} (got {parents})")
+    return after
+
+
 # --- stage 4: the base of a sprint member (H6, H10, D1) ---------------------------------------------
 
 def main_context(checkout, remote="origin", base_env=None):

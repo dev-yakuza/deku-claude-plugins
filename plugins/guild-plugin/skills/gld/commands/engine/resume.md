@@ -6,6 +6,11 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
 
 `$1` = Issue number.
 
+> **Output language**: everything you say to the human — narration, the stop you relay, the question you ask, the
+> summary — is in `config.language` (`.claude/guild/harness.json` `language`, `_handoff.md` Section K), even though this
+> file and the engine's own output are English: translate what the engine prints when you relay it. Machine tokens
+> (commands, flags, answers, reason codes, labels, paths) stay as they are.
+
 > **Bash**: one command per Bash call (`<<SKILL_DIR>>/commands/atoms/_bash_rules.md`). Never read
 > `engine.log` or `~/.gld/records/` into the conversation.
 

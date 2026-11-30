@@ -3498,9 +3498,72 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
                 data={"reason": close_reason, "comment_id": cid})
     env.save()
     env.log_events(allow_events)
+    if answer == codes.LeaderAnswer.RERUN.value and who == lifecycle.HUMAN \
+            and target == defaults.PLAN_GATE_RERUN_TARGET:
+        _merge_base_for_analyze(env)
     if answer == codes.LeaderAnswer.PLAN.value and env.stage >= 2:
         _after_plan(env, new_proc, who, reason or codes.LeaderReason.OTHER.value, note, plan, added)
     return action
+
+
+def _merge_base_for_analyze(env):
+    """1.0.7 (word_app #1620): a human's `rerun` of analyze on a branch that holds nothing but the engine's own
+    docs/specs/<N>/ (procedure.yaml, the analysis) is a fresh look at the Issue — it is analysed on the base branch
+    as origin has it NOW: fetched, merged into the Issue branch (`--no-ff`, an engine commit of no step), and the
+    effective base re-pinned to it by P1 (_refresh_base: INV2, scope and every other comparison follow). #1620 had
+    started (1.0.6's dependency defect) while #1619 was open; #1619 merged, the human reran analyze, and the analysis
+    on the old main could not see #1619's code (missing-input again). The branch is never rewritten: procedure.commit,
+    the attempts' start heads and windows, I7's forward-only re-entry all stay valid.
+    Nothing moves (as before; said, not an error) when: a path outside docs/specs/<N>/ differs from the base (work,
+    a person's commit — committed, in the worktree or untracked), the latest analyze attempt left no facts.json (its
+    window would reach back over the merge, facts.attempt_start), the base branch is already in HEAD, or the
+    fetched tip does not descend from the current base. A failed fetch or a merge git refuses (a conflict) → a
+    warning, the base stays. A leader's rerun never moves the base (the leader does not change the environment;
+    unattended, a different base is a human's call). Stage 3 on. Returns the merge commit or None."""
+    if env.stage < 3 or env.ctx is None or not env.base_branch:
+        return None
+    specs = defaults.SPECS_DIR.replace("{issue}", str(env.issue)) + "/"
+    target = defaults.PLAN_GATE_RERUN_TARGET
+    branch = env.base_branch
+    try:
+        head = gitops.head(env.ctx)
+        outside = sorted({p for c in gitops.changed_files(env.ctx, head) for p in (c["path"], c["from"])
+                          if p and not p.startswith(specs)})
+        if outside:
+            env.say(f"base not moved for the new {target}: the branch changes {len(outside)} path(s) outside "
+                    f"{specs} ({', '.join(outside[:3])}{' …' if len(outside) > 3 else ''})")
+            return None
+        n = _sstate(env, target).get("latest_attempt")
+        if n and not os.path.lexists(env.paths.attempt_file(target, n, "facts.json")):
+            env.say(f"base not moved for the new {target}: its attempt {n} left no record")
+            return None
+        tip = env.units.gitops.fetch_branches(env.ctx, [branch])[branch]
+        was = env.ctx.base_sha
+        if gitops.is_forward(env.ctx, tip, head):
+            return None                                   # the base branch is in the Issue branch already
+        if not gitops.is_forward(env.ctx, was, tip):
+            env.say(f"base not moved for the new {target}: origin's {branch} {tip[:12]} does not descend from the "
+                    f"base {was[:12]}")
+            return None
+        merged = gitops.merge_base_tip(env.ctx, tip, f"Merge {branch} {tip[:12]} into {env.ctx.branch} before "
+                                                     f"{target} runs again")
+    except gitops.UnsafePath:
+        raise
+    except gitops.GitError as e:
+        env.log(codes.LogEvent.WARNING.value, step=target, note=f"base not moved for the new {target}: {e}"[:500])
+        env.say(f"base not moved for the new {target}: {e}"[:500])
+        return None
+    env.state["last_head"] = merged
+    env.log(codes.LogEvent.COMMIT.value, data={"sha": merged, "kind": "base-merge", "parents": [head, tip]})
+    env.log(codes.LogEvent.BASE_MERGED.value, step=target, data={
+        "from": was, "to": tip, "branch": branch, "head": head, "merge": merged, "recorded": env.ctx.recorded_base})
+    env.say(f"{branch} moved on since this Issue's base: merged origin's {branch} {tip[:12]} into {env.ctx.branch} "
+            f"(base {was[:12]} → {tip[:12]}) — {target} runs on it")
+    env.save()
+    if not _refresh_base(env):
+        env.log(codes.LogEvent.WARNING.value, step=target,
+                note=f"the merge of {branch} {tip[:12]} did not re-pin the effective base"[:500])
+    return merged
 
 
 def _allow_test_changes(env, answer, procedure=None):

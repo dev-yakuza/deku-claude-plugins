@@ -19,7 +19,7 @@
       "followup-created", "followup-commented", "security-private-path", "irreversible-detected", "model-raised", "pr-updated",
       "canary",
       "sprint-member", "test-change-allowed", "mutation-proof",
-      "base-moved", "remote-fast-forward"
+      "base-moved", "remote-fast-forward", "base-merged"
     ]},
     "step": {"type": ["string", "null"], "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
     "attempt": {"type": ["integer", "null"], "minimum": 1},

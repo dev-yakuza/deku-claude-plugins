@@ -1031,6 +1031,8 @@ class LogEvent(_Str):
     # 1.0.4
     BASE_MOVED = "base-moved"                         # P1: the effective base was re-pinned after a merge of the base branch
     REMOTE_FAST_FORWARD = "remote-fast-forward"       # D3: before the PR push, fast-forwarded to the remote Issue branch
+    # 1.0.7
+    BASE_MERGED = "base-merged"                       # a human's rerun of analyze: the latest base branch merged in (#1620)
 
 
 class FileChange(_Str):
