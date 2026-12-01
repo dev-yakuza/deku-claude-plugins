@@ -513,5 +513,82 @@ class ReservedStepId(unittest.TestCase):
         self.assertTrue(any("reserved" in e for e in errs), errs)
 
 
+QA_CHECKLIST = "docs/specs/1621/manual-test-checklist.md"
+QA_REPORT = "docs/specs/1621/qa-report.md"
+
+
+def in_flight_procedure():
+    """A procedure.yaml an earlier engine committed (word_app #1621 shape, trimmed): the qa step declares the
+    checklist only — the shape of every plugin template and of every repository copy made before 1.1.8."""
+    return {"format": 1, "issue": 1621, "revision": 2,
+            "origin": {"template": "feature", "version": "exp-1", "start": "exp-1"},
+            "steps": [
+                {"id": "analyze", "role": "requirements-engineer", "inputs": ["in:issue.md"],
+                 "outputs": ["docs/specs/1621/analysis.md"]},
+                {"id": "implement", "role": "developer", "inputs": ["docs/specs/1621/analysis.md"], "outputs": [],
+                 "on_fail": {"back_to": "implement", "max": 2}},
+                {"id": "qa", "role": "qa", "inputs": ["in:review.diff", "docs/specs/1621/analysis.md"],
+                 "outputs": [QA_CHECKLIST], "on_fail": {"back_to": "implement", "max": 2},
+                 "checks": ["qa-acceptance"]},
+                {"id": "done-gate", "check": "done-gate", "inputs": ["docs/specs/1621/analysis.md"]},
+                {"id": "pr", "op": "create-pr"}]}
+
+
+class OptionalOutputs(unittest.TestCase):
+    """1.1.8 (word_app #1621 / #1622): the qa step may write docs/specs/<N>/qa-report.md (defaults.OPTIONAL_OUTPUTS)
+    whatever procedure it runs in — plugin template, repository copy, procedure.yaml of an earlier engine — and no
+    stored file changes for it."""
+
+    def test_a_committed_procedure_of_an_earlier_engine_gets_it_and_stays_byte_for_byte(self):
+        text = json.dumps(in_flight_procedure(), indent=2, ensure_ascii=False) + "\n"
+        proc = PR.parse_procedure(text, None, stage=4)
+        qa = proc.step("qa")
+        self.assertEqual(qa.outputs, [QA_CHECKLIST, QA_REPORT])
+        self.assertEqual(qa.optional_outputs, [QA_REPORT])
+        self.assertEqual(qa.declared_outputs, [QA_CHECKLIST])
+        self.assertEqual(PR.dump(proc), text)                  # procedure.yaml (a control file) is unchanged
+        self.assertEqual(PR.check(proc, None, stage=4), [])
+        for sid in ("analyze", "implement"):
+            self.assertEqual(proc.step(sid).optional_outputs, [])
+        self.assertEqual(proc.owner_of(QA_REPORT), "qa")
+
+    def test_every_plugin_template_and_a_repository_copy_of_it(self):
+        from gxengine import instructions
+        start = instructions.load_start_procedure(4)
+        globs_ = {"test-code": ["test/**/*_test.dart"], "safety-net": ["test/**/*_test.dart"]}
+        for name in ("feature", "bug", "refactor", "refactor-net"):
+            raw = instructions.load_default_template(name, stage=4)
+            # a repository copy (.claude/guild/procedures/<name>.yaml) is the template's JSON text
+            copy_text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+            for tmpl in (copy.deepcopy(raw), PR.parse_template(copy_text, stage=4)):
+                proc, _ = PR.attach_plan(PR.build_start(start, 1621, None, stage=4), tmpl, None,
+                                         path_globs=globs_, catalog={}, stage=4)
+                qa = proc.step("qa")
+                self.assertEqual(qa.optional_outputs, [QA_REPORT], name)
+                self.assertIn(QA_REPORT, qa.outputs)
+                self.assertNotIn("qa-report", PR.dump(proc))
+                back = PR.parse_procedure(PR.dump(proc), None, stage=4)
+                self.assertEqual(back, proc)
+                self.assertEqual(back.step("qa").optional_outputs, [QA_REPORT])
+
+    def test_a_step_copy_keeps_them_and_a_declared_report_is_not_optional(self):
+        qa = PR.Procedure(in_flight_procedure()).step("qa")
+        self.assertEqual(PR.Step(qa).optional_outputs, [QA_REPORT])
+        self.assertEqual(PR.Step(qa), qa)
+        raw = in_flight_procedure()
+        raw["steps"][2]["outputs"] = [QA_CHECKLIST, QA_REPORT]
+        qa = PR.Procedure(raw).step("qa")
+        self.assertEqual((qa.outputs, qa.optional_outputs), ([QA_CHECKLIST, QA_REPORT], []))
+
+    def test_an_optional_output_never_makes_a_procedure_unusable(self):
+        raw = in_flight_procedure()
+        raw["steps"].insert(2, {"id": "notes", "role": "tech-lead", "inputs": [], "outputs": ["docs/specs/1621/*.md"]})
+        raw["steps"][1]["outputs"] = []
+        proc = PR.Procedure(raw)
+        errs = PR.check(proc, None, stage=4)
+        self.assertFalse([e for e in errs if "qa-report" in e], errs)      # the declared overlap is still reported
+        self.assertTrue([e for e in errs if "manual-test-checklist" in e], errs)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -588,7 +588,8 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
 
     `step`: a procedure.Step or a dict with `id`, `kind`, `checks`. `brief_fields`: the brief.json
     fields — issue, attempt, role, role_class, inputs, in_dir, in_files, outputs, checks,
-    rule_checks, facts, returned, reentry. Only role steps get an instruction. 1.1.5: `test_change_allowances`
+    rule_checks, facts, returned, reentry; 1.1.8: optional_outputs (Step.optional_outputs, only when
+    there are — the "Optional outputs" section). Only role steps get an instruction. 1.1.5: `test_change_allowances`
     (stage 4, judge / review sessions only — testchange.allowances) → allowances_section.
     `toolchain` (work role only, P5 F2): see toolchain_section.
     `stage` (default `defaults.ENGINE_STAGE`): the engine stage — from 3 the stage-3 texts are
@@ -635,6 +636,12 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
         out.append("### Outputs\n\nNone declared: your work is the committed change on this branch.")
     else:
         out.append("### Outputs\n\nNone: you write no file.")
+    optional = list(f.get("optional_outputs") or [])
+    if optional:                 # 1.1.8 (defaults.OPTIONAL_OUTPUTS)
+        out.append("### Optional outputs — you may also write these paths\n\n" + _bullets(optional) + "\n\n"
+                   "Not required: leaving one out is no failure. Write it when this repository's rules (conventions, "
+                   "standards, your role file) ask this step for that record; the engine commits it with your "
+                   "declared outputs.")
 
     if role_class == codes.RoleClass.WORK.value:
         tc = toolchain_section(toolchain)

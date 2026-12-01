@@ -122,7 +122,9 @@ _STOPPED_SITUATIONS = (SR.BLOCKED.value, SR.OUTPUT_FORMAT_TWICE.value, SR.SESSIO
                        SR.ON_FAIL_EXCEEDED.value)
 _REQUEST_SITUATIONS = (SR.STEP_ADD_LIMIT.value, SR.STEP_REMOVAL_REQUEST.value)
 _ERRORS_MAX = 20
-_DONE_GATE_DOCS = ("analysis", "test-cases", "skeleton", "manual-test-checklist")
+_DONE_GATE_DOCS = ("analysis", "test-cases", "skeleton", "manual-test-checklist", "qa-report")
+"""The judgment documents of the done gate / PR review, when the branch has them. 1.1.8: `qa-report` = the qa
+step's optional record (defaults.OPTIONAL_OUTPUTS) a project rule may ask for (word_app #1621 / #1622)."""
 _DENIED_WRITE_TOOLS = ("Write", "Edit", "NotebookEdit", "MultiEdit")
 _INPUT_FILE = codes.InFile.LEADER_INPUT.value
 _TC_BASES = "test_change_bases"
@@ -2050,7 +2052,7 @@ def _checklist_acs(r, head):
     rel = None
     for p in r.procedure.steps:
         if p.kind == _ROLE and p.name == "qa":
-            rel = next((o for o in p.outputs if not globs.is_glob(o)), None)
+            rel = next((o for o in p.declared_outputs if not globs.is_glob(o)), None)     # 1.1.8: not qa-report.md
             if rel:
                 break
     rel = rel or _specs(r.paths.issue, "manual-test-checklist.md")

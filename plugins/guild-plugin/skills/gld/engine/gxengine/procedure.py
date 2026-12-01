@@ -38,6 +38,14 @@ Stage 3:
     by its own segments is refused. A judge's outputs ARE its write scope: the old rule stays;
   - a work step owns the files it really changed, not its globs (review-q0 D2, K2):
     `file_owned_steps` and `owner_of(path, owned)`.
+
+1.1.8 (word_app #1621 / #1622): optional outputs (defaults.OPTIONAL_OUTPUTS, by role). `Procedure` adds them to
+every step of such a role when it is built — from a plugin template, a repository copy under
+`.claude/guild/procedures/` or a procedure.yaml an earlier engine committed alike, so no stored file changes and
+no repository has to edit its copy. `Step.outputs` then holds the declared outputs AND the optional ones (the
+write scope, the judge-writes-outside check, the judge commit and ownership read it as before);
+`Step.optional_outputs` names the optional ones (facts.output_facts: a missing one is no missing output) and
+`Step.declared_outputs` the declared ones (what `to_json` / procedure.yaml carry and the grammar checks).
 """
 
 import copy
@@ -101,7 +109,9 @@ class Step:
     check / op value), inputs, outputs, on_fail (dict or None), checks (list)."""
 
     def __init__(self, raw):
+        optional = []
         if isinstance(raw, Step):
+            optional = list(raw.optional_outputs)      # a copy keeps them (to_json does not carry them)
             raw = raw.to_json()
         if not isinstance(raw, dict):
             raise ProcedureError([f"a step must be an object: {raw!r}"])
@@ -118,7 +128,29 @@ class Step:
         self.outputs = list(raw.get("outputs", []))
         self.on_fail = dict(raw["on_fail"]) if raw.get("on_fail") is not None else None
         self.checks = list(raw.get("checks", []))
+        self.optional_outputs = []                 # 1.1.8: set by Procedure (add_optional_outputs)
         self._present = {k for k in ("inputs", "outputs", "on_fail", "checks") if k in raw}
+        for o in optional:
+            if o not in self.outputs:
+                self.outputs.append(o)
+                self.optional_outputs.append(o)
+
+    @property
+    def declared_outputs(self):
+        """The outputs the step's definition declares (without the engine's optional outputs)."""
+        return [o for o in self.outputs if o not in self.optional_outputs]
+
+    def add_optional_outputs(self, issue):
+        """1.1.8: add the optional outputs of this step's role (defaults.OPTIONAL_OUTPUTS) for Issue `issue` —
+        after the declared outputs, a path the step declares already is not added again. Idempotent."""
+        if self.kind != codes.StepKind.ROLE.value:
+            return
+        specs = defaults.SPECS_DIR.replace("{issue}", str(issue))
+        for name in defaults.OPTIONAL_OUTPUTS.get(self.name, ()):
+            rel = f"{specs}/{name}"
+            if rel not in self.outputs:
+                self.outputs.append(rel)
+                self.optional_outputs.append(rel)
 
     @property
     def is_review(self):
@@ -143,7 +175,7 @@ class Step:
         if "inputs" in self._present:
             out["inputs"] = list(self.inputs)
         if "outputs" in self._present or self.kind == codes.StepKind.ROLE.value:
-            out["outputs"] = list(self.outputs)
+            out["outputs"] = self.declared_outputs
         if self.on_fail is not None:
             out["on_fail"] = {"back_to": self.on_fail["back_to"], "max": self.on_fail["max"]}
         if "checks" in self._present:
@@ -175,6 +207,8 @@ class Procedure:
         self.origin = dict(raw["origin"])
         self.new_template_candidate = raw.get("new_template_candidate")
         self.steps = [Step(s) for s in raw["steps"]]
+        for s in self.steps:
+            s.add_optional_outputs(self.issue)       # 1.1.8: never written back (Step.to_json)
 
     @property
     def step_ids(self):
@@ -284,7 +318,7 @@ def _step_errors(steps, stage, template):
                 errs.append(f"{where}: unknown check kind {s.name!r}")
             elif stage == 1 and s.name == codes.CheckKind.DONE_GATE.value:
                 errs.append(f"{where}: check done-gate is not available in stage 1 (§9.2)")
-        for p in s.inputs + s.outputs:
+        for p in s.inputs + s.declared_outputs:
             if template and stage >= 3 and p in PATH_TOKENS:
                 continue                     # E4: expanded when the procedure is written
             ph = [x for x in _placeholders(p) if not (template and x == "{issue}")]
@@ -373,7 +407,7 @@ def _ownership_errors(steps, issue, stage=1):
     """§7.6: a judge step's outputs overlap no other step's outputs; no output is a control file."""
     errs = []
     for i, a in enumerate(steps):
-        for pa in a.outputs:
+        for pa in a.declared_outputs:       # 1.1.8: an optional output never makes a procedure unusable
             try:
                 work = stage >= 3 and a.role_class == codes.RoleClass.WORK.value
                 if _work_glob_names_control(pa, issue) if work else globs.names_control_file(pa, issue):
@@ -384,7 +418,7 @@ def _ownership_errors(steps, issue, stage=1):
             for b in steps[i + 1:]:
                 if not (a.is_judge or b.is_judge):
                     continue
-                for pb in b.outputs:
+                for pb in b.declared_outputs:
                     try:
                         hit = globs.may_overlap(pa, pb)
                     except ValueError as e:

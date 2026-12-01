@@ -633,6 +633,26 @@ class Instruction(unittest.TestCase):
         self.assertIn("None: you write no file.", text)
         self.assertNotIn("in:review.diff", text)                       # engine files are not repo paths
 
+    def test_optional_outputs_have_their_own_section(self):
+        """1.1.8 (word_app #1621 / #1622): qa's optional qa-report.md is named apart from its declared outputs; the
+        qa task tells when to write it, the done-gate task what to do when a project rule's file is missing."""
+        step = role_step("qa", "qa", checks=["qa-acceptance"])
+        kw = dict(role="qa", checks=["qa-acceptance"], outputs=["docs/specs/7/manual-test-checklist.md"])
+        for stage in (2, 3, 4):
+            text = instructions.build_instruction(step, fields(optional_outputs=["docs/specs/7/qa-report.md"], **kw),
+                                                  stage=stage)
+            head = "### Optional outputs — you may also write these paths"
+            self.assertIn(head, text)
+            self.assertIn("- `docs/specs/7/qa-report.md`", text[text.index(head):])
+            self.assertIn("leaving one out is no failure", text)
+            self.assertIn("write it to `docs/specs/<issue>/qa-report.md`, the optional output of this step", text)
+            plain = instructions.build_instruction(step, fields(**kw), stage=stage)
+            self.assertNotIn("Optional outputs", plain)
+            dg = instructions.leader_task_text(codes.StopReason.DONE_GATE.value, stage=stage)
+            self.assertIn("**A file or change the project's rules require**", dg)
+            self.assertIn("`qa` for the QA record `docs/specs/<issue>/qa-report.md`", dg)
+            self.assertIn("and `qa-report.md` when the QA step wrote one", dg)
+
     def test_test_change_allowances_reach_the_judges_of_stage_4(self):
         """1.1.5 (jli #283): the Issue's applied allowances are listed in a stage-4 judge / review instruction with
         the rule they carry, and the weakening checks' lines point at them; none → no section; never before stage 4

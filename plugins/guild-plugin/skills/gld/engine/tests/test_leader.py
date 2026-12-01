@@ -661,6 +661,15 @@ class LeaderInput(unittest.TestCase):
         self.assertEqual(inp["docs"], [f"{SPECS}/{n}.md" for n in ("analysis", "test-cases", "skeleton",
                                                                    "manual-test-checklist")])
 
+    def test_the_qa_report_is_a_done_gate_document_when_qa_wrote_one(self):
+        # 1.1.8 (word_app #1621 / #1622): qa's optional record, which a project rule may require at the done gate
+        w = done_gate_world(self.tmp)
+        w.commit_file(f"{SPECS}/qa-report.md", "## 릴리스 노트\n- x\n")
+        inp, _, _ = self.build(w, SR.DONE_GATE.value, "check", "done")
+        schema.validate(inp, "leader-input")
+        self.assertEqual(inp["docs"], [f"{SPECS}/{n}.md" for n in ("analysis", "test-cases", "skeleton",
+                                                                   "manual-test-checklist", "qa-report")])
+
     def test_vw4_o1_a_passed_flaky_evidence_run_is_flaky_for_the_leader(self):
         w = done_gate_world(self.tmp)
         w.write_facts("test", 1, "run", run={"name": "test", "exit_code": 0, "timed_out": False, "log_file": "run.log",

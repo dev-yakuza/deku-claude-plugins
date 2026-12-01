@@ -2617,8 +2617,10 @@ def _run_role(env, step, attempt, head, prior_head):
     in_dir = env.paths.in_dir(step.id, attempt)
     fields = {"issue": env.issue, "attempt": attempt, "role": step.name, "role_class": step.role_class,
               "inputs": _resolved_inputs(env, step, attempt), "in_dir": in_dir, "in_files": in_files,
-              "outputs": list(step.outputs), "checks": checks, "rule_checks": rule_checks, "facts": {},
+              "outputs": step.declared_outputs, "checks": checks, "rule_checks": rule_checks, "facts": {},
               "returned": returned, "reentry": brief_reentry}
+    if step.optional_outputs:          # 1.1.8: the instruction says when to write them; the write scope has them
+        fields["optional_outputs"] = list(step.optional_outputs)
     if env.stage >= codes.STAGE4 and step.role_class != codes.RoleClass.WORK.value:
         allow = testchangemod.allowances(env.state)
         if allow:          # 1.1.5 (jli #283): the judges see the applied allowances, not only leader-decision.md
@@ -3107,7 +3109,7 @@ def _latest_results(env):
 def _qa_checklist(env, head):
     for st in env.proc.steps:
         if st.kind == ROLE and st.name == "qa":
-            for o in st.outputs:
+            for o in st.declared_outputs:         # 1.1.8: never the optional qa-report.md
                 if not globs.is_glob(o):
                     text = _blob_text(env.ctx, head, o)
                     if text is not None:

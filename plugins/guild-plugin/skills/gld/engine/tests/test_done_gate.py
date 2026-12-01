@@ -107,6 +107,28 @@ class DoneGateWithQa(Stage2):
         ld = self.leader({"done-gate": [approve(ac_verdicts=[{"ac": 1, "status": "manual", "evidence": "tap"}])]})
         self.assertEqual(self.run2(ld, session=sess), driver.EXIT_OK, self.w.out.getvalue())
 
+    def test_qa_may_write_the_qa_report_its_procedure_does_not_declare(self):
+        # 1.1.8 (word_app #1621 / #1622): the qa step declares the checklist only (every plugin template, every
+        # repository copy); the engine gives it qa-report.md as an optional output — write scope, brief,
+        # instruction — and commits it with the checklist
+        report = f"{SPECS}/qa-report.md"
+        sess = W.FakeSession(self.w, {"qa": [{"write": {f"{SPECS}/manual-test-checklist.md": "- [ ] tap (AC #1)\n",
+                                                        report: "## 릴리스 노트\n- x\n"}}]})
+        ld = self.leader({"done-gate": [approve()]})
+        self.assertEqual(self.run2(ld, session=sess), driver.EXIT_OK, self.w.out.getvalue())
+        call = [c for c in sess.calls if c["step"] == "qa"][0]
+        self.assertEqual(call["outputs"], [f"{SPECS}/manual-test-checklist.md", report])      # the sandbox scope
+        self.assertIn("### Optional outputs — you may also write these paths\n\n- `" + report + "`", call["instruction"])
+        from gxengine import store
+        brief = store.read_brief_or_none(self.w.paths(), "qa", 1)
+        self.assertEqual((brief["outputs"], brief["optional_outputs"]),
+                         ([f"{SPECS}/manual-test-checklist.md"], [report]))
+        self.assertEqual(self.w.wt_git("show", f"HEAD:{report}").strip(), "## 릴리스 노트\n- x")
+        proc = self.w.wt_git("show", f"HEAD:{SPECS}/procedure.yaml")
+        self.assertNotIn("qa-report", proc)                     # nothing written into procedure.yaml
+        # a step without optional outputs has no such brief field
+        self.assertNotIn("optional_outputs", store.read_brief_or_none(self.w.paths(), "implement", 1))
+
     def test_v4_judgment_documents_alone_do_not_rerun_before_the_done_gate(self):
         sess = W.FakeSession(self.w, {"qa": [{"write": {f"{SPECS}/manual-test-checklist.md": "- [ ] tap\n"}}]})
         runner = W.FakeRunner()

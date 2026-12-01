@@ -51,6 +51,7 @@
     "in_dir": {"type": ["string", "null"], "pattern": "^/", "description": "Absolute path of this attempt's in/ folder — the one engine folder the role may read (§7.12 S7)."},
     "in_files": {"type": "array", "items": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "leader-input.json", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md"]}, "uniqueItems": true},
     "outputs": {"type": "array", "items": {"type": "string"}, "description": "Declared outputs (globs allowed for judge roles, §7.6)."},
+    "optional_outputs": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "1.1.8: paths the role MAY write besides its outputs (defaults.OPTIONAL_OUTPUTS: qa → docs/specs/<N>/qa-report.md); present only when the step has some. A missing one is no missing output."},
     "checks": {"type": "array", "items": {"$ref": "#/$defs/name"}, "uniqueItems": true, "description": "Every check id the result must contain (template + rule-added)."},
     "rule_checks": {"type": "array", "items": {"$ref": "#/$defs/name"}, "uniqueItems": true, "description": "The subset added by mandatory rules: n/a there is output-format (I5-2)."},
     "facts": {"type": "object", "description": "Engine facts handed to the role (exit codes, failure-log summary path, flaky marks, …)."},

@@ -396,6 +396,18 @@ github, gitops, rules, budget). One attempt, in this order (P3-A call order, hum
   are unchanged. Every srt run goes through it (run steps, reruns, base runs and their `setup`,
   verify-gate and plugin checks, toolchain prepare, evidence / mutation / base-check runs); the
   redirection is no boundary rule, so the template hash and the srt canary are unchanged.
+- Optional outputs (1.1.8, word_app #1621 / #1622 done-gate `escalate`): a project rule asked for
+  `docs/specs/<N>/qa-report.md` (its "릴리스 노트" section before DONE) while every qa step declares only
+  `manual-test-checklist.md` — qa could not write it (judge write scope) and a done-gate rerun of qa repeated
+  the gap. `defaults.OPTIONAL_OUTPUTS` (`qa` → `qa-report.md`) is added by `procedure.Procedure` to every step
+  of that role, from a plugin template, a repository copy (`.claude/guild/procedures/*.yaml`, read at the base
+  SHA and never rewritten) or a procedure.yaml an earlier engine committed alike; `Step.to_json` keeps writing
+  the declared outputs only, so procedure.yaml (a control file) and the repository copies stay byte for byte.
+  `Step.outputs` holds both (render's write scope, `judge_writes_outside`, the judge commit, ownership);
+  `facts.output_facts` leaves an unwritten optional one out (no `missing-output`); the brief / instruction name
+  it apart (`optional_outputs`, "Optional outputs"); the grammar's overlap and placeholder checks read
+  `Step.declared_outputs`. The done-gate documents (`leader._DONE_GATE_DOCS`) include `qa-report.md` when the
+  branch has it, and the done-gate task sends a file a project rule requires to the step that can write it.
 - End-to-end with the real leader: `tests/test_e2e_stage2.py`; the stage-2 fixed scenarios:
   `tests/test_scenario_stage2.py` (`SCENARIOS` L1–L26, N1', N2' → tests; L5 / L11 / L20 end to end).
 

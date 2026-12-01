@@ -301,6 +301,15 @@ CONTROL_FILE_GLOBS = (
 )
 SPECS_DIR = "docs/specs/{issue}"
 
+# 1.1.8 (word_app #1621 / #1622): optional outputs by role — file names in SPECS_DIR a step of that role MAY write
+# besides its declared outputs (procedure.Procedure adds them to every such step, whatever template or repository copy
+# the procedure came from; nothing is written into procedure.yaml). A missing one is no missing output
+# (facts.output_facts); a written one is an output in every other respect: the sandbox lets the role write it, it is
+# no write outside the outputs, the engine commits it with the step, and it is the step's for ownership. The qa role's
+# record: a project rule (conventions, the role file) may ask for `qa-report.md` (word_app: its "릴리스 노트" section
+# before DONE) — with no place to write it, a done-gate rerun of qa only repeated the gap and the leader escalated.
+OPTIONAL_OUTPUTS = {"qa": ("qa-report.md",)}
+
 # repo-config `sandbox_exceptions.allow_write` (P3-0). Entries are absolute paths or exactly
 # this token, which the engine resolves to `getconf DARWIN_USER_TEMP_DIR` (macOS — the
 # folder `mktemp`/`xcrun` use whatever TMPDIR says). Not resolvable → refuse (fail-closed).

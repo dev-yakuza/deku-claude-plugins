@@ -685,6 +685,68 @@ class Stage3Results(Flow):
         self.assertEqual(out.status, "done", (out, out.errors))
 
 
+def _qa_checklist_only():
+    """a_layout's procedure with the qa step of every plugin template and repository copy before 1.1.8: it
+    declares the Manual Test Checklist only."""
+    raw = copy.deepcopy(a_layout.PROCEDURE)
+    qa = next(s for s in raw["steps"] if s["id"] == "qa")
+    qa["outputs"] = ["docs/specs/42/manual-test-checklist.md"]
+    return raw
+
+
+class OptionalQaReport(Flow):
+    """1.1.8 (word_app #1621 / #1622): qa may write docs/specs/<N>/qa-report.md (defaults.OPTIONAL_OUTPUTS) though
+    its procedure declares only the checklist; leaving it out is no failure."""
+
+    PROCEDURE = _qa_checklist_only()
+    CHECKLIST = "docs/specs/42/manual-test-checklist.md"
+    REPORT = "docs/specs/42/qa-report.md"
+
+    def qa(self, *extra):
+        writes = [{"op": "write", "path": self.CHECKLIST, "content": "- [ ] tap (AC #1)\n"}]
+        writes += [{"op": "write", "path": p, "content": "## 릴리스 노트\n- x\n"} for p in extra]
+        scn = self.lay.scenario(f"qa-{len(self.attempts)}.json", {
+            "format": 1, "stream": fakes.scn("../f2/r4.jsonl"), "init_from_argv": True,
+            "structured_output": {"status": "done", "outputs": [self.CHECKLIST] + list(extra), "requests": [],
+                                  "blocked_by": None, "discoveries": [], "note": "fixture"},
+            "actions": writes})
+        return self.attempt("qa", scn)
+
+    def test_the_report_is_written_judged_and_committed(self):
+        out, fx, dec = self.qa(self.REPORT)
+        self.assertEqual(out.status, "done", (out, out.errors))
+        self.assertEqual(fx["judge_writes_outside"], [])               # no judge-wrote-outside stop
+        self.assertEqual([o["path"] for o in fx["outputs"]], [self.CHECKLIST, self.REPORT])
+        self.assertTrue(all(o["blob"] for o in fx["outputs"]))          # read back from the engine commit
+        self.assertTrue(gitops.tree_state(self.ctx)["clean"])
+        self.assertIn(self.REPORT, gitops.git(self.ctx, "ls-tree", "-r", "--name-only", "HEAD"))
+        self.assertEqual(R.owner_step(self.lay.procedure, self.REPORT), "qa")
+
+    def test_without_the_report_qa_still_passes(self):
+        out, fx, dec = self.qa()
+        self.assertEqual(out.status, "done", (out, out.errors))
+        self.assertEqual([o["path"] for o in fx["outputs"]], [self.CHECKLIST])   # nothing reported missing
+
+    def test_the_checklist_stays_required_and_other_writes_stay_outside(self):
+        scn = self.lay.scenario("qa-report-only.json", {
+            "format": 1, "stream": fakes.scn("../f2/r4.jsonl"), "init_from_argv": True,
+            "structured_output": {"status": "done", "outputs": [self.REPORT], "requests": [], "blocked_by": None,
+                                  "discoveries": [], "note": "fixture"},
+            "actions": [{"op": "write", "path": self.REPORT, "content": "x\n"}]})
+        out, fx, dec = self.attempt("qa", scn)
+        self.assertEqual((out.code, out.detail), ("output-format", OF.MISSING_OUTPUT.value))
+        out, fx, dec = self.qa(self.REPORT, "docs/specs/42/qa-extra.md")
+        self.assertStop(out, dec, ST.JUDGE_WROTE_OUTSIDE.value)
+        self.assertEqual(fx["judge_writes_outside"], ["docs/specs/42/qa-extra.md"])
+
+    def test_a_later_change_of_the_report_by_another_step_is_foreign(self):
+        self.qa(self.REPORT)
+        self.lay.write(self.REPORT, "rewritten\n")
+        self.lay.commit("docs: report")
+        own = R.check_ownership(self.ctx, self.lay.procedure, self.state, "implement", self.owner)
+        self.assertEqual(_without_blob(own["foreign"]), [{"path": self.REPORT, "owner_step": "qa"}])
+
+
 class Globs(unittest.TestCase):
     def test_fold_and_secret(self):
         self.assertFalse(globs.match("docs/*.md", "DOCS/x.md"))

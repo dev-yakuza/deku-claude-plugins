@@ -227,10 +227,14 @@ def output_facts(ctx, procedure, step, head_sha, stage=2):
     From stage 3 the outputs of a WORK step are one union (review-q0 D5: `{path:…}` expands to
     every glob of the rule, and a repository need not have a file for each): nothing is missing
     while one file matches any of them, and a link that was on the base already is not an output
-    of this step. No match at all → every pattern is reported missing."""
+    of this step. No match at all → every pattern is reported missing.
+
+    1.1.8: an optional output (Step.optional_outputs) the step did not write is left out — it is no
+    missing output; one that exists is listed like a declared one (the judge commit reads it back)."""
     p = procedure.step(step) if isinstance(step, str) else step
     if not p.outputs:
         return []
+    optional = set(getattr(p, "optional_outputs", ()) or ())
     tree = _tree_entries(ctx, head_sha)
     on_disk = worktree_files(ctx)
     if stage >= 3 and p.role_class == codes.RoleClass.WORK.value:
@@ -242,14 +246,14 @@ def output_facts(ctx, procedure, step, head_sha, stage=2):
                 continue
             out.append(entry)
         return out or [{"path": pat, "exists": False, "regular": False, "blob": None}
-                       for pat in dict.fromkeys(p.outputs)]
+                       for pat in dict.fromkeys(p.outputs) if pat not in optional]
     seen = set()
     out = []
     for pat in p.outputs:
         if globs.is_glob(pat):
             cands = sorted({x for x in list(tree) + on_disk if globs.match(pat, x)})
             if not cands:
-                if pat not in seen:
+                if pat not in seen and pat not in optional:
                     seen.add(pat)
                     out.append({"path": pat, "exists": False, "regular": False, "blob": None})
                 continue
@@ -258,8 +262,11 @@ def output_facts(ctx, procedure, step, head_sha, stage=2):
         for path in cands:
             if path in seen:
                 continue
+            entry = _output_entry(ctx, tree, path)
+            if pat in optional and not entry["exists"]:
+                continue                     # 1.1.8: not written — fine for an optional output
             seen.add(path)
-            out.append(_output_entry(ctx, tree, path))
+            out.append(entry)
     return out
 
 

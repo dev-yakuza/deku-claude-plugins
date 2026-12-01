@@ -283,7 +283,8 @@ class FakeSession:
                     budget_key=None):
         n = sum(1 for c in self.calls if c["step"] == inp.step)
         self.calls.append({"step": inp.step, "attempt": inp.attempt, "resume": inp.resume,
-                           "instruction": inp.instruction, "in_dir": inp.paths.get("in_dir")})
+                           "instruction": inp.instruction, "in_dir": inp.paths.get("in_dir"),
+                           "outputs": list(inp.outputs)})
         seq = self.actions.get(inp.step) or [{}]
         act = seq[min(n, len(seq) - 1)]
         if act.get("sleep"):
