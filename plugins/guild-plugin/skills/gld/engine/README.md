@@ -385,6 +385,17 @@ github, gitops, rules, budget). One attempt, in this order (P3-A call order, hum
   the group is killed and ends run.log with `runner.OUTPUT_CUT_MARK`; `session.run_session`
   returns `KILL_GRACE_S` after the kill with the warning `session.STREAM_CUT_WARNING`. Both read
   the raw pipe fd through a selector (a buffered reader's lock blocked the close).
+- Run output (1.1.7, word_app #1621 / #1622 `base-red` that was not): srt (node) shares its stdout /
+  stderr with the command and turns that pipe non-blocking once it has handled a sandbox event (a
+  blocked connection); a large write of the command then died with EAGAIN (flutter `writeFrom failed
+  … errno = 35`, exit 255 on the base and the Issue tree). `runner.run_named` now starts the `-c`
+  string with `exec >file 2>&1` (`runner.output_to_file`): a plain `.gld-run-output-*.log` in the run
+  tmp (the command's own TMPDIR, so P3-Z's read-denied-records fstat abort does not apply), read
+  through the engine's own fd and appended to the same log after the run (timeout / kill too), then
+  removed. The pipe keeps only srt's own lines (first in the log); `DRAIN_S` / `OUTPUT_CUT_MARK`
+  are unchanged. Every srt run goes through it (run steps, reruns, base runs and their `setup`,
+  verify-gate and plugin checks, toolchain prepare, evidence / mutation / base-check runs); the
+  redirection is no boundary rule, so the template hash and the srt canary are unchanged.
 - End-to-end with the real leader: `tests/test_e2e_stage2.py`; the stage-2 fixed scenarios:
   `tests/test_scenario_stage2.py` (`SCENARIOS` L1–L26, N1', N2' → tests; L5 / L11 / L20 end to end).
 

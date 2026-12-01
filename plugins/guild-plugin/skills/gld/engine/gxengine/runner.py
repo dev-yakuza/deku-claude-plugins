@@ -6,6 +6,9 @@ srt itself gets a short TMPDIR (/tmp/gx-<id>); the command gets its TMPDIR insid
 `-c` string (F0). Own process group; the whole group is killed at the end or on timeout.
 The engine reads only the exit code (and writes run.log): no output parsing, no test
 environment reproduction (§7.1).
+1.1.7 (word_app #1621 / #1622): the command's stdout + stderr go to a plain file in its run tmp, never to the
+pipe srt shares with it (srt turns that pipe non-blocking after a sandbox event and a large write died with
+EAGAIN); the engine appends the file to the same log after the run (output_to_file, _spawn_group).
 
 After the command: a dirty tree (tracked change or untracked non-ignored file) is
 check-failed / run-dirty-tree with the file list; the engine does not revert (§4.4-2).
@@ -323,6 +326,72 @@ COPY_POLL_S = 0.1
 OUTPUT_CUT_MARK = ("\n[gld engine] output cut: the run's output pipe was still open {s:g} s after its "
                    "process group ended (a process outside the group holds it); the log ends here.\n")
 
+OUTPUT_FILE_PREFIX = ".gld-run-output-"
+"""1.1.7: the plain file in the run tmp that takes the command's stdout + stderr (_open_output_file)."""
+
+OUTPUT_REDIRECT_FAILED_RC = 125
+"""The `-c` string's exit code when its shell could not open the output file (the command never ran)."""
+
+
+def _open_output_file(run_tmp, home):
+    """1.1.7 (word_app #1621 / #1622): a new plain file `<run_tmp>/.gld-run-output-<random>.log` for the command's
+    output → (read fd, path). O_EXCL|O_NOFOLLOW below plain folders from the engine home (a run may write its run
+    tmp, so a planted name or link is never opened); the engine reads it through this fd only, so a file the
+    command later removes or replaces never brings anything but this inode into the log."""
+    try:
+        fsafe.check_parents(os.path.join(run_tmp, OUTPUT_FILE_PREFIX), root=home)
+    except (fsafe.UnsafePath, FileNotFoundError) as e:
+        raise RunnerError(f"unsafe run tmp {run_tmp} for the command's output: {e}") from e
+    flags = os.O_RDONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    for _ in range(20):
+        path = os.path.join(run_tmp, OUTPUT_FILE_PREFIX + os.urandom(8).hex() + ".log")
+        try:
+            return os.open(path, flags, 0o600), path
+        except FileExistsError:
+            continue
+        except OSError as e:
+            raise RunnerError(f"the command's output file {path} could not be made: {e}") from e
+    raise RunnerError(f"no free output file name in {run_tmp}")
+
+
+def _drop_output_file(rfd, path):
+    """Remove the output file when the name still is the engine's inode (a link or another file stays)."""
+    try:
+        mine, there = os.fstat(rfd), os.lstat(path)
+        if (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino):
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def output_to_file(command_line, path):
+    """The `-c` string with every byte the shell and its command write sent to the plain file `path` first.
+
+    srt (node) shares its own stdout / stderr — the engine's pipe — with the command it starts, and once it has
+    handled a sandbox event (a blocked connection) that open file description is non-blocking: a large write of
+    the command then met a full pipe with EAGAIN (flutter: `writeFrom failed … errno = 35`, exit 255 on the base
+    and the Issue tree alike, word_app #1621 / #1622). A plain file never answers EAGAIN. The redirection is no
+    boundary rule (render's template / COMMAND_PREFIX and the srt canary are unchanged): the file is in the run
+    tmp, the command's own writable TMPDIR. Not opened → the shell exits OUTPUT_REDIRECT_FAILED_RC, its message
+    on srt's pipe."""
+    return f"exec >{shlex.quote(path)} 2>&1 || exit {OUTPUT_REDIRECT_FAILED_RC}; {command_line}"
+
+
+def _append_output(src_fd, fd):
+    """Append the whole of `src_fd` (from offset 0 up to its end now) to the log `fd`; errors never fail a run."""
+    off = 0
+    try:
+        while True:
+            chunk = os.pread(src_fd, 1 << 20, off)
+            if not chunk:
+                return
+            off += len(chunk)
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(fd, view):]
+    except OSError:
+        pass
+
 
 def _copy_pipe(rfd, fd, stop, eof):
     """Copy the pipe's read end into the log until end of file (sets `eof`) or until `stop` is set.
@@ -350,7 +419,7 @@ def _copy_pipe(rfd, fd, stop, eof):
         sel.close()
 
 
-def _spawn_group(argv, cwd, env, timeout_s, log_path, records_root):
+def _spawn_group(argv, cwd, env, timeout_s, log_path, records_root, output_fd=None):
     """Run `argv` in its own process group, stdout+stderr → log. → (exit_code|None, timed_out, seconds).
 
     The output goes through a PIPE that the engine copies into the log (P3-Z, measured with
@@ -358,9 +427,17 @@ def _spawn_group(argv, cwd, env, timeout_s, log_path, records_root):
     run boundary read-denies, and a process whose stdout is a file in a read-denied folder
     cannot even fstat it — node aborts at start-up (`pnpm install`, every JS tool).
 
+    1.1.7: that pipe now carries only srt's own output. `output_fd` (run_named: _open_output_file) = the read fd
+    of the plain run-tmp file the `-c` string sends the command's output to (output_to_file — srt turns the
+    pipe it shares non-blocking, word_app #1621); once the group has ended and the pipe is copied, the whole
+    file is appended to the log (a timed-out or killed command too). The run tmp is the command's own writable
+    TMPDIR, outside the read-denied records, so P3-Z's fstat abort does not apply to it. The log = srt's lines,
+    then the command's, then OUTPUT_CUT_MARK when the pipe was cut.
+
     Returns at most DRAIN_S (+ COPY_POLL_S) after the group is killed, also when a process
     outside the group (setsid) still holds the pipe: the copy stops, the log keeps what was
-    read so far and ends with OUTPUT_CUT_MARK (Q6). The exit code is the group leader's either way."""
+    read so far and ends with OUTPUT_CUT_MARK (Q6). The exit code is the group leader's either way
+    (srt's = the command's)."""
     if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool) or timeout_s <= 0:
         raise RunnerError(f"time limit must be positive seconds, got {timeout_s!r}")
     fd = _open_log(log_path, records_root)
@@ -390,6 +467,8 @@ def _spawn_group(argv, cwd, env, timeout_s, log_path, records_root):
             finally:
                 stop.set()
                 th.join()          # the copier sees `stop` within COPY_POLL_S (+ one write to the log)
+        if output_fd is not None:
+            _append_output(output_fd, fd)
         if not eof.is_set():
             data = memoryview(OUTPUT_CUT_MARK.format(s=DRAIN_S).encode())
             try:
@@ -436,7 +515,8 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
 
     `inp` is a run render.RenderInput (command = the named command string). Writes the
     rendered srt settings (`srt_name`) and the merged output (`log_name`) into the attempt
-    folder; srt starts in a fresh empty folder `<run_tmp>/srt-cwd-<label>`.
+    folder; srt starts in a fresh empty folder `<run_tmp>/srt-cwd-<label>`. 1.1.7: the `-c` string first sends
+    its output to a plain file in the run tmp (output_to_file), appended to the log after the run and removed.
     `narrow_writes` (verify-gate) = the only allowWrite entries kept.
     """
     if not isinstance(inp, render.RenderInput) or inp.kind != "run":
@@ -472,9 +552,17 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
     queue = HeavyQueue.of(heavy_lock)
     with contextlib.nullcontext() if queue is None else queue.hold():
         created = _ensure_srt_tmpdir(srt_tmp)
+        out_fd = None
         try:
-            rc, timed_out, secs = _spawn_group(argv, cwd, env, timeout_s, os.path.join(attempt_dir, log_name), records)
+            # 1.1.7: the command's output never touches srt's pipe (output_to_file)
+            out_fd, out_path = _open_output_file(inp.paths["run_tmp"], home)
+            argv = argv[:-1] + [output_to_file(argv[-1], out_path)]
+            rc, timed_out, secs = _spawn_group(argv, cwd, env, timeout_s, os.path.join(attempt_dir, log_name), records,
+                                               output_fd=out_fd)
         finally:
+            if out_fd is not None:
+                _drop_output_file(out_fd, out_path)
+                os.close(out_fd)
             if created:
                 shutil.rmtree(srt_tmp, ignore_errors=True)
             drop_tmp_repositories(inp.paths["run_tmp"], inp.paths["git_common_dir"])

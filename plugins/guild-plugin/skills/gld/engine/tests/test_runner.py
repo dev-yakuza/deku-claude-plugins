@@ -457,6 +457,94 @@ class OutputThroughAPipe(Base):
         self.assertIn("node-ok", self.log("node"))
 
 
+# A stand-in for srt that does what srt (node) does once it has handled a sandbox event: it turns its own
+# stdout — the open file description it shares with the command — non-blocking, then runs the command.
+_NONBLOCKING_SRT = r"""
+import os, subprocess, sys
+os.set_blocking(1, False)
+os.set_blocking(2, False)
+cmd = sys.argv[sys.argv.index("-c") + 1]
+sys.exit(subprocess.run(["/bin/sh", "-c", cmd]).returncode)
+"""
+
+BIG_BYTES = 5_000_000
+BIG_CMD = f"head -c {BIG_BYTES} /dev/zero | tr '\\0' x && echo big-done"
+
+
+class OutputNotOnSrtsPipe(Base):
+    """1.1.7 (word_app #1621 / #1622, base-red that was not): srt turned the output pipe it shares with the command
+    non-blocking (after a network block), the command's large write met a full pipe with EAGAIN and the flutter tool
+    died (exit 255) on the base and the Issue tree alike. The command's output now goes to a plain file in its run
+    tmp (the `-c` string's `exec >file 2>&1`), which the engine appends to the log after the run."""
+
+    def slow_copier(self, late_s):
+        real = runner._copy_pipe
+
+        def late(*a, **kw):
+            time.sleep(late_s)              # the engine reads late: the pipe fills while the command writes
+            return real(*a, **kw)
+        return mock.patch.object(runner, "_copy_pipe", late)
+
+    def run_big(self, srt_bin, cmd=BIG_CMD, label="big", late_s=1.5):
+        raw = json.loads(json.dumps(CONFIG))
+        paths = runner._with_dirs(self.paths(label), self.ctx)
+        inp = runner._run_input(raw, label, 1, ISSUE, paths, cmd, 120)
+        with self.slow_copier(late_s):
+            r = runner.run_named(inp, self.attempt_dir(label), self.base_env, srt_bin, 120)
+        with open(r.log_file, "rb") as f:
+            return r, f.read(), paths
+
+    def test_a_non_blocking_srt_pipe_loses_no_output(self):
+        fake = os.path.join(self.root, "fake-srt")
+        with open(fake, "w") as f:
+            f.write(f"#!{sys.executable} -I\n" + _NONBLOCKING_SRT)
+        os.chmod(fake, 0o755)
+        r, log, paths = self.run_big(fake)
+        self.assertEqual((r.exit_code, r.timed_out), (0, False), log[-2000:])
+        self.assertEqual(log.count(b"x"), BIG_BYTES)
+        self.assertTrue(log.endswith(b"big-done\n"), log[-200:])
+        self.assertNotIn(runner.OUTPUT_FILE_PREFIX, " ".join(os.listdir(paths["run_tmp"])),
+                         "the output file is removed once it is in the log")
+
+    def test_real_srt_after_a_network_block(self):
+        """The coordinator's measurement (srt 0.0.83): a blocked connection first, then a large write."""
+        if not shutil.which("curl"):
+            self.skipTest("curl is not installed")
+        cmd = "curl -s -m 3 https://example.com >/dev/null; sleep 2; " + BIG_CMD
+        r, log, _ = self.run_big(SRT, cmd=cmd, label="big-srt", late_s=8)
+        self.assertEqual((r.exit_code, r.timed_out), (0, False), log[-2000:])
+        self.assertEqual(log.count(b"x"), BIG_BYTES)
+        self.assertIn(b"big-done\n", log)
+
+    def test_the_exit_code_and_a_timeout_stay_the_commands(self):
+        r = self.run_step("red")
+        self.assertEqual(r.run["exit_code"], 3)
+        self.assertTrue(self.log("red").endswith("boom\n"), self.log("red"))
+        raw = json.loads(json.dumps(CONFIG))
+        paths = runner._with_dirs(self.paths("limit"), self.ctx)
+        inp = runner._run_input(raw, "limit", 1, ISSUE, paths, "echo before-the-limit; sleep 30", 2)
+        r = runner.run_named(inp, self.attempt_dir("limit"), self.base_env, SRT, 2)
+        self.assertEqual((r.exit_code, r.timed_out), (None, True))
+        with open(r.log_file, encoding="utf-8") as f:
+            self.assertIn("before-the-limit\n", f.read(), "a timed-out command's output reaches the log")
+        self.assertEqual([n for n in os.listdir(paths["run_tmp"]) if n.startswith(runner.OUTPUT_FILE_PREFIX)], [])
+
+    def test_a_command_that_removes_its_output_file_keeps_its_log(self):
+        raw = json.loads(json.dumps(CONFIG))
+        paths = runner._with_dirs(self.paths("rm"), self.ctx)
+        cmd = f"echo before; rm -f \"$TMPDIR\"/{runner.OUTPUT_FILE_PREFIX}*; echo after"
+        r = runner.run_named(runner._run_input(raw, "rm", 1, ISSUE, paths, cmd, 60), self.attempt_dir("rm"),
+                             self.base_env, SRT, 60)
+        with open(r.log_file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "before\nafter\n")
+
+    def test_an_output_file_that_cannot_be_opened_is_red(self):
+        p = subprocess.run(["/bin/sh", "-c", runner.output_to_file("echo ran", "/nonexistent-gld/out.log")],
+                           capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("ran", p.stdout)
+
+
 class ControlFilesInRuns(Base):
     """P3-Z decision 6, real srt: the run's deny is per folder git does not ignore."""
 
