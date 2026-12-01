@@ -26,6 +26,14 @@ sessions of the Issue get `GLD_ALLOWED_TEST_CHANGES` = allowed(state) (render.re
 assertion removals in exactly those paths through — never a file deletion, a skip, or anything else. #274: a
 move into another file was refused per file by the gate, the human allowance never reached the gate, and the
 leader recommended a permanent dismissed.md entry instead.
+
+1.1.6 (path audit F3 / F4 / F7, one rule for every judge of the Issue): a HUMAN's allowance is at least the leader's —
+no verification-frozen run is needed (the commit gate and the safety-net checks freeze base tests in every template),
+a path the commit gate lists as a test that lost assertions is allowed like one under a verification rule, it goes
+with a done-gate `rerun` too, and the safety-net checks count it (removal_allowances). The LEADER's `issue-requires`
+covers any verification file of the base (golden, runner, CI, comparison config — an acceptance criterion requires
+the change), `moved` stays for test files. A base file DELETED on the branch is refused for either seat at once:
+an allowance is a content change; deleting a base test file has no allowance kind before 1.2.0.
 """
 
 import hashlib
@@ -42,10 +50,12 @@ class Refused(ValueError):
 
 
 STOPS = (codes.StopReason.BLOCKED.value, codes.StopReason.ON_FAIL_EXCEEDED.value)
-ANSWERS = {codes.LeaderAnswer.RERUN.value: STOPS, codes.LeaderAnswer.REPLAN.value: STOPS,
+ANSWERS = {codes.LeaderAnswer.RERUN.value: STOPS + (codes.StopReason.DONE_GATE.value,),
+           codes.LeaderAnswer.REPLAN.value: STOPS,
            codes.LeaderAnswer.PLAN.value: (codes.StopReason.PLAN_GATE.value,)}
 """The human answers an allowance may go with → the stops (at needs_human) each may answer. rerun names the work
-step (--step); plan and replan name none (the allowance is for the work steps of the procedure)."""
+step (--step); plan and replan name none (the allowance is for the work steps of the procedure). 1.1.6 (F4): a
+done-gate rerun too — the leader may give one there, so the human may."""
 FROZEN = codes.PluginCommand.VERIFICATION_FROZEN.value
 GATE_REL = os.path.join("skills", "gld", "gates", "gate_precommit.py")
 GATE_TIMEOUT_S = 120
@@ -162,19 +172,22 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
           who=codes.Actor.HUMAN.value, grants=None, removals=None, acs=None):
     """Add `paths` to state["allowed_test_changes"] and return [log (event, fields)]; Refused otherwise.
 
-    Conditions (all): the procedure has a verification-frozen run (for `plan`: the procedure the plan makes); the
-    stop waits for a human and is one `answer` answers (ANSWERS: rerun / replan — `blocked` or `on-fail-exceeded`,
-    plan — `plan-gate`); `step` is a work step (plan / replan: no step, the procedure has a work step); every path is a regular file of the recorded base
-    (ctx.base_sha) under a `verification` rule of `config` and is in no step's files (`owned` =
-    results.owned_files for the work steps, output globs for the others — a safety-net file can never be
-    allowed, E10). The state changes only when every path passes. A path allowed before keeps its first entry.
+    Conditions (all): the stop waits for a human and is one `answer` answers (ANSWERS: rerun — `blocked`,
+    `on-fail-exceeded` or `done-gate`, replan — `blocked` or `on-fail-exceeded`, plan — `plan-gate`); `step` is a work
+    step (plan / replan: no step, the procedure has a work step — for `plan` the procedure the plan makes); every path
+    is a regular file of the recorded base (ctx.base_sha) that HEAD still holds (F7: a deletion is no content change),
+    under a `verification` rule of `config` or listed by the commit gate's --test-removals (`removals`, 1.1.6 F4), and
+    in no step's files (`owned` = results.owned_files for the work steps, output globs for the others — a safety-net
+    file can never be allowed, E10). The state changes only when every path passes. A path allowed before keeps its
+    first entry. 1.1.6 (F4): no verification-frozen run is needed any more.
 
     1.1.3 — `who=leader`: `grants` = the leader's checked `allow_test_changes` entries (`paths` = their paths, `note`
     = the answer's note), at the leader's own call (the driver offers the field only in
-    codes.TEST_CHANGE_SITUATIONS, so no needs_human stop is required) and without a verification-frozen run (the
-    allowance is for the commit gate too). Per path, instead of "under a verification rule": a test of the base —
-    verification category `test`, or a file the gate's --test-removals lists — and the basis must hold:
-    `removals` = test_removals(ctx, plugin_root) for `moved`, `acs` = the analysis' AC ids for `issue-requires`."""
+    codes.TEST_CHANGE_SITUATIONS, so no needs_human stop is required). Per path: `moved` — a test of the base
+    (verification category `test`, or a file the gate's --test-removals lists); `issue-requires` — 1.1.6 (F3) any
+    verification file of the base (golden, runner, CI, comparison config too) or a file the gate lists; and the basis
+    must hold: `removals` = test_removals(ctx, plugin_root) for `moved`, `acs` = the analysis' AC ids for
+    `issue-requires`."""
     leader = who == codes.Actor.LEADER.value
     if leader:
         problem = leader_problem(answer, grants)
@@ -189,9 +202,6 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
                        or stop.get("reason") not in ANSWERS[answer]):
         raise Refused(f"--allow-test-change with --answer {answer} answers a {' or '.join(ANSWERS[answer])} stop "
                       "that waits for a human")
-    if not leader and not any(s.kind == codes.StepKind.RUN.value and s.name in config.command_names()
-                              and config.command(s.name)["plugin"] == FROZEN for s in procedure.steps):
-        raise Refused(f"the procedure has no {FROZEN} run — its tests are not frozen")
     if step is None:
         if not any(s.role_class == codes.RoleClass.WORK.value for s in procedure.steps):
             raise Refused("the procedure has no work step — no step would change the file")
@@ -202,20 +212,32 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
             raise Refused(f"no step {step!r} in the procedure") from None
         if target.role_class != codes.RoleClass.WORK.value:
             raise Refused(f"{step!r} is not a work step — only a developer step changes files")
+    by_path = {g["path"]: g for g in grants or ()} if leader else {}
+    try:
+        head = gitops.head(ctx)
+    except gitops.GitError as e:
+        raise Refused(f"HEAD could not be read: {e}") from e
     for p in paths:
         try:
             got = gitops.blob(ctx, ctx.base_sha, p)
+            at_head = gitops.blob(ctx, head, p)
         except gitops.GitError as e:
             raise Refused(f"{p}: the recorded base could not be read: {e}") from e
         if got is None or got[2] is None or not gitops.is_regular_mode(got[0]):
             raise Refused(f"{p}: not a regular file of the recorded base {ctx.base_sha[:12]} "
                           "(a new test file needs no allowance)")
-        if leader:
-            if config.verification_category(p) != codes.VerificationCategory.TEST.value and p not in (removals or {}):
+        if at_head is None:
+            raise Refused(f"{p}: deleted on the branch — an allowance lets the content of a base file change, never "
+                          "delete it (deleting a base test file has no allowance before 1.2.0: keep the file with what "
+                          "remains, or escalate)")
+        listed = p in (removals or {})
+        if leader and by_path[p]["basis"] == codes.TestChangeBasis.MOVED.value:
+            if config.verification_category(p) != codes.VerificationCategory.TEST.value and not listed:
                 raise Refused(f"{p}: not a test of the base (no verification rule of category test, and the commit "
-                              "gate lists no assertion it lost) — a leader allows test files only")
-        elif not config.matches(codes.PathRuleKind.VERIFICATION.value, p):
-            raise Refused(f"{p}: under no verification rule of the repository settings — it is not frozen")
+                              "gate lists no assertion it lost) — `moved` is for test files")
+        elif not config.matches(codes.PathRuleKind.VERIFICATION.value, p) and not listed:
+            raise Refused(f"{p}: under no verification rule of the repository settings, and the commit gate lists no "
+                          "assertion it lost — nothing freezes it")
         owner = procedure.owner_of(p, owned)
         if owner is not None:
             raise Refused(f"{p}: owned by step {owner!r} — such a file (a safety net) can never be allowed (E10)")
@@ -227,7 +249,6 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
     known = {x["path"] for x in have}
     digest = hashlib.sha256(note.encode("utf-8", "surrogatepass")).hexdigest()
     if leader:
-        by_path = {g["path"]: g for g in grants}
         rows = [{"path": p, "at": now, "note_sha256": hashlib.sha256(
                     by_path[p]["reason"].encode("utf-8", "surrogatepass")).hexdigest(),
                  "by": codes.Actor.LEADER.value, "basis": by_path[p]["basis"], "ac": by_path[p]["ac"],
@@ -270,13 +291,13 @@ def allowances(state):
 
 
 def removal_allowances(state, removals):
-    """1.1.4 (jli #274): the paths of THIS Issue's leader allowances (leader_grants, each verified by apply when it was
-    given) that the path checks of a safety net — safety-net-proof `net-scope`, no-production-change — may leave out,
-    sorted. `issue-requires`: always; `moved`: only while it is still a move — `removals` = test_removals at the HEAD
-    the check judges ({} = the gate gave no verdict = none of them). The check itself still asks gitops.removed_only (a
-    removal, nothing added) for each path; a human's allowance (no basis) is not one: it is a content change for
-    verification-frozen, not a removal."""
-    out = set()
+    """1.1.4 (jli #274): the paths of THIS Issue's allowances (each verified by apply when it was given) that the path
+    checks of a safety net — safety-net-proof `net-scope`, no-production-change — may leave out, sorted. Leader
+    `issue-requires`: always; `moved`: only while it is still a move — `removals` = test_removals at the HEAD the check
+    judges ({} = the gate gave no verdict = none of them). 1.1.6 (F4): a human's allowance always (a human decision
+    covers what a leader's covers). The check itself still asks gitops.removed_only (a removal — import lines aside —
+    nothing added) for each path."""
+    out = {x["path"] for x in state.get("allowed_test_changes") or () if x.get("by") != codes.Actor.LEADER.value}
     for g in leader_grants(state):
         if g["basis"] == codes.TestChangeBasis.MOVED.value:
             r = (removals or {}).get(g["path"])

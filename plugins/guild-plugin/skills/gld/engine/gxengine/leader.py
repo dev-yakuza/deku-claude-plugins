@@ -154,6 +154,8 @@ _REQUEST_FIELDS = (
     "bug_issue",
     # 1.0.4 (L22 relaxed): plan-gate — the template the Issue already runs, None before the first plan
     "current_template",
+    # 1.1.6 (F9): callable(answer dict) -> None | why the engine would refuse its allow_test_changes (driver)
+    "test_change_check",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -224,6 +226,10 @@ class LeaderRequest:
     current_template 1.0.4 (plan-gate, stage 3): the template this Issue already runs (a plan gate after a rerun
                     analyze / replan), None before the first plan. A plan naming another offered template
                     replaces it (L22 relaxed); the input says so in `templates_note`.
+    test_change_check 1.1.6 (F9): None, or a callable(answer) → None | text: the engine's own verification of the
+                    answer's `allow_test_changes` (driver: testchange.apply on a copy). A refusal is sent back to the
+                    session as a format error (test-changes-invalid) while format retries remain, instead of costing
+                    a human stop when the answer is applied.
     """
 
     def __init__(self, **fields):
@@ -432,7 +438,7 @@ def allowed_answers(situation, state, procedure, step, *, mode, analysis=None, d
     leader_row = [a for a in row if a not in static]
     targets = rerun_targets(situation, state, procedure, step, stage=stage)
     applies = _narrow_conditions(situation, state, procedure, mode, analysis, decision_marker,
-                                 soft_acknowledged, targets)
+                                 soft_acknowledged, targets, step=step)
     if stage >= 3:
         applies = _narrow_conditions_s3(applies, situation, state, analysis, templates, origin_template,
                                         skippable_steps, stage=stage)
@@ -516,10 +522,14 @@ def _freezes_tests(template):
 
 
 def _counter(state, name):
-    v = (state.get("counters") or {}).get(name, 0)
-    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-        raise ValueError(f"state counters.{name} is not a count: {v!r}")
-    return v
+    """counters.<name> of the current counter round (1.1.6 F2: a PR-review round or a human's rerun / replan opens
+    one — statemachine.counter_used)."""
+    c = state.get("counters") or {}
+    for key in (name, f"{name}_base"):
+        v = c.get(key, 0)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ValueError(f"state counters.{key} is not a count: {v!r}")
+    return statemachine.counter_used(state, name)
 
 
 def _step_status(state, step_id):
@@ -529,12 +539,12 @@ def _step_status(state, step_id):
     return None
 
 
-HUMAN_NARROWING = (codes.NarrowReason.ON_FAIL_RERUN_USED.value, codes.NarrowReason.SOFT_BUDGET_RERUN_USED.value,
-                   codes.NarrowReason.PLAN_NOT_DONE.value)
-"""The narrowing rules lifecycle.allowed_answers applies to the human's answer too (the one on-fail-exceeded /
-soft-budget rerun per Issue, replan only after a done plan) — so a recommendation never names an answer the
-human's resume refuses (#2037: the leader recommended `rerun fix` after the Issue's one on-fail rerun, and
-`resume --answer rerun` was refused)."""
+HUMAN_NARROWING = (codes.NarrowReason.SOFT_BUDGET_RERUN_USED.value, codes.NarrowReason.PLAN_NOT_DONE.value)
+"""The narrowing rules lifecycle.allowed_answers applies to the human's answer too (the one soft-budget rerun per
+round, replan only after a done plan) — so a recommendation never names an answer the human's resume refuses
+(#2037: the leader recommended `rerun fix` after the Issue's one on-fail rerun, and `resume --answer rerun` was
+refused). 1.1.6 (F2): the on-fail-exceeded rerun is the leader's once per step and round only — a human's rerun
+opens a new counter round, so ON_FAIL_RERUN_USED no longer narrows the human's row."""
 
 
 def _human_drop(applies):
@@ -542,7 +552,7 @@ def _human_drop(applies):
 
 
 def _narrow_conditions(situation, state, procedure, mode, analysis, decision_marker, soft_acknowledged,
-                       targets):
+                       targets, step=None):
     """The NarrowReason values whose condition holds (scope D3, D4 conservative, D7, D8, D14, D18)."""
     N = codes.NarrowReason
     out = set()
@@ -558,8 +568,8 @@ def _narrow_conditions(situation, state, procedure, mode, analysis, decision_mar
     if situation == SR.DONE_GATE.value and _counter(state, "done_rerun") >= defaults.DONE_GATE_RERUN_MAX:
         out.add(N.DONE_RERUN_USED.value)
     if situation == SR.ON_FAIL_EXCEEDED.value and any(
-            s.get("on_fail_extra", 0) for s in state.get("steps") or ()):
-        out.add(N.ON_FAIL_RERUN_USED.value)
+            s.get("id") == step and statemachine.on_fail_extra_used(s) for s in state.get("steps") or ()):
+        out.add(N.ON_FAIL_RERUN_USED.value)      # 1.1.6 (F2): once per step and counter round (grant_rerun)
     if situation == SR.SOFT_BUDGET.value and soft_acknowledged:
         out.add(N.SOFT_BUDGET_RERUN_USED.value)
     if situation in codes.NARROWING_SITUATIONS[N.PLAN_NOT_DONE.value] and \
@@ -579,8 +589,8 @@ def _narrow_conditions_s3(out, situation, state, analysis, templates, origin_tem
     out = set(out)
     if situation == SR.PLAN_GATE.value:
         out.discard(N.TYPE_NOT_FEATURE.value)            # E2 replaces it
-        if risk_after_merge_only(state, analysis):
-            out.discard(N.RISK_HIGH.value)               # 1.0.4 (audit C): the leader plans it
+        if risk_after_merge_only(state, analysis) or (stage >= codes.STAGE4 and risk_is_leaders(analysis)):
+            out.discard(N.RISK_HIGH.value)               # 1.0.4 (audit C) / 1.1.6 (F1): the leader plans it
         usable = _row_templates(analysis, templates, origin_template, stage=stage)
         if not codes.templates_for(analysis["type"], analysis["safety_net"]):
             out.add(N.NO_TEMPLATE_FOR_TYPE.value)
@@ -622,6 +632,19 @@ def risk_after_merge_only(state, analysis):
         return False
     return all(isinstance(d, dict) and d.get("source") == "role-code" and d.get("by") == IRR_HUMAN_AFTER_MERGE
                for d in detected)
+
+
+def risk_is_leaders(analysis):
+    """1.1.6 (F1, the plan-gate's first human stop in the records — 13 of 13 answered `plan` / `rerun analyze`): a
+    `risk: high` analysis whose `risk_kinds` names no judgment-level-3 kind (codes.HUMAN_RISK_KINDS: data migration,
+    external publishing, security weakening, public API break) is the leader's to plan from stage 4 — touching
+    authentication code, personal data, an open prerequisite (PREREQUISITE_OPEN still takes `plan` away: the leader
+    reruns analyze when the work is in the base, or escalates) or "other". Fail-closed: no `risk_kinds` (an earlier
+    analysis, or the requirements-engineer left it out) keeps RISK_HIGH."""
+    if not isinstance(analysis, dict) or analysis.get("risk") != codes.Risk.HIGH.value:
+        return False
+    kinds = analysis.get("risk_kinds")
+    return isinstance(kinds, list) and bool(kinds) and not set(kinds) & codes.HUMAN_RISK_KINDS
 
 
 def _defer_used(state):
@@ -714,7 +737,7 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
     if situation == SR.STEP_REMOVAL_REQUEST.value and (a == A.SKIP.value) != (answer["skip_step"] is not None):
         out.append((F.SKIP_STEP_MISMATCH.value, f"answer {a!r} with skip_step {answer['skip_step']!r}: "
                     "skip_step is set exactly when the answer is skip"))
-    out += _test_change_rules(answer)
+    out += _test_change_rules(answer, inp)
     if _stage3(stage) and _situations(stage)[situation] == _S3_ENVELOPE:
         out += _session_rules(answer, inp) + _defer_rules(answer, inp)
         if (a == A.CLOSE_AS_DECIDED.value) != (answer.get("close") is not None):       # K8-3 (blocked)
@@ -954,12 +977,13 @@ def _defer_rules(answer, inp):
     return out
 
 
-def _test_change_rules(answer):
+def _test_change_rules(answer, inp=None):
     """1.1.3 (jli #274): what the schema cannot say about `allow_test_changes` — only with rerun / replan / plan,
     not empty (null allows nothing), each path once and a plain repository-relative file path, `ac` set exactly
     when the basis is issue-requires, `reason` not blank. Whether a `moved` file's lost lines really are in
-    another test file, and whether the `ac` exists in the analysis, are engine facts checked when the answer is
-    applied (driver._leader_test_changes → testchange.apply; a refusal hands the Issue to a human)."""
+    another test file is an engine fact checked when the answer is applied (driver._leader_test_changes →
+    testchange.apply). 1.1.6 (F9): the `ac` must be one of the AC ids the input showed (plan_gate / done_gate /
+    stopped `acs`) — a wrong id is a format error the session corrects, not a human stop."""
     items = answer.get("allow_test_changes")
     if items is None:
         return []
@@ -981,12 +1005,28 @@ def _test_change_rules(answer):
             bad.append(f"{p}: ac is set exactly when the basis is issue-requires")
         if not x["reason"].strip():
             bad.append(f"{p}: reason is blank")
+        known = _input_acs(inp)
+        if x["ac"] is not None and known is not None and x["ac"] not in known:
+            bad.append(f"{p}: acceptance criterion #{x['ac']} is not in the analysis (its ids: {_ac_list(known)})")
     return [(codes.LeaderFormatReason.TEST_CHANGES_INVALID.value, "; ".join(bad))] if bad else []
 
 
-def _test_change_bases(stage, situation):
-    """The `{test_change_bases}` of a call: offered from stage 4 in codes.TEST_CHANGE_SITUATIONS, else none."""
+def _input_acs(inp):
+    """The AC ids a call's leader-input.json shows (plan_gate / done_gate / stopped `acs`), or None (none shown)."""
+    for key in ("plan_gate", "done_gate", "stopped"):
+        sec = (inp or {}).get(key) if isinstance(inp, dict) else None
+        if isinstance(sec, dict) and isinstance(sec.get("acs"), list):
+            return sorted(a for a in sec["acs"] if isinstance(a, int))
+    return None
+
+
+def _test_change_bases(stage, situation, state=None):
+    """The `{test_change_bases}` of a call: offered from stage 4 in codes.TEST_CHANGE_SITUATIONS, else none.
+    1.1.6 (F9): a plan-gate before any developer step ran offers `issue-requires` only — nothing has been removed on
+    the branch yet, so a `moved` entry would always be refused when applied."""
     if stage >= codes.STAGE4 and situation in codes.TEST_CHANGE_SITUATIONS:
+        if situation == SR.PLAN_GATE.value and not (state or {}).get("developer_started"):
+            return [codes.TestChangeBasis.ISSUE_REQUIRES.value]
         return codes.TestChangeBasis.values()
     return []
 
@@ -1067,7 +1107,9 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
         obj["plan_gate"] = {
             "analysis": dict({k: analysis[k] for k in fields},
                              **({"risk_scope": analysis.get("risk_scope")} if r.stage >= 3 else {}),
-                             **({"changes": analysis["changes"]} if r.stage >= 3 and analysis.get("changes") else {})),
+                             **({"changes": analysis["changes"]} if r.stage >= 3 and analysis.get("changes") else {}),
+                             **({"risk_kinds": list(analysis["risk_kinds"])}
+                                if r.stage >= 3 and analysis.get("risk_kinds") else {})),
             "acs": list(analysis["acs"]),
             "requirement_rows": _requirement_rows(analysis, prior),
             "assumptions": [_clip(a) for a in analysis.get("assumptions") or []],
@@ -1343,8 +1385,8 @@ def _step_table(r):
         rows.append({
             "id": p.id, "kind": p.kind, "name": p.name, "status": s["status"],
             "attempts": s.get("latest_attempt") or 0,
-            "on_fail_count": s.get("on_fail_count", 0),
-            "on_fail_max": (p.on_fail["max"] + s.get("on_fail_extra", 0)) if p.on_fail else None,
+            "on_fail_count": statemachine.on_fail_used(s),          # 1.1.6 (F2): this counter round's
+            "on_fail_max": statemachine.on_fail_allowed(p, s),
         })
     return rows
 
@@ -1365,7 +1407,7 @@ def _counters(r):
         "plan_rerun_max": defaults.PLAN_GATE_RERUN_MAX,
         "done_rerun": _counter(r.state, "done_rerun"),
         "done_rerun_max": defaults.DONE_GATE_RERUN_MAX,
-        "on_fail_rerun_used": any(s.get("on_fail_extra", 0) for s in r.state.get("steps") or ()),
+        "on_fail_rerun_used": any(statemachine.on_fail_extra_used(s) for s in r.state.get("steps") or ()),
         "soft_budget_rerun_used": bool(r.soft_acknowledged),
     }
 
@@ -1447,7 +1489,13 @@ def _docs(r, head, stopped):
         return out
     if sit in _STOPPED_SITUATIONS:
         p = r.procedure.step(r.step)
-        return list(dict.fromkeys(i for i in p.inputs if not i.startswith(codes.IN_PREFIX)))
+        out = list(dict.fromkeys(i for i in p.inputs if not i.startswith(codes.IN_PREFIX)))
+        if r.stage >= codes.STAGE4 and sit in codes.TEST_CHANGE_SITUATIONS:
+            rel = _specs(issue, "analysis.md")          # 1.1.6 (F9 / A6): the criteria an allowance cites
+            text, _ = _fact("docs", _blob, r.ctx, head, rel)
+            if text is not None and rel not in out:
+                out.append(rel)
+        return out
     if sit == SR.NEW_COMMENT.value or sit in _REQUEST_SITUATIONS:
         rel = _specs(issue, "analysis.md")
         text, _ = _fact("docs", _blob, r.ctx, head, rel)
@@ -1687,7 +1735,10 @@ def _done_gate_section(r, head, analysis, prior):
             if rr.get("head_flaky") is True:     # VW4 O1: a safety-net-proof run not green once, then green — passed
                 flaky = True
         base = run.get("base_run")
-        runs.append({"step": p.id, "name": p.name, "exit_code": run["exit_code"], "flaky": flaky,
+        exit_code = run["exit_code"]
+        if run.get("head_flaky") is True and isinstance(run.get("rerun"), dict) and not _run_red(run["rerun"]):
+            exit_code = run["rerun"].get("exit_code")       # 1.1.6 (F6): passed on the same tree's second run
+        runs.append({"step": p.id, "name": p.name, "exit_code": exit_code, "flaky": flaky,
                      "base_red": bool(base) and _run_red(base)
                      and (not run.get("base_rerun") or _run_red(run["base_rerun"])), "quarantined": quarantined})
     reviews, requests = [], []
@@ -1782,8 +1833,7 @@ def _stopped_section(r):
         raise facts.FactMissing("steps", f"step {r.step!r} is not in state.json")
     latest = s.get("latest_attempt")
     out = {"step": p.id, "kind": p.kind, "name": p.name, "attempts": latest or 0,
-           "on_fail_count": s.get("on_fail_count", 0),
-           "on_fail_max": (p.on_fail["max"] + s.get("on_fail_extra", 0)) if p.on_fail else None,
+           "on_fail_count": statemachine.on_fail_used(s), "on_fail_max": statemachine.on_fail_allowed(p, s),
            "blocked": None, "format_errors": [], "session": None, "run": None}
     if sit == SR.BLOCKED.value:
         res = _latest_result(r, p.id)
@@ -1818,7 +1868,17 @@ def _stopped_section(r):
         moves = _test_moves(r)
         if moves:
             out["test_moves"] = moves
+        acs = _stopped_acs(r)
+        if acs is not None:
+            out["acs"] = acs                    # 1.1.6 (F9 / A6): what an issue-requires allowance may cite
     return out
+
+
+def _stopped_acs(r):
+    """1.1.6 (F9 / A6): the AC ids of the analysis committed at HEAD, or None (no readable analysis)."""
+    head = _fact("head", gitops.head, r.ctx)
+    an = _analysis_at(r, head, required=False)
+    return list(an["acs"]) if isinstance(an, dict) and an.get("acs") else None
 
 
 _PATH_CHECK_FAILS = {codes.PluginCommand.SAFETY_NET_PROOF.value: codes.CheckFailedReason.NET_SCOPE.value,
@@ -1873,11 +1933,15 @@ def _test_moves(r):
     except testchange.Refused:
         removals = {}
     allowed = set(testchange.allowed(r.state or {}))
+    excused = set(testchange.removal_allowances(r.state or {}, removals))
     for row in out:
         g = removals.get(row["path"]) or {}
         row["removed"] = g.get("removed") if isinstance(g.get("removed"), int) else None
         row["unmoved"] = g.get("unmoved") if isinstance(g.get("unmoved"), int) else None
-        row["allowed"] = row["path"] in allowed
+        # 1.1.6 (F4): what that check really excuses — verification-frozen takes any allowance, the safety-net checks
+        # only one testchange.removal_allowances still holds at HEAD
+        row["allowed"] = row["path"] in (allowed if row["detail"] == codes.CheckFailedReason.VERIFICATION_CHANGED.value
+                                         else excused)
     return out
 
 
@@ -1946,7 +2010,7 @@ def _answer_ids(r, inp):
     if r.stage < 3:
         return _ids_from_input(sit, inp)
     al = inp["allowed"]
-    bases = {_TC_BASES: _test_change_bases(r.stage, sit)}
+    bases = {_TC_BASES: _test_change_bases(r.stage, sit, r.state)}
     if sit == SR.PLAN_GATE.value:
         pg = inp["plan_gate"]
         steps = {s for t in pg["templates"] for s in t["steps"]}
@@ -2053,6 +2117,10 @@ def call(request):
         common = {"situation": sit, "called": True, "attempts": len(sessions), "cost_usd": _sum_cost(costs),
                   "allowed": allowed, "sessions": sessions, "input": inp}
         if verdict == "answer":
+            problem = _engine_test_change_problem(r, value)
+            if problem and retry < defaults.leader_format_retries(sit):
+                errors = [(codes.LeaderFormatReason.TEST_CHANGES_INVALID.value, problem)]
+                continue
             return LeaderResult(answer=value["answer"], step=value["step"], reason=value["reason"],
                                 note=value["note"], recommendation=value["recommendation"],
                                 extra=_extra(sit, value, r.stage), **common)
@@ -2069,6 +2137,15 @@ def call(request):
     return LeaderResult(situation=sit, called=True, attempts=len(sessions), cost_usd=_sum_cost(costs),
                         allowed=allowed, sessions=sessions, input=inp,
                         failed={"code": codes.FailureCode.OUTPUT_FORMAT.value, "detail": errors[0][0]})
+
+
+def _engine_test_change_problem(r, value):
+    """1.1.6 (F9): why the engine would refuse the answer's `allow_test_changes` (request.test_change_check), or None."""
+    check = getattr(r, "test_change_check", None)
+    if not callable(check) or not isinstance(value, dict) or not value.get("allow_test_changes"):
+        return None
+    problem = check(value)
+    return f"allow_test_changes refused by the engine: {problem}"[:1000] if problem else None
 
 
 # --- one leader session -----------------------------------------------------------------------

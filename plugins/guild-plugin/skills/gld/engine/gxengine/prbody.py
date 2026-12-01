@@ -13,14 +13,17 @@ Order:
   8. warning count (§9.3)
   + the one issue-closing line, written by the engine (S10).
 
-Stage 4 (R2 6단계, `stage4` given): the same section lines, arranged for a reviewer — after the stack block,
-open: 「무엇을 바꿨나」 (the done-gate leader's `summary`, 1–3 lines, labelled as the leader's; three engine-fact
-lines when there is none), 「사람이 확인할 것」 (the Manual Test Checklist as is, `<!-- guild:manual-qa -->` markers
-included), 가정과 검토할 결정 · 미룬 요구 · 범위 밖 발견 · 분리한 후속 이슈 (Q11) · 범위 밖이지만 포함한 수정; then every other section in its own
-`<details><summary>…</summary>` (STAGE4_FOLDS). No line of the flat body is dropped: a folded section loses only its
-bold heading line, which its `<summary>` carries. The summary comes from the leader because "what changed" is a
-reading of the diff — no fact the engine keeps says it (file counts do not); the done-gate leader is the one
-reader of the whole diff before the human, and its text is marked as its own like the AC table.
+Stage 4 (`stage4` given) — 1.1.6, human decision 12-01 "PR 본문 / 작업 일지 분리": the BODY is for the reviewer (about 30
+lines): after the stack block 「리뷰어가 볼 것」 (at most 5 items by importance — exceptions and allowances, high-risk
+changes the leader took on, large leader decisions, the assumptions to check; _review_top), 「무엇을 바꿨나」 (the
+done-gate leader's `summary`, labelled as the leader's, or three engine-fact lines, and one AC line), 「사람이 확인할
+것」 (the Manual Test Checklist as is, `<!-- guild:manual-qa -->` markers included), the work a person does around the
+merge, 범위 밖 발견 · 분리한 후속 이슈 · 범위 밖이지만 포함한 수정, and a link line to the work log. The WORK LOG
+(work_log — the engine's one PR comment, edited every round) holds the rest: the full 가정과 검토할 결정, 미룬 요구,
+and every other section in its own `<details>` (STAGE4_FOLDS), the step history and the warnings. No line of the flat
+body is dropped: each is in the body or the log (a folded section loses only its bold heading line, which its
+`<summary>` carries). The summary comes from the leader because "what changed" is a reading of the diff — the
+done-gate leader is the one reader of the whole diff before the human, and its text is marked as its own.
 Role text is neutralised and scanned (outbound.prepare_text) before it is sent.
 
 P3-B decisions (fail-closed; listed as interpretations in the report):
@@ -138,6 +141,12 @@ def _red(r):
     return r is None or r.get("exit_code") != 0 or bool(r.get("timed_out"))
 
 
+def _passed(run):
+    """A run's facts that passed: a clean exit 0, or (1.1.6 F6) red, then green on the same tree (head_flaky)."""
+    return not _red(run) or (run.get("head_flaky") is True and run.get("rerun") is not None
+                             and not _red(run["rerun"]))
+
+
 def _check_finished(proc, state, facts_by_step):
     status = {s["id"]: s.get("status") for s in (state.get("steps") or [])}
     problems = []
@@ -151,7 +160,7 @@ def _check_finished(proc, state, facts_by_step):
         if st.kind == codes.StepKind.RUN.value and s == codes.StepStatus.DONE.value:
             f = _latest(facts_by_step.get(st.id))
             run = (f or {}).get("run")
-            if not run or _red(run) or not f.get("end_tree", {}).get("clean", False):
+            if not run or not _passed(run) or not f.get("end_tree", {}).get("clean", False):
                 problems.append(f"run step {st.id!r} is done but its latest facts are not a clean exit 0")
     if problems:
         raise PrBodyError("no PR body for an unfinished or red procedure: " + "; ".join(problems))
@@ -859,8 +868,19 @@ def _mutation_lines(record):
     return lines
 
 
+def work_log(procedure, state, facts_by_step, results_by_step, config, qa_checklist, analysis, **kw):
+    """1.1.6 (human decision 12-01, "PR 본문 / 작업 일지 분리"): the WORK LOG of a stage-4 Issue — the text of the one
+    PR comment the engine owns and edits every round (github.upsert_work_log adds its marker): the full 「가정과 검토할
+    결정」, deferred requirements, and every section the reviewer's body leaves out (AC list and verdicts, requirement ↔
+    AC map, verification scope, evidence, all leader decisions with reasons, step history / retries / cost, the
+    measurement-facts warnings). Same arguments as build (stage4 required); pure."""
+    if kw.get("stage4") is None:
+        raise PrBodyError("the work log exists from stage 4 (stage4 dict)")
+    return build(procedure, state, facts_by_step, results_by_step, config, qa_checklist, analysis, _part="log", **kw)
+
+
 def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist, analysis,
-          leader=None, public_repo=None, stage3=None, stage4=None):
+          leader=None, public_repo=None, stage3=None, stage4=None, _part="body"):
     """Return the PR body text (pure).
 
     procedure        the parsed procedure (or its dict)
@@ -938,7 +958,7 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                             f"{_one_line(d.get('note', ''))} ({st.id})")
                     (included if d.get("blocks_current_ac") else found).append(line)
 
-    parts = []       # (key, lines) in the stage ≤ 3 order; a stage-4 body arranges the same lines (_stage4_layout)
+    parts = []       # (key, lines) in the stage ≤ 3 order; a stage-4 body and its work log arrange the same lines (_stage4_body, _work_log_layout)
 
     def add(key, lines):
         parts.append((key, lines))
@@ -969,6 +989,11 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     verification = [p for p in changed if cfg.matches(codes.PathRuleKind.VERIFICATION.value, p)]
     for p in verification:
         review.append(f"- 바뀐 검증 경로: `{p}`")
+    if stage4 is not None and an.get("risk") == codes.Risk.HIGH.value:
+        # 1.1.6 (F1): from stage 4 the leader plans a high risk outside codes.HUMAN_RISK_KINDS — the PR names it
+        kinds = acparse.machine_field(analysis, "risk_kinds") if isinstance(analysis, str) else an.get("risk_kinds")
+        review.append("- 위험 high: " + (", ".join(f"`{k}`" for k in kinds) if kinds else "종류 미기재")
+                      + " — 분석이 높은 위험으로 표시한 변경입니다. 이 부분을 검토해 주세요.")
     grants = {g.get("path"): g for g in s4.get("test_change_grants") or () if isinstance(g, dict)}
     for p in s4.get("allowed_test_changes") or ():              # H21 (E9-2)
         here = "이 PR에서 바뀌었습니다" if p in changed else "이 PR에서 바뀌지 않았습니다"
@@ -989,9 +1014,14 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
             run = f.get("run") or {}
             rr = run.get("rerun")
             if rr and _red(run) and not _red(rr):
-                review.append(f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 실패 뒤 같은 트리 재실행에서 "
-                              "통과했습니다. 판정은 실패 그대로입니다(I8)")
-            if run.get("head_flaky") is True:            # VW4 O1
+                if run.get("head_flaky") is True:        # 1.1.6 (F6): passed like an evidence run (K8-2)
+                    review.append(f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 실패 뒤 같은 트리 재실행에서 "
+                                  f"통과해 통과로 판정했습니다(K8-2와 같은 규칙). 첫 실행 로그 "
+                                  f"`{_one_line(run.get('log_file') or '?')}` — 이 Issue가 바꾼 테스트의 실패라면 확인해 주세요")
+                else:
+                    review.append(f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 실패 뒤 같은 트리 재실행에서 "
+                                  "통과했습니다. 판정은 실패 그대로입니다(I8)")
+            elif run.get("head_flaky") is True:          # VW4 O1
                 first = run.get("head") or {}
                 review.append(f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 판정 트리 `test`가 "
                               f"{_exit(first)}로 통과하지 못한 뒤 같은 트리 재실행에서 통과해 통과로 판정했습니다"
@@ -1127,7 +1157,10 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
         res = _done_gate_answer(proc, results_by_step)
         labels = {P_AC: f"{len(an['acs'])}개", P_LOCAL: f"{len(local)}개", P_DECISIONS: f"{len(decisions)}건",
                   P_VERDICTS: _verdict_counts(res), P_WARNINGS: f"측정용 사실 경고 {warn}건"}
-        out += _stage4_layout(parts, _summary_lines(res, an, changed, verification, proc, state, facts_by_step), labels)
+        if _part == "log":
+            return "\n".join(_work_log_layout(parts, labels, _history_lines(proc, state, facts_by_step))) + "\n"
+        out += _stage4_body(parts, _summary_lines(res, an, changed, verification, proc, state, facts_by_step),
+                            _review_top(review, state, an), _ac_line(res, an))
     return "\n".join(out) + "\n"
 
 
@@ -1210,22 +1243,127 @@ def _fold(title, label, lines):
     return ["<details>", f"<summary>{summary}</summary>", ""] + body + ["", "</details>", ""]
 
 
-def _stage4_layout(parts, summary, labels):
-    """The stage-4 body below the stack block: the same part lines as the flat body, arranged (nothing dropped —
-    tests/test_prbody.py Stage4Layout compares the two)."""
+REVIEW_TOP_HEADING = "**리뷰어가 볼 것**"
+REVIEW_TOP_MAX = 5
+WORK_LOG_LINK = ("작업 기록(인수 기준 판정 상세, 요구 ↔ AC 대응표, 검증 범위, 리더 결정 전부, 단계 이력·재시도·비용)은 "
+                 "이 PR 의 첫 댓글에 있습니다 — 엔진이 회차마다 같은 댓글을 고칩니다.")
+WORK_LOG_HEADING = ("**Guild 작업 기록** — 엔진이 관리하는 댓글입니다(회차마다 이 댓글을 고칩니다). PR 본문의 "
+                    "「리뷰어가 볼 것」은 이 기록에서 골랐습니다.")
+BODY_PARTS = (P_HUMAN, P_OUTSIDE, P_FOUND, P_FOLLOWUPS, P_INCLUDED)
+"""1.1.6: the parts of a stage-4 PR body below the checklist (what a person does or decides around the merge, and what
+the PR leaves out); every other part is in the work log (work_log)."""
+_REVIEW_RANK = (
+    ("- 사람이 허용한", 0), ("- 리더가 허용한", 0), ("- 비교 설정 변경", 0), ("- 거절된 쓰기", 0), ("- 불안정(flaky)", 0),
+    ("- 위험 high", 1), ("- 머지 뒤 되돌리기 어려운 변경", 1), ("- 보안 후속 이슈", 1),
+)
+"""1.1.6 (1.2.0 방향 6단계 A): 「리뷰어가 볼 것」 order — 0 exceptions and allowances, 1 high-risk changes the leader
+took on, 2 large leader decisions (deferred requirements, skipped steps, a human's dismissal), 3 the assumptions a
+person must check (one item), 4 the rest (major findings, changed verification paths)."""
+
+
+def _review_top(review, state, an):
+    """1.1.6: at most REVIEW_TOP_MAX items of 「리뷰어가 볼 것」 by importance (_REVIEW_RANK), then one line naming how
+    many more are in the work log. Never empty: says so when nothing needs a look."""
+    ranked, assumptions = [], []
+    for i, line in enumerate(review):
+        if line.startswith("- 가정: "):
+            assumptions.append(line[len("- 가정: "):])
+            continue
+        rank = next((r for prefix, r in _REVIEW_RANK if line.startswith(prefix)), 4)
+        ranked.append((rank, i, line))
+    n = len(ranked)
+    for r in [x for x in state.get("deferred_rows") or () if isinstance(x, dict)]:
+        ranked.append((2, n, f"- 리더가 미룬 요구 {r.get('row')}: {_one_line(r.get('text') or '')} — 후속 이슈로 분리"))
+        n += 1
+    for s in state.get("steps") or ():
+        if s.get("status") == codes.StepStatus.SKIPPED.value and s.get("reason") == codes.LEADER_SKIP_REASON:
+            ranked.append((2, n, f"- 리더가 건너뛴 단계: `{s.get('id')}` ({s.get('detail') or '이유 코드 없음'})"))
+            n += 1
+    for d in [x for x in state.get("dismissed") or () if isinstance(x, dict)]:
+        ranked.append((0, n, f"- 사람이 기각한 리뷰 지적: `{d.get('step')}` 시도 {d.get('attempt')} — "
+                             f"{_one_line(d.get('reason') or '')}"))
+        n += 1
+    if assumptions:
+        more = f" 외 {len(assumptions) - 1}개" if len(assumptions) > 1 else ""
+        ranked.append((3, n, f"- 분석의 가정 {len(assumptions)}개 — 틀리면 알려 주세요: {assumptions[0]}{more}"))
+    ranked.sort(key=lambda x: (x[0], x[1]))
+    top = [_cut(line[2:], SUMMARY_LINE_MAX) for _, _, line in ranked[:REVIEW_TOP_MAX]]
+    out = [f"{k}. {x}" for k, x in enumerate(top, 1)]
+    if len(ranked) > REVIEW_TOP_MAX:
+        out.append(f"- 그 밖 {len(ranked) - REVIEW_TOP_MAX}건은 작업 기록(첫 댓글)의 「가정과 검토할 결정」에 있습니다.")
+    return out or ["- 없음 — 예외·허용·높은 위험·큰 리더 결정이 없습니다."]
+
+
+def _ac_line(res, an):
+    """1.1.6: the one AC line of the body."""
+    n = len(an["acs"])
+    verdicts = [v for v in (res or {}).get("ac_verdicts") or () if isinstance(v, dict)] if res else []
+    if verdicts and len(verdicts) == n and all(v.get("status") == codes.AcVerdict.MET.value for v in verdicts):
+        return f"- AC {n}개 모두 충족 (리더 판정)"
+    counts = _verdict_counts(res)
+    return f"- AC {n}개 — " + (f"리더 판정 {counts}" if counts else "리더 판정 없음")
+
+
+def _empty_part(lines):
+    return [x for x in lines if x and not x.startswith("**")] in ([], [NONE_LINE])
+
+
+def _stage4_body(parts, summary, top, ac_line):
+    """1.1.6: the reviewer's PR body (about 30 lines) — 「리뷰어가 볼 것」 first, what changed and why with one AC line,
+    the checklist, the work a person does around the merge, what the PR leaves out (findings, follow-up Issues, fixes it
+    carries), and the link to the work log. The closing line is github.create_pr / update_pr's."""
     by_key = dict(parts)
-    out = [STAGE4_SUMMARY_HEADING, ""] + summary + [""]
+    out = [REVIEW_TOP_HEADING, ""] + top + ["", STAGE4_SUMMARY_HEADING, ""]
+    out += [x for x in summary if not x.startswith("- 인수 기준 ")] + [ac_line, ""]
     checklist = list(by_key.get(P_CHECKLIST) or [])
     if checklist and checklist[0] == CHECKLIST_HEADING:
         checklist[0] = STAGE4_CHECKLIST_HEADING
     out += checklist
-    for key in STAGE4_TOP:
+    for key in BODY_PARTS:
+        lines = by_key.get(key) or []
+        if lines and not _empty_part(lines):
+            out += lines
+    return out + [WORK_LOG_LINK]
+
+
+def _history_lines(proc, state, facts_by_step):
+    """1.1.6: 「단계 이력」 of the work log — per step: status, attempts, failures of the current round, returns, the
+    sessions' cost; then the Issue's totals."""
+    by_id = {s.get("id"): s for s in state.get("steps") or ()}
+    rows = ["| 단계 | 상태 | 시도 | 실패(누적) | 되돌아옴 | 비용 |", "|---|---|---|---|---|---|"]
+    for st in proc.steps:
+        s = by_id.get(st.id) or {}
+        cost = 0.0
+        for f in _as_list(facts_by_step.get(st.id)):
+            c = ((f or {}).get("session") or {}).get("cost_usd")
+            if isinstance(c, (int, float)) and not isinstance(c, bool):
+                cost += float(c)
+        rows.append(f"| `{st.id}` | {s.get('status') or '?'} | {s.get('latest_attempt') or 0} | "
+                    f"{s.get('on_fail_count', 0)} | {s.get('returns', 0)} | " + (f"${cost:.2f}" if cost else "—") + " |")
+    t = state.get("totals") or {}
+    cost = t.get("cost_usd")
+    rows += ["", f"- 합계: 시도 {t.get('attempts', 0)} · 리더 호출 {t.get('leader_calls', 0)}"
+             + (f" · 비용 ${float(cost):.2f}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "")
+             + (f" · PR 리뷰 회차 {(state.get('pr_review') or {}).get('rounds')}"
+                if (state.get("pr_review") or {}).get("rounds") else "")]
+    return rows
+
+
+def _work_log_layout(parts, labels, history):
+    """1.1.6: the work log — the full review list and deferred requirements open, then every other part folded (the
+    order of STAGE4_FOLDS; a part not named there at the end), the step history and the warnings last."""
+    by_key = dict(parts)
+    out = [WORK_LOG_HEADING, ""]
+    for key in (P_REVIEW, P_DEFERRED):
         out += by_key.get(key) or []
-    out += [STAGE4_FOLD_HEADING, ""]
-    order = list(STAGE4_FOLDS) + [k for k, _ in parts if k not in STAGE4_FOLDS + STAGE4_TOP + (P_CHECKLIST,)]
+    skip = BODY_PARTS + (P_CHECKLIST, P_REVIEW, P_DEFERRED, P_WARNINGS)
+    order = [k for k in STAGE4_FOLDS if k != P_WARNINGS] + [k for k, _ in parts if k not in STAGE4_FOLDS + skip]
     for key in order:
-        if key in by_key:
+        if key in by_key and key not in skip:
             out += _fold(FOLD_TITLES.get(key, key), labels.get(key, ""), by_key[key])
+    out += _fold("단계 이력", "", ["**단계 이력**", ""] + history)
+    if P_WARNINGS in by_key:
+        out += _fold(FOLD_TITLES[P_WARNINGS], labels.get(P_WARNINGS, ""), by_key[P_WARNINGS])
     return out
 
 

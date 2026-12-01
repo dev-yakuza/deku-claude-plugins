@@ -298,13 +298,18 @@ def _ref_info(gh, n):
     }
 
 
-def build_issue_md(gh, issue, engine_comment_ids, stage=1):
+def build_issue_md(gh, issue, engine_comment_ids, stage=1, stacked_on=None):
     """issue.md text (§6.2): body + collaborator comments (engine comments excluded by id,
-    non-collaborators excluded) + every `#N` referenced in the body with state, stateReason, labels."""
+    non-collaborators excluded) + every `#N` referenced in the body with state, stateReason, labels.
+    1.1.6 (F1): `stacked_on` = D when this Issue's branch is stacked on gld/<D> (a sprint / epic member): one line says
+    #D's change is in the base, so a dependency on #D is met although #D is still open."""
     n = issue["number"]
     out = [f"Issue {n}: {issue.get('title') or ''}".rstrip(), "=" * 8, ""]
     out.append(f"- state: {issue.get('state') or 'unknown'}")
     out.append(f"- labels: {', '.join(issue.get('labels') or ()) or '(none)'}")
+    if stacked_on is not None:
+        out.append(f"- stacked on: #{int(stacked_on)} — this Issue's branch starts from gld/{int(stacked_on)}, so the "
+                   f"change of #{int(stacked_on)} is in its base: a dependency on #{int(stacked_on)} is met")
     out += ["", "Body", "----", "", (issue.get("body") or "").rstrip() or "(empty)", ""]
     comments = collaborator_comments(issue, engine_comment_ids)
     out += ["Collaborator comments", "---------------------", ""]
@@ -395,6 +400,30 @@ def upsert_summary(gh, number, comment_id, body):
     text = _outgoing(gh, body, head=SUMMARY_MARKER + "\n")
     if comment_id is None:
         return _comment_id(gh.api("POST", gh.path("issues", number, "comments"), {"body": text}))
+    _number(comment_id)
+    return _comment_id(gh.api("PATCH", gh.path("issues", "comments", comment_id), {"body": text}), comment_id)
+
+
+WORK_LOG_MARKER_NAME = "work-log"
+
+
+def upsert_work_log(gh, pr_number, comment_id, body):
+    """1.1.6 (human decision 12-01): the work log — ONE engine comment on the PR, first line its marker, edited in place
+    every round. `comment_id` known → PATCH it. Unknown (the first write, or a crash after a POST that landed before
+    the id was saved) → the PR's comments are read first and a comment whose first line is the marker is PATCHed, so
+    a retry never adds a second one; only when there is none is it POSTed. Returns the id; GhError on any failure (the
+    caller warns — the PR itself is never at stake)."""
+    _number(pr_number)
+    marker = _marker(WORK_LOG_MARKER_NAME)
+    text = _outgoing(gh, body, head=marker + "\n")
+    if comment_id is None:
+        rows = gh.api("GET", gh.path("issues", pr_number, "comments"), paginate=True) or []
+        if not isinstance(rows, list):
+            raise GhError("comments: not a list")
+        comment_id = next((_comment_id(c) for c in rows if isinstance(c, dict)
+                           and (c.get("body") or "").split("\n", 1)[0].strip() == marker), None)
+        if comment_id is None:
+            return _comment_id(gh.api("POST", gh.path("issues", pr_number, "comments"), {"body": text}))
     _number(comment_id)
     return _comment_id(gh.api("PATCH", gh.path("issues", "comments", comment_id), {"body": text}), comment_id)
 

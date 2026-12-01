@@ -456,12 +456,11 @@ def allowed_answers(reason, state=None, stage=1, soft_answered=False):
         out = list(MECHANICAL_ANSWERS)
     if stage < 2:
         out = [a for a in out if a not in STAGE2_ANSWERS]
-    once = (R.ON_FAIL_EXCEEDED.value, R.SOFT_BUDGET.value)
-    if reason in once and A.RERUN.value in out:
-        used = soft_answered if reason == R.SOFT_BUDGET.value else any(
-            s.get("on_fail_extra", 0) for s in (state or {}).get("steps", ()))
-        if used:
-            out.remove(A.RERUN.value)
+    # 1.1.6 (F2): the on-fail-exceeded rerun is no longer once per Issue for this row — a human's rerun opens a new
+    # counter round (statemachine.new_counter_round; the absolute caps bound it); the leader's once per step and
+    # round is statemachine.grant_rerun's (and leader._narrow_conditions'). The soft-budget rerun stays once per round.
+    if reason == R.SOFT_BUDGET.value and A.RERUN.value in out and soft_answered:
+        out.remove(A.RERUN.value)
     if A.REPLAN.value in out and not _plan_done(state):
         out.remove(A.REPLAN.value)
     if reason == R.BLOCKED.value and A.CLOSE_AS_DECIDED.value in out and not statemachine.close_allowed(state):
@@ -751,6 +750,10 @@ def _apply(paths, state, work, q, answer, step, reason, note, procedure, stage, 
         work["stop"] = None
         events += statemachine.back_to(work, procedure, target, cause=stop_step or target,
                                        data={"answer": answer})
+        # 1.1.6 (F2): a replan runs the plan again — the failure counters count afresh (a replan with the same
+        # template kept them, so its first failure stopped again); a leader's replan does not reopen its own
+        # plan-gate / done-gate rerun caps.
+        statemachine.new_counter_round(work, reruns=who == HUMAN)
         action = "continue"
     elif answer == A.CLOSE_AS_DECIDED.value:
         work["stop"] = None
@@ -782,7 +785,7 @@ def _apply(paths, state, work, q, answer, step, reason, note, procedure, stage, 
             _sstep(work, target)
             if stop_step is not None and procedure.index(target) > procedure.index(stop_step):
                 raise AnswerRefused(f"rerun target {target!r} is after the stopped step {stop_step!r}")
-        if q["reason"] == R.ON_FAIL_EXCEEDED.value:
+        if q["reason"] == R.ON_FAIL_EXCEEDED.value and who != HUMAN:
             try:
                 statemachine.grant_rerun(work, stop_step)
             except statemachine.StateError as e:
@@ -793,6 +796,15 @@ def _apply(paths, state, work, q, answer, step, reason, note, procedure, stage, 
         if counter:
             c = work.setdefault("counters", {})
             c[counter] = c.get(counter, 0) + 1
+        if who == HUMAN and q["reason"] == R.NOT_REPRODUCED.value and stop_step is not None:
+            # readiness E4 rule 2: after "not reproduced" a human's rerun is ONE more try of the reproduction, then the
+            # bug guard stops again — not a new counter round (that would give repro-red its whole on_fail max again)
+            s = _sstep(work, stop_step)
+            s["on_fail_extra"] = s.get("on_fail_extra", 0) + 1
+        elif who == HUMAN:
+            # 1.1.6 (F2, F23): a human's rerun is a new decision — the failure counters and the leader's rerun caps
+            # count afresh from here (the stopped step's own on_fail too: no once-per-Issue grant any more).
+            statemachine.new_counter_round(work)
         work["stop"] = None
         if target is not None:
             events += statemachine.back_to(work, procedure, target, cause=stop_step or target,

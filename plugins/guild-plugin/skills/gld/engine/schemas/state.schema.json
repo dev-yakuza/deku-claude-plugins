@@ -55,6 +55,7 @@
         "last_seen_comment_id": {"type": ["integer", "null"], "description": "New-collaborator-comment check watermark (§7.4)."},
         "pr_number": {"type": ["integer", "null"]},
         "pr_url": {"type": ["string", "null"]},
+        "work_log_comment_id": {"type": ["integer", "null"], "description": "1.1.6 (stage 4): the engine's work-log comment on the PR (github.upsert_work_log), edited in place every round."},
         "is_private": {"type": ["boolean", "null"], "description": "Stage 3 (E21): read once at Issue start (github.repo_is_private). null = unknown = treated as public."}
       }
     },
@@ -147,10 +148,12 @@
     "counters": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Stage 2 per-Issue rerun counters (D3, D7).",
+      "description": "Stage 2 rerun counters (D3, D7). 1.1.6 (F2): the caps count from <name>_base, set when a counter round opens (a PR-review round, a human's rerun / replan).",
       "properties": {
         "plan_rerun": {"type": "integer", "minimum": 0},
-        "done_rerun": {"type": "integer", "minimum": 0}
+        "done_rerun": {"type": "integer", "minimum": 0},
+        "plan_rerun_base": {"type": "integer", "minimum": 0},
+        "done_rerun_base": {"type": "integer", "minimum": 0}
       }
     },
     "closed": {
@@ -375,6 +378,11 @@
     "draft": {"type": "boolean", "description": "Stage 4 (U1): open the PR as a draft (a stacked member of a squash / rebase-only repository)."},
     "sprint": {"type": "integer", "minimum": 1, "description": "Stage 4 (H6): the tracking Issue of the sprint that started this Issue."},
     "epic": {"type": "integer", "minimum": 1, "description": "1.1.0 E4: the parent Issue whose epic supervisor started this child (StartOptions)."},
+    "prepared": {
+      "type": "object",
+      "description": "1.1.6 (F8): sha256 of each worktree_prepare file the engine copied into the Issue worktree (repository-relative path → hash) — a copy no step changed is refreshed from the main checkout on resume, after a base merge and after a pull-request fast-forward (driver._refresh_prepared).",
+      "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    },
     "allowed_test_changes": {
       "type": "array",
       "description": "Stage 4 (H21, E9-2): base verification files a HUMAN allowed this Issue to modify (content only). Never a glob. 1.1.3 (jli #274): or THE LEADER (`by: leader`, with `basis` moved | issue-requires, `ac` and `reason`); every path also reaches the commit gate of this Issue's role sessions (GLD_ALLOWED_TEST_CHANGES: assertion removals in it are allowed).",
@@ -422,7 +430,9 @@
         "status": {"$ref": "#/$defs/status", "description": "CORE"},
         "latest_attempt": {"type": ["integer", "null"], "minimum": 1, "description": "CORE — runs/<step>/<attempt>/ of the newest attempt; null before the first."},
         "on_fail_count": {"type": "integer", "minimum": 0, "description": "check-failed count against on_fail max (§5.1)."},
-        "on_fail_extra": {"type": "integer", "minimum": 0, "description": "Extra allowance granted by a rerun answer (I10)."},
+        "on_fail_extra": {"type": "integer", "minimum": 0, "description": "Extra allowance granted by a leader's rerun answer after on-fail-exceeded (I10; once per step and counter round, 1.1.6)."},
+        "on_fail_base": {"type": "integer", "minimum": 0, "description": "1.1.6 (F2): on_fail_count when the current counter round opened (a PR-review round, a human's rerun / replan, a leader's replan) — on_fail max counts from here (statemachine.on_fail_used)."},
+        "on_fail_extra_base": {"type": "integer", "minimum": 0, "description": "1.1.6 (F2): on_fail_extra when the current counter round opened."},
         "output_format_retries": {"type": "integer", "minimum": 0},
         "resume_count": {"type": "integer", "minimum": 0, "description": "developer --resume uses (max 2, §6.2)."},
         "session_id": {"type": ["string", "null"], "description": "Last role session id (developer resume)."},

@@ -298,14 +298,44 @@ class Answers(unittest.TestCase):
             lifecycle.apply_answer(self.paths, self.state, "rerun", step="review", procedure=self.proc)
         self.assertIsNotNone(self.state["stop"])
 
-    def test_on_fail_exceeded_rerun_once_per_issue(self):
+    def test_on_fail_exceeded_human_rerun_opens_a_counter_round(self):
+        # 1.1.6 (F2, #2037-rolled-back): a human's rerun is a new decision — no once-per-Issue limit, the
+        # failure counts start again from here (statemachine.new_counter_round)
+        self.st("test")["on_fail_count"] = 3
         self.stop(R.ON_FAIL_EXCEEDED.value, "test", status="needs_human")
         lifecycle.apply_answer(self.paths, self.state, "rerun", step="implement", procedure=self.proc)
-        self.assertEqual(next(s for s in self.state["steps"] if s["id"] == "test")["on_fail_extra"], 1)
+        t = self.st("test")
+        self.assertNotIn("on_fail_extra", t)
+        self.assertEqual((t["on_fail_count"], t["on_fail_base"]), (3, 3))
+        self.st("test")["on_fail_count"] = 6
         self.stop(R.ON_FAIL_EXCEEDED.value, "test")
-        self.assertEqual(lifecycle.pending_question(self.state)["allowed_answers"], ["escalate"])
+        self.assertEqual(lifecycle.pending_question(self.state)["allowed_answers"], ["rerun", "escalate"])
+        lifecycle.apply_answer(self.paths, self.state, "rerun", procedure=self.proc)
+        self.assertEqual(self.st("test")["on_fail_base"], 6)
+        store.save_state(self.paths, self.state)                     # schema-valid
+
+    def test_on_fail_exceeded_leader_rerun_once_per_step_and_round(self):
+        self.leader_stop(R.ON_FAIL_EXCEEDED.value, "test")
+        lifecycle.apply_answer(self.paths, self.state, "rerun", step="implement", procedure=self.proc, stage=2,
+                               who="leader", reason="real-defect")
+        self.assertEqual(self.st("test")["on_fail_extra"], 1)
+        self.leader_stop(R.ON_FAIL_EXCEEDED.value, "test")
         with self.assertRaises(lifecycle.AnswerRefused):
-            lifecycle.apply_answer(self.paths, self.state, "rerun", procedure=self.proc)
+            lifecycle.apply_answer(self.paths, self.state, "rerun", step="implement", procedure=self.proc, stage=2,
+                                   who="leader", reason="real-defect")
+        # a leader replan opens a round: the step's own rerun is there again, the plan/done caps are not reopened
+        self.state["counters"] = {"done_rerun": 2}
+        for s in self.state["steps"][:3]:
+            s["status"] = "done"
+        lifecycle.apply_answer(self.paths, self.state, "replan", procedure=self.proc, stage=2, who="leader",
+                               reason="repeated-failure")
+        self.assertEqual(self.st("test")["on_fail_extra_base"], 1)
+        self.assertEqual(self.state["counters"], {"done_rerun": 2})
+        self.leader_stop(R.ON_FAIL_EXCEEDED.value, "test")
+        lifecycle.apply_answer(self.paths, self.state, "rerun", step="implement", procedure=self.proc, stage=2,
+                               who="leader", reason="real-defect")
+        self.assertEqual(self.st("test")["on_fail_extra"], 2)
+        store.save_state(self.paths, self.state)                     # schema-valid
 
     def test_escalate_keeps_the_stop(self):
         self.stop(R.SESSION_LIMIT.value, "implement")
@@ -387,7 +417,8 @@ class Answers(unittest.TestCase):
         self.assertEqual(lifecycle.pending_question(self.state, stage=2)["allowed_answers"],
                          ["plan", "rerun", "close-as-decided", "escalate"])
         lifecycle.apply_answer(self.paths, self.state, "rerun", step="analyze", procedure=self.proc, stage=2)
-        self.assertEqual(self.state["counters"], {"plan_rerun": 1})
+        # 1.1.6 (F2): a human's rerun opens a counter round — the leader's plan-gate reruns count from here
+        self.assertEqual(self.state["counters"], {"plan_rerun": 1, "plan_rerun_base": 1})
         self.assertEqual(self.st("analyze")["status"], "pending")
         # replan: back_to plan, only with a done plan (D8)
         for s in self.state["steps"][:3]:

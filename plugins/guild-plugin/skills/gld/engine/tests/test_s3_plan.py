@@ -106,6 +106,27 @@ class PlanAnswer(S.Stage3):
         self.assertFalse(written[1]["data"]["candidate"])
         self.assertTrue(all(v == "done" for v in S.steps_of(st).values()))
 
+    def test_f14_a_plan_whose_template_never_attached_is_no_finish(self):
+        """1.1.6 (path audit F14): the plan answer saved, then the revision commit failed (a crash or a git error) —
+        the start steps are all done and there is no stop; the next run must not say "all steps done" (exit 0, no
+        PR) but stop engine-error at the plan gate, and a rerun plans again."""
+        from unittest import mock
+        ld = self.leader()
+        with mock.patch.object(driver, "_after_plan", side_effect=RuntimeError("disk full")):
+            self.assertNotEqual(self.run3(ld), driver.EXIT_OK)
+        st = self.state()
+        self.assertEqual(st["revision"], 1)
+        st["stop"] = None                                      # what a crash between the two saves leaves
+        from gxengine import store
+        store.save_state(self.w.paths(), st)
+        rc = self.run3(ld)
+        self.assertNotEqual(rc, driver.EXIT_OK)
+        st = self.state()
+        self.assertEqual((st["stop"]["reason"], st["stop"]["step"]), ("engine-error", "plan"))
+        self.assertIn("no template is attached", st["stop"]["note"])
+        self.ok(self.run3(ld, answer={"answer": "rerun"}))
+        self.assertEqual(self.state()["revision"], 2)
+
     def test_tc9_tc10_adjust_goes_in_with_the_plan(self):
         plan = S.plan_ok(adjust=[{"op": "add", "step": "product-review", "trigger": "scope-question", "note": "n"},
                                  {"op": "add", "step": "ux-review", "trigger": "ui-change", "note": "n"}])

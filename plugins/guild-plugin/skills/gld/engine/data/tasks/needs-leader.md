@@ -51,7 +51,7 @@ The session hit its budget (the `stopped` section, `stopped.session`: the cap an
 ## Situation: on-fail-exceeded
 
 A step failed more often than its `on_fail` allows (the `stopped` section: `stopped.on_fail_count` of `on_fail_max`), or failed with no `on_fail`. Read `failure-summary.md` and, for a `run`, the facts in `stopped.run`: the exit code, the same-tree re-run's code and the base run's code.
-- The same-tree re-run fails again and the base is green: the change is at fault. `rerun` the step that makes the code (usually `implement`) with the failure's cause in `note` (`real-defect`). This `rerun` is offered once per Issue; the answer list shows whether it is still there.
+- The same-tree re-run fails again and the base is green: the change is at fault. `rerun` the step that makes the code (usually `implement`) with the failure's cause in `note` (`real-defect`). This `rerun` is offered once per step and round (a review round, a human's rerun / replan or a `replan` opens a new one, and the step's `on_fail_count` counts from there); the answer list shows whether it is still there.
 - The failure traces to an earlier document — a test case that asserts the wrong thing, a skeleton that cannot work: `rerun` that earlier step (`upstream-gap`).
 - The failure shows the plan is wrong (the work does not fit what the analysis promised): `replan`.
 - The base is red, the failure is in the environment or a tool, or the same cause came back after the one rerun: `escalate` (`env-problem` or `repeated-failure`).

@@ -86,8 +86,9 @@ Exit 0 = every canary passed → `resume … --answer rerun`. Exit 4 = a canary 
 security boundary did not hold — report the `FAIL` lines and stop (do not resume).
 
 Answers in stage 1 (the human sits in the leader's seat, §6.3):
-- `rerun` — run the stopped step again (or an EARLIER step given with `--step`); after
-  `on-fail-exceeded` or a soft-budget stop it is allowed once per Issue.
+- `rerun` — run the stopped step again (or an EARLIER step given with `--step`); after a soft-budget
+  stop it is allowed once per round. A human's `rerun` / `replan` is a new decision: every step's
+  `on_fail` count starts again from there (1.1.6), so `rerun` after `on-fail-exceeded` is always there.
 - `continue` — after a new collaborator comment: go on from the same step.
 - `plan` — after the plan-rule stop: go on with the fixed feature template.
 - `escalate` — leave the Issue stopped; the human takes over outside the engine. It is the
@@ -157,11 +158,12 @@ follow-ups and (public repository) the security findings - relay those lines wit
 
 **Stage 4**: while an Issue waits for a human it carries the label `guild:needs-human` (the engine sets and
 removes it). One more human-only answer, never the leader's and never yours to suggest:
-- **A human allows a base test file to change** — at a `blocked` or `on-fail-exceeded` stop of a
-  procedure whose `verification-frozen` run refused it: `rerun` of the work step with one
+- **A human allows a base test file to change** — at a `blocked`, `on-fail-exceeded` or (1.1.6) `done-gate`
+  stop where a check refused it (`verification-frozen`, the safety-net checks, the commit gate — any template
+  since 1.1.6): `rerun` of the work step with one
   `--allow-test-change` per file (no glob) and the human's reason as `--note-file` — the note names the
   files and why (the rerun's developer reads it as `leader-decision.md`; nothing else tells it). Only the content of
-  exactly those files may change; deleting, renaming or a safety-net file stays refused, the
+  exactly those files may change (an import line with them); deleting, renaming or a safety-net file stays refused, the
   test-change review still runs, and the PR lists the files as allowed by a human. Offer it only after
   the human said which file and why. When the human names the files earlier — answering a `plan-gate` with
   `plan`, or a `blocked` / `on-fail-exceeded` stop with `replan` — pass them there (no `--step`): a file

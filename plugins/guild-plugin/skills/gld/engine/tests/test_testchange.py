@@ -154,9 +154,9 @@ class Apply(S3.Base):
                 self.apply([path], step=None, state=st, answer="plan")
         raw = self.procedure.to_json()
         raw["steps"] = [s for s in raw["steps"] if s["id"] != "verification-frozen"]
-        with self.assertRaises(R):                                    # a plan onto a template that freezes nothing
-            self.apply([TEST], step=None, state=st, answer="plan", proc=procedure.Procedure(raw))
-        self.assertNotIn("allowed_test_changes", st)
+        # 1.1.6 (F4): a plan onto a template without verification-frozen takes it too (the gate freezes tests there)
+        self.apply([TEST], step=None, state=st, answer="plan", proc=procedure.Procedure(raw))
+        self.assertEqual(testchange.allowed(st), [TEST])
 
     def test_tt3_files_that_cannot_be_allowed(self):
         os.symlink("a_test.sh", os.path.join(self.wt, "test", "link_test.sh"))
@@ -183,10 +183,34 @@ class Apply(S3.Base):
             with self.subTest(step=step):
                 self.refused([TEST], step=step)
 
-    def test_a_procedure_without_the_frozen_run(self):
+    def test_f4_a_procedure_without_the_frozen_run_takes_a_humans_allowance(self):
+        """1.1.6 (F4): the commit gate and the safety-net checks freeze base tests in every template — a human's
+        allowance on feature / bug / safety-net is no longer refused for "its tests are not frozen"."""
         raw = self.procedure.to_json()
         raw["steps"] = [s for s in raw["steps"] if s["id"] != "verification-frozen"]
-        self.refused([TEST], proc=procedure.Procedure(raw))
+        self.apply([TEST], proc=procedure.Procedure(raw))
+        self.assertEqual(testchange.allowed(self.state), [TEST])
+
+    def test_f4_a_human_allowance_at_the_done_gate(self):
+        st = {"stop": dict(self.state["stop"], reason="done-gate", step="done-gate")}
+        self.apply([TEST], state=st)
+        self.assertEqual(testchange.allowed(st), [TEST])
+        self.assertIsNone(testchange.args_problem("rerun", "fix", [TEST], NOTE))
+        st = {"stop": dict(self.state["stop"], reason="done-gate", step="done-gate")}
+        with self.assertRaises(R):
+            self.apply([TEST], step=None, state=st, answer="replan")
+
+    def test_f4_a_test_the_gate_lists_without_a_verification_rule(self):
+        self.refused(["src/a.txt"])
+        self.apply(["src/a.txt"], removals={"src/a.txt": {"removed": 3, "unmoved": 0}})
+        self.assertEqual(testchange.allowed(self.state), ["src/a.txt"])
+
+    def test_f7_a_file_deleted_on_the_branch_is_refused_at_once(self):
+        self.put_files({TEST: None}, "the whole test file goes")
+        with self.assertRaises(R) as cm:
+            self.apply([TEST])
+        self.assertIn("deleted on the branch", str(cm.exception))
+        self.assertIn("never delete it", str(cm.exception))
 
     def test_a_reason_is_needed_here_too(self):
         self.refused([TEST], note=" ")
@@ -262,10 +286,36 @@ class LeaderApply(S3.Base):
         self.apply([dict(g, ac=2, reason="AC 2 removes the old API")], acs=[1, 2])
         self.assertEqual(self.state["allowed_test_changes"][0]["ac"], 2)
 
-    def test_a_leader_allows_tests_only(self):
+    def test_a_leader_allows_verification_files_only(self):
         for path in ("src/a.txt", "test/none_test.dart", "test/new_test.dart"):
             with self.subTest(path=path):
                 self.refused([self.grant(path, "issue-requires", 1, "r")], path, acs=[1])
+
+    def test_f3_issue_requires_covers_any_verification_file_moved_tests_only(self):
+        """1.1.6 (F3): W#1946's goldens, J#232 / J#233's ci.yml — an acceptance criterion that requires the change of
+        a golden / runner / CI file is the leader's to allow (issue-requires); `moved` stays a test-file basis."""
+        self.put_files({"goldens/b.txt": "b\n", "compare.json": "{}\n"}, "more verification files")
+        self.ctx.base_sha = gitops.head(self.ctx)
+        cfg = self.cfg
+        for path in ("goldens/b.txt", "compare.json"):
+            with self.subTest(path=path):
+                st = {"stop": self.state["stop"]}
+                testchange.apply(st, [path], "n", step=None, procedure=self.procedure, config=cfg, ctx=self.ctx,
+                                 owned={"reproduce": {}, "safety-net": {}}, now=NOW, answer="rerun",
+                                 who=codes.Actor.LEADER.value, grants=[self.grant(path, "issue-requires", 1, "AC 1")],
+                                 acs=[1])
+                self.assertEqual(testchange.allowed(st), [path])
+                with self.assertRaises(R) as cm:
+                    testchange.apply({"stop": self.state["stop"]}, [path], "n", step=None, procedure=self.procedure,
+                                     config=cfg, ctx=self.ctx, owned={"reproduce": {}, "safety-net": {}}, now=NOW,
+                                     answer="rerun", who=codes.Actor.LEADER.value, grants=[self.grant(path)],
+                                     removals={})
+                self.assertIn("`moved` is for test files", str(cm.exception))
+
+    def test_f7_moved_for_a_deleted_file_is_refused_at_once(self):
+        self.put_files({"test/url_test.dart": "void main() {\n" + MOVED_CASE + "}\n"}, "the copies")
+        self.put_files({"test/old_test.dart": None}, "the whole file goes")
+        self.refused([self.grant()], "deleted on the branch")
 
     def test_no_gate_no_verdict(self):
         self.move()
@@ -336,12 +386,14 @@ def grant(path, basis="moved", ac=None, by="leader"):
 class RemovalAllowances(unittest.TestCase):
     """1.1.4 (jli #274): which allowances of THIS Issue the safety-net path checks may leave out."""
 
-    def test_leader_bases_only_and_moved_while_still_a_move(self):
+    def test_bases_humans_and_moved_while_still_a_move(self):
         state = {"allowed_test_changes": [grant("a.test.ts"), grant("b.test.ts", "issue-requires", 2),
                                           grant("c.test.ts", by="human"), grant("d.test.ts")]}
         removals = {"a.test.ts": {"removed": 3, "unmoved": 0}, "d.test.ts": {"removed": 3, "unmoved": 1}}
-        self.assertEqual(testchange.removal_allowances(state, removals), ["a.test.ts", "b.test.ts"])
-        self.assertEqual(testchange.removal_allowances(state, {}), ["b.test.ts"], "no verdict: moved does not hold")
+        # 1.1.6 (F4): a human's allowance counts too (the check still asks removed_only)
+        self.assertEqual(testchange.removal_allowances(state, removals), ["a.test.ts", "b.test.ts", "c.test.ts"])
+        self.assertEqual(testchange.removal_allowances(state, {}), ["b.test.ts", "c.test.ts"],
+                         "no verdict: moved does not hold")
         self.assertEqual(testchange.removal_allowances({}, removals), [], "another Issue's state: nothing")
 
 
@@ -365,6 +417,30 @@ class RemovedOnly(S3.Base):
         os.chmod(os.path.join(self.wt, OLD), 0o755)
         self.repo.commit("mode", cwd=self.wt)
         self.assertFalse(gitops.removed_only(self.ctx, OLD, head()), "another mode")
+
+    def test_f10_an_import_line_may_change_with_the_removal(self):
+        """1.1.6 (F10): `import { t, withBase }` → `import { t }` (jli: the removed tests were withBase's last use) —
+        the commit gate and verification-frozen took it, removed_only alone refused it."""
+        path = "src/i18n/__tests__/utils.test.ts"
+        base = ("import { describe, expect, it } from 'vitest';\nimport { t, withBase } from '../utils';\n\n"
+                "describe('t', () => {\n  it('a', () => expect(t('a')).toBe('a'));\n});\n"
+                "describe('withBase', () => {\n  it('b', () => expect(withBase('/x')).toBe('/b/x'));\n});\n")
+        self.put_files({path: base}, "the base test")
+        self.ctx.base_sha = gitops.head(self.ctx)
+        moved = base.replace("import { t, withBase } from '../utils';", "import { t } from '../utils';").replace(
+            "describe('withBase', () => {\n  it('b', () => expect(withBase('/x')).toBe('/b/x'));\n});\n", "")
+        self.put_files({path: moved})
+        self.assertTrue(gitops.removed_only(self.ctx, path, gitops.head(self.ctx)))
+        for bad in (moved + "it('new', () => expect(1).toBe(1));\n",                   # an added non-import line
+                    moved.replace("toBe('a')", "toBe('b')")):                           # a changed assertion
+            with self.subTest(bad=bad[-40:]):
+                self.put_files({path: bad})
+                self.assertFalse(gitops.removed_only(self.ctx, path, gitops.head(self.ctx)))
+        for line, imp in (("import 'package:x/y.dart';", True), ("export { a } from './a';", True),
+                          ("from os import path", True), ("export 'src/a.dart';", True),
+                          ("expect(importer()).toBe(1);", False), ("const fromage = 1;", False),
+                          ("export const x = 1;", False)):
+            self.assertEqual(bool(gitops.IMPORT_LINE_RE.match(line.encode())), imp, line)
 
 
 class NetScopeRemovals(S3.Base):

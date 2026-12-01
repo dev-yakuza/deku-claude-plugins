@@ -76,6 +76,27 @@ class AfterPr(S.Stage3):
         self.assertNotIn("update_pr", self.gh.names())
         self.assertEqual(self.w.repo.remote_head("gld/42"), head, "nothing pushed")
 
+    def test_f2_a_review_round_opens_a_counter_round(self):
+        """1.1.6 (F2): like the 1.1.1 budget base, a review round judges on_fail and the leader's rerun caps afresh —
+        the first run's failures (#1965 came in with implement / review-tests at 1 of 2) and done-gate reruns do not
+        carry over."""
+        self.finished(**{"pr-review": [answer("rerun", "change-request", "implement")]})
+        st = self.state()
+        impl = next(s for s in st["steps"] if s["id"] == "implement")
+        impl["on_fail_count"], impl["on_fail_extra"] = 2, 1
+        st["counters"] = {"done_rerun": 2, "plan_rerun": 1}
+        store.save_state(self.w.paths(), st)
+        self.gh.reviews = [REVIEW]
+        self.session.actions["implement"].append({"write": {"src/app.py": "y = 2\n"}, "commit": "fix: rename",
+                                                  "structured": S.result()})
+        self.ok(self.pr_review())
+        st = self.state()
+        impl = next(s for s in st["steps"] if s["id"] == "implement")
+        self.assertEqual((impl["on_fail_count"], impl["on_fail_base"], impl["on_fail_extra_base"]), (2, 2, 1))
+        self.assertEqual(st["counters"], {"done_rerun": 2, "plan_rerun": 1, "done_rerun_base": 2,
+                                          "plan_rerun_base": 1})
+        self.assertEqual(lifecycle.allowed_answers("on-fail-exceeded", st, 3), ["rerun", "replan", "escalate"])
+
     def test_rb2_github_silent_about_the_pr_is_no_refusal(self):
         self.finished(**{"pr-review": [answer("rerun", "change-request", "implement")]})
         self.gh.reviews = [REVIEW]

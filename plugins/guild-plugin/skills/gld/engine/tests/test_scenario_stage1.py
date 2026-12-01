@@ -129,7 +129,12 @@ SCENARIOS = {
             "test_acparse.MissCases.test_0102_11_heading_list_names_every_ac",
             "test_acparse.MissCases.test_0102_11_an_ac_the_document_never_names_stays_uncovered",
             "test_scripts.AcCoverage.test_miss_cases_through_the_script"],
-    "S14": ["test_runner.NamedCommands.test_flaky_is_marked_but_still_red",
+    # S14 (1.1.6 F6 + coordinator decisions): a red base never turns green (twice red = base-red); a red-then-green
+    # run passes only when the Issue added or changed no test file, else it stays red
+    "S14": ["test_runner.NamedCommands.test_flaky_is_marked_and_passes",
+            "test_runner.NamedCommands.test_flaky_naming_a_test_the_issue_added_stays_red",
+            "test_runner.NamedCommands.test_unattributable_flaky_with_issue_tests_is_red",
+            "test_runner.NamedCommands.test_a_base_red_once_runs_again_before_base_red",
             "test_runner.NamedCommands.test_base_red_stops_for_a_human",
             "test_runner.NamedCommands.test_red_has_both_i8_extras_and_stays_red"],
     # N — stage 1 has no leader

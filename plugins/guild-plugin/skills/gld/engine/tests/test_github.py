@@ -80,6 +80,17 @@ class Reads(Base):
                      and not c["argv"][1].endswith("comments")]
         self.assertEqual(looked_up, ["repos/acme/app/issues/40", "repos/acme/app/issues/41"])
 
+    def test_f1_issue_md_of_a_stacked_member_says_its_base_has_the_lower_change(self):
+        """1.1.6 (F1): a stacked sprint / epic member depends on the still-open #D whose branch is its base — the
+        analysis reads that the prerequisite is met instead of open (risk high → a human)."""
+        g = self.gh()
+        issue = github.read_issue(g, 42)
+        self.assertNotIn("stacked on", github.build_issue_md(g, issue, [900]))
+        md = github.build_issue_md(g, issue, [900], stacked_on=40)
+        self.assertIn("- stacked on: #40 — this Issue's branch starts from gld/40, so the change of #40 is in its "
+                      "base: a dependency on #40 is met", md)
+        self.assertLess(md.index("stacked on"), md.index("Body"))
+
     def test_issue_md_reference_lookup_errors_are_not_swallowed(self):
         path = self.rules([{"args": ["api", "repos/acme/app/issues/5"], "stderr": "HTTP 502\n", "exit_code": 1}])
         issue = {"number": 1, "title": "t", "body": "see #5", "labels": [], "state": "OPEN", "comments": []}
@@ -556,3 +567,52 @@ class Summary(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkLog(Base):
+    """1.1.6 (PR body / work log split): ONE engine comment on the PR, PATCHed in place; a retry after a POST whose id
+    was lost finds it by its marker instead of adding a second one."""
+
+    def fake(self):
+        g = self.gh()
+        store = {"comments": [{"id": 1, "body": "a reviewer's comment"}], "calls": []}
+
+        def api(method, path, payload=None, paginate=False):
+            store["calls"].append((method, path))
+            if method == "GET":
+                return [dict(c) for c in store["comments"]]
+            if method == "POST":
+                cid = 100 + len(store["comments"])
+                store["comments"].append({"id": cid, "body": payload["body"]})
+                return {"id": cid}
+            cid = int(path.rsplit("/", 1)[1])
+            for c in store["comments"]:
+                if c["id"] == cid:
+                    c["body"] = payload["body"]
+                    return {"id": cid}
+            raise github.GhError("404")
+        g.api = api
+        return g, store
+
+    def test_created_then_updated_in_place(self):
+        g, store = self.fake()
+        cid = github.upsert_work_log(g, 77, None, "round 1")
+        self.assertEqual(cid, 101)
+        self.assertTrue(store["comments"][1]["body"].startswith("<!-- guild:work-log -->\nround 1"))
+        self.assertEqual(github.upsert_work_log(g, 77, cid, "round 2 @bob"), cid)
+        self.assertEqual(len(store["comments"]), 2, "PATCH, not a new comment")
+        self.assertIn("round 2", store["comments"][1]["body"])
+        self.assertNotIn("@bob", store["comments"][1]["body"], "neutralised like every engine text")
+        self.assertEqual([m for m, _ in store["calls"]], ["GET", "POST", "PATCH"])
+
+    def test_no_duplicate_when_the_id_was_lost(self):
+        g, store = self.fake()
+        github.upsert_work_log(g, 77, None, "round 1")           # the POST landed, the engine died before saving
+        cid = github.upsert_work_log(g, 77, None, "round 1 again")
+        self.assertEqual((cid, len(store["comments"])), (101, 2))
+        self.assertIn("round 1 again", store["comments"][1]["body"])
+
+    def test_a_failure_is_a_gh_error(self):
+        g, _ = self.fake()
+        with self.assertRaises(github.GhError):
+            github.upsert_work_log(g, 77, 555, "x")

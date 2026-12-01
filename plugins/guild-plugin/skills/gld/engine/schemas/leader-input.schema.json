@@ -105,7 +105,7 @@
           "status": {"$ref": "#/$defs/status"},
           "attempts": {"type": "integer", "minimum": 0},
           "on_fail_count": {"type": "integer", "minimum": 0},
-          "on_fail_max": {"type": ["integer", "null"], "minimum": 1, "description": "on_fail.max plus any granted extra; null = no on_fail."}
+          "on_fail_max": {"type": ["integer", "null"], "minimum": 1, "description": "on_fail.max plus the leader's grant of this counter round (1.1.6: on_fail_count counts this round too); null = no on_fail."}
         }
       }
     },
@@ -160,7 +160,8 @@
                 "prerequisite_open": {"type": "boolean"},
                 "safety_net": {"enum": ["none", "with-refactor", "only"], "description": "Stage 3 (E3)."},
                 "risk_scope": {"enum": [null, "human-after-merge"], "description": "Stage 3, 1.0.4 (audit C): the optional analysis field; with risk high it reaches the leader only when every irreversible item is a person's work after the merge (leader.risk_after_merge_only)."},
-                "changes": {"enum": ["production", "tests-only", "mixed", "none"], "description": "1.2.0 C1: stage 3, only when the analysis has it (tests-only narrows the frozen templates out in stage 3; from stage 4 they stay and a plan of one needs allow_test_changes — 1.1.5)."}
+                "changes": {"enum": ["production", "tests-only", "mixed", "none"], "description": "1.2.0 C1: stage 3, only when the analysis has it (tests-only narrows the frozen templates out in stage 3; from stage 4 they stay and a plan of one needs allow_test_changes — 1.1.5)."},
+                "risk_kinds": {"type": "array", "minItems": 1, "items": {"enum": ["data-migration", "external-publish", "security-weakening", "public-api-break", "touches-security", "personal-data", "prerequisite-open", "other"]}, "description": "1.1.6 (F1): stage 3, only when the analysis has it — why the risk is high. From stage 4 a high risk with none of the four human kinds (data-migration, external-publish, security-weakening, public-api-break) is the leader's to plan (RISK_HIGH does not apply); name the risk in the PR body (note)."}
               }
             },
             "acs": {"$ref": "#/$defs/ac_ids"},
@@ -500,7 +501,7 @@
             },
             "test_moves": {
               "type": "array",
-              "description": "1.1.4 (jli #274), stage 4, blocked / on-fail-exceeded, only when not empty: base files the latest attempt of a path check (safety-net-proof net-scope, no-production-change, verification-frozen) failed on and that HEAD only removes lines from. removed / unmoved = the commit gate's --test-removals at HEAD (null = no verdict); allowed = an allowance of this Issue covers it.",
+              "description": "1.1.4 (jli #274), stage 4, blocked / on-fail-exceeded, only when not empty: base files the latest attempt of a path check (safety-net-proof net-scope, no-production-change, verification-frozen) failed on and that HEAD only removes lines from. removed / unmoved = the commit gate's --test-removals at HEAD (null = no verdict); allowed = an allowance of this Issue covers it for that check (1.1.6: verification-changed — any allowance; net-scope / production-changed — one testchange.removal_allowances holds at HEAD).",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -514,7 +515,8 @@
                   "allowed": {"type": "boolean"}
                 }
               }
-            }
+            },
+            "acs": {"$ref": "#/$defs/ac_ids", "description": "1.1.6 (F9 / A6), stage 4, blocked / on-fail-exceeded: the acceptance-criterion ids of the analysis at HEAD (docs lists analysis.md) — the `ac` of an issue-requires allowance is one of them."}
           }
         }
       ]

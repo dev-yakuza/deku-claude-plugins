@@ -93,6 +93,57 @@ class Stage4World(S.Stage3):
         return [{"write": dict({"src/app.py": "x = 2\n"}, **files), "commit": "feat: quiz type", "structured": S.result()}]
 
 
+class WorkLog(Stage4World):
+    """1.1.6 (human decision 12-01, "PR 본문 / 작업 일지 분리"): from stage 4 the work log is the engine's one comment
+    on the PR — made right after the PR, PATCHed (same id) on every later PR write; a failed write is a warning and never
+    costs the PR."""
+
+    def writes(self):
+        return [c for c in self.gh.calls if c["fn"] == "upsert_work_log"]
+
+    def test_created_right_after_the_pr_and_recorded(self):
+        self.ok(self.run4(self.leader()))
+        w = self.writes()
+        self.assertEqual([(c["pr_number"], c["comment_id"]) for c in w[:1]], [(77, None)])
+        st = self.state()
+        cid = st["github"]["work_log_comment_id"]
+        self.assertEqual(cid, 8000)
+        self.assertIn(cid, st["github"]["engine_comment_ids"], "never read as a collaborator's comment")
+        names = [c["fn"] for c in self.gh.calls]
+        self.assertGreater(names.index("upsert_work_log"), 0)
+        self.assertTrue(all(c["comment_id"] == cid for c in w[1:]), "later writes PATCH the same comment")
+        self.assertEqual(self.prbody.logs[0]["stack"], None, "the log is built from the same stage-4 facts")
+        self.assertTrue([l for l in self.log("comment") if (l.get("data") or {}).get("kind") == "work-log"])
+
+    def test_a_later_round_updates_the_same_comment(self):
+        from tests.test_s3_pr_review import REVIEW, answer
+        ld = self.leader({"pr-review": [answer("rerun", "change-request", "implement")]})
+        self.ok(self.run4(ld))
+        cid = self.state()["github"]["work_log_comment_id"]
+        before = len(self.writes())
+        self.gh.reviews = [REVIEW]
+        self.session.actions["implement"].append({"write": {"src/app.py": "y = 2\n"}, "commit": "fix: rename",
+                                                  "structured": S.result()})
+        self.ok(self.run4(ld, answer={"pr_review": True}))
+        later = self.writes()[before:]
+        self.assertTrue(later)
+        self.assertEqual({c["comment_id"] for c in later}, {cid}, "PATCH in place, no second comment")
+        self.assertEqual(len(self.gh.work_logs), 1)
+
+    def test_a_failed_write_is_a_warning_and_the_pr_stays(self):
+        self.gh.fail = {"upsert_work_log": 1}
+        self.ok(self.run4(self.leader()))
+        st = self.state()
+        self.assertEqual(st["github"]["pr_number"], 77)
+        self.assertNotIn("work_log_comment_id", st["github"])
+        self.assertTrue(any("work-log comment of PR #77 was not written" in (l.get("note") or "")
+                            for l in self.log("warning")))
+
+    def test_stage3_has_no_work_log(self):
+        self.ok(self.run4(self.leader(), stage=3))
+        self.assertEqual(self.writes(), [])
+
+
 class Runs(Stage4World):
     def test_stage4_runs_get_the_lock_and_the_allowed_files(self):
         self.ok(self.run4(self.leader()))
@@ -390,6 +441,10 @@ class TestChange(Stage4World):
                 return [x["path"] for x in state.get("allowed_test_changes") or ()]
 
             @staticmethod
+            def test_removals(ctx, plugin_root):       # 1.1.6 (F4): asked for a path under no verification rule
+                return {}
+
+            @staticmethod
             def apply(state, paths, note, **kw):
                 seen.append((paths, note, sorted(kw)))
                 if note == "no":
@@ -403,7 +458,7 @@ class TestChange(Stage4World):
         answer["note"] = "the signature changed"
         self.ok(self.run4(ld, answer=answer, results=res, testchange=Double))
         self.assertEqual(seen[-1], (["test/a_test.py"], "the signature changed",
-                                    ["config", "ctx", "now", "owned", "procedure", "step"]))
+                                    ["config", "ctx", "now", "owned", "procedure", "removals", "step"]))
         self.assertEqual(self.state()["allowed_test_changes"][0]["path"], "test/a_test.py")
         self.assertEqual(self.log("test-change-allowed")[0]["who"], "human")
         self.assertIn(("test/a_test.py",), [a for _, a in self.runner.s4])
@@ -423,6 +478,10 @@ class TestChange(Stage4World):
             @staticmethod
             def allowed(state):
                 return [x["path"] for x in state.get("allowed_test_changes") or ()]
+
+            @staticmethod
+            def test_removals(ctx, plugin_root):       # 1.1.6 (F4): asked for a path under no verification rule
+                return {}
 
             @staticmethod
             def apply(state, paths, note, **kw):
@@ -562,9 +621,10 @@ class LeaderTestChanges(Stage4World):
 
 
 class RemovalAllowances(unittest.TestCase):
-    """1.1.4 (jli #274): the leader allowances of THIS Issue reach safety-net-proof / no-production-change as
-    `allowed_test_removals` — a moved one only while the gate at this HEAD still calls it a move; a human's allowance
-    and another Issue's state give none, and the gate is not asked when the leader allowed nothing."""
+    """1.1.4 (jli #274): the allowances of THIS Issue reach safety-net-proof / no-production-change as
+    `allowed_test_removals` — a leader's moved one only while the gate at this HEAD still calls it a move; 1.1.6 (F4):
+    a human's allowance too (a human decision covers what a leader's covers); another Issue's state gives none, and the
+    gate is not asked when no leader `moved` allowance needs it."""
 
     def env(self, state, removals=None):
         seen = []
@@ -581,19 +641,19 @@ class RemovalAllowances(unittest.TestCase):
         e.units = type("U", (), {"testchange": TC})()
         return e, seen
 
-    def test_this_issues_leader_allowances_only(self):
+    def test_this_issues_allowances_only(self):
         mine = {"allowed_test_changes": [dict(GRANT, at="t", note_sha256="e" * 64, by="leader"),
                                          {"path": "test/h_test.py", "at": "t", "note_sha256": "e" * 64}]}
         e, seen = self.env(mine, {"test/a_test.py": {"removed": 3, "unmoved": 0}})
-        self.assertEqual(driver._test_removal_allowances(e), ("test/a_test.py",))
+        self.assertEqual(driver._test_removal_allowances(e), ("test/a_test.py", "test/h_test.py"))
         self.assertEqual(seen, ["/plugin"])
         e, _ = self.env(mine, {"test/a_test.py": {"removed": 3, "unmoved": 1}})
-        self.assertEqual(driver._test_removal_allowances(e), (), "no longer a move")
+        self.assertEqual(driver._test_removal_allowances(e), ("test/h_test.py",), "no longer a move")
         e, _ = self.env(mine, None)
-        self.assertEqual(driver._test_removal_allowances(e), (), "no verdict")
-        other, seen = self.env({"allowed_test_changes": [mine["allowed_test_changes"][1]]}, {})
-        self.assertEqual(driver._test_removal_allowances(other), ())
-        self.assertEqual(seen, [], "the gate is not asked without a leader allowance")
+        self.assertEqual(driver._test_removal_allowances(e), ("test/h_test.py",), "no verdict")
+        human, seen = self.env({"allowed_test_changes": [mine["allowed_test_changes"][1]]}, {})
+        self.assertEqual(driver._test_removal_allowances(human), ("test/h_test.py",), "1.1.6 (F4): a human's counts")
+        self.assertEqual(seen, [], "the gate is not asked without a leader moved allowance")
         self.assertEqual(driver._test_removal_allowances(self.env({})[0]), ())
         self.assertEqual(set(driver.REMOVAL_CHECKS), {"safety-net-proof", "no-production-change"})
 
@@ -624,6 +684,15 @@ class References(unittest.TestCase):
             self.assertEqual(github.referenced_numbers("see #102~#104, acme/x#9, &#7; #5", own=5, stage=stage), [102, 104])
         self.assertIn("stage", github.build_issue_md.__code__.co_varnames)
         self.assertIn("stage", github.referenced_issue_states.__code__.co_varnames)
+
+    def test_f1_a_stacked_member_tells_the_analysis_its_base(self):
+        """1.1.6 (F1): from stage 4 the issue.md of a member stacked on gld/<D> says #D's change is in its base."""
+        class E:
+            stage, base_branch = 4, "gld/101"
+        self.assertEqual(driver._issue_md_kw(E), {"stage": 4, "stacked_on": 101})
+        for stage, base in ((4, "main"), (4, None), (4, "gld/feature-x"), (3, "gld/101")):
+            E.stage, E.base_branch = stage, base
+            self.assertNotIn("stacked_on", driver._issue_md_kw(E), (stage, base))
 
 
 class Instructions(unittest.TestCase):

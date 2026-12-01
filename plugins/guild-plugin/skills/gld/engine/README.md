@@ -426,12 +426,15 @@ github, gitops, rules, budget). One attempt, in this order (P3-A call order, hum
   `defaults.SPRINT_STACK_MARKER` … `_END` from the state's `base_branch` / `draft` / `sprint`, `mutation.prove`
   runs before the done-gate, `testchange.allowed` reaches `frozen_violations`. Nothing was missing after the
   two merges; `tests/test_e2e_stage4.py` (TX5) runs it all as child processes against the fakes.
-- The stage-4 PR body (R2 6단계, `prbody._stage4_layout`): open on top 「무엇을 바꿨나」 (the done-gate answer's
-  `summary`, 1–3 lines, else three engine-fact lines), 「사람이 확인할 것」 (the qa checklist with its
-  `<!-- guild:manual-qa -->` markers), assumptions · deferred rows · out-of-scope findings · the follow-up Issues the
-  engine filed and the existing Issues it commented on (Q11 — filed without asking, so read, not folded) · out-of-scope
-  fixes; every other section in
-  its own `<details>` (`prbody.STAGE4_FOLDS`). The same lines as the flat stage-1–3 body — `tests/test_stage4_pr_body.py`.
+- The stage-4 PR body and work log (1.1.6, human decision 12-01, `prbody._stage4_body` / `prbody.work_log`): the
+  body is for the reviewer (about 30 lines) — 「리뷰어가 볼 것」 (at most 5 items by importance: exceptions and
+  allowances, high risk the leader took on, large leader decisions, the assumptions to check), 「무엇을 바꿨나」 (the
+  done-gate answer's `summary`, else engine facts, and one AC line), 「사람이 확인할 것」 (the qa checklist with its
+  `<!-- guild:manual-qa -->` markers), out-of-scope findings, the follow-up Issues the engine filed (Q11), out-of-scope
+  fixes and a link line; everything else (review list, deferred rows, AC and verdicts, map, scope, evidence, leader
+  decisions, step history, warnings — `prbody.STAGE4_FOLDS`) is the work log, ONE engine PR comment
+  (`github.upsert_work_log`, marker `work-log`, PATCHed every round, `state.github.work_log_comment_id`; a failed write
+  is a warning). Body + log hold every line of the flat stage-1–3 body — `tests/test_stage4_pr_body.py`.
   A `manual` done-gate verdict carries `why_not_automated` (E5, `manual-reason-mismatch`), shown after its evidence.
 - `member-end` / `member-blocked` `data.cost_usd` is the member's spend in THIS run (its `totals.cost_usd`
   after the child minus before, null when no child ran) — `collect.py` adds runs up; `sprint.json` rows keep

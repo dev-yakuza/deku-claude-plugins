@@ -504,6 +504,14 @@ class FakeGithub(Delegate):
     def update_pr(self, gh, number, body, closes):
         self._call("update_pr", number=number, body=body, closes=closes)
 
+    def upsert_work_log(self, gh, pr_number, comment_id, body):
+        """1.1.6: the work-log comment — `work_logs` {id: body}; a known id is PATCHed, else a new one (8000+)."""
+        self._call("upsert_work_log", pr_number=pr_number, comment_id=comment_id, body=body)
+        logs = self.__dict__.setdefault("work_logs", {})
+        cid = comment_id if comment_id is not None else 8000 + len(logs)
+        logs[cid] = body
+        return cid
+
     def pr_review_items(self, gh, pr, last_seen_ids, engine_comment_ids):
         self._call("pr_review_items", pr=pr, last_seen_ids=dict(last_seen_ids))
         out = []
@@ -535,6 +543,11 @@ class FakePrbody(W.FakePrbody):
     def build(self, procedure, state, facts_by_step, results_by_step, config, qa_checklist, analysis, **kw):
         self.stage3 = getattr(self, "stage3", []) + [kw.get("stage3")]
         return super().build(procedure, state, facts_by_step, results_by_step, config, qa_checklist, analysis)
+
+    def work_log(self, procedure, state, facts_by_step, results_by_step, config, qa_checklist, analysis, **kw):
+        """1.1.6: the work-log text — recorded, with the stage-4 dict it got."""
+        self.logs = getattr(self, "logs", []) + [kw.get("stage4")]
+        return f"work log #{len(self.logs)}\n"
 
     # session E's real work list and security record (Q4: the driver runs E's create-followups pipeline)
     followup_items = staticmethod(prbodymod.followup_items)

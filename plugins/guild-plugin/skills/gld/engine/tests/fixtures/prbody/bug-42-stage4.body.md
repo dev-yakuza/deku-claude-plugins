@@ -6,31 +6,27 @@
 - draft — 아래 PR이 머지되면 `/gld sprint sync`가 기본 브랜치를 머지·검증하고 ready로 바꿉니다
 <!-- /guild:sprint:stack -->
 
+**리뷰어가 볼 것**
+
+1. 사람이 허용한 기존 테스트 수정(내용만): `test/settings_test.dart` — 이 PR에서 바뀌었습니다
+2. 사람이 허용한 기존 테스트 수정(내용만): `test/x.dart` — 이 PR에서 바뀌지 않았습니다
+3. 불안정(flaky) 표시: `test` 시도 1 — 실패 뒤 같은 트리 재실행에서 통과했습니다. 판정은 실패 그대로입니다(I8)
+4. 거절된 쓰기 (implement 시도 1): Write `/wt/.claude/agents/x.md`
+5. 분석의 가정 2개 — 틀리면 알려 주세요: The settings screen may import the review screen's selector (the layering rule is still a draft). 외 1개
+- 그 밖 5건은 작업 기록(첫 댓글)의 「가정과 검토할 결정」에 있습니다.
+
 **무엇을 바꿨나**
 
 리더(LLM)가 diff를 읽고 쓴 요약입니다 — 엔진이 확인한 사실이 아닙니다.
 
 - lib/settings.dart adds the quiz-type row and keeps the choice across restarts.
 - test/settings_test.dart covers the row and the restart; #12 @bob stays plain text.
+- AC 4개 — 리더 판정 met 3 · manual 1
 
 **사람이 확인할 것 (Manual Test Checklist)**
 
 - [ ] Open settings → quiz type row is shown
 - [ ] Restart the app → the choice is kept
-
-**가정과 검토할 결정**
-
-- 가정: The settings screen may import the review screen's selector (the layering rule is still a draft).
-- 가정: The summary label for "all" is decided in design.
-- major 지적 (review-design): `src/settings.ts:12` — the summary label is computed twice
-- 바뀐 검증 경로: `test/settings_test.dart`
-- 사람이 허용한 기존 테스트 수정(내용만): `test/settings_test.dart` — 이 PR에서 바뀌었습니다
-- 사람이 허용한 기존 테스트 수정(내용만): `test/x.dart` — 이 PR에서 바뀌지 않았습니다
-- 불안정(flaky) 표시: `test` 시도 1 — 실패 뒤 같은 트리 재실행에서 통과했습니다. 판정은 실패 그대로입니다(I8)
-- 거절된 쓰기 (implement 시도 1): Write `/wt/.claude/agents/x.md`
-- 되돌리기 어려운 변경 (hard-to-revert, notify): `db/migrations/007_quiz.sql` (implement)
-- 되돌리기 어려운 변경 (external-side-effect, human-decision): `deploy/app.yaml` (implement) — 사람 승인 2026-11-25T01:00:00Z
-- 저장소 설정이 기본보다 낮춘 수준: human-executed 기본 notify → proceed
 
 **범위 밖 발견**
 
@@ -50,7 +46,25 @@ G = 이번 실행에서 역할이 찾은 범위 밖 발견 (Guild 발견 번호 
 - F1 · bug · `lib/sheet.dart` — blocks AC 2 @bob (발견 tech-lead/design, 처리 implement, 리더 판정 keep)
 - F2 · security — 내용은 쓰지 않습니다(E21) (발견 auditor/review-audit, 처리 fix-discovery, 리더 판정 keep)
 
-**근거와 기록** — 아래 항목은 접혀 있습니다. 제목을 누르면 펼쳐집니다.
+작업 기록(인수 기준 판정 상세, 요구 ↔ AC 대응표, 검증 범위, 리더 결정 전부, 단계 이력·재시도·비용)은 이 PR 의 첫 댓글에 있습니다 — 엔진이 회차마다 같은 댓글을 고칩니다.
+
+=== work log (PR comment) ===
+
+**Guild 작업 기록** — 엔진이 관리하는 댓글입니다(회차마다 이 댓글을 고칩니다). PR 본문의 「리뷰어가 볼 것」은 이 기록에서 골랐습니다.
+
+**가정과 검토할 결정**
+
+- 가정: The settings screen may import the review screen's selector (the layering rule is still a draft).
+- 가정: The summary label for "all" is decided in design.
+- major 지적 (review-design): `src/settings.ts:12` — the summary label is computed twice
+- 바뀐 검증 경로: `test/settings_test.dart`
+- 사람이 허용한 기존 테스트 수정(내용만): `test/settings_test.dart` — 이 PR에서 바뀌었습니다
+- 사람이 허용한 기존 테스트 수정(내용만): `test/x.dart` — 이 PR에서 바뀌지 않았습니다
+- 불안정(flaky) 표시: `test` 시도 1 — 실패 뒤 같은 트리 재실행에서 통과했습니다. 판정은 실패 그대로입니다(I8)
+- 거절된 쓰기 (implement 시도 1): Write `/wt/.claude/agents/x.md`
+- 되돌리기 어려운 변경 (hard-to-revert, notify): `db/migrations/007_quiz.sql` (implement)
+- 되돌리기 어려운 변경 (external-side-effect, human-decision): `deploy/app.yaml` (implement) — 사람 승인 2026-11-25T01:00:00Z
+- 저장소 설정이 기본보다 낮춘 수준: human-executed 기본 notify → proceed
 
 <details>
 <summary>인수 기준 (AC) — 4개</summary>
@@ -159,6 +173,38 @@ G = 이번 실행에서 역할이 찾은 범위 밖 발견 (Guild 발견 번호 
 <summary>새 템플릿 후보</summary>
 
 **새 템플릿 후보**: 예 — 리더가 표시했거나 plan이 카탈로그 단계를 2개 이상 더했습니다(evolve 입력)
+
+</details>
+
+<details>
+<summary>단계 이력</summary>
+
+| 단계 | 상태 | 시도 | 실패(누적) | 되돌아옴 | 비용 |
+|---|---|---|---|---|---|
+| `analyze` | done | 1 | 0 | 0 | — |
+| `ac-format` | done | 1 | 0 | 0 | — |
+| `plan` | done | 1 | 0 | 0 | — |
+| `test-cases` | done | 1 | 0 | 0 | — |
+| `ac-coverage` | done | 1 | 0 | 0 | — |
+| `design` | done | 1 | 0 | 0 | — |
+| `setup` | done | 1 | 0 | 0 | — |
+| `reproduce` | done | 1 | 0 | 0 | — |
+| `repro-red` | done | 2 | 0 | 0 | — |
+| `implement` | done | 1 | 0 | 0 | — |
+| `lint` | done | 1 | 0 | 0 | — |
+| `typecheck` | done | 1 | 0 | 0 | — |
+| `test` | done | 2 | 0 | 0 | — |
+| `build` | skipped | 0 | 0 | 0 | — |
+| `e2e` | done | 1 | 0 | 0 | — |
+| `review-design` | done | 1 | 0 | 0 | — |
+| `review-tests` | done | 1 | 0 | 0 | — |
+| `review-audit` | done | 1 | 0 | 0 | — |
+| `qa` | done | 1 | 0 | 0 | — |
+| `verify-gate` | done | 1 | 0 | 0 | — |
+| `done-gate` | done | 1 | 0 | 0 | — |
+| `pr` | running | 0 | 0 | 0 | — |
+
+- 합계: 시도 19 · 리더 호출 0 · 비용 $12.50
 
 </details>
 

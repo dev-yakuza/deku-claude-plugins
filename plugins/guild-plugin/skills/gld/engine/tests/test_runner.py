@@ -1,7 +1,7 @@
 """U9 runner: named commands under the REAL srt in a temporary git repository (scope §5.2 O6, S14).
 
-Green · red · timeout · dirty tree (O6) · moved HEAD · flaky · base red (S14: neither turns
-red into green) · the srt empty-cwd rule · plugin check scripts · verify-gate (read-tree
+Green · red · timeout · dirty tree (O6) · moved HEAD · flaky · base red (S14: a red base never turns
+green; 1.1.6: a red-then-green run passes only when the Issue touched no test file) · the srt empty-cwd rule · plugin check scripts · verify-gate (read-tree
 temp tree, the real 0.98.7 gate, writes only in the temp tree, control-file pre-check) ·
 toolchain prepare (outside srt, cache env + run_env, scrubbed env).
 
@@ -44,6 +44,12 @@ COMMANDS = {
     # red on the first call in this attempt's TMPDIR, green on the second; green on the base (no marker)
     "flaky": {"cmd": "[ -f marker.txt ] || exit 0; if [ -f \"$TMPDIR/seen\" ]; then exit 0; fi; "
                      "touch \"$TMPDIR/seen\"; exit 1"},
+    # 1.1.6: red once naming a test file in its output, green the second time (the file named in $FLAKY_NAMES)
+    "flaky-named": {"cmd": "[ -f marker.txt ] || exit 0; if [ -f \"$TMPDIR/seen\" ]; then exit 0; fi; "
+                           "touch \"$TMPDIR/seen\"; cat names.txt; exit 1"},
+    # 1.1.6 (F6): red on the Issue branch; on the base red the first time in its TMPDIR, green the second
+    "base-flaky": {"cmd": "[ -f marker.txt ] && exit 1; if [ -f \"$TMPDIR/bseen\" ]; then exit 0; fi; "
+                          "touch \"$TMPDIR/bseen\"; exit 1"},
     "slow": {"cmd": "[ -f marker.txt ] || exit 0; sleep 30.137"},
     "slow-everywhere": {"cmd": "sleep 31"},
     "env": {"cmd": "printf '%s|%s|%s' \"$GLD_RUN_FLAG\" \"${GH_TOKEN:-none}\" \"$npm_config_cache\" > \"$TMPDIR/env.txt\""},
@@ -166,21 +172,86 @@ class NamedCommands(Base):
         self.assertEqual(r.run["exit_code"], 3)
         self.assertIn("boom", self.log("red"))
 
-    def test_flaky_is_marked_but_still_red(self):
-        """S14: a green rerun does not make the step green (I8)."""
+    def test_flaky_is_marked_and_passes(self):
+        """1.1.6 (F6, word_app #2070: a timing test red once sent the Issue back to implement): red, then green on the
+        same tree passes like an evidence run (K8-2, VW4 O1) — marked head_flaky, no base run, listed in the PR."""
         r = self.run_step("flaky")
         self.assertEqual(r.run["exit_code"], 1)
         self.assertEqual(r.run["rerun"]["exit_code"], 0)
         self.assertTrue(r.flaky)
         self.assertTrue(runner.is_flaky(r.run))
-        self.assertEqual(r.outcome["status"], "failed")
+        self.assertIs(r.run["head_flaky"], True)
+        self.assertIsNone(r.run["base_run"], "a passed run needs no base")
+        self.assertEqual(r.outcome, {"status": "done", "code": None, "detail": None, "stop": None})
+        self.assertTrue(any("flaky" in n and "passed" in n for n in r.notes))
+        self.assertEqual(runner.outcome_of(dict(r.run, repro_check={"exit_code": 1, "timed_out": False}),
+                                           r.end_tree)["detail"], codes.CheckFailedReason.REPRO_NOT_GREEN.value)
+
+    def test_flaky_naming_a_test_the_issue_added_stays_red(self):
+        """1.1.6 (coordinator decision): red, then green passes only when the failure names no test file this Issue
+        added or changed — an Issue's own test that is red, then green may be one the Issue made flaky."""
+        self.repo.write("tests/test_new.py", "def test_new():\n    assert 1\n", cwd=self.wt)
+        self.repo.write("names.txt", "FAILED tests/test_new.py::test_new\n", cwd=self.wt)
+        self.repo.commit("the Issue's test", cwd=self.wt)
+        r = self.run_step("flaky-named")
+        self.assertEqual((r.run["exit_code"], r.run["rerun"]["exit_code"]), (1, 0))
+        self.assertNotIn("head_flaky", r.run)
+        self.assertEqual(r.run["flaky_issue_tests"], ["tests/test_new.py"])
         self.assertEqual(r.outcome["detail"], codes.CheckFailedReason.RUN_NONZERO.value)
-        self.assertTrue(any("flaky" in n for n in r.notes))
+        self.assertIsNotNone(r.run["base_run"], "it goes on like any red run")
+        self.assertTrue(any("this Issue added or changed" in n for n in r.notes))
+        # a changed base test is the Issue's too
+        self.repo.write("tests/test_a.py", "def test_a():\n    assert 1 == 1\n", cwd=self.wt)
+        self.repo.write("names.txt", "FAILED test_a.py::test_a\n", cwd=self.wt)
+        self.repo.commit("the Issue changes a base test", cwd=self.wt)
+        r = self.run_step("flaky-named", attempt=2)
+        self.assertEqual(r.run["flaky_issue_tests"], ["tests/test_a.py"])
+
+    def test_flaky_naming_only_an_untouched_test_stays_red_while_the_issue_touched_tests(self):
+        """Coordinator decision 2: the log names a test the Issue did not touch, but the Issue added one — not
+        attributed to the Issue's test, and that is not enough: red."""
+        self.repo.write("tests/test_new.py", "def test_new():\n    assert 1\n", cwd=self.wt)
+        self.repo.write("names.txt", "FAILED tests/test_a.py::test_a (timing)\n", cwd=self.wt)
+        self.repo.commit("an Issue test the failure does not name", cwd=self.wt)
+        r = self.run_step("flaky-named")
+        self.assertNotIn("head_flaky", r.run)
+        self.assertEqual(r.run["flaky_issue_tests"], ["tests/test_new.py"])
+        self.assertEqual(r.outcome["detail"], codes.CheckFailedReason.RUN_NONZERO.value)
+
+    def test_unattributable_flaky_with_issue_tests_is_red(self):
+        """Coordinator decision 2: the log names no test file at all and the Issue added a test file — red."""
+        self.repo.write("tests/test_new.py", "def test_new():\n    assert 1\n", cwd=self.wt)
+        self.repo.write("names.txt", "1 failed (timeout)\n", cwd=self.wt)
+        self.repo.commit("an Issue test, an unattributable failure", cwd=self.wt)
+        r = self.run_step("flaky-named")
+        self.assertNotIn("head_flaky", r.run)
+        self.assertEqual(r.run["flaky_issue_tests"], ["tests/test_new.py"])
+        self.assertTrue(any("names none of this Issue's test files" in n for n in r.notes))
+
+    def test_unattributable_flaky_without_issue_tests_passes(self):
+        """Only an Issue that touched no test file may pass an unattributable red-then-green."""
+        self.repo.write("names.txt", "1 failed (timeout)\n", cwd=self.wt)
+        self.repo.commit("no test file touched", cwd=self.wt)
+        r = self.run_step("flaky-named")
+        self.assertIs(r.run["head_flaky"], True)
+        self.assertNotIn("flaky_issue_tests", r.run)
+        self.assertEqual(r.outcome["status"], "done")
+
+    def test_a_base_red_once_runs_again_before_base_red(self):
+        """1.1.6 (F6, word_app #2016: one red base run stopped the Issue for a human): the base is run twice on the
+        same tree when red (K8-2) — red then green is no base-red; the Issue's own red goes back to the developer."""
+        r = self.run_step("base-flaky")
+        self.assertEqual((r.run["exit_code"], r.run["rerun"]["exit_code"]), (1, 1))
+        self.assertEqual((r.run["base_run"]["exit_code"], r.run["base_rerun"]["exit_code"]), (1, 0))
+        self.assertFalse(runner.is_base_red(r.run))
+        self.assertEqual(r.outcome["detail"], codes.CheckFailedReason.RUN_NONZERO.value)
+        self.assertTrue(any("base flaky" in n for n in r.notes))
 
     def test_base_red_stops_for_a_human(self):
         """S14: red on the recorded base → stop base-red (needs_human), never green."""
         r = self.run_step("base-red")
         self.assertEqual(r.run["base_run"]["exit_code"], 1)
+        self.assertEqual(r.run["base_rerun"]["exit_code"], 1, "1.1.6 (F6): red twice on the base")
         self.assertEqual(r.outcome, {"status": "needs_human", "code": None, "detail": None,
                                      "stop": codes.StopReason.BASE_RED.value})
         args, kw = runner.to_outcome_args(r.outcome)

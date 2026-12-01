@@ -600,6 +600,10 @@ def judge_run(step, facts, run_outcome=None):
         return _stop(codes.StopReason.BASE_RED.value)
     if not tree["clean"] or facts.get("start_head") != facts.get("end_head"):
         return _cf(C.RUN_DIRTY_TREE.value, errors=[f"left behind: {x}" for x in tree.get("dirty_files") or []])
+    rerun = run.get("rerun")
+    if run.get("head_flaky") is True and isinstance(rerun, dict) and rerun.get("exit_code") == 0 \
+            and not rerun.get("timed_out"):
+        return Outcome("done")                                  # 1.1.6 (F6): red, then green on the same tree
     if run.get("timed_out"):
         return _cf(C.RUN_TIMEOUT.value)
     rc = run.get("exit_code")

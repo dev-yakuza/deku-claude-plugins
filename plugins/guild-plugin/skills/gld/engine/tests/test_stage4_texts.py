@@ -42,6 +42,43 @@ class Texts(unittest.TestCase):
         self.assertIn("done_gate.commits", text)
         self.assertIn("evidence", text)
 
+    def test_f1_risk_kinds_are_told_from_stage_4(self):
+        """1.1.6 (F1): analyze writes `risk_kinds`, the plan-gate leader plans a high risk without a human kind."""
+        an, an3 = instructions.task_text("analyze", 4), instructions.task_text("analyze", 3)
+        for kind in codes.RiskKind.values():
+            self.assertIn(f"`{kind}`", an)
+        self.assertNotIn("risk_kinds", an3)
+        self.assertIn("stacked on", an)
+        pg = instructions.leader_task_text("plan-gate", 4)
+        self.assertNotIn("risk_kinds", instructions.leader_task_text("plan-gate", 3))
+        risk = pg.split("**Risk** (1.1.6)")[1]
+        for kind in codes.HUMAN_RISK_KINDS:
+            self.assertIn(f"`{kind}`", risk)
+        self.assertIn("rerun analyze", risk)
+
+    def test_f11_every_work_step_knows_an_allowance(self):
+        """1.1.6 (F11, jli #274: the safety-net step reverted an allowed removal): the work frame names the leader's
+        and the human's allowance and the variable; the safety-net task has the exception to "never change"."""
+        allowed = work(4).split("**Allowed test files** (1.1.6)")[1]
+        for must in ("by the leader", "by a human", "GLD_ALLOWED_TEST_CHANGES", "never delete, rename or move the file",
+                     "Never revert an allowed change"):
+            self.assertIn(must, allowed)
+        self.assertNotIn("GLD_ALLOWED_TEST_CHANGES", work(3))
+        net4, net3 = instructions.task_text("safety-net", 4), instructions.task_text("safety-net", 3)
+        self.assertTrue(net4.startswith(net3.rstrip("\n")))
+        self.assertIn("GLD_ALLOWED_TEST_CHANGES", net4[len(net3.rstrip("\n")):])
+        self.assertIn("never restore what an earlier attempt removed", net4)
+
+    def test_f3_f9_the_leader_texts_say_what_an_allowance_covers(self):
+        for sit in ("plan-gate", "done-gate"):
+            text = instructions.leader_task_text(sit, 4)
+            self.assertIn("a plan gate before any developer step ran offers `issue-requires` only", text)
+            self.assertIn("golden, a test or CI configuration or a runner file", text)
+            self.assertIn("No allowance covers deleting a whole base test file", text)
+        self.assertIn("At the done gate use it only with `rerun`", instructions.leader_task_text("done-gate", 4))
+        an = instructions.task_text("analyze", 4)
+        self.assertIn("**Configuration and CI are `feature`** (1.1.6)", an)
+
     def test_no_control_file_or_secret_path_is_named_as_a_place_to_write(self):
         text = work(4)[len(work(3).rstrip("\n")):]
         self.assertFalse(re.search(r"\.claude|CLAUDE\.md|procedure\.yaml", text))

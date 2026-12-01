@@ -271,7 +271,10 @@ class ResultStops(Base):
         rc = self.w.run(W.units(self.w, runner=runner), answer={"answer": "rerun", "step": "implement"})
         self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
         q = lifecycle.pending_question(self.w.state())
-        self.assertEqual(q["allowed_answers"], ["escalate"])
+        # 1.1.6 (F2): the human's rerun opened a counter round (max 2 again) and is not once per Issue
+        self.assertEqual(q["allowed_answers"], ["rerun", "escalate"])
+        t = next(s for s in self.w.state()["steps"] if s["id"] == "test")
+        self.assertEqual((t["on_fail_base"], t["on_fail_count"]), (3, 6))
         # a new engine run rebuilds what sent the developer back from log + facts
         ret = self.brief("implement", 4)["returned"]
         self.assertEqual((ret["from_step"], ret["code"], ret["detail"]), ("test", "check-failed", "run-nonzero"))

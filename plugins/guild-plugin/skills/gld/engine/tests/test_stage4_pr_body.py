@@ -25,6 +25,7 @@ from tests import test_prbody as TP
 
 VW4 = os.path.join(TP.ENGINE, "tests", "fixtures", "prbody", "vw4-1938")
 VW4_SNAP = os.path.join(VW4, "body.md")
+VW4_LOG_SNAP = os.path.join(VW4, "work-log.md")
 F = codes.LeaderFormatReason
 QA = ("<!-- guild:manual-qa -->\n## Manual Test Checklist\nOnly what automated tests cannot verify:\n"
       "- [ ] Open settings on a phone → the quiz type row is shown (AC #3)\n<!-- /guild:manual-qa -->\n")
@@ -52,42 +53,109 @@ def vw4_inputs():
         return json.load(f)
 
 
-def vw4_body(x=None, flat=False):
+FLAT = lambda parts, summary, top, ac: [l for _, ls in parts for l in ls]          # noqa: E731
+"""The parts one after the other, as stages 1–3 join them (patched over prbody._stage4_body)."""
+
+
+def vw4_body(x=None, flat=False, log=False):
     x = x or vw4_inputs()
     cfg = repoconfig.RepoConfig(x["config"])
     proc = procedure.parse_procedure(x["procedure_yaml"], commands=cfg.command_names(), stage=4)
-    build = lambda: prbody.build(proc, x["state"], x["facts_by_step"], x["results_by_step"], cfg, None, x["analysis"],
-                                 leader=x["leader"], public_repo=x["public_repo"], stage3=x["stage3"], stage4=x["stage4"])
+    fn = prbody.work_log if log else prbody.build
+    build = lambda: fn(proc, x["state"], x["facts_by_step"], x["results_by_step"], cfg, None, x["analysis"],  # noqa
+                       leader=x["leader"], public_repo=x["public_repo"], stage3=x["stage3"], stage4=x["stage4"])
     if not flat:
         return build()
-    with mock.patch.object(prbody, "_stage4_layout", lambda parts, summary, labels: [l for _, ls in parts for l in ls]):
+    with mock.patch.object(prbody, "_stage4_body", FLAT):
         return build()
+
+
+def bug_log(stage4, summary=None, mutate=None):
+    proc, state, fb, results, cfg, _, analysis, lead = TP.scenario_bug()
+    if summary is not None:
+        results["done-gate"]["summary"] = summary
+    state["deferred_rows"] = [{"row": "R9", "text": "export the list"}]
+    state["dismissed"] = [{"step": "review", "attempt": 2, "head": "c" * 40, "at": "2026-11-25T01:00:00Z",
+                           "reason": "not this Issue", "findings": ["x is slow"]}]
+    if mutate:
+        mutate(proc, state, fb, results)
+    return prbody.work_log(proc, state, fb, results, cfg, QA, analysis, leader=lead,
+                           stage3={"is_private": True, "dry_run": False, "followups": None}, stage4=stage4)
 
 
 def top(body):
-    return body[:body.index(prbody.STAGE4_FOLD_HEADING)]
+    """The 「리뷰어가 볼 것」 items of a body."""
+    b = body[body.index(prbody.REVIEW_TOP_HEADING):body.index(prbody.STAGE4_SUMMARY_HEADING)]
+    return [ln for ln in b.splitlines() if ln[:2] in ("1.", "2.", "3.", "4.", "5.") or ln.startswith("- ")]
 
 
 class Layout(unittest.TestCase):
-    def test_top_then_folds(self):
+    def test_the_body_is_for_the_reviewer(self):
+        """1.1.6 (human decision 12-01): the body — 「리뷰어가 볼 것」 first, what changed with one AC line, the checklist,
+        what the PR leaves out, the link to the work log; about 30 lines, nothing folded."""
         b = bug_body(FULL, summary=["one", "two"])
         self.assertTrue(b.startswith(defaults.SPRINT_STACK_MARKER + "\n"))
-        heads = [defaults.SPRINT_STACK_MARKER_END, prbody.STAGE4_SUMMARY_HEADING, prbody.STAGE4_CHECKLIST_HEADING,
-                 "**가정과 검토할 결정**", "**미룬 요구**", "**범위 밖 발견**", "**분리한 후속 이슈**",
-                 "**범위 밖이지만 포함한 수정**", prbody.STAGE4_FOLD_HEADING]
+        heads = [defaults.SPRINT_STACK_MARKER_END, prbody.REVIEW_TOP_HEADING, prbody.STAGE4_SUMMARY_HEADING,
+                 prbody.STAGE4_CHECKLIST_HEADING, "**범위 밖 발견**", "**범위 밖이지만 포함한 수정**", prbody.WORK_LOG_LINK]
         self.assertEqual([b.index(h) for h in heads], sorted(b.index(h) for h in heads))
-        folds = [ln[len("<summary>"):].split(" — ")[0].split("</summary>")[0] for ln in b.splitlines()
-                 if ln.startswith("<summary>")]
-        self.assertEqual(folds, ["인수 기준 (AC)", "인수 기준 판정 (리더)", "이슈 요구 ↔ AC 대응표", "검증 범위", "재현 증거 (버그)",
-                                 "뮤테이션 실행", "로컬에서 확인하지 않은 항목", "리더 결정", "사람이 기각한 지적",
-                                 "새 템플릿 후보", "엔진 기록"])
-        self.assertNotIn("<details>", top(b))
-        for t in ("인수 기준 (AC)", "검증 범위", "리더 결정", "인수 기준 판정 (리더)"):
-            self.assertNotIn(f"**{t}**", b, "a folded section's heading is its <summary>")
+        self.assertTrue(b.rstrip("\n").endswith(prbody.WORK_LOG_LINK))
+        self.assertNotIn("<details>", b)
+        for gone in ("**인수 기준 (AC)**", "**검증 범위**", "**리더 결정**", "**가정과 검토할 결정**", "**미룬 요구**",
+                     "| AC |", prbody.STAGE4_FOLD_HEADING):
+            self.assertNotIn(gone, b, "in the work log")
+        self.assertIn("- AC 4개 — 리더 판정 met 3 · manual 1", b)
+        lines = [ln for ln in b.splitlines() if ln.strip()]
+        self.assertLessEqual(len(lines), 40, "about 30 lines")
+        self.assertLessEqual(len(lines), len([ln for ln in bug_log(FULL).splitlines() if ln.strip()]))
 
-    def test_the_follow_ups_the_engine_filed_are_open(self):
-        """Q11 (user decision 2026-11-28): the engine files every recommended follow-up without asking — the Issue
-        numbers it made and the existing Issues it commented on stand open, right below the out-of-scope findings."""
+    def test_all_met_is_one_line(self):
+        def met(proc, state, fb, results):
+            for v in results["done-gate"]["ac_verdicts"]:
+                v["status"], v["why_not_automated"] = "met", None
+        self.assertIn("\n- AC 4개 모두 충족 (리더 판정)\n", bug_body({}, mutate=met))
+
+    def test_the_top_five_by_importance(self):
+        """1.2.0 방향 6단계 A: at most five, exceptions / allowances first, then high risk, large leader decisions, the
+        assumptions (one item) and the rest; the others are counted with a pointer to the work log."""
+        b = bug_body(FULL)
+        items = top(b)
+        self.assertEqual(len([x for x in items if x[:2] in ("1.", "2.", "3.", "4.", "5.")]), 5)
+        self.assertTrue(items[0].startswith("1. 사람이 허용한") or items[0].startswith("1. 사람이 기각한")
+                        or items[0].startswith("1. 거절된 쓰기") or items[0].startswith("1. 불안정"), items)
+        self.assertTrue(items[-1].startswith("- 그 밖 ") and "작업 기록" in items[-1], items)
+        review = ["- 가정: a", "- 가정: b", "- major 지적 (review): `x` — y", "- 위험 high: `touches-security` — r",
+                  "- 리더가 허용한 기존 테스트 단언 삭제: `t.ts` — 근거: moved"]
+        got = prbody._review_top(review, {"deferred_rows": [{"row": "R2", "text": "export"}],
+                                          "steps": [{"id": "ux-review", "status": "skipped", "reason": "leader-skip",
+                                                     "detail": "no-ui"}]}, None)
+        self.assertTrue(got[0].startswith("1. 리더가 허용한"))
+        self.assertTrue(got[1].startswith("2. 위험 high"))
+        self.assertTrue(got[2].startswith("3. 리더가 미룬 요구 R2"))
+        self.assertTrue(got[3].startswith("4. 리더가 건너뛴 단계: `ux-review`"))
+        self.assertTrue(got[4].startswith("5. 분석의 가정 2개 — 틀리면 알려 주세요: a 외 1개"))
+        self.assertEqual(got[5], "- 그 밖 1건은 작업 기록(첫 댓글)의 「가정과 검토할 결정」에 있습니다.")
+        self.assertEqual(prbody._review_top([], {}, None), ["- 없음 — 예외·허용·높은 위험·큰 리더 결정이 없습니다."])
+
+    def test_f1_a_high_risk_is_named_for_review(self):
+        """1.1.6 (F1): from stage 4 the leader plans a high risk outside the human kinds — the reviewer sees it."""
+        proc, state, fb, results, cfg, _, analysis, lead = TP.scenario_bug()
+        assert isinstance(analysis, str) and "risk: low" in analysis
+        high = analysis.replace("risk: low", "risk: high\nrisk_kinds: touches-security, personal-data")
+
+        def body(an, stage4, fn=prbody.build):
+            return fn(proc, state, fb, results, cfg, QA, an, leader=lead,
+                      stage3={"is_private": True, "dry_run": False, "followups": None}, stage4=stage4)
+        self.assertIn("- 위험 high: `touches-security`, `personal-data` — ", body(high, {}, prbody.work_log))
+        self.assertIn("위험 high: 종류 미기재", body(analysis.replace("risk: low", "risk: high"), {}, prbody.work_log))
+        # ranked right after the exceptions (test_the_top_five_by_importance): here one of the first items
+        ranked = prbody._review_top(["- 가정: a", "- 위험 high: `touches-security` — r"], {}, None)
+        self.assertTrue(ranked[0].startswith("1. 위험 high"))
+        self.assertNotIn("위험 high", body(analysis, {}))
+        self.assertNotIn("위험 high", body(high, None), "the stage-3 body stays byte for byte")
+
+    def test_the_follow_ups_the_engine_filed_are_in_the_body(self):
+        """Q11 (user decision 2026-11-28): the follow-up Issues the engine made and the existing Issues it commented on
+        stand in the body, right below the out-of-scope findings."""
         made = [{"key": "D1:x", "disposition": "followup", "kind": "test-gap", "number": 77},
                 {"key": "D2:y", "disposition": "duplicate", "kind": "bug", "number": 12},
                 {"key": "deferred:z", "disposition": "followup", "kind": None, "number": 78}]
@@ -99,15 +167,30 @@ class Layout(unittest.TestCase):
                                                {"id": "D2", "disposition": "duplicate", "issue": 12}]
         b = prbody.build(proc, state, fb, results, cfg, QA, analysis, leader=lead,
                          stage3={"is_private": True, "dry_run": False, "followups": made}, stage4=FULL)
-        t = top(b)
         for ln in ("**분리한 후속 이슈**", "- G1 · test-gap → 후속 이슈 #77", "- G2 · bug → 기존 이슈 #12에 댓글",
                    "- 미룬 요구 → 후속 이슈 #78"):
-            self.assertIn(ln, t)
-        self.assertLess(t.index("**범위 밖 발견**"), t.index("**분리한 후속 이슈**"))
-        self.assertNotIn("<summary>분리한 후속 이슈", b, "not folded")
+            self.assertIn(ln, b)
+        self.assertLess(b.index("**범위 밖 발견**"), b.index("**분리한 후속 이슈**"))
+
+    def test_the_work_log_holds_the_rest(self):
+        log = bug_log(FULL)
+        self.assertTrue(log.startswith(prbody.WORK_LOG_HEADING))
+        for open_ in ("**가정과 검토할 결정**", "**미룬 요구**"):
+            self.assertIn(open_, log)
+        folds = [ln[len("<summary>"):].split(" — ")[0].split("</summary>")[0] for ln in log.splitlines()
+                 if ln.startswith("<summary>")]
+        self.assertEqual(folds, ["인수 기준 (AC)", "인수 기준 판정 (리더)", "이슈 요구 ↔ AC 대응표", "검증 범위", "재현 증거 (버그)",
+                                 "뮤테이션 실행", "로컬에서 확인하지 않은 항목", "리더 결정", "사람이 기각한 지적",
+                                 "새 템플릿 후보", "단계 이력", "엔진 기록"])
+        self.assertIn("| 단계 | 상태 | 시도 | 실패(누적) | 되돌아옴 | 비용 |", log)
+        self.assertIn("- 합계: 시도 ", log)
+        self.assertNotIn(prbody.STAGE4_CHECKLIST_HEADING, log)
+        self.assertNotIn("<!-- guild:manual-qa -->", log, "/gld qa edits the body's checklist only")
+        with self.assertRaises(prbody.PrBodyError):
+            prbody.work_log(*TP.scenario_bug()[:7], stage4=None)
 
     def test_every_fold_is_closed_and_renders_markdown(self):
-        lines = bug_body(FULL).splitlines()
+        lines = bug_log(FULL).splitlines()
         opens = [i for i, ln in enumerate(lines) if ln == "<details>"]
         closes = [i for i, ln in enumerate(lines) if ln == "</details>"]
         self.assertEqual(len(opens), len(closes))
@@ -118,7 +201,7 @@ class Layout(unittest.TestCase):
             self.assertFalse(any(ln in ("<details>", "</details>") for ln in lines[o + 1:c]), "no nesting")
 
     def test_counts_in_the_summaries(self):
-        b = bug_body(FULL)
+        b = bug_log(FULL)
         self.assertIn("<summary>인수 기준 (AC) — 4개</summary>", b)
         self.assertIn("<summary>인수 기준 판정 (리더) — met 3 · manual 1</summary>", b)
         self.assertIn("<summary>리더 결정 — 3건</summary>", b)
@@ -126,14 +209,13 @@ class Layout(unittest.TestCase):
 
     def test_markers_stay_where_their_readers_find_them(self):
         """stack_sync.py looks for the stack marker anywhere; /gld qa replaces the text between the manual-qa
-        markers in place — one pair, open (not folded), under 「사람이 확인할 것」."""
+        markers in place — one pair, open, under 「사람이 확인할 것」."""
         b = outbound.neutralise(bug_body(FULL), "acme/app")
         self.assertIn(defaults.SPRINT_STACK_MARKER, b)
         self.assertIn(defaults.SPRINT_STACK_MARKER_END, b)
-        t = top(b)
         self.assertEqual((b.count("<!-- guild:manual-qa -->"), b.count("<!-- /guild:manual-qa -->")), (1, 1))
-        self.assertLess(t.index(prbody.STAGE4_CHECKLIST_HEADING), t.index("<!-- guild:manual-qa -->"))
-        self.assertLess(t.index("<!-- guild:manual-qa -->"), t.index("<!-- /guild:manual-qa -->"))
+        self.assertLess(b.index(prbody.STAGE4_CHECKLIST_HEADING), b.index("<!-- guild:manual-qa -->"))
+        self.assertLess(b.index("<!-- guild:manual-qa -->"), b.index("<!-- /guild:manual-qa -->"))
         self.assertEqual((b.count("<!-- guild:"), b.count("<!-- /guild:")), (2, 2))        # the stack and manual-qa pairs
 
     def test_without_a_qa_step_the_checklist_says_so(self):
@@ -141,10 +223,9 @@ class Layout(unittest.TestCase):
         self.assertIn(prbody.STAGE4_CHECKLIST_HEADING + "\n\n- 이 절차에는 qa 단계가 없습니다(수동 확인 항목 없음).", b)
 
     def test_no_hash_headings_and_no_closing_line(self):
-        b = bug_body(FULL)
-        self.assertEqual([ln for ln in b.splitlines() if ln.startswith("#")], ["## Manual Test Checklist"])  # the qa text
-        self.assertFalse([ln for ln in outbound.neutralise(b, "acme/app").splitlines() if ln.startswith("#")])
-        self.assertNotIn("Closes", b)
+        for b in (bug_body(FULL), bug_log(FULL)):
+            self.assertFalse([ln for ln in outbound.neutralise(b, "acme/app").splitlines() if ln.startswith("#")])
+            self.assertNotIn("Closes", b)
 
 
 def _counter(text):
@@ -152,59 +233,35 @@ def _counter(text):
 
 
 class NoLineLost(unittest.TestCase):
-    """The stage-4 body = the flat body's lines, rearranged; only headings and the summary / fold lines differ."""
+    """1.1.6: every line of the flat body is in the stage-4 body or its work log (headings of folded sections live in
+    their <summary>; the body's own summary / 리뷰어가 볼 것 lines are new)."""
 
-    def check(self, flat, new):
-        lost = _counter(flat) - _counter(new)
-        added = _counter(new) - _counter(flat)
+    def check(self, flat, body, log):
+        both = _counter(body) + _counter(log)
+        lost = _counter(flat) - both
         folded_titles = {f"**{t}**" for t in prbody.FOLD_TITLES.values()}
-        self.assertTrue(set(lost) <= folded_titles | {prbody.CHECKLIST_HEADING}, sorted(lost))
-        self.assertTrue(all(n == 1 for n in lost.values()), lost)
-        summary = new[new.index(prbody.STAGE4_SUMMARY_HEADING):new.index(prbody.STAGE4_CHECKLIST_HEADING)]
-        allowed = _counter(summary) + collections.Counter(
-            [prbody.STAGE4_CHECKLIST_HEADING, prbody.STAGE4_FOLD_HEADING])
-        wrappers = {"<details>", "</details>"}
-        extra = collections.Counter({k: v for k, v in added.items() if k not in wrappers and not k.startswith("<summary>")})
-        self.assertEqual(extra - allowed, collections.Counter())
-        self.assertEqual(added["<details>"], added["</details>"])
-        self.assertEqual(added["<details>"], sum(1 for ln in new.splitlines() if ln.startswith("<summary>")))
-        # every table row and list item of the flat body is in the new one, as often
+        empty_body_parts = {"**범위 밖 발견**", "**범위 밖이지만 포함한 수정**", "**분리한 후속 이슈**",
+                            prbody.NONE_LINE}           # a body part with nothing in it is left out
+        self.assertTrue(set(lost) <= folded_titles | empty_body_parts | {prbody.CHECKLIST_HEADING}, sorted(lost))
         for ln, n in _counter(flat).items():
-            if ln.startswith(("|", "- ")):
-                self.assertEqual(_counter(new)[ln], n, ln)
+            if ln.startswith(("|", "- ")) and ln != prbody.NONE_LINE:
+                self.assertGreaterEqual(both[ln], n, ln)
 
     def test_bug_scenario_with_every_section(self):
         for summary in (None, ["what changed"]):
             with self.subTest(summary=summary):
-                new = bug_body(FULL, summary=summary)
-                with mock.patch.object(prbody, "_stage4_layout", lambda parts, s, labels: [l for _, ls in parts for l in ls]):
+                with mock.patch.object(prbody, "_stage4_body", FLAT):
                     flat = bug_body(FULL, summary=summary)
-                self.check(flat, new)
+                self.check(flat, bug_body(FULL, summary=summary), bug_log(FULL, summary=summary))
                 self.assertIn("**뮤테이션 실행**", flat)
                 self.assertIn("**사람이 기각한 지적**", flat)
 
     def test_vw4_1938(self):
-        self.check(vw4_body(flat=True), vw4_body())
-
-    def test_the_follow_up_section_moves_whole(self):
-        """Q11: 「분리한 후속 이슈」 moved from the folds to the open top — every line of it, its heading included, is in
-        the top part, exactly as often as in the flat body; nothing of it is left in a fold."""
-        for new, flat in ((bug_body(FULL), self.flat_bug()), (vw4_body(), vw4_body(flat=True))):
-            sec = flat[flat.index("**분리한 후속 이슈**"):]
-            sec = sec[:sec.index("\n\n**")] if "\n\n**" in sec else sec
-            lines = [ln for ln in sec.splitlines() if ln.strip()]
-            self.assertGreater(len(lines), 1, sec)
-            for ln in lines:
-                self.assertEqual(top(new).count(ln), flat.count(ln), ln)
-
-    @staticmethod
-    def flat_bug():
-        with mock.patch.object(prbody, "_stage4_layout", lambda parts, s, labels: [l for _, ls in parts for l in ls]):
-            return bug_body(FULL)
+        self.check(vw4_body(flat=True), vw4_body(), vw4_body(log=True))
 
     def test_the_flat_join_is_the_stage_3_body(self):
         """The mock above joins the parts as stages 1–3 do: with no stage-4 content it is the stage-3 body."""
-        with mock.patch.object(prbody, "_stage4_layout", lambda parts, s, labels: [l for _, ls in parts for l in ls]):
+        with mock.patch.object(prbody, "_stage4_body", FLAT):
             flat = bug_body({})
         self.assertEqual(flat, bug_body(None))
 
@@ -212,6 +269,7 @@ class NoLineLost(unittest.TestCase):
         keys = {v for k, v in vars(prbody).items() if k.startswith("P_")}
         self.assertEqual(keys, set(prbody.STAGE4_TOP) | set(prbody.STAGE4_FOLDS) | {prbody.P_CHECKLIST})
         self.assertEqual(set(prbody.FOLD_TITLES), set(prbody.STAGE4_FOLDS))
+        self.assertTrue(set(prbody.BODY_PARTS) <= set(prbody.STAGE4_TOP))
 
 
 class ReviewReadsTheBody(unittest.TestCase):
@@ -244,7 +302,7 @@ class ReviewReadsTheBody(unittest.TestCase):
     def test_the_section_titles(self):
         b = bug_body(FULL)
         for title in ("분리한 후속 이슈", "범위 밖이지만 포함한 수정", "범위 밖 발견"):
-            self.assertIn(f"**{title}**", top(b))
+            self.assertIn(f"**{title}**", b)
             self.assertIn(f"`{title}`", self.doc)
         self.assertIn("- F1 · bug · `lib/sheet.dart` — ", b, "the F/D line shape review.md quotes")
         self.assertIn("`- F<n> · <kind> · \\`<where>\\` — …`", self.doc)
@@ -256,7 +314,8 @@ class Summary(unittest.TestCase):
         s = b[b.index(prbody.STAGE4_SUMMARY_HEADING):b.index(prbody.STAGE4_CHECKLIST_HEADING)]
         self.assertIn("리더(LLM)가 diff를 읽고 쓴 요약입니다 — 엔진이 확인한 사실이 아닙니다.", s)
         self.assertIn("- Adds the row in `lib/settings.dart`.\n", s)
-        self.assertEqual(len([ln for ln in s.splitlines() if ln.startswith("- ")]), 2, "a blank line is not shown")
+        self.assertEqual(len([ln for ln in s.splitlines() if ln.startswith("- ")]), 3, "a blank line is not shown "
+                         "(the leader's two and the AC line)")
         self.assertTrue(any(ln.endswith("…") and len(ln) <= prbody.SUMMARY_LINE_MAX + 2 for ln in s.splitlines()))
         self.assertIn("＃12 ＠bob", outbound.neutralise(bug_body(FULL, summary=["see #12 @bob"]), "acme/app"))
 
@@ -266,14 +325,14 @@ class Summary(unittest.TestCase):
             s = b[b.index(prbody.STAGE4_SUMMARY_HEADING):b.index(prbody.STAGE4_CHECKLIST_HEADING)]
             self.assertIn("리더 요약이 없어 엔진이 기록한 사실로 만든 요약입니다.", s)
             self.assertEqual(len([ln for ln in s.splitlines() if ln.startswith("- ")]), 3)
-            self.assertIn("- 인수 기준 4개 — 리더 판정 met 3 · manual 1", s)
+            self.assertIn("- AC 4개 — 리더 판정 met 3 · manual 1", s)
             self.assertNotIn("리더(LLM)", s)
 
     def test_a_human_approval_after_an_escalate_has_no_leader_verdict_count(self):
         def no_answer(proc, state, fb, results):
             results["done-gate"] = {"note": "not a leader answer"}
         b = bug_body({}, mutate=no_answer)
-        self.assertIn("- 인수 기준 4개 — 리더 판정 없음", b)
+        self.assertIn("- AC 4개 — 리더 판정 없음", b)
 
 
 class SummaryRule(L3.Stage3Case):
@@ -304,12 +363,12 @@ class SummaryRule(L3.Stage3Case):
 
 class Vw4(unittest.TestCase):
     def test_snapshot(self):
-        got = vw4_body()
-        if os.environ.get("GLD_UPDATE_SNAPSHOT") == "1":
-            with open(VW4_SNAP, "w", encoding="utf-8") as f:
-                f.write(got)
-        with open(VW4_SNAP, encoding="utf-8") as f:
-            self.assertEqual(got, f.read())
+        for path, got in ((VW4_SNAP, vw4_body()), (VW4_LOG_SNAP, vw4_body(log=True))):
+            if os.environ.get("GLD_UPDATE_SNAPSHOT") == "1":
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(got)
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(got, f.read(), path)
 
     def test_the_inputs_are_the_real_pr_1987(self):
         """The flat body of the inputs is PR #1987's text as GitHub has it (neutralised), but for the E3 note fix of

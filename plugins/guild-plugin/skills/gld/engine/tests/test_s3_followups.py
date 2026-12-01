@@ -166,13 +166,19 @@ class Followups(S.Stage3):
         self.assertFalse({"label_names", "update_pr", "create_followup"} & set(self.gh.names()))
         self.assertEqual(len([c for c in self.comments() if "guild:done" in c]), 1)
 
-    def test_a_human_approval_uses_no_leader_disposition(self):
+    def test_f13_a_human_approval_after_an_escalate_keeps_the_leaders_follow_ups(self):
+        """1.1.6 (path audit F13, jli #256: D8–D10 announced in the PR body, never made): a human's approve after the
+        leader's escalate carries out that answer's dispositions — dropping them is a requirement lost without a
+        follow-up Issue, which no seat decided."""
         ld = self.leader({"done-gate": [S.LA("escalate", reason="needs-human-decision", recommendation={
             "answer": "approve", "step": None, "note": ""}, discoveries=[disp(D1, "followup", "A")],
             _input=inp(D1))]})
         self.assertEqual(self.run3(ld), driver.EXIT_NEEDS_HUMAN)
         self.ok(self.run3(ld, answer={"answer": "approve"}))
-        self.assertNotIn("create_followup", self.gh.names())
+        self.assertEqual(self.gh.names().count("create_followup"), 1)
+        self.assertEqual([(f["key"][:3], f["number"]) for f in self.state()["followups"]], [("D1:", 900)])
+        self.assertTrue(any("after the leader's escalate" in (l.get("note") or "") for l in self.log("warning")))
+        self.assertEqual([f["number"] for f in self.prbody.stage3[-1]["followups"]], [900], "the body says what was made")
 
     def test_an_answer_over_the_cap_creates_nothing(self):
         # the leader check refuses it (followup-over-cap); one that reaches the op anyway is a fact the
@@ -206,7 +212,7 @@ class DryRun(Followups):
     test_tf9_public_repository_nothing_of_a_security_discovery_leaves = None
     test_tf5_tf10_a_failure_stops_infra_and_resume_repeats_nothing = None
     test_nothing_to_do_is_done_with_the_completion_comment = None
-    test_a_human_approval_uses_no_leader_disposition = None
+    test_f13_a_human_approval_after_an_escalate_keeps_the_leaders_follow_ups = None
     test_an_answer_over_the_cap_creates_nothing = None
     test_the_issue_cap_holds_over_pr_reentry = None
     test_q11_a_security_duplicate_on_a_public_repository_comments_nothing = None
@@ -243,7 +249,7 @@ class TriagePending(Followups):
     test_tf9_public_repository_nothing_of_a_security_discovery_leaves = None
     test_tf5_tf10_a_failure_stops_infra_and_resume_repeats_nothing = None
     test_nothing_to_do_is_done_with_the_completion_comment = None
-    test_a_human_approval_uses_no_leader_disposition = None
+    test_f13_a_human_approval_after_an_escalate_keeps_the_leaders_follow_ups = None
     test_an_answer_over_the_cap_creates_nothing = None
     test_the_issue_cap_holds_over_pr_reentry = None
     test_q11_a_security_duplicate_on_a_public_repository_comments_nothing = None

@@ -169,6 +169,22 @@ class Body(unittest.TestCase):
         self.assertEqual(b.count("old layout helper"), 1, "discoveries are de-duplicated across attempts")
         self.assertIn("**측정용 사실 경고**: 1건", b)
 
+    def test_f6_a_flaky_plain_run_that_passed_says_so(self):
+        """1.1.6 (F6): a repository command red, then green on the same tree passes (head_flaky) — the body says it
+        passed, not "still red", and names the first run's log."""
+        proc, state, fb, results, cfg, qa, analysis = copy.deepcopy(self.args)
+        run = dict(green("lint"), exit_code=1, rerun={"exit_code": 0, "timed_out": False, "log_file": "run-rerun.log"},
+                   head_flaky=True)
+        fb["lint"] = facts("lint", 1, "run", run=run)
+        b = prbody.build(proc, state, fb, results, cfg, qa, analysis)
+        self.assertIn("불안정(flaky) 표시: `lint` 시도 1 — 실패 뒤 같은 트리 재실행에서 통과해 통과로 판정했습니다(K8-2와 같은 "
+                      "규칙). 첫 실행 로그 `run.log`", b)
+        self.assertNotIn("`lint` 시도 1 — 실패 뒤 같은 트리 재실행에서 통과했습니다. 판정은 실패 그대로", b)
+        fb["lint"] = [facts("lint", 1, "run", run={k: v for k, v in run.items() if k != "head_flaky"}),
+                      facts("lint", 2, "run", run=green("lint"))]
+        self.assertIn("`lint` 시도 1 — 실패 뒤 같은 트리 재실행에서 통과했습니다. 판정은 실패 그대로입니다(I8)",
+                      prbody.build(proc, state, fb, results, cfg, qa, analysis), "a record before 1.1.6")
+
     def test_vw4_o1_a_flaky_net_proof_is_shown_as_passed_on_its_second_run(self):
         proc, state, fb, results, cfg, qa, analysis = copy.deepcopy(self.args)
         run = dict(green("lint"), head={"exit_code": 1, "timed_out": False, "log_file": "run-head.log"},
@@ -682,9 +698,9 @@ class Stage3Body(unittest.TestCase):
         self.assertNotIn("[무시한 발견] G2", b)
         # stage 4: the grouped line is in the folded 「리더 결정」, nothing lost
         proc, state, fb, results, cfg, qa, analysis, lead = scenario3(ans)
-        s4 = prbody.build(proc, state, fb, results, cfg, qa, analysis, leader=lead, public_repo=False,
-                          stage3={"is_private": True, "dry_run": False, "followups": None},
-                          stage4={"summary": None, "stack": None})
+        s4 = prbody.work_log(proc, state, fb, results, cfg, qa, analysis, leader=lead, public_repo=False,
+                             stage3={"is_private": True, "dry_run": False, "followups": None},
+                             stage4={"summary": None, "stack": None})       # 1.1.6: the folds are the work log's
         folded = s4.split("<summary>리더 결정")[1].split("</details>")[0]
         self.assertIn("[같은 발견 — G1로 묶음 (리더)] G2 · debt", folded)
 
@@ -875,18 +891,23 @@ class Stage4Sections(unittest.TestCase):
     SUMMARY = ["lib/settings.dart adds the quiz-type row and keeps the choice across restarts.",
                "test/settings_test.dart covers the row and the restart; #12 @bob stays plain text."]
 
-    def body(self, stage4=None, stage3=True, mutate=None, summary=None):
+    def body(self, stage4=None, stage3=True, mutate=None, summary=None, fn=prbody.build):
         proc, state, fb, results, cfg, qa, analysis, lead = scenario_bug()
         if mutate:
             mutate(state, fb)
         if summary is not None:
             results["done-gate"]["summary"] = summary
-        return prbody.build(proc, state, fb, results, cfg, qa, analysis, leader=lead,
-                            stage3={"is_private": True, "dry_run": False, "followups": None} if stage3 else None, stage4=stage4)
+        return fn(proc, state, fb, results, cfg, qa, analysis, leader=lead,
+                  stage3={"is_private": True, "dry_run": False, "followups": None} if stage3 else None, stage4=stage4)
+
+    def log(self, stage4, **kw):
+        """1.1.6: the work log of the same facts (the sections the reviewer's body leaves out)."""
+        return self.body(stage4, fn=prbody.work_log, **kw)
 
     def test_snapshot(self):
-        got = self.body({"stack": self.STACK, "allowed_test_changes": ["test/settings_test.dart", "test/x.dart"],
-                         "mutations": self.RECORD}, summary=self.SUMMARY)
+        s4 = {"stack": self.STACK, "allowed_test_changes": ["test/settings_test.dart", "test/x.dart"],
+              "mutations": self.RECORD}
+        got = self.body(s4, summary=self.SUMMARY) + "\n=== work log (PR comment) ===\n\n" + self.log(s4, summary=self.SUMMARY)
         if os.environ.get("GLD_UPDATE_SNAPSHOT") == "1":
             with open(SNAP4, "w", encoding="utf-8") as f:
                 f.write(got)
@@ -900,7 +921,7 @@ class Stage4Sections(unittest.TestCase):
         empty = self.body({})
         self.assertEqual(self.body({"stack": None, "allowed_test_changes": [], "mutations": None}), empty)
         self.assertNotEqual(empty, plain)
-        self.assertTrue(empty.startswith(prbody.STAGE4_SUMMARY_HEADING))
+        self.assertTrue(empty.startswith(prbody.REVIEW_TOP_HEADING))
 
     def test_the_stack_block_comes_first_and_has_the_markers(self):
         b = self.body({"stack": self.STACK})
@@ -921,17 +942,17 @@ class Stage4Sections(unittest.TestCase):
         self.assertIn("＃101", b)
 
     def test_allowed_files_are_decisions_to_review(self):
-        review = self.body({"allowed_test_changes": ["test/none_test.dart"]}).split("**가정과 검토할 결정**")[1].split("**범위 밖 발견**")[0]
+        review = self.log({"allowed_test_changes": ["test/none_test.dart"]}).split("**가정과 검토할 결정**")[1].split("**미룬 요구**")[0]
         self.assertIn("- 사람이 허용한 기존 테스트 수정(내용만): `test/none_test.dart` — 이 PR에서 바뀌지 않았습니다", review)
         self.assertIn("`test/settings_test.dart` — 이 PR에서 바뀌었습니다",
-                      self.body({"allowed_test_changes": ["test/settings_test.dart"]}))
+                      self.log({"allowed_test_changes": ["test/settings_test.dart"]}))
 
     def test_leader_allowances_show_their_basis(self):
         """1.1.3 (jli #274): a path the LEADER allowed shows its basis, AC and reason; a human's keeps its line."""
         grants = [{"path": "test/settings_test.dart", "basis": "moved", "ac": None, "reason": "cases moved to url_test"},
                   {"path": "test/x_test.dart", "basis": "issue-requires", "ac": 2, "reason": "AC 2 drops the old API"}]
-        review = self.body({"allowed_test_changes": ["test/none_test.dart", "test/settings_test.dart", "test/x_test.dart"],
-                            "test_change_grants": grants}).split("**가정과 검토할 결정**")[1].split("**범위 밖 발견**")[0]
+        review = self.log({"allowed_test_changes": ["test/none_test.dart", "test/settings_test.dart", "test/x_test.dart"],
+                           "test_change_grants": grants}).split("**가정과 검토할 결정**")[1].split("<details>")[0]
         self.assertIn("- 사람이 허용한 기존 테스트 수정(내용만): `test/none_test.dart` — 이 PR에서 바뀌지 않았습니다", review)
         self.assertIn("- 리더가 허용한 기존 테스트 단언 삭제: `test/settings_test.dart` — 근거: 이동 — 지운 단언이 모두 다른 "
                       "테스트 파일에 있음(엔진이 커밋 게이트 규칙으로 확인); 사유: cases moved to url_test — 이 PR에서 바뀌었습니다",
@@ -941,7 +962,7 @@ class Stage4Sections(unittest.TestCase):
         self.assertNotIn("사람이 허용한 기존 테스트 수정(내용만): `test/x_test.dart`", review)
 
     def test_the_mutation_table(self):
-        sec = fold(self.body({"mutations": self.RECORD}), "뮤테이션 실행")
+        sec = fold(self.log({"mutations": self.RECORD}), "뮤테이션 실행")
         self.assertIn("대조 실행(변경 없음): 종료 코드 0", sec)
         self.assertIn("| M1 | 1, 2 | `lib/sheet.dart` | `hint: 'on' \\| x` | (없음) | killed — 테스트가 빨강, 종료 코드 1 |", sec)
         self.assertIn("refused — 실행 안 함 (`verification-path`) |", sec)
@@ -956,16 +977,16 @@ class Stage4Sections(unittest.TestCase):
         run = {"exit_code": 1, "timed_out": False, "log_file": "x"}
         rec = dict(self.RECORD, control=dict(run, again=dict(run, exit_code=0), flaky=True),
                    rows=[dict(self.RECORD["rows"][0], again=run)])
-        sec = fold(self.body({"mutations": rec}), "뮤테이션 실행")
+        sec = fold(self.log({"mutations": rec}), "뮤테이션 실행")
         self.assertIn("대조 실행(변경 없음): 종료 코드 1, 같은 트리에서 다시: 종료 코드 0 — 흔들림(빨강 뒤 녹색)", sec)
         self.assertIn("killed — 테스트가 빨강, 종료 코드 1, 다시 종료 코드 1 |", sec)
         red_twice = dict(rec, control=dict(run, again=run, flaky=False))
-        sec = self.body({"mutations": red_twice})
+        sec = self.log({"mutations": red_twice})
         self.assertIn("같은 트리에서 다시: 종료 코드 1\n", sec)
         self.assertNotIn("흔들림", sec)
 
     def test_a_bad_declaration(self):
-        sec = self.body({"mutations": dict(self.RECORD, problem="bad-file", control=None, rows=[])})
+        sec = self.log({"mutations": dict(self.RECORD, problem="bad-file", control=None, rows=[])})
         self.assertIn("- `mutations.json`을 쓸 수 없어 실행하지 않았습니다 (`bad-file`)", sec)
 
     def test_every_status_has_its_words(self):

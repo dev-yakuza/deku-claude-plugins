@@ -22,10 +22,15 @@ Rules this module owns:
 
 Events are `(event, fields)` pairs for `store.append_log(paths, event, **fields)`.
 
-Counter semantics (U4):
+Counter semantics (U4, 1.1.6):
   - `on_fail_count` counts every check-failed of the step and is never reset (not by
-    back_to, not by a later success): `max N` = at most N rewinds for the Issue. The
-    (N+1)-th check-failed stops. A human `rerun` (I10) raises the allowance by one.
+    back_to, not by a later success) — but it is judged against the counter round
+    (`new_counter_round`): `max N` = at most N rewinds per round; the (N+1)-th
+    check-failed of the round stops. A round opens at a PR-review round, at a human's
+    `rerun` / `replan` and at a leader's `replan` (a new decision, the 1.1.1 reasoning of
+    round_base): `on_fail_base` / `on_fail_extra_base` keep the step's counts at that
+    moment. A leader `rerun` after on-fail-exceeded raises the allowance by one, once per
+    step per round (grant_rerun).
   - `output_format_retries` is per run of the step: reset when the step is done or
     rewound to pending by back_to / reverify.
   - `totals.attempts` grows by one in `mark_running` (every attempt counts, retries too).
@@ -391,13 +396,13 @@ def apply(state, procedure, step_id, outcome, stage=1, now=None):
 
     if code == F.CHECK_FAILED.value:
         _set_status(s, S.FAILED.value, events, code=code, detail=outcome.detail)
-        count = s.get("on_fail_count", 0) + 1
-        s["on_fail_count"] = count
+        s["on_fail_count"] = s.get("on_fail_count", 0) + 1
+        count = on_fail_used(s)
         if p.on_fail is None:
             # §5.1: a failed step without on_fail goes up (stage 1: needs_human).
             return _stop(state, step_id, codes.StopReason.ON_FAIL_EXCEEDED.value, stage, now, events,
                          note="the step has no on_fail")
-        allowed = p.on_fail["max"] + s.get("on_fail_extra", 0)
+        allowed = on_fail_allowed(p, s)
         if count > allowed:
             return _stop(state, step_id, codes.StopReason.ON_FAIL_EXCEEDED.value, stage, now, events,
                          note=f"check-failed {count} > on_fail max {allowed}")
@@ -430,7 +435,7 @@ def engine_error(state, step_id=None, stage=1, now=None, note=None):
 def back_to(state, procedure, target, cause=None, data=None):
     """Reset `target` and every later step to pending (§4.4-1). Returns the log events.
 
-    Counters (on_fail_count, on_fail_extra) and latest_attempt are kept; the
+    Counters (on_fail_count, on_fail_extra, their round bases) and latest_attempt are kept; the
     output-format retry allowance starts again.
     """
     _aligned(state, procedure)
@@ -645,13 +650,59 @@ def to_human(state, stage, now=None, reason=None, note=None, recommendation=None
 
 
 def grant_rerun(state, step_id):
-    """I10: a human `rerun` answer adds one on_fail allowance (counter kept, recorded).
+    """I10: a leader's `rerun` answer after on-fail-exceeded adds one on_fail allowance (counter kept, recorded).
 
-    §6.3: `rerun` after on_fail exceeded is once per Issue — a second grant on any step
-    is a StateError. Returns the step's new on_fail_extra.
+    1.1.6 (F2): once per step per counter round — a second grant to the same step in the round is a
+    StateError (the leader's way on is replan, which opens a round, or escalate). A human's rerun needs no
+    grant: it opens a new round (new_counter_round). Returns the step's new on_fail_extra.
     """
     s = _sstep(state, step_id)
-    if any(x.get("on_fail_extra", 0) for x in state["steps"]):
-        raise StateError("rerun after on_fail exceeded is allowed once per Issue (§6.3)")
+    if on_fail_extra_used(s):
+        raise StateError(f"the leader's rerun after on_fail exceeded is allowed once per step and round — "
+                         f"{step_id!r} had it (replan or escalate)")
     s["on_fail_extra"] = s.get("on_fail_extra", 0) + 1
     return s["on_fail_extra"]
+
+
+RERUN_COUNTERS = ("plan_rerun", "done_rerun")
+
+
+def on_fail_used(s):
+    """1.1.6 (F2): the step's check-failed count in the current counter round."""
+    return max(s.get("on_fail_count", 0) - s.get("on_fail_base", 0), 0)
+
+
+def on_fail_extra_used(s):
+    """1.1.6 (F2): the on_fail allowance the leader granted the step in the current counter round."""
+    return max(s.get("on_fail_extra", 0) - s.get("on_fail_extra_base", 0), 0)
+
+
+def on_fail_allowed(pstep, s):
+    """The step's on_fail max in the current round (the procedure's max + this round's leader grant), or None
+    without an on_fail."""
+    return pstep.on_fail["max"] + on_fail_extra_used(s) if pstep.on_fail else None
+
+
+def counter_used(state, name):
+    """1.1.6 (F2, F23): counters.<name> (plan_rerun / done_rerun) since the counter round opened."""
+    c = state.get("counters") or {}
+    return max(c.get(name, 0) - c.get(f"{name}_base", 0), 0)
+
+
+def new_counter_round(state, reruns=True):
+    """1.1.6 (F2): a new decision opens a counter round — a PR-review round (start_pr_review), a human's `rerun` /
+    `replan` and a leader's `replan` (reruns=False: the leader's plan-gate / done-gate rerun caps keep counting,
+    else a leader replan would reopen them for itself). Every step's on_fail count and leader grant from here on
+    are judged afresh (the 1.1.1 reasoning of round_base: #2037-rolled-back went on-fail-exceeded on the first
+    failure after a rerun, the human could only replan, and the replan kept the counts → absolute limit). The
+    counts themselves are kept (status, digest, the Issue's history). Changes `state` in place."""
+    for s in state["steps"]:
+        for key, base in (("on_fail_count", "on_fail_base"), ("on_fail_extra", "on_fail_extra_base")):
+            if s.get(key, 0) or s.get(base, 0):
+                s[base] = s.get(key, 0)
+    if reruns:
+        c = state.get("counters")
+        if c:
+            for name in RERUN_COUNTERS:
+                if c.get(name, 0) or c.get(f"{name}_base", 0):
+                    c[f"{name}_base"] = c.get(name, 0)

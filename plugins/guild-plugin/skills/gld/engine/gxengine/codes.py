@@ -920,6 +920,26 @@ class Risk(_Str):
     HIGH = "high"
 
 
+class RiskKind(_Str):
+    """1.1.6 (F1): the optional `analysis.md` machine field `risk_kinds` (stage 3) — why `risk: high`. The first four
+    are a human's decision (judgment level 3: hard to reverse or a security / compatibility loss — HUMAN_RISK_KINDS);
+    the others are the leader's from stage 4 (it plans the Issue and the PR body names the risk). A `risk: high`
+    analysis without the field keeps the earlier rule (RISK_HIGH: no leader call, a human decides)."""
+    DATA_MIGRATION = "data-migration"           # a data / schema migration, a stored-format change
+    EXTERNAL_PUBLISH = "external-publish"       # a release or anything published / sent outside the repository
+    SECURITY_WEAKENING = "security-weakening"   # a check, permission, validation or secret protection made weaker
+    PUBLIC_API_BREAK = "public-api-break"       # an API or format other systems depend on changes incompatibly
+    TOUCHES_SECURITY = "touches-security"       # security / authentication code changes without weakening it
+    PERSONAL_DATA = "personal-data"             # personal data is handled, nothing published or weakened
+    PREREQUISITE_OPEN = "prerequisite-open"     # an Issue this one depends on is not finished (prerequisite: open)
+    OTHER = "other"
+
+
+HUMAN_RISK_KINDS = frozenset({RiskKind.DATA_MIGRATION.value, RiskKind.EXTERNAL_PUBLISH.value,
+                              RiskKind.SECURITY_WEAKENING.value, RiskKind.PUBLIC_API_BREAK.value})
+"""1.1.6 (F1): the risk kinds that keep RISK_HIGH (a human decides at the plan gate) from stage 4."""
+
+
 class PathRuleKind(_Str):
     """Repository-settings path rule kinds (§7.4, §7.10, §7.11)."""
     VERIFICATION = "verification"

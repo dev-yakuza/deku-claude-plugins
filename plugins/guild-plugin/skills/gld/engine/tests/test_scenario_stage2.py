@@ -63,7 +63,8 @@ SCENARIOS = {
             "test_new_comment.NewComment.test_l11_a_resume_finds_the_same_comments",
             "test_leader.Call.test_new_comment", "test_leader.AnswerRules.test_new_comment_rules",
             "test_scenario_stage2.NewCommentE2E.test_l11_real_leader_judges_a_new_collaborator_comment"],
-    "L12": ["test_leader_flow.NeedsLeader.test_l12_the_sixth_counted_situation_is_absolute_limit_without_a_call"],
+    # L12 (1.1.6 F5): the sixth counted situation of a round gets no leader call; the human keeps the situation's answers
+    "L12": ["test_leader_flow.NeedsLeader.test_l12_the_sixth_counted_situation_goes_to_a_human_without_a_call"],
     "L13": ["test_leader_flow.NeedsLeader.test_l13_rule_unfillable_and_base_red_never_call",
             "test_leader_flow.NeedsLeader.test_l13_base_red", "test_statemachine.StageTwo.test_d9_static_escalate_only"],
     "L14": ["test_leader.Call.test_no_structured_output_twice", "test_leader.Call.test_budget_reached",

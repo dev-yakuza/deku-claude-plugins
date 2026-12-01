@@ -21,6 +21,8 @@ looks like an AC but cannot be parsed is a failure (fail-closed): the parser rai
     risk_scope: human-after-merge   <- optional, stage 3 only (1.0.4 audit C): with `risk: high`, the only
                                        high-risk thing is work a person does by hand after the merge
     changes: production      <- production | tests-only | mixed | none — stage 3, optional (1.2.0 C1)
+    risk_kinds: touches-security, personal-data   <- optional, stage 3 (1.1.6 F1): why risk is high —
+                                       codes.RiskKind values, comma-separated; only with `risk: high`
     ## Acceptance criteria   <- `AC_HEADING` (English or Korean titles)
     - AC #1: …               <- consecutive ids 1..n, one top-level list item each
     ## Requirement map       <- table: | issue requirement | AC #… |
@@ -68,12 +70,14 @@ MAX_AC_ID = 9999
 MACHINE_FIELDS = ("type", "size", "risk", "split", "prerequisite")
 STAGE3_MACHINE_FIELDS = MACHINE_FIELDS + ("safety_net",)
 """Stage 3 (E3). Earlier stages do not look at `safety_net` (E36) and read it as none."""
-STAGE3_OPTIONAL_FIELDS = ("risk_scope", "changes")
+STAGE3_OPTIONAL_FIELDS = ("risk_scope", "changes", "risk_kinds")
 """Optional machine fields, stage 3 only — absent is None; earlier stages do not read them.
 1.0.4 (audit C, word_app #2039): `risk_scope: human-after-merge` says the high risk is only work a person does by
 hand after the merge; the leader seat reads it together with the analyze step's irreversible items
 (leader.risk_after_merge_only), never alone.
-1.2.0 C1: `changes` — never required, an earlier analysis has no `changes` (null)."""
+1.2.0 C1: `changes` — never required, an earlier analysis has no `changes` (null).
+1.1.6 (F1): `risk_kinds` — a list (codes.RiskKind values); absent = None (a risk-high analysis without it stays a
+human's at the plan gate, the earlier rule)."""
 RISK_SCOPE_VALUES = ("human-after-merge",)
 SPLIT_VALUES = ("none", "proposed")
 PREREQUISITE_VALUES = ("none", "met", "open")
@@ -409,7 +413,7 @@ _DEF_RE = re.compile(
     r"[ \t]*(?:(?P<delim>[:：.)\]—–-])|$)[ \t]*(?P<rest>.*)$")
 _STARTS_WITH_AC = re.compile(
     r"^[ ]{0,3}(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?[*_`]{0,2}AC(?=[ \t]*#|[ \t]*-?[ \t]*\d)")
-_FIELD_RE = re.compile(r"^[ ]{0,3}(?:[-*+][ \t]+)?[*_]{0,2}(type|size|risk_scope|risk|split|prerequisite|safety_net|changes)[*_]{0,2}[ \t]*[:：][ \t]*(.*)$",
+_FIELD_RE = re.compile(r"^[ ]{0,3}(?:[-*+][ \t]+)?[*_]{0,2}(type|size|risk_kinds|risk_scope|risk|split|prerequisite|safety_net|changes)[*_]{0,2}[ \t]*[:：][ \t]*(.*)$",
                        re.I)
 
 
@@ -440,6 +444,8 @@ def _sections(lines):
 
 def _field_value(name, raw, no):
     value = _strip_markup(raw).lower()
+    if name == "risk_kinds":
+        return _risk_kinds_value(value, raw, no)
     # a safety_net / risk_scope / changes value has a hyphen of its own (with-refactor, human-after-merge, tests-only)
     end = r"[\s,;:(（—–]+" if name in ("safety_net", "risk_scope", "changes") else r"[\s,;:(（—–-]+"
     first = re.split(end, value, maxsplit=1)[0] if value else ""
@@ -456,6 +462,18 @@ def _field_value(name, raw, no):
     if first not in allowed:
         raise AcError(f"`{name}:` must be one of {', '.join(allowed)} (got {raw.strip()!r})", no, raw)
     return first
+
+
+def _risk_kinds_value(value, raw, no):
+    """1.1.6 (F1): `risk_kinds:` — codes.RiskKind values separated by commas (or spaces), each once, in the order
+    written. Any other word is an error (fail-closed: a misspelt human kind must not read as the leader's)."""
+    kinds = [k for k in re.split(r"[\s,;]+", value) if k]
+    allowed = codes.RiskKind.values()
+    bad = [k for k in kinds if k not in allowed]
+    if not kinds or bad:
+        raise AcError(f"`risk_kinds:` lists values of {', '.join(allowed)}, separated by commas "
+                      f"(got {raw.strip()!r})", no, raw)
+    return list(dict.fromkeys(kinds))
 
 
 def machine_field(text, name):
@@ -641,7 +659,7 @@ def parse_analysis(text, stage=2):
     """{"acs": [ids], "ac_text": {id: text}, "type": AnalysisType, "size": Size, "risk": Risk,
     "split": bool, "prerequisite_open": bool, "requirement_map": [(requirement, [ac ids])],
     "assumptions": [text], "safety_net": SafetyNet (stage < 3: always none), "changes": Changes or None (absent;
-    stage < 3: always None — 1.2.0 C1),
+    stage < 3: always None — 1.2.0 C1), "risk_kinds": [RiskKind] or None (absent; stage < 3: None — 1.1.6 F1),
     "deferred": [{"row", "text"}] (the `## 미룬 요구` section, E30), "deferred_map": [{"row", "text",
     "acs"}] (requirement-map rows with a deferred tag, left out of requirement_map) — both empty
     before stage 3}. Raises AcError."""
@@ -669,6 +687,7 @@ def parse_analysis(text, stage=2):
         "safety_net": fields.get("safety_net", codes.SafetyNet.NONE.value),
         "risk_scope": fields.get("risk_scope"),
         "changes": fields.get("changes"),
+        "risk_kinds": fields.get("risk_kinds"),
         "deferred": deferred,
         "deferred_map": deferred_map,
     }
@@ -689,8 +708,9 @@ def _deferred_problems(analysis, deferred):
 
 
 TYPE_WITHOUT_TEMPLATE_HINT = (
-    "use type: feature for a change the Issue asks for (documents, configuration, tooling and dependency updates "
-    "included), or type: refactor when the change keeps every behaviour and the existing tests as they are")
+    "use type: feature for a change the Issue asks for (documents, configuration, CI, tooling and dependency updates "
+    "included), or type: refactor when the change reshapes code and keeps every behaviour and the existing tests, "
+    "goldens and test / CI configuration as they are")
 """1.0.4 (jli #233): what an analysis of type docs / chore (codes.TYPE_TEMPLATES: no template) is told to write
 instead, from stage 3."""
 
@@ -712,6 +732,8 @@ def check_analysis(analysis, stage=2, deferred=(), need_template=True):
     problems = []
     if stage >= 3:
         problems += _deferred_problems(analysis, deferred)
+    if stage >= 3 and analysis.get("risk_kinds") and analysis["risk"] != codes.Risk.HIGH.value:
+        problems.append("risk_kinds says why the risk is high — it goes only with risk: high (leave it out for low)")
     if stage >= 3 and analysis["safety_net"] != codes.SafetyNet.NONE.value \
             and analysis["type"] != codes.AnalysisType.REFACTOR.value:
         problems.append(f"safety_net: {analysis['safety_net']} needs type: refactor (type is {analysis['type']})")

@@ -188,20 +188,58 @@ class OnFail(Base):
         self.assertEqual(d.stop, ("needs_human", "on-fail-exceeded"))
         self.assertEqual(self.state["stop"]["note"], "the step has no on_fail")
 
-    def test_rerun_grant_once_per_issue(self):
+    def test_rerun_grant_once_per_step_and_round(self):
         for _ in range(4):
             d = self.fail_test()
         self.assertEqual(d.action, "stop")
         self.assertEqual(SM.grant_rerun(self.state, "test"), 1)
         with self.assertRaises(SM.StateError):
-            SM.grant_rerun(self.state, "review")
-        # The human's rerun (§6.3 "one more try"): U13 clears the stop and rewinds. The
+            SM.grant_rerun(self.state, "test")           # 1.1.6 (F2): once per step and round
+        self.assertEqual(SM.grant_rerun(self.state, "review"), 1)   # another step may have its own
+        # The leader's rerun (§6.3 "one more try"): U13 clears the stop and rewinds. The
         # allowance covers the failure that stopped us; the next check-failed stops again.
         self.state["stop"] = None
         self.events += SM.back_to(self.state, self.proc, "developer")
         d = self.fail_test()
         self.assertEqual(d.stop, ("needs_human", "on-fail-exceeded"))
         self.assertEqual(self.state["stop"]["note"], "check-failed 5 > on_fail max 4")
+
+    def test_f2_a_new_counter_round_judges_on_fail_afresh(self):
+        # #2037-rolled-back: after a rerun / replan / review round the first failure stopped again at once
+        for _ in range(4):
+            self.fail_test()
+        SM.grant_rerun(self.state, "test")
+        self.state["stop"] = None
+        SM.new_counter_round(self.state)
+        t = self.st("test")
+        self.assertEqual((t["on_fail_count"], t["on_fail_base"], t["on_fail_extra_base"]), (4, 4, 1))
+        self.assertEqual((SM.on_fail_used(t), SM.on_fail_extra_used(t)), (0, 0))
+        self.assertEqual(SM.on_fail_allowed(self.proc.step("test"), t), 3)
+        self.events += SM.back_to(self.state, self.proc, "developer")
+        for i in range(3):
+            self.assertEqual(self.fail_test().action, "back-to", i)
+        d = self.fail_test()
+        self.assertEqual(d.stop, ("needs_human", "on-fail-exceeded"))
+        self.assertEqual(self.state["stop"]["note"], "check-failed 4 > on_fail max 3")
+        self.assertEqual(self.st("test")["on_fail_count"], 8)              # the Issue's count is kept
+        self.assertEqual(SM.grant_rerun(self.state, "test"), 2)            # the leader's grant is per round
+
+    def test_f2_counter_round_rerun_caps(self):
+        self.state["counters"] = {"done_rerun": 2, "plan_rerun": 1}
+        self.assertEqual(SM.counter_used(self.state, "done_rerun"), 2)
+        SM.new_counter_round(self.state, reruns=False)                    # a leader replan keeps its caps
+        self.assertEqual(SM.counter_used(self.state, "done_rerun"), 2)
+        SM.new_counter_round(self.state)
+        self.assertEqual(self.state["counters"], {"done_rerun": 2, "plan_rerun": 1, "done_rerun_base": 2,
+                                                  "plan_rerun_base": 1})
+        self.assertEqual((SM.counter_used(self.state, "done_rerun"), SM.counter_used(self.state, "plan_rerun")), (0, 0))
+        self.state["counters"]["done_rerun"] = 3
+        self.assertEqual(SM.counter_used(self.state, "done_rerun"), 1)
+
+    def test_f2_a_replaced_step_entry_starts_at_zero(self):
+        # replace_template_steps makes a new entry (no counts, no base): never a negative or stale count
+        s = {"id": "x", "status": "pending", "latest_attempt": 3}
+        self.assertEqual((SM.on_fail_used(s), SM.on_fail_extra_used(s)), (0, 0))
 
     def test_r8_i3_explicit_owner(self):
         self.run_until("review")

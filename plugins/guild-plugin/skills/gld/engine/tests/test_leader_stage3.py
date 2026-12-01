@@ -150,12 +150,12 @@ def pg(plan=None, **over):
 class PlanNarrowing(unittest.TestCase):
     """The plan-gate row of stage 3: type × safety_net × usable templates (E2)."""
 
-    def allowed(self, type="bug", net="none", templates=ALL_TEMPLATES, origin=None, irreversible=None, **an):
+    def allowed(self, type="bug", net="none", templates=ALL_TEMPLATES, origin=None, irreversible=None, stage=3, **an):
         proc, state, kw = TL._cell(SR.PLAN_GATE.value, "base")
         if irreversible is not None:
             state = dict(state, irreversible=irreversible)
         kw["analysis"] = dict(kw["analysis"], type=type, safety_net=net, **an)
-        return leader.allowed_answers(SR.PLAN_GATE.value, state, proc, "plan", stage=3, templates=templates,
+        return leader.allowed_answers(SR.PLAN_GATE.value, state, proc, "plan", stage=stage, templates=templates,
                                       origin_template=origin, models=MODELS, efforts=EFFORTS, **kw)
 
     def names(self, type, net, **kw):
@@ -261,6 +261,32 @@ class PlanNarrowing(unittest.TestCase):
         kw["analysis"] = dict(kw["analysis"], type="feature", risk="high", risk_scope="human-after-merge")
         al2 = leader.allowed_answers(SR.PLAN_GATE.value, dict(state, irreversible=ok), proc, "plan", **kw)
         self.assertTrue(al2.escalate_only)
+
+    def test_f1_risk_high_without_a_human_kind_is_the_leaders_from_stage_4(self):
+        """1.1.6 (F1): risk high was the plan-gate's first human stop (13 of 13 answered plan / rerun analyze). From
+        stage 4 a `risk_kinds` with none of codes.HUMAN_RISK_KINDS lifts RISK_HIGH; a human kind, no risk_kinds or
+        stage 3 keep it (escalate only, no leader call)."""
+        for kinds in (["touches-security"], ["personal-data", "other"], ["prerequisite-open"]):
+            with self.subTest(kinds=kinds):
+                al = self.allowed("bug", risk="high", risk_kinds=kinds, stage=4)
+                self.assertFalse(al.escalate_only)
+                self.assertNotIn("risk-high", [r for r, _ in al.narrowed])
+                self.assertTrue(leader.risk_is_leaders({"risk": "high", "risk_kinds": kinds}))
+        al = self.allowed("bug", risk="high", risk_kinds=["touches-security"], stage=4)
+        self.assertIn("plan", al.answers)
+        # an open prerequisite still takes plan away — the leader reruns analyze or escalates, no D9
+        al = self.allowed("bug", risk="high", risk_kinds=["prerequisite-open"], prerequisite_open=True, stage=4)
+        self.assertEqual(al.answers, ["rerun", "close-as-decided", "escalate"])
+        self.assertEqual(al.narrowed, [("prerequisite-open", ("plan",))])
+        for why, kinds, stage in (("a human kind", ["touches-security", "data-migration"], 4),
+                                  ("publishing", ["external-publish"], 4), ("weakening", ["security-weakening"], 4),
+                                  ("an API break", ["public-api-break"], 4), ("no field", None, 4),
+                                  ("an empty list", [], 4), ("stage 3", ["touches-security"], 3)):
+            with self.subTest(why=why):
+                al = self.allowed("bug", risk="high", risk_kinds=kinds, stage=stage)
+                self.assertTrue(al.escalate_only, why)
+                self.assertIn(("risk-high", ("plan", "rerun", "close-as-decided")), al.narrowed)
+        self.assertFalse(leader.risk_is_leaders({"risk": "low", "risk_kinds": ["other"]}))
 
     def test_the_d9_note_says_why(self):
         """1.0.4 (audit C): a human sent a D9 plan-gate sees the narrowing rules, not only "only escalate is left"."""
@@ -371,8 +397,11 @@ class PlanGate(Stage3Case):
         allow = [{"path": "test/a_test.ts", "basis": "issue-requires", "ac": 1, "reason": "AC 1 deletes them"}]
         self.assertEqual(self.check(r, TL.pg(plan=plan)), [F.TEST_CHANGES_INVALID.value])
         self.assertEqual(self.check(r, TL.pg(plan=plan, allow_test_changes=allow)), [])
+        # 1.1.6 (F9): before any developer step ran only issue-requires is offered — moved is not in the schema
         self.assertEqual(self.check(r, TL.pg(plan=plan, allow_test_changes=[dict(allow[0], basis="moved", ac=None)])),
-                         [], "moved is the engine's to verify when the answer is applied")
+                         [F.ANSWER_SCHEMA.value], "moved could not hold yet: nothing is removed")
+        self.assertEqual(self.check(r, TL.pg(plan=plan, allow_test_changes=[dict(allow[0], ac=9)])),
+                         [F.TEST_CHANGES_INVALID.value], "an AC the analysis does not have")
         self.assertEqual(self.check(r, TL.pg(answer="rerun", reason="analysis-gap", step="analyze", plan=None)), [])
         # not tests-only, or a template that freezes nothing: no allowance needed
         self.assertEqual(self.check(plan_request(w, templates=copy.deepcopy(ALL_TEMPLATES), stage=4), TL.pg(plan=plan)),
@@ -965,7 +994,10 @@ class RerunSession(Stage3Case):
         p = self.schema_of(stopped_request(w))["properties"]
         self.assertEqual(p["session"]["properties"]["model"]["enum"], MODELS)
         self.assertEqual(p["session"]["properties"]["effort"]["enum"], EFFORTS)
-        w.set("test", "failed", on_fail_extra=1)         # the rerun is used: nothing to give a session to
+        w.set("test", "failed", on_fail_extra=1)         # another step's grant: this step's rerun is still there
+        p = self.schema_of(stopped_request(w, situation=SR.ON_FAIL_EXCEEDED.value))["properties"]
+        self.assertIn("session", p)                       # 1.1.6 (F2): once per step and round
+        w.set("implement", "failed", on_fail_extra=1)    # the rerun is used: nothing to give a session to
         p = self.schema_of(stopped_request(w, situation=SR.ON_FAIL_EXCEEDED.value))["properties"]
         self.assertNotIn("session", p)
 
@@ -1028,6 +1060,43 @@ class TestChanges(Stage3Case):
             schema_name = codes.STAGE3_LEADER_ANSWER_SCHEMAS[sit]
             self.assertIn("{test_change_bases}", str(leader.schema.load_schema(schema_name)), schema_name)
         self.assertEqual(leader._test_change_bases(3, SR.BLOCKED.value), [])
+
+    def test_f9_a_first_plan_gate_offers_issue_requires_only(self):
+        """1.1.6 (F9): before any developer step ran nothing is removed — a `moved` entry would always be refused
+        when applied, and that refusal cost a human stop."""
+        PG = SR.PLAN_GATE.value
+        for state, want in (({"developer_started": False}, ["issue-requires"]), ({}, ["issue-requires"]),
+                            (None, ["issue-requires"]), ({"developer_started": True}, ["moved", "issue-requires"])):
+            with self.subTest(state=state):
+                self.assertEqual(leader._test_change_bases(4, PG, state), want)
+        for sit in (SR.DONE_GATE.value, SR.BLOCKED.value, SR.ON_FAIL_EXCEEDED.value):
+            self.assertEqual(leader._test_change_bases(4, sit, {"developer_started": False}), ["moved", "issue-requires"])
+
+    def test_f9_an_ac_the_input_does_not_show_is_a_format_error(self):
+        F = codes.LeaderFormatReason
+        item = dict(MOVED, basis="issue-requires", ac=7, reason="AC 7")
+        for inp, want in (({"stopped": {"acs": [1, 2]}}, [F.TEST_CHANGES_INVALID.value]),
+                          ({"plan_gate": {"acs": [1, 7]}}, []), ({"done_gate": {"acs": [7]}}, []),
+                          ({"stopped": {}}, []), (None, [])):
+            with self.subTest(inp=inp):
+                got = leader._test_change_rules({"answer": "rerun", "allow_test_changes": [item]}, inp)
+                self.assertEqual([c for c, _ in got], want)
+        got = leader._test_change_rules({"answer": "rerun", "allow_test_changes": [item]}, {"stopped": {"acs": [1, 2]}})
+        self.assertIn("#7 is not in the analysis (its ids: #1, #2)", got[0][1])
+
+    def test_f9_the_engine_refusal_goes_back_to_the_session_once(self):
+        """1.1.6 (F9): request.test_change_check (the driver's dry run of testchange.apply) turns a refused
+        allow_test_changes into a test-changes-invalid format retry instead of a human stop."""
+        w = stopped_world(self.tmp)
+        r = stopped_request(w, situation=SR.ON_FAIL_EXCEEDED.value, stage=4)
+        self.assertIsNone(leader._engine_test_change_problem(r, {"allow_test_changes": [MOVED]}))
+        r.test_change_check = lambda value: "x.test.ts: no assertion line of it was removed"
+        self.assertIn("refused by the engine: x.test.ts", leader._engine_test_change_problem(
+            r, {"allow_test_changes": [MOVED]}))
+        self.assertIsNone(leader._engine_test_change_problem(r, {"allow_test_changes": None}))
+        r.test_change_check = lambda value: None
+        self.assertIsNone(leader._engine_test_change_problem(r, {"allow_test_changes": [MOVED]}))
+        self.assertIn("test_change_check", leader._REQUEST_FIELDS)
 
     def test_rules(self):
         w = stopped_world(self.tmp)
@@ -1124,6 +1193,28 @@ class TestMoves(unittest.TestCase):
                 self.assertEqual((got, calls), ([], []), "the gate is not asked")
         got, calls = self.moves({"safety-net-proof": (4, net)}, removed_only=lambda ctx, p, head: False, removals={})
         self.assertEqual((got, calls), ([], []), "a file that gained lines is no move")
+
+    def test_f4_allowed_is_what_that_check_excuses(self):
+        """1.1.6 (F4): `allowed` was "some allowance names the path" — net-scope / no-production-change take only one
+        removal_allowances still holds (a leader `moved` whose lines are no longer all copied does not)."""
+        net = self.failed("net-scope", {"evidence": {"scope": {"outside": [self.OLD]}}})
+        frozen = self.failed("verification-changed", {"paths_check": {"violations": [
+            {"path": self.OLD, "change": "modified", "from": None}]}})
+        r, steps, read = self.request({"safety-net-proof": (4, net)})
+        r.state = {"allowed_test_changes": [{"path": self.OLD, "at": "t", "note_sha256": "e" * 64, "by": "leader",
+                                             "basis": "moved", "ac": None, "reason": "moved"}]}
+        for facts, want in (({"safety-net-proof": (4, net)}, False), ({"verification-frozen": (2, frozen)}, True)):
+            r, steps, read = self.request(facts)
+            r.state = {"allowed_test_changes": [{"path": self.OLD, "at": "t", "note_sha256": "e" * 64, "by": "leader",
+                                                 "basis": "moved", "ac": None, "reason": "moved"}]}
+            with self.subTest(facts=list(facts)), \
+                    mock.patch.object(leader, "_state_steps", return_value=steps), \
+                    mock.patch.object(leader, "_read_facts", side_effect=read), \
+                    mock.patch.object(leader.gitops, "head", return_value="b" * 40), \
+                    mock.patch.object(leader.gitops, "removed_only", return_value=True), \
+                    mock.patch.object(leader.testchange, "test_removals",
+                                      return_value={self.OLD: {"removed": 3, "unmoved": 1}}):
+                self.assertEqual(leader._test_moves(r)[0]["allowed"], want)
 
     def test_in_the_stopped_section_from_stage_4_only(self):
         row = {"path": self.OLD, "step": "safety-net-proof", "detail": "net-scope", "removed": 3, "unmoved": 0,

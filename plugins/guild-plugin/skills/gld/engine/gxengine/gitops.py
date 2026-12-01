@@ -514,6 +514,13 @@ def _name_status(ctx, *args):
     return out
 
 
+def name_status(ctx, base_sha, head_sha):
+    """1.1.6: [(change, path, from)] of base_sha..head_sha (`diff --name-status -M`, the committed change only)."""
+    _need_sha(base_sha, "base_sha")
+    _need_sha(head_sha, "head_sha")
+    return _name_status(ctx, base_sha, head_sha)
+
+
 def changed_files(ctx, head_sha):
     """facts.json `changed_files`: merge-base..HEAD (renames: both paths) + worktree + untracked."""
     mb = merge_base(ctx, head_sha)
@@ -562,6 +569,15 @@ def _messages(ctx, old_sha, new_sha):
 def commit_messages(ctx, head_sha):
     """[(sha, full message)] of merge-base..HEAD, oldest first — the close-keyword input (S10)."""
     return _messages(ctx, merge_base(ctx, head_sha), head_sha)
+
+
+def is_ignored(ctx, path):
+    """1.1.6 (F8): True when the file at `path` (relative, existing) in the Issue worktree is one git ignores — not
+    tracked, so the engine may write it without making the tree dirty. Asked of `git status --ignored` (check-ignore
+    refuses the pinned literal pathspecs)."""
+    _need_relpath(path)
+    out = _run(ctx, ("status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--", path)).stdout
+    return any(e[:3] == b"!! " for e in out.split(b"\0") if e)
 
 
 def is_forward(ctx, old_sha, new_sha):
@@ -642,16 +658,27 @@ def is_regular_mode(mode):
     return mode in _REGULAR_MODES
 
 
+IMPORT_LINE_RE = re.compile(rb"^\s*(?:import\b|from\s+[\w.]+\s+import\b|export\b[^\n]*\bfrom\b|export\s+['\"])")
+"""1.1.6 (F10): a module import / re-export line (JS / TS `import …`, `export … from`, Dart `import '…'` /
+`export '…'`, Python `import …` / `from x import …`) — no assertion, no behaviour of a test."""
+
+
 def removed_only(ctx, path, head_sha):
     """1.1.4 (jli #274; the runner's safety-net path checks, the leader's stopped.test_moves): True when `head_sha`
-    holds `path` at the same path and mode as the recorded base, a regular file, and its lines are the base's lines
-    with at least one taken out and none added or changed (HEAD's lines are a proper subsequence of the base's).
-    Deleted, renamed, another type or mode, or any added line → False."""
+    holds `path` at the same path and mode as the recorded base, a regular file that changed, and apart from import
+    lines its lines are the base's with some taken out and none added or changed (HEAD's other lines are a
+    subsequence of the base's). 1.1.6 (F10): an import line may change, go or come (`import { t, withBase }` →
+    `import { t }` when the removed tests took the last use of withBase — the commit gate and verification-frozen
+    took that edit, this check alone refused it). Deleted, renamed, another type or mode, any other added or changed
+    line → False."""
     b, h = blob(ctx, ctx.base_sha, path), blob(ctx, head_sha, path)
     if b is None or h is None or b[2] is None or h[2] is None or b[0] != h[0] or not is_regular_mode(h[0]):
         return False
-    base_lines, head_lines = b[2].splitlines(), h[2].splitlines()
-    if len(head_lines) >= len(base_lines):
+    if b[2] == h[2]:
+        return False
+    base_lines = [x for x in b[2].splitlines() if not IMPORT_LINE_RE.match(x)]
+    head_lines = [x for x in h[2].splitlines() if not IMPORT_LINE_RE.match(x)]
+    if len(head_lines) > len(base_lines):
         return False
     it = iter(base_lines)
     return all(any(line == x for x in it) for line in head_lines)

@@ -38,7 +38,10 @@ P3-B decisions (stage 1, fail-closed — the report lists them as interpretation
     not `setup` itself (a fresh tree has no dependencies), then the command. A red setup
     there makes the base red. The temporary tree is removed afterwards.
   * outcome precedence (outcome_of): base red → stop base-red · run-dirty-tree ·
-    run-timeout · run-nonzero · done. A flaky mark never changes the outcome.
+    run-timeout · run-nonzero · done. 1.1.6 (path audit F6, word_app #2016 / #2070): a repository command that was
+    red, then green on the same tree passes (`head_flaky`, like safety-net-proof's K8-2 — VW4 O1) and the PR lists
+    it — unless its log names a test file the Issue added or changed (coordinator decision: that test may be the
+    Issue's own flaky test; run.flaky_issue_tests, red); a red rerun goes to the base, which is run twice when red (K8-2): base-red only when both base runs are red.
   * verify-gate: the temp tree and its TMPDIR live inside the run tmp; the srt boundary is
     the developer's with `worktree` = the temp tree (the Issue worktree becomes an "other
     worktree": its secrets stay read-denied) and allowWrite narrowed to the temp tree, its
@@ -606,6 +609,11 @@ def outcome_of(run, end_tree, head_moved=False):
         return _outcome("needs_human", stop=codes.StopReason.BASE_RED.value)
     if head_moved or not end_tree.get("clean", False):
         return _outcome("failed", cf, codes.CheckFailedReason.RUN_DIRTY_TREE.value)
+    if run.get("head_flaky") is True and run.get("rerun") is not None and not is_red(run["rerun"]):
+        # 1.1.6 (F6): red, then green on the same tree — passed (the repro check, when there is one, still decides)
+        if run.get("repro_check") is not None and is_red(run["repro_check"]):
+            return _outcome("failed", cf, codes.CheckFailedReason.REPRO_NOT_GREEN.value)
+        return _outcome("done")
     if run.get("timed_out"):
         return _outcome("failed", cf, codes.CheckFailedReason.RUN_TIMEOUT.value)
     if run.get("exit_code") != 0:
@@ -729,13 +737,6 @@ def _tree_setup(cfg, raw, step_id, attempt, issue, tpaths, attempt_dir, base_env
         return None
     return _tree_command(cfg, raw, step_id, attempt, issue, tpaths, SETUP_COMMAND, attempt_dir, base_env, srt_bin,
                          log_name=log_name, srt_name=srt_name, label=label, heavy=heavy)
-
-
-def _base_run(ctx, cfg, raw, step_id, attempt, issue, paths, name, attempt_dir, base_env, srt_bin,
-              prepare_tree, notes, heavy=None):
-    """I8: the command once on a fresh worktree of the recorded base SHA. → RunResult."""
-    return _base_runs(ctx, cfg, raw, step_id, attempt, issue, paths, name, attempt_dir, base_env, srt_bin,
-                      prepare_tree, notes, twice=False, heavy=heavy)[0]
 
 
 def _base_runs(ctx, cfg, raw, step_id, attempt, issue, paths, name, attempt_dir, base_env, srt_bin,
@@ -930,16 +931,41 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
         rerun = run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_RERUN, label="rerun",
                           heavy_lock=heavy)
         run["rerun"] = rerun.to_facts()
-        if rerun.green:
-            notes.append(f"flaky: `{st.name}` was red, then green once on the same tree (I8) — still red")
-        base = _base_run(ctx, cfg, raw, st.id, attempt, issue, paths, st.name, attempt_dir, base_env, srt_bin,
-                         prepare_tree, notes, heavy)
-        run["base_run"] = base.to_facts()
-        if not base.green:
-            notes.append(f"base red: `{st.name}` is red on the recorded base {ctx.base_sha[:12]} too (I8)")
+        own, named = _issue_tests_named(ctx, cfg, start_head, main.log_file) if rerun.green else (None, None)
+        if rerun.green and own == []:
+            # 1.1.6 (F6): one failure of a test the Issue did not touch is not red — the same rule as an evidence
+            # run's (K8-2, VW4 O1)
+            run["head_flaky"] = True
+            notes.append(f"flaky: `{st.name}` was red, then green on the same tree — passed (1.1.6, K8-2); the pull "
+                         "request lists it")
+        else:
+            if rerun.green:
+                # coordinator decision (1.1.6): a test this Issue added or changed that is red, then green may be one
+                # the Issue made flaky — it stays red (own is None: the branch's tests could not be read, fail-closed)
+                # coordinator decision 2 (1.1.6): a failure the log does not attribute (it names none of the Issue's
+                # test files) is red too while the Issue touched any test file — only an Issue that touched no test
+                # file passes an unattributable red-then-green
+                run["flaky_issue_tests"] = list(named or own or [])
+                if named:
+                    what = f"the failure names a test file this Issue added or changed ({', '.join(named[:10])})"
+                elif own:
+                    what = ("the failure names none of this Issue's test files, and the Issue added or changed test "
+                            f"files ({', '.join(own[:10])})")
+                else:
+                    what = "the branch or the run log could not be read"
+                notes.append(f"flaky: `{st.name}` was red, then green on the same tree, but {what} — still red: the "
+                             "Issue's own test may be flaky")
+            base, again = _base_runs(ctx, cfg, raw, st.id, attempt, issue, paths, st.name, attempt_dir, base_env,
+                                     srt_bin, prepare_tree, notes, twice=True, heavy=heavy)
+            run["base_run"] = base.to_facts()
+            run["base_rerun"] = again.to_facts() if again is not None else None
+            if is_base_red(run):
+                notes.append(f"base red: `{st.name}` is red on the recorded base {ctx.base_sha[:12]} too"
+                             + (" — twice" if again is not None else "") + " (I8, K8-2)")
         end_tree, end_head = _tree(ctx), _head(ctx)
         moved = end_head != start_head
-    if repro_check is not None and st.name == TEST_COMMAND and not entry["plugin"] and main.green \
+    passed = main.green or run.get("head_flaky") is True
+    if repro_check is not None and st.name == TEST_COMMAND and not entry["plugin"] and passed \
             and end_tree["clean"] and not moved:
         run["repro_check"] = _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, timeout_s,
                                           heavy, repro_check, notes)
@@ -953,6 +979,45 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
         run["queue_wait_s"] = round(heavy.waited, 3)
     return StepRun(run, outcome_of(run, end_tree, moved), end_tree, start_head, end_head, main.duration_s,
                    control_files=control, notes=notes)
+
+
+TEST_FILE_RE = re.compile(r"(^|/)(test|tests|__tests__|spec|e2e|cypress|integration_test)/|_test\.|\.test\.|"
+                          r"\.spec\.|\.cy\.|(^|/)test_[^/]*\.py$|[A-Za-z0-9]Tests?\.(cs|swift|java|kt)$")
+"""1.1.6: what counts as a test file for the flaky rule when the repository settings name none (the commit gate's
+shape of a test path)."""
+LOG_SCAN_BYTES = 4 * 1024 * 1024
+
+
+def _issue_tests_named(ctx, cfg, head_sha, log_file):
+    """1.1.6 (coordinator decisions): (the test files this Issue added or changed — recorded base..`head_sha`: added,
+    modified, renamed —, those of them the red run's log names by path or file name). ([], []) = the Issue touched no
+    test file: a red-then-green run passes; any test file touched = red, whether the log names one or none (an
+    unattributable failure); (None, None) = the branch or the log could not be read (fail-closed: red). A test file is
+    one under a `verification` rule of category test or a `test-code` rule, or (no such rule matches) TEST_FILE_RE."""
+    rc = _repo_config(cfg)
+    try:
+        changes = gitops.name_status(ctx, ctx.base_sha, head_sha)
+    except gitops.UnsafePath:
+        raise
+    except (gitops.GitError, ValueError):
+        return None, None
+
+    def is_test(path):
+        if rc.verification_category(path) == codes.VerificationCategory.TEST.value \
+                or rc.matches(codes.PathRuleKind.TEST_CODE.value, path):
+            return True
+        return bool(TEST_FILE_RE.search(path))
+    tests = sorted({p for change, p, _ in changes if change in ("added", "modified", "renamed") and is_test(p)})
+    if not tests:
+        return [], []
+    try:
+        with open(log_file, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - LOG_SCAN_BYTES))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None, None
+    return tests, [p for p in tests if p in text or os.path.basename(p) in text]
 
 
 def _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, timeout_s, heavy, spec, notes):

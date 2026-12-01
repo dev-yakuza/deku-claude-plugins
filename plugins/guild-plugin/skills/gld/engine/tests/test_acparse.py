@@ -8,7 +8,7 @@ import re
 import tempfile
 import unittest
 
-from gxengine import acparse
+from gxengine import acparse, codes
 from gxengine.acparse import AcError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -111,6 +111,41 @@ class RiskScope(unittest.TestCase):
         self.assertEqual(acparse.machine_field(analysis("- AC #1: a", {"risk_scope": "human-after-merge"}), "risk_scope"),
                          "human-after-merge")
         self.assertNotIn("risk_scope", acparse.machine_fields(3), "optional: never a missing field")
+
+
+class RiskKinds(unittest.TestCase):
+    """1.1.6 (F1): the optional stage-3 machine field `risk_kinds` — a list, absent None, any unknown word fails."""
+
+    def parse(self, value, risk="high", stage=3):
+        fields = {"risk": risk, "safety_net": "none"}
+        if value is not None:
+            fields["risk_kinds"] = value
+        return acparse.parse_analysis(analysis("- AC #1: a", fields), stage=stage)
+
+    def test_values(self):
+        self.assertIsNone(self.parse(None)["risk_kinds"])
+        for written, want in (("touches-security", ["touches-security"]),
+                              ("touches-security, personal-data", ["touches-security", "personal-data"]),
+                              ("`data-migration`,external-publish", ["data-migration", "external-publish"]),
+                              ("other other", ["other"]), ("PREREQUISITE-OPEN", ["prerequisite-open"])):
+            with self.subTest(written=written):
+                a = self.parse(written)
+                self.assertEqual(a["risk_kinds"], want)
+                self.assertEqual((a["risk"], a["risk_scope"]), ("high", None), "risk_kinds is not read as risk")
+        for bad in ("", "touches-auth", "security", "data-migration, weird", "high"):
+            with self.subTest(bad=bad), self.assertRaises(AcError):
+                self.parse(bad)
+
+    def test_only_with_risk_high_and_not_before_stage_3(self):
+        self.assertEqual(acparse.check_analysis(self.parse("touches-security"), stage=3), [])
+        self.assertEqual(len(acparse.check_analysis(self.parse("touches-security", risk="low"), stage=3)), 1)
+        self.assertIsNone(self.parse("nonsense", stage=2)["risk_kinds"])
+        self.assertEqual(acparse.machine_field(analysis("- AC #1: a", {"risk_kinds": "other, personal-data"}),
+                                               "risk_kinds"), ["other", "personal-data"])
+        self.assertNotIn("risk_kinds", acparse.machine_fields(3), "optional: never a missing field")
+        self.assertEqual(codes.HUMAN_RISK_KINDS, {"data-migration", "external-publish", "security-weakening",
+                                                  "public-api-break"})
+        self.assertTrue(codes.HUMAN_RISK_KINDS < set(codes.RiskKind.values()))
 
 
 class Changes(unittest.TestCase):

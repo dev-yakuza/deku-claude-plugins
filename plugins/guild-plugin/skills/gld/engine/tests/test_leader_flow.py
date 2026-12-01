@@ -151,11 +151,12 @@ class NeedsLeader(Stage2):
         st = self.w.state()
         test = next(s for s in st["steps"] if s["id"] == "test")
         self.assertEqual(test["on_fail_extra"], 1)                    # the one granted rerun
-        # the second on-fail-exceeded: a rerun answer cannot be applied (once per Issue) → leader failed
+        # the second on-fail-exceeded: a rerun answer cannot be applied (once per step and round) → leader failed
         self.assertEqual(st["stop"]["reason"], "on-fail-exceeded")
         self.assertEqual(st["stop"]["leader_failed"], {"code": "output-format", "detail": None})
         self.assertEqual(st["totals"]["leader_calls"], 2)
-        self.assertEqual(lifecycle.pending_question(st, stage=2)["allowed_answers"], ["replan", "escalate"])
+        # 1.1.6 (F2): the human's rerun is not once per Issue (it opens a new counter round)
+        self.assertEqual(lifecycle.pending_question(st, stage=2)["allowed_answers"], ["rerun", "replan", "escalate"])
         # Q4 × P5: the leader's failure summary of a red run carries the run.log tail too
         req = [c for c in ld.calls if c["situation"] == "on-fail-exceeded"][0]["request"]
         self.assertIn("fake run test rc=1", req.failure_summary)
@@ -216,15 +217,23 @@ class NeedsLeader(Stage2):
         self.assertEqual(self.run2(ld, results=res), driver.EXIT_OK, self.w.out.getvalue())
         self.assertEqual([c["situation"] for c in ld.calls].count("session-limit"), 1)
 
-    def test_l12_the_sixth_counted_situation_is_absolute_limit_without_a_call(self):
+    def test_l12_the_sixth_counted_situation_goes_to_a_human_without_a_call(self):
         res = W.FakeResults({"review": [W.blocked]})
         ld = self.leader({"blocked": [LA("rerun", step="review", reason="transient")]})
         self.assertEqual(self.run2(ld, results=res), driver.EXIT_NEEDS_HUMAN)
         st = self.w.state()
-        self.assertEqual(st["stop"]["reason"], "absolute-limit")
+        # 1.1.6 (F5, word_app #1946): the situation stays — the human keeps its answers, not escalate only
+        self.assertEqual((st["stop"]["status"], st["stop"]["reason"]), ("needs_human", "blocked"))
+        self.assertIn("reached the cap 5 (D14)", st["stop"]["note"])
         self.assertEqual([c["situation"] for c in ld.calls].count("blocked"), 5)
         self.assertEqual(st["totals"]["leader_calls"], 5)
-        self.assertEqual(lifecycle.pending_question(st, stage=2)["allowed_answers"], ["escalate"])
+        self.assertEqual(lifecycle.pending_question(st, stage=2)["allowed_answers"], ["rerun", "replan", "escalate"])
+        # the human answers in the engine; the next counted stop of the round goes to the human again (no call)
+        rc = self.run2(ld, results=res, answer={"answer": "rerun", "step": "review", "note": "again"})
+        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
+        st = self.w.state()
+        self.assertEqual((st["stop"]["status"], st["stop"]["reason"]), ("needs_human", "blocked"))
+        self.assertEqual(st["totals"]["leader_calls"], 5)
 
     def test_l13_rule_unfillable_and_base_red_never_call(self):
         cfg = W.config({"path_rules": [{"kind": "risk", "area": "auth", "gate": "security-review",
