@@ -1018,6 +1018,104 @@ class TestChanges(Stage3Case):
         self.assertNotIn("allow_test_changes", leader._extra(SR.BLOCKED.value, needs("rerun", step="implement"), stage=4))
 
 
+class TestMoves(unittest.TestCase):
+    """1.1.4 (jli #274): at a blocked / on-fail-exceeded stop the leader sees which base test files a path check
+    failed on that the branch only removes lines from, with the gate's moved counts — what it needs to answer with
+    `allow_test_changes` and a rerun instead of deferring the move to a follow-up Issue."""
+    OLD = MOVED["path"]
+
+    def request(self, facts, statuses=None, allowed=()):
+        from gxengine import repoconfig
+        from tests import test_runner_stage3 as S3
+        proc = PR.Procedure({"format": 1, "issue": 274, "revision": 1,
+                             "origin": {"template": "safety-net", "version": "1", "start": "1"},
+                             "steps": [{"id": "safety-net", "role": "developer", "outputs": ["test/**/*_net_test.sh"]},
+                                       {"id": "safety-net-proof", "run": "safety-net-proof"},
+                                       {"id": "no-production-change", "run": "no-production-change"},
+                                       {"id": "verification-frozen", "run": "verification-frozen"}]})
+        state = {"allowed_test_changes": [{"path": p, "at": "t", "note_sha256": "e" * 64} for p in allowed]}
+        r = type("R", (), {})()
+        r.procedure, r.config, r.ctx, r.state, r.plugin_root, r.paths = \
+            proc, repoconfig.RepoConfig(S3.CONFIG), object(), state, "/plugin", None
+        steps = {k: {"latest_attempt": n} for k, (n, _) in facts.items()}
+        read = lambda r_, step, n, required: facts.get(step, (None, None))[1]          # noqa: E731
+        return r, steps, read
+
+    def moves(self, facts, removed_only=lambda ctx, p, head: True, removals=None, allowed=()):
+        r, steps, read = self.request(facts, allowed=allowed)
+        calls = []
+
+        def gate(ctx, root):
+            calls.append(root)
+            if removals is None:
+                raise leader.testchange.Refused("no gate")
+            return removals
+        with mock.patch.object(leader, "_state_steps", return_value=steps), \
+                mock.patch.object(leader, "_read_facts", side_effect=read), \
+                mock.patch.object(leader.gitops, "head", return_value="b" * 40), \
+                mock.patch.object(leader.gitops, "removed_only", side_effect=removed_only), \
+                mock.patch.object(leader.testchange, "test_removals", side_effect=gate):
+            return leader._test_moves(r), calls
+
+    @staticmethod
+    def failed(detail, run):
+        return {"outcome": {"status": "failed", "code": "check-failed", "detail": detail}, "run": run}
+
+    def test_the_274_stop_shows_the_moved_file(self):
+        net = self.failed("net-scope", {"evidence": {"scope": {"outside": [self.OLD]}}})
+        prod = self.failed("production-changed", {"paths_check": {"violations": [
+            {"path": self.OLD, "change": "modified", "from": None}, {"path": "src/a.ts", "change": "modified", "from": None},
+            {"path": "test/gone.test.ts", "change": "deleted", "from": None}]}})
+        got, calls = self.moves({"safety-net-proof": (4, net), "no-production-change": (1, prod)},
+                                removed_only=lambda ctx, p, head: p == self.OLD,
+                                removals={self.OLD: {"removed": 3, "unmoved": 0}})
+        self.assertEqual(got, [{"path": self.OLD, "step": "safety-net-proof", "detail": "net-scope", "removed": 3,
+                                "unmoved": 0, "allowed": False}])
+        self.assertEqual(calls, ["/plugin"])
+
+    def test_no_verdict_an_allowance_and_nothing_to_show(self):
+        net = self.failed("net-scope", {"evidence": {"scope": {"outside": [self.OLD]}}})
+        got, _ = self.moves({"safety-net-proof": (4, net)}, allowed=[self.OLD])
+        self.assertEqual(got[0], {"path": self.OLD, "step": "safety-net-proof", "detail": "net-scope", "removed": None,
+                                  "unmoved": None, "allowed": True})
+        for facts in ({"safety-net-proof": (4, self.failed("net-red-on-base", {}))},
+                      {"safety-net-proof": (4, {"outcome": {"status": "done", "code": None, "detail": None}})}, {}):
+            with self.subTest(facts=facts):
+                got, calls = self.moves(facts, removals={})
+                self.assertEqual((got, calls), ([], []), "the gate is not asked")
+        got, calls = self.moves({"safety-net-proof": (4, net)}, removed_only=lambda ctx, p, head: False, removals={})
+        self.assertEqual((got, calls), ([], []), "a file that gained lines is no move")
+
+    def test_in_the_stopped_section_from_stage_4_only(self):
+        row = {"path": self.OLD, "step": "safety-net-proof", "detail": "net-scope", "removed": 3, "unmoved": 0,
+               "allowed": False}
+        sch = schema.load_schema("leader-input")
+        stopped = dict(sch["properties"]["stopped"]["anyOf"][1], **{"$defs": sch["$defs"]})
+        base = {"step": "safety-net", "kind": "role", "name": "developer", "attempts": 6, "on_fail_count": 0,
+                "on_fail_max": 2, "blocked": None, "format_errors": [], "session": None, "run": None}
+        self.assertEqual(schema.errors(dict(base, test_moves=[row]), stopped), [])
+        self.assertNotEqual(schema.errors(dict(base, test_moves=[dict(row, extra=1)]), stopped), [])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w = stopped_world(tmp.name)
+        w.set("test", "failed", on_fail_extra=1)
+        with mock.patch.object(leader, "_test_moves", return_value=[row]) as tm:
+            for stage, sit, want in ((4, SR.ON_FAIL_EXCEEDED.value, True), (4, SR.SESSION_LIMIT.value, False),
+                                     (3, SR.ON_FAIL_EXCEEDED.value, False)):
+                with self.subTest(stage=stage, situation=sit):
+                    got = leader._stopped_section(stopped_request(w, situation=sit, stage=stage))
+                    self.assertEqual(got.get("test_moves"), [row] if want else None)
+        self.assertEqual(tm.call_count, 1)
+
+    def test_the_texts_say_finish_the_move(self):
+        for sit in (SR.BLOCKED.value, SR.ON_FAIL_EXCEEDED.value, SR.PLAN_GATE.value, SR.DONE_GATE.value):
+            with self.subTest(situation=sit):
+                text = instructions.leader_task_text(sit, stage=4)
+                self.assertIn("A move is finished here, not deferred", text)
+                self.assertIn("`net-scope`", text)
+                self.assertIn("stopped.test_moves", text)
+
+
 # --- V12 [P2]: replan defer (TS1, TS2 leader side) --------------------------------------------------
 
 DEFERRED = [{"row": "R2", "text": "The choice is kept after a restart", "at": "2026-11-24T00:00:00Z"}]

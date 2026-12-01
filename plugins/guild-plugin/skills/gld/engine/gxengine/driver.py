@@ -2720,7 +2720,33 @@ def _run_kw(env, step, entry):
     if env.stage >= codes.STAGE4:
         kw.update(_heavy_kw(env))                                       # H22
         kw["allowed_test_changes"] = tuple(env.units.testchange.allowed(env.state))     # H21
+        if entry.get("plugin") in REMOVAL_CHECKS:
+            removals = _test_removal_allowances(env)
+            if removals:                                            # 1.1.4 (jli #274): only when there is one
+                kw["allowed_test_removals"] = removals
     return kw
+
+
+REMOVAL_CHECKS = (codes.PluginCommand.SAFETY_NET_PROOF.value, codes.PluginCommand.NO_PRODUCTION_CHANGE.value)
+"""1.1.4 (jli #274): the path checks of a safety net that leave out a base test file a leader allowance of this Issue
+covers while the branch only removes lines from it (runner.run_step `allowed_test_removals`). verification-frozen
+needs nothing new: it already lets an allowed file's content change (E9-2)."""
+
+
+def _test_removal_allowances(env):
+    """1.1.4 (jli #274): testchange.removal_allowances of this Issue's state — a `moved` allowance re-asked of the
+    commit gate's --test-removals at the HEAD the check judges (no verdict = not held), so a later step that removed
+    more than it moved loses it. () when the leader allowed nothing (the gate is not asked)."""
+    grants = testchangemod.leader_grants(env.state)
+    if not grants:
+        return ()
+    removals = {}
+    if any(g["basis"] == codes.TestChangeBasis.MOVED.value for g in grants):
+        try:
+            removals = env.units.testchange.test_removals(env.ctx, env.plugin_root)
+        except testchangemod.Refused:
+            removals = {}
+    return tuple(testchangemod.removal_allowances(env.state, removals))
 
 
 def _repro_targeted(env, step):

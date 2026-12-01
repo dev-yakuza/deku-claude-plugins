@@ -642,6 +642,21 @@ def is_regular_mode(mode):
     return mode in _REGULAR_MODES
 
 
+def removed_only(ctx, path, head_sha):
+    """1.1.4 (jli #274; the runner's safety-net path checks, the leader's stopped.test_moves): True when `head_sha`
+    holds `path` at the same path and mode as the recorded base, a regular file, and its lines are the base's lines
+    with at least one taken out and none added or changed (HEAD's lines are a proper subsequence of the base's).
+    Deleted, renamed, another type or mode, or any added line → False."""
+    b, h = blob(ctx, ctx.base_sha, path), blob(ctx, head_sha, path)
+    if b is None or h is None or b[2] is None or h[2] is None or b[0] != h[0] or not is_regular_mode(h[0]):
+        return False
+    base_lines, head_lines = b[2].splitlines(), h[2].splitlines()
+    if len(head_lines) >= len(base_lines):
+        return False
+    it = iter(base_lines)
+    return all(any(line == x for x in it) for line in head_lines)
+
+
 def _check_regular_in_tree(ctx, path):
     """`path` (relative) is a regular file in the worktree, reached through real directories only."""
     _need_relpath(path)

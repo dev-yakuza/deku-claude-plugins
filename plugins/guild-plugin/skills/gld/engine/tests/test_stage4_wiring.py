@@ -528,6 +528,43 @@ class LeaderTestChanges(Stage4World):
             driver._leader_test_changes(env, "rerun", [dict(GRANT)], "", None)
 
 
+class RemovalAllowances(unittest.TestCase):
+    """1.1.4 (jli #274): the leader allowances of THIS Issue reach safety-net-proof / no-production-change as
+    `allowed_test_removals` — a moved one only while the gate at this HEAD still calls it a move; a human's allowance
+    and another Issue's state give none, and the gate is not asked when the leader allowed nothing."""
+
+    def env(self, state, removals=None):
+        seen = []
+
+        class TC:
+            @staticmethod
+            def test_removals(ctx, plugin_root):
+                seen.append(plugin_root)
+                if removals is None:
+                    raise testchange.Refused("the gate gave no verdict")
+                return removals
+        e = type("E", (), {})()
+        e.state, e.ctx, e.plugin_root = state, object(), "/plugin"
+        e.units = type("U", (), {"testchange": TC})()
+        return e, seen
+
+    def test_this_issues_leader_allowances_only(self):
+        mine = {"allowed_test_changes": [dict(GRANT, at="t", note_sha256="e" * 64, by="leader"),
+                                         {"path": "test/h_test.py", "at": "t", "note_sha256": "e" * 64}]}
+        e, seen = self.env(mine, {"test/a_test.py": {"removed": 3, "unmoved": 0}})
+        self.assertEqual(driver._test_removal_allowances(e), ("test/a_test.py",))
+        self.assertEqual(seen, ["/plugin"])
+        e, _ = self.env(mine, {"test/a_test.py": {"removed": 3, "unmoved": 1}})
+        self.assertEqual(driver._test_removal_allowances(e), (), "no longer a move")
+        e, _ = self.env(mine, None)
+        self.assertEqual(driver._test_removal_allowances(e), (), "no verdict")
+        other, seen = self.env({"allowed_test_changes": [mine["allowed_test_changes"][1]]}, {})
+        self.assertEqual(driver._test_removal_allowances(other), ())
+        self.assertEqual(seen, [], "the gate is not asked without a leader allowance")
+        self.assertEqual(driver._test_removal_allowances(self.env({})[0]), ())
+        self.assertEqual(set(driver.REMOVAL_CHECKS), {"safety-net-proof", "no-production-change"})
+
+
 class Start(Stage4World):
     def test_the_options_check_themselves(self):
         ok = driver.StartOptions(SHA, "gld/101", True, 700)

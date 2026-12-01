@@ -322,6 +322,128 @@ class Frozen(S3.Base):
         self.assertEqual(runner.frozen_violations(self.ctx, self.config(), gitops.head(self.ctx), allowed=["test/none"]), [])
 
 
+OLD = "tests/old_test.py"
+NET = "test/a_net_test.sh"
+
+
+def grant(path, basis="moved", ac=None, by="leader"):
+    row = {"path": path, "at": NOW, "note_sha256": "e" * 64}
+    if by == "leader":
+        row.update(by="leader", basis=basis, ac=ac, reason="the cases moved")
+    return row
+
+
+class RemovalAllowances(unittest.TestCase):
+    """1.1.4 (jli #274): which allowances of THIS Issue the safety-net path checks may leave out."""
+
+    def test_leader_bases_only_and_moved_while_still_a_move(self):
+        state = {"allowed_test_changes": [grant("a.test.ts"), grant("b.test.ts", "issue-requires", 2),
+                                          grant("c.test.ts", by="human"), grant("d.test.ts")]}
+        removals = {"a.test.ts": {"removed": 3, "unmoved": 0}, "d.test.ts": {"removed": 3, "unmoved": 1}}
+        self.assertEqual(testchange.removal_allowances(state, removals), ["a.test.ts", "b.test.ts"])
+        self.assertEqual(testchange.removal_allowances(state, {}), ["b.test.ts"], "no verdict: moved does not hold")
+        self.assertEqual(testchange.removal_allowances({}, removals), [], "another Issue's state: nothing")
+
+
+class RemovedOnly(S3.Base):
+    BASE_FILES = {"src/a.txt": "bug\n", OLD: "a\nb\nc\nd\n"}
+
+    def test_a_removal_and_nothing_else(self):
+        head = lambda: gitops.head(self.ctx)                                    # noqa: E731
+        self.assertFalse(gitops.removed_only(self.ctx, OLD, head()), "unchanged is no removal")
+        self.put_files({OLD: "a\nd\n"})
+        self.assertTrue(gitops.removed_only(self.ctx, OLD, head()))
+        for text in ("a\nX\n", "a\nb\nc\nd\ne\n", "d\na\n", "a\nb\nc\nd\n\n"):
+            with self.subTest(text=text):
+                self.put_files({OLD: text})
+                self.assertFalse(gitops.removed_only(self.ctx, OLD, head()))
+        self.put_files({OLD: None})
+        self.assertFalse(gitops.removed_only(self.ctx, OLD, head()), "a deletion is not a content removal")
+        self.assertFalse(gitops.removed_only(self.ctx, "tests/absent.py", head()))
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.repo.write(OLD, "a\n", cwd=self.wt)
+        os.chmod(os.path.join(self.wt, OLD), 0o755)
+        self.repo.commit("mode", cwd=self.wt)
+        self.assertFalse(gitops.removed_only(self.ctx, OLD, head()), "another mode")
+
+
+class NetScopeRemovals(S3.Base):
+    """1.1.4 (jli #274): safety-net-proof `net-scope` leaves out a base test file a leader allowance of this Issue
+    covers while the branch only removes lines from it — that path only, nothing else of the check changes."""
+    BASE_FILES = {"src/a.txt": "bug\n", OLD: "a\nb\nc\n", "tests/other_test.py": "x\ny\n"}
+
+    def proof(self, outside, allowed=(), n=1):
+        return self.run_s3("safety-net-proof", [NET], outside=outside, attempt=n, stage=4,
+                           allowed_test_removals=tuple(allowed))
+
+    def test_an_allowed_removal_is_not_outside(self):
+        self.put_files({NET: "grep -q bug src/a.txt\n", OLD: "a\nc\n"})
+        self.assertFailed(self.proof([OLD]), S3.CF.NET_SCOPE)                         # 1.1.3: the wall
+        r = self.proof([OLD], [OLD], n=2)
+        self.assertDone(r)
+        self.assertEqual(r.run["evidence"]["scope"]["test_removals"], [OLD])
+        self.assertEqual(r.run["evidence"]["scope"]["outside"], [])
+        self.assertIn(OLD, self.log("safety-net-proof", attempt=2))
+        self.assertEqual([f["path"] for f in r.run["evidence"]["overlay"]["files"]], [NET], "never overlaid")
+        r3 = self.proof([], n=3)
+        self.assertNotIn("test_removals", r3.run["evidence"]["scope"])
+
+    def test_another_path_or_another_change_still_fails(self):
+        self.put_files({NET: "grep -q bug src/a.txt\n", OLD: "a\nc\n", "tests/other_test.py": "x\n"})
+        r = self.proof([OLD, "tests/other_test.py"], [OLD])
+        self.assertFailed(r, S3.CF.NET_SCOPE)
+        self.assertEqual(r.run["evidence"]["scope"]["outside"], ["tests/other_test.py"])
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.put_files({NET: "grep -q bug src/a.txt\n", OLD: "a\nc\nweaker\n"})       # not a removal only
+        self.assertFailed(self.proof([OLD], [OLD], n=2), S3.CF.NET_SCOPE)
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.put_files({NET: "grep -q bug src/a.txt\n", OLD: None})                       # a deletion
+        self.assertFailed(self.proof([OLD], [OLD], n=3), S3.CF.NET_SCOPE)
+
+    def test_a_net_file_on_the_base_still_fails(self):
+        self.repo.write("test/old_net_test.sh", "true\n")
+        self.ctx.base_sha = self.base = self.repo.commit("old net")
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.put_files({"test/old_net_test.sh": "true # weaker\n", OLD: "a\n"})
+        r = self.run_s3("safety-net-proof", ["test/old_net_test.sh"], outside=[OLD], stage=4,
+                        allowed_test_removals=(OLD,))
+        self.assertFailed(r, S3.CF.NET_SCOPE)
+        self.assertEqual(r.run["evidence"]["overlay"]["existed"], ["test/old_net_test.sh"])
+
+    def test_repro_red_is_unchanged(self):
+        self.put_files({"test/a_test.sh": S3.REGRESSION, OLD: "a\n"})
+        r = self.run_s3("repro-red", ["test/a_test.sh"], outside=[OLD], stage=4, allowed_test_removals=(OLD,))
+        self.assertFailed(r, S3.CF.REPRO_SCOPE)
+
+
+class NoProductionRemovals(S3.Base):
+    """1.1.4 (jli #274): no-production-change leaves out the same path under the same rule; production code and every
+    other change still count."""
+    BASE_FILES = {"src/a.txt": "bug\n", OLD: "a\nb\nc\n", "tests/other_test.py": "x\ny\n"}
+
+    def check(self, allowed=(), n=1):
+        return self.run_s3("no-production-change", attempt=n, stage=4, allowed_test_removals=tuple(allowed))
+
+    def violations(self, r):
+        self.assertFailed(r, S3.CF.PRODUCTION_CHANGED)
+        return [(v["change"], v["path"]) for v in r.run["paths_check"]["violations"]]
+
+    def test_an_allowed_removal_is_no_production_change(self):
+        self.put_files({NET: "true\n", OLD: "a\n"})
+        self.assertEqual(self.violations(self.check()), [("modified", OLD)])
+        r = self.check([OLD], n=2)
+        self.assertDone(r)
+        self.assertIn("not counted — lines only removed from base test files", self.log("no-production-change", attempt=2))
+
+    def test_production_and_other_changes_still_count(self):
+        self.put_files({NET: "true\n", OLD: "a\n", "src/a.txt": "changed\n", "tests/other_test.py": "x\n"})
+        self.assertEqual(self.violations(self.check([OLD])), [("modified", "src/a.txt"), ("modified", "tests/other_test.py")])
+        self.put_files({OLD: "a\nnew\n"})
+        self.assertIn(("modified", OLD), self.violations(self.check([OLD], n=2)))
+        self.put_files({OLD: None})
+        self.assertIn(("deleted", OLD), self.violations(self.check([OLD], n=3)))
+
+
 class Config(unittest.TestCase):
     def test_a_repository_without_rules_has_nothing_to_allow(self):
         raw = copy.deepcopy(S3.CONFIG)

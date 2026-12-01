@@ -253,3 +253,22 @@ def leader_grants(state):
     """1.1.3: the entries the leader gave ({path, basis, ac, reason}) — prbody stage4 `test_change_grants`."""
     return [{"path": x["path"], "basis": x.get("basis"), "ac": x.get("ac"), "reason": x.get("reason") or ""}
             for x in state.get("allowed_test_changes") or () if x.get("by") == codes.Actor.LEADER.value]
+
+
+def removal_allowances(state, removals):
+    """1.1.4 (jli #274): the paths of THIS Issue's leader allowances (leader_grants, each verified by apply when it was
+    given) that the path checks of a safety net — safety-net-proof `net-scope`, no-production-change — may leave out,
+    sorted. `issue-requires`: always; `moved`: only while it is still a move — `removals` = test_removals at the HEAD
+    the check judges ({} = the gate gave no verdict = none of them). The check itself still asks gitops.removed_only (a
+    removal, nothing added) for each path; a human's allowance (no basis) is not one: it is a content change for
+    verification-frozen, not a removal."""
+    out = set()
+    for g in leader_grants(state):
+        if g["basis"] == codes.TestChangeBasis.MOVED.value:
+            r = (removals or {}).get(g["path"])
+            if not r or not r.get("removed") or r.get("unmoved"):
+                continue
+        elif g["basis"] != codes.TestChangeBasis.ISSUE_REQUIRES.value:
+            continue
+        out.add(g["path"])
+    return sorted(out)

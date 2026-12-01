@@ -824,7 +824,7 @@ def _verify_gate(ctx, raw, step_id, attempt, issue, paths, attempt_dir, base_env
 def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugin_root, *,
              issue, attempt, paths, prepare_tree=None, control_check=None, stage=2, step_files=None,
              path_globs=None, plugin_args=(), heavy_lock=None, allowed_test_changes=(), repro_check=None,
-             human_paths=(), replaced_paths=None):
+             human_paths=(), replaced_paths=None, allowed_test_removals=()):
     """The full run step: command, tree check, I8 extras → StepRun (facts.json `run` object + Outcome).
 
     ctx            gitops.GitContext of the Issue worktree
@@ -852,6 +852,10 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                    (facts run.repro_check; not green → check-failed repro-not-green, a "no test ran" exit too)
     human_paths    1.0.4 (P2): facts.human_kept — paths that hold what people pushed to the PR branch; no step
                    made them, so verification-frozen / no-production-change do not count them
+    allowed_test_removals  1.1.4 (jli #274), safety-net-proof / no-production-change only: the leader allowances of
+                   this Issue the driver still holds true (testchange.removal_allowances). Such a base test file is
+                   not counted (net-scope `outside`, a production change) while HEAD only REMOVES lines from it
+                   (gitops.removed_only); any other change of it, and every other path, counts as before
     replaced_paths 1.0.5, no-production-change only: {path: step id} of facts.replaced_step_files — a violation
                    on such a path is still one; its log line says which replaced step left it and that the
                    authoring step may restore it to the base (facts.release_replaced)
@@ -888,10 +892,11 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
     if entry["plugin"] in codes.EVIDENCE_COMMANDS:
         return _evidence_run(ctx, cfg, raw, st, entry["plugin"], procedure, attempt, issue, paths, attempt_dir,
                              base_env, srt_bin, prepare_tree, step_files, path_globs, start_head, start_tree, notes,
-                             heavy)
+                             heavy, allowed_test_removals=allowed_test_removals)
     if entry["plugin"] in codes.GIT_FACT_COMMANDS:
         return _git_fact_run(ctx, cfg, st, entry["plugin"], issue, paths, attempt_dir, path_globs, start_head,
-                             start_tree, notes, allowed_test_changes, human_paths, replaced_paths)
+                             start_tree, notes, allowed_test_changes, human_paths, replaced_paths,
+                             allowed_test_removals=allowed_test_removals)
     if entry["plugin"] == codes.PluginCommand.VERIFY_GATE.value:
         if control_check is None:
             raise RunnerError("verify-gate needs the control-file check first (§2.1, F5) — no control_check given")
@@ -1854,8 +1859,12 @@ def _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_en
 
 
 def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, attempt_dir, base_env, srt_bin,
-                  prepare_tree, step_files, path_globs, start_head, start_tree, notes, heavy=None):
-    """repro-red / safety-net-proof → StepRun (interfaces §2.4; K3: a red overlay also runs the base)."""
+                  prepare_tree, step_files, path_globs, start_head, start_tree, notes, heavy=None,
+                  allowed_test_removals=()):
+    """repro-red / safety-net-proof → StepRun (interfaces §2.4; K3: a red overlay also runs the base).
+
+    1.1.4 (jli #274): safety-net-proof leaves out of `outside` a base test file of `allowed_test_removals` that HEAD
+    only removes lines from (gitops.removed_only) — evidence.scope.test_removals; repro-red never does."""
     C = codes.CheckFailedReason
     repro = command == codes.PluginCommand.REPRO_RED.value
     patterns = _kind_globs(cfg, command, path_globs)
@@ -1879,11 +1888,18 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
             continue
         files.append({"path": p, "blob": h[1] if h else None, "base_blob": b[1] if b else None})
     existed = [] if repro else sorted(f["path"] for f in files if f["base_blob"] is not None)
+    excused = [] if repro else sorted(p for p in outside if p in set(allowed_test_removals or ())
+                                      and _removed_only(ctx, p, start_head))
+    outside -= set(excused)
     ev = {"kind": command, "globs": patterns,
           "scope": {"ok": not outside, "step": author, "attempts": sorted(sf["attempts"]), "outside": sorted(outside)},
           "overlay": {"base_sha": ctx.base_sha, "head_sha": start_head, "files": files, "existed": existed},
           "end_tree": None}
     log, decisive, stop, detail = [], None, None, None
+    if excused:                                  # 1.1.4: a leader's allowance, still a removal only
+        ev["scope"]["test_removals"] = excused
+        log += [f"`{author}` only removed lines from base test files a leader allowance of this Issue covers (moved / "
+                "issue-requires) — not outside its scope:"] + _listed(excused)
     if sf.get("released"):                       # 1.0.5: facts.release_replaced
         ev["scope"]["released"] = sorted(sf["released"])
         log += [f"`{author}` restored to the recorded base what a step of a replaced procedure left (not outside "
@@ -2076,10 +2092,22 @@ def frozen_violations(ctx, config, head_sha, allowed=(), human=()):
     return out
 
 
-def production_violations(ctx, issue, head_sha, patterns, human=()):
+def _removed_only(ctx, path, head_sha):
+    """gitops.removed_only, fail-closed: a git error reading the two blobs = not a removal (the path counts)."""
+    try:
+        return gitops.removed_only(ctx, path, head_sha)
+    except gitops.UnsafePath:
+        raise
+    except gitops.GitError:
+        return False
+
+
+def production_violations(ctx, issue, head_sha, patterns, human=(), removals=(), excused=None):
     """E11: every change of merge-base..HEAD outside docs/specs/<N>/ that is not a NEW plain file
     inside `patterns` (the safety-net globs). → [{"path", "change", "from"}]. `human` (1.0.4 P2): paths that hold
-    what people pushed to the PR branch (facts.human_kept) — no step's change."""
+    what people pushed to the PR branch (facts.human_kept) — no step's change. `removals` (1.1.4, jli #274): the
+    leader allowances the driver holds true (testchange.removal_allowances) — a `modified` base test file of it that
+    HEAD only removes lines from (gitops.removed_only) is no production change; it is appended to `excused`."""
     specs = defaults.SPECS_DIR.replace("{issue}", str(issue)) + "/"
     head = _entries(ctx, head_sha)
     out = []
@@ -2087,6 +2115,10 @@ def production_violations(ctx, issue, head_sha, patterns, human=()):
         if c["path"].startswith(specs) and (c["from"] is None or c["from"].startswith(specs)):
             continue
         if c["path"] in human and (c["from"] is None or c["from"] in human):
+            continue
+        if c["change"] == "modified" and c["path"] in removals and _removed_only(ctx, c["path"], head_sha):
+            if excused is not None:
+                excused.append(c["path"])
             continue
         entry = head.get(c["path"])
         if c["change"] == "added" and _matches(patterns, c["path"]) and entry is not None \
@@ -2097,15 +2129,17 @@ def production_violations(ctx, issue, head_sha, patterns, human=()):
 
 
 def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, start_head, start_tree, notes,
-                  allowed_test_changes=(), human_paths=(), replaced_paths=None):
+                  allowed_test_changes=(), human_paths=(), replaced_paths=None, allowed_test_removals=()):
     """verification-frozen / no-production-change → StepRun (facts.run.paths_check, exit code 0 / 1)."""
     C = codes.CheckFailedReason
     t0 = time.monotonic()
     frozen = command == codes.PluginCommand.VERIFICATION_FROZEN.value
     patterns = None if frozen else _kind_globs(cfg, command, path_globs)
+    excused = []
     try:
         bad = frozen_violations(ctx, cfg, start_head, allowed=allowed_test_changes, human=human_paths) if frozen \
-            else production_violations(ctx, issue, start_head, patterns, human=human_paths)
+            else production_violations(ctx, issue, start_head, patterns, human=human_paths,
+                                       removals=set(allowed_test_removals or ()), excused=excused)
     except gitops.UnsafePath:
         raise
     except gitops.GitError as e:
@@ -2125,6 +2159,9 @@ def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, 
         for v in bad) if bad else [])
     if frozen and allowed_test_changes:
         lines += ["content changes a human allowed (E9-2):"] + _listed(sorted(allowed_test_changes))
+    if excused:
+        lines += ["not counted — lines only removed from base test files a leader allowance of this Issue covers "
+                  "(moved / issue-requires, 1.1.4):"] + _listed(sorted(excused))
     if human_paths:
         lines += ["not counted — what people pushed to the PR branch (no step's change):"] + _listed(sorted(human_paths))
     _write_engine_log(attempt_dir, paths["engine_records"], "\n".join(lines) + "\n")

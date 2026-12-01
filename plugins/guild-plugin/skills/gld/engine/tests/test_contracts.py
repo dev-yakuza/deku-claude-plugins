@@ -1288,6 +1288,7 @@ SAME_LAYER = {
     ("outbound", "gitops"), ("github", "outbound"), ("canary", "render"),
     ("results", "facts"), ("results", "statemachine"), ("rules", "statemachine"), ("prbody", "facts"),
     ("leader", "session"), ("leader", "facts"), ("leader", "statemachine"),     # stage 2 (V1)
+    ("leader", "testchange"),                                                   # 1.1.4: stopped.test_moves' gate counts
     ("driver", "lifecycle"), ("cli", "driver"), ("cli", "lifecycle"),
     ("driver", "canaryrun"), ("cli", "canaryrun"),
     # stage 4 (V1). `sprint` imports no driver (H1): a member is a child process.

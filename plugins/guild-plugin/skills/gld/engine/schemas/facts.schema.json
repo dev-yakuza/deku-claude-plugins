@@ -295,7 +295,8 @@
             "step": {"$ref": "#/$defs/name", "description": "reproduce / safety-net."},
             "attempts": {"type": "array", "items": {"type": "integer", "minimum": 1}},
             "outside": {"type": "array", "items": {"type": "string"}, "description": "Paths changed outside the globs (docs/specs/<N>/ is never outside)."},
-            "released": {"type": "array", "items": {"type": "string"}, "description": "1.0.5: paths the step only restored to the recorded base after a step of a replaced procedure left them (facts.release_replaced) — not outside."}
+            "released": {"type": "array", "items": {"type": "string"}, "description": "1.0.5: paths the step only restored to the recorded base after a step of a replaced procedure left them (facts.release_replaced) — not outside."},
+            "test_removals": {"type": "array", "items": {"type": "string"}, "description": "1.1.4 (jli #274), safety-net-proof: base test files a leader allowance of this Issue covers (testchange.removal_allowances) that HEAD only removes lines from (testchange.removed_only) — not outside."}
           }
         },
         "overlay": {

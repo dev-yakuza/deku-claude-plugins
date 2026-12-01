@@ -93,7 +93,7 @@ import stat
 import time
 
 from . import (acparse, canary, catalog, codes, defaults, facts, fsafe, gitops, globs, instructions, render,
-               repoconfig, schema, session, statemachine, store)
+               repoconfig, schema, session, statemachine, store, testchange)
 
 LEADER_ROLE = "leader"
 """The role name of every leader session (budget key, model/effort key, role file name)."""
@@ -1780,6 +1780,70 @@ def _stopped_section(r):
                       "rerun_exit_code": (run.get("rerun") or {}).get("exit_code"),
                       # K8-2: an evidence run's second base run is the one that decides
                       "base_exit_code": (run.get("base_rerun") or run.get("base_run") or {}).get("exit_code")}
+    if r.stage >= codes.STAGE4 and sit in (SR.BLOCKED.value, SR.ON_FAIL_EXCEEDED.value):
+        moves = _test_moves(r)
+        if moves:
+            out["test_moves"] = moves
+    return out
+
+
+_PATH_CHECK_FAILS = {codes.PluginCommand.SAFETY_NET_PROOF.value: codes.CheckFailedReason.NET_SCOPE.value,
+                     codes.PluginCommand.NO_PRODUCTION_CHANGE.value: codes.CheckFailedReason.PRODUCTION_CHANGED.value,
+                     codes.PluginCommand.VERIFICATION_FROZEN.value: codes.CheckFailedReason.VERIFICATION_CHANGED.value}
+
+
+def _test_moves(r):
+    """1.1.4 (jli #274): `stopped.test_moves` — the base files the latest attempt of a path check of this procedure
+    (safety-net-proof net-scope, no-production-change, verification-frozen) failed on, that HEAD still holds at the
+    same path with only lines removed (gitops.removed_only): [{path, step, detail, removed, unmoved, allowed}],
+    `removed` / `unmoved` = the commit gate's --test-removals at HEAD (null: the gate gave no verdict or lists no
+    assertion lost), `allowed` = an allowance of this Issue already covers it. What the leader needs to build an
+    `allow_test_changes` entry (moved: unmoved 0) instead of deferring the move; the engine verifies it again."""
+    cfg = _config(r)
+    head = _fact("head", gitops.head, r.ctx)
+    found = {}
+    for p in r.procedure.steps:
+        if p.kind != _RUN or p.name not in cfg.command_names():
+            continue
+        detail = _PATH_CHECK_FAILS.get(cfg.command(p.name).get("plugin"))
+        latest = (_state_steps(r).get(p.id) or {}).get("latest_attempt")
+        if detail is None or not latest:
+            continue
+        fx = _read_facts(r, p.id, latest, required=False) or {}
+        if (fx.get("outcome") or {}).get("detail") != detail or (fx.get("outcome") or {}).get("code") != \
+                codes.FailureCode.CHECK_FAILED.value:
+            continue
+        run = fx.get("run") or {}
+        if detail == codes.CheckFailedReason.NET_SCOPE.value:
+            paths = ((run.get("evidence") or {}).get("scope") or {}).get("outside") or []
+        else:
+            paths = [v.get("path") for v in (run.get("paths_check") or {}).get("violations") or ()
+                     if isinstance(v, dict) and v.get("change") == "modified"]
+        for path in paths:
+            if isinstance(path, str) and path not in found:
+                found[path] = {"path": path, "step": p.id, "detail": detail}
+    if not found:
+        return []
+    out = []
+    for path, row in sorted(found.items()):
+        try:
+            if not gitops.removed_only(r.ctx, path, head):
+                continue
+        except (gitops.GitError, ValueError):
+            continue
+        out.append(row)
+    if not out:
+        return []
+    try:
+        removals = testchange.test_removals(r.ctx, r.plugin_root)
+    except testchange.Refused:
+        removals = {}
+    allowed = set(testchange.allowed(r.state or {}))
+    for row in out:
+        g = removals.get(row["path"]) or {}
+        row["removed"] = g.get("removed") if isinstance(g.get("removed"), int) else None
+        row["unmoved"] = g.get("unmoved") if isinstance(g.get("unmoved"), int) else None
+        row["allowed"] = row["path"] in allowed
     return out
 
 

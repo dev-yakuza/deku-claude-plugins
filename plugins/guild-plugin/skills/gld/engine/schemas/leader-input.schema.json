@@ -497,6 +497,23 @@
                   }
                 }
               ]
+            },
+            "test_moves": {
+              "type": "array",
+              "description": "1.1.4 (jli #274), stage 4, blocked / on-fail-exceeded, only when not empty: base files the latest attempt of a path check (safety-net-proof net-scope, no-production-change, verification-frozen) failed on and that HEAD only removes lines from. removed / unmoved = the commit gate's --test-removals at HEAD (null = no verdict); allowed = an allowance of this Issue covers it.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "step", "detail", "removed", "unmoved", "allowed"],
+                "properties": {
+                  "path": {"type": "string"},
+                  "step": {"$ref": "#/$defs/name"},
+                  "detail": {"enum": ["net-scope", "production-changed", "verification-changed"]},
+                  "removed": {"type": ["integer", "null"], "minimum": 0},
+                  "unmoved": {"type": ["integer", "null"], "minimum": 0},
+                  "allowed": {"type": "boolean"}
+                }
+              }
             }
           }
         }
