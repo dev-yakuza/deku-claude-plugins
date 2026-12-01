@@ -926,6 +926,20 @@ class Stage4Sections(unittest.TestCase):
         self.assertIn("`test/settings_test.dart` — 이 PR에서 바뀌었습니다",
                       self.body({"allowed_test_changes": ["test/settings_test.dart"]}))
 
+    def test_leader_allowances_show_their_basis(self):
+        """1.1.3 (jli #274): a path the LEADER allowed shows its basis, AC and reason; a human's keeps its line."""
+        grants = [{"path": "test/settings_test.dart", "basis": "moved", "ac": None, "reason": "cases moved to url_test"},
+                  {"path": "test/x_test.dart", "basis": "issue-requires", "ac": 2, "reason": "AC 2 drops the old API"}]
+        review = self.body({"allowed_test_changes": ["test/none_test.dart", "test/settings_test.dart", "test/x_test.dart"],
+                            "test_change_grants": grants}).split("**가정과 검토할 결정**")[1].split("**범위 밖 발견**")[0]
+        self.assertIn("- 사람이 허용한 기존 테스트 수정(내용만): `test/none_test.dart` — 이 PR에서 바뀌지 않았습니다", review)
+        self.assertIn("- 리더가 허용한 기존 테스트 단언 삭제: `test/settings_test.dart` — 근거: 이동 — 지운 단언이 모두 다른 "
+                      "테스트 파일에 있음(엔진이 커밋 게이트 규칙으로 확인); 사유: cases moved to url_test — 이 PR에서 바뀌었습니다",
+                      review)
+        self.assertIn("- 리더가 허용한 기존 테스트 단언 삭제: `test/x_test.dart` — 근거: Issue 요구 — 수용 기준 #2 "
+                      "(엔진은 기준 번호만 확인, 뜻은 리더 판단); 사유: AC 2 drops the old API", review)
+        self.assertNotIn("사람이 허용한 기존 테스트 수정(내용만): `test/x_test.dart`", review)
+
     def test_the_mutation_table(self):
         sec = fold(self.body({"mutations": self.RECORD}), "뮤테이션 실행")
         self.assertIn("대조 실행(변경 없음): 종료 코드 0", sec)

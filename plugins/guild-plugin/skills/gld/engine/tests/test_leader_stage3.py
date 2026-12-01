@@ -962,6 +962,62 @@ class RerunSession(Stage3Case):
         self.assertEqual(self.check(stopped_request(w), dict(scn, note="fine")), [])
 
 
+# --- 1.1.3 (jli #274): the leader's allow_test_changes -----------------------------------------------
+
+MOVED = {"path": "apps/visa-home/src/i18n/__tests__/utils.test.ts", "basis": "moved", "ac": None,
+         "reason": "the 3 withBase cases are in utils/url.safety-net.test.ts now"}
+
+
+class TestChanges(Stage3Case):
+    """Offered from stage 4 where a leader already decides a rerun (plan-gate, done-gate, blocked,
+    on-fail-exceeded); the schema check takes the shape, the engine checks the branch when it applies it
+    (test_testchange LeaderApply, test_stage4_wiring LeaderTestChanges)."""
+
+    def test_offered_in_four_situations_from_stage_4(self):
+        w = stopped_world(self.tmp)
+        for stage in (3, 4):
+            with self.subTest(stage=stage):
+                self.assertNotIn("allow_test_changes", self.schema_of(stopped_request(w, stage=stage))["properties"])
+        w.set("test", "failed", on_fail_extra=1)
+        on_fail = SR.ON_FAIL_EXCEEDED.value
+        self.assertNotIn("allow_test_changes", self.schema_of(stopped_request(w, situation=on_fail))["properties"])
+        p = self.schema_of(stopped_request(w, situation=on_fail, stage=4))["properties"]
+        self.assertEqual(p["allow_test_changes"]["items"]["properties"]["basis"]["enum"], ["moved", "issue-requires"])
+        self.assertEqual([s for s in codes.STAGE3_LEADER_ANSWER_SCHEMAS if leader._test_change_bases(4, s)],
+                         [SR.PLAN_GATE.value, SR.DONE_GATE.value, SR.BLOCKED.value, SR.ON_FAIL_EXCEEDED.value])
+        for sit in (SR.PLAN_GATE.value, SR.DONE_GATE.value):
+            schema_name = codes.STAGE3_LEADER_ANSWER_SCHEMAS[sit]
+            self.assertIn("{test_change_bases}", str(leader.schema.load_schema(schema_name)), schema_name)
+        self.assertEqual(leader._test_change_bases(3, SR.BLOCKED.value), [])
+
+    def test_rules(self):
+        w = stopped_world(self.tmp)
+        w.set("test", "failed", on_fail_extra=1)
+        r = stopped_request(w, situation=SR.ON_FAIL_EXCEEDED.value, stage=4)
+        bad = [F.TEST_CHANGES_INVALID.value]
+
+        def chk(answer, items, **over):
+            return self.check(r, self.fit(r, needs(answer, allow_test_changes=items, **over)))
+        required = dict(MOVED, basis="issue-requires", ac=2, reason="AC 2 removes the old URL helper")
+        self.assertEqual(chk("replan", [MOVED, dict(required, path="test/b_test.ts")]), [])
+        self.assertEqual(chk("replan", None), [])
+        absent = self.fit(r, needs("replan"))
+        self.assertNotIn("allow_test_changes", absent)
+        self.assertEqual(self.check(r, absent), [], "an answer in the 1.1.2 shape allows nothing (absent = null)")
+        self.assertEqual(chk("escalate", [MOVED], recommendation=rec("replan")), bad)
+        for items in ([], [MOVED, MOVED], [dict(MOVED, ac=2)], [dict(required, ac=None)], [dict(MOVED, reason=" ")],
+                      [dict(MOVED, path="test/*.ts")], [dict(MOVED, path="/abs/x.test.ts")],
+                      [dict(MOVED, path="a/../b.test.ts")]):
+            with self.subTest(items=items):
+                self.assertEqual(chk("replan", items), bad)
+        self.assertEqual(set(chk("replan", [dict(MOVED, basis="dismissed")])), {F.ANSWER_SCHEMA.value})
+
+    def test_the_answer_carries_it(self):
+        self.assertEqual(leader._extra(SR.BLOCKED.value, needs("rerun", step="implement", allow_test_changes=[MOVED]),
+                                       stage=4)["allow_test_changes"], [MOVED])
+        self.assertNotIn("allow_test_changes", leader._extra(SR.BLOCKED.value, needs("rerun", step="implement"), stage=4))
+
+
 # --- V12 [P2]: replan defer (TS1, TS2 leader side) --------------------------------------------------
 
 DEFERRED = [{"row": "R2", "text": "The choice is kept after a restart", "at": "2026-11-24T00:00:00Z"}]
@@ -1171,6 +1227,9 @@ class Stage3Table(Stage3Case):
         seen.update(self.check(removal_request(w), envelope("skip", skip_step=None)))
         w = stopped_world(self.subdir())
         seen.update(self.check(stopped_request(w), needs("replan", defer=["R1", "R2"])))
+        w.set("test", "failed", on_fail_extra=1)                                     # 1.1.3, stage 4
+        r = stopped_request(w, situation=SR.ON_FAIL_EXCEEDED.value, stage=4)
+        seen.update(self.check(r, self.fit(r, needs("replan", allow_test_changes=[]))))
         w = pr_world(self.subdir())
         for ans in (pr_answer("continue", "none"), pr_answer("continue", "change-request", "none")):
             seen.update(self.check(pr_request(w), ans))

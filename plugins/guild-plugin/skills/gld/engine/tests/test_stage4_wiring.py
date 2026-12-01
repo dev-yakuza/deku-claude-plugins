@@ -14,7 +14,7 @@ import time
 import unittest
 
 from gxengine import (cli, defaults, driver, github, globs, instructions, leader as leadermod, lifecycle, mutation,
-                      paths as pathsmod, statemachine, store, testchange)
+                      paths as pathsmod, render, statemachine, store, testchange)
 from tests import c_world as W
 from tests.helpers.defects import fixes_defect
 from tests import s3_world as S
@@ -437,7 +437,7 @@ class TestChange(Stage4World):
         self.assertEqual(self.state()["revision"], 2)
         self.assertEqual(self.state()["allowed_test_changes"][0]["path"], "test/a_test.py")
         self.assertEqual(self.log("test-change-allowed")[0]["who"], "human")
-        # a leader's plan never carries one (TT4) — only a human's answer
+        # `test_changes` (--allow-test-change) is a human's field; the leader's is `leader_test_changes` (1.1.3)
         env = type("E", (), {})()
         with self.assertRaises(lifecycle.AnswerRefused):
             driver.apply_answer(env, "rerun", test_changes=["test/a_test.py"])
@@ -448,6 +448,84 @@ class TestChange(Stage4World):
         self.run4(ld, results=res, stage=3)
         answer = {"answer": "rerun", "step": "design", "note": "x", "allow_test_change": ["a"]}
         self.assertEqual(self.run4(ld, answer=answer, results=res, stage=3), driver.EXIT_REFUSED)
+
+
+GRANT = {"path": "test/a_test.py", "basis": "moved", "ac": None, "reason": "the cases are in test/b_test.py now"}
+
+
+class LeaderTestChanges(Stage4World):
+    """1.1.3 (jli #274): a leader's `allow_test_changes` (here with a blocked rerun) → testchange.apply(who=leader)
+    with the gate's --test-removals answer → the state, the log, the runs, the role sessions' gate
+    (GLD_ALLOWED_TEST_CHANGES) and the PR body. A refusal is the leader's failure: nothing is allowed."""
+
+    def double(self, seen, refuse=False):
+        class Double:
+            allowed = staticmethod(testchange.allowed)
+
+            @staticmethod
+            def test_removals(ctx, plugin_root):
+                seen.append(("removals", plugin_root))
+                return {"test/a_test.py": {"path": "test/a_test.py", "from": "test/a_test.py", "deleted": False,
+                                           "removed": 3, "unmoved": 0}}
+
+            @staticmethod
+            def apply(state, paths, note, **kw):
+                seen.append(("apply", paths, kw["who"], kw["grants"], sorted(kw["removals"]), kw["acs"], kw["step"]))
+                if refuse:
+                    raise testchange.Refused("1 of the 3 assertion line(s) it lost are in no other test file")
+                state["allowed_test_changes"] = [dict(g, at=kw["now"], note_sha256="e" * 64, by="leader")
+                                                 for g in kw["grants"]]
+                return [("test-change-allowed", {"who": "leader", "data": {"paths": paths}})]
+        return Double
+
+    def session_recording(self):
+        world, seen = self, []
+
+        class Recording(S.FakeSession):
+            def run_session(self, inp, *a, **kw):
+                seen.append(inp)
+                return super().run_session(inp, *a, **kw)
+        return Recording(self.w, self.actions()), seen
+
+    def test_a_leader_rerun_reaches_the_state_the_gate_and_the_pr(self):
+        res = S.FakeResults({"design": [W.blocked, W.done]})
+        ld = self.leader({"blocked": [W.leader_answer("rerun", step="design", allow_test_changes=[dict(GRANT)])]})
+        seen = []
+        sess, inputs = self.session_recording()
+        self.ok(self.run4(ld, results=res, testchange=self.double(seen), session=sess))
+        self.assertEqual(seen[0], ("removals", W.PLUGIN_ROOT))
+        self.assertEqual(seen[1], ("apply", ["test/a_test.py"], "leader", [GRANT], ["test/a_test.py"], [], None))
+        self.assertEqual(testchange.leader_grants(self.state()), [GRANT])
+        self.assertEqual(self.log("test-change-allowed")[0]["who"], "leader")
+        line = [l for l in self.log("answer") if l["who"] == "leader" and (l.get("data") or {}).get("allow_test_changes")]
+        self.assertEqual(line[0]["data"]["allow_test_changes"], [{"path": "test/a_test.py", "basis": "moved", "ac": None}])
+        self.assertIn(("test/a_test.py",), [a for _, a in self.runner.s4])
+        roles = [i for i in inputs if i.paths.get("allowed_test_changes")]
+        self.assertTrue(roles, "the rerun's role sessions carry the allowance")
+        self.assertEqual(roles[0].paths["allowed_test_changes"], ["test/a_test.py"])
+        first = inputs[0]                                    # design's first attempt, before the answer
+        self.assertFalse(first.paths.get("allowed_test_changes"))
+        env = render.render_env(roles[0], {"PATH": "/usr/bin", "HOME": roles[0].paths["home"],
+                                           "CLAUDE_CONFIG_DIR": roles[0].paths["claude_config_dir"]})
+        self.assertEqual(env[render.ALLOWED_TEST_CHANGES_ENV], '["test/a_test.py"]')
+        self.assertEqual(self.prbody.stage4[-1]["test_change_grants"], [GRANT])
+
+    def test_a_refused_allowance_hands_the_issue_to_a_human(self):
+        res = S.FakeResults({"design": [W.blocked, W.done]})
+        ld = self.leader({"blocked": [W.leader_answer("rerun", step="design", allow_test_changes=[dict(GRANT)])]})
+        seen = []
+        self.assertEqual(self.run4(ld, results=res, testchange=self.double(seen, refuse=True)), driver.EXIT_NEEDS_HUMAN)
+        st = self.state()
+        self.assertNotIn("allowed_test_changes", st)
+        self.assertIn("allow_test_changes: 1 of the 3", st["stop"]["note"])
+        self.assertEqual(self.log("test-change-allowed"), [])
+
+    def test_only_a_leader_answer_and_from_stage_4(self):
+        env = type("E", (), {"stage": 3})()
+        with self.assertRaises(lifecycle.AnswerRefused):
+            driver.apply_answer(env, "rerun", leader_test_changes=[dict(GRANT)])       # a human's answer
+        with self.assertRaises(lifecycle.AnswerRefused):
+            driver._leader_test_changes(env, "rerun", [dict(GRANT)], "", None)
 
 
 class Start(Stage4World):

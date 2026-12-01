@@ -156,7 +156,7 @@ SCENARIOS = {
     "TT2": ["test_testchange.Frozen.test_tt2_another_file_is_still_a_violation", "test_testchange.Frozen.test_tt2_deleted_renamed_retyped_remade"],
     "TT3": ["test_testchange.Args.test_tt3_anything_else_is_refused_before_detaching", "test_testchange.Apply.test_tt3_files_that_cannot_be_allowed",
             "test_testchange.Apply.test_tt3_a_safety_net_file_is_never_allowed", "test_testchange.Apply.test_a_reason_is_needed_here_too"],
-    "TT4": ["test_testchange.Args.test_tt4_a_leader_has_no_field_for_it"],
+    "TT4": ["test_testchange.Args.test_tt4_a_leader_field_only_where_a_leader_decides_a_rerun"],
     # TH — the heavy-run lock
     "TH1": ["test_runner.HeavyRuns.test_th1_a_command_waits_for_the_other_engine", "test_runner.HeavyRuns.test_th1_two_commands_never_overlap"],
     "TH2": ["test_runner.HeavyRuns.test_th2_the_wait_is_not_in_the_time_limit"],

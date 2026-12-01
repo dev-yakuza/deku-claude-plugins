@@ -44,17 +44,37 @@ class Args(unittest.TestCase):
             with self.subTest(answer=answer, step=step, paths=paths, note=note):
                 self.assertTrue(testchange.args_problem(answer, step, paths, note))
 
-    def test_tt4_a_leader_has_no_field_for_it(self):
-        for name in codes.leader_answer_schemas(4).values():
-            def keys(x):
-                if isinstance(x, dict):
-                    for k, v in x.items():
-                        yield k
-                        yield from keys(v)
-                elif isinstance(x, list):
-                    for v in x:
-                        yield from keys(v)
-            self.assertFalse([k for k in keys(schema.load_schema(name)) if "allow" in k or "test_change" in k], name)
+    def test_tt4_a_leader_field_only_where_a_leader_decides_a_rerun(self):
+        """TT4 until 1.1.2: no leader field at all. 1.1.3 (jli #274, human decision 2026-12-01): `allow_test_changes`
+        in exactly the answer schemas of codes.TEST_CHANGE_SITUATIONS (the envelope also serves other needs_leader
+        calls, where `{test_change_bases}` comes out empty and drops it)."""
+        def keys(x):
+            if isinstance(x, dict):
+                for k, v in x.items():
+                    yield k
+                    yield from keys(v)
+            elif isinstance(x, list):
+                for v in x:
+                    yield from keys(v)
+        with_field = {codes.leader_answer_schemas(4)[s] for s in codes.TEST_CHANGE_SITUATIONS}
+        for name in set(codes.leader_answer_schemas(4).values()):
+            got = [k for k in keys(schema.load_schema(name)) if "allow" in k or "test_change" in k]
+            self.assertEqual(got, ["allow_test_changes"] if name in with_field else [], name)
+
+    def test_leader_entries(self):
+        ok = [{"path": TEST, "basis": "moved", "ac": None, "reason": "moved to test/b_test.sh"},
+              {"path": "test/c_test.sh", "basis": "issue-requires", "ac": 3, "reason": "AC 3 removes the old API"}]
+        self.assertIsNone(testchange.leader_problem("rerun", ok))
+        for answer in ("replan", "plan"):
+            self.assertIsNone(testchange.leader_problem(answer, ok[:1]))
+        for answer, grants in (("escalate", ok), ("approve", ok), ("rerun", []), ("rerun", None),
+                               ("rerun", [dict(ok[0], ac=1)]), ("rerun", [dict(ok[1], ac=None)]),
+                               ("rerun", [dict(ok[1], ac=True)]), ("rerun", [dict(ok[1], ac="3")]),
+                               ("rerun", [dict(ok[0], basis="dismissed")]), ("rerun", [dict(ok[0], reason=" ")]),
+                               ("rerun", [dict(ok[0], path="test/*.sh")]), ("rerun", [dict(ok[0], path="/etc/x")]),
+                               ("rerun", [ok[0], ok[0]])):
+            with self.subTest(answer=answer, grants=grants):
+                self.assertTrue(testchange.leader_problem(answer, grants))
 
 
 class Apply(S3.Base):
@@ -170,6 +190,88 @@ class Apply(S3.Base):
 
     def test_a_reason_is_needed_here_too(self):
         self.refused([TEST], note=" ")
+
+
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+OLD_DART = "void main() {\n  test('old', () {\n    expect(a(), 1);\n    expect(b(), 2);\n    expect(c(), 3);\n  });\n" \
+           "  test('stays', () {\n    expect(d(), 4);\n  });\n}\n"
+MOVED_CASE = "  test('old', () {\n    expect(a(), 1);\n    expect(b(), 2);\n    expect(c(), 3);\n  });\n"
+
+
+class LeaderApply(S3.Base):
+    """1.1.3 (jli #274): the leader's allowance, checked on the branch — `moved` with the commit gate's own
+    `--test-removals`, `issue-requires` against the analysis' AC ids — through the same apply()."""
+    BASE_FILES = {"test/old_test.dart": OLD_DART, "src/a.txt": "bug\n", "test/c_test.dart": OLD_DART}
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = self.config()
+        self.state = {"format": 1, "stop": {"status": "needs_leader", "reason": "on-fail-exceeded", "step": "fix",
+                                             "attempt": 1, "at": NOW, "note": ""}}
+
+    def grant(self, path="test/old_test.dart", basis="moved", ac=None, reason="moved into test/url_test.dart"):
+        return {"path": path, "basis": basis, "ac": ac, "reason": reason}
+
+    def apply(self, grants, answer="rerun", acs=(), state=None, proc=None):
+        removals = testchange.test_removals(self.ctx, PLUGIN_ROOT) if any(g["basis"] == "moved" for g in grants) else {}
+        return testchange.apply(self.state if state is None else state, [g["path"] for g in grants], "the note",
+                                step=None, procedure=proc or self.procedure, config=self.cfg, ctx=self.ctx,
+                                owned={"reproduce": {}, "safety-net": {}}, now=NOW, answer=answer,
+                                who=codes.Actor.LEADER.value, grants=grants, removals=removals, acs=list(acs))
+
+    def refused(self, grants, text, **kw):
+        before = copy.deepcopy(self.state)
+        with self.assertRaises(R) as cm:
+            self.apply(grants, **kw)
+        self.assertIn(text, str(cm.exception))
+        self.assertEqual(self.state, before, "nothing changed")
+
+    def move(self, copy_text=MOVED_CASE):
+        self.put_files({"test/url_test.dart": "void main() {\n" + copy_text + "}\n"}, "the copies")
+        self.put_files({"test/old_test.dart": OLD_DART.replace(MOVED_CASE, "")}, "the originals go")
+
+    def test_274_a_verified_move_is_recorded_with_the_leader_as_source(self):
+        """No needs_human stop and no verification-frozen run are needed: the leader decides at its own call."""
+        self.move()
+        raw = self.procedure.to_json()
+        raw["steps"] = [s for s in raw["steps"] if s["id"] != "verification-frozen"]
+        events = self.apply([self.grant()], proc=procedure.Procedure(raw))
+        self.assertEqual(testchange.allowed(self.state), ["test/old_test.dart"])
+        row = self.state["allowed_test_changes"][0]
+        self.assertEqual((row["by"], row["basis"], row["ac"], row["reason"]),
+                         ("leader", "moved", None, "moved into test/url_test.dart"))
+        self.assertEqual((events[0][0], events[0][1]["who"]), ("test-change-allowed", "leader"))
+        self.assertEqual(events[0][1]["data"]["grants"], [{"path": "test/old_test.dart", "basis": "moved", "ac": None}])
+        self.assertEqual(testchange.leader_grants(self.state), [{"path": "test/old_test.dart", "basis": "moved",
+                                                                 "ac": None, "reason": "moved into test/url_test.dart"}])
+        sch = schema.load_schema("state")
+        self.assertEqual(schema.errors(self.state["allowed_test_changes"],
+                                       dict(sch["properties"]["allowed_test_changes"], **{"$defs": sch["$defs"]})), [])
+
+    def test_moved_is_refused_when_a_deleted_assertion_has_no_copy(self):
+        self.move(MOVED_CASE.replace("    expect(c(), 3);\n", ""))
+        self.refused([self.grant()], "1 of the 3 assertion line(s)")
+
+    def test_moved_is_refused_when_nothing_was_removed_yet(self):
+        self.refused([self.grant()], "no assertion line of it was removed")
+
+    def test_issue_requires_needs_an_ac_of_the_analysis(self):
+        self.put_files({"test/c_test.dart": "void main() {\n}\n"}, "AC 2 drops the old API's tests")
+        g = self.grant("test/c_test.dart", "issue-requires", 9, "AC 9 says so")
+        self.refused([g], "acceptance criterion #9 is not in the analysis", acs=[1, 2])
+        self.apply([dict(g, ac=2, reason="AC 2 removes the old API")], acs=[1, 2])
+        self.assertEqual(self.state["allowed_test_changes"][0]["ac"], 2)
+
+    def test_a_leader_allows_tests_only(self):
+        for path in ("src/a.txt", "test/none_test.dart", "test/new_test.dart"):
+            with self.subTest(path=path):
+                self.refused([self.grant(path, "issue-requires", 1, "r")], path, acs=[1])
+
+    def test_no_gate_no_verdict(self):
+        self.move()
+        for root in ("/nonexistent", "relative", None):
+            with self.subTest(root=root), self.assertRaises(R):
+                testchange.test_removals(self.ctx, root)
 
 
 class Frozen(S3.Base):

@@ -1073,6 +1073,22 @@ class SchemaShapes(unittest.TestCase):
         S.validate(dict(ex["answer"], answer="close-as-decided", reason="already-decided", step=None, session=None,
                         close={"reason": "completed"}), sch)
         self.assertFalse(S.is_valid(ex["answer"], sch), "close is required where it is offered (null otherwise)")
+
+    def test_allow_test_changes_where_offered(self):
+        """1.1.3 (jli #274): `{test_change_bases}` = the TestChangeBasis values offers `allow_test_changes` (required,
+        null = none); [] drops it — the three -s3 templates alike."""
+        entry = {"path": "test/a_test.ts", "basis": "moved", "ac": None, "reason": "moved to test/b_test.ts"}
+        for name in ("leader-answer-s3", "leader-answer-plan-gate-s3", "leader-answer-done-gate-s3"):
+            with self.subTest(name=name):
+                ex = load("contracts", f"{name}.example.json")
+                self.assertNotIn("allow_test_changes", filled(name, ex["fill"])["properties"])
+                sch = filled(name, dict(ex["fill"], **{"{test_change_bases}": codes.TestChangeBasis.values()}))
+                self.assertIn("allow_test_changes", sch["required"])
+                S.validate(dict(ex["answer"], allow_test_changes=None), sch)
+                S.validate(dict(ex["answer"], allow_test_changes=[entry]), sch)
+                self.assertFalse(S.is_valid(ex["answer"], sch), "required where it is offered (null otherwise)")
+                self.assertFalse(S.is_valid(dict(ex["answer"], allow_test_changes=[dict(entry, basis="dismissed")]), sch))
+                self.assertFalse(S.is_valid(dict(ex["answer"], allow_test_changes=[dict(entry, extra=1)]), sch))
         ex = load("contracts", "leader-answer-done-gate-s3.example.json")
         sch = filled("leader-answer-done-gate-s3", dict(ex["fill"], **{"{fix_ids}": [], "{candidate_issues}": [], "{dispositions}": ["ignore"]}))
         self.assertNotIn("included_fixes", sch["properties"])

@@ -18,3 +18,8 @@ None of these statuses decides anything by itself: you decide each criterion wit
 A `safety-net-proof` row of `done_gate.runs` with `flaky: true` passed on its second run: the tests were not green on the base plus the new net files, then green on the same tree. The engine does not know which test failed the first time; the PR body names that run's log for the human.
 
 `done_gate.commits` lists the commit messages of the branch. They are the roles' words — useful to find where to look, never evidence. A red run that only a message mentions did not happen as far as you know.
+
+**Test deletions** (1.1.3)
+
+- `allow_test_changes` (only when your schema has it): base test files whose assertion lines this Issue may remove — the engine passes them to the commit gate for this Issue only. Use it only with `rerun` / `replan` / `plan` and only when one basis holds: `moved` — every removed assertion line is, same text, in another test file of the branch (the engine checks it on base..HEAD and refuses otherwise; a move the role commits passes the gate by itself, so this is for what still stops on it, such as `verification-frozen`), or `issue-requires` — an acceptance criterion of the analysis asks for the removal (`ac` its id; the engine checks only that the id exists, so cite it only when the criterion really says so). `reason` one line, shown in the pull request.
+- Any other deletion of a base test or assertion is a human's: `escalate` (`needs-human-decision`) with `recommendation` and each file in its note — never a permanent `dismissed.md` entry.

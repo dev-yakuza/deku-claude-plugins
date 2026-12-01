@@ -536,6 +536,7 @@ LEADER_SCHEMA_TOKENS = (
     "{skippable_steps}",      # step-removal-request (may be empty → only null)
     "{review_ids}",           # pr-review: "<PrReviewKind>:<GitHub id>"
     "{close_reasons}",        # leader-answer-s3 close.reason: CloseReason where close-as-decided is offered (blocked, K8-3), else []
+    "{test_change_bases}",    # 1.1.3 allow_test_changes[].basis: TestChangeBasis in TEST_CHANGE_SITUATIONS from stage 4, else [] (dropped)
 )
 
 RESULT_SCHEMA_TOKENS = ("{catalog_steps}", "{outside_checks}")
@@ -594,6 +595,7 @@ class LeaderFormatReason(_Str):
     SKIP_STEP_MISMATCH = "skip-step-mismatch"             # step-removal (review-q0 D7): skip ⇔ skip_step ≠ null
     MANUAL_REASON_MISMATCH = "manual-reason-mismatch"     # done-gate (E5): manual ⇔ why_not_automated non-blank
     SUMMARY_INVALID = "summary-invalid"                   # done-gate: ≤ SUMMARY_LINES_MAX non-blank lines, approve ≥ 1
+    TEST_CHANGES_INVALID = "test-changes-invalid"         # 1.1.3: allow_test_changes (answer, path once, ac ⇔ issue-requires, reason)
     # A lone surrogate in an answer (review-q0 D9) is ANSWER_SCHEMA (schema.surrogate_errors).
 
 
@@ -603,7 +605,7 @@ STAGE3_LEADER_FORMAT_REASONS = frozenset(r.value for r in (
     LeaderFormatReason.DUPLICATE_MISMATCH, LeaderFormatReason.FOLLOWUP_OVER_CAP, LeaderFormatReason.DEFER_INVALID,
     LeaderFormatReason.REVIEWS_NOT_COVERING, LeaderFormatReason.CONTINUE_WITH_CHANGE_REQUEST,
     LeaderFormatReason.SKIP_STEP_MISMATCH, LeaderFormatReason.MANUAL_REASON_MISMATCH,
-    LeaderFormatReason.SUMMARY_INVALID, LeaderFormatReason.SAME_AS_INVALID))
+    LeaderFormatReason.SUMMARY_INVALID, LeaderFormatReason.SAME_AS_INVALID, LeaderFormatReason.TEST_CHANGES_INVALID))
 """The reasons only a stage ≥ 3 answer can have."""
 
 
@@ -642,6 +644,24 @@ class DiscoveryDisposition(_Str):
 
 STAGE2_DISPOSITIONS = (DiscoveryDisposition.FOLLOWUP.value, DiscoveryDisposition.IGNORE.value,
                        DiscoveryDisposition.INCLUDE.value)
+
+
+class TestChangeBasis(_Str):
+    """1.1.3 (jli #274): the leader's `allow_test_changes[].basis` — why a deletion in a base test file may go.
+    moved: every assertion line it lost is in another test file of the branch (the engine checks it with the commit
+    gate's own rule, `gate_precommit.py --test-removals`); issue-requires: an acceptance criterion of the analysis
+    asks for the removal (`ac`; the engine checks the id exists, not what it means). Anything else is a human's."""
+    MOVED = "moved"
+    ISSUE_REQUIRES = "issue-requires"
+
+
+TEST_CHANGE_SITUATIONS = (StopReason.PLAN_GATE.value, StopReason.DONE_GATE.value, StopReason.BLOCKED.value,
+                          StopReason.ON_FAIL_EXCEEDED.value)
+"""1.1.3: the leader situations whose answer may carry `allow_test_changes` (stage 4 — the allowance is a stage-4
+state field): where a leader already decides a rerun / replan / plan. Every other call gets no such field."""
+
+TEST_CHANGE_ANSWERS = (LeaderAnswer.RERUN.value, LeaderAnswer.REPLAN.value, LeaderAnswer.PLAN.value)
+"""The leader answers `allow_test_changes` may go with (the work runs again after them)."""
 
 
 class FixVerdict(_Str):

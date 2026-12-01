@@ -2357,6 +2357,9 @@ def render_paths(env, step_id, attempt, kind):
     if kind == "role":
         p["in_dir"] = env.paths.in_dir(step_id, attempt)
         p["base_sha"] = env.ctx.base_sha   # the gate hook's --base (1.0.2, word_app #2016)
+        if env.stage >= codes.STAGE4 and env.state:
+            # 1.1.3 (jli #274): the Issue's allowed test files reach the commit gate (GLD_ALLOWED_TEST_CHANGES)
+            p["allowed_test_changes"] = list(env.units.testchange.allowed(env.state))
     else:
         p["srt_tmpdir"] = pathsmod.srt_tmpdir(srt_run_id(env.repo, env.issue, attempt))
     return p
@@ -3020,6 +3023,9 @@ def _pr_body(env, head, followups=None):
     if env.stage >= codes.STAGE4:
         extra["stage4"] = {"stack": _stack(env), "allowed_test_changes": list(env.units.testchange.allowed(env.state)),
                            "mutations": env.units.mutation.load(env.paths, head)}          # prbody.build's stage-4 dict
+        grants = testchangemod.leader_grants(env.state)
+        if grants:
+            extra["stage4"]["test_change_grants"] = grants                                 # 1.1.3: the leader's
         if env.state.get("epic") is not None:
             extra["stage4"]["epic"] = env.state["epic"]                                     # 1.1.0 E4
     return env.units.prbody.build(env.proc, env.state, _latest_facts(env), _latest_results(env), env.config,
@@ -3737,7 +3743,7 @@ def _close_issue(env, close_reason, note):
 
 def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUMAN, recommendation=None,
                  log_data=None, close_reason=None, plan=None, template=None, skip_step=None,
-                 session=None, defer=None, test_changes=None, adds=None):
+                 session=None, defer=None, test_changes=None, adds=None, leader_test_changes=None):
     """One answer of either seat → lifecycle.apply_answer, then the engine work it needs
     (stage 2: the plan answer's revision 2 and assumption comment; close-as-decided closes the
     Issue on GitHub first — D18). Returns the action ("stopped" also when the close stopped).
@@ -3747,7 +3753,9 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
     = the leader's {"model", "effort"} for the rerun step (E28 layer 5).
     1.0.4 (audit C): `test_changes` = a human's `--answer plan --allow-test-change` paths, checked against the
     procedure this plan makes before anything is applied (_allow_test_changes).
-    1.1.2: `adds` = a human's `--add` catalog steps (plan only, stage ≥ 3: the plan's `adjust`, _human_adjust)."""
+    1.1.2: `adds` = a human's `--add` catalog steps (plan only, stage ≥ 3: the plan's `adjust`, _human_adjust).
+    1.1.3: `leader_test_changes` = the leader's checked `allow_test_changes` entries (_leader_test_changes), verified
+    against the branch before anything is applied."""
     close = answer == codes.LeaderAnswer.CLOSE_AS_DECIDED.value
     cid = None
     if close:
@@ -3782,6 +3790,13 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
         allow_events = _allow_test_changes(
             env, {"answer": answer, "step": step, "reason": reason, "note": note, "allow_test_change": test_changes},
             procedure=new_proc or env.proc)
+    leader_allowed = None
+    if leader_test_changes:
+        if who != lifecycle.LEADER:
+            raise lifecycle.AnswerRefused("allow_test_changes is a leader answer's field")
+        events, leader_allowed = _leader_test_changes(env, answer, leader_test_changes, note or "",
+                                                      procedure=new_proc or env.proc)
+        allow_events += events
     stop, target, was, sources = dict(env.state.get("stop") or {}), None, None, []
     if answer == codes.LeaderAnswer.RERUN.value and env.stage >= 3 and stop:
         target = step or stop.get("step") or next((x["id"] for x in env.state["steps"] if x["status"] != DONE), None)
@@ -3794,6 +3809,8 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
         stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths, env.state), who=who,
         recommendation=recommendation, log_data=log_data, skip_step=skip_step, defer=defer,
         skippable=_skippable(env) if answer == codes.LeaderAnswer.SKIP.value and env.stage >= 3 else ())
+    if leader_allowed is not None:
+        env.state["allowed_test_changes"] = leader_allowed      # only once the answer itself is applied
     if answer == codes.LeaderAnswer.RERUN.value and env.stage >= 3 and who != lifecycle.SPRINT:
         _count_rerun(env, stop, target, was, sources, who)       # a quota wait (H8) is no return: nothing is raised
     if session is not None:
@@ -3896,6 +3913,37 @@ def _allow_test_changes(env, answer, procedure=None):
             procedure=proc, config=env.config, ctx=env.ctx, now=store.now_ts(), **owned, **kw)
     except testchangemod.Refused as e:
         raise lifecycle.AnswerRefused(str(e)) from None
+
+
+def _leader_test_changes(env, answer, grants, note, procedure):
+    """1.1.3 (jli #274): the leader's `allow_test_changes` → testchange.apply(who=leader), checked on the branch —
+    `moved` against the commit gate's own `--test-removals` answer for base..HEAD, `issue-requires` against the AC
+    ids of the analysis committed at HEAD (acparse). Stage 4 only (the allowance is a stage-4 state field; the field
+    is not offered before). Returns (log events, the new state.allowed_test_changes) — applied on a copy, so a later
+    refusal of the answer leaves the state as it was; AnswerRefused = nothing changed (the caller hands the Issue to
+    a human with the reason)."""
+    if env.stage < codes.STAGE4:
+        raise lifecycle.AnswerRefused("allow_test_changes exists from stage 4")
+    grants = [dict(g) for g in grants]
+    tc = env.units.testchange
+    try:
+        removals = tc.test_removals(env.ctx, env.plugin_root) \
+            if any(g.get("basis") == codes.TestChangeBasis.MOVED.value for g in grants) else {}
+        acs = []
+        if any(g.get("basis") == codes.TestChangeBasis.ISSUE_REQUIRES.value for g in grants):
+            try:
+                acs = list(_analysis(env, gitops.head(env.ctx))["acs"])
+            except acparse.AcError as e:
+                raise testchangemod.Refused(f"the analysis could not be read for the acceptance criteria: {e}") from None
+        owned = {"owned": env.units.results.owned_files(env.paths, procedure)}
+        scratch = {"stop": env.state.get("stop"),
+                   "allowed_test_changes": list(env.state.get("allowed_test_changes") or [])}
+        events = tc.apply(scratch, [g["path"] for g in grants], note, step=None, procedure=procedure,
+                          config=env.config, ctx=env.ctx, now=store.now_ts(), answer=answer,
+                          who=codes.Actor.LEADER.value, grants=grants, removals=removals, acs=acs, **owned)
+        return events, scratch["allowed_test_changes"]
+    except testchangemod.Refused as e:
+        raise lifecycle.AnswerRefused(f"allow_test_changes: {e}") from None
 
 
 def _stop_comments(env, stop):
@@ -4440,6 +4488,10 @@ def _answer_fields(env, situation, res, log_data):
         out["defer"] = _deferred_rows(env, res)
     if res.extra.get("session") is not None:
         out["session"] = log_data["session"] = dict(res.extra["session"])
+    if res.extra.get("allow_test_changes"):                 # 1.1.3 (jli #274)
+        out["leader_test_changes"] = [dict(g) for g in res.extra["allow_test_changes"]]
+        log_data["allow_test_changes"] = [{"path": g.get("path"), "basis": g.get("basis"), "ac": g.get("ac")}
+                                          for g in res.extra["allow_test_changes"]]
     return out
 
 

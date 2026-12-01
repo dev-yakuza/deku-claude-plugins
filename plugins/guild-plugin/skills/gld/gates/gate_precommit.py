@@ -44,6 +44,10 @@ Two gates (the only M3 set — structure/boundary gates are v2):
                     test file, or an assertion line, that the base does not have was made by this
                     Issue and may be deleted; the base's own tests stay protected. No `--base`, or
                     one that does not hold → every test is protected (the rule before 1.0.2).
+                    1.1.3 (jli #274): an assertion line removed from one test file does not count
+                    when another test file gained the same line over the judged range (a MOVE, B2m);
+                    `GLD_ALLOWED_TEST_CHANGES` (set by the gld engine for one Issue) lets assertion
+                    removals in exactly the listed paths through, as an info line.
 
 Safety / status model:
 - **Off-switch**: `.claude/guild/config.json` `gates.enabled: false` → allow all.
@@ -946,6 +950,138 @@ def removal_is_new(root, base, path, body):
     return False
 
 
+# --- moves between test files (1.1.3, jli #274) ------------------------------------------
+# B2 judges one file at a time, so a MOVE of assertions into ANOTHER test file was a net drop in the
+# file it left: jli #274 ("move the 3 `withBase` tests from i18n/__tests__/utils.test.ts into a new
+# utils/url.safety-net.test.ts") added the new file with the same 3 expectations in one commit and
+# was refused "assertion 순감소 ~3줄, INV2" when the next commit deleted the originals; the leader
+# then recommended a PERMANENT dismissed.md entry. The commit-wide net only ever cancelled a move made
+# inside ONE commit. Now (human decision 2026-12-01):
+#   B2m — a removed assertion line does not count when the same line (stripped, as B2 compares) was
+#         ADDED to another test file over the same range the gate judges — Issue base..index with a
+#         usable `--base`, HEAD..index without one — matched as a multiset: two removals need two
+#         added copies, and each added copy covers one removal only. The added side is measured as
+#         (that file's copy in the commit) − (its copy at the range start, through a rename), so a
+#         renamed file brings no "added" lines and a copy deleted again in this commit covers nothing.
+#         A copy added IN this commit is taken out of the commit-wide addition tally when it covers
+#         a removal — otherwise the same addition would cancel one drop twice (once as the move, once
+#         in `rm_assert - add_assert`) and an unrelated drop elsewhere in the commit would pass.
+#   Everything else stays: B1 (a deleted base test file), B3 (skip/focus), comment lines, the visual
+#   drop warning, and a rename-detection skip or a git error → no pool (every removal counts).
+_ADDED_POOL = []            # [{path: Counter}] of this run, built once and only when a removal needs it
+
+
+def _range_entries(out):
+    """`git diff --name-status -z -M` output → [(status letter, old path | None, new path | None)]."""
+    entries, toks, i = [], out.split("\0"), 0
+    while i < len(toks):
+        st = toks[i]
+        if not st:
+            i += 1
+            continue
+        if st[:1] in ("R", "C"):
+            if i + 2 >= len(toks):
+                break
+            entries.append((st[:1], toks[i + 1] if st[:1] == "R" else None, toks[i + 2]))
+            i += 3
+            continue
+        if i + 1 >= len(toks):
+            break
+        p = toks[i + 1]
+        entries.append((st[:1], None if st[:1] == "A" else p, None if st[:1] == "D" else p))
+        i += 2
+    return entries
+
+
+def _post_lines(root, post, path):
+    """The lines of `path` as the commit (post = "index" | "worktree") or a revision has it; None = unreadable."""
+    if post == "worktree":
+        try:
+            with open(os.path.join(root, path), encoding="utf-8", errors="surrogateescape") as fh:
+                return fh.read().splitlines()
+        except OSError:
+            return None
+    return _blob_lines(root, "" if post == "index" else post, path)
+
+
+def range_test_changes(root, start, post, vtests=()):
+    """[(old path | None, new path | None, start Counter, post Counter)] for every TEST file changed from
+    `start` (a revision) to `post` ("index", "worktree" or a revision), renames followed (-M); a side that
+    does not exist is an empty Counter. None when the range cannot be read whole (a git error, a timeout,
+    rename detection skipped) — the caller then trusts nothing it would have read from it (fail-closed)."""
+    from collections import Counter
+    args = ["-c", "diff.renameLimit=0", "diff", "--name-status", "-z", "-M", "--no-ext-diff"]
+    args += (["--cached", start] if post == "index" else [start] if post == "worktree" else [start, post])
+    rc, out, err = _git_run(root, args)
+    if rc != 0 or "rename detection" in err:
+        return None
+    rows = []
+    for st, old, new in _range_entries(out):
+        if not ((old and is_test_path(old, vtests)) or (new and is_test_path(new, vtests))):
+            continue
+        before = _blob_lines(root, start, old) if old else []
+        after = _post_lines(root, post, new) if new else []
+        if before is None or after is None:
+            return None
+        rows.append((old, new, _assert_keys(before) if before else Counter(),
+                     _assert_keys(after) if after else Counter()))
+    return rows
+
+
+def added_pool(root, base, include_unstaged, vtests):
+    """{test path: Counter of assertion lines added to it} over the range B2m judges (see above); {} = none."""
+    if not _ADDED_POOL:
+        start = base.sha if base is not None else "HEAD"
+        rows = range_test_changes(root, start, "worktree" if include_unstaged else "index", vtests)
+        pool = {}
+        for _old, new, before, after in rows or ():
+            if new and is_test_path(new, vtests):
+                got = after - before
+                if got:
+                    pool[new] = got
+        _ADDED_POOL.append(pool)
+    return _ADDED_POOL[0]
+
+
+def removal_is_moved(pool, path, body):
+    """The other test file holding an added copy of this removed assertion line (consumed), or None."""
+    key = body.strip()
+    for other in sorted(pool):
+        if other != path and pool[other].get(key, 0) > 0:
+            pool[other][key] -= 1
+            return other
+    return None
+
+
+# --- the engine's per-Issue allowance (1.1.3, jli #274) ----------------------------------
+# A test change a human (`resume --allow-test-change`) or the leader (`allow_test_changes`: moved,
+# verified by the engine, or required by an acceptance criterion of the analysis) allowed for ONE
+# Issue reaches this gate through the role session's environment: the engine sets
+# GLD_ALLOWED_TEST_CHANGES (a JSON list of repository-relative paths) on the sessions of that Issue
+# only, and drops any inherited value (render.render_env). It does exactly one thing: an assertion
+# line removed from one of THOSE paths does not count toward B2 — it is reported as an info line
+# naming the path and "engine allowance". Deleting the file (B1), a skip/focus directive (B3),
+# secrets, boundary rules and every other path are unchanged. Absent, empty or unreadable → nothing
+# is allowed (the rule before 1.1.3); an unreadable value is said so.
+ALLOWANCE_ENV = "GLD_ALLOWED_TEST_CHANGES"
+
+
+def engine_allowance():
+    """The set of paths the engine allowed for this Issue (empty when absent or unreadable)."""
+    raw = os.environ.get(ALLOWANCE_ENV)
+    if raw is None or not raw.strip():
+        return set()
+    try:
+        got = json.loads(raw)
+    except ValueError:
+        got = None
+    if not isinstance(got, list) or not all(isinstance(p, str) and p and not p.startswith("/") for p in got):
+        _BASE_INFO.append(finding("info:engine-allowance", "?",
+                                  f"{ALLOWANCE_ENV} 를 읽을 수 없어 엔진 허용(engine allowance)을 쓰지 않습니다"))
+        return set()
+    return set(got)
+
+
 def check_verification(root, dismiss, scope):
     include_unstaged, _ = scope
     findings = []
@@ -984,10 +1120,20 @@ def check_verification(root, dismiss, scope):
     # broader than any exemption should be.
     per_file = {}
     new_rm = {}   # removed assertion lines the Issue itself added, per file (not counted)
+    moved_rm = {}  # B2m: (from, to) → removed lines another test file got an added copy of (not counted)
+    allowed_rm = {}  # removed lines in a path the engine allowed for this Issue (not counted)
+    allowance = engine_allowance()
+    del _ADDED_POOL[:]
     # `diff --git` carries BOTH sides, so a fully-deleted file (whose new-side header is
     # "+++ /dev/null") still resolves to its real path — the old parser needed a special
     # "--- a/" branch for that, and got the attribution wrong whenever one was missing.
-    for cur, sign, body in iter_diff_lines(changed_diff(root, include_unstaged)):
+    lines = list(iter_diff_lines(changed_diff(root, include_unstaged)))
+    # B2m: the assertion lines this commit adds, per (file, line) — a copy that covers a move leaves the tally
+    from collections import Counter
+    commit_adds = Counter((cur, body.strip()) for cur, sign, body in lines
+                          if sign == "+" and is_test_path(cur, vtests) and not COMMENT_LINE_RE.match(body)
+                          and ASSERT_RE.search(body))
+    for cur, sign, body in lines:
         if not is_test_path(cur, vtests) or COMMENT_LINE_RE.match(body):
             continue
         n_vis = len(vis_re.findall(body))
@@ -1020,14 +1166,27 @@ def check_verification(root, dismiss, scope):
             #    counters, one entry would erase that file's contribution to the whole
             #    commit's tally — one registration becoming a commit-wide off-switch.
             #
-            # A legitimate MOVE of assertions to another file needs no exemption: B2 measures
-            # the commit-wide net, so the removal and the addition cancel out. Only a whole
-            # deletion — which has no addition to cancel it — reaches here.
+            # A legitimate MOVE of assertions to another file needs no exemption: inside one
+            # commit the commit-wide net cancels it, and since 1.1.3 a move over several commits
+            # is B2m's (below). Only a whole deletion of a dismissed file reaches here.
             if cur in deleted and dismiss_matches(cur, dismiss):
                 continue
             # An assertion this Issue added (not on its base) is the Issue's own (1.0.2, see IssueBase).
             if removal_is_new(root, get_base(), cur, body):
                 new_rm[cur] = new_rm.get(cur, 0) + 1
+                continue
+            # B2m (1.1.3): the same line was added to another test file over the judged range — a move.
+            to = removal_is_moved(added_pool(root, get_base(), include_unstaged, vtests), cur, body)
+            if to is not None:
+                moved_rm[(cur, to)] = moved_rm.get((cur, to), 0) + 1
+                if commit_adds[(to, body.strip())] > 0:     # this commit's own addition covers the move
+                    commit_adds[(to, body.strip())] -= 1
+                    add_assert -= 1
+                    per_file[to] = per_file.get(to, 0) + 1
+                continue
+            # the engine's allowance for this Issue (1.1.3): exactly the listed paths, removals only
+            if cur in allowance:
+                allowed_rm[cur] = allowed_rm.get(cur, 0) + 1
                 continue
             rm_assert += 1
             per_file[cur] = per_file.get(cur, 0) + 1
@@ -1037,6 +1196,16 @@ def check_verification(root, dismiss, scope):
             "info:new-since-base", sorted(new_rm)[0],
             f"Issue base {get_base().sha[:12]} 에 없던 단언 {sum(new_rm.values())}줄(이 Issue 가 추가한 것)의 삭제는 "
             f"INV2 집계에서 뺐습니다: {where}"))
+    if moved_rm:
+        where = ", ".join(f"{a} → {b} ({n})" for (a, b), n in sorted(moved_rm.items()))
+        _BASE_INFO.append(finding(
+            "info:moved-assertion", sorted(moved_rm)[0][0],
+            f"다른 테스트 파일에 같은 줄이 추가된 단언 {sum(moved_rm.values())}줄(이동)의 삭제는 INV2 집계에서 뺐습니다: {where}"))
+    for path, n in sorted(allowed_rm.items()):
+        _BASE_INFO.append(finding(
+            "info:engine-allowance", path,
+            f"{path}: 단언 {n}줄 삭제 — 이 Issue 의 엔진 허용(engine allowance, {ALLOWANCE_ENV})으로 INV2 집계에서 뺐습니다"))
+        record_firing("verification:engine-allowance", "warn", path)
     if vis_rm > vis_add and _VISUAL_DROP is not None:
         # A WARNING, not a block. Counted per OCCURRENCE so a reflow never moves it, threshold 1:
         # deleting the one `.toMatchThemeScreenshot(...)` line leaves `await expect.element(x)` —
@@ -1517,7 +1686,7 @@ def is_visual_warn(w):
 # findings.json (evolve/audit read that file as the open-violation list).
 INFO_HEADER = "ℹ guild gate — 정보(차단 안 함):"
 INFO_RULES = {"info:dismissed-sub-bullet", "info:dismissed-ambiguous", "info:central-managed",
-              "info:new-since-base", "info:base-unknown"}
+              "info:new-since-base", "info:base-unknown", "info:moved-assertion", "info:engine-allowance"}
 
 
 def is_info_warn(w):
@@ -2355,7 +2524,7 @@ def main_guard_config():
 # Neither mode ever prints the matched value — only a path or a line number (INV5).
 EXIT_NOT_JUDGED = 2
 EXIT_USAGE = 64
-SCAN_MODES = ("--scan-paths", "--scan-text", "--detect-hook-manager", "--firing-log")
+SCAN_MODES = ("--scan-paths", "--scan-text", "--detect-hook-manager", "--firing-log", "--test-removals")
 
 
 def _usage(msg):
@@ -2637,6 +2806,41 @@ def main_firing_log(args):
     return 0
 
 
+def main_test_removals(args):
+    """Mode 6 (1.1.3, jli #274) — `--test-removals --base <full sha>`: which test files of the Issue base lost
+    assertion lines on the branch (base..HEAD, renames followed), and how many of those lines were NOT moved —
+    i.e. have no added copy in another test file (B2m's multiset, the same normalisation as the commit check).
+    The gld engine asks this before it records a leader's `moved` allowance (testchange.apply): a move is
+    verified with exactly the rule this gate applies. Prints one JSON object
+    {"base": sha, "files": [{"path", "from", "deleted", "removed", "unmoved"}]} (path = HEAD's name, from =
+    the base's) and exits 0; a range that cannot be read whole → EXIT_NOT_JUDGED, never an empty answer."""
+    _safe_stdout()
+    base = _arg_after(args, "--base")
+    if not base or not BASE_SHA_RE.match(base):
+        return _usage("--test-removals needs --base <full lowercase hex sha>")
+    root = repo_root()
+    rows = range_test_changes(root, base, "HEAD", visual_test_globs(root))
+    if rows is None:
+        sys.stderr.write("guild gate: --test-removals: base..HEAD could not be read whole — NOT judged\n")
+        return EXIT_NOT_JUDGED
+    pool = {}
+    for _old, new, before, after in rows:
+        if new and is_test_path(new, visual_test_globs(root)) and after - before:
+            pool[new] = after - before
+    files = []
+    for old, new, before, after in rows:
+        lost = before - after
+        if not old or not lost:
+            continue
+        path = new or old
+        unmoved = sum(1 for key, n in sorted(lost.items()) for _ in range(n)
+                      if removal_is_moved(pool, path, key) is None)
+        files.append({"path": path, "from": old, "deleted": new is None, "removed": sum(lost.values()),
+                      "unmoved": unmoved})
+    print(json.dumps({"base": base, "files": files}, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 def main():
     args = sys.argv[1:]
     # `--base <sha>` (1.0.2): the Issue base the gld engine renders into a role session's hook.
@@ -2655,6 +2859,8 @@ def main():
         return main_scan_text(args)
     if "--firing-log" in args:
         return main_firing_log(args)
+    if "--test-removals" in args:
+        return main_test_removals(args)
     return main_pre_tool_use()
 
 

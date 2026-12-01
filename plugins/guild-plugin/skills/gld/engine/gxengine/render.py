@@ -207,7 +207,13 @@ ENV_SCRUB_EXTRA = (
 engine pins its own, S4), other credential shapes, npm config (may point at a user
 .npmrc), and shell / loader injection points. fnmatch, case-sensitive."""
 
-ENV_RESERVED = ("PATH", "HOME", "TMPDIR", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CONFIG_DIR")
+ALLOWED_TEST_CHANGES_ENV = "GLD_ALLOWED_TEST_CHANGES"
+"""1.1.3 (jli #274): the Issue's allowed test files (testchange.allowed — a human's `--allow-test-change` or the
+leader's `allow_test_changes`) as a JSON list of repository-relative paths, set on a ROLE session only when the
+render's `paths.allowed_test_changes` is not empty. The commit-gate hook the session runs (gates/gate_precommit.py)
+lets assertion removals in exactly those paths through, nothing else. An inherited value is always dropped (a
+parent environment never widens the gate), and no repository setting may name it (ENV_RESERVED)."""
+ENV_RESERVED = ("PATH", "HOME", "TMPDIR", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CONFIG_DIR", ALLOWED_TEST_CHANGES_ENV)
 DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 SRT_TMPDIR_MAX = 40
 """srt puts a unix socket in its TMPDIR (`srt-mux-<pid>-0.sock`); a long path cannot listen (F0)."""
@@ -419,6 +425,14 @@ class RenderInput:
         b = p.get("base_sha")
         if b is not None and not (isinstance(b, str) and _BASE_SHA.match(b)):
             raise RenderError(f"paths.base_sha: a full lowercase hex commit sha, got {b!r}")
+        tc = p.get("allowed_test_changes")
+        if tc is not None:
+            if self.kind != "role" or not isinstance(tc, list):
+                raise RenderError("paths.allowed_test_changes: a list, role renders only")
+            for x in tc:
+                if not isinstance(x, str) or not x or x.startswith("/") or any(c in x for c in "\\{*?[") \
+                        or any(seg in ("", ".", "..") for seg in x.split("/")) or any(ord(c) < 32 for c in x):
+                    raise RenderError(f"paths.allowed_test_changes: {x!r} is not a plain repository-relative path")
         for k in ("other_worktrees", "other_repo_roots"):
             v = p.get(k, [])
             if not isinstance(v, list):
@@ -1088,6 +1102,8 @@ def render_env(inp, base_env):
     /tmp/gx-<id> (`inp.paths["srt_tmpdir"]`); the command's TMPDIR is set inside -c;
     repo-config `run_env` is added after the scrub (P3-0) — for a run and, since P5 F2, the
     developer (never a judge). PATH never gains a toolchain folder: the cache stays out of it.
+    1.1.3: a role render with a non-empty `paths.allowed_test_changes` gets ALLOWED_TEST_CHANGES_ENV (the commit
+    gate's per-Issue allowance); an inherited value of that name is dropped for every render.
 
     U5 additions (fail-closed): ENV_SCRUB_EXTRA is removed too; PATH loses empty, relative
     and role-writable entries (the gate hook and git run OUTSIDE the sandbox with this
@@ -1109,7 +1125,7 @@ def render_env(inp, base_env):
     keep = tuple(defaults.ENV_KEEP_EVEN_IF_MATCHED) if inp.kind == "role" else ()
     env = {}
     for k, v in base_env.items():
-        if _scrubbed(k, keep) or k in defaults.ENV_SESSION_SET:
+        if _scrubbed(k, keep) or k in defaults.ENV_SESSION_SET or k == ALLOWED_TEST_CHANGES_ENV:
             continue
         if inp.kind == "run" and k == "CLAUDE_CONFIG_DIR":
             continue
@@ -1125,6 +1141,8 @@ def render_env(inp, base_env):
         env.update(defaults.ENV_SESSION_SET)
         env["BASH_MAX_TIMEOUT_MS"] = str(inp.bash_timeout_ms)
         env["TMPDIR"] = p["run_tmp"]
+        if p.get("allowed_test_changes"):
+            env[ALLOWED_TEST_CHANGES_ENV] = json.dumps(sorted(set(p["allowed_test_changes"])))
     else:
         env["TMPDIR"] = p["srt_tmpdir"]
     return env

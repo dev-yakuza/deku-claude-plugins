@@ -46,7 +46,8 @@
     "{candidate_issues}": [
       77,
       81
-    ]
+    ],
+    "{test_change_bases}": []
   },
   "answer": {
     "answer": "approve",

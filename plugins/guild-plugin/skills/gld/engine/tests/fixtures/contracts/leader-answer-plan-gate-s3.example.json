@@ -50,7 +50,8 @@
       "medium",
       "high",
       "xhigh"
-    ]
+    ],
+    "{test_change_bases}": []
   },
   "answer": {
     "answer": "plan",

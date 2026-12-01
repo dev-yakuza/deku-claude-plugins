@@ -377,7 +377,7 @@
     "epic": {"type": "integer", "minimum": 1, "description": "1.1.0 E4: the parent Issue whose epic supervisor started this child (StartOptions)."},
     "allowed_test_changes": {
       "type": "array",
-      "description": "Stage 4 (H21, E9-2): base verification files a HUMAN allowed this Issue to modify (content only). Never a glob.",
+      "description": "Stage 4 (H21, E9-2): base verification files a HUMAN allowed this Issue to modify (content only). Never a glob. 1.1.3 (jli #274): or THE LEADER (`by: leader`, with `basis` moved | issue-requires, `ac` and `reason`); every path also reaches the commit gate of this Issue's role sessions (GLD_ALLOWED_TEST_CHANGES: assertion removals in it are allowed).",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -385,7 +385,11 @@
         "properties": {
           "path": {"type": "string", "minLength": 1},
           "at": {"$ref": "#/$defs/ts"},
-          "note_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Hash of the reason text (the text is in leader-decision.md)."}
+          "note_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Hash of the reason text (the text is in leader-decision.md)."},
+          "by": {"enum": ["leader"], "description": "1.1.3: absent = a human's allowance."},
+          "basis": {"enum": ["moved", "issue-requires"], "description": "1.1.3, the leader's: codes.TestChangeBasis."},
+          "ac": {"type": ["integer", "null"], "description": "1.1.3: the acceptance criterion of an issue-requires allowance."},
+          "reason": {"type": "string", "description": "1.1.3: the leader's reason (shown in the PR body), at most testchange.REASON_MAX characters."}
         }
       }
     },

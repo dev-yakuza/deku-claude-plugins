@@ -884,7 +884,8 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                      gives the stage-4 layout (summary · checklist · assumptions open, the rest folded):
                      "stack" = None or {"issue": D, "tracker": T or None, "draft": bool} (the stack block with
                      defaults.SPRINT_STACK_MARKER … END), "allowed_test_changes" = [path] (H21: "allowed by a
-                     human"), "mutations" = the HEAD's mutation-record dict or None (VB9); 1.1.0 E4: "epic" = the
+                     human"), 1.1.3 "test_change_grants" = [{path, basis, ac, reason}] of the paths the LEADER allowed
+                     (testchange.leader_grants; optional — such a path is shown with its basis), "mutations" = the HEAD's mutation-record dict or None (VB9); 1.1.0 E4: "epic" = the
                      parent Issue of a child the epic supervisor started (state.epic), or None.
     Raises PrBodyError (fail-closed). The closing line is added by github.create_pr / update_pr.
     """
@@ -968,9 +969,19 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     verification = [p for p in changed if cfg.matches(codes.PathRuleKind.VERIFICATION.value, p)]
     for p in verification:
         review.append(f"- 바뀐 검증 경로: `{p}`")
+    grants = {g.get("path"): g for g in s4.get("test_change_grants") or () if isinstance(g, dict)}
     for p in s4.get("allowed_test_changes") or ():              # H21 (E9-2)
-        review.append(f"- 사람이 허용한 기존 테스트 수정(내용만): `{_one_line(p)}` — "
-                      + ("이 PR에서 바뀌었습니다" if p in changed else "이 PR에서 바뀌지 않았습니다"))
+        here = "이 PR에서 바뀌었습니다" if p in changed else "이 PR에서 바뀌지 않았습니다"
+        g = grants.get(p)
+        if g is None:
+            review.append(f"- 사람이 허용한 기존 테스트 수정(내용만): `{_one_line(p)}` — {here}")
+            continue
+        # 1.1.3 (jli #274): the leader's allowance, with what the engine checked
+        basis = ("이동 — 지운 단언이 모두 다른 테스트 파일에 있음(엔진이 커밋 게이트 규칙으로 확인)"
+                 if g.get("basis") == codes.TestChangeBasis.MOVED.value
+                 else f"Issue 요구 — 수용 기준 #{g.get('ac')} (엔진은 기준 번호만 확인, 뜻은 리더 판단)")
+        review.append(f"- 리더가 허용한 기존 테스트 단언 삭제: `{_one_line(p)}` — 근거: {basis}; 사유: "
+                      f"{_one_line(g.get('reason') or '')} — {here}")
     for st in proc.steps:
         if st.kind != codes.StepKind.RUN.value:
             continue

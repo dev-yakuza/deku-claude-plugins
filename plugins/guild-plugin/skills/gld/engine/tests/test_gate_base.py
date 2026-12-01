@@ -36,7 +36,9 @@ NEW_CASES = """  test('new one', () {
 """
 
 
-class GateBase(unittest.TestCase):
+class _GateRepo(unittest.TestCase):
+    """The repository and the hook call every case here uses (no test of its own)."""
+
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gx-gatebase-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -52,10 +54,13 @@ class GateBase(unittest.TestCase):
         self.repo.git("add", "-A")
         self.repo.git("commit", "-q", "-m", msg)
 
-    def hook(self, *extra, base="default"):
+    def hook(self, *extra, base="default", allowance=None):
         args = ["--no-records"] + (["--base", self.base if base == "default" else base] if base is not None else [])
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}})
         env = dict(self.repo.env, CLAUDE_PROJECT_DIR=self.repo.path)
+        env.pop("GLD_ALLOWED_TEST_CHANGES", None)
+        if allowance is not None:
+            env["GLD_ALLOWED_TEST_CHANGES"] = allowance
         return subprocess.run(["python3", "-I", GATE] + args + list(extra), input=payload, cwd=self.repo.path,
                               env=env, capture_output=True, text=True, timeout=120)
 
@@ -66,6 +71,9 @@ class GateBase(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn(text, r.stderr)
 
+
+
+class GateBase(_GateRepo):
     # B1: whole files -------------------------------------------------------------------
     def test_deleting_a_test_the_issue_added_is_allowed(self):
         """#2016's shape: the test exists only on the Issue branch (added, then rewritten by later commits)."""
@@ -191,6 +199,130 @@ class GateBase(unittest.TestCase):
         self.repo.write("test/repro_test.dart", OLD_CASES.replace("test('old one'", "test('old one', skip: true"))
         self.repo.git("add", "-A")
         self.assert_blocked(self.hook(), "skip/focus")
+
+
+OLD_CASE = "  test('old one', () {\n    expect(a(), 1);\n    expect(b(), 2);\n    expect(c(), 3);\n  });\n"
+MOVED_FILE = """void main() {
+  test('moved', () {
+    expect(a(), 1);
+    expect(b(), 2);
+    expect(c(), 3);
+    expect(a(), 1 + 0);
+  });
+}
+"""
+
+
+class GateMoves(_GateRepo):
+    """B2m (1.1.3, jli #274): a removed assertion line whose same text another test file gained over the judged
+    range (Issue base..index; HEAD..index without a base) is a move, not a drop — as a multiset. And the engine's
+    per-Issue allowance (GLD_ALLOWED_TEST_CHANGES) lets removals in exactly the listed paths through."""
+
+    def remove_old_case(self):
+        self.repo.write("test/old_test.dart", OLD_CASES.replace(OLD_CASE, ""))
+        self.repo.git("add", "-A")
+
+    def test_274_move_into_a_new_file_over_two_commits_is_allowed(self):
+        """#274: commit 1 adds the new file with the same 3 expectations (and more); commit 2 deletes the originals."""
+        self.commit_on_branch({"test/url_safety_net_test.dart": MOVED_FILE}, "safety net")
+        self.remove_old_case()
+        r = self.hook()
+        self.assert_allowed(r)
+        self.assertIn("단언 3줄(이동)", r.stderr)
+        self.assertIn("test/old_test.dart → test/url_safety_net_test.dart (3)", r.stderr)
+
+    def test_without_base_a_move_from_an_earlier_commit_still_counts(self):
+        """No --base: the judged range is HEAD..index, where the copy was not added — the rule before 1.1.3."""
+        self.commit_on_branch({"test/url_safety_net_test.dart": MOVED_FILE}, "safety net")
+        self.remove_old_case()
+        self.assert_blocked(self.hook(base=None), "assertion 순감소 (~3줄")
+
+    def test_a_removal_with_no_added_copy_still_blocks(self):
+        self.commit_on_branch({"test/url_safety_net_test.dart": MOVED_FILE.replace("expect(", "expectLater(")},
+                              "different text")
+        self.remove_old_case()
+        self.assert_blocked(self.hook(), "assertion 순감소 (~3줄")
+
+    def test_a_copy_already_on_the_base_is_no_move(self):
+        """The other file had the same lines on the base already: nothing was ADDED there."""
+        self.repo.git("checkout", "-q", "main")
+        self.commit_on_branch({"test/other_test.dart": MOVED_FILE}, "other on base")
+        self.base = self.repo.git("rev-parse", "HEAD")
+        self.repo.git("checkout", "-q", "-B", "gld/1")
+        self.remove_old_case()
+        self.assert_blocked(self.hook(), "assertion 순감소 (~3줄")
+
+    def test_multiset_each_added_copy_covers_one_removal(self):
+        dup = "void main() {\n  test('d', () {\n" + "    expect(a(), 1);\n" * 4 + "  });\n}\n"
+        self.repo.git("checkout", "-q", "main")
+        self.commit_on_branch({"test/dup_test.dart": dup}, "dup on base")
+        self.base = self.repo.git("rev-parse", "HEAD")
+        self.repo.git("checkout", "-q", "-B", "gld/1")
+        self.commit_on_branch({"test/new_test.dart": "void main() {\n  expect(a(), 1);\n}\n"}, "one copy")
+        self.repo.write("test/dup_test.dart", "void main() {\n}\n")
+        self.repo.git("add", "-A")
+        # 4 removed, 1 added copy → 3 count
+        self.assert_blocked(self.hook(), "assertion 순감소 (~3줄")
+        self.repo.git("reset", "-q", "--hard")
+        self.commit_on_branch({"test/new_test.dart": "void main() {\n" + "  expect(a(), 1);\n" * 4 + "}\n"},
+                              "four copies")
+        self.repo.write("test/dup_test.dart", "void main() {\n}\n")
+        self.repo.git("add", "-A")
+        self.assert_allowed(self.hook())
+
+    def test_a_copy_added_in_this_commit_covers_one_drop_only(self):
+        """A move inside the commit plus 3 unrelated removals: the copies cancel the move once, not the others too."""
+        self.repo.git("checkout", "-q", "main")
+        self.commit_on_branch({"test/c_test.dart": OLD_CASES.replace("a()", "p()").replace("b()", "q()")
+                               .replace("c()", "r()")}, "c on base")
+        self.base = self.repo.git("rev-parse", "HEAD")
+        self.repo.git("checkout", "-q", "-B", "gld/1")
+        self.repo.write("test/url_safety_net_test.dart", OLD_CASES.replace("old one", "moved"))   # exactly the 3
+        self.repo.write("test/old_test.dart", OLD_CASES.replace(OLD_CASE, ""))
+        self.repo.write("test/c_test.dart", "void main() {\n}\n")
+        self.repo.git("add", "-A")
+        # removed 6 (3 moved + 3 of c), added 3 (the move's copies): 3 count, as before 1.1.3
+        self.assert_blocked(self.hook(), "assertion 순감소 (~3줄")
+
+    def test_engine_allowance_lets_only_the_listed_path_through(self):
+        self.remove_old_case()
+        r = self.hook(allowance=json.dumps(["test/old_test.dart"]))
+        self.assert_allowed(r)
+        self.assertIn("engine allowance", r.stderr)
+        self.assertIn("test/old_test.dart", r.stderr)
+        for other in (json.dumps(["test/other_test.dart"]), json.dumps([]), "", "not json",
+                      json.dumps("test/old_test.dart"), json.dumps(["/abs/test/old_test.dart"])):
+            with self.subTest(allowance=other):
+                self.assert_blocked(self.hook(allowance=other), "assertion 순감소 (~3줄")
+
+    def test_engine_allowance_never_allows_deleting_the_file_or_a_skip(self):
+        listed = json.dumps(["test/old_test.dart"])
+        self.repo.git("rm", "-q", "test/old_test.dart")
+        self.assert_blocked(self.hook(allowance=listed), "테스트 파일 삭제: test/old_test.dart")
+        self.repo.git("reset", "-q", "--hard")
+        self.repo.write("test/old_test.dart", OLD_CASES.replace("test('old one'", "test('old one', skip: true"))
+        self.repo.git("add", "-A")
+        self.assert_blocked(self.hook(allowance=listed), "skip/focus")
+
+    def test_removals_mode_reports_moved_and_unmoved_lines(self):
+        """`--test-removals --base` (the engine's check before a leader's `moved` allowance): base..HEAD."""
+        self.commit_on_branch({"test/url_safety_net_test.dart": MOVED_FILE}, "safety net")
+        self.repo.write("test/old_test.dart", "void main() {\n}\n")
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-q", "-m", "drop originals")
+
+        def ask(base):
+            return subprocess.run(["python3", "-I", GATE, "--test-removals", "--base", base], cwd=self.repo.path,
+                                  env=dict(self.repo.env), capture_output=True, text=True, timeout=120)
+        r = ask(self.base)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["files"], [{"path": "test/old_test.dart", "from": "test/old_test.dart",
+                                                          "deleted": False, "removed": 3, "unmoved": 0}])
+        self.repo.write("test/url_safety_net_test.dart", "void main() {\n}\n")
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-q", "-m", "drop the copy too")
+        self.assertEqual(json.loads(ask(self.base).stdout)["files"][0]["unmoved"], 3)
+        self.assertEqual(ask("HEAD").returncode, 64)
 
 
 # The engine side (the role session's hook renders `--base <Issue base>`; `none` when absent; a bad

@@ -35,7 +35,8 @@
       "high",
       "xhigh"
     ],
-    "{close_reasons}": []
+    "{close_reasons}": [],
+    "{test_change_bases}": []
   },
   "answer": {
     "answer": "rerun",

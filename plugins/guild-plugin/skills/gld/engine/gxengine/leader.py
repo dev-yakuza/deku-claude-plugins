@@ -125,6 +125,8 @@ _ERRORS_MAX = 20
 _DONE_GATE_DOCS = ("analysis", "test-cases", "skeleton", "manual-test-checklist")
 _DENIED_WRITE_TOOLS = ("Write", "Edit", "NotebookEdit", "MultiEdit")
 _INPUT_FILE = codes.InFile.LEADER_INPUT.value
+_TC_BASES = "test_change_bases"
+"""1.1.3: the id list of `{test_change_bases}` (allow_test_changes[].basis; _test_change_bases)."""
 _S3_ENVELOPE = codes.STAGE3_LEADER_ANSWER_SCHEMAS[SR.BLOCKED.value]
 """The stage-3 common envelope with `defer` / `session` (needs_leader situations)."""
 
@@ -646,6 +648,8 @@ def render_answer_schema(situation, allowed, ids=None, *, stage=2):
               "{human_rerun_steps}": list(allowed.human_rerun_steps)}
     ids = dict(ids or {})
     need = {t[1:-1] for t in schema.schema_tokens(template)} - {t[1:-1] for t in values}
+    if _TC_BASES in need and _TC_BASES not in ids:
+        ids[_TC_BASES] = []                     # 1.1.3: not given = not offered (the field is dropped)
     if set(ids) != need:
         raise ValueError(f"{situation}: id lists {sorted(need)} are needed, got {sorted(ids)}")
     for name, vals in ids.items():
@@ -682,6 +686,12 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
     if bad:
         return [(F.ANSWER_SCHEMA.value, e) for e in bad[:_ERRORS_MAX]]
     rendered = render_answer_schema(situation, allowed, ids, stage=stage)
+    if isinstance(answer, dict) and "allow_test_changes" in rendered.get("properties", {}) \
+            and "allow_test_changes" not in answer:
+        # 1.1.3: an answer in the 1.1.2 shape (no field) allows nothing — the same as null. The field is required
+        # in the schema the session gets (§2.0), but absence must not turn every stage-4 answer written without it
+        # (a recorded session, a resumed call) into an answer-schema failure and a re-call.
+        answer = dict(answer, allow_test_changes=None)
     errs = schema.errors(answer, rendered)
     if errs:
         return [(F.ANSWER_SCHEMA.value, e) for e in errs[:_ERRORS_MAX]]
@@ -700,6 +710,7 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
     if situation == SR.STEP_REMOVAL_REQUEST.value and (a == A.SKIP.value) != (answer["skip_step"] is not None):
         out.append((F.SKIP_STEP_MISMATCH.value, f"answer {a!r} with skip_step {answer['skip_step']!r}: "
                     "skip_step is set exactly when the answer is skip"))
+    out += _test_change_rules(answer)
     if _stage3(stage) and _situations(stage)[situation] == _S3_ENVELOPE:
         out += _session_rules(answer, inp) + _defer_rules(answer, inp)
         if (a == A.CLOSE_AS_DECIDED.value) != (answer.get("close") is not None):       # K8-3 (blocked)
@@ -916,6 +927,43 @@ def _defer_rules(answer, inp):
     if not {x["row"] for x in inp["defer"]["requirement_rows"]} - set(rows):
         out.append((code, "defer names every row: that is close-as-decided or a human's decision (escalate)"))
     return out
+
+
+def _test_change_rules(answer):
+    """1.1.3 (jli #274): what the schema cannot say about `allow_test_changes` — only with rerun / replan / plan,
+    not empty (null allows nothing), each path once and a plain repository-relative file path, `ac` set exactly
+    when the basis is issue-requires, `reason` not blank. Whether a `moved` file's lost lines really are in
+    another test file, and whether the `ac` exists in the analysis, are engine facts checked when the answer is
+    applied (driver._leader_test_changes → testchange.apply; a refusal hands the Issue to a human)."""
+    items = answer.get("allow_test_changes")
+    if items is None:
+        return []
+    bad = []
+    if answer["answer"] not in codes.TEST_CHANGE_ANSWERS:
+        bad.append(f"allow_test_changes with answer {answer['answer']!r}: it goes with "
+                   f"{' / '.join(codes.TEST_CHANGE_ANSWERS)} (otherwise null)")
+    if not items:
+        bad.append("allow_test_changes names no file: use null to allow nothing")
+    paths = [x["path"] for x in items]
+    if _twice(paths):
+        bad.append(f"allow_test_changes names file(s) more than once: {_twice(paths)}")
+    for x in items:
+        p = x["path"]
+        if not p or p.startswith("/") or "\\" in p or any(seg in ("", ".", "..") for seg in p.split("/")) \
+                or globs.is_glob(p) or any(ord(c) < 32 for c in p):
+            bad.append(f"{p!r}: one plain repository-relative file path")
+        if (x["basis"] == codes.TestChangeBasis.ISSUE_REQUIRES.value) != (x["ac"] is not None):
+            bad.append(f"{p}: ac is set exactly when the basis is issue-requires")
+        if not x["reason"].strip():
+            bad.append(f"{p}: reason is blank")
+    return [(codes.LeaderFormatReason.TEST_CHANGES_INVALID.value, "; ".join(bad))] if bad else []
+
+
+def _test_change_bases(stage, situation):
+    """The `{test_change_bases}` of a call: offered from stage 4 in codes.TEST_CHANGE_SITUATIONS, else none."""
+    if stage >= codes.STAGE4 and situation in codes.TEST_CHANGE_SITUATIONS:
+        return codes.TestChangeBasis.values()
+    return []
 
 
 def _ac_list(ids):
@@ -1800,6 +1848,7 @@ def _answer_ids(r, inp):
     if r.stage < 3:
         return _ids_from_input(sit, inp)
     al = inp["allowed"]
+    bases = {_TC_BASES: _test_change_bases(r.stage, sit)}
     if sit == SR.PLAN_GATE.value:
         pg = inp["plan_gate"]
         steps = {s for t in pg["templates"] for s in t["steps"]}
@@ -1807,15 +1856,17 @@ def _answer_ids(r, inp):
         usable = [c["id"] for c in pg["catalog"] if c["usable"] and c["class"] not in catalog.NOT_REQUESTABLE_CLASSES]
         return dict(_ids_from_input(sit, inp), models=al["models"], efforts=al["efforts"],
                     plan_role_steps=role_steps,
-                    catalog_steps=usable if r.origin_template is None else [])
+                    catalog_steps=usable if r.origin_template is None else [], **bases)
     if sit == SR.DONE_GATE.value:
         dg = inp["done_gate"]
         return dict(_ids_from_input(sit, inp), fix_ids=[f["id"] for f in dg["included_fixes"]],
-                    dispositions=_dispositions(inp), candidate_issues=[c["number"] for c in dg["followup_candidates"]])
+                    dispositions=_dispositions(inp), candidate_issues=[c["number"] for c in dg["followup_candidates"]],
+                    **bases)
     if _situations(r.stage)[sit] == _S3_ENVELOPE:
         return {"requirement_rows": [x["row"] for x in (inp["defer"] or {"requirement_rows": []})["requirement_rows"]],
                 "models": al["models"], "efforts": al["efforts"],
-                "close_reasons": codes.CloseReason.values() if A.CLOSE_AS_DECIDED.value in al["answers"] else []}
+                "close_reasons": codes.CloseReason.values() if A.CLOSE_AS_DECIDED.value in al["answers"] else [],
+                **bases}
     return _ids_from_input(sit, inp)
 
 
@@ -1978,6 +2029,13 @@ def _sum_cost(costs):
 
 
 def _extra(situation, ans, stage=2):
+    out = _extra_fields(situation, ans, stage)
+    if ans.get("allow_test_changes"):               # 1.1.3: plan-gate, done-gate, blocked, on-fail-exceeded (stage 4)
+        out["allow_test_changes"] = [dict(x) for x in ans["allow_test_changes"]]
+    return out
+
+
+def _extra_fields(situation, ans, stage=2):
     if situation == SR.PLAN_GATE.value:
         plan = ans.get("plan")
         if _stage3(stage) and plan is not None:
