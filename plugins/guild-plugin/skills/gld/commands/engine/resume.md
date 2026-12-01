@@ -52,7 +52,8 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
 and no `--step` — and `--note-file`; one per file) is a
 human's permission to change a base test file — `commands/engine/dev.md` section 3 says when. With
 `--answer plan [--template NAME]` at a `plan-gate` stop it is given ahead — also the case where the analysis says
-`changes: tests-only` and the leader could not plan (`tests-only-frozen`): the same per-file, content-only
+`changes: tests-only` and the leader escalated because no acceptance criterion requires the test change (1.1.5:
+when one does, the leader plans it itself with `allow_test_changes`): the same per-file, content-only
 permission, so the run does not block later at `verification-frozen`. **Write the
 file names in the note** (with why each may change): the developer of the rerun learns them from the note's
 `leader-decision.md` only — the list itself goes to the engine's checks and the PR, not to the session. A member

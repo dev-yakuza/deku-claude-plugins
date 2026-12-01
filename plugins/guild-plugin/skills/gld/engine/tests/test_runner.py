@@ -340,6 +340,20 @@ class VerifyGate(Base):
         self.assertTrue(r.end_tree["clean"], "the gate wrote nothing into the Issue worktree")
         self.assertNotIn("gate-tree", self.worktrees())
 
+    def test_the_issue_allowance_reaches_the_gate(self):
+        """1.1.5 (jli #283): the Issue's allowance reaches the gate verify-gate runs, as it reaches the role sessions'
+        hook — an assertion removal in that base test file is the gate's engine-allowance line (left out of INV2),
+        for that path only (below the gate's drop threshold here, so the run passes either way)."""
+        self.repo.write("tests/test_a.py", "def test_a():\n    assert 1 == 1\n", cwd=self.wt)
+        self.repo.commit("drop a duplicated assertion", cwd=self.wt)
+        for attempt, allowed, said in ((1, (), False), (2, ("tests/test_b.py",), False), (3, ("tests/test_a.py",), True)):
+            with self.subTest(allowed=allowed):
+                r = self.run_step("verify-gate", attempt=attempt, control_check=self.ok_check,
+                                  allowed_test_changes=allowed)
+                log = self.log("verify-gate", attempt=attempt)
+                self.assertEqual(r.outcome["status"], "done", log)
+                self.assertEqual("engine allowance" in log, said, log)
+
     def test_writes_are_narrowed_to_the_temp_tree(self):
         self.run_step("verify-gate", control_check=self.ok_check)
         with open(os.path.join(self.attempt_dir("verify-gate"), "srt.json"), encoding="utf-8") as f:

@@ -799,8 +799,11 @@ def _base_runs(ctx, cfg, raw, step_id, attempt, issue, paths, name, attempt_dir,
 
 
 def _verify_gate(ctx, raw, step_id, attempt, issue, paths, attempt_dir, base_env, srt_bin, plugin_root,
-                 timeout_s, head_sha):
-    """verify-gate (§2.1, F5): read-tree temp tree → the gate under srt, writes only in the temp tree."""
+                 timeout_s, head_sha, allowed_test_changes=()):
+    """verify-gate (§2.1, F5): read-tree temp tree → the gate under srt, writes only in the temp tree.
+    1.1.5 (jli #283): `allowed_test_changes` (the Issue's allowance, testchange.allowed) reaches the gate as it reaches
+    the role sessions' commit hook (render ALLOWED_TEST_CHANGES_ENV) — the same gate judging base..HEAD must not block
+    an assertion removal the hook let through for that path (copies already on the base are no move)."""
     home = _engine_home(paths)
     tree = os.path.join(paths["run_tmp"], GATE_TREE)
     _make_dir(paths["run_tmp"], home)
@@ -812,6 +815,8 @@ def _verify_gate(ctx, raw, step_id, attempt, issue, paths, attempt_dir, base_env
         tmp = os.path.join(paths["run_tmp"], GATE_TMP)
         _make_dir(tmp, home)
         gpaths = _temp_paths(paths, tctx, ctx.work_tree, tmp)
+        if allowed_test_changes:
+            gpaths["allowed_test_changes"] = sorted(set(allowed_test_changes))
         cmd = plugin_command_line(codes.PluginCommand.VERIFY_GATE.value, plugin_root, issue)
         inp = _run_input(raw, step_id, attempt, issue, gpaths, cmd, timeout_s)
         return run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, label="gate",
@@ -845,7 +850,8 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
     plugin_args    ac-format only, from stage 3: extra arguments (E30: `--deferred R3,R5`)
     heavy_lock     stage 4 (H22): the flock every repository command of this step waits for; the
                    summed wait is facts.run.queue_wait_s. Plugin checks and git-fact runs never wait
-    allowed_test_changes   stage 4 (H21): testchange.allowed(state) — frozen_violations `allowed`
+    allowed_test_changes   stage 4 (H21): testchange.allowed(state) — frozen_violations `allowed`; 1.1.5: verify-gate's
+                   gate gets them too (GLD_ALLOWED_TEST_CHANGES, _verify_gate)
     repro_check    1.0.4 (B4), the repository `test` command only: the `evidence.targeted` spec of the last
                    passed repro-red run. After a green `test` on a clean tree its command runs once more on the
                    Issue worktree — the same files, the same command, now after the fix — and must be green
@@ -906,7 +912,7 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
             return StepRun(None, _outcome("needs_human", stop=codes.StopReason.CONTROL_FILE.value),
                            start_tree, start_head, start_head, None, control_files=control, notes=notes)
         main = _verify_gate(ctx, raw, st.id, attempt, issue, paths, attempt_dir, base_env, srt_bin,
-                            plugin_root, timeout_s, start_head)
+                            plugin_root, timeout_s, start_head, allowed_test_changes=allowed_test_changes)
     elif entry["plugin"]:
         inp = _run_input(raw, st.id, attempt, issue, paths, "true", timeout_s)
         main = run_plugin_command(entry["plugin"], inp, attempt_dir, base_env, srt_bin, timeout_s, plugin_root,

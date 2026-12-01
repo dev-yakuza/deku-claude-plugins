@@ -407,7 +407,8 @@ class NarrowReason(_Str):
     CLOSE_RISK = "close-risk"                       # K8-3: blocked — the committed analysis says risk high (or no risk)
     # readiness E4 (#1910): a bug Issue (label / analysis record) may not be planned on a template without repro-red
     BUG_WITHOUT_REPRO = "bug-without-repro-red"
-    # 1.2.0 C1 (#2018, B2-O1): `changes: tests-only` and every template of the row freezes the base tests
+    # 1.2.0 C1 (#2018, B2-O1): `changes: tests-only` and every template of the row freezes the base tests — stage 3
+    # only; from stage 4 (1.1.5, jli #283) the leader plans such a template with allow_test_changes
     TESTS_ONLY_FROZEN = "tests-only-frozen"
 
 
@@ -880,7 +881,8 @@ class SafetyNet(_Str):
 class Changes(_Str):
     """1.2.0 C1 (readiness/v110/rollback-cleanups.md C1): the optional `analysis.md` machine field `changes` (stage 3) —
     which files the Issue changes. Absent (an earlier analysis) = null = no narrowing. `tests-only` takes the templates
-    with a verification-frozen run out of the leader's plan rows (NarrowReason.TESTS_ONLY_FROZEN)."""
+    with a verification-frozen run out of the leader's plan rows (NarrowReason.TESTS_ONLY_FROZEN) in stage 3; from stage 4
+    (1.1.5, jli #283) they stay and the leader's plan of one must carry `allow_test_changes` (leader.check_answer)."""
     PRODUCTION = "production"
     TESTS_ONLY = "tests-only"
     MIXED = "mixed"

@@ -291,6 +291,17 @@ class RoleFiles(unittest.TestCase):
             self.assertEqual(a3["safety_net"], "none")
             self.assertEqual(acparse.check_analysis(a3, stage=3), [])
 
+    def test_review_texts_say_an_allowed_removal_is_no_weakening(self):              # 1.1.5 (jli #283)
+        self.assertIn("a removal exactly within one of them is not a weakening; anything beyond it still is",
+                      instructions.default_role_file("auditor"))
+        for step in ("review-tests", "review-audit", "qa"):
+            with self.subTest(step=step):
+                four = instructions.task_text(step, stage=4)
+                self.assertIn("Test-change allowances of this Issue", four)
+                self.assertIn("whatever `leader-decision.md` says", four)
+                self.assertNotIn("Test-change allowances", instructions.task_text(step, stage=3))
+                self.assertTrue(four.startswith(instructions.task_text(step, stage=3).rstrip("\n")))
+
     def test_auditor_carries_the_severity_core_and_the_reading_discipline(self):
         body = instructions.default_role_file("auditor")
         for must in ("blocker", "major", "minor", "[spec]", "[standards]", "weakened or vacuous tests",
@@ -621,6 +632,39 @@ class Instruction(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)^- `diff-review`[^\n]*may not be `n/a`")
         self.assertIn("None: you write no file.", text)
         self.assertNotIn("in:review.diff", text)                       # engine files are not repo paths
+
+    def test_test_change_allowances_reach_the_judges_of_stage_4(self):
+        """1.1.5 (jli #283): the Issue's applied allowances are listed in a stage-4 judge / review instruction with
+        the rule they carry, and the weakening checks' lines point at them; none → no section; never before stage 4
+        or for the developer."""
+        checks = ["diff-review", "test-change-review"]
+        allow = [{"path": "apps/x/utils.test.ts", "by": "leader", "basis": "issue-requires", "ac": 1,
+                  "reason": "AC 1 deletes the duplicated cases"},
+                 {"path": "test/h_test.py", "by": "human", "basis": None, "ac": None, "reason": None}]
+        step = role_step("review-audit", "auditor", checks=checks)
+
+        def build(stage, **kw):
+            return instructions.build_instruction(step, fields(role="auditor", checks=checks, outputs=[], **kw),
+                                                  stage=stage)
+        text = build(4, test_change_allowances=allow)
+        self.assertIn(instructions.ALLOWANCES_HEAD, text)
+        self.assertIn("- `apps/x/utils.test.ts` — by the leader, basis issue-requires, AC #1: AC 1 deletes the "
+                      "duplicated cases", text)
+        self.assertIn("- `test/h_test.py` — by a human", text)
+        self.assertIn("is not a weakening for `test-quality`, `test-change-review` or `diff-review`. Anything beyond "
+                      "it still is", text)
+        self.assertIn("- `test-change-review` — every change to a test, snapshot, baseline image or verification "
+                      "config keeps or strengthens what it verifies — a removal exactly within the Issue's test-change "
+                      "allowances (below) is not a weakening", text)
+        for plain in (build(4), build(3)):
+            self.assertNotIn(instructions.ALLOWANCES_HEAD, plain)
+            self.assertNotIn("test-change allowances", plain)
+        self.assertEqual(build(4, test_change_allowances=[]), build(4))
+        with self.assertRaises(ValueError):
+            build(3, test_change_allowances=allow)
+        with self.assertRaises(ValueError):
+            instructions.build_instruction(role_step("transform", "developer"),
+                                           fields(role="developer", test_change_allowances=allow), stage=4)
 
     def test_work_instruction(self):
         text = instructions.build_instruction(

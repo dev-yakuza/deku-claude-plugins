@@ -100,6 +100,11 @@ class Runs(Stage4World):
         self.assertEqual(set(self.runner.s4), {(lock, ())})
         self.assertEqual({k.get("heavy_lock") for k in self.runner.prepare}, {lock})
         self.assertEqual(self.prbody.stage4[0], {"stack": None, "allowed_test_changes": [], "mutations": None})
+        briefs = [os.path.join(d, "brief.json") for d, _, fs in os.walk(self.w.paths().issue_dir) if "brief.json" in fs]
+        self.assertTrue(briefs)
+        for b in briefs:                         # 1.1.5: no allowance → no list in any session's input
+            with open(b, encoding="utf-8") as f:
+                self.assertNotIn("test_change_allowances", f.read(), b)
 
     def test_stage3_gets_none_of_it(self):
         mut = Mutation4()
@@ -509,6 +514,18 @@ class LeaderTestChanges(Stage4World):
                                            "CLAUDE_CONFIG_DIR": roles[0].paths["claude_config_dir"]})
         self.assertEqual(env[render.ALLOWED_TEST_CHANGES_ENV], '["test/a_test.py"]')
         self.assertEqual(self.prbody.stage4[-1]["test_change_grants"], [GRANT])
+        # 1.1.5 (jli #283): the judge / review sessions after the answer get the list in their input — not the
+        # developer, not the sessions before the answer
+        head = instructions.ALLOWANCES_HEAD
+        self.assertNotIn(head, first.instruction)
+        self.assertIsNone(store.read_brief_or_none(self.w.paths(), "design", 1).get("test_change_allowances"))
+        judges = [i for i in roles if i.role_class != "work"]
+        self.assertTrue(judges)
+        for i in judges:
+            self.assertIn(head, i.instruction, i.step)
+            self.assertEqual(store.read_brief_or_none(self.w.paths(), i.step, i.attempt)["test_change_allowances"],
+                             [dict(GRANT, by="leader")])
+        self.assertFalse([i.step for i in inputs if i.role_class == "work" and head in i.instruction])
 
     def test_a_refused_allowance_hands_the_issue_to_a_human(self):
         res = S.FakeResults({"design": [W.blocked, W.done]})
@@ -519,6 +536,22 @@ class LeaderTestChanges(Stage4World):
         self.assertNotIn("allowed_test_changes", st)
         self.assertIn("allow_test_changes: 1 of the 3", st["stop"]["note"])
         self.assertEqual(self.log("test-change-allowed"), [])
+
+    def test_a_leader_plan_carries_an_issue_requires_allowance(self):
+        """1.1.5 (jli #283): the leader plans a tests-only Issue itself — `plan` with `allow_test_changes`
+        issue-requires is applied against the procedure that plan makes and the analysis' ACs, before the first
+        work step; the gate is not asked (nothing moved yet)."""
+        req = dict(GRANT, basis="issue-requires", ac=1, reason="AC 1 deletes the duplicated withBase cases")
+        ld = self.leader({"plan-gate": [S.plan_ok(allow_test_changes=[req])]})
+        seen = []
+        res = S.FakeResults({"design": [W.done]})
+        self.run4(ld, results=res, testchange=self.double(seen))
+        self.assertEqual(seen[0][:4], ("apply", ["test/a_test.py"], "leader", [req]))
+        self.assertEqual((seen[0][4], seen[0][6]), ([], None))
+        self.assertIn(1, seen[0][5], "the AC ids of the analysis at HEAD")
+        self.assertNotIn("removals", [s[0] for s in seen])
+        self.assertEqual(testchange.leader_grants(self.state()), [req])
+        self.assertGreaterEqual(self.state()["revision"], 2)
 
     def test_only_a_leader_answer_and_from_stage_4(self):
         env = type("E", (), {"stage": 3})()

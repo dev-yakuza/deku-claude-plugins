@@ -12,7 +12,8 @@ stopped twice more on the same files.
 
 An allowance is one exact path and one thing: the CONTENT of that base file may change. Deleting it,
 renaming it, changing its type or mode stays a violation (runner.frozen_violations), and everything else
-that looks at a test change (test-change-review, verify-gate) still does.
+that looks at a test change (test-change-review) still does. verify-gate runs the commit gate over base..HEAD and,
+from 1.1.5 (jli #283), gets the allowance like the role sessions' hook (below).
 
 1.1.3 (jli #274, human decision 2026-12-01): THE LEADER may give one too — `allow_test_changes` in its answer at
 a plan-gate, a done-gate, a blocked or an on-fail-exceeded stop (codes.TEST_CHANGE_SITUATIONS, stage 4) — only
@@ -253,6 +254,19 @@ def leader_grants(state):
     """1.1.3: the entries the leader gave ({path, basis, ac, reason}) — prbody stage4 `test_change_grants`."""
     return [{"path": x["path"], "basis": x.get("basis"), "ac": x.get("ac"), "reason": x.get("reason") or ""}
             for x in state.get("allowed_test_changes") or () if x.get("by") == codes.Actor.LEADER.value]
+
+
+def allowances(state):
+    """1.1.5 (jli #283): every applied allowance of the Issue as the judge / review sessions see it (brief
+    `test_change_allowances`, instructions.allowances_section) — [{path, by, basis, ac, reason}] in state order; a
+    human's entry has by human and basis / ac / reason null (its note is in leader-decision.md)."""
+    out = []
+    for x in state.get("allowed_test_changes") or ():
+        leader = x.get("by") == codes.Actor.LEADER.value
+        out.append({"path": x["path"], "by": codes.Actor.LEADER.value if leader else codes.Actor.HUMAN.value,
+                    "basis": x.get("basis") if leader else None, "ac": x.get("ac") if leader else None,
+                    "reason": (x.get("reason") or None) if leader else None})
+    return out
 
 
 def removal_allowances(state, removals):

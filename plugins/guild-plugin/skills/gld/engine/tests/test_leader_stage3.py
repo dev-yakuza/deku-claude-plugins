@@ -190,6 +190,7 @@ class PlanNarrowing(unittest.TestCase):
         self.assertEqual(leader._row_templates(an, ALL_TEMPLATES)[0]["name"], "refactor")   # nothing frozen there
         self.assertEqual(leader._row_templates(dict(an, safety_net="only"), frozen)[0]["name"], "safety-net")
         self.assertEqual(leader._row_templates(dict(an, changes="mixed"), frozen)[0]["name"], "refactor")
+        self.assertEqual(leader._row_templates(an, frozen, stage=4)[0]["name"], "refactor")     # 1.1.5: kept in stage 4
         al = self.allowed("refactor", templates=frozen, changes="tests-only")
         self.assertNotIn("plan", al.answers)
         self.assertEqual(al.narrowed, [("tests-only-frozen", ("plan",))])
@@ -341,6 +342,44 @@ class PlanGate(Stage3Case):
         inp, _ = self.build(plan_request(w))
         self.assertEqual(inp["plan_gate"]["analysis"]["changes"], "tests-only")
         schema.validate(inp, "leader-input")
+
+    def test_tests_only_is_planned_with_an_allowance_from_stage_4(self):         # 1.1.5 (jli #283)
+        w = World3(self.tmp, procedure=TL.START, analysis=analysis_text(type="refactor").replace(
+            "safety_net: none\n", "safety_net: none\nchanges: tests-only\n"))
+        w.done_upto("ac-format")
+        w.set("plan", "running", attempts=0)
+        frozen = [dict(REFACTOR, steps=["transform", "verification-frozen", "done", "pr"]) if t is REFACTOR else t
+                  for t in ALL_TEMPLATES]
+        r3 = plan_request(w, templates=copy.deepcopy(frozen))
+        inp3, al3 = self.build(r3)                                                # stage 3 unchanged
+        self.assertNotIn("plan", al3.answers)
+        self.assertIn("tests-only-frozen", [n for n, _ in al3.narrowed])
+        self.assertEqual(inp3["plan_gate"]["templates"], [])
+        self.assertIn("taken out (allowed.narrowed tests-only-frozen)", inp3["plan_gate"]["templates_note"][0])
+        r = plan_request(w, templates=copy.deepcopy(frozen), stage=4)
+        inp, al = self.build(r)
+        self.assertIn("plan", al.answers)
+        self.assertNotIn("tests-only-frozen", [n for n, _ in al.narrowed])
+        self.assertEqual([t["name"] for t in inp["plan_gate"]["templates"]], ["refactor"])
+        note = inp["plan_gate"]["templates_note"]
+        self.assertEqual(len(note), 1)
+        self.assertIn("plan it only with allow_test_changes", note[0])
+        self.assertIn("issue-requires", note[0])
+        self.assertIn("escalate when no criterion requires the change", note[0])
+        schema.validate(inp, "leader-input")
+        plan = {"template": "refactor", "adjust": [], "new_template_candidate": False}   # no role step for models
+        allow = [{"path": "test/a_test.ts", "basis": "issue-requires", "ac": 1, "reason": "AC 1 deletes them"}]
+        self.assertEqual(self.check(r, TL.pg(plan=plan)), [F.TEST_CHANGES_INVALID.value])
+        self.assertEqual(self.check(r, TL.pg(plan=plan, allow_test_changes=allow)), [])
+        self.assertEqual(self.check(r, TL.pg(plan=plan, allow_test_changes=[dict(allow[0], basis="moved", ac=None)])),
+                         [], "moved is the engine's to verify when the answer is applied")
+        self.assertEqual(self.check(r, TL.pg(answer="rerun", reason="analysis-gap", step="analyze", plan=None)), [])
+        # not tests-only, or a template that freezes nothing: no allowance needed
+        self.assertEqual(self.check(plan_request(w, templates=copy.deepcopy(ALL_TEMPLATES), stage=4), TL.pg(plan=plan)),
+                         [])
+        self.assertEqual(leader._tests_only_plan_rules(plan, {}, {"plan_gate": dict(
+            inp["plan_gate"], analysis=dict(inp["plan_gate"]["analysis"], changes="mixed"))}, 4), [])
+        self.assertEqual(leader._tests_only_plan_rules(plan, {}, inp, 3), [])
 
     def test_schema(self):                                                        # TM6: allow-list values only
         w = plan_world(self.tmp)
@@ -1114,6 +1153,16 @@ class TestMoves(unittest.TestCase):
                 self.assertIn("A move is finished here, not deferred", text)
                 self.assertIn("`net-scope`", text)
                 self.assertIn("stopped.test_moves", text)
+
+    def test_the_texts_say_plan_tests_only(self):                                 # 1.1.5 (jli #283)
+        text = instructions.leader_task_text(SR.PLAN_GATE.value, stage=4)
+        self.assertIn("`changes: tests-only` is planned here, not escalated", text)
+        self.assertIn("A plan of such a template without `allow_test_changes` is refused", text)
+        self.assertNotIn("is planned here", instructions.leader_task_text(SR.PLAN_GATE.value, stage=3))
+        for step, words in (("transform", "`GLD_ALLOWED_TEST_CHANGES`"), ("review-tests", "not a weakening")):
+            with self.subTest(step=step):
+                self.assertIn(words, instructions.task_text(step, stage=4))
+                self.assertNotIn(words, instructions.task_text(step, stage=3))
 
 
 # --- V12 [P2]: replan defer (TS1, TS2 leader side) --------------------------------------------------

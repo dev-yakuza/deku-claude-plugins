@@ -435,9 +435,9 @@ def allowed_answers(situation, state, procedure, step, *, mode, analysis=None, d
                                  soft_acknowledged, targets)
     if stage >= 3:
         applies = _narrow_conditions_s3(applies, situation, state, analysis, templates, origin_template,
-                                        skippable_steps)
+                                        skippable_steps, stage=stage)
         if situation == SR.PLAN_GATE.value and bug_blocks_plan(
-                bug_issue, mode, _row_templates(analysis, templates, origin_template)):
+                bug_issue, mode, _row_templates(analysis, templates, origin_template, stage=stage)):
             applies.add(codes.NarrowReason.BUG_WITHOUT_REPRO.value)
         if situation == SR.BLOCKED.value:
             N = codes.NarrowReason
@@ -491,16 +491,20 @@ def _session_offered(situation, answers, origin_template):
     return codes.STAGE3_LEADER_ANSWER_SCHEMAS[situation] == _S3_ENVELOPE and A.RERUN.value in answers
 
 
-def _row_templates(analysis, templates, origin_template=None):
+def _row_templates(analysis, templates, origin_template=None, stage=3):
     """Stage 3 (E2): the usable templates this analysis may choose — the TYPE_TEMPLATES row of its
-    type / safety_net, and only the Issue's own template when it already runs one (L22)."""
+    type / safety_net, and only the Issue's own template when it already runs one (L22).
+
+    `changes: tests-only` takes out the templates that freeze the base tests (1.2.0 C1) — in stage 3 only. From
+    stage 4 (1.1.5, jli #283) they stay: the leader may plan one with `allow_test_changes` (check_answer refuses
+    such a plan without it, _tests_only_plan_rules), so the narrowing tests-only-frozen no longer applies there."""
     if not isinstance(analysis, dict) or "safety_net" not in analysis:
         raise ValueError("stage 3 plan-gate needs the analysis safety_net field (acparse.parse_analysis stage 3)")
     if templates is None:
         raise ValueError("stage 3 plan-gate needs the usable templates ([] when there is none)")
     row = codes.templates_for(analysis["type"], analysis["safety_net"])
     got = [t for t in templates if t["name"] in row and origin_template in (None, t["name"])]
-    if analysis.get("changes") == codes.Changes.TESTS_ONLY.value:
+    if analysis.get("changes") == codes.Changes.TESTS_ONLY.value and stage < codes.STAGE4:
         got = [t for t in got if not _freezes_tests(t)]          # 1.2.0 C1: it would block at verification-frozen
     return got
 
@@ -569,7 +573,7 @@ def _narrow_conditions(situation, state, procedure, mode, analysis, decision_mar
     return out
 
 
-def _narrow_conditions_s3(out, situation, state, analysis, templates, origin_template, skippable_steps):
+def _narrow_conditions_s3(out, situation, state, analysis, templates, origin_template, skippable_steps, stage=3):
     """`out` (the stage-2 conditions) with the stage-3 rules added (scope §2.1, §2.4, §2.5)."""
     N = codes.NarrowReason
     out = set(out)
@@ -577,12 +581,12 @@ def _narrow_conditions_s3(out, situation, state, analysis, templates, origin_tem
         out.discard(N.TYPE_NOT_FEATURE.value)            # E2 replaces it
         if risk_after_merge_only(state, analysis):
             out.discard(N.RISK_HIGH.value)               # 1.0.4 (audit C): the leader plans it
-        usable = _row_templates(analysis, templates, origin_template)
+        usable = _row_templates(analysis, templates, origin_template, stage=stage)
         if not codes.templates_for(analysis["type"], analysis["safety_net"]):
             out.add(N.NO_TEMPLATE_FOR_TYPE.value)
         elif not usable and analysis.get("changes") == codes.Changes.TESTS_ONLY.value and \
-                _row_templates(dict(analysis, changes=None), templates, origin_template):
-            out.add(N.TESTS_ONLY_FROZEN.value)          # 1.2.0 C1: a human decides (plan + --allow-test-change)
+                _row_templates(dict(analysis, changes=None), templates, origin_template, stage=stage):
+            out.add(N.TESTS_ONLY_FROZEN.value)          # 1.2.0 C1 (stage 3): a human decides (plan + --allow-test-change)
         elif not usable:
             out.add(N.TEMPLATE_UNUSABLE.value)
     elif situation == SR.STEP_REMOVAL_REQUEST.value:
@@ -733,6 +737,7 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
             out.append((F.TEMPLATE_MISMATCH.value, f"this Issue already runs template {origin_template!r}"))
         if _stage3(stage) and plan is not None:
             out += _plan_rules(plan, inp)
+            out += _tests_only_plan_rules(plan, answer, inp, stage)
     elif situation == SR.DONE_GATE.value:
         verdicts = answer["ac_verdicts"]
         disc = answer.get("discoveries", [])        # dropped from the schema when there is none
@@ -847,6 +852,26 @@ def _plan_rules(plan, inp):
     if foreign:
         out.append((F.MODELS_INVALID.value, f"models names step(s) {foreign}, which template {name!r} does not have"))
     return out
+
+
+def _tests_only_plan_rules(plan, answer, inp, stage):
+    """1.1.5 (jli #283): from stage 4, a `plan` of a template that freezes the base tests (verification-frozen) for an
+    analysis that says `changes: tests-only` carries `allow_test_changes` — the base test files the Issue changes
+    (issue-requires with the acceptance criterion that asks for it, or moved). Without one the plan would only block
+    at verification-frozen (stage 3 takes such templates out instead — tests-only-frozen). Whether the entries hold
+    is checked when the answer is applied (testchange.apply)."""
+    if stage < codes.STAGE4 or answer.get("allow_test_changes"):
+        return []
+    pg = inp.get("plan_gate") or {}
+    if (pg.get("analysis") or {}).get("changes") != codes.Changes.TESTS_ONLY.value:
+        return []
+    name = plan["template"]
+    if not any(t["name"] == name and _freezes_tests(t) for t in pg.get("templates") or ()):
+        return []
+    return [(codes.LeaderFormatReason.TEST_CHANGES_INVALID.value,
+             f"plan {name!r} for changes: tests-only without allow_test_changes: the template freezes the base tests "
+             "(verification-frozen) — name each base test file the Issue changes (basis issue-requires with the "
+             "acceptance criterion that requires the change), or escalate when no criterion requires it")]
 
 
 def _disposition_rules(disc, inp, made):
@@ -1055,7 +1080,7 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
             obj["plan_gate"]["current_template"] = r.current_template
             obj["plan_gate"]["templates_note"] = templates_note(analysis, obj["plan_gate"]["templates"],
                                                                 obj["plan_gate"]["templates_unusable"],
-                                                                r.current_template)
+                                                                r.current_template, stage=r.stage)
     elif sit == SR.DONE_GATE.value:
         obj["done_gate"] = _done_gate_section(r, head, analysis, prior)
     elif sit == SR.SOFT_BUDGET.value:
@@ -1106,11 +1131,13 @@ def _need(r, name):
     return value
 
 
-def templates_note(analysis, offered, unusable, current):
+def templates_note(analysis, offered, unusable, current, stage=3):
     """1.0.4: why the plan gate offers the templates it offers — one line per fact the leader cannot see in the
     lists alone ([] when the analysis' template is simply offered). Before this the input could hold
     `templates: []` without a word (word_app #2041: the Issue ran safety-net, a rerun analyze made it a
-    feature, and only the running template was offered — none)."""
+    feature, and only the running template was offered — none).
+    1.1.5 (jli #283): from stage 4 a tests-only analysis keeps a template that freezes the base tests — the line
+    says that its plan needs `allow_test_changes` (_tests_only_plan_rules)."""
     row = codes.templates_for(analysis["type"], analysis.get("safety_net") or codes.SafetyNet.NONE.value)
     names = [t["name"] for t in offered]
     bad = {u["name"]: u["reasons"] for u in unusable}
@@ -1119,8 +1146,14 @@ def templates_note(analysis, offered, unusable, current):
         out.append(f"the analysis type {analysis['type']!r} has no template in this stage: `plan` is not offered "
                    "(rerun analyze when the type is wrong; otherwise close-as-decided or escalate)")
     tests_only = analysis.get("changes") == codes.Changes.TESTS_ONLY.value
+    for t in offered:
+        if tests_only and stage >= codes.STAGE4 and t["name"] in row and _freezes_tests(t):
+            out.append(f"template {t['name']!r} freezes the base tests (verification-frozen) and the analysis says "
+                       "changes: tests-only — plan it only with allow_test_changes naming each base test file the "
+                       "Issue changes (basis issue-requires, ac = the acceptance criterion that requires the change); "
+                       "a plan without it is refused — escalate when no criterion requires the change")
     for n in row:
-        if n not in names and n not in bad and tests_only:
+        if n not in names and n not in bad and tests_only and stage < codes.STAGE4:
             # trunk (1.2.0 C1 × 1.0.4): taken out by _row_templates, not unusable
             out.append(f"template {n!r} (the analysis type's) freezes the base tests (verification-frozen) and the "
                        "analysis says changes: tests-only — taken out (allowed.narrowed tests-only-frozen)")
@@ -1430,7 +1463,8 @@ def _referenced(r):
 
 
 def _templates(r, analysis):
-    got = _row_templates(analysis, _need(r, "templates"), r.origin_template) if r.stage >= 3 else r.templates
+    got = _row_templates(analysis, _need(r, "templates"), r.origin_template, stage=r.stage) if r.stage >= 3 \
+        else r.templates
     if not got and r.stage < 3:
         raise LeaderError("plan-gate: the request lists no usable template")
     out = [{"name": t["name"], "version": str(t["version"]), "steps": list(t["steps"])} for t in got]

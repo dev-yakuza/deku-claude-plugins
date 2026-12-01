@@ -2522,6 +2522,10 @@ def _run_role(env, step, attempt, head, prior_head):
               "inputs": _resolved_inputs(env, step, attempt), "in_dir": in_dir, "in_files": in_files,
               "outputs": list(step.outputs), "checks": checks, "rule_checks": rule_checks, "facts": {},
               "returned": returned, "reentry": brief_reentry}
+    if env.stage >= codes.STAGE4 and step.role_class != codes.RoleClass.WORK.value:
+        allow = testchangemod.allowances(env.state)
+        if allow:          # 1.1.5 (jli #283): the judges see the applied allowances, not only leader-decision.md
+            fields["test_change_allowances"] = allow
     outside = _outside_checks(env) if env.stage >= 3 else []
     instruction = instructions.build_instruction(step, fields, toolchain=_toolchain_hint(env) if work else None,
                                              stage=env.stage, **({"outside_checks": outside} if outside else {}))

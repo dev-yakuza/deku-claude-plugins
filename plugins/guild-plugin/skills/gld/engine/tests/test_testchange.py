@@ -455,5 +455,17 @@ class Config(unittest.TestCase):
         self.assertIs(cli.testchange, testchange)
 
 
+class Allowances(unittest.TestCase):
+    def test_every_applied_allowance_as_the_judges_see_it(self):                     # 1.1.5 (jli #283)
+        state = {"allowed_test_changes": [
+            {"path": "a.test.ts", "at": "t", "note_sha256": "e" * 64, "by": "leader", "basis": "issue-requires",
+             "ac": 1, "reason": "AC 1 deletes them"},
+            {"path": "b.test.ts", "at": "t", "note_sha256": "e" * 64}]}
+        self.assertEqual(testchange.allowances(state), [
+            {"path": "a.test.ts", "by": "leader", "basis": "issue-requires", "ac": 1, "reason": "AC 1 deletes them"},
+            {"path": "b.test.ts", "by": "human", "basis": None, "ac": None, "reason": None}])
+        self.assertEqual(testchange.allowances({}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

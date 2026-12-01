@@ -556,13 +556,40 @@ def outside_checks_section(checks):
     return "\n".join(lines)
 
 
+ALLOWANCE_CHECKS = ("test-quality", codes.RequiredCheck.TEST_CHANGE_REVIEW.value, "diff-review")
+"""1.1.5 (jli #283): the checks that judge a weakening of the tests — their line says the allowances apply."""
+ALLOWANCES_HEAD = "### Test-change allowances of this Issue"
+
+
+def allowances_section(allow):
+    """1.1.5 (jli #283): the Issue's applied test-change allowances (testchange.allowances — brief
+    `test_change_allowances`) for a stage-4 judge / review session, with the one rule they carry."""
+    lines = [ALLOWANCES_HEAD, "",
+             "The engine applied these allowances to base test files of this Issue (each was checked when it was "
+             "given):", ""]
+    for a in allow[:LIST_MAX]:
+        path = _clip(a["path"], 300)
+        if a.get("by") == codes.Actor.LEADER.value:
+            why = f"basis {a.get('basis')}" + (f", AC #{a['ac']}" if a.get("ac") is not None else "")
+            lines.append(f"- `{path}` — by the leader, {why}: {_clip(a.get('reason') or '', 300)}")
+        else:
+            lines.append(f"- `{path}` — by a human (`--allow-test-change`; why is in `leader-decision.md`)")
+    lines += ["", "A removal of test lines exactly within an allowance above — in that file, what its basis covers "
+                  "(the removal its acceptance criterion asks for, or a move whose copies are in another test file) — "
+                  "is not a weakening for `test-quality`, `test-change-review` or `diff-review`. Anything beyond it "
+                  "still is: another file, more than the allowance covers, an added skip or focus, a loosened "
+                  "assertion, a deleted test file."]
+    return "\n".join(lines)
+
+
 def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_checks=()):
     """Fixed frame + step specifics (id, inputs, outputs, checks, facts, return context,
     re-entry dirty files, flaky marks). Returns the `-p` text recorded in brief.json.
 
     `step`: a procedure.Step or a dict with `id`, `kind`, `checks`. `brief_fields`: the brief.json
     fields — issue, attempt, role, role_class, inputs, in_dir, in_files, outputs, checks,
-    rule_checks, facts, returned, reentry. Only role steps get an instruction.
+    rule_checks, facts, returned, reentry. Only role steps get an instruction. 1.1.5: `test_change_allowances`
+    (stage 4, judge / review sessions only — testchange.allowances) → allowances_section.
     `toolchain` (work role only, P5 F2): see toolchain_section.
     `stage` (default `defaults.ENGINE_STAGE`): the engine stage — from 3 the stage-3 texts are
     added (task_text, frame); a caller running an earlier stage passes it.
@@ -622,6 +649,10 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
         if oc:
             out.append(oc)
 
+    allow = list(f.get("test_change_allowances") or ())
+    if allow and (stage < codes.STAGE4 or role_class == codes.RoleClass.WORK.value):
+        raise ValueError("test-change allowances go to the judge / review sessions of stage 4 only")
+
     if checks:
         rule = set(f.get("rule_checks") or [])
         lines = ["### Required checks — your result's `checks` must contain every one of these ids", ""]
@@ -630,10 +661,15 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
             text = f"- `{c}`" + (f" — {meta['summary']}" if meta else "")
             if c in rule:
                 text += " (added by an engine rule: it may not be `n/a`)"
+            if allow and c in ALLOWANCE_CHECKS:
+                text += " — a removal exactly within the Issue's test-change allowances (below) is not a weakening"
             if meta and meta["covers_diff"]:
                 text += " (`reviewed` must cover every changed file)"
             lines.append(text)
         out.append("\n".join(lines))
+
+    if allow:
+        out.append(allowances_section(allow))
 
     facts = f.get("facts") or {}
     if facts:

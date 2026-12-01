@@ -469,10 +469,11 @@ class Env(unittest.TestCase):
         base = dict(self.BASE, **(extra or {}))
         return render.render_env(build(name, **changes), base)
 
-    def test_allowed_test_changes_reach_the_gate_hook_of_a_role_session_only(self):
+    def test_allowed_test_changes_reach_the_gate_hook_and_verify_gate(self):
         """1.1.3 (jli #274): the Issue's allowed test files → GLD_ALLOWED_TEST_CHANGES (JSON, sorted) on a role render
-        that has them; none → no variable; an inherited value is always dropped; a run never gets one; a
-        repository setting may not name it; a path that is not plain relative is refused."""
+        that has them; none → no variable; an inherited value is always dropped; a run gets one only when its render
+        sets it (1.1.5: verify-gate's); a repository setting may not name it; a path that is not plain relative is
+        refused."""
         name = render.ALLOWED_TEST_CHANGES_ENV
         paths = ["test/b_test.ts", "apps/x/__tests__/utils.test.ts"]
         dev = self.env("work-developer.json", **{"paths.allowed_test_changes": paths})
@@ -485,8 +486,8 @@ class Env(unittest.TestCase):
         self.assertNotIn(name, self.env("run-test.json", inherited))
         self.assertEqual(json.loads(self.env("work-developer.json", inherited,
                                              **{"paths.allowed_test_changes": paths[:1]})[name]), paths[:1])
-        with self.assertRaises(RenderError):
-            build("run-test.json", **{"paths.allowed_test_changes": paths})
+        run = self.env("run-test.json", inherited, **{"paths.allowed_test_changes": paths})
+        self.assertEqual(json.loads(run[name]), sorted(paths))     # 1.1.5: the verify-gate run (runner._verify_gate)
         for bad in ("/etc/x", "../x", "a//b", "test/*.ts", "a\\b", "", 3):
             with self.subTest(bad=bad):
                 with self.assertRaises(RenderError):

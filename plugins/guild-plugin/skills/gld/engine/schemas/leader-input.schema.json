@@ -160,7 +160,7 @@
                 "prerequisite_open": {"type": "boolean"},
                 "safety_net": {"enum": ["none", "with-refactor", "only"], "description": "Stage 3 (E3)."},
                 "risk_scope": {"enum": [null, "human-after-merge"], "description": "Stage 3, 1.0.4 (audit C): the optional analysis field; with risk high it reaches the leader only when every irreversible item is a person's work after the merge (leader.risk_after_merge_only)."},
-                "changes": {"enum": ["production", "tests-only", "mixed", "none"], "description": "1.2.0 C1: stage 3, only when the analysis has it (tests-only narrows the frozen templates out)."}
+                "changes": {"enum": ["production", "tests-only", "mixed", "none"], "description": "1.2.0 C1: stage 3, only when the analysis has it (tests-only narrows the frozen templates out in stage 3; from stage 4 they stay and a plan of one needs allow_test_changes — 1.1.5)."}
               }
             },
             "acs": {"$ref": "#/$defs/ac_ids"},

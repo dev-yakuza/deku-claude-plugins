@@ -211,8 +211,10 @@ ALLOWED_TEST_CHANGES_ENV = "GLD_ALLOWED_TEST_CHANGES"
 """1.1.3 (jli #274): the Issue's allowed test files (testchange.allowed — a human's `--allow-test-change` or the
 leader's `allow_test_changes`) as a JSON list of repository-relative paths, set on a ROLE session only when the
 render's `paths.allowed_test_changes` is not empty. The commit-gate hook the session runs (gates/gate_precommit.py)
-lets assertion removals in exactly those paths through, nothing else. An inherited value is always dropped (a
-parent environment never widens the gate), and no repository setting may name it (ENV_RESERVED)."""
+lets assertion removals in exactly those paths through, nothing else. 1.1.5 (jli #283): and on the verify-gate run
+(runner._verify_gate — the only run render that sets the field), which runs the same gate over base..HEAD. An
+inherited value is always dropped (a parent environment never widens the gate), and no repository setting may name
+it (ENV_RESERVED)."""
 ENV_RESERVED = ("PATH", "HOME", "TMPDIR", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CONFIG_DIR", ALLOWED_TEST_CHANGES_ENV)
 DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 SRT_TMPDIR_MAX = 40
@@ -427,8 +429,8 @@ class RenderInput:
             raise RenderError(f"paths.base_sha: a full lowercase hex commit sha, got {b!r}")
         tc = p.get("allowed_test_changes")
         if tc is not None:
-            if self.kind != "role" or not isinstance(tc, list):
-                raise RenderError("paths.allowed_test_changes: a list, role renders only")
+            if self.kind not in ("role", "run") or not isinstance(tc, list):
+                raise RenderError("paths.allowed_test_changes: a list, role and run renders only")
             for x in tc:
                 if not isinstance(x, str) or not x or x.startswith("/") or any(c in x for c in "\\{*?[") \
                         or any(seg in ("", ".", "..") for seg in x.split("/")) or any(ord(c) < 32 for c in x):
@@ -1103,7 +1105,8 @@ def render_env(inp, base_env):
     repo-config `run_env` is added after the scrub (P3-0) — for a run and, since P5 F2, the
     developer (never a judge). PATH never gains a toolchain folder: the cache stays out of it.
     1.1.3: a role render with a non-empty `paths.allowed_test_changes` gets ALLOWED_TEST_CHANGES_ENV (the commit
-    gate's per-Issue allowance); an inherited value of that name is dropped for every render.
+    gate's per-Issue allowance); an inherited value of that name is dropped for every render. 1.1.5: a run render
+    too (only verify-gate's sets the field — runner._verify_gate).
 
     U5 additions (fail-closed): ENV_SCRUB_EXTRA is removed too; PATH loses empty, relative
     and role-writable entries (the gate hook and git run OUTSIDE the sandbox with this
@@ -1141,10 +1144,10 @@ def render_env(inp, base_env):
         env.update(defaults.ENV_SESSION_SET)
         env["BASH_MAX_TIMEOUT_MS"] = str(inp.bash_timeout_ms)
         env["TMPDIR"] = p["run_tmp"]
-        if p.get("allowed_test_changes"):
-            env[ALLOWED_TEST_CHANGES_ENV] = json.dumps(sorted(set(p["allowed_test_changes"])))
     else:
         env["TMPDIR"] = p["srt_tmpdir"]
+    if p.get("allowed_test_changes"):
+        env[ALLOWED_TEST_CHANGES_ENV] = json.dumps(sorted(set(p["allowed_test_changes"])))
     return env
 
 
