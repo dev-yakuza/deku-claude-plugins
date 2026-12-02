@@ -139,7 +139,7 @@ class InProcGh(github.Gh):
         self.uses = {}
         self.calls = []
 
-    def call(self, *args, input=None):
+    def call(self, *args, input=None, timeout=None):
         with open(self.rules_file, encoding="utf-8") as f:
             rules = json.load(f)["rules"]
         argv = list(args)

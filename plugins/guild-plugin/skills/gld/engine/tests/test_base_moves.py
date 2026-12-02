@@ -348,8 +348,10 @@ class RemoteAheadAtThePr(UpdateBranchEndToEnd):
         rules["rules"][:0] = REVIEWS_NONE
         w.set_gh(rules)
         w.add(Z.leader_scenario("pr-review", Z.envelope("continue", "comment-no-effect", note="hand edit")))
-        for _ in range(2):                           # once after the pr-review, once after the push at the PR op
-            for st in ("review-design", "review-tests", "review-audit", "qa"):
+        # once after the pr-review — review-design keeps its pass (1.1.12: the hand edit is a test file, outside its
+        # scope, and leader-decision.md only gained answers) — once after the push at the PR op (the base moved: all)
+        for steps in (("review-tests", "review-audit", "qa"), ("review-design", "review-tests", "review-audit", "qa")):
+            for st in steps:
                 self.role(st)
             w.add(Z.leader_scenario("done-gate again", Z.approve3()))
         # main moves on; while the engine re-verifies, a person presses "Update branch" (main merged on the remote)
@@ -378,6 +380,9 @@ class RemoteAheadAtThePr(UpdateBranchEndToEnd):
         self.assertEqual(w.repo.remote_head("gld/42"), head)
         n = st["steps"][[s["id"] for s in st["steps"]].index("review-tests")]["latest_attempt"]
         self.assertEqual(n, 3, "the reviews judged the fast-forwarded commits before the push")
+        reused = [l for l in w.log() if l["event"] == "review-reused" and l["step"] == "review-design"]
+        self.assertEqual(len(reused), 1)
+        self.assertTrue(reused[0]["data"]["answers_since"])
 
     def test_unit_cases(self):
         import types

@@ -265,14 +265,19 @@ BASE_TEST_APP = "import sys\nsys.path.insert(0, 'src')\nimport app\nprint('OK')\
 
 # 1.1.0 cost lever 1 (reviewreuse): the reviews whose pass the engine keeps on the way back to the end, per world —
 # nothing in their scope changed since they passed (no session, a review-reused log line). Every other world runs
-# every review again: a production change, an input document of the review, the review itself being the source,
-# or a done-gate rerun (a leader answer: leader-decision.md changed).
+# every review again: a production change, an input document of the review, the review itself being the source
+# (1.1.12: a leader answer added to leader-decision.md is no reason by itself — what the rerun changed decides).
 KEPT = {
     ("bug", "review-tests", "reproduce", "owner"): {"review-design"},      # test only → root-cause-addressed kept
     ("feature", "qa", "test-cases", "owner"): {"review-design"},           # test-cases.md: not design-conformance's
     ("feature", "verify-gate", "implement", "verify-gate"): {"review-design"},   # tests/test_keep.py restored
     ("feature", "review-audit", "design", "owner"): {"review-tests"},      # skeleton.md: no input of review-tests
+    # 1.1.12 narrow rerun (word_app #2134): the done-gate rerun's fix is one release-note line and the developer's
+    # evidence file — every review without outputs keeps its pass (qa writes its checklist: it runs)
+    ("feature", "done-gate", "implement", "prose"): {"review-design", "review-tests", "review-audit"},
 }
+PROSE_FIX = {"release_notes/en.txt": "- Wrong words tab: counts, last miss.\n",
+             f"{SPECS}/execute-evidence.md": "$ scripts/verify_release_notes_length.sh\nen 41 PASS\n"}
 
 
 class Script:
@@ -401,6 +406,8 @@ class Script:
                 acts = [self._put(writes, "tests/test_app.py", BASE_TEST_APP)]
             elif self.how == "verify-gate":
                 acts = [self._put(writes, "tests/test_keep.py", KEEP_TEST)]
+            elif self.how == "prose":
+                acts = [self._put(writes, path, text) for path, text in PROSE_FIX.items()]
             else:
                 acts = [self._put(writes, "src/app.py", good.replace("\n", "  # reworked\n", 1))]
             return acts + _commit(f"{sid}: after the return")
@@ -602,11 +609,36 @@ class Worlds(unittest.TestCase):
     # leader: the done-gate answers rerun --step
     def test_done_gate_rerun_back_to_implement(self):
         self.go("feature", "done-gate", "implement", "leader")
-        # a leader answer since the reviews passed runs every review again (leader-decision.md changed)
+        # the rerun reworked the production code: every review runs again (1.1.12: because src/app.py is in its
+        # scope — the leader's answer added to leader-decision.md alone no longer is a reason)
         why = {l["step"]: l["data"].get("rerun_reason") for l in self.w.log()
                if l["event"] == "attempt-start" and l["step"] in REVIEWS and l["attempt"] == 2}
-        self.assertEqual(why, {"review-design": "engine-input-changed", "review-tests": "engine-input-changed",
-                               "review-audit": "engine-input-changed", "qa": "review-with-outputs"})
+        self.assertEqual(why, {"review-design": "change-in-scope", "review-tests": "change-in-scope",
+                               "review-audit": "change-in-scope", "qa": "review-with-outputs"})
+        detail = {l["step"]: l["data"]["rerun_detail"]["path"] for l in self.w.log()
+                  if l["event"] == "attempt-start" and l["step"] in REVIEWS[:3] and l["attempt"] == 2}
+        self.assertEqual(set(detail.values()), {"src/app.py"})
+
+    def test_done_gate_rerun_of_one_release_note_line_keeps_the_reviews_2134(self):
+        """1.1.12 narrow rerun (word_app #2134): the done gate sends the developer back for one release-note line and
+        the length script's output; lint and test run again, review-design / review-tests / review-audit keep their
+        pass (red before: engine-input-changed for each, a new session each), qa runs, the done gate sees which
+        HEAD each kept pass was given at."""
+        self.go("feature", "done-gate", "implement", "prose")
+        p = self.w.paths()
+        kept = {l["step"]: l["data"] for l in self.w.log() if l["event"] == "review-reused"}
+        for sid in ("review-design", "review-tests", "review-audit"):
+            self.assertEqual(kept[sid]["prose"], sorted(PROSE_FIX), sid)
+            self.assertEqual((kept[sid]["prose_lines"], kept[sid]["answers_since"]), (1, True), sid)
+        self.assertEqual(max(store.attempt_numbers(p, "qa")), 2)
+        for run in ("lint", "test"):
+            self.assertEqual(max(store.attempt_numbers(p, run)), 2, run)
+        n = max(store.attempt_numbers(p, "done-gate"))
+        with open(os.path.join(p.attempt_dir("done-gate", n), "in", "leader-input.json"), encoding="utf-8") as f:
+            reviews = {r["step"]: r for r in json.load(f)["done_gate"]["reviews"]}
+        for sid in ("review-design", "review-tests", "review-audit"):
+            self.assertEqual(reviews[sid].get("reused_from"), store.read_facts(p, sid, 1)["start_head"], sid)
+        self.assertNotIn("reused_from", reviews["qa"])
 
 
 if __name__ == "__main__":

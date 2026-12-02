@@ -121,6 +121,13 @@ class BugEndToEnd(Base):
         self.assertEqual(st["github"]["pr_number"], 77)
         self.assertEqual([(c["situation"], c["answer"]) for c in st["leader_calls"]],
                          [("plan-gate", "plan"), ("done-gate", "approve")])
+        # 1.1.11 (rule-coverage #33): the done-gate leader gets the red output (in/) and diagnosis.md (docs)
+        ind = self.w.paths().in_dir("done-gate", 1)          # a check step's leader call: its attempt's in/
+        self.assertIn("must be red twice", read(os.path.join(ind, "repro-evidence.md")))
+        with open(os.path.join(ind, "leader-input.json")) as f:
+            inp = json.load(f)
+        self.assertIn("repro-evidence.md", inp["in_files"])
+        self.assertIn(f"{SPECS}/diagnosis.md", inp["docs"])
 
 
 class PrTitleRule(Base):

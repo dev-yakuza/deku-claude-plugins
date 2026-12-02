@@ -126,13 +126,14 @@ class Gh:
         self.bin = resolved
         self.plugin_root = plugin_root
 
-    def call(self, *args, input=None):
-        """Run `gh <args>`; return stdout (str). Raises GhError."""
+    def call(self, *args, input=None, timeout=None):
+        """Run `gh <args>`; return stdout (str). Raises GhError. `timeout` (seconds, default TIMEOUT_S) — 1.1.11:
+        the GitHub facts (ghfacts) use a shorter one."""
         argv = [self.bin, *args]
         try:
             p = subprocess.run(argv, env=self.env, cwd="/", text=True,
                                input=input, stdin=None if input is not None else subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT_S)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout or TIMEOUT_S)
         except subprocess.TimeoutExpired:
             raise GhError(f"gh {' '.join(args[:3])}: timed out", args, None, "timeout") from None
         except OSError as e:

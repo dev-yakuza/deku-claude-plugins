@@ -1269,6 +1269,7 @@ LAYERS = {
     "history": 3,                                                               # readiness E4
     "digest": 3,                                                                # 1.2.0 EV2
     "reviewreuse": 3,                                                           # 1.1.0 cost lever 1
+    "ghfacts": 3,                                                               # 1.1.11 in:github-facts.md
     # L4 orchestration
     "lifecycle": 4, "driver": 4, "cli": 4, "canaryrun": 4,
     "sprint": 4, "basecheck": 4, "initconfig": 4,                               # stage 4 (V1)

@@ -675,6 +675,83 @@ class Instruction(unittest.TestCase):
             self.assertIn("`escalate` for missing command output only when `repo-facts.md` does not hold it", dg)
             self.assertIn("`repo-facts.md` holds the raw output of read-only git commands the engine ran", dg)
 
+    def test_a_project_rule_s_file_and_command_output_belong_to_the_step_with_a_shell(self):
+        """1.1.11 (rule-coverage #3 / #4 / #31): a rule that wants release notes changed and a script's raw output
+        pasted "in the QA step" — the developer does both (the only shell, the only repository writer), qa copies,
+        the done gate reruns the step that CAN produce it even when the repository's leader text names another, a
+        judge or reviewer never invents a command's output."""
+        dev = role_step("implement", "developer")
+        for stage in (2, 3, 4):
+            work = instructions.build_instruction(dev, fields(role="developer", in_files=["repo-facts.md"]), stage=stage)
+            self.assertIn("**What the project's rules require of this change is yours** — whichever step the rule "
+                          "names", work)
+            self.assertIn("even when the rule says \"the QA step\" or another role", work)
+            self.assertIn("into `docs/specs/<issue>/execute-evidence.md` (or the file the rule names)", work)
+            self.assertIn("Run the command again after your last edit of the file it checks", work)
+            self.assertIn("- `repo-facts.md` — raw output of read-only git commands the engine ran", work)
+            judge = instructions.build_instruction(role_step("test-cases", "tester"),
+                                                   fields(role="tester", outputs=["docs/specs/7/test-cases.md"]),
+                                                   stage=stage)
+            self.assertIn("**Commands you cannot run.**", judge)
+            qa = instructions.build_instruction(role_step("qa", "qa", checks=["qa-acceptance"]),
+                                                fields(role="qa", checks=["qa-acceptance"],
+                                                       outputs=["docs/specs/7/manual-test-checklist.md"]), stage=stage)
+            self.assertIn("**Commands you cannot run.**", qa)
+            self.assertIn("is not yours even when the rule says \"in the QA step\"", qa)
+            self.assertIn("`<command>: developer step — not produced`", qa)
+            self.assertIn("pastes the command and its raw output into `docs/specs/<issue>/execute-evidence.md`", qa)
+            dg = instructions.leader_task_text(codes.StopReason.DONE_GATE.value, stage=stage)
+            self.assertIn("**This holds over this repository's own leader text**", dg)
+            self.assertIn("(for example \"`rerun qa`\" for release notes) that cannot write that path or run that "
+                          "command, rerun the step that can instead", dg)
+            self.assertIn("is a `rerun` of the developer step, with `note` naming the command", dg)
+            self.assertIn("even when the rule says \"the QA step\": qa writes only its record", dg)
+            self.assertIn("`execute-evidence.md` (when the branch has it)", dg)
+
+    def test_cost_is_no_reason_to_escalate_and_a_narrow_fix_is_a_narrow_rerun(self):
+        """1.1.12 (word_app #2134): the done-gate leader escalated a one-line release-note fix as
+        needs-human-decision because a rerun had cost about $10 and the Issue was at $26.43 of $36.88. From stage 3 the
+        done gate and every needs-leader situation say: a fix a step can make is a rerun whatever the cost, the engine
+        stops at the absolute budget by itself, needs-human-decision is the human's list only, a used-up rerun count
+        is repeated-failure; the done gate and soft-budget texts say a narrow fix reruns narrowly. Stage 2 unchanged."""
+        human = ("leaving out a requirement without a follow-up Issue; a product decision the Issue does not make "
+                 "(behaviour, policy, wording, a user interface with several right answers)")
+        for stage in (3, 4):
+            dg = instructions.leader_task_text(codes.StopReason.DONE_GATE.value, stage=stage)
+            self.assertIn("- **Cost is not a reason to stop.** A defect a step of the procedure can fix is a `rerun` "
+                          "whatever the Issue has cost so far — a one-line fix included.", dg)
+            self.assertIn("Never `escalate` because a rerun might reach it — a forecast is not a human decision", dg)
+            self.assertIn("the engine stops by itself when the absolute budget is reached", dg)
+            self.assertIn("`needs-human-decision` when the answer needs one of: " + human, dg)
+            self.assertIn("something hard to reverse (a database or data migration, an external publication, a merge); "
+                          "weakening security or breaking a public API; deleting a test without a basis.", dg)
+            self.assertIn("A mechanical fix — wording that must match a rule, a source text or a label, a length "
+                          "limit, a missing file or record a step can write — is none of these: it is a `rerun`", dg)
+            self.assertIn("when it is gone, `escalate` with reason `repeated-failure` and the `rerun` you would answer "
+                          "as `recommendation`", dg)
+            self.assertIn("So a narrow fix is a narrow rerun: when the developer changes only prose documents — at "
+                          "most 20 lines outside `docs/specs/<issue>/`", dg)
+            self.assertIn("To have one review look again at something that did not change, `rerun` from that review.",
+                          dg)
+            self.assertNotIn("when it is gone, `escalate`.", dg)
+            for situation in ("soft-budget", "blocked", "on-fail-exceeded", "session-limit", "step-add-limit"):
+                t = instructions.leader_task_text(situation, stage=stage)
+                self.assertIn("- **Cost and counts are not a human decision.** `needs-human-decision` is for what "
+                              "only a human may decide: " + human, t)
+                self.assertIn("A rerun count the engine set that is used up is `repeated-failure`, not "
+                              "`needs-human-decision`.", t)
+            soft = instructions.leader_task_text("soft-budget", stage=stage)
+            self.assertIn("— also when the remaining steps may cost as much again: the absolute budget is not in your "
+                          "hands", soft)
+            self.assertIn("a forecast that it will be reached is no reason to stop earlier", soft)
+            self.assertNotIn("or the remaining work is as large as what was spent", soft)
+        from gxengine import reviewreuse
+        self.assertEqual(reviewreuse.PROSE_LINES_MAX, 20)          # the number the done-gate text names
+        dg2 = instructions.leader_task_text(codes.StopReason.DONE_GATE.value, stage=2)
+        soft2 = instructions.leader_task_text("soft-budget", stage=2)
+        self.assertNotIn("Cost is not a reason to stop", dg2)
+        self.assertIn("or the remaining work is as large as what was spent", soft2)
+
     def test_test_change_allowances_reach_the_judges_of_stage_4(self):
         """1.1.5 (jli #283): the Issue's applied allowances are listed in a stage-4 judge / review instruction with
         the rule they carry, and the weakening checks' lines point at them; none → no section; never before stage 4

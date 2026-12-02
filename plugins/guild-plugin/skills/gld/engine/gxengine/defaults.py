@@ -316,7 +316,57 @@ OPTIONAL_OUTPUTS = {"qa": ("qa-report.md",)}
 # release_notes/*.txt after `git fetch origin`); a judge session has no Bash, so qa wrote "no shell" and the done gate
 # escalated. The engine (which has a shell) runs those commands itself: in:repo-facts.md (history.repo_facts_md). The
 # done-gate leader gets the same file (leader._in_file_names). No role boundary changes: no tool, no permission.
-ROLE_ENGINE_INPUTS = {"qa": ("repo-facts.md",)}
+ROLE_ENGINE_INPUTS = {"qa": ("repo-facts.md",), "developer": ("repo-facts.md",)}
+"""1.1.11 (rule-coverage #3 / #4 / #31): + the developer — the one step with a shell, which a project rule's file
+change (release notes) and command output (a verification script) fall to whatever step the rule names; its sandbox
+may not reach the remote, so the engine's fetched facts decide "new cycle or same cycle" for it too."""
+# 1.1.11 (rule-coverage #6 / #24, word_app #2117 / #1950): a judge or review session has Read and Write only — no
+# search (TOOLS; the pinned CLI has no Grep / Glob tool, and adding one would change the role boundary and its
+# canary key). A rule that says "grep the label in the code" or "check every caller" could not be followed. The
+# engine runs `git grep` itself: in:code-search.md (history.code_search_md) for these roles.
+CODE_SEARCH_ROLES = ("qa", "tester", "tech-lead", "auditor", "designer", "security", "dba", "i18n", "performance",
+                     "infra", "product-owner")
+for _role in CODE_SEARCH_ROLES:
+    ROLE_ENGINE_INPUTS[_role] = tuple(ROLE_ENGINE_INPUTS.get(_role, ())) + ("code-search.md",)
+del _role
+CODE_SEARCH_TOKENS_MAX = 24        # texts searched (the Issue's, then its documents', in order)
+CODE_SEARCH_HITS_MAX = 12          # hit lines shown per text
+CODE_SEARCH_DIRS_MAX = 10          # folders of the changed files listed
+CODE_SEARCH_DIR_ENTRIES_MAX = 60   # entries shown per folder
+# 1.1.11 (rule-coverage #21 / #22 / #23, word_app #1621 / #1622 escalated): a fact about other Issues and pull
+# requests (is the sibling's open PR touching the same files? is there an open Issue that changes this behaviour?)
+# was left "확인 필요" by analyze and nobody could check it — no role has gh or the network. The engine reads them:
+# in:github-facts.md (ghfacts.github_facts_md) for analyze (by role), the plan-gate and the done-gate leader.
+ROLE_ENGINE_INPUTS["requirements-engineer"] = tuple(ROLE_ENGINE_INPUTS.get("requirements-engineer", ())) \
+    + ("github-facts.md",)
+GITHUB_FACTS_CALLS_MAX = 25        # gh calls per collection
+GITHUB_FACTS_TIME_S = 60           # seconds per collection: no call starts after that
+GITHUB_FACTS_CALL_TIMEOUT_S = 20   # seconds per gh call
+GITHUB_FACTS_ISSUES_MAX = 15       # related Issues read (parent, dependencies, references, siblings)
+GITHUB_FACTS_PRS_MAX = 100         # open pull requests read (one `gh pr list`)
+GITHUB_FACTS_PR_FILES_SHOWN = 30   # files shown per pull request of a related Issue
+GITHUB_FACTS_SEARCH_MAX = 3        # code tokens searched in open Issues
+GITHUB_FACTS_SEARCH_HITS_MAX = 10  # hits per search
+EXECUTE_EVIDENCE = "execute-evidence.md"
+"""1.1.11: the file in SPECS_DIR where the developer pastes the raw output of the commands a project rule asks for
+(frames/work.md) — qa copies from it, the done gate reads it (leader._DONE_GATE_DOCS)."""
+# 1.1.11 (rule-coverage #27, word_app #2037 twice): an acceptance criterion may point at a list or a wording of the
+# Issue body ("every item the Issue lists"), but only analyze (and the catalog's design steps) got in:issue.md — the
+# tester, tech-lead and developer steps saw analysis.md's summary of it, never the Issue. Every role step gets it,
+# whatever template or repository copy its procedure came from (nothing is written into procedure.yaml).
+ENGINE_INPUTS_EVERY_ROLE = ("issue.md",)
+
+
+def role_engine_inputs(role):
+    """1.1.11: the `in:` names the driver adds to every step of `role` (ENGINE_INPUTS_EVERY_ROLE, then
+    ROLE_ENGINE_INPUTS), once each."""
+    out = []
+    for n in ENGINE_INPUTS_EVERY_ROLE + tuple(ROLE_ENGINE_INPUTS.get(role, ())):
+        if n not in out:
+            out.append(n)
+    return out
+
+
 REPO_FACTS_TAGS_MAX = 10           # newest tags (by creatordate) shown
 REPO_FACTS_VERSION_TAGS_MAX = 5    # … and newest tags that look like a version (refs/tags/v[0-9]*)
 REPO_FACTS_NAMED_MAX = 40          # paths the project's rule documents name (last commit on the base branch each)

@@ -52,6 +52,9 @@ FRAME_KINDS = ("work", "judge", "review")
 # `reuse_scope: code` (1.1.0 cost lever 1, reviewreuse.py): the check judges production code — a change to a path of
 # the repository's test-code rule alone does not touch its verdict. A review whose checks are ALL such checks may keep
 # its previous pass across a test-only change; any other check (or none) is the whole diff.
+# `reuse_prose: False` (1.1.12 narrow rerun, reviewreuse.prose_reusable): a change to a small prose document alone
+# (a release-note line, a README sentence) can touch the check's verdict — every other catalog check keeps its pass
+# across one; i18n-completeness does not (user-facing text in every language is what it judges).
 CHECK_CATALOG = {
     "design-conformance": {
         "covers_diff": False,
@@ -117,6 +120,7 @@ CHECK_CATALOG = {
     "i18n-completeness": {
         "covers_diff": False,
         "reuse_scope": "code",
+        "reuse_prose": False,
         "summary": "every new or changed user-facing text exists in every shipped language, nothing hard-coded",
     },
     "performance-regression": {
@@ -582,6 +586,32 @@ def allowances_section(allow):
     return "\n".join(lines)
 
 
+IN_FILE_NOTES = {
+    # 1.1.11 (rule-coverage #27): every role step gets the Issue itself, not only analysis.md's summary of it
+    codes.InFile.ISSUE.value: "the Issue as written (body, collaborator comments, the state of every Issue it "
+                              "references). When an acceptance criterion points at a list, a table or a wording of "
+                              "the Issue, check against this text, item by item — not against a summary of it.",
+    # 1.1.11 (rule-coverage #3 / #4): qa, the developer and the done gate read the same file
+    codes.InFile.REPO_FACTS.value: "raw output of read-only git commands the engine ran after fetching the remote "
+                                   "(the newest tags and their dates, the base branch's last commit of the paths "
+                                   "this repository's rules name and of the changed files): copy it as is where a "
+                                   "rule asks for that output.",
+    # 1.1.11 (rule-coverage #6 / #24): the reading roles cannot search
+    codes.InFile.CODE_SEARCH.value: "`git grep` hits at this branch's HEAD for the code tokens and quoted texts of "
+                                    "the Issue and its documents, and the folders of the changed files — you cannot "
+                                    "search, so start a code search here and copy labels and names from it as "
+                                    "they are.",
+    # 1.1.11 (rule-coverage #21-#23): no role has gh or the network
+    codes.InFile.GITHUB_FACTS.value: "GitHub facts the engine looked up: the related Issues (parent, dependencies, "
+                                     "references, siblings) with their state, the open pull requests that close "
+                                     "them and the files each changes, open pull requests overlapping this Issue's "
+                                     "paths, open Issues mentioning its code tokens — check a sibling or overlap "
+                                     "question here before you leave it \"to be confirmed\".",
+}
+"""One line after an engine-made input file's name in the instruction (the files a step gets by role, which its
+task text may not name)."""
+
+
 def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_checks=()):
     """Fixed frame + step specifics (id, inputs, outputs, checks, facts, return context,
     re-entry dirty files, flaky marks). Returns the `-p` text recorded in brief.json.
@@ -626,7 +656,8 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     if in_files:
         in_dir = f.get("in_dir") or "(the engine folder)"
         sec += ["", f"Engine-made input files, in the folder `{in_dir}` (the only engine folder you may read):", ""]
-        sec.append(_bullets(in_files))
+        sec.append("\n".join(f"- `{n}`" + (f" — {IN_FILE_NOTES[n]}" if n in IN_FILE_NOTES else "")
+                             for n in in_files[:LIST_MAX]))
     out.append("\n".join(sec))
 
     outputs = list(f.get("outputs") or [])

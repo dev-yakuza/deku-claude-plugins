@@ -117,12 +117,15 @@ class InFile(_Str):
     PR_REVIEW = "pr-review.md"                         # stage 3 (E31)
     GIT_HISTORY = "git-history.md"                     # readiness E4: read-only git facts for analyze
     REPO_FACTS = "repo-facts.md"                       # 1.1.10: raw read-only git output for qa / the done gate
+    CODE_SEARCH = "code-search.md"                     # 1.1.11: git grep facts for the reading roles
+    GITHUB_FACTS = "github-facts.md"                   # 1.1.11: related Issues, open PRs and their files
 
 
 IN_PREFIX = "in:"
 
 STAGE3_IN_FILES = frozenset({InFile.REPRO_EVIDENCE.value, InFile.BLOCKING_DISCOVERIES.value, InFile.PR_REVIEW.value,
-                             InFile.GIT_HISTORY.value, InFile.REPO_FACTS.value})
+                             InFile.GIT_HISTORY.value, InFile.REPO_FACTS.value, InFile.CODE_SEARCH.value,
+                             InFile.GITHUB_FACTS.value})
 """`in:` names a procedure may use from stage 3 only (procedure.py refuses them before)."""
 
 

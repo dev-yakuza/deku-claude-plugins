@@ -185,7 +185,7 @@ L0 foundation        globs ─► defaults ─► codes        schema    fsafe  
 | `initconfig` | L4 | stage 4 VB3 | init: doctor · propose · answer · check · write |
 | `incidents` | L3 | readiness R1 | incident bundles of engine-caused / suspected needs_human stops: signature, evidence copy, secret removal, list, retro prune against `data/fixed-defects.json` |
 | `digest` | L3 | 1.2.0 EV2–EV3 | the repository's summary ledger `digest.jsonl`: the line of a finished / stopped run (codes and numbers only, once per stop), a triage meeting, a rollback; read, prune, backfill — `records prune` / `records stale` never remove it |
-| `reviewreuse` | L3 | 1.1.0 cost lever 1 | may a pending review keep its previous pass: same step, base and engine inputs (any leader / human answer since runs it), no changed path in its scope (`reuse_scope: code` checks ignore the test-code rule's paths; judge-owned docs/specs files are outside) — anything unknown runs it (pure) |
+| `reviewreuse` | L3 | 1.1.0 cost lever 1 | may a pending review keep its previous pass: same step, base and engine inputs (1.1.12: leader / human answers only appended to leader-decision.md are no reason by themselves — a rerun's target is a return and runs), no changed path in its scope (`reuse_scope: code` checks ignore the test-code rule's paths; judge-owned docs/specs files are outside; 1.1.12 narrow rerun: small prose documents — `prose_path`, no repository path rule, at most `PROSE_LINES_MAX` lines outside docs/specs/<N>/ — are outside for every catalog check but i18n-completeness) — anything unknown runs it (pure) |
 | `rollback` | L4 | 1.2.0 RB1 | `engine.py rollback`: the case from facts (locked · no records · epic parent · merged → refused), then close the open PR, delete `gld/N` only at the engine's last push, remove a clean worktree and the local branch, take the engine labels off, mark the summary comment, list (or `--close-followups`) the follow-ups, archive the records as `<N>.rolled-back-<stamp>`; dry run by default, stops at the first step it cannot do; `--mark-reverted` |
 | `retention` | L4 | readiness R1 | records cleanup: a sprint's merged / closed members (retro), Issue records untouched for 90 days (status) |
 | `channel` | L4 | readiness T1 R4-14 → single name (11-28) | the edition values (role files, knowledge), the commit gate plan of init / migrate, the one-line notice when `.claude/guild-channel` still names the retired development channel (nothing is refused) |
@@ -423,6 +423,50 @@ github, gitops, rules, budget). One attempt, in this order (P3-A call order, hum
   → `in/repo-facts.md`). The tasks: qa copies the output from there and names a missing command; the done gate
   reruns qa for evidence the file holds and escalates "no shell" only when it does not. No role boundary changed
   (no tool, permission, template hash or canary): option "a narrow read-only git Bash for qa" was not taken.
+- Done-gate inputs of a bug (1.1.11, rule-coverage #33): the stage-3 done-gate text names `diagnosis.md` and
+  `repro-evidence.md`, but the leader got neither. `leader._DONE_GATE_DOCS` includes `diagnosis` (when the branch
+  has it; the PR-review docs too), and the driver gives the done-gate leader `in/repro-evidence.md`
+  (`LeaderRequest.repro_evidence`, `driver._repro_evidence`) when the procedure has a repro-red run.
+- The Issue for every role step (1.1.11, rule-coverage #27, word_app #2037 twice): an acceptance criterion pointed
+  at a list in the Issue body, but only analyze and the catalog's design steps had `in:issue.md` — test-cases,
+  design / diagnose, implement / fix, the reviews and qa saw analysis.md's summary. `defaults.role_engine_inputs`
+  (`ENGINE_INPUTS_EVERY_ROLE` = `issue.md`, then `ROLE_ENGINE_INPUTS`) is what the driver adds to every role step,
+  from any template, repository copy or committed procedure.yaml, which stay byte for byte; the instruction says
+  what the file is for (`instructions.IN_FILE_NOTES`).
+- A rule's files and command output belong to the step with a shell (1.1.11, rule-coverage #3 / #4 / #31): word_app's
+  release-note rule says "update `release_notes/*.txt` in the QA step" and "paste the raw output of
+  `scripts/verify_release_notes_length.sh`", its leader copy says "`rerun qa`" — but qa cannot write repository
+  files and has no shell, so a rerun of qa only repeated the gap. The developer (the one step with Bash) does what a
+  project rule requires of the change whatever step the rule names (`frames/work.md`): it changes the file, runs
+  the command after its last edit and pastes the command and its raw output into
+  `docs/specs/<N>/execute-evidence.md` (`defaults.EXECUTE_EVIDENCE`, a done-gate document); it gets
+  `in:repo-facts.md` too (`ROLE_ENGINE_INPUTS`). qa copies output from `repo-facts.md` / the developer's evidence
+  file and names what is missing ("developer step — not produced"); the done-gate texts (stage 2, stage 3 — stage 4
+  appends to it) send a missing file or command output to the developer step and a missing copy to qa, also when
+  the repository's own leader text names a step that cannot produce it. The same kind elsewhere: the judge and
+  review frames forbid inventing a command's output a role file or rule asks for and say where it comes from.
+- Code search for the reading roles (1.1.11, rule-coverage #6 / #24, word_app #2117 / #1950): a judge or review
+  session can Read but not search, so "grep the button label in the code" or "check every use" could not be
+  followed. Option (a), Grep / Glob tools for those roles, was not taken: the pinned CLI has no such tools
+  (`defaults.TOOLS`, F2), and a new tool would change the role boundary and its canary key without a real canary
+  run to prove the Read denies hold for it. Option (b): the engine runs the search itself —
+  `history.code_search_md` → `in:code-search.md` for `defaults.CODE_SEARCH_ROLES` (qa, tester, tech-lead, auditor
+  and the catalog's reviewers): `git grep -n -I -F` at the branch HEAD for every backticked token and quoted text
+  of the Issue and of this Issue's documents (outside `docs/specs/<N>/`, a long line cut around the token, a
+  missing text `(no hit)`), and the folders of the changed files (`git ls-tree`). Bounded by
+  `CODE_SEARCH_TOKENS_MAX` / `_HITS_MAX` / `_DIRS_MAX` / `_DIR_ENTRIES_MAX`; never raises.
+- GitHub facts of the Issue's neighbours (1.1.11, rule-coverage #21 / #22 / #23, word_app #1621 / #1622 escalated):
+  analyze left "확인 필요: does the sibling's open PR touch the same files?" and nobody could check it — no role
+  has `gh` or the network. `ghfacts.github_facts_md` → `in:github-facts.md` for analyze (`requirements-engineer`
+  in `ROLE_ENGINE_INPUTS`) and, as `LeaderRequest.github_facts`, for the plan-gate and done-gate leaders: the
+  related Issues (parent, `Depends on:`, `#N` of the body, and the siblings a related Issue lists together with
+  this one — an epic parent, a sprint tracker) with state, title and labels; one `gh pr list` (at most
+  `GITHUB_FACTS_PRS_MAX` open PRs, with their files) — the PRs that close or carry (`gld/<N>`) them; the open PRs
+  whose files overlap this Issue's paths (the files the branch changes, the paths the Issue and analysis.md name);
+  open Issues that mention its code tokens (`gh search issues --state open`). Bounded by
+  `GITHUB_FACTS_CALLS_MAX` calls, `GITHUB_FACTS_TIME_S` in all and `GITHUB_FACTS_CALL_TIMEOUT_S` per call
+  (`github.Gh.call(timeout=)`); a failed or skipped lookup is written down, the step and the gate always run.
+  The analyze, plan-gate and done-gate texts say a question these facts settle is settled, a failed lookup is not.
 - End-to-end with the real leader: `tests/test_e2e_stage2.py`; the stage-2 fixed scenarios:
   `tests/test_scenario_stage2.py` (`SCENARIOS` L1–L26, N1', N2' → tests; L5 / L11 / L20 end to end).
 

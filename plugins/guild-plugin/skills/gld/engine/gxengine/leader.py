@@ -122,9 +122,13 @@ _STOPPED_SITUATIONS = (SR.BLOCKED.value, SR.OUTPUT_FORMAT_TWICE.value, SR.SESSIO
                        SR.ON_FAIL_EXCEEDED.value)
 _REQUEST_SITUATIONS = (SR.STEP_ADD_LIMIT.value, SR.STEP_REMOVAL_REQUEST.value)
 _ERRORS_MAX = 20
-_DONE_GATE_DOCS = ("analysis", "test-cases", "skeleton", "manual-test-checklist", "qa-report")
+_DONE_GATE_DOCS = ("analysis", "test-cases", "skeleton", "diagnosis", "manual-test-checklist", "qa-report",
+                   "execute-evidence")
 """The judgment documents of the done gate / PR review, when the branch has them. 1.1.8: `qa-report` = the qa
-step's optional record (defaults.OPTIONAL_OUTPUTS) a project rule may ask for (word_app #1621 / #1622)."""
+step's optional record (defaults.OPTIONAL_OUTPUTS) a project rule may ask for (word_app #1621 / #1622). 1.1.11
+(rule-coverage #33): `diagnosis` = the design document of the bug template, which the stage-3 done-gate text names
+as the intent the change is judged against; `execute-evidence` = the developer's raw output of the commands a
+project rule asks for (defaults.EXECUTE_EVIDENCE, frames/work.md)."""
 _DENIED_WRITE_TOOLS = ("Write", "Edit", "NotebookEdit", "MultiEdit")
 _INPUT_FILE = codes.InFile.LEADER_INPUT.value
 _TC_BASES = "test_change_bases"
@@ -160,6 +164,11 @@ _REQUEST_FIELDS = (
     "test_change_check",
     # 1.1.10 (word_app #2136): done-gate — the text of in/repo-facts.md (history.repo_facts_md), else None
     "repo_facts",
+    # 1.1.11 (rule-coverage #33): done-gate — the text of in/repro-evidence.md when the procedure has a repro-red
+    # run (a bug), else None
+    "repro_evidence",
+    # 1.1.11 (rule-coverage #21-#23): plan-gate / done-gate — the text of in/github-facts.md, else None
+    "github_facts",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -237,6 +246,11 @@ class LeaderRequest:
     repo_facts      1.1.10 (word_app #2136): done-gate — the text of in/repo-facts.md (history.repo_facts_md: raw
                     output of read-only git commands the engine ran — tags, the base branch's last commit of the
                     paths the project's rules name and of the changed files), else None (no such in/ file).
+    repro_evidence  1.1.11 (rule-coverage #33): done-gate — the text of in/repro-evidence.md (driver._repro_evidence:
+                    how the regression test failed before the fix) when the procedure has a repro-red run, else None.
+    github_facts    1.1.11 (rule-coverage #21-#23): plan-gate / done-gate — the text of in/github-facts.md
+                    (ghfacts.github_facts_md: related Issues, open pull requests and their files, overlap with this
+                    Issue's paths, open Issues mentioning its code tokens), else None.
     """
 
     def __init__(self, **fields):
@@ -1445,12 +1459,15 @@ def _in_file_names(r, stopped):
     """The other in/ files of the situation (scope §2.1–§2.5), leader-input.json excluded."""
     I = codes.InFile
     sit = r.situation
+    gh_facts = [I.GITHUB_FACTS.value] if r.github_facts is not None else []    # 1.1.11 (#21-#23)
     if sit == SR.PLAN_GATE.value:
-        return [I.ISSUE.value, I.LEADER_DECISION.value]
+        return [I.ISSUE.value, I.LEADER_DECISION.value] + gh_facts
     if sit == SR.DONE_GATE.value:
         # 1.1.10: + the engine's raw read-only git output (the same facts qa had) when the driver gives it
+        # 1.1.11 (#33): + how the regression test failed before the fix, for a bug (the stage-3 text names it)
         return [I.ISSUE.value, I.REVIEW_DIFF.value, I.LEADER_DECISION.value] \
-            + ([I.REPO_FACTS.value] if r.repo_facts is not None else [])
+            + ([I.REPO_FACTS.value] if r.repo_facts is not None else []) \
+            + ([I.REPRO_EVIDENCE.value] if r.repro_evidence is not None else []) + gh_facts
     if sit in _STOPPED_SITUATIONS:
         ambiguous = bool(stopped and stopped.get("blocked")
                          and stopped["blocked"]["kind"] == codes.BlockedKind.AMBIGUOUS.value)
@@ -1471,7 +1488,8 @@ def _in_texts(r, names):
     I = codes.InFile
     src = {I.ISSUE.value: r.issue_md, I.REVIEW_DIFF.value: r.review_diff,
            I.FAILURE_SUMMARY.value: r.failure_summary, I.PR_REVIEW.value: r.pr_review_md,
-           I.REPO_FACTS.value: r.repo_facts}
+           I.REPO_FACTS.value: r.repo_facts, I.REPRO_EVIDENCE.value: r.repro_evidence,
+           I.GITHUB_FACTS.value: r.github_facts}
     out = []
     for n in names:
         if n == I.LEADER_DECISION.value:

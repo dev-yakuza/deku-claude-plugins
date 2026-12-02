@@ -98,7 +98,7 @@ import traceback
 
 from . import (acparse, budget, canary, canaryrun, catalog as catalogmod, codes, defaults, digest as digestmod,
                epic as epicmod, epicgraph, epicinteg as epicintegmod, facts as factsmod,
-               features as featuresmod, fsafe,
+               features as featuresmod, fsafe, ghfacts,
                github, gitops, globs, history, incidents as incidentsmod, instructions, ladder as laddermod,
                leader as leadermod, lifecycle,
                mutation as mutationmod, outbound, paths as pathsmod, prbody as prbodymod, procedure as procmod,
@@ -2409,10 +2409,36 @@ def _repo_facts(env, head):
     return history.repo_facts_md(env.ctx, base_branch=branch, head_sha=head, fetched=fetched, now=now)
 
 
+def _github_facts(env, head):
+    """1.1.11 (rule-coverage #21 / #22 / #23): in:github-facts.md — the related Issues, the open pull requests and
+    their files, the overlap with this Issue's paths (the files the branch changes outside docs/specs/<N>/, the paths
+    the Issue body and analysis.md name). Never raises and never stops the Issue: a failure is the text."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(env.units.now()))
+    try:
+        specs = defaults.SPECS_DIR.replace("{issue}", str(env.issue)) + "/"
+        paths = set()
+        try:
+            paths |= {p for p in gitops.changed_between(env.ctx, env.ctx.base_sha, head) if not p.startswith(specs)}
+            tree = history.tree_paths(env.ctx, env.ctx.base_sha)
+            texts = [(env.issue_data or {}).get("body") or ""]
+            got = gitops.blob(env.ctx, head, specs + "analysis.md")
+            if got is not None and gitops.is_regular_mode(got[0]) and got[2] is not None:
+                texts.append(got[2].decode("utf-8", "replace"))
+            for t in texts:
+                paths |= set(history.named_paths(t, tree))
+        except (gitops.GitError, history.HistoryError, ValueError, OSError):
+            pass                                        # the facts go without the overlap paths
+        return ghfacts.github_facts_md(env.gh, issue=env.issue_data or {"number": env.issue}, paths=sorted(paths),
+                                       now=now)
+    except Exception as e:                              # noqa: BLE001 — facts only, never a stop
+        return f"GitHub facts (read-only, collected by the engine)\n\n- not collected: {str(e)[:300]}\n"
+
+
 def _write_in_files(env, step, attempt, head):
     names = []
-    extra = [n for n in defaults.ROLE_ENGINE_INPUTS.get(step.name, ()) if n not in step.engine_inputs()]
-    for name in step.engine_inputs() + extra:          # 1.1.10: + the role's engine inputs (never in procedure.yaml)
+    # 1.1.10 / 1.1.11: + the role's engine inputs (defaults.role_engine_inputs — never written into procedure.yaml)
+    extra = [n for n in defaults.role_engine_inputs(step.name) if n not in step.engine_inputs()]
+    for name in step.engine_inputs() + extra:
         if name == codes.InFile.ISSUE.value:
             text = env.issue_md or github.build_issue_md(env.gh, env.issue_data, env.gstate.get("engine_comment_ids") or [],
                                                              **_issue_md_kw(env))
@@ -2433,6 +2459,11 @@ def _write_in_files(env, step, attempt, head):
             text = history.analyze_history_md(env.ctx, env.ctx.base_sha, env.issue_data)
         elif name == codes.InFile.REPO_FACTS.value:
             text = _repo_facts(env, head)              # 1.1.10: raw read-only git output (qa — defaults.ROLE_ENGINE_INPUTS)
+        elif name == codes.InFile.GITHUB_FACTS.value:
+            text = _github_facts(env, head)            # 1.1.11 (#21-#23): analyze — defaults.ROLE_ENGINE_INPUTS
+        elif name == codes.InFile.CODE_SEARCH.value:
+            # 1.1.11 (#6 / #24): git grep at HEAD for the reading roles (never raises)
+            text = history.code_search_md(env.ctx, head_sha=head, issue=env.issue_data, issue_number=env.issue)
         else:
             raise ValueError(f"unknown engine input {name!r}")
         store.write_in_file(env.paths, step.id, attempt, name, text)
@@ -3488,6 +3519,7 @@ def _review_reuse(env, step, head):
         elif name == codes.InFile.REPRO_EVIDENCE.value:
             in_now[name] = _repro_evidence(env)
     changed = None
+    prose = {}
     from_head = (brief or {}).get("start_head")
     if from_head:
         try:
@@ -3495,6 +3527,7 @@ def _review_reuse(env, step, head):
                              | set(gitops.tree_state(env.ctx)["dirty_files"]))
         except (gitops.GitError, ValueError):
             changed = None
+        prose = _prose_changes(env, from_head, changed or ())
     test_code = env.config.path_rules(codes.PathRuleKind.TEST_CODE.value)
 
     def judge_owned(path):
@@ -3506,9 +3539,26 @@ def _review_reuse(env, step, head):
         returned=bool(env.returned.get(step.id) or s.get("return_sources")), base_sha=env.ctx.base_sha,
         in_now=in_now, in_prev=in_prev, changed=changed,
         specs_dir=defaults.SPECS_DIR.replace("{issue}", str(env.issue)) + "/", judge_owned=judge_owned,
-        is_test_code=lambda p: bool(test_code) and bool(env.config.matches(codes.PathRuleKind.TEST_CODE.value, p)))
+        is_test_code=lambda p: bool(test_code) and bool(env.config.matches(codes.PathRuleKind.TEST_CODE.value, p)),
+        prose=prose)
     v.data.setdefault("from_head", from_head)
     return v
+
+
+def _prose_changes(env, from_head, changed):
+    """1.1.12 narrow rerun: {path: lines changed} of the changed paths that are prose documents — the path says so
+    (reviewreuse.prose_path), no path rule of the repository of any kind matches it, and git counted its lines
+    since `from_head` (a binary or untracked file is not one). Any fact the engine cannot read → {} (the review
+    runs)."""
+    cand = [p for p in changed if reviewreuse.prose_path(p)
+            and not any(env.config.matches(k, p) for k in codes.PathRuleKind.values())]
+    if not cand:
+        return {}
+    try:
+        counts = gitops.numstat_since(env.ctx, from_head)
+    except (gitops.GitError, ValueError):
+        return {}
+    return {p: counts[p] for p in cand if isinstance(counts.get(p), int)}
 
 
 def _keep_review(env, step, head, verdict):
@@ -4431,6 +4481,9 @@ def _situation_facts(env, situation, step_id, stop):
     if situation == SR.DONE_GATE.value:
         f["review_diff"] = gitops.review_diff_text(env.ctx, gitops.head(env.ctx))   # the review steps' function
         f["repo_facts"] = _repo_facts(env, gitops.head(env.ctx))   # 1.1.10: what qa's copy of it can be checked against
+        f["github_facts"] = _github_facts(env, gitops.head(env.ctx))   # 1.1.11 (#21-#23)
+        if any(s.kind == RUN and _is_repro_run(env, s.name) for s in env.proc.steps):
+            f["repro_evidence"] = _repro_evidence(env)   # 1.1.11 (#33): a bug — how the regression test failed before
         if env.stage >= 3:
             f.update(_done_gate_facts(env))
     if situation == SR.PR_REVIEW.value:
@@ -4446,6 +4499,7 @@ def _situation_facts(env, situation, step_id, stop):
             f["templates"], f["origin_template"] = _usable_templates(env)
         f["decision_marker"] = github.has_decision_marker(env.issue_data, env.gstate.get("engine_comment_ids") or [])
         f["referenced_issues"] = github.referenced_issue_states(env.gh, env.issue_data, **_refs_kw(env))
+        f["github_facts"] = _github_facts(env, gitops.head(env.ctx))   # 1.1.11 (#21-#23)
     if situation in (SR.BLOCKED.value, SR.OUTPUT_FORMAT_TWICE.value, SR.SESSION_LIMIT.value,
                      SR.ON_FAIL_EXCEEDED.value):
         f["failure_summary"] = _stop_failure_summary(env, stop)

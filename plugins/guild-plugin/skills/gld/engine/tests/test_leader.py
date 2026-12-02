@@ -670,6 +670,14 @@ class LeaderInput(unittest.TestCase):
         self.assertEqual(inp["docs"], [f"{SPECS}/{n}.md" for n in ("analysis", "test-cases", "skeleton",
                                                                    "manual-test-checklist", "qa-report")])
 
+    def test_the_developer_s_command_evidence_is_a_done_gate_document(self):
+        # 1.1.11 (rule-coverage #4): the developer pastes the raw output a project rule asks for here
+        w = done_gate_world(self.tmp)
+        w.commit_file(f"{SPECS}/execute-evidence.md", "$ scripts/verify_release_notes_length.sh\nko: 120\n")
+        inp, _, _ = self.build(w, SR.DONE_GATE.value, "check", "done")
+        schema.validate(inp, "leader-input")
+        self.assertEqual(inp["docs"][-1], f"{SPECS}/execute-evidence.md")
+
     def test_the_engine_s_repo_facts_are_a_done_gate_in_file_when_the_driver_gives_them(self):
         # 1.1.10 (word_app #2136): the same raw git output qa had, so the leader can check qa's copy against it
         w = done_gate_world(self.tmp)
@@ -681,6 +689,19 @@ class LeaderInput(unittest.TestCase):
         # no text from the driver → no such file (the earlier request shape; the snapshot keeps it)
         inp, _, _ = self.build(w, SR.DONE_GATE.value, "check", "done")
         self.assertEqual(inp["in_files"], ["issue.md", "review.diff", "leader-decision.md"])
+
+    def test_a_bug_s_diagnosis_and_repro_evidence_reach_the_done_gate(self):
+        # 1.1.11 (rule-coverage #33): the stage-3 done-gate text names diagnosis.md (the bug template's design
+        # document) and repro-evidence.md; the leader got neither (docs list, in/ files)
+        w = done_gate_world(self.tmp)
+        w.commit_file(f"{SPECS}/diagnosis.md", "# Diagnosis\nroot cause: x\n")
+        repro = "Reproduction evidence\n- test command, base + tests: exit code 1\n"
+        inp, r, _ = self.build(w, SR.DONE_GATE.value, "check", "done", repro_evidence=repro)
+        schema.validate(inp, "leader-input")
+        self.assertEqual(inp["docs"], [f"{SPECS}/{n}.md" for n in ("analysis", "test-cases", "skeleton", "diagnosis",
+                                                                   "manual-test-checklist")])
+        self.assertEqual(inp["in_files"], ["issue.md", "review.diff", "leader-decision.md", "repro-evidence.md"])
+        self.assertEqual(dict(leader._in_texts(r, inp["in_files"]))["repro-evidence.md"], repro)
 
     def test_vw4_o1_a_passed_flaky_evidence_run_is_flaky_for_the_leader(self):
         w = done_gate_world(self.tmp)

@@ -278,7 +278,9 @@ class ClosingPr(T1):
         ld, res = blocked_once(self)
         self.w.set_gh(issue_rules(extra=[pr_list([pr(9, "feature/#42", body="Closes #42")])]))
         self.ok(self.run4(ld, answer={"answer": "rerun", "step": "design"}, results=res))
-        self.assertFalse([c for c in self.w.gh.calls if c["argv"][:2] == ["pr", "list"]])
+        # the closing-PR guard's own read (github.PR_LIST_FIELDS); in:github-facts.md's pr list (1.1.12) is not it
+        self.assertFalse([c for c in self.w.gh.calls
+                          if c["argv"][:2] == ["pr", "list"] and github.PR_LIST_FIELDS in c["argv"]])
 
     def test_stage_3_does_not_look(self):
         self.w.set_gh(issue_rules(extra=[pr_list([pr(9, "feature/#42", body="Closes #42")])]))

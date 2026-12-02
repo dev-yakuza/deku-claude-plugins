@@ -127,14 +127,17 @@ class RunAgain(unittest.TestCase):
             self.check(decide(AUDIT, [p]), RR.R_SCOPE)
             self.check(decide(DESIGN, [p]), RR.R_SCOPE)
 
-    def test_any_leader_or_human_answer_since_runs_every_review(self):
-        # a done-gate rerun (or a rerun / continue after a stop) appends to leader-decision.md: the engine cannot
-        # read which review the free text aims at
-        later = "Leader decisions\n\nplan: bug\n\ndone-gate rerun from fix: the null case\n"
-        for step in (DESIGN, TESTS, AUDIT):
-            v = decide(step, [], in_now=texts(step, **{"leader-decision.md": later}))
-            self.check(v, RR.R_IN_FILE)
-            self.assertEqual(v.data["file"], "leader-decision.md")
+    def test_a_rewritten_leader_decision_runs_every_review(self):
+        # 1.1.12: an answer added after the attempt's copy is judged by what it changed (Narrow below); a text whose
+        # start is not that copy — rewritten, cut, or no copy — still runs every review
+        for now in ("Leader decisions\n\nplan: feature\n", "plan: bug\n", "Leader decisions\n\nplan: bugfix\n"):
+            for step in (DESIGN, TESTS, AUDIT):
+                v = decide(step, [], in_now=texts(step, **{"leader-decision.md": now}))
+                self.check(v, RR.R_IN_FILE)
+                self.assertEqual(v.data["file"], "leader-decision.md")
+        self.check(decide(AUDIT, [], in_prev={"leader-decision.md": None},
+                          in_now=texts(AUDIT, **{"leader-decision.md": "Leader decisions\n\nplan: bug\n\nmore\n"})),
+                   RR.R_IN_FILE)
 
     def test_new_repro_evidence_runs_a_whole_diff_review(self):
         v = decide(TESTS, [], in_now=texts(TESTS, **{"repro-evidence.md": "red twice (new)\n"}))
@@ -175,6 +178,111 @@ class RunAgain(unittest.TestCase):
                        "outputs": [], "checks": ["design-conformance"]})
         self.assertIsNone(RR.compared_in_files(odd, odd.checks))
         self.check(decide(odd, [], in_now={}, in_prev={}), RR.R_UNKNOWN_IN)
+
+
+I18N = PR.Step({"id": "i18n-review", "role": "i18n", "inputs": ["in:review.diff", "in:leader-decision.md"],
+                "outputs": [], "checks": ["i18n-completeness"], "on_fail": {"back_to": "fix", "max": 2}})
+RERUN = "Leader decisions\n\nplan: bug\n\n**done-gate rerun from `fix`**\n\nrelease_notes/en.txt line 7 only.\n"
+NOTE_LINE = "release_notes/en.txt"
+EVIDENCE = f"{SPECS}execute-evidence.md"
+
+
+class Narrow(unittest.TestCase):
+    """1.1.12 narrow rerun (word_app #2134): after a done-gate rerun whose fix is one release-note line and the
+    developer's evidence file, the reviews that passed keep their pass; a change of code or tests runs them as
+    before. Safety: what still runs is listed case by case."""
+
+    def decide_prose(self, step, changed, prose, **kw):
+        checks = list(step.checks)
+        return RR.decide(step, checks, prev_brief=brief_of(step), prev_result={"verdict": "pass", "status": "done"},
+                         prev_status="done", returned=kw.get("returned", False), base_sha=B,
+                         in_now=kw.get("in_now", texts(step, **{"leader-decision.md": RERUN})), in_prev=texts(step),
+                         changed=list(changed), specs_dir=SPECS, judge_owned=lambda p: p in JUDGE_DOCS,
+                         is_test_code=lambda p: p.startswith("tests/"), prose=prose)
+
+    def test_a_one_line_release_note_fix_keeps_every_review_2134(self):
+        # red before 1.1.12: engine-input-changed (leader-decision.md) for every review, then change-in-scope
+        for step in (DESIGN, TESTS, AUDIT):
+            v = self.decide_prose(step, [EVIDENCE, NOTE_LINE], {NOTE_LINE: 2, EVIDENCE: 16})
+            self.assertTrue(v.reuse, (step.id, v))
+            self.assertEqual((v.data["prose"], v.data["prose_lines"], v.data["answers_since"]),
+                             ([EVIDENCE, NOTE_LINE], 2, True))
+            self.assertEqual(v.data["outside"], [EVIDENCE, NOTE_LINE])
+
+    def test_an_answer_since_with_nothing_changed_keeps_it(self):
+        # a soft-budget rerun of the next run step, a continue …: the answer alone is no reason
+        v = self.decide_prose(AUDIT, [], {})
+        self.assertTrue(v.reuse, v)
+        self.assertTrue(v.data["answers_since"])
+
+    def test_code_or_test_changes_run_the_reviews_as_before(self):
+        for step in (DESIGN, TESTS, AUDIT):
+            v = self.decide_prose(step, [NOTE_LINE, "src/app.py"], {NOTE_LINE: 2})
+            self.assertFalse(v.reuse, step.id)
+            self.assertEqual((v.reason, v.data["path"]), (RR.R_SCOPE, "src/app.py"))
+        for step in (TESTS, AUDIT):           # a test file: the whole-diff reviews again, the code review keeps
+            self.assertEqual(self.decide_prose(step, [NOTE_LINE, "tests/test_bug.py"], {NOTE_LINE: 2}).reason,
+                             RR.R_SCOPE)
+        self.assertTrue(self.decide_prose(DESIGN, [NOTE_LINE, "tests/test_bug.py"], {NOTE_LINE: 2}).reuse)
+
+    def test_what_is_not_prose_runs_them(self):
+        # the driver leaves out of `prose` what is not one (a script, a config, a path rule's file, binary):
+        # such a path is in scope as before — also a script the developer put under docs/specs/<N>/ (#2039)
+        for p in (f"{SPECS}verify_db_change.py", f"{SPECS}procedure.yaml", "pubspec.yaml", "docs/a.png"):
+            self.assertEqual(self.decide_prose(AUDIT, [NOTE_LINE, p], {NOTE_LINE: 2}).reason, RR.R_SCOPE, p)
+        # a prose path that is a declared input of the review runs it
+        self.assertEqual(self.decide_prose(DESIGN, [f"{SPECS}diagnosis.md"], {f"{SPECS}diagnosis.md": 1}).reason,
+                         RR.R_INPUT)
+        # a bad count is no count
+        for bad in (None, -1, True, "2"):
+            self.assertEqual(self.decide_prose(AUDIT, [NOTE_LINE], {NOTE_LINE: bad}).reason, RR.R_SCOPE, bad)
+
+    def test_more_than_the_prose_line_limit_runs_them(self):
+        big = RR.PROSE_LINES_MAX + 1
+        v = self.decide_prose(AUDIT, ["README.md", NOTE_LINE], {"README.md": big - 2, NOTE_LINE: 2})
+        self.assertEqual((v.reuse, v.reason, v.data["lines"]), (False, RR.R_PROSE_LINES, big))
+        # the Issue's own records under docs/specs/<N>/ do not count (a raw test output can be long)
+        self.assertTrue(self.decide_prose(AUDIT, [EVIDENCE, NOTE_LINE], {EVIDENCE: 500, NOTE_LINE: 2}).reuse)
+        self.assertTrue(self.decide_prose(AUDIT, ["README.md"], {"README.md": RR.PROSE_LINES_MAX}).reuse)
+
+    def test_the_i18n_review_and_unknown_checks_run_on_prose(self):
+        v = self.decide_prose(I18N, [NOTE_LINE], {NOTE_LINE: 2})
+        self.assertEqual((v.reuse, v.reason), (False, RR.R_SCOPE))
+        self.assertFalse(RR.prose_reusable(["i18n-completeness"]))
+        self.assertFalse(RR.prose_reusable(["design-conformance", "i18n-completeness"]))
+        self.assertFalse(RR.prose_reusable(["no-such-check"]))
+        self.assertFalse(RR.prose_reusable([]))
+        for c in instructions.CHECK_CATALOG:
+            self.assertEqual(RR.prose_reusable([c]), c != "i18n-completeness", c)
+        # with nothing in the prose map an i18n review still keeps its pass across an answer alone
+        self.assertTrue(self.decide_prose(I18N, [], {}).reuse)
+
+    def test_the_target_of_the_rerun_runs(self):
+        self.assertEqual(self.decide_prose(AUDIT, [NOTE_LINE], {NOTE_LINE: 2}, returned=True).reason, RR.R_RETURNED)
+
+    def test_prose_paths(self):
+        for p in ("release_notes/en.txt", "README.md", "docs/guide/setup.rst", "CHANGELOG.md", "doc/a.adoc",
+                  "notes/x.markdown", f"{SPECS}execute-evidence.md"):
+            self.assertTrue(RR.prose_path(p), p)
+        for p in ("requirements.txt", "py/requirements-dev.txt", "constraints.txt", "CMakeLists.txt",
+                  "web/robots.txt", "public/ads.txt", "app-ads.txt", "LICENSE.md", "COPYING.txt", "NOTICE.txt",
+                  ".github/PULL_REQUEST_TEMPLATE.md", ".claude/guild/roles/qa.md", "a/.well-known/security.txt",
+                  "CLAUDE.md", "sub/AGENTS.md", "src/app.py", "pubspec.yaml", "release_notes/en", "/abs/x.md",
+                  "a//b.md", "", None):
+            self.assertFalse(RR.prose_path(p), p)
+
+    def test_appended(self):
+        prev = texts(DESIGN)["leader-decision.md"]
+        self.assertTrue(RR.appended(prev, RERUN))
+        self.assertTrue(RR.appended(prev, prev))
+        self.assertTrue(RR.appended(RR.NO_DECISION_TEXT, RERUN))
+        self.assertFalse(RR.appended(prev, "Leader decisions\n\nplan: bugfix\n"))     # same start, not a new entry
+        self.assertFalse(RR.appended(None, RERUN))
+        self.assertFalse(RR.appended("\n", RERUN))
+
+    def test_no_decision_text_is_the_engines(self):
+        from gxengine import lifecycle
+        self.assertEqual(RR.NO_DECISION_TEXT, lifecycle.NO_DECISION_TEXT)
 
 
 class MarkReused(unittest.TestCase):

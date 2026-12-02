@@ -546,6 +546,25 @@ def changed_between(ctx, old_sha, new_sha):
     return sorted(paths)
 
 
+def numstat_since(ctx, old_sha):
+    """1.1.12: {path: lines added + deleted, None for a binary file} of the tracked files changed between the commit
+    `old_sha` and the working tree (committed and dirty; no rename detection — both sides are listed, as in
+    changed_between). Untracked files are not in it."""
+    _need_sha(old_sha, "old_sha")
+    raw = _decode(_git_bytes(ctx, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "--no-renames",
+                             "--ignore-submodules=none", old_sha))
+    out = {}
+    for rec in raw.split("\0"):
+        if not rec:
+            continue
+        parts = rec.split("\t", 2)
+        if len(parts) != 3 or not parts[2]:
+            raise GitError(f"unexpected numstat record {rec!r}")
+        a, d, path = parts
+        out[path] = int(a) + int(d) if a.isdigit() and d.isdigit() else None
+    return out
+
+
 def commits_between(ctx, old_sha, new_sha):
     """[{sha, subject}] of old..new, oldest first."""
     return [{"sha": sha, "subject": msg.split("\n", 1)[0]} for sha, msg in _messages(ctx, old_sha, new_sha)]

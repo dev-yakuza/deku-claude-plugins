@@ -192,7 +192,13 @@ class RepoFacts(Stage2):
         self.assertIn("- `repo-facts.md`", call["instruction"])
         self.assertIn("**Command output as evidence**", call["instruction"])
         self.assertNotIn("repo-facts", self.w.wt_git("show", f"HEAD:{SPECS}/procedure.yaml"))   # by role, not written
-        self.assertNotIn("repo-facts.md", store.read_brief_or_none(self.w.paths(), "implement", 1)["in_files"])
+        # 1.1.11 (#3 / #4): the developer — the one step with a shell — gets it too; a tester review does not
+        self.assertIn("repo-facts.md", store.read_brief_or_none(self.w.paths(), "implement", 1)["in_files"])
+        self.assertIn("v1.2.0 ", self.in_file("implement", 1, "repo-facts.md"))
+        self.assertNotIn("repo-facts.md", store.read_brief_or_none(self.w.paths(), "review", 1)["in_files"])
+        impl = [c for c in sess.calls if c["step"] == "implement"][0]["instruction"]
+        self.assertIn("**What the project's rules require of this change is yours**", impl)
+        self.assertIn("- `repo-facts.md` — raw output of read-only git commands", impl)
         req = [c for c in ld.calls if c["situation"] == "done-gate"][0]["request"]
         self.assertIn(tags, req.repo_facts)                 # the done gate gets a fresh copy
 
@@ -208,6 +214,30 @@ class RepoFacts(Stage2):
                       "repository) — the output below is the local state, which may be older", text)
         self.assertIn("refs/tags\n(no output)\n", text)     # a repository without tags: no break
         self.assertIn("-- release_notes/ko.txt\n", text)
+
+
+class IssueForEveryRole(Stage2):
+    """1.1.11 (rule-coverage #27, word_app #2037): an AC points at a list in the Issue body, but the tester,
+    tech-lead and developer steps only got analysis.md — every role step gets in:issue.md, from any procedure."""
+    world_kw = {"steps": with_qa()}
+
+    def test_every_role_step_gets_the_issue_without_a_procedure_change(self):
+        sess = W.FakeSession(self.w, {"qa": [{"write": {f"{SPECS}/manual-test-checklist.md": "- [ ] tap (AC #1)\n"}}]})
+        ld = self.leader({"done-gate": [approve()]})
+        self.assertEqual(self.run2(ld, session=sess), driver.EXIT_OK, self.w.out.getvalue())
+        for step in ("implement", "review", "qa"):           # developer, tester, qa — none names in:issue.md
+            with self.subTest(step=step):
+                brief = store.read_brief_or_none(self.w.paths(), step, 1)
+                self.assertIn("issue.md", brief["in_files"])
+                self.assertNotIn(os.path.join(brief["in_dir"], "issue.md"), brief["inputs"])
+                self.assertIn("Please show the quiz type.", self.in_file(step, 1, "issue.md"))
+                call = [c for c in sess.calls if c["step"] == step][0]
+                self.assertIn("- `issue.md` — the Issue as written", call["instruction"])
+        self.assertEqual(store.read_brief_or_none(self.w.paths(), "implement", 1)["in_files"][:3],
+                         ["failure-summary.md", "leader-decision.md", "issue.md"])     # the procedure's own first
+        proc = json.loads(self.w.wt_git("show", f"HEAD:{SPECS}/procedure.yaml"))
+        impl = next(s for s in proc["steps"] if s["id"] == "implement")
+        self.assertNotIn("in:issue.md", impl["inputs"])         # never written into procedure.yaml
 
 
 class RepoFactsText(unittest.TestCase):
@@ -245,6 +275,81 @@ class RepoFactsText(unittest.TestCase):
         self.assertIn(f"-- x.txt\n{self.ctx.base_sha} ", text)   # a top-level file is a path
         self.assertNotIn("-- b.txt", text)                  # a bare name of a deeper file is not
         self.assertIn("## Last commit on", text)
+
+
+class CodeSearch(Stage2):
+    """1.1.11 (rule-coverage #6 / #24, word_app #2117 / #1950): a reading role cannot search; a rule asks qa to grep
+    a button's label, a review to check every use — the engine's `git grep` at HEAD reaches those roles."""
+    world_kw = {"steps": with_qa(), "extra_files": {
+        "lib/lang/ko.dart": "const retry = '다시 시도';\n",
+        "lib/lang/en.dart": "const retry = 'Retry';\n",
+        "data/words.json": '{"a": 1, ' + '"pad": "x", ' * 40 + '"showQuizType": true' + ', "z": 0' * 40 + '}\n'}}
+
+    def test_the_reading_roles_get_git_grep_hits_of_the_issue_and_its_documents(self):
+        rules = W.gh_rules()
+        for r in rules["rules"]:
+            if r["args"][:2] == ["issue", "view"]:
+                r["json"]["body"] = 'Show the quiz type (`showQuizType`) next to the "다시 시도" button.'
+        self.w.set_gh(rules)
+        sess = W.FakeSession(self.w, {"qa": [{"write": {f"{SPECS}/manual-test-checklist.md": "- [ ] tap (AC #1)\n"}}]})
+        ld = self.leader({"done-gate": [approve()]})
+        self.assertEqual(self.run2(ld, session=sess), driver.EXIT_OK, self.w.out.getvalue())
+        text = self.in_file("qa", 1, "code-search.md")
+        self.assertIn("### `showQuizType` (from issue.md)", text)
+        self.assertIn("$ git grep -n -I -F -e 'showQuizType' HEAD", text)
+        hit = next(l for l in text.splitlines() if l.startswith("data/words.json" + ":1: "))
+        self.assertIn('"showQuizType": true', hit)            # a one-line file: cut around the token
+        self.assertLess(len(hit), 260)
+        self.assertIn("### `다시 시도` (from issue.md)", text)
+        self.assertIn("lib/lang/ko.dart:1: const retry = '다시 시도';", text)
+        self.assertIn("$ git ls-tree --name-only HEAD src/", text)   # the developer changed src/app.py
+        self.assertIn("src/app.py", text)
+        for step in ("qa", "review"):                        # qa, a tester review
+            self.assertIn("code-search.md", store.read_brief_or_none(self.w.paths(), step, 1)["in_files"])
+        self.assertNotIn("code-search.md", store.read_brief_or_none(self.w.paths(), "implement", 1)["in_files"])
+        call = [c for c in sess.calls if c["step"] == "qa"][0]
+        self.assertIn("- `code-search.md` — `git grep` hits", call["instruction"])
+        self.assertNotIn("code-search", self.w.wt_git("show", f"HEAD:{SPECS}/procedure.yaml"))
+
+
+class CodeSearchText(unittest.TestCase):
+    """1.1.11: history.code_search_md / search_tokens on their own."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        from tests.helpers.gitrepo import GitRepo
+        self.repo = GitRepo.create(self._tmp.name, files={"a.py": "x = 'Retry'\n"}, with_remote=False)
+        git_dir = os.path.join(os.path.realpath(self.repo.path), ".git")
+        self.base = self.repo.git("rev-parse", "HEAD").strip()
+        self.repo.write("docs/specs/7/analysis.md", "AC: the `Retry` label and the `Missing` one\n")
+        self.repo.write("b.py", "y = 'Retry'\n")
+        self.repo.commit("work")
+        self.head = self.repo.git("rev-parse", "HEAD").strip()
+        self.ctx = gitops.GitContext(git_dir, git_dir, self.repo.path, self.repo.path, self.base, None, None,
+                                     base_env=self.repo.env)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_tokens_hits_outside_the_issue_folder_and_no_hit(self):
+        from gxengine import history
+        self.assertEqual(history.search_tokens([("issue.md", 'see `x_y` and "a label" and `-v`, `ab` 「確認する」'),
+                                                ("analysis.md", "`x_y` again, `docs/specs/7/a.md`")],
+                                               "docs/specs/7/"),
+                         [("x_y", "issue.md"), ("a label", "issue.md"), ("確認する", "issue.md")])
+        text = history.code_search_md(self.ctx, head_sha=self.head, issue={"body": ""}, issue_number=7)
+        self.assertIn("### `Retry` (from analysis.md)", text)
+        self.assertIn("a.py" + ":1: x = 'Retry'", text)
+        self.assertIn("b.py" + ":1: y = 'Retry'", text)
+        self.assertNotIn("docs/specs/7/analysis.md" + ":1", text)  # the Issue's own documents are no hit
+        self.assertIn("### `Missing` (from analysis.md)", text)
+        self.assertIn("HEAD\n(no hit)\n", text)
+        self.assertIn("$ git ls-tree --name-only HEAD .\na.py\nb.py\ndocs\n", text)
+
+    def test_a_broken_repository_is_written_down(self):
+        from gxengine import history
+        text = history.code_search_md(self.ctx, head_sha="0" * 40, issue={"body": "`Retry`"}, issue_number=7)
+        self.assertIn("(not collected:", text)
 
 
 class Reverify(Stage2):

@@ -227,6 +227,22 @@ class Ranges(Base):
         self.assertEqual(gitops.changed_between(self.ctx, self.base, head),
                          ["README.md", "src/a.py", "src/new.py", "src/renamed.py"])
 
+    def test_numstat_since_counts_committed_and_dirty_lines(self):
+        """1.1.12 narrow rerun (reviewreuse): lines added + deleted per tracked path since a commit, the uncommitted
+        change included; a rename is both sides, a binary file None, an untracked file absent."""
+        self.repo.write("README.md", "init changed\nmore\n", cwd=self.wt)
+        self.repo.git("mv", "src/a.py", "src/renamed.py", cwd=self.wt)
+        with open(os.path.join(self.wt, "img.bin"), "wb") as f:
+            f.write(b"\x00\x01\x02")
+        self.repo.git("add", "img.bin", cwd=self.wt)
+        self.repo.commit("work", cwd=self.wt)
+        self.repo.write("README.md", "init changed\nmore\nand dirty\n", cwd=self.wt)      # uncommitted
+        self.repo.write("notes.txt", "n\n", cwd=self.wt)                                     # untracked
+        self.assertEqual(gitops.numstat_since(self.ctx, self.base),
+                         {"README.md": 4, "src/a.py": 1, "src/renamed.py": 1, "img.bin": None})
+        with self.assertRaises(gitops.GitError):
+            gitops.numstat_since(self.ctx, "HEAD")
+
     def test_s5_range_is_from_the_recorded_sha_not_the_moving_main(self):
         head = self.wcommit({"src/b.py": "b\n"})
         # main moves on after the Issue started (someone merged elsewhere).
