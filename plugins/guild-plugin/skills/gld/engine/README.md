@@ -408,6 +408,21 @@ github, gitops, rules, budget). One attempt, in this order (P3-A call order, hum
   it apart (`optional_outputs`, "Optional outputs"); the grammar's overlap and placeholder checks read
   `Step.declared_outputs`. The done-gate documents (`leader._DONE_GATE_DOCS`) include `qa-report.md` when the
   branch has it, and the done-gate task sends a file a project rule requires to the step that can write it.
+- Repository facts (1.1.10, word_app #2136 done-gate `escalate (env-problem)`): the release-note rule asks
+  qa-report.md for the RAW output of read-only git commands (newest `vX.Y.Z` tag and its date, the last commit of
+  `release_notes/*.txt` on `origin/main` after `git fetch origin`); a judge session has no Bash, so qa wrote "no
+  shell" and the leader escalated after one rerun. The engine, which has a shell, does it:
+  `defaults.ROLE_ENGINE_INPUTS` (`qa` → `repo-facts.md`) makes the driver write `in:repo-facts.md` for every step
+  of that role (never written into procedure.yaml; a stage ≥ 3 procedure may also name it). `driver._repo_facts`
+  fetches the base branch (`gitops.fetch_branches`) and the tags (`gitops.fetch_tags`, `refs/tags/*` never forced —
+  what a human's `git fetch origin` does to tags); a failed fetch is written down, never a stop.
+  `history.repo_facts_md` pastes each command (`$ git …`) and its stdout as is: the newest tags (all, and
+  `refs/tags/v[0-9]*`), the base branch tip, and the last commit on `origin/<base>` of each path the project's rule
+  documents name (`defaults.REPO_FACTS_RULE_DOCS` read at the recorded base; `{a,b}` groups and one-folder globs
+  expanded) and of each file the branch changes. The done-gate leader gets a fresh copy (`LeaderRequest.repo_facts`
+  → `in/repo-facts.md`). The tasks: qa copies the output from there and names a missing command; the done gate
+  reruns qa for evidence the file holds and escalates "no shell" only when it does not. No role boundary changed
+  (no tool, permission, template hash or canary): option "a narrow read-only git Bash for qa" was not taken.
 - End-to-end with the real leader: `tests/test_e2e_stage2.py`; the stage-2 fixed scenarios:
   `tests/test_scenario_stage2.py` (`SCENARIOS` L1–L26, N1', N2' → tests; L5 / L11 / L20 end to end).
 

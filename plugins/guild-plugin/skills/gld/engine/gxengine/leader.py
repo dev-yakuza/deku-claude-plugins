@@ -158,6 +158,8 @@ _REQUEST_FIELDS = (
     "current_template",
     # 1.1.6 (F9): callable(answer dict) -> None | why the engine would refuse its allow_test_changes (driver)
     "test_change_check",
+    # 1.1.10 (word_app #2136): done-gate — the text of in/repo-facts.md (history.repo_facts_md), else None
+    "repo_facts",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -232,6 +234,9 @@ class LeaderRequest:
                     answer's `allow_test_changes` (driver: testchange.apply on a copy). A refusal is sent back to the
                     session as a format error (test-changes-invalid) while format retries remain, instead of costing
                     a human stop when the answer is applied.
+    repo_facts      1.1.10 (word_app #2136): done-gate — the text of in/repo-facts.md (history.repo_facts_md: raw
+                    output of read-only git commands the engine ran — tags, the base branch's last commit of the
+                    paths the project's rules name and of the changed files), else None (no such in/ file).
     """
 
     def __init__(self, **fields):
@@ -1443,7 +1448,9 @@ def _in_file_names(r, stopped):
     if sit == SR.PLAN_GATE.value:
         return [I.ISSUE.value, I.LEADER_DECISION.value]
     if sit == SR.DONE_GATE.value:
-        return [I.ISSUE.value, I.REVIEW_DIFF.value, I.LEADER_DECISION.value]
+        # 1.1.10: + the engine's raw read-only git output (the same facts qa had) when the driver gives it
+        return [I.ISSUE.value, I.REVIEW_DIFF.value, I.LEADER_DECISION.value] \
+            + ([I.REPO_FACTS.value] if r.repo_facts is not None else [])
     if sit in _STOPPED_SITUATIONS:
         ambiguous = bool(stopped and stopped.get("blocked")
                          and stopped["blocked"]["kind"] == codes.BlockedKind.AMBIGUOUS.value)
@@ -1463,7 +1470,8 @@ def _in_texts(r, names):
     """[(name, text)] for the in/ files; a text the driver must supply and did not → LeaderError."""
     I = codes.InFile
     src = {I.ISSUE.value: r.issue_md, I.REVIEW_DIFF.value: r.review_diff,
-           I.FAILURE_SUMMARY.value: r.failure_summary, I.PR_REVIEW.value: r.pr_review_md}
+           I.FAILURE_SUMMARY.value: r.failure_summary, I.PR_REVIEW.value: r.pr_review_md,
+           I.REPO_FACTS.value: r.repo_facts}
     out = []
     for n in names:
         if n == I.LEADER_DECISION.value:

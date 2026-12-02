@@ -705,7 +705,7 @@
     "situation": {"enum": ["plan-gate", "blocked", "output-format-twice", "session-limit", "on-fail-exceeded", "soft-budget", "new-collaborator-comment", "done-gate", "step-add-limit", "step-removal-request", "pr-review"]},
     "narrow_reason": {"enum": ["type-not-feature", "split-proposed", "prerequisite-open", "risk-high", "unattended-no-decision-marker", "plan-rerun-used", "done-rerun-used", "on-fail-rerun-used", "soft-budget-rerun-used", "plan-not-done", "no-rerun-target", "no-template-for-type", "template-unusable", "defer-used", "no-skippable-step", "followup-cap", "developer-started", "close-risk", "bug-without-repro-red", "tests-only-frozen"]},
     "leader_reason": {"enum": ["fits-template", "analysis-gap", "assumption-corrected", "comment-no-effect", "real-defect", "upstream-gap", "transient", "env-problem", "needs-human-decision", "already-decided", "acceptance-met", "high-complexity", "repeated-failure", "other"]},
-    "in_file": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md"]},
+    "in_file": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md", "repo-facts.md"]},
     "ac_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
     "trigger": {"enum": ["ui-change", "new-dependency", "schema-change", "security-surface", "no-user-facing-text", "user-facing-text", "performance-risk", "infra-change", "blocking-discovery", "scope-question", "other"]},

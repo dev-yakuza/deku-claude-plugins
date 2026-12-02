@@ -2367,9 +2367,29 @@ def _pr_review_text(env):
         return "No pull request review has been collected.\n"
 
 
+def _repo_facts(env, head):
+    """1.1.10 (word_app #2136): in:repo-facts.md — fetch the base branch and the tags (a failure is written down, never
+    a stop), then history.repo_facts_md (never raises)."""
+    fetched = []
+    branch = getattr(env, "base_branch", None) or env.state.get("base_branch")
+    for what, fn in ((f"of the base branch {branch!r} into refs/remotes/origin/{branch}",
+                      (lambda: env.units.gitops.fetch_branches(env.ctx, [branch])) if branch else None),
+                     ("of the tags into refs/tags (never forced)", lambda: env.units.gitops.fetch_tags(env.ctx))):
+        if fn is None:
+            continue
+        try:
+            fn()
+            fetched.append((what, None))
+        except (gitops.GitError, OSError, ValueError) as e:
+            fetched.append((what, e))
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(env.units.now()))
+    return history.repo_facts_md(env.ctx, base_branch=branch, head_sha=head, fetched=fetched, now=now)
+
+
 def _write_in_files(env, step, attempt, head):
     names = []
-    for name in step.engine_inputs():
+    extra = [n for n in defaults.ROLE_ENGINE_INPUTS.get(step.name, ()) if n not in step.engine_inputs()]
+    for name in step.engine_inputs() + extra:          # 1.1.10: + the role's engine inputs (never in procedure.yaml)
         if name == codes.InFile.ISSUE.value:
             text = env.issue_md or github.build_issue_md(env.gh, env.issue_data, env.gstate.get("engine_comment_ids") or [],
                                                              **_issue_md_kw(env))
@@ -2388,6 +2408,8 @@ def _write_in_files(env, step, attempt, head):
         elif name == codes.InFile.GIT_HISTORY.value:
             # readiness E4 rule 3: read-only git facts the engine collects for analyze (never raises)
             text = history.analyze_history_md(env.ctx, env.ctx.base_sha, env.issue_data)
+        elif name == codes.InFile.REPO_FACTS.value:
+            text = _repo_facts(env, head)              # 1.1.10: raw read-only git output (qa — defaults.ROLE_ENGINE_INPUTS)
         else:
             raise ValueError(f"unknown engine input {name!r}")
         store.write_in_file(env.paths, step.id, attempt, name, text)
@@ -4385,6 +4407,7 @@ def _situation_facts(env, situation, step_id, stop):
         f["issue_md"] = env.issue_md
     if situation == SR.DONE_GATE.value:
         f["review_diff"] = gitops.review_diff_text(env.ctx, gitops.head(env.ctx))   # the review steps' function
+        f["repo_facts"] = _repo_facts(env, gitops.head(env.ctx))   # 1.1.10: what qa's copy of it can be checked against
         if env.stage >= 3:
             f.update(_done_gate_facts(env))
     if situation == SR.PR_REVIEW.value:

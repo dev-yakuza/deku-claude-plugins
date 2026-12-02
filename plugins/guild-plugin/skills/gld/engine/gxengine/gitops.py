@@ -864,6 +864,22 @@ def fetch_branches(ctx, branches):
             for b in branches}
 
 
+TAG_REFSPEC = "refs/tags/*:refs/tags/*"
+"""1.1.10 (word_app #2136): the tags of the recorded URL into the checkout's own tag refs — what a human's
+`git fetch origin` does to tags. NOT forced: a local tag that differs from the remote one is kept (git refuses to
+clobber it and the fetch reports the error; the other tags still arrive)."""
+
+
+def fetch_tags(ctx):
+    """1.1.10: fetch the recorded URL's tags (TAG_REFSPEC, never forced) under the shared git lock — for the read-only
+    repository facts (history.repo_facts_md). No branch, HEAD or FETCH_HEAD is touched. A failed fetch is a GitError."""
+    if not is_fixed_url(ctx.remote_url):
+        raise GitError(f"recorded remote URL is not a fixed URL: {ctx.remote_url!r} (S4)")
+    _shared(ctx.common_dir, lambda: _run(ctx, (
+        "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", ctx.remote_url,
+        TAG_REFSPEC), timeout=NETWORK_TIMEOUT_S))
+
+
 def remote_branch_sha(ctx, branch):
     """The sha of `branch` at the recorded URL, or None when it is not there (H10). Writes nothing."""
     if not is_fixed_url(ctx.remote_url):

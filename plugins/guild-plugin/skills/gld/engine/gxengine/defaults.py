@@ -310,6 +310,22 @@ SPECS_DIR = "docs/specs/{issue}"
 # before DONE) — with no place to write it, a done-gate rerun of qa only repeated the gap and the leader escalated.
 OPTIONAL_OUTPUTS = {"qa": ("qa-report.md",)}
 
+# 1.1.10 (word_app #2136): engine inputs by role — `in:` files the driver writes for every step of that role besides the
+# ones its procedure names (nothing is written into procedure.yaml). word_app's release-note rule asks qa-report.md for
+# the RAW output of read-only git commands (latest tag and its date, the base branch's last commit of
+# release_notes/*.txt after `git fetch origin`); a judge session has no Bash, so qa wrote "no shell" and the done gate
+# escalated. The engine (which has a shell) runs those commands itself: in:repo-facts.md (history.repo_facts_md). The
+# done-gate leader gets the same file (leader._in_file_names). No role boundary changes: no tool, no permission.
+ROLE_ENGINE_INPUTS = {"qa": ("repo-facts.md",)}
+REPO_FACTS_TAGS_MAX = 10           # newest tags (by creatordate) shown
+REPO_FACTS_VERSION_TAGS_MAX = 5    # … and newest tags that look like a version (refs/tags/v[0-9]*)
+REPO_FACTS_NAMED_MAX = 40          # paths the project's rule documents name (last commit on the base branch each)
+REPO_FACTS_PATHS_MAX = 60          # … plus the files the Issue branch changes, up to this many paths in all
+REPO_FACTS_RULE_DOCS = ("CLAUDE.md", "AGENTS.md", "docs/standards/", ".claude/guild/roles/qa.md",
+                        ".claude/guild/roles/leader.md")
+"""Where the paths a project rule names are looked for (at the recorded base, like every control file — S3): a file,
+or a folder ending in `/` (its *.md files, any depth)."""
+
 # repo-config `sandbox_exceptions.allow_write` (P3-0). Entries are absolute paths or exactly
 # this token, which the engine resolves to `getconf DARWIN_USER_TEMP_DIR` (macOS — the
 # folder `mktemp`/`xcrun` use whatever TMPDIR says). Not resolvable → refuse (fail-closed).

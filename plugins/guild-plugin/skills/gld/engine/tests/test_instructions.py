@@ -653,6 +653,28 @@ class Instruction(unittest.TestCase):
             self.assertIn("`qa` for the QA record `docs/specs/<issue>/qa-report.md`", dg)
             self.assertIn("and `qa-report.md` when the QA step wrote one", dg)
 
+    def test_command_output_evidence_comes_from_the_engine_s_repo_facts(self):
+        """1.1.10 (word_app #2136): qa has no shell — it copies a rule's read-only git output from repo-facts.md and
+        names what is missing; the done gate reruns qa for evidence repo-facts.md holds and escalates "no shell" only
+        when the file does not hold it."""
+        step = role_step("qa", "qa", checks=["qa-acceptance"])
+        kw = dict(role="qa", checks=["qa-acceptance"], outputs=["docs/specs/7/manual-test-checklist.md"],
+                  in_files=["review.diff", "repo-facts.md"])
+        for stage in (2, 3, 4):
+            text = instructions.build_instruction(step, fields(**kw), stage=stage)
+            self.assertIn("- `repo-facts.md`", text)                       # listed with the engine files
+            self.assertIn("**Command output as evidence**: you have no shell", text)
+            self.assertIn("take it from `repo-facts.md` (engine folder)", text)
+            self.assertIn("copy the `$ git …` line and the output under it as is", text)
+            self.assertIn("Never retype or invent output; when the command the rule asks for is not in "
+                          "`repo-facts.md`, write exactly which one is missing", text)
+            dg = instructions.leader_task_text(codes.StopReason.DONE_GATE.value, stage=stage)
+            self.assertIn("**Command output a project rule requires as evidence**", dg)
+            self.assertIn("is a `rerun` of the step that writes the record (`qa` for `qa-report.md`)", dg)
+            self.assertIn("not an `escalate` because a role \"has no shell\"", dg)
+            self.assertIn("`escalate` for missing command output only when `repo-facts.md` does not hold it", dg)
+            self.assertIn("`repo-facts.md` holds the raw output of read-only git commands the engine ran", dg)
+
     def test_test_change_allowances_reach_the_judges_of_stage_4(self):
         """1.1.5 (jli #283): the Issue's applied allowances are listed in a stage-4 judge / review instruction with
         the rule they carry, and the weakening checks' lines point at them; none → no section; never before stage 4

@@ -670,6 +670,18 @@ class LeaderInput(unittest.TestCase):
         self.assertEqual(inp["docs"], [f"{SPECS}/{n}.md" for n in ("analysis", "test-cases", "skeleton",
                                                                    "manual-test-checklist", "qa-report")])
 
+    def test_the_engine_s_repo_facts_are_a_done_gate_in_file_when_the_driver_gives_them(self):
+        # 1.1.10 (word_app #2136): the same raw git output qa had, so the leader can check qa's copy against it
+        w = done_gate_world(self.tmp)
+        facts_text = "Repository facts\n$ git for-each-ref refs/tags\nv1.0.0 2026-11-12 11:19:40 +0900 abc\n"
+        inp, r, _ = self.build(w, SR.DONE_GATE.value, "check", "done", repo_facts=facts_text)
+        schema.validate(inp, "leader-input")
+        self.assertEqual(inp["in_files"], ["issue.md", "review.diff", "leader-decision.md", "repo-facts.md"])
+        self.assertEqual(dict(leader._in_texts(r, inp["in_files"]))["repo-facts.md"], facts_text)
+        # no text from the driver → no such file (the earlier request shape; the snapshot keeps it)
+        inp, _, _ = self.build(w, SR.DONE_GATE.value, "check", "done")
+        self.assertEqual(inp["in_files"], ["issue.md", "review.diff", "leader-decision.md"])
+
     def test_vw4_o1_a_passed_flaky_evidence_run_is_flaky_for_the_leader(self):
         w = done_gate_world(self.tmp)
         w.write_facts("test", 1, "run", run={"name": "test", "exit_code": 0, "timed_out": False, "log_file": "run.log",

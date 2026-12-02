@@ -8,11 +8,13 @@ again before the push (the done-gate writes nothing — D26).
 """
 
 import json
+import os
 import tempfile
 import unittest
 
-from gxengine import codes, driver, instructions, lifecycle, procedure as procmod, rules
+from gxengine import codes, driver, gitops, instructions, lifecycle, procedure as procmod, rules, store
 from tests import c_world as W
+from tests.s3_world import Delegate
 from tests.test_leader_flow import LA, Stage2, events, steps_of
 
 SPECS = W.SPECS
@@ -140,6 +142,109 @@ class DoneGateWithQa(Stage2):
         self.assertEqual(rv, ["ac-format"])
         self.assertEqual(runner.calls.count("test"), 1)
         self.assertEqual([c["situation"] for c in ld.calls].count("done-gate"), 1)
+
+
+RULE_DOC = ("# conventions\n\n- **새로 쓰기 판정**: `git for-each-ref --sort=-creatordate refs/tags` 의 최신 vX.Y.Z 생성일과 "
+            "`git log -1 --format=%ai origin/main -- release_notes/ko.txt` 를 비교한다. 대상: `release_notes/{ko,en}.txt`, "
+            "`notes/*.md`.\n")
+
+
+class RepoFacts(Stage2):
+    """1.1.10 (word_app #2136): qa has no shell, a project rule asks qa-report.md for raw read-only git output — the
+    engine fetches (the base branch, the tags) and gives qa and the done gate in:repo-facts.md."""
+    world_kw = {"steps": with_qa(), "extra_files": {"docs/standards/conventions.md": RULE_DOC,
+                                                     "release_notes/ko.txt": "- 새 기능\n",
+                                                     "release_notes/en.txt": "- new feature\n",
+                                                     "notes/a.md": "a\n", "notes/sub/b.md": "b\n"}}
+
+    def qa_session(self):
+        return W.FakeSession(self.w, {"qa": [{"write": {f"{SPECS}/manual-test-checklist.md": "- [ ] tap (AC #1)\n"}}]})
+
+    def test_qa_and_the_done_gate_get_the_raw_output_of_read_only_git_commands(self):
+        other = self.w.repo.clone_remote()                  # a release tag only the remote has (a human's fetch)
+        other.git("tag", "v1.2.0")
+        other.git("push", "-q", "origin", "v1.2.0")
+        self.assertEqual(self.w.repo.git("tag", "--list").strip(), "")
+        sess = self.qa_session()
+        ld = self.leader({"done-gate": [approve()]})
+        self.assertEqual(self.run2(ld, session=sess), driver.EXIT_OK, self.w.out.getvalue())
+        text = self.in_file("qa", 1, "repo-facts.md")
+        tip = self.w.repo.git("rev-parse", "refs/remotes/origin/main").strip()
+        self.assertIn("- fetch of the base branch 'main' into refs/remotes/origin/main: ok", text)
+        self.assertIn("- fetch of the tags into refs/tags (never forced): ok", text)
+        self.assertIn(f"- base branch: main; `origin/main` below = {tip}", text)
+        tags = ("$ git for-each-ref --sort=-creatordate --count=10 "
+                "'--format=%(refname:short) %(creatordate:iso) %(objectname:short)' refs/tags\nv1.2.0 ")
+        self.assertIn(tags, text)                           # fetched by the engine, pasted as git printed it
+        self.assertIn("'refs/tags/v[0-9]*'\nv1.2.0 ", text)
+        self.assertEqual(self.w.repo.git("tag", "--list").strip(), "v1.2.0")
+        for p in ("release_notes/ko.txt", "release_notes/en.txt", "notes/a.md"):
+            line = f"$ git log -1 '--format=%H %ai %s' origin/main -- {p}\n"
+            self.assertIn(line, text)
+            out = text[text.index(line) + len(line):].splitlines()[0]
+            self.assertRegex(out, r"^[0-9a-f]{40} \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4} ")
+        self.assertNotIn("notes/sub/b.md", text)            # `*` stays inside one folder
+        changed = text[text.index("each file this Issue's branch changes"):]
+        self.assertIn("-- src/app.py\n", changed)          # the developer's change (FakeSession default)
+        brief = store.read_brief_or_none(self.w.paths(), "qa", 1)
+        self.assertIn("repo-facts.md", brief["in_files"])
+        call = [c for c in sess.calls if c["step"] == "qa"][0]
+        self.assertIn("- `repo-facts.md`", call["instruction"])
+        self.assertIn("**Command output as evidence**", call["instruction"])
+        self.assertNotIn("repo-facts", self.w.wt_git("show", f"HEAD:{SPECS}/procedure.yaml"))   # by role, not written
+        self.assertNotIn("repo-facts.md", store.read_brief_or_none(self.w.paths(), "implement", 1)["in_files"])
+        req = [c for c in ld.calls if c["situation"] == "done-gate"][0]["request"]
+        self.assertIn(tags, req.repo_facts)                 # the done gate gets a fresh copy
+
+    def test_a_failed_fetch_is_written_down_and_the_step_still_runs(self):
+        def no_fetch(ctx, *a):
+            raise gitops.GitError("fetch: could not read from remote repository")
+        units_gitops = Delegate(gitops, fetch_branches=no_fetch, fetch_tags=no_fetch)
+        ld = self.leader({"done-gate": [approve()]})
+        self.assertEqual(self.run2(ld, session=self.qa_session(), gitops=units_gitops), driver.EXIT_OK,
+                         self.w.out.getvalue())
+        text = self.in_file("qa", 1, "repo-facts.md")
+        self.assertIn("- fetch of the tags into refs/tags (never forced): FAILED (fetch: could not read from remote "
+                      "repository) — the output below is the local state, which may be older", text)
+        self.assertIn("refs/tags\n(no output)\n", text)     # a repository without tags: no break
+        self.assertIn("-- release_notes/ko.txt\n", text)
+
+
+class RepoFactsText(unittest.TestCase):
+    """1.1.10: history.repo_facts_md / rule_paths on their own."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        from tests.helpers.gitrepo import GitRepo
+        self.repo = GitRepo.create(self._tmp.name, files={"docs/standards/c.md": "see `rel/{a,b}.txt`, x.txt and b.txt\n",
+                                                          "rel/a.txt": "a\n", "rel/b.txt": "b\n", "x.txt": "x\n"},
+                                   with_remote=False)
+        git_dir = os.path.join(os.path.realpath(self.repo.path), ".git")
+        sha = self.repo.git("rev-parse", "HEAD").strip()
+        self.ctx = gitops.GitContext(git_dir, git_dir, self.repo.path, self.repo.path, sha, None, None,
+                                     base_env=self.repo.env)          # no remote, no origin/main, no tag
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_braces_globs_and_no_bare_names(self):
+        from gxengine import history
+        tree = {"rel/a.txt", "rel/b.txt", "rel/sub/c.txt", "x.txt", "docs/y.md"}
+        self.assertEqual(history.expand_braces("rel/{a,b}.{txt,md}"), ["rel/a.txt", "rel/a.md", "rel/b.txt", "rel/b.md"])
+        self.assertEqual(history.rule_paths("`rel/{a,b}.txt`, rel/*.txt (x.txt) y.md **/c.txt *.txt", tree),
+                         ["rel/a.txt", "rel/b.txt", "x.txt"])
+
+    def test_no_tag_no_remote_branch_no_break(self):
+        from gxengine import history
+        text = history.repo_facts_md(self.ctx, base_branch="main", head_sha=self.ctx.base_sha)
+        self.assertIn("- fetch: not done — the output below is the local state, which may be older", text)
+        self.assertIn(f"`{self.ctx.base_sha}` below = {self.ctx.base_sha}", text)   # no origin/main: the base itself
+        self.assertIn("refs/tags\n(no output)\n", text)
+        self.assertIn(f"-- rel/a.txt\n{self.ctx.base_sha} ", text)
+        self.assertIn(f"-- rel/b.txt\n{self.ctx.base_sha} ", text)
+        self.assertIn(f"-- x.txt\n{self.ctx.base_sha} ", text)   # a top-level file is a path
+        self.assertNotIn("-- b.txt", text)                  # a bare name of a deeper file is not
+        self.assertIn("## Last commit on", text)
 
 
 class Reverify(Stage2):
