@@ -588,7 +588,7 @@ When a task is too large for one PR, design splits it into **child Issues** that
 
 **Child creation format** (design, its own Bash calls — temp-file body per `_bash_rules.md`):
 ```bash
-gh issue create --title "[Guild子] <slice name>" --body-file <temp> --label "guild:child" --label "guild:analyze"
+gh issue create --title "<slice name>" --body-file <temp> --label "guild:child" --label "guild:analyze"
 ```
 The body states the slice's scope + acceptance criteria + a `Parent Issue: #<parent>` line. Create children in **intended dependency order** (ascending Issue number then = execution order).
 

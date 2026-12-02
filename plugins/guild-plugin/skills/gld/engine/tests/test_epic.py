@@ -148,6 +148,7 @@ class Chain(Case):
         self.verdicts = [gap]
         self.assertEqual(self.go(), epic.EXIT_NEEDS_HUMAN)
         self.assertEqual([n for n, *_ in self.hub.made], [600])
+        self.assertEqual(self.hub.made[0][1], "missing export")        # 1.1.9: no `[Guild子]` mark in the title
         self.assertIn("Parent Issue: #500", self.hub.made[0][2])
         self.assertIn("Depends on: #12", self.hub.made[0][2])
         self.assertEqual(self.started(), [600])                    # the epic went on with the new child

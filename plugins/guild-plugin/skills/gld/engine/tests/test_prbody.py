@@ -1183,9 +1183,18 @@ class Title(unittest.TestCase):
         self.assertEqual(prbody.title("(#12)", 7, rule=self.rule(), template="bug"), "fix: Issue 7")
 
     def test_epic_child_title_gets_the_prefix(self):
-        t = prbody.title("[Guild子] 복습 문제 유형 선택 (#1965)", 1970, rule=self.rule(), template="feature")
-        self.assertEqual(t, "feat: [Guild子] 복습 문제 유형 선택")
+        t = prbody.title("복습 문제 유형 선택 (#1965)", 1970, rule=self.rule(), template="feature")
+        self.assertEqual(t, "feat: 복습 문제 유형 선택")
         self.assertFalse(prbody.title_misses(t, self.rule()))
+
+    def test_legacy_child_mark_is_dropped(self):
+        # 1.1.9: the `[Guild子]` mark of earlier child Issues never reaches the PR title, with or without a rule.
+        t = prbody.title("[Guild子] 복습 문제 유형 선택 (#1965)", 1970, rule=self.rule(), template="feature")
+        self.assertEqual(t, "feat: 복습 문제 유형 선택")
+        self.assertFalse(prbody.title_misses(t, self.rule()))
+        self.assertEqual(prbody.title("[Guild子] 복습", 1970), "복습")
+        self.assertEqual(prbody.title("[Guild子]", 7), "Issue 7")
+        self.assertEqual(prbody.title("복습 [Guild子]", 7), "복습 [Guild子]")
 
     def test_cut_after_prefixing(self):
         t = prbody.title("x" * 500, 7, rule=self.rule(), template="bug")

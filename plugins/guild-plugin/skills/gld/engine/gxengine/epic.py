@@ -36,7 +36,6 @@ SUMMARY_MARKER = defaults.MARKER_PREFIX + "epic-summary -->"
 INTEGRATION_MARKER = defaults.MARKER_PREFIX + "integration:output -->"      # 0.98.7's marker, the same text
 DECIDED_MARKER = defaults.MARKER_PREFIX + "epic-closed-as-decided -->"
 SUPPLEMENT_MARKER = "<!-- guild:epic-supplement parent={parent} gap={key} -->"
-CHILD_TITLE_PREFIX = "[Guild子] "
 
 
 class EpicOptions:
@@ -572,7 +571,7 @@ class _Run(memberrun.MemberRunner):
                     + f"\n{g.get('body') or g['title']}\n\n(the integration check of epic #{self.o.parent} found this "
                       "gap; the engine made this child — epic.md §4.7, Q2)\n")
             try:
-                n = self.u.github.create_child(self.gh, CHILD_TITLE_PREFIX + g["title"], body,
+                n = self.u.github.create_child(self.gh, g["title"], body,  # 1.1.9: no `[Guild子]` mark, the label says child
                                                SUPPLEMENT_MARKER.format(parent=self.o.parent, key=g["key"]))
             except Exception as e:  # noqa: BLE001
                 self.warn(f"supplement child for {g['key']} not made: {type(e).__name__}: {e}")

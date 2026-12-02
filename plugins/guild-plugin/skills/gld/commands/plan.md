@@ -90,7 +90,7 @@ Create issues in **dependency order** (temp-file body per `_bash_rules.md`; each
   (Omit the `type:*`/`area:*` labels above per the existence check if they're not in the repo's label set.) Body = scope + acceptance criteria + a `Planned from: <doc path>` line + any `Depends on: #<n>` notes.
 - **issue mode** — children under the epic `#$1` (reuses the parent/child model — `_handoff.md` Section I). **Create every child first**, THEN label the parent, THEN post the roster — in that order:
   ```bash
-  gh issue create --title "[Guild子] <title>" --body-file <temp> --label "guild:child" --label "guild:analyze" --label "type:<...>"
+  gh issue create --title "<title>" --body-file <temp> --label "guild:child" --label "guild:analyze" --label "type:<...>"
   ```
   (Same `type:*` existence guard as file mode.)
   Body = scope + AC + a `Parent Issue: #$1` line. Once every child exists, relabel the parent:

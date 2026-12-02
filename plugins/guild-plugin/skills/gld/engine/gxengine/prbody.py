@@ -1368,6 +1368,7 @@ def _work_log_layout(parts, labels, history):
 
 
 _TITLE_ISSUE_SUFFIX = re.compile(r"\s*\(#\d+(?:[\s,]+#\d+)*\)\s*$")
+_TITLE_CHILD_MARK = re.compile(r"^\s*\[Guild子\]\s*")
 _TITLE_TYPE_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9-]*(?:\([^()]*\))?!?: ")
 
 
@@ -1378,8 +1379,10 @@ def title(issue_title, issue, rule=None, template=None):
     `type: …` with no trailing `(#N)`; the follow-up Issues the engine writes have neither prefix, and 7 engine
     PRs failed it (the leader used to fix the title by habit; the PR step is mechanical). A trailing ` (#N)` /
     ` (#N, #M)` is dropped; a title `pattern` matches is kept; else `prefix[template]` goes in front unless the
-    title already starts with `<word>: `. Whether `pattern` still misses is title_misses (the driver warns)."""
-    t = _one_line(issue_title or "")
+    title already starts with `<word>: `. Whether `pattern` still misses is title_misses (the driver warns).
+    1.1.9: a leading `[Guild子]` (the epic-child mark earlier engines put in Issue titles; the label marks a
+    child now) is dropped, with or without a rule."""
+    t = _TITLE_CHILD_MARK.sub("", _one_line(issue_title or ""))
     if rule is not None:
         t = _TITLE_ISSUE_SUFFIX.sub("", t)
     if not t:
