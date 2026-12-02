@@ -504,7 +504,12 @@ def round_base(state):
 
 
 def check_absolute_limits(state, limits):
-    """None, or the codes.StopReason value (ABSOLUTE_LIMIT) when a cap is exceeded (§7.4).
+    """None, or the codes.StopReason value (ABSOLUTE_LIMIT) when a cap is exceeded (§7.4) — see exceeded_limit."""
+    return codes.StopReason.ABSOLUTE_LIMIT.value if exceeded_limit(state, limits) is not None else None
+
+
+def exceeded_limit(state, limits):
+    """The LIMIT_KEYS key of the first cap reached (1.1.11: recorded as state.stop.cap), or None.
 
     `limits` = {"attempts": int|None, "budget_usd": float|None, "leader_calls": int|None}
     (None = no cap yet). Called before every attempt / leader call: a cap is hit when
@@ -526,8 +531,22 @@ def check_absolute_limits(state, limits):
         if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap < 0:
             raise ValueError(f"bad limit {key}={cap!r}")
         if used[key] >= cap:
-            return codes.StopReason.ABSOLUTE_LIMIT.value
+            return key
     return None
+
+
+COSTLESS_OPS = frozenset({codes.OpKind.CREATE_PR.value, codes.OpKind.CREATE_FOLLOWUPS.value})
+"""1.1.11 (word_app #2134): the op steps that start no LLM session (push / gh calls / Issue writes only).
+create-children / run-children (epic) are not here (the children cost)."""
+
+
+def costless(step):
+    """1.1.11 (word_app #2134): True for a procedure Step that starts no LLM session — a `run` step (a repository
+    or plugin command) or an op of COSTLESS_OPS. The budget caps never stop the Issue before one (the attempts cap
+    still does): the $36.88 cap stopped create-pr right after the done-gate approved, and the §4.4-3
+    re-verification right before the PR resets `run` steps too."""
+    return step.kind == codes.StepKind.RUN.value or (step.kind == codes.StepKind.OP.value
+                                                     and step.name in COSTLESS_OPS)
 
 
 def open_check(state, procedure, step_id, head, stage, now=None):

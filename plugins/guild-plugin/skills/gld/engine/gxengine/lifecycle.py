@@ -42,7 +42,8 @@ answers that need a planner (`replan`, `close-as-decided`, `approve`: stage 2). 
 stops (security boundary, push checks, infra, engine-error …) accept `rerun` (after the
 human fixed the cause) and `escalate`; `absolute-limit`, `format-mismatch`,
 `stable-label` and `rule-unfillable` accept only `escalate` (nothing the engine may
-lift). `escalate` keeps the Issue stopped (the human takes over outside the engine).
+lift) — 1.1.11: but `continue` too for a budget absolute-limit at a costless step (budget_stop_at_costless_step).
+`escalate` keeps the Issue stopped (the human takes over outside the engine).
 
 Stage 2 (scope §2.0, §2.7, V6): the row is codes.STAGE2_ALLOWED_ANSWERS (D17 — the human
 gets no D4 narrowing; `replan` only with a done plan step, D8). apply_answer serves both
@@ -438,16 +439,45 @@ def engine_argv(plugin_root, args):
 
 # --- resume ------------------------------------------------------------------------------
 
-def allowed_answers(reason, state=None, stage=1, soft_answered=False):
+def budget_stop_at_costless_step(state, procedure):
+    """1.1.11 (word_app #2134): True when state.stop is an absolute-limit stop the BUDGET cap made at a step that
+    costs nothing (statemachine.costless: a run step, create-pr / create-followups) — a human may `continue` it.
+    An engine before 1.1.11 stopped there with the budget over (it checked the budget before every step); its
+    stop has no `cap`, so the totals say which cap was reached (the attempts cap wins: it still applies there).
+    An attempts cap, an LLM step, or no procedure (unknown) → False (escalate only)."""
+    stop = (state or {}).get("stop") or {}
+    if stop.get("reason") != R.ABSOLUTE_LIMIT.value or stop.get("step") is None or procedure is None:
+        return False
+    try:
+        step = procedure.step(stop["step"])
+    except KeyError:
+        return False
+    if not statemachine.costless(step):
+        return False
+    cap = stop.get("cap")
+    if cap is None:
+        mode = state.get("mode")
+        if mode not in defaults.ABSOLUTE_BUDGET_USD or not state.get("steps"):
+            return False
+        cap = statemachine.exceeded_limit(state, {"attempts": defaults.total_attempts_max(len(state["steps"])),
+                                                  "budget_usd": defaults.ABSOLUTE_BUDGET_USD[mode]})
+    return cap == "budget_usd"
+
+
+def allowed_answers(reason, state=None, stage=1, soft_answered=False, procedure=None):
     """The answers a human may give for stop `reason` in this stage (see the module docstring).
 
     The row is codes.allowed_answers_table(stage)[reason] (stage 2: the §6.3 table with
     replan / close-as-decided / approve and the plan-gate rerun — D3, D17; no D4 narrowing).
     Stage 2 also drops `replan` while the plan step is not done (D8: replan = back_to plan,
-    which needs a done plan — otherwise an earlier stopped step would block the run)."""
+    which needs a done plan — otherwise an earlier stopped step would block the run).
+    `procedure` (the Issue's, or None = unknown) lets a budget absolute-limit at a costless step be continued
+    (budget_stop_at_costless_step)."""
     if reason not in codes.StopReason.values():
         raise ValueError(f"unknown stop reason {reason!r}")
     if reason in ESCALATE_ONLY:
+        if budget_stop_at_costless_step(state, procedure):
+            return [A.CONTINUE.value, A.ESCALATE.value]       # 1.1.11: `continue` runs the costless step
         return [A.ESCALATE.value]
     table = codes.allowed_answers_table(stage)
     if reason in table:
@@ -482,7 +512,7 @@ def running_step(state):
     return None
 
 
-def pending_question(state, stage=1, soft_answered=False):
+def pending_question(state, stage=1, soft_answered=False, procedure=None):
     """For resume: {reason, step, allowed_answers, note} of the current stop.
 
     Also `status`, `attempt`, `at`, `crashed`. A state without a stop whose step is still
@@ -493,7 +523,7 @@ def pending_question(state, stage=1, soft_answered=False):
     if stop:
         return {"reason": stop["reason"], "status": stop["status"], "step": stop.get("step"),
                 "attempt": stop.get("attempt"), "at": stop.get("at"), "note": stop.get("note"),
-                "allowed_answers": allowed_answers(stop["reason"], state, stage, soft_answered),
+                "allowed_answers": allowed_answers(stop["reason"], state, stage, soft_answered, procedure),
                 "crashed": False,
                 "leader_turn": stop["status"] == codes.StepStatus.NEEDS_LEADER.value,
                 "recommendation": stop.get("recommendation"), "leader_failed": stop.get("leader_failed")}
@@ -687,7 +717,7 @@ def validate_answer(state, answer, step=None, reason=None, note="", procedure=No
     (pending question, reason code); raises AnswerRefused. The caller of an answer with an
     outside action first (close-as-decided: the GitHub close, D18) validates with this.
     `who` = sprint (stage ≥ 4): sprint_rerun_problem decides, no step, at this process's clock."""
-    q = pending_question(state, stage, soft_answered)
+    q = pending_question(state, stage, soft_answered, procedure)
     if q is None or q["crashed"]:
         raise AnswerRefused("nothing waits for an answer (the Issue is not stopped)")
     if who not in (HUMAN, LEADER) and not (who == SPRINT and stage >= codes.STAGE4):

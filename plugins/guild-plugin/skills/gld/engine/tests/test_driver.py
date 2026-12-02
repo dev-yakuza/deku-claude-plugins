@@ -13,8 +13,9 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
-from gxengine import canaryrun, codes, driver, lifecycle, render, store
+from gxengine import canaryrun, codes, defaults, driver, lifecycle, render, store
 from tests import c_world as W
 
 ENGINE = W.ENGINE
@@ -351,6 +352,8 @@ class DeveloperToolchain(Base):
 
 class Budget(Base):
     def test_s4_soft_then_absolute(self):
+        # 1.1.11 (word_app #2134): the budgets stop only a step that costs — `test` (run), the re-verified
+        # ac-format (run) and `pr` (op) run past them; the soft budget stops the review (an LLM step)
         sess = W.FakeSession(self.w, {"analyze": [{"write": {f"{SPECS}/analysis.md": W.ANALYSIS}, "cost": 30.0}],
                                       "implement": [{"write": {"src/app.py": "x = 2\n"}, "commit": "f",
                                                      "cost": 30.0}],
@@ -358,21 +361,98 @@ class Budget(Base):
         rc = self.w.run(W.units(self.w, session=sess))
         self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
         st = self.w.state()
-        self.assertEqual((st["stop"]["reason"], st["stop"]["step"]), ("soft-budget", "test"))
+        self.assertEqual((st["stop"]["reason"], st["stop"]["step"]), ("soft-budget", "review"))
+        self.assertNotIn("cap", st["stop"])
         self.assertEqual(st["totals"]["cost_usd"], 60.0)
         self.assertEqual(lifecycle.pending_question(st)["allowed_answers"], ["rerun", "escalate"])
-        rc = self.w.run(W.units(self.w, session=sess), answer={"answer": "rerun", "step": "test"})
+        rc = self.w.run(W.units(self.w, session=sess), answer={"answer": "rerun", "step": "review"})
+        self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue()[-2000:])
+        st = self.w.state()
+        self.assertGreaterEqual(st["totals"]["cost_usd"], 89.57)          # over the absolute budget, PR made
+        self.assertIsNone(st["stop"])
+        self.assertEqual(st["github"]["pr_number"], 77)
+        self.assertEqual({s["id"]: s["status"] for s in st["steps"]}["pr"], "done")
+        self.assertFalse([l for l in events(self.w.log(), "stop") if l.get("code") == "absolute-limit"])
+
+    def test_s4_absolute_still_stops_an_llm_step(self):
+        sess = W.FakeSession(self.w, {"analyze": [{"write": {f"{SPECS}/analysis.md": W.ANALYSIS}, "cost": 30.0}],
+                                      "implement": [{"write": {"src/app.py": "x = 2\n"}, "commit": "f",
+                                                     "cost": 60.0}]})
+        rc = self.w.run(W.units(self.w, session=sess))
+        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
+        st = self.w.state()
+        self.assertEqual((st["stop"]["reason"], st["stop"]["step"], st["stop"]["cap"]),
+                         ("absolute-limit", "review", "budget_usd"))
+        self.assertEqual({s["id"]: s["status"] for s in st["steps"]}["test"], "done")   # the run step ran
+        proc = driver.recorded_procedure(st, 1)
+        self.assertIsNotNone(proc)
+        self.assertEqual(lifecycle.pending_question(st, procedure=proc)["allowed_answers"], ["escalate"])
+        rc = self.w.run(W.units(self.w, session=sess), answer={"answer": "continue"})
+        self.assertEqual(rc, driver.EXIT_REFUSED)
+        del st["stop"]["cap"]                    # an earlier engine's record: the totals say the budget
+        self.assertEqual(lifecycle.pending_question(st, procedure=proc)["allowed_answers"], ["escalate"])
+
+    def test_s4_attempts_cap_still_stops_the_pr(self):
+        with mock.patch.object(driver.defaults, "total_attempts_max", lambda n: 6):
+            rc = self.w.run(W.units(self.w))
+        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
+        st = self.w.state()
+        self.assertEqual((st["stop"]["reason"], st["stop"]["step"], st["stop"]["cap"]),
+                         ("absolute-limit", "pr", "attempts"))
+        stop = [l for l in events(self.w.log(), "stop")][-1]
+        self.assertEqual(stop["data"], {"cap": "attempts"})
+        proc = driver.recorded_procedure(st, 1)
+        self.assertEqual(lifecycle.pending_question(st, procedure=proc)["allowed_answers"], ["escalate"])
+        self.assertEqual(self.w.run(W.units(self.w), answer={"answer": "continue"}), driver.EXIT_REFUSED)
+
+
+class BudgetStopAtPr2134(Base):
+    """1.1.11 (word_app #2134): an earlier engine stopped create-pr at the absolute budget (no `cap` in its stop)
+    — a human `continue`s it; the PR is made and followups / the done comment follow."""
+
+    def stopped_like_1_1_10(self):
+        sess = W.FakeSession(self.w, {"analyze": [{"write": {f"{SPECS}/analysis.md": W.ANALYSIS}, "cost": 30.0}],
+                                      "implement": [{"write": {"src/app.py": "x = 2\n"}, "commit": "f",
+                                                     "cost": 30.0}],
+                                      "review": [{"cost": 30.0}]})
+        with mock.patch.object(driver.statemachine, "costless", lambda step: False), \
+                mock.patch.object(driver.lifecycle, "soft_budget_answered", lambda *a, **k: True):
+            rc = self.w.run(W.units(self.w, session=sess))
         self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
         st = self.w.state()
         self.assertEqual((st["stop"]["reason"], st["stop"]["step"]), ("absolute-limit", "pr"))
-        self.assertEqual(lifecycle.pending_question(st)["allowed_answers"], ["escalate"])
-        rc = self.w.run(W.units(self.w, session=sess), answer={"answer": "escalate"})
-        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN)
-        self.assertEqual(self.w.state()["stop"]["reason"], "absolute-limit")
-        # one needs-human comment per stop (escalate does not post the same stop again)
-        posted = [l for l in events(self.w.log(), "comment") if l["data"]["kind"] == "needs-human"]
-        self.assertEqual(len(posted), 2)
-        self.assertEqual(sum(1 for l in self.w.log() if l["event"] == "answer"), 2)
+        del st["stop"]["cap"]
+        store.save_state(self.w.paths(), st)
+        return st
+
+    def test_continue_makes_the_pr(self):
+        st = self.stopped_like_1_1_10()
+        self.assertEqual(lifecycle.pending_question(st, procedure=driver.recorded_procedure(st, 1))["allowed_answers"],
+                         ["continue", "escalate"])
+        self.assertEqual(lifecycle.pending_question(st)["allowed_answers"], ["escalate"])   # procedure unknown
+        rc = self.w.run(W.units(self.w), answer={"answer": "continue", "note": "the PR costs nothing"})
+        self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue()[-2000:])
+        st = self.w.state()
+        self.assertIsNone(st["stop"])
+        self.assertEqual(st["github"]["pr_number"], 77)
+        ans = [l for l in self.w.log() if l["event"] == "answer"][-1]
+        self.assertEqual((ans["code"], ans["data"]["answer"]), ("absolute-limit", "continue"))
+
+    def test_attempts_over_too_is_escalate_only(self):
+        st = self.stopped_like_1_1_10()
+        st["totals"]["attempts"] = defaults.total_attempts_max(len(st["steps"]))
+        store.save_state(self.w.paths(), st)
+        self.assertEqual(lifecycle.pending_question(st, procedure=driver.recorded_procedure(st, 1))["allowed_answers"],
+                         ["escalate"])
+        self.assertEqual(self.w.run(W.units(self.w), answer={"answer": "continue"}), driver.EXIT_REFUSED)
+
+    def test_a_recorded_attempts_cap_is_escalate_only(self):
+        st = self.stopped_like_1_1_10()
+        st["stop"]["cap"] = "attempts"
+        store.save_state(self.w.paths(), st)
+        self.assertEqual(lifecycle.pending_question(st, procedure=driver.recorded_procedure(st, 1))["allowed_answers"],
+                         ["escalate"])
+        self.assertEqual(self.w.run(W.units(self.w), answer={"answer": "continue"}), driver.EXIT_REFUSED)
 
 
 class ResumeClosedIssue(Base):

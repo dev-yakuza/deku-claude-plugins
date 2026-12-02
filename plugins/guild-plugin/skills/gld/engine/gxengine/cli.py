@@ -400,7 +400,8 @@ def status_report(paths, stage=None):
                     "updated_at": state.get("updated_at")}
     out["stop"] = state.get("stop")
     if not out["running"]:
-        out["question"] = lifecycle.pending_question(state, stage, soft_answered=soft)
+        out["question"] = lifecycle.pending_question(state, stage, soft_answered=soft,
+                                                     procedure=driver.recorded_procedure(state, stage))
     out["totals"] = state.get("totals")
     out["leader_calls"] = state.get("leader_calls") or []
     out["closed"] = state.get("closed")
@@ -918,7 +919,8 @@ def _check_resume(args, paths, out, stage=None):
             out.write(f"refused: {problem}\n")
             return EXIT_REFUSED
         return None
-    q = lifecycle.pending_question(state, stage, soft_answered=lifecycle.soft_budget_answered(paths, state))
+    q = lifecycle.pending_question(state, stage, soft_answered=lifecycle.soft_budget_answered(paths, state),
+                                   procedure=driver.recorded_procedure(state, stage))
     if q is None:
         if args.answer:
             out.write("refused: the Issue is not stopped — nothing to answer\n")

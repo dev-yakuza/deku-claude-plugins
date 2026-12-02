@@ -88,6 +88,7 @@
             "at": {"$ref": "#/$defs/ts"},
             "detail": {"enum": ["quota", "api", "auth", "op-failed", "fact-collection", "wall-clock", "no-output", null], "description": "Stage 4 (H8): codes.STOP_DETAILS of an infra stop (a role's infra-stop, or a leader call that kept needs_leader). null / absent = not an infra stop, or an earlier engine's. The sprint's automatic rerun reads this code, never `note`."},
             "reset_at": {"type": ["number", "null"], "description": "Stage 4 (H8): epoch seconds of the quota reset (detail quota), else null."},
+            "cap": {"enum": ["attempts", "budget_usd"], "description": "1.1.11: the cap an absolute-limit stop reached (statemachine.LIMIT_KEYS). Absent = another stop, or an earlier engine's (lifecycle.budget_stop_at_costless_step reads the totals then). A budget_usd stop at a costless step (statemachine.costless: a run step, create-pr / create-followups) may be continued."},
             "recommendation": {
               "anyOf": [
                 {"type": "null"},

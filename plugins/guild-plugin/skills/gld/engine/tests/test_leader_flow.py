@@ -267,6 +267,10 @@ class Budget(Stage2):
         self.assertEqual(self.run2(ld, session=sess), driver.EXIT_NEEDS_HUMAN)
         st = self.w.state()
         self.assertEqual(st["stop"]["reason"], "absolute-limit")
+        # 1.1.11: the cap is recorded; a leader call costs — escalate only, procedure known or not
+        self.assertEqual((st["stop"]["step"], st["stop"]["cap"]), ("done-gate", "budget_usd"))
+        self.assertEqual(lifecycle.pending_question(st, stage=2, procedure=driver.recorded_procedure(st, 2))[
+            "allowed_answers"], ["escalate"])
         self.assertEqual([c["situation"] for c in ld.calls].count("soft-budget"), 1)
         # the leader's own costs are in the total (L25): 90 role + plan-gate + soft-budget sessions
         self.assertAlmostEqual(st["totals"]["cost_usd"], 90.5)

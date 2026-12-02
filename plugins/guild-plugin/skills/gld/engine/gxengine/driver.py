@@ -389,6 +389,20 @@ def _plugin_version(plugin_root):
         return "unknown"
 
 
+def recorded_procedure(state, stage):
+    """1.1.11: the committed procedure.yaml of a state stopped at absolute-limit (lifecycle.allowed_answers reads
+    the stopped step's kind: a budget stop at a costless step may be continued) — for status / resume, which have no
+    engine. None for any other stop, or when it cannot be read (fail-closed: escalate only)."""
+    if ((state or {}).get("stop") or {}).get("reason") != SR.ABSOLUTE_LIMIT.value:
+        return None
+    p = state.get("procedure") or {}
+    try:
+        text = _blob_text(gitops.GitContext.from_state(state), p["commit"], p["path"])
+        return procmod.parse_procedure(text, stage=stage) if text is not None else None
+    except (KeyError, TypeError, ValueError, gitops.GitError, gitops.UnsafePath, procmod.ProcedureError):
+        return None
+
+
 def _blob_text(ctx, rev, path):
     """Text of a regular file at `rev`, or None when absent. Non-regular → UnsafePath."""
     got = gitops.blob(ctx, rev, path)
@@ -1294,10 +1308,13 @@ def _refresh_base(env):
 
 # --- stops and publishing ---------------------------------------------------------------------
 
-def issue_stop(env, reason, step_id=None, note=None, data=None, detail=None):
+def issue_stop(env, reason, step_id=None, note=None, data=None, detail=None, cap=None):
     """A stop recorded between steps (step statuses untouched). `data` goes to the stop log line;
-    `detail` (stage ≥ 4, H8) = the codes.STOP_DETAILS value of an infra stop."""
+    `detail` (stage ≥ 4, H8) = the codes.STOP_DETAILS value of an infra stop; `cap` (1.1.11) = the
+    statemachine.LIMIT_KEYS key of an absolute-limit stop (state.stop.cap)."""
     stop = statemachine.stop_record(env.state, step_id, reason, env.stage, note=note or None, detail=detail)
+    if cap is not None:
+        stop["cap"] = cap
     env.state["stop"] = stop
     env.log(codes.LogEvent.STOP.value, step=step_id, attempt=stop["attempt"], to=stop["status"], code=reason,
             note=note or None, data=data)
@@ -1412,7 +1429,8 @@ def _publish(env, step_id):
 def _stopped(env):
     stop = env.state["stop"]
     env.say(f"stopped: {stop['status']} — {stop['reason']} at {stop.get('step')}")
-    q = lifecycle.pending_question(env.state, env.stage, lifecycle.soft_budget_answered(env.paths, env.state))
+    q = lifecycle.pending_question(env.state, env.stage, lifecycle.soft_budget_answered(env.paths, env.state),
+                                   env.proc)
     posted = any(l.get("event") == codes.LogEvent.COMMENT.value
                  and (l.get("data") or {}).get("stop_at") == stop.get("at") for l in store.read_log(env.paths))
     if env.gh is not None and not posted:
@@ -1549,13 +1567,18 @@ def _pre_step(env, step_id):
                    data={"comments": [c["id"] for c in new]})
         return True
     budget.refresh(env.paths, env.state)
-    reason = budget.check(env.state, env.mode, lifecycle.soft_budget_answered(env.paths, env.state))
+    reason, cap = None, None
+    if not statemachine.costless(env.proc.step(step_id)):
+        # 1.1.11 (word_app #2134): the budgets stop only a step that costs — a run step, create-pr and
+        # create-followups start no LLM session (the $36.88 cap stopped the PR right after the done-gate approved)
+        reason = budget.check(env.state, env.mode, lifecycle.soft_budget_answered(env.paths, env.state))
+        cap = "budget_usd" if reason == SR.ABSOLUTE_LIMIT.value else None
     if reason is None:
         # The leader-call cap (D14) is checked at the leader turn, for counted situations only.
-        reason = statemachine.check_absolute_limits(
-            env.state, {"attempts": defaults.total_attempts_max(len(env.proc.steps))})
+        cap = statemachine.exceeded_limit(env.state, {"attempts": defaults.total_attempts_max(len(env.proc.steps))})
+        reason = SR.ABSOLUTE_LIMIT.value if cap else None
     if reason is not None:
-        issue_stop(env, reason, step_id, note=_usage_note(env))
+        issue_stop(env, reason, step_id, note=_usage_note(env), data={"cap": cap} if cap else None, cap=cap)
         return True
     env.save()
     return False
@@ -4602,11 +4625,14 @@ def _leader_turn(env):
                                   f"call; the {situation} stop is a human's" + (f". {prev}" if prev else ""))[:1000])
         return None
     budget.refresh(env.paths, env.state)
-    cap = statemachine.check_absolute_limits(env.state, {
+    cap = statemachine.exceeded_limit(env.state, {
         "attempts": defaults.total_attempts_max(len(env.proc.steps)),
         "budget_usd": defaults.ABSOLUTE_BUDGET_USD[env.mode]})
     if cap is not None:
-        _hand_to_human(env, reason=cap, note=f"before the leader call at {situation}: {_usage_note(env)}")
+        _hand_to_human(env, reason=SR.ABSOLUTE_LIMIT.value,
+                       note=f"before the leader call at {situation}: {_usage_note(env)}")
+        env.state["stop"]["cap"] = cap                  # 1.1.11: which cap (lifecycle.budget_stop_at_costless_step)
+        env.save()
         return None
     if situation == SR.PLAN_GATE.value and env.stage >= 3 and procmod.is_start_only(env.proc):
         why = _stage3_analysis_problem(env)

@@ -93,7 +93,9 @@ Answers in stage 1 (the human sits in the leader's seat, §6.3):
 - `plan` — after the plan-rule stop: go on with the fixed feature template.
 - `escalate` — leave the Issue stopped; the human takes over outside the engine. It is the
   only answer for `absolute-limit`, `rule-unfillable`, `format-mismatch` (and `stable-label` in a record of an
-  engine before the single name).
+  engine before the single name). One exception (1.1.11): an `absolute-limit` the BUDGET reached at a step
+  with no LLM session — a `run` step, `create-pr`, `create-followups` (an engine before 1.1.11 stopped there) —
+  also takes `continue`, which runs that step; the budget no longer stops those steps, the attempts cap still does.
 
 **Stage 2** (the engine runs with the leader — `status` shows `leader decisions`): the leader
 answers every judgment itself (plan-gate, done-gate, blocked / failure stops, soft budget, new
