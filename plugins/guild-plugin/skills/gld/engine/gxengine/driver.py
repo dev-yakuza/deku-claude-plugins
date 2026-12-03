@@ -2392,19 +2392,20 @@ def _pr_review_text(env):
 
 def _repo_facts(env, head):
     """1.1.10 (word_app #2136): in:repo-facts.md — fetch the base branch and the tags (a failure is written down, never
-    a stop), then history.repo_facts_md (never raises)."""
+    a stop), then history.repo_facts_md (never raises). 1.1.13 (#2142): the tags' fetch report (gitops.fetch_tags —
+    what arrived, what failed and why, the tags that differ from the remote's) goes with its line."""
     fetched = []
     branch = getattr(env, "base_branch", None) or env.state.get("base_branch")
     for what, fn in ((f"of the base branch {branch!r} into refs/remotes/origin/{branch}",
                       (lambda: env.units.gitops.fetch_branches(env.ctx, [branch])) if branch else None),
-                     ("of the tags into refs/tags (never forced)", lambda: env.units.gitops.fetch_tags(env.ctx))):
+                     (history.TAGS_FETCH, lambda: env.units.gitops.fetch_tags(env.ctx))):
         if fn is None:
             continue
         try:
-            fn()
-            fetched.append((what, None))
+            got = fn()
+            fetched.append((what, None, got if what == history.TAGS_FETCH and isinstance(got, dict) else None))
         except (gitops.GitError, OSError, ValueError) as e:
-            fetched.append((what, e))
+            fetched.append((what, e, None))
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(env.units.now()))
     return history.repo_facts_md(env.ctx, base_branch=branch, head_sha=head, fetched=fetched, now=now)
 

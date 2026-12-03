@@ -202,6 +202,46 @@ class RepoFacts(Stage2):
         req = [c for c in ld.calls if c["situation"] == "done-gate"][0]["request"]
         self.assertIn(tags, req.repo_facts)                 # the done gate gets a fresh copy
 
+    def test_a_tag_made_again_at_the_remote_is_kept_here_and_new_tags_still_arrive(self):
+        # 1.1.13 (word_app #2142): v1.0.0 was made again at the remote (another annotated tag object, the same commit)
+        # and v0.9.0 points at another commit there — 1.1.10's `refs/tags/*:refs/tags/*` fetch was refused as a whole
+        # (rc=1, `--quiet` hid why) and the facts said FAILED on every run
+        r = self.w.repo
+        r.git("tag", "-a", "v1.0.0", "-m", "first")
+        r.git("push", "-q", "origin", "v1.0.0")
+        r.git("tag", "v0.9.0")
+        other = r.clone_remote()
+        other.git("tag", "-f", "-a", "v1.0.0", "-m", "made again")
+        other.git("push", "-q", "-f", "origin", "v1.0.0")
+        other.git("commit", "-q", "--allow-empty", "-m", "elsewhere")
+        other.git("tag", "v0.9.0")
+        other.git("tag", "-a", "v1.1.0", "-m", "new release")
+        other.git("push", "-q", "origin", "v0.9.0", "v1.1.0")
+        mine = {t: r.git("rev-parse", f"refs/tags/{t}").strip() for t in ("v1.0.0", "v0.9.0")}
+        theirs = {t: other.git("rev-parse", f"refs/tags/{t}").strip() for t in ("v1.0.0", "v0.9.0")}
+        commit = r.git("rev-parse", "v1.0.0^{}").strip()
+        self.assertNotEqual(mine["v1.0.0"], theirs["v1.0.0"])
+        ld = self.leader({"done-gate": [approve()]})
+        self.assertEqual(self.run2(ld, session=self.qa_session()), driver.EXIT_OK, self.w.out.getvalue())
+        first = self.in_file("implement", 1, "repo-facts.md")           # the developer's step fetches first
+        self.assertIn("- fetch of the tags into refs/tags (never forced): ok — the remote has 3 tag(s); 1 this "
+                      "checkout had not, fetched now: v1.1.0; 2 differ from the remote's and were kept as they are "
+                      "here (never overwritten)", first)
+        text = self.in_file("qa", 1, "repo-facts.md")
+        self.assertIn("- fetch of the tags into refs/tags (never forced): ok — the remote has 3 tag(s); none was "
+                      "missing here; 2 differ", text)
+        self.assertEqual(r.git("rev-parse", "refs/tags/v1.1.0").strip(), other.git("rev-parse", "v1.1.0").strip())
+        self.assertEqual({t: r.git("rev-parse", f"refs/tags/{t}").strip() for t in mine}, mine)   # never overwritten
+        vtags = text[text.index("'refs/tags/v[0-9]*'\n"):text.index("```", text.index("'refs/tags/v[0-9]*'\n"))]
+        self.assertIn("\nv1.1.0 ", vtags)                                   # the new release is in the list
+        sec = text[text.index("## Tags that differ between this checkout and the remote"):text.index("## Base branch")]
+        self.assertIn(f"- `v1.0.0`: here tag object {mine['v1.0.0'][:12]}, remote {theirs['v1.0.0'][:12]} — the same "
+                      f"commit {commit[:12]} (the tag was made again", sec)
+        self.assertIn(f"- **WARNING — another commit**: `v0.9.0`: here {mine['v0.9.0'][:12]} → commit "
+                      f"{mine['v0.9.0'][:12]}, remote {theirs['v0.9.0'][:12]} → commit {theirs['v0.9.0'][:12]}.", sec)
+        self.assertLess(sec.index("WARNING"), sec.index("`v1.0.0`"))     # a different commit comes first
+        self.assertNotIn("FAILED", text)
+
     def test_a_failed_fetch_is_written_down_and_the_step_still_runs(self):
         def no_fetch(ctx, *a):
             raise gitops.GitError("fetch: could not read from remote repository")
@@ -275,6 +315,95 @@ class RepoFactsText(unittest.TestCase):
         self.assertIn(f"-- x.txt\n{self.ctx.base_sha} ", text)   # a top-level file is a path
         self.assertNotIn("-- b.txt", text)                  # a bare name of a deeper file is not
         self.assertIn("## Last commit on", text)
+
+    def test_a_rule_document_that_cannot_be_read_does_not_drop_the_other_documents_paths(self):
+        # 1.1.13 (same kind as word_app #2142): the paths of every rule document were read in one try — one document
+        # gitops refuses (here a name with a backslash) emptied the whole list
+        from gxengine import history
+        first = self.ctx.base_sha
+        self.repo.write("docs/standards/a\\b.md", "see `x.txt`\n")
+        self.repo.commit("odd doc", paths=["docs/standards/a\\b.md"])
+        self.ctx.base_sha = self.repo.git("rev-parse", "HEAD").strip()
+        text = history.repo_facts_md(self.ctx, base_branch="main", head_sha=self.ctx.base_sha)
+        self.assertIn(f"-- rel/a.txt\n{first} ", text)                       # c.md's paths are still there
+        self.assertIn("- paths the rule document docs/standards/a\\b.md names: not a repository-relative path", text)
+
+
+class TagFetch(unittest.TestCase):
+    """1.1.13 (word_app #2142): gitops.fetch_tags on its own — why a failure failed is written down."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        from tests.helpers.gitrepo import GitRepo
+        self.repo = GitRepo.create(self._tmp.name, files={"a.txt": "a\n"})
+        self.repo.git("push", "-q", "origin", "main")
+        git_dir = os.path.join(os.path.realpath(self.repo.path), ".git")
+        self.sha = self.repo.git("rev-parse", "HEAD").strip()
+        self.ctx = gitops.GitContext(git_dir, git_dir, self.repo.path, self.repo.path, self.sha, self.repo.remote,
+                                     "main", base_env=self.repo.env)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_an_unreachable_remote_is_a_git_error_with_git_s_reason_and_the_facts_say_it(self):
+        from gxengine import history
+        self.ctx.remote_url = os.path.join(self._tmp.name, "gone.git")
+        with self.assertRaises(gitops.GitError) as cm:
+            gitops.fetch_tags(self.ctx)
+        self.assertRegex(str(cm.exception), r"ls-remote --tags .*gone\.git: rc=\d+: .*(does not appear to be a git "
+                                            r"repository|not a git repository)")
+        text = history.repo_facts_md(self.ctx, base_branch="main", head_sha=self.sha,
+                                     fetched=[(history.TAGS_FETCH, cm.exception)])
+        self.assertIn("- fetch of the tags into refs/tags (never forced): FAILED (git ls-remote --tags ", text)
+        self.assertIn("— the output below is the local state, which may be older", text)
+
+    def test_a_refused_tag_keeps_git_s_refusal_line_and_the_others_of_its_call_are_counted(self):
+        # a tag made here between the listing and the fetch (a human's `git tag`): git refuses it — the line `--quiet`
+        # used to drop is the reason written down
+        other = self.repo.clone_remote()
+        other.git("tag", "-a", "v2.0.0", "-m", "remote")
+        other.git("tag", "-a", "v2.1.0", "-m", "remote")
+        other.git("push", "-q", "origin", "v2.0.0", "v2.1.0")
+        real = gitops._local_tags
+        calls = []
+
+        def local_tags(ctx):
+            calls.append(1)
+            if len(calls) == 1:
+                self.repo.git("tag", "-a", "v2.0.0", "-m", "here")     # after the engine looked
+                return {}
+            return real(ctx)
+        from unittest import mock
+        with mock.patch.object(gitops, "_local_tags", local_tags):
+            rep = gitops.fetch_tags(self.ctx)
+        self.assertEqual((rep["fetched"], rep["not_fetched"]), (["v2.1.0"], ["v2.0.0"]))
+        self.assertEqual(len(rep["failed"]), 1)
+        self.assertIn("v2.0.0", rep["failed"][0])
+        self.assertIn("would clobber existing tag", rep["failed"][0])
+        self.assertNotEqual(self.repo.git("rev-parse", "refs/tags/v2.0.0").strip(),
+                            other.git("rev-parse", "refs/tags/v2.0.0").strip())     # the local one stays
+        from gxengine import history
+        text = history.repo_facts_md(self.ctx, base_branch="main", head_sha=self.sha,
+                                     fetched=[(history.TAGS_FETCH, None, rep)])
+        self.assertIn("- fetch of the tags into refs/tags (never forced): PARTLY FAILED — 1 tag(s) the remote has "
+                      "are still not here (v2.0.0): git said rc=1: ", text)
+        self.assertIn("would clobber existing tag", text)
+
+    def test_the_differ_list_is_capped_and_odd_names_are_not_fetched(self):
+        rep = {"remote": 30, "fetched": [], "failed": [], "not_fetched": [], "skipped": ["a..b"],
+               "differ": [{"name": f"t{i}", "local": "1" * 40, "remote": "2" * 40, "local_commit": "3" * 40,
+                           "remote_commit": "3" * 40} for i in range(gitops.TAG_DIFFER_MAX)],
+               "differ_total": 25}
+        from gxengine import history
+        text = history.repo_facts_md(self.ctx, base_branch="main", head_sha=self.sha,
+                                     fetched=[(history.TAGS_FETCH, None, rep)])
+        self.assertIn(f"- … and 5 more (at most {gitops.TAG_DIFFER_MAX} listed)", text)
+        self.assertIn("none was missing here; 25 differ", text)
+        self.assertIn("1 remote name(s) that are not plain tag names not fetched: a..b", text)
+        for bad in ("a..b", "x:y", "-x", "a b", "a.lock", "a^{}", "a/.b"):
+            self.assertTrue(gitops._BAD_TAG_RE.search(bad), bad)
+        for good in ("v6.18.0", "backup/gld-2041-before-trailer-strip", "v1.0.0-rc+1", "release@1"):
+            self.assertFalse(gitops._BAD_TAG_RE.search(good), good)
 
 
 class CodeSearch(Stage2):

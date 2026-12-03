@@ -97,6 +97,20 @@ class Reads(Base):
         with self.assertRaises(github.GhError):
             github.build_issue_md(self.gh(path), issue, [])
 
+    def test_a_deleted_referenced_issue_is_not_found_and_the_others_are_still_read(self):
+        # 1.1.13 (same kind as word_app #2142): one deleted `#N` (HTTP 410) made issue.md — the start — fail
+        path = self.rules([{"args": ["api", "repos/acme/app/issues/5"], "stderr": "gh: This issue was deleted (HTTP 410)\n",
+                            "exit_code": 1},
+                           {"args": ["api", "repos/acme/app/issues/6"], "json": {"number": 6, "state": "open",
+                                                                                 "labels": []}}])
+        issue = {"number": 1, "title": "t", "body": "see #5 and #6", "labels": [], "state": "OPEN", "comments": []}
+        md = github.build_issue_md(self.gh(path), issue, [])
+        self.assertIn("- #5: not found", md)
+        self.assertIn("- #6 (issue): state OPEN", md)
+        self.assertEqual(github.referenced_issue_states(self.gh(path), issue),
+                         [{"number": 5, "state": None, "state_reason": None},
+                          {"number": 6, "state": "OPEN", "state_reason": None}])
+
     def test_issue_md_caps_reference_lookups(self):
         n = github.MAX_REFERENCED + 3
         body = " ".join("#%d" % i for i in range(2, n + 2))

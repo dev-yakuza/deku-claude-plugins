@@ -282,10 +282,12 @@ def referenced_numbers(body, own=None, stage=1):
 
 
 def _ref_info(gh, n):
+    """1.1.13: a referenced Issue GitHub answers 410 for (deleted) is not found, like a 404 — one deleted `#N` in a
+    body made issue.md fail, and with it every start and resume of the Issue. Other errors still raise (fail-closed)."""
     try:
         row = gh.api("GET", gh.path("issues", n))
     except GhError as e:
-        if e.not_found:
+        if e.not_found or "HTTP 410" in (e.stderr or ""):
             return {"number": n, "found": False}
         raise
     if not isinstance(row, dict) or row.get("number") != n:

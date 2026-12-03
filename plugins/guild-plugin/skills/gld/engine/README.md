@@ -414,8 +414,12 @@ github, gitops, rules, budget). One attempt, in this order (P3-A call order, hum
   shell" and the leader escalated after one rerun. The engine, which has a shell, does it:
   `defaults.ROLE_ENGINE_INPUTS` (`qa` → `repo-facts.md`) makes the driver write `in:repo-facts.md` for every step
   of that role (never written into procedure.yaml; a stage ≥ 3 procedure may also name it). `driver._repo_facts`
-  fetches the base branch (`gitops.fetch_branches`) and the tags (`gitops.fetch_tags`, `refs/tags/*` never forced —
-  what a human's `git fetch origin` does to tags); a failed fetch is written down, never a stop.
+  fetches the base branch (`gitops.fetch_branches`) and the tags (`gitops.fetch_tags`); a failed fetch is written
+  down, never a stop. Tags (1.1.13, word_app #2142 — a tag the remote made again refused 1.1.10's one-call
+  `refs/tags/*:refs/tags/*` fetch on every run, `--quiet` hid why): `git ls-remote --tags` lists the remote's tags and
+  only the names this checkout has no tag of are fetched, each by an explicit never-forced refspec (no `--quiet`, a
+  failure keeps git's last lines); a local tag is never written over — one whose object differs from the remote's is
+  listed under "Tags that differ" (a different commit as a WARNING, at most `gitops.TAG_DIFFER_MAX`).
   `history.repo_facts_md` pastes each command (`$ git …`) and its stdout as is: the newest tags (all, and
   `refs/tags/v[0-9]*`), the base branch tip, and the last commit on `origin/<base>` of each path the project's rule
   documents name (`defaults.REPO_FACTS_RULE_DOCS` read at the recorded base; `{a,b}` groups and one-folder globs

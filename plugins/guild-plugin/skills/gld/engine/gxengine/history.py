@@ -560,11 +560,68 @@ def _q(s):
     return "'" + s + "'" if any(c in s for c in " %()*?[") else s
 
 
+TAGS_FETCH = "of the tags into refs/tags (never forced)"
+_NAMES_SHOWN = 10
+
+
+def _names(names):
+    return ", ".join(names[:_NAMES_SHOWN]) + (f" … and {len(names) - _NAMES_SHOWN} more" if len(names) > _NAMES_SHOWN
+                                              else "")
+
+
+def _tags_status(rep):
+    """The status text of the tags' fetch line from gitops.fetch_tags' report (1.1.13)."""
+    parts = [f"the remote has {rep.get('remote', 0)} tag(s)"]
+    fetched, failed, missed = rep.get("fetched") or [], rep.get("failed") or [], rep.get("not_fetched") or []
+    if fetched:
+        parts.append(f"{len(fetched)} this checkout had not, fetched now: {_names(fetched)}")
+    elif not failed:
+        parts.append("none was missing here")
+    if rep.get("differ_total"):
+        parts.append(f"{rep['differ_total']} differ from the remote's and were kept as they are here (never "
+                     "overwritten) — see \"Tags that differ\" below")
+    if rep.get("skipped"):
+        parts.append(f"{len(rep['skipped'])} remote name(s) that are not plain tag names not fetched: "
+                     f"{_names(rep['skipped'])}")
+    if not failed:
+        return "ok — " + "; ".join(parts)
+    return (f"PARTLY FAILED — {len(missed)} tag(s) the remote has are still not here ({_names(missed)}): git said "
+            f"{' || '.join(failed)[:700]} — the tag list below lacks them; " + "; ".join(parts))
+
+
+def _tags_differ(rep):
+    """Lines of the "Tags that differ" section (1.1.13): a tag the remote has with another object than this
+    checkout's. A different commit is a WARNING (first); the same commit is a tag made again (another date)."""
+    rows = rep.get("differ") or []
+    if not rows:
+        return []
+    lines = ["## Tags that differ between this checkout and the remote", "",
+             "Engine comparison (`git ls-remote --tags` against this checkout's refs/tags), not command output. Each "
+             "tag is kept as this checkout has it — its object, date and commit in the list above are this "
+             "checkout's.", ""]
+    def same(r):
+        return r.get("local_commit") is not None and r.get("local_commit") == r.get("remote_commit")
+    for r in sorted(rows, key=same):
+        here, there = str(r.get("local") or "?")[:12], str(r.get("remote") or "?")[:12]
+        lc, rc = str(r.get("local_commit") or "unknown here")[:12], str(r.get("remote_commit") or "?")[:12]
+        if same(r):
+            lines.append(f"- `{r['name']}`: here tag object {here}, remote {there} — the same commit {lc} (the tag "
+                         "was made again: only the tag object and its date differ)")
+        else:
+            lines.append(f"- **WARNING — another commit**: `{r['name']}`: here {here} → commit {lc}, remote {there} → "
+                         f"commit {rc}. This checkout's tag is not the remote's: what the list above says of it (its "
+                         "date, what it contains) is not true of the remote's tag")
+    if rep.get("differ_total", 0) > len(rows):
+        lines.append(f"- … and {rep['differ_total'] - len(rows)} more (at most {len(rows)} listed)")
+    return lines + [""]
+
+
 def repo_facts_md(ctx, *, base_branch, head_sha, fetched=(), now=None):
     """in:repo-facts.md text (rule 4). Never raises: what cannot be collected is written down.
 
-    `fetched` = [(what, error or None)] of the driver's fetches just before (the base branch into
-    refs/remotes/origin/<base_branch>, the tags — gitops.fetch_branches / fetch_tags); `now` = the collection
+    `fetched` = [(what, error or None[, report])] of the driver's fetches just before (the base branch into
+    refs/remotes/origin/<base_branch>, the tags — gitops.fetch_branches / fetch_tags, whose report (1.1.13) says
+    what arrived, what failed and why, and which tags differ from the remote's); `now` = the collection
     time (ISO text). The engine runs every command itself with its pinned git (hooks off, literal pathspecs) and
     pastes stdout as is: the tags newest first (all, then the version-like ones), the base branch's tip, and the
     last commit on the base branch of each path the project's rule documents name (defaults.REPO_FACTS_RULE_DOCS,
@@ -579,8 +636,14 @@ def repo_facts_md(ctx, *, base_branch, head_sha, fetched=(), now=None):
              "command the rule asks for is not here, write that it is not here.", ""]
     if now:
         lines.append(f"- collected at: {now}")
-    for what, err in fetched:
-        lines.append(f"- fetch {what}: " + ("ok" if err is None else f"FAILED ({str(err)[:300]}) — the output below "
+    reports = []
+    for item in fetched:
+        what, err, rep = (tuple(item) + (None,))[:3]
+        if err is None and isinstance(rep, dict):
+            reports.append(rep)
+            lines.append(f"- fetch {what}: {_tags_status(rep)}")
+            continue
+        lines.append(f"- fetch {what}: " + ("ok" if err is None else f"FAILED ({str(err)[:700]}) — the output below "
                                                                      "is the local state, which may be older"))
     if not fetched:
         lines.append("- fetch: not done — the output below is the local state, which may be older")
@@ -602,7 +665,10 @@ def repo_facts_md(ctx, *, base_branch, head_sha, fetched=(), now=None):
                            (defaults.REPO_FACTS_VERSION_TAGS_MAX, "refs/tags/v[0-9]*")):
         args = ["for-each-ref", "--sort=-creatordate", f"--count={count}", fmt, pattern]
         _block(lines, [_q(a) for a in args], lambda a=args: gitops.git(ctx, *a))
-    lines += ["```", "", "## Base branch tip", "", "```text"]
+    lines += ["```", ""]
+    for rep in reports:
+        lines += _tags_differ(rep)
+    lines += ["## Base branch tip", "", "```text"]
     args = ["log", "-1", f"--format={LOG_FORMAT}", ref]
     _block(lines, ["log", "-1", _q(f"--format={LOG_FORMAT}"), shown], lambda: gitops.git(ctx, *args))
     lines += ["```", ""]
@@ -610,12 +676,17 @@ def repo_facts_md(ctx, *, base_branch, head_sha, fetched=(), now=None):
     named, changed, problems = [], [], []
     try:
         tree = tree_paths(ctx, ctx.base_sha)
-        for doc in _rule_docs(tree):
+        docs = _rule_docs(tree)
+    except (HistoryError, gitops.GitError, ValueError, OSError) as e:
+        docs = []
+        problems.append(f"paths the rule documents name: {str(e)[:300]}")
+    for doc in docs:                    # 1.1.13: one document that cannot be read does not drop the others' paths
+        try:
             for p in rule_paths(_text_at(ctx, ctx.base_sha, doc), tree):
                 if p not in named and len(named) < defaults.REPO_FACTS_NAMED_MAX:
                     named.append(p)
-    except (HistoryError, gitops.GitError, ValueError, OSError) as e:
-        problems.append(f"paths the rule documents name: {str(e)[:300]}")
+        except (HistoryError, gitops.GitError, ValueError, OSError) as e:
+            problems.append(f"paths the rule document {doc} names: {str(e)[:300]}")
     try:
         room = defaults.REPO_FACTS_PATHS_MAX - len(named)
         rest = [p for p in sorted(gitops.changed_between(ctx, ctx.base_sha, head_sha)) if p not in named]

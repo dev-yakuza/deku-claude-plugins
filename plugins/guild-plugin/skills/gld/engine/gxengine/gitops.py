@@ -883,20 +883,100 @@ def fetch_branches(ctx, branches):
             for b in branches}
 
 
-TAG_REFSPEC = "refs/tags/*:refs/tags/*"
-"""1.1.10 (word_app #2136): the tags of the recorded URL into the checkout's own tag refs — what a human's
-`git fetch origin` does to tags. NOT forced: a local tag that differs from the remote one is kept (git refuses to
-clobber it and the fetch reports the error; the other tags still arrive)."""
+TAG_FETCH_BATCH = 200      # explicit tag refspecs per `git fetch`
+TAG_DIFFER_MAX = 20        # tags that differ between here and the remote, listed with their objects
+ERR_TAIL_LINES = 8         # last lines of git's error output kept in a GitError of a network call
+_BAD_TAG_RE = re.compile(r"[\x00-\x20\x7f:*?\[\\^~]|\.\.|@\{|^[./-]|[./]$|\.lock$|//|/\.")
+
+
+def _err_tail(p):
+    """The last ERR_TAIL_LINES non-empty lines of a failed call's stderr (else stdout) — git prints the reason
+    (a `! [rejected]` line, `fatal: …`) last; at most 600 characters, the end kept."""
+    text = _decode(p.stderr or b"").strip() or _decode(p.stdout or b"").strip()
+    tail = " | ".join([l.strip() for l in text.splitlines() if l.strip()][-ERR_TAIL_LINES:])
+    return ("…" + tail[-599:]) if len(tail) > 600 else (tail or "(git printed nothing)")
+
+
+def remote_tags(ctx):
+    """{name: (object, commit)} of the recorded URL's tags (`git ls-remote --tags`; `commit` = the peeled `^{}` sha,
+    the object itself for a lightweight tag). Writes nothing. A failed call is a GitError with git's last lines."""
+    if not is_fixed_url(ctx.remote_url):
+        raise GitError(f"recorded remote URL is not a fixed URL: {ctx.remote_url!r} (S4)")
+    p = _run(ctx, ("ls-remote", "--tags", ctx.remote_url), check=False, timeout=NETWORK_TIMEOUT_S)
+    if p.returncode != 0:
+        raise GitError(f"git ls-remote --tags {ctx.remote_url}: rc={p.returncode}: {_err_tail(p)}",
+                       ("ls-remote",), p.returncode, _decode(p.stderr))
+    objs, peeled = {}, {}
+    for line in _decode(p.stdout).splitlines():
+        sha, _, ref = line.partition("\t")
+        if not _SHA_RE.match(sha) or not ref.startswith("refs/tags/"):
+            continue
+        name = ref[len("refs/tags/"):]
+        if name.endswith("^{}"):
+            peeled[name[:-3]] = sha
+        else:
+            objs[name] = sha
+    return {n: (o, peeled.get(n, o)) for n, o in objs.items()}
+
+
+def _local_tags(ctx):
+    out = {}
+    for line in git(ctx, "for-each-ref", "--format=%(objectname) %(refname)", "refs/tags").splitlines():
+        sha, _, ref = line.partition(" ")
+        if _SHA_RE.match(sha) and ref.startswith("refs/tags/"):
+            out[ref[len("refs/tags/"):]] = sha
+    return out
+
+
+def _peeled(ctx, obj):
+    p = _run(ctx, ("rev-parse", "--verify", "--quiet", obj + "^{}"), check=False)
+    got = _decode(p.stdout).strip()
+    return got if p.returncode == 0 and _SHA_RE.match(got) else None
 
 
 def fetch_tags(ctx):
-    """1.1.10: fetch the recorded URL's tags (TAG_REFSPEC, never forced) under the shared git lock — for the read-only
-    repository facts (history.repo_facts_md). No branch, HEAD or FETCH_HEAD is touched. A failed fetch is a GitError."""
-    if not is_fixed_url(ctx.remote_url):
-        raise GitError(f"recorded remote URL is not a fixed URL: {ctx.remote_url!r} (S4)")
-    _shared(ctx.common_dir, lambda: _run(ctx, (
-        "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", ctx.remote_url,
-        TAG_REFSPEC), timeout=NETWORK_TIMEOUT_S))
+    """1.1.13 (word_app #2142): bring the recorded URL's tags that this checkout has not got into its own tag refs —
+    for the read-only repository facts (history.repo_facts_md). Returns a report:
+      {remote: number of remote tags, fetched: [names fetched now], failed: [git's reason per failed batch],
+       not_fetched: [names of the failed batches], skipped: [remote names that are not plain tag names],
+       differ: [{name, local, remote, local_commit, remote_commit}] (at most TAG_DIFFER_MAX), differ_total}.
+
+    1.1.10 fetched `refs/tags/*:refs/tags/*` (never forced) in one call: a tag the remote re-made (same name, another
+    annotated tag object — word_app v6.18.0, v6.17.3 …) was refused (`would clobber existing tag`), the whole call
+    ended rc=1, and `--quiet` dropped the refusal line, so the facts said `FAILED (…: rc=1: )` on every run. Now:
+    `git ls-remote --tags` lists the remote's tags; only the names this checkout has NO tag of are fetched, each by
+    an explicit, never-forced refspec `refs/tags/<name>:refs/tags/<name>` (TAG_FETCH_BATCH per call, under the
+    shared git lock, without `--quiet` so a failure keeps git's reason); a local tag is never written over (the
+    checkout's refs/tags are the human's) — a tag whose object differs is reported in `differ` instead. No branch,
+    HEAD or FETCH_HEAD is touched. GitError only when the remote cannot be listed; a failed batch is in `failed`."""
+    remote = remote_tags(ctx)
+    local = _local_tags(ctx)
+    missing, skipped, differ = [], [], []
+    for name in sorted(remote):
+        obj, commit = remote[name]
+        if name not in local:
+            (skipped if _BAD_TAG_RE.search(name) else missing).append(name)
+        elif local[name] != obj:
+            differ.append(name)
+    rep = {"remote": len(remote), "fetched": [], "failed": [], "not_fetched": [], "skipped": skipped,
+           "differ": [], "differ_total": len(differ)}
+    for name in differ[:TAG_DIFFER_MAX]:
+        obj, commit = remote[name]
+        rep["differ"].append({"name": name, "local": local[name], "remote": obj,
+                              "local_commit": _peeled(ctx, local[name]), "remote_commit": commit})
+    for i in range(0, len(missing), TAG_FETCH_BATCH):
+        batch = missing[i:i + TAG_FETCH_BATCH]
+        args = ("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", ctx.remote_url,
+                *(f"refs/tags/{n}:refs/tags/{n}" for n in batch))
+        p = _shared(ctx.common_dir, lambda a=args: _run(ctx, a, check=False, timeout=NETWORK_TIMEOUT_S))
+        if p.returncode == 0:
+            rep["fetched"] += batch
+            continue
+        rep["failed"].append(f"rc={p.returncode}: {_err_tail(p)}")
+        now = _local_tags(ctx)
+        rep["fetched"] += [n for n in batch if now.get(n) == remote[n][0]]
+        rep["not_fetched"] += [n for n in batch if now.get(n) != remote[n][0]]
+    return rep
 
 
 def remote_branch_sha(ctx, branch):
