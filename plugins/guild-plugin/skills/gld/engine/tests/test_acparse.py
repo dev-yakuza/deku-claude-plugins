@@ -176,6 +176,64 @@ class Changes(unittest.TestCase):
         self.assertEqual(acparse.machine_field("type: refactor\nchanges: tests-only\n## A\n", "changes"), "tests-only")
 
 
+class StageSelectFields(unittest.TestCase):
+    """1.2.0 L5: with stage_select (features.stage-select in effect) the analysis may also say `changes: docs-only` /
+    `config-only` and `surfaces`; without it both are what they were before L5 (refused / not read)."""
+
+    def parse(self, fields, stage=3, stage_select=True):
+        return acparse.parse_analysis(analysis("- AC #1: a", dict({"safety_net": "none"}, **fields)), stage=stage,
+                                      stage_select=stage_select)
+
+    def test_the_two_changes_values(self):
+        for value in acparse.STAGE_SELECT_CHANGES:
+            with self.subTest(value=value):
+                self.assertEqual(self.parse({"changes": f"**{value}** — the README only"})["changes"], value)
+                with self.assertRaises(AcError) as e:
+                    self.parse({"changes": value}, stage_select=False)
+                self.assertIn("must be one of production, tests-only, mixed, none (got", str(e.exception))
+                self.assertIsNone(acparse.machine_field(analysis("- AC #1: a", {"changes": value}), "changes"))
+                self.assertEqual(acparse.machine_field(analysis("- AC #1: a", {"changes": value}), "changes",
+                                                       stage_select=True), value)
+        self.assertEqual(set(codes.Changes.values()) - {"production", "tests-only", "mixed", "none"},
+                         set(acparse.STAGE_SELECT_CHANGES))
+
+    def test_surfaces(self):
+        self.assertEqual(self.parse({"surfaces": "ui, flow"})["surfaces"], ["ui", "flow"])
+        self.assertEqual(self.parse({"surfaces": "**api** data api"})["surfaces"], ["api", "data"])
+        self.assertEqual(self.parse({"surfaces": "none"})["surfaces"], ["none"])
+        self.assertIsNone(self.parse({})["surfaces"])                     # optional: absent = None
+        for bad in ("none, ui", "screen", "ui — the settings screen", ""):
+            with self.subTest(bad=bad), self.assertRaises(AcError):
+                self.parse({"surfaces": bad})
+        self.assertEqual(acparse.machine_field("type: feature\nsurfaces: ui\n## A\n", "surfaces", stage_select=True),
+                         ["ui"])
+
+    def test_without_the_switch_or_before_stage_3_not_read(self):
+        """Off, a `surfaces` line is a line the parser does not read (also a bad one) — before L5 it was none of the
+        fields either; before stage 3 nothing optional is read."""
+        for kw in ({"stage_select": False}, {"stage": 2}, {"stage": 2, "stage_select": False}):
+            with self.subTest(**kw):
+                f = {"surfaces": "nonsense"} if kw.get("stage") != 2 else {"surfaces": "ui"}
+                self.assertIsNone(self.parse(f, **kw)["surfaces"])
+        self.assertIsNone(acparse.machine_field("type: feature\nsurfaces: ui\n## A\n", "surfaces"))
+
+    def test_off_is_the_parse_of_before(self):
+        text = analysis("- AC #1: a", {"safety_net": "none", "changes": "tests-only", "surfaces": "ui"})
+        off = acparse.parse_analysis(text, stage=3)
+        self.assertEqual(off, acparse.parse_analysis(text, stage=3, stage_select=False))
+        self.assertEqual(off["surfaces"], None)
+        on = acparse.parse_analysis(text, stage=3, stage_select=True)
+        self.assertEqual(dict(on, surfaces=None), off)
+
+    def test_check_format_takes_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "docs", "specs", "5"))
+            with open(os.path.join(root, "docs", "specs", "5", "analysis.md"), "w", encoding="utf-8") as f:
+                f.write(analysis("- AC #1: a", {"safety_net": "none", "changes": "docs-only", "surfaces": "none"}))
+            self.assertEqual(acparse.check_format(root, 5, 3)[0], acparse.EXIT_FAIL)
+            self.assertEqual(acparse.check_format(root, 5, 3, (), stage_select=True)[0], acparse.EXIT_PASS)
+
+
 class Deferred(unittest.TestCase):
     """E30: `## 미룬 요구`, `(deferred R3)`, and the set the engine passes."""
 
@@ -357,7 +415,7 @@ class ParseAnalysis(unittest.TestCase):
             acparse.parse_analysis(analysis("- AC #1: a", extra="\n## Notes\n\n- AC #2: sneaked in\n"))
 
     def test_unparseable_token_anywhere(self):
-        for bad in ("AC #1a", "AC #x", "AC 3.1", "AC #1-3", "AC #0", "AC #1~#3", "AC #", "AC #99999"):
+        for bad in ("AC #1a", "AC #x", "AC 3.1", "AC #3-1", "AC #0", "AC #1~#1", "AC #", "AC #99999"):
             with self.subTest(bad=bad), self.assertRaises(AcError):
                 acparse.parse_analysis(analysis("- AC #1: a", extra=f"\n## Assumptions\n\n- see {bad}\n"))
 
@@ -395,6 +453,71 @@ class ParseAnalysis(unittest.TestCase):
         self.assertEqual(acparse.parse_analysis(text)["acs"], [1])
 
 
+class AcRanges(unittest.TestCase):
+    """1.2.0 DC3 (replay 5, ss-v / ss-rtv2): `AC #4~#6` in an analysis was refused (`ranges are not supported`) and
+    sent analyze back. A written range now stands for every id between its ends — one rule (acparse.ac_range) for
+    every reader: analysis.md, the requirement map, test-cases.md tags, ac-coverage, the leader, compare, prbody."""
+
+    FORMS = ("AC #4~#6", "AC #4-#6", "AC #4–#6", "AC #4—#6", "AC4~6", "AC #4-6", "AC #4 ~ #6", "AC #4〜#6",
+             "AC #4～#6", "AC-4~AC-6", "AC #4~AC #6")
+
+    def test_every_form_names_every_id(self):
+        for form in self.FORMS:
+            with self.subTest(form=form):
+                self.assertEqual(acparse.parse_test_case_refs(f"- C1: opens. ({form})\n"), {4, 5, 6})
+                self.assertEqual(acparse.parse_test_case_refs(f"| C1 | {form} |\n"), {4, 5, 6})
+                self.assertEqual(acparse.parse_test_case_refs(f"### Persistence ({form})\n"), {4, 5, 6})
+
+    def test_a_range_in_a_list(self):
+        refs = acparse.parse_test_case_refs
+        self.assertEqual(refs("- C1: x (AC #1, #4~#6)\n"), {1, 4, 5, 6})
+        self.assertEqual(refs("- C1: x (AC #2~#3, #7)\n"), {2, 3, 7})
+        self.assertEqual(refs("- **AC #4–#6**: the rest\n"), {4, 5, 6})          # a list head with a dash range
+
+    def test_a_dash_with_a_space_is_still_a_separator(self):
+        refs = acparse.parse_test_case_refs
+        self.assertEqual(refs("- AC #2 — the sheet opens\n"), {2})
+        self.assertEqual(refs("- AC #3 - text (AC #1)\n"), {1, 3})
+        self.assertEqual(refs("- AC #3 – #5 is split off\n"), {3})                # prose after the separator
+
+    def test_a_bad_range_says_why(self):
+        for bad, why in (("AC #6~#4", "runs backwards"), ("AC #4~#4", "same id"), ("AC #4~#60", "more than 50"),
+                         ("AC #1~#3~#5", "two ends"), ("AC #0~#3", "out of range"), ("AC #1-3a", "letter follows"),
+                         ("AC #2~#99999", "out of range")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(AcError, why):
+                acparse.parse_test_case_refs(f"- C1: x ({bad})\n")
+            with self.subTest(bad=bad, where="analysis"), self.assertRaisesRegex(AcError, why):
+                acparse.parse_analysis(analysis("- AC #1: a", extra=f"\n## Assumptions\n\n- see {bad}\n"))
+
+    def test_a_bad_range_in_backticks_is_a_legend(self):
+        self.assertEqual(acparse.parse_test_case_refs("Tags look like `(AC #n~#m)` or `AC #6~#4`.\n- c (AC #3)\n"),
+                         {3})
+
+    def test_analysis_with_ranges_parses(self):
+        """The replay sample: a range in prose and in the requirement map (jli #240 / W#2140 shape)."""
+        text = analysis("- AC #1: a\n- AC #2: b\n- AC #3: c\n- AC #4: d", {"safety_net": "none"},
+                        extra="\n## Assumptions\n\n- 고치는 범위는 그 참조 줄뿐이다(AC #2~#4).\n")
+        text = text.replace("| the thing | AC #1 |", "| the thing | AC #1 |\n| the rest | AC #2–#4 |")
+        a = acparse.parse_analysis(text, stage=3)
+        self.assertEqual(a["acs"], [1, 2, 3, 4])
+        self.assertEqual(a["requirement_map"], [("the thing", [1]), ("the rest", [2, 3, 4])])
+        self.assertEqual(acparse.check_analysis(a, stage=3), [])
+
+    def test_a_range_past_the_last_ac_names_the_missing_ids(self):
+        text = analysis("- AC #1: a\n- AC #2: b").replace("| the thing | AC #1 |", "| the thing | AC #1~#3 |")
+        problems = acparse.check_analysis(acparse.parse_analysis(text))
+        self.assertEqual(problems, ["requirement map names AC #3, which analysis.md does not define ('the thing')"])
+
+    def test_a_range_is_never_a_definition(self):
+        for line in ("- AC #2-#3: two at once", "- AC #2~#3: two at once", "- **AC #2–#3**: two at once"):
+            with self.subTest(line=line), self.assertRaisesRegex(AcError, "names one AC .* AC #2, AC #3"):
+                acparse.parse_analysis(analysis("- AC #1: a\n" + line))
+
+    def test_one_function(self):
+        self.assertEqual(acparse.ac_range("AC #4~#6 x", 0, 5, 4), (8, [4, 5, 6]))
+        self.assertEqual(acparse.ac_range("AC #4 x", 0, 5, 4), (5, [4]))
+
+
 class ParseTestCaseRefs(unittest.TestCase):
     def test_fixture(self):
         self.assertEqual(acparse.parse_test_case_refs(fixture("test-cases-ok.md")), {1, 2, 3, 4})
@@ -404,7 +527,7 @@ class ParseTestCaseRefs(unittest.TestCase):
         self.assertEqual(acparse.parse_test_case_refs("Note: AC #7 stays out of scope.\n- case [AC #2]\n"), {2})
 
     def test_unparseable_token_fails_closed(self):
-        for bad in ("- case [AC #1a]", "- case [AC #1-3]", "- case (AC #x)", "Row: AC 2.5 here"):
+        for bad in ("- case [AC #1a]", "- case [AC #3-1]", "- case (AC #x)", "Row: AC 2.5 here"):
             with self.subTest(bad=bad), self.assertRaises(AcError):
                 acparse.parse_test_case_refs(bad)
 
@@ -535,7 +658,7 @@ class ParenTags(unittest.TestCase):
 
     def test_fail_closed_wherever_the_token_stands(self):
         """A token the parser cannot read fails even where it would not count (prose)."""
-        for bad in ("- C1: opens. (AC #1-3)", "- C1: opens. (AC #x)", "prose (AC #1a) here",
+        for bad in ("- C1: opens. (AC #3-1)", "- C1: opens. (AC #x)", "prose (AC #1a) here",
                     "| C5 | text AC #2.5 | (AC #3) |", "- C1 (AC #0): zero"):
             with self.subTest(bad=bad), self.assertRaises(AcError):
                 acparse.parse_test_case_refs(bad)

@@ -18,10 +18,13 @@ class Env:
     """The parts of driver.Env that _prepare_worktree / _refresh_prepared read."""
 
     def __init__(self, ctx, config):
-        self.ctx, self.config, self.issue, self.state, self.lines = ctx, config, 42, None, []
+        self.ctx, self.config, self.issue, self.state, self.lines, self.said = ctx, config, 42, None, [], []
 
     def log(self, event, **kw):
         self.lines.append((event, kw))
+
+    def say(self, msg):
+        self.said.append(msg)
 
 
 class Refresh(unittest.TestCase):
@@ -88,6 +91,34 @@ class Refresh(unittest.TestCase):
         self.assertEqual(driver._refresh_prepared(self.env, "resume"), [])
         self.assertEqual(self.wt("lib/env/env.dart"), "const a = 1;\n", "no record: unknown origin, kept")
         self.assertEqual(sorted(self.env.state["prepared"]), ["gen/data.db"])
+
+    def test_a_glob_the_main_checkout_has_no_file_for_is_a_warning(self):
+        """1.2.0 DC4 (v120-ev2 D1): never a silent 0 copies — at the start and at each refresh."""
+        self.assertEqual(self.env.lines, [], "every glob found its file at the start")
+        os.unlink(os.path.join(self.repo.path, "gen/data.db"))           # the human cleaned the generated folder
+        driver._refresh_prepared(self.env, "resume")
+        warn = [kw for ev, kw in self.env.lines if (kw.get("data") or {}).get("kind") == "worktree-prepare"]
+        self.assertEqual(len(warn), 1, self.env.lines)
+        self.assertEqual(warn[0]["data"]["missing"], ["gen/**"])
+        self.assertIn(f"worktree_prepare: 1 of 3 glob(s) found no file from {self.repo.path} — no file for gen/** ",
+                      warn[0]["note"])
+        self.assertTrue(warn[0]["note"].endswith("(resume)"))
+        self.assertEqual(self.env.said, [f"warning: {warn[0]['note']}"])
+        # a fresh Issue worktree from a checkout without any of the files: nothing copied, said and logged
+        os.unlink(os.path.join(self.repo.path, "lib/env/env.dart"))
+        env = Env(gitops.create_issue_worktree(self.repo.path, os.path.join(self.root, ".gld-repo-43"), "gld/43",
+                                               self.repo.head(), base_env=self.repo.env), self.env.config)
+        self.assertEqual(driver._prepare_worktree(env), [])
+        self.assertEqual(len(env.lines), 1)
+        self.assertEqual(env.lines[0][0], codes.LogEvent.WARNING.value)
+        self.assertEqual(env.lines[0][1]["data"]["missing"], ["lib/env/**", "gen/**"])
+        self.assertIn("worktree_prepare: 2 of 3 glob(s) found no file", env.said[0])
+        self.assertTrue(env.said[0].endswith("(start)"))
+        # a base / overlay tree (dest given) copies the same files and says nothing more
+        tree = os.path.join(self.root, "base-tree")
+        os.makedirs(tree)
+        self.assertEqual(driver._prepare_worktree(env, tree), ["lib/app.dart"])
+        self.assertEqual((len(env.lines), len(env.said)), (1, 1))
 
     def test_without_worktree_prepare_nothing_happens(self):
         self.env.config = repoconfig.RepoConfig({"format": 1, "commands": {"test": {"cmd": "true"}}})

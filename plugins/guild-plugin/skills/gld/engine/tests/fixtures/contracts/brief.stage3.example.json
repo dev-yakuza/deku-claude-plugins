@@ -10,7 +10,16 @@
   "role": "developer",
   "role_class": "work",
   "result_kind": "work",
+  "result_schema": {
+    "name": "result-work-s3",
+    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "file": "result-schema.json"
+  },
   "instruction": "<instruction>",
+  "system_prompt": {
+    "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "plugin_role_file": null
+  },
   "system_prompt_sources": [
     {
       "path": "CLAUDE.md",

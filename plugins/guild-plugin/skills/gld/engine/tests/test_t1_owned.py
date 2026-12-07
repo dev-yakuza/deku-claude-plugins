@@ -61,6 +61,12 @@ class Owned(unittest.TestCase):
         rc, text = self.owned(rules(), as_json=False)
         self.assertEqual((rc, text), (0, "not an engine Issue: acme/app#42\n"))
 
+    def test_an_outsiders_summary_marker_is_no_mark(self):
+        """1.2.0 H2: a summary marker line in a comment no collaborator wrote is not the engine's summary — an outsider
+        cannot make an Issue look like the engine's and so refuse its stage commands."""
+        rc, rep = self.owned(rules(comments=[dict(comment(9, SUMMARY), author_association="NONE")]))
+        self.assertEqual((rc, rep["owned"], rep["summary_comment"]), (0, False, None))
+
     def test_each_mark_alone_refuses(self):
         for name, gh in (("remote branch", rules(refs=("refs/heads/gld/42",))),
                          ("open pull request", rules(prs=[open_pr(8)])),
@@ -183,6 +189,7 @@ class Taken(unittest.TestCase):
 
     def test_text(self):
         rc, text = self.taken(settings=settings_file({"format": 1, "features": {"epics": True}}), as_json=False)
-        self.assertIn("features (default branch settings): epics on (repository), triage off (default)\n", text)
+        self.assertIn("features (default branch settings): epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default)\n", text)
         rc, text = self.taken(settings={"exit_code": 1, "stderr": "HTTP 502"}, as_json=False)
-        self.assertIn("features (default branch settings): not read — every switch counts as off\n", text)
+        # 1.2.0 DC5: not read → the defaults count (K1: eight on), not "every switch off"
+        self.assertIn("features (default branch settings): not read — every switch counts at its default\n", text)

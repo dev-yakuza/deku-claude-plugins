@@ -41,13 +41,13 @@ NARROW_CAPACITY_UNKNOWN = "the sprint capacity is unknown (harness.json sprint.c
 NARROW_NO_CAPACITY = "no capacity left in the running sprint"
 NARROW_NO_ADDED_TABLE = "this build cannot add a member to a running sprint yet"
 
-_MARKER_RE = re.compile(r"^<!-- guild:followup origin=([1-9][0-9]*) key=((?:D[1-9][0-9]*|deferred):[0-9a-f]{8}) -->$")
+_MARKER_RE = re.compile(r"^<!-- guild:followup origin=([1-9][0-9]*) key=(" + defaults.FOLLOWUP_KEY_PATTERN
+                        + r") -->$")              # 1.2.0 TS1: every source the engine makes (split too)
 _PR_RE = re.compile(r"^- PR: #([1-9][0-9]*)\s*$")
 _ROLE_RE = re.compile(r"^- 발견한 역할: (.+?)\s*$")
 _KIND_RE = re.compile(r"^- 종류: `([^`]+)`\s*$")
 _WHERE_RE = re.compile(r"^- 위치: `([^`]*)`\s*$")
 _LEADER_NOTE_HEAD = "**리더의 메모 (done-gate)**"
-_DEFERRED_HEAD = "**Guild (gld) 후속 이슈 — 미룬 요구**"
 _WORD_RE = re.compile(r"[0-9A-Za-z_]+|[ㄱ-ㆎ가-힣]+")
 _STOP_WORDS = frozenset("""
 a an and are as at be by for from in into is it its of on or that the this to with without when not no
@@ -74,7 +74,8 @@ def _clip(text, limit=defaults.TRIAGE_BODY_MAX):
 
 
 def _body_facts(body):
-    """What prbody.followup_body / deferred_body wrote: PR, role, kind, where, the leader's note."""
+    """What prbody.followup_body / deferred_body / driver._split_items wrote: PR, role, kind, where, the leader's
+    note. (The kind of an engine-source follow-up comes from its key — candidate.)"""
     lines = (body or "").split("\n")[1:]
     out = {"pr": None, "role": None, "kind": None, "where": None, "leader_note": None}
     for i, line in enumerate(lines):
@@ -85,8 +86,6 @@ def _body_facts(body):
                 out[key] = conv(m.group(1))
         if line.strip() == _LEADER_NOTE_HEAD and out["leader_note"] is None:
             out["leader_note"] = _clip("\n".join(lines[i + 1:]).strip(), 1000) or None
-        if line.strip() == _DEFERRED_HEAD and out["kind"] is None:
-            out["kind"] = defaults.DEFERRED_REQUIREMENT_KIND
     return out
 
 
@@ -102,11 +101,12 @@ def candidate(row):
     if mk is None:
         return None
     facts = _body_facts(row.get("body"))
+    kind = defaults.FOLLOWUP_ENGINE_SOURCES.get(defaults.followup_source(mk[1])) or facts["kind"]   # 1.2.0 TS1
     body = (row.get("body") or "").split("\n", 1)
     return {"number": row["number"], "title": str(row.get("title") or ""), "labels": labels,
             "created_at": row.get("created_at"), "origin": {"issue": mk[0], "key": mk[1], "pr": facts["pr"],
                                                             "pr_state": None},
-            "discovery": {"role": facts["role"], "kind": facts["kind"], "where": facts["where"]},
+            "discovery": {"role": facts["role"], "kind": kind, "where": facts["where"]},
             "leader_note": facts["leader_note"], "body": _clip(body[1].strip() if len(body) > 1 else "")}
 
 
@@ -603,7 +603,7 @@ class SessionSeats:
                               "`/gld dev` first — a meeting starts no paid canary)")
 
     def __call__(self, seat, n, instruction_fn, system_prompt_text, schema_obj, input_text):
-        from . import codes, fsafe, render, session
+        from . import codes, fsafe, render, roles, session
         root = _engine_root(self.t)
         folder, in_dir = self.t.session_dir(self.k, n), self.t.in_dir(self.k, n)
         room, run_tmp = self.t.room(self.k), self.t.run_tmp(self.k, n)
@@ -615,7 +615,7 @@ class SessionSeats:
         ccd = os.path.realpath(self.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude"))
         room_r = os.path.realpath(room)
         leader = seat == LEADER_SEAT
-        model, effort = defaults.MODEL_EFFORT["leader"] if leader else defaults.TRIAGE_SEAT_MODEL_EFFORT
+        model, effort = roles.plugin(LEADER_SEAT).model["default"] if leader else defaults.TRIAGE_SEAT_MODEL_EFFORT
         budget_key = None if leader else defaults.TRIAGE_OPINION_BUDGET_KEY
         max_usd = session.session_budget(seat, budget_key, stage=codes.STAGE4)
         text = instruction_fn(os.path.realpath(in_dir))
@@ -626,7 +626,7 @@ class SessionSeats:
                  "cache": os.path.realpath(self.t.cache), "plugin_root": self.plugin_root, "issue": self.k,
                  "in_dir": os.path.realpath(in_dir), "other_worktrees": [], "other_repo_roots": []}
         rin = render.RenderInput(
-            kind="role", role=seat, role_class=codes.role_class(seat), step=SESSION_STEP, attempt=n, issue=self.k,
+            kind="role", role=seat, role_class=roles.role_class(seat), step=SESSION_STEP, attempt=n, issue=self.k,
             outputs=[], paths=paths, config=self.config, model=model, effort=effort,
             tools=list(defaults.TOOLS[codes.RoleClass.JUDGE.value]), max_budget_usd=max_usd, json_schema=schema_obj,
             instruction=text, system_prompt=system_prompt_text, resume=None,

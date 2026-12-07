@@ -1,0 +1,652 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/disclosure",
+  "title": "Disclosure report — runs/<step>/<attempt>/disclosure.json (1.2.0 D1, policy.disclosure)",
+  "description": "What a developer attempt's branch changes that a role must disclose (1.2.0-direction §2), computed by the engine over merge-base..end_head and compared with what the role declared. Shadow: record only, nothing decides with it. 1.2.0 D2: with features.disclosure on, `declared` is the developer result's `exceptions` (results.exceptions); off, nothing is declared and every item is undeclared. status failed = the computation failed (error says why) and the engine went on.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "issue",
+        "step",
+        "attempt",
+        "status",
+        "base",
+        "head",
+        "files",
+        "items",
+        "truncated",
+        "counts",
+        "undeclared",
+        "declared",
+        "not_found",
+        "unknown"
+      ],
+      "properties": {
+        "issue": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "step": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "format": {
+          "const": 1
+        },
+        "status": {
+          "const": "ok"
+        },
+        "base": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "description": "merge-base of the recorded base and head."
+        },
+        "head": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "description": "the attempt's end_head."
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Files in the change (name-status rows)."
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "path",
+              "basis",
+              "detail",
+              "status",
+              "in_attempt"
+            ],
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/kind"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "description": "Repository-relative path; null for a kind that is not a path (fix-without-repro, soft-cost-cap)."
+              },
+              "from": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The source path of a rename / copy."
+              },
+              "paths": {
+                "type": "array",
+                "maxItems": 2,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "1.2.0: every path the item names — `path`, then `from` — under the name the declaration uses (`declared[].paths`, the result's `exceptions[].paths`) and the comparison matches; empty for a kind that is not a path. Absent in a report written before it (read `path` / `from` there)."
+              },
+              "basis": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "description": "What judged it: gate / name / category:<c> / rule:<kind> (policy.paths fields), owner, rule-doc, marker, bugfix, not-reproduced, soft-cap; 1.2.0 B2 loosening:<rule> (config-loosening, data/policy/loosening.json)."
+              },
+              "detail": {
+                "type": "object",
+                "description": "Kind-specific counts: change, added / removed lines, assertions (removed, added, moved), lines + samples (≤3, ≤200 chars), owner, marker_lines, spent / soft; 1.2.0 B2 rules (config-loosening: the loosening rules its lines met)."
+              },
+              "status": {
+                "enum": [
+                  "declared",
+                  "undeclared",
+                  "exempt"
+                ],
+                "description": "exempt = a kind nothing needs to declare (test-extended: a base test file the change only adds lines to — features.disclosure on); counted, never declared nor undeclared."
+              },
+              "in_attempt": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "The path is one THIS attempt changed (facts.attempt_files); null = not a path or unknown."
+              }
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "More than 200 items; counts and undeclared count them all."
+        },
+        "counts": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/kind"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "undeclared": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "declared": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "What the role declared: the attempt's result `exceptions` (D2, features.disclosure on — {kind, what, why, evidence, paths}); empty when the switch is off."
+        },
+        "not_found": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "path"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Declared paths of a path kind the change does not have — computed kinds only (design-deviation / other are never compared; an Issue-level kind is never paired by paths)."
+        },
+        "not_computed": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "path"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "enum": [
+                  "no-rule",
+                  "not-found-by-engine"
+                ],
+                "description": "DC1b (absent in a DC1 report — read as no-rule): no-rule = the engine did not compare it (no rule of the kind covers the path, or the engine could not judge the kind); not-found-by-engine = the engine computed the kind there and found no such change (policy.disclosure.ENGINE_SCOPE)."
+              },
+              "basis": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "rule"
+                ],
+                "properties": {
+                  "rule": {
+                    "enum": [
+                      "net-assertions",
+                      "new-file",
+                      "deleted-file",
+                      "not-deleted",
+                      "no-skip-line",
+                      "no-marker",
+                      "no-loosening-line",
+                      "not-bugfix",
+                      "reproduced",
+                      "under-soft-cap",
+                      "no-item",
+                      "no-path-rule",
+                      "settings-unknown",
+                      "no-owner",
+                      "owners-unknown",
+                      "not-test-file",
+                      "lines-unread",
+                      "not-code",
+                      "loosening-off",
+                      "not-loosening-file",
+                      "path-unknown",
+                      "fact-unknown"
+                    ]
+                  },
+                  "removed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "added": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "moved": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "change": {
+                    "type": "string"
+                  },
+                  "spent": {
+                    "type": "number"
+                  },
+                  "soft": {
+                    "type": "number"
+                  }
+                },
+                "description": "DC2 (absent in a DC1 / DC1b report): why the engine has no item of that kind there — the rule and the numbers it compared (policy.disclosure.not_computed_basis, BASIS_RULES). net-assertions: the base test file's removed / added assertion lines and the removed ones a copy added to another test file covers (moved); the assertion-decrease rule is removed − moved > added."
+              }
+            }
+          },
+          "description": "DC1 (absent when none): declarations no item of their kind bears out — a declared path the change has but no computed item of that kind names, or an Issue-level kind (fix-without-repro, soft-cost-cap; path null) declared with no item of it; DC1b: `reason` says whether the engine compared it."
+        },
+        "unknown": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "What could not be judged: settings (no repository settings), owners (which step owns what this attempt changed), reproduction, cost, lines:<path> (the patch does not show it), path:<path> (a path policy.paths refuses)."
+        },
+        "complexity": {
+          "$ref": "#/$defs/complexity"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "issue",
+        "step",
+        "attempt",
+        "status",
+        "error"
+      ],
+      "properties": {
+        "issue": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "step": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "format": {
+          "const": 1
+        },
+        "status": {
+          "const": "failed"
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "kind": {
+      "enum": [
+        "fix-without-repro",
+        "test-deleted",
+        "assertion-decrease",
+        "skip-added",
+        "test-modified",
+        "test-extended",
+        "golden-change",
+        "ci-change",
+        "config-change",
+        "config-loosening",
+        "verification-change",
+        "other-role-file",
+        "rule-doc",
+        "exception-comment",
+        "high-risk",
+        "irreversible",
+        "soft-cost-cap"
+      ]
+    },
+    "complexity": {
+      "description": "1.2.0 D5 (features.disclosure on — absent otherwise): complexity.row — the production code the branch adds measured (gxengine/complexity.py) and judged against data/measure/complexity-rule.json: the repository's baseline lines (`basis` baseline) or the absolute ones; `over` = the metrics at or above their line, `large` = at least `min_over` of them. Disclosed, never blocking. status failed = the measurement failed (error).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "status",
+            "basis",
+            "source",
+            "metrics",
+            "lines",
+            "over",
+            "min_over",
+            "large",
+            "prod_added"
+          ],
+          "properties": {
+            "kind": {
+              "const": "complexity-increase"
+            },
+            "status": {
+              "const": "ok"
+            },
+            "basis": {
+              "enum": [
+                "baseline",
+                "absolute"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "metrics": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "deep_per_100",
+                "max_depth",
+                "function_len_max",
+                "dup_lines"
+              ],
+              "properties": {
+                "deep_per_100": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "max_depth": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "function_len_max": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "dup_lines": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "lines": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "deep_per_100",
+                "max_depth",
+                "function_len_max",
+                "dup_lines"
+              ],
+              "properties": {
+                "deep_per_100": {
+                  "type": "number",
+                  "minimum": 1
+                },
+                "max_depth": {
+                  "type": "number",
+                  "minimum": 1
+                },
+                "function_len_max": {
+                  "type": "number",
+                  "minimum": 1
+                },
+                "dup_lines": {
+                  "type": "number",
+                  "minimum": 1
+                }
+              }
+            },
+            "over": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "deep_per_100",
+                  "max_depth",
+                  "function_len_max",
+                  "dup_lines"
+                ]
+              }
+            },
+            "min_over": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            "large": {
+              "type": "boolean"
+            },
+            "prod_added": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reach": {
+              "description": "1.2.0 D5 extension (absent unless the caller looked the names up — complexity.row(hits=)): where the functions and classes the branch adds to its production code (Dart, TS/JS, Python — the function table languages) are used in the branch's tree, by word (codequery.word_hits). single = one production reference, test_only = none in production and some in tests; unknown = production files of other languages the branch adds lines to (counted, not disclosed). Approximate; disclosed, never blocking. status failed = the lookup failed (error).",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "langs",
+                    "names",
+                    "skipped",
+                    "unknown",
+                    "truncated",
+                    "single_count",
+                    "test_only_count",
+                    "single",
+                    "test_only"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "ok"
+                    },
+                    "langs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "names": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "unknown": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "single_count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "test_only_count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "single": {
+                      "type": "array",
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "kind",
+                          "path",
+                          "line",
+                          "prod",
+                          "test"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "kind": {
+                            "enum": [
+                              "function",
+                              "class"
+                            ]
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "line": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "prod": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "test": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    },
+                    "test_only": {
+                      "type": "array",
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "kind",
+                          "path",
+                          "line",
+                          "prod",
+                          "test"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "kind": {
+                            "enum": [
+                              "function",
+                              "class"
+                            ]
+                          },
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "line": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "prod": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "test": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "error"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "failed"
+                    },
+                    "error": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 300
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "status",
+            "error"
+          ],
+          "properties": {
+            "kind": {
+              "const": "complexity-increase"
+            },
+            "status": {
+              "const": "failed"
+            },
+            "error": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            }
+          }
+        }
+      ]
+    }
+  }
+}

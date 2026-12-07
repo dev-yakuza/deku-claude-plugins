@@ -1,0 +1,52 @@
+diff --git a/assets/icon.png b/assets/icon.png
+new file mode 100644
+index 0000000..a6a3e7f
+Binary files /dev/null and b/assets/icon.png differ
+diff --git a/docs/a.md b/docs/a.md
+index d40204e..a484ea0 100644
+--- a/docs/a.md
++++ b/docs/a.md
+@@ -1,2 +1,2 @@
+--- dash
+ keep
++new
+diff --git a/lib/gen_strings.dart b/lib/gen_strings.dart
+new file mode 100644
+index 0000000..f0bd7c2
+--- /dev/null
++++ b/lib/gen_strings.dart
+@@ -0,0 +1,4 @@
++// GENERATED CODE - DO NOT MODIFY BY HAND
++class Strings {
++  static const a = 1;
++}
+diff --git a/lib/notes.dart b/lib/notes.dart
+index a3d0339..0c278e4 100644
+--- a/lib/notes.dart
++++ b/lib/notes.dart
+@@ -3,5 +3,6 @@ line2
+ line3
+ line4
+ line5
++// do not edit this list by hand
+ line6
+ line7
+diff --git a/lib/word_list.g.dart b/lib/word_list.g.dart
+new file mode 100644
+index 0000000..e36ea8d
+--- /dev/null
++++ b/lib/word_list.g.dart
+@@ -0,0 +1,4 @@
++// GENERATED CODE - DO NOT MODIFY BY HAND
++
++part of x;
++const a = 1;
+diff --git a/pubspec.lock b/pubspec.lock
+index e9a9bc5..ed02e72 100644
+--- a/pubspec.lock
++++ b/pubspec.lock
+@@ -1,2 +1,3 @@
+ packages:
+-  a: 1
++  a: 2
++  b: 1

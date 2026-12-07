@@ -185,30 +185,18 @@ def _clean_dead(ctx, parent):
     gitops.prune_worktrees(ctx, check=False)
 
 
-def prepare_tree(source, dest, cfg):
+def prepare_tree(source, dest, cfg, keep=None):
     """worktree_prepare (§7.3) as the engine does it for an Issue: regular files only, never a control file, a secret
-    path or an existing file, never through a link. → the copied paths."""
-    entries = cfg.worktree_prepare()
-    copied = []
-    if not entries:
-        return copied
-    secrets = cfg.secret_paths()
-    for dirpath, dirnames, filenames in os.walk(source):
-        dirnames[:] = [d for d in dirnames if d != ".git" and not os.path.islink(os.path.join(dirpath, d))]
-        for fn in filenames:
-            full = os.path.join(dirpath, fn)
-            rel = os.path.relpath(full, source)
-            if not any(globs.match(e["copy"], rel) for e in entries) or os.path.islink(full) or not os.path.isfile(full):
-                continue
-            if globs.is_control_file(rel, ISSUE) or globs.match_any(secrets, rel) is not None:
-                continue
-            dst = os.path.join(dest, rel)
-            if os.path.lexists(dst):
-                continue
-            fsafe.make_dirs(os.path.dirname(dst), root=dest, mode=0o755)
-            fsafe.copy_file(full, dst, root=dest, src_root=source)
-            copied.append(rel)
-    return sorted(copied)
+    path or an existing file, never through a link. → the copied paths.
+    1.2.0 E5b: `keep(rel)` (optional) is asked after each copy — False removes the copy again (evolvepr: a path git
+    does not ignore in that tree would make the tree dirty, as driver._refresh_prepared rules)."""
+    return prepare_copy(source, dest, cfg, keep)[0]
+
+
+def prepare_copy(source, dest, cfg, keep=None):
+    """1.2.0 DC4: prepare_tree → (copied paths, missing globs) — repoconfig.prepare_copy (the evaluation runner
+    copies with it too); the caller warns of the missing globs (repoconfig.prepare_missing_note)."""
+    return repoconfig.prepare_copy(source, dest, cfg, ISSUE, keep)
 
 
 def _other_worktrees(ctx, own):
@@ -232,6 +220,7 @@ class _Check:
         self.parent = os.path.join(self.home, "tmp", self.ep.owner, self.ep.name, WORK_DIR)
         self.work = os.path.join(self.parent, str(os.getpid()))
         self.tctx = None
+        self.prepare_missing = []
 
     def say(self, text):
         if self.r.out is not None:
@@ -259,7 +248,10 @@ class _Check:
         fsafe.make_dirs(self.logs, root=self.home)
         try:
             self.tctx = gitops.detached_worktree(self.ctx, tree, self.r.sha)
-            prepare_tree(self.prepare_from, self.tctx.work_tree, self.cfg)
+            _, self.prepare_missing = prepare_copy(self.prepare_from, self.tctx.work_tree, self.cfg)
+            if self.prepare_missing:                 # 1.2.0 DC4: never a silent 0 copies
+                self.say("warning: " + repoconfig.prepare_missing_note(
+                    self.prepare_missing, len(self.cfg.worktree_prepare()), self.prepare_from))
             self.others = _other_worktrees(self.ctx, {self.tctx.work_tree, self.ctx.main_checkout})
         except (gitops.GitError, fsafe.UnsafePath, OSError) as e:
             raise _Problem("worktree", f"the base worktree could not be made: {e}") from e
@@ -385,7 +377,8 @@ def check(request, prepare_from=None):
     every named command but the plugin checks, in srt through the engine's run path and the heavy-run lock. Red →
     once more on the same tree when it is clean; both red = red. Writes schemas/base-green. Never raises for a red
     or uncollectable base (problem says which). `prepare_from` (tools/base_check.py): where worktree_prepare copies
-    come from when the checkout is a scratch clone."""
+    come from when the checkout is a scratch clone. 1.2.0 DC4: a worktree_prepare glob that finds no file there is a
+    warning line and the record's `prepare_missing`."""
     ep = pathsmod.EnginePaths(request.engine_home, request.repo, ISSUE)
     digest = config_sha256(request.config_text)
     record = pathsmod.base_green_record(ep.engine_home, request.repo, request.sha, digest)
@@ -404,7 +397,8 @@ def check(request, prepare_from=None):
     store.write_record(ep, record, {
         "format": 1, "repo": ep.repo, "sha": request.sha, "config_sha256": digest, "ok": ok, "commands": commands,
         "red": list(red), "flaky": list(flaky), "problem": problem, "plugin_version": plugin_version(request.plugin_root),
-        "at": store.now_ts()}, "base-green")
+        "at": store.now_ts(), **({"prepare_missing": chk.prepare_missing} if chk is not None and chk.prepare_missing
+                                 else {})}, "base-green")
     return BaseCheckResult(ok, red=red, flaky=flaky, problem=problem, record=record)
 
 

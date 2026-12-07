@@ -24,6 +24,7 @@ g() { git -C "$1" "${@:2}"; }
 # --- a development repository -------------------------------------------------------------------------------------
 E="$T/engine"; P="$E/plugins/guild-plugin"
 mkdir -p "$P/.claude-plugin" "$P/skills/gld/engine/tools/out/app" "$P/skills/gld/engine/tools/decisions" \
+         "$P/skills/gld/engine/tools/evalset/cases" \
          "$P/skills/gld/engine/gxengine/__pycache__" "$P/tools/promote" "$E/.claude-plugin"
 cat > "$P/.claude-plugin/plugin.json" <<'J'
 {
@@ -48,6 +49,7 @@ printf '#!/bin/sh\necho hi\n' > "$P/skills/gld/run.sh"; chmod +x "$P/skills/gld/
 printf 'x\0y' > "$P/skills/gld/blob.bin"
 printf 'record\n' > "$P/skills/gld/engine/tools/out/app/log.txt"
 printf '{}\n' > "$P/skills/gld/engine/tools/decisions/app.json"
+printf '{}\n' > "$P/skills/gld/engine/tools/evalset/cases/app-42.json"
 printf 'junk' > "$P/skills/gld/engine/gxengine/__pycache__/x.pyc"
 cp "$TOOL" "$P/tools/promote/promote.py"
 printf '__pycache__/\n' > "$E/.gitignore"
@@ -81,6 +83,7 @@ same "names are not renamed" "$(cat "$D/skills/gld/a.md")" "run /gld dev 42 — 
 [ -x "$D/skills/gld/run.sh" ] && ok "the executable bit kept" || bad "the executable bit lost"
 cmp -s "$P/skills/gld/blob.bin" "$D/skills/gld/blob.bin" && ok "a binary file as it is" || bad "binary changed"
 [ ! -e "$D/skills/gld/engine/tools/out" ] && [ ! -e "$D/skills/gld/engine/tools/decisions" ] && ok "records left out" || bad "records copied"
+[ ! -e "$D/skills/gld/engine/tools/evalset" ] && ok "the evaluation set left out (1.2.0 M10)" || bad "evaluation set copied"
 [ ! -e "$D/skills/gld/engine/gxengine/__pycache__" ] && ok "junk left out" || bad "__pycache__ copied"
 tool build --src "$P" --out "$OUT" >/dev/null 2>&1; same "an existing copy needs --replace" "$?" 2
 tool build --src "$P" --out "$E/inside" >/dev/null 2>&1; same "refused inside the source repository" "$?" 2
@@ -185,9 +188,10 @@ class Leans(unittest.TestCase):
         open(os.path.join(E, "tools", "decisions", "r.json")).read()
 PY
 printf '#!/bin/sh\ncat "$1/skills/gld/engine/tools/out/r/x.txt"\n' > "$X/skills/gld/run"
+printf 'import os\nCASES = os.path.join("engine", "tools", "evalset")\n' > "$X/skills/gld/engine/evalset_default.py"
 r="$(tool check-excluded "$X")"; rc=$?
-same "an unguarded test reference and a script without suffix fail" \
-  "$rc $(echo "$r" | grep -c '^skills/gld/engine/tests/test_bad.py:6:\|^skills/gld/run:2:')" "1 2"
+same "an unguarded test reference, a script without suffix and a shipped evalset default fail" \
+  "$rc $(echo "$r" | grep -c '^skills/gld/engine/tests/test_bad.py:6:\|^skills/gld/run:2:\|^skills/gld/engine/evalset_default.py:2:')" "1 3"
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"

@@ -29,7 +29,7 @@ from . import defaults, epicgraph, github, issuerefs
 _ENGINE_BRANCH_RE = re.compile(r"^gld/([1-9][0-9]*)$")
 ISSUE_FIELDS = "number,title,state,stateReason,labels,body,url"
 PR_FIELDS = "number,title,headRefName,isDraft,files,closingIssuesReferences,body"
-SEARCH_FIELDS = "number,title,state"
+SEARCH_FIELDS = github.SEARCH_FIELDS          # 1.2.0 H2: + authorAssociation (github.shown_title)
 _SEARCH_WORD_RE = re.compile(r"^[0-9A-Za-z_ㄱ-ㆎ가-힣]{3,40}$")
 _CODE_TOKEN_RE = re.compile(r"`([^`\n]{3,80})`")
 
@@ -251,7 +251,7 @@ def github_facts_md(gh, *, issue, paths=(), now=None, clock=time.monotonic):
             if not isinstance(hits, list):
                 raise github.GhError("search issues: not a list")
             hits = [h for h in hits if isinstance(h, dict) and h.get("number") != n]
-            lines.append(f"- `{w}`: " + (", ".join(f"#{h.get('number')} {_cell(h.get('title'), 60)}" for h in hits)
+            lines.append(f"- `{w}`: " + (", ".join(f"#{h.get('number')} {_cell(github.shown_title(h), 60)}" for h in hits)
                                          or "none open"))
         except (github.GhError, _Skip, ValueError, TypeError, OSError) as e:
             lines.append(f"- `{w}`: {_err(e)}")

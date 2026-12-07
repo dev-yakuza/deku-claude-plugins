@@ -1,7 +1,6 @@
 ---
 name: dba
 description: "이 프로젝트의 데이터/DB 스페셜리스트 역할. 스키마 변경·마이그레이션·데이터 모델링·쿼리가 얽힌 작업에 소집한다. DB 변경이 없으면 참여하지 않는다."
-model: sonnet
 ---
 # Data / DB Specialist — {{PROJECT_NAME}}
 

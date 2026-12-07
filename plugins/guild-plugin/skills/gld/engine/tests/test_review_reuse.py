@@ -179,6 +179,17 @@ class RunAgain(unittest.TestCase):
         self.assertIsNone(RR.compared_in_files(odd, odd.checks))
         self.check(decide(odd, [], in_now={}, in_prev={}), RR.R_UNKNOWN_IN)
 
+    def test_the_review_diff_text_is_never_compared(self):
+        """1.2.0 D6s: the slim review.diff changes the text of in/review.diff, never a reuse — decide compares the
+        paths changed since the attempt (rule 5), and a change of the document itself is judged there as before."""
+        for st in (DESIGN, TESTS, AUDIT):
+            with self.subTest(step=st.id):
+                self.assertNotIn("review.diff", RR.compared_in_files(st, st.checks))
+                v = decide(st, [], in_now=dict(texts(st), **{"review.diff": "Left out of this diff: …\n"}),
+                           in_prev=dict(texts(st), **{"review.diff": "diff --git a/docs/specs/42/analysis.md …\n"}))
+                self.assertTrue(v.reuse, v.reason)
+        self.check(decide(AUDIT, [f"{SPECS}procedure.yaml"]), RR.R_SCOPE)
+
 
 I18N = PR.Step({"id": "i18n-review", "role": "i18n", "inputs": ["in:review.diff", "in:leader-decision.md"],
                 "outputs": [], "checks": ["i18n-completeness"], "on_fail": {"back_to": "fix", "max": 2}})

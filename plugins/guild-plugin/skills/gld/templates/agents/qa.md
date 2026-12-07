@@ -1,7 +1,6 @@
 ---
 name: qa
 description: "이 프로젝트의 QA 역할. QA 스테이지에서 총체적 품질(탐색적·수동·E2E·사용자 흐름)을 계획·검증할 때 소집한다. 테스터(자동 테스트 설계)와 구분 — QA는 사용자 관점의 블랙박스 품질을 본다."
-model: sonnet
 ---
 # QA — {{PROJECT_NAME}}
 

@@ -1,0 +1,2 @@
+{"format": 1, "case": "app-42", "engine_version": "1.2.0-dev.1", "run_id": "eval-2026-12-04", "status": "quota",
+ "outcome": null, "changed_paths": [], "runs": [], "done_gate": null, "cost_usd": 0.8, "turns": 12}

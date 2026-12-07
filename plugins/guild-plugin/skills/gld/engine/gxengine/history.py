@@ -19,6 +19,9 @@ Three users, one rule: the engine collects, a human (or a role) judges.
   5. in:code-search.md of the reading roles (1.1.11, rule-coverage #6 / #24): a judge or review session can Read but
      not search; `code_search_md` runs `git grep` at the branch HEAD for the Issue's and its documents' tokens and
      lists the folders of the changed files. No verdict either.
+  6. policy.methods' repository facts (1.2.0 R8b, features.methods): `method_facts_at` — the tracked paths at the
+     base, the dependency names of the manifests (METHOD_MANIFESTS) and the tag names. The signals are policy's; an
+     unreadable fact is unknown, never false.
 
 Related files (rule 2), in this order, each kept only when it exists in the recorded base tree:
   a. the reproduction files themselves (a reproduction that edits an existing test file);
@@ -36,6 +39,7 @@ defaults.HISTORY_COMMITS_MAX. No Issue time (GitHub did not say) → no commit l
 Every git call goes through gitops (pinned, hooks off, literal pathspecs, full SHAs only).
 """
 
+import json
 import os
 import posixpath
 import re
@@ -823,6 +827,177 @@ def code_search_md(ctx, *, head_sha, issue, issue_number):
     if dirs and len(dirs) > defaults.CODE_SEARCH_DIRS_MAX:
         lines.append(f"- {len(dirs) - defaults.CODE_SEARCH_DIRS_MAX} more folder(s) not listed")
     return "\n".join(lines).rstrip() + "\n"
+
+
+# --- 1.2.0 R8b: the repository facts policy.methods' signals read ----------------------------------------------
+
+METHOD_TAGS_MAX = 500              # tag names read (`git tag --list`, sorted by name)
+METHOD_MANIFESTS_MAX = 20          # dependency manifests read (shallowest first)
+METHOD_MANIFEST_DEPTH = 3          # folders above a manifest at most (`a/b/c/package.json`)
+METHOD_MANIFEST_BYTES = 512 * 1024
+METHOD_MANIFESTS = ("package.json", "pubspec.yaml", "requirements.txt", "requirements-dev.txt", "pyproject.toml",
+                    "Pipfile", "Cargo.toml", "go.mod", "Gemfile", "mix.exs", "build.gradle", "build.gradle.kts",
+                    "pom.xml")
+"""The files whose dependency names `method_facts` reads (by base name). A repository with none of them has unknown
+dependencies (None — policy.methods offers no alternative on them), never "no dependency"."""
+_VENDOR_DIRS = frozenset({"node_modules", "vendor", ".dart_tool", "build", "dist", "target", ".venv", "venv"})
+_TOML_TABLE_RE = re.compile(r"^\s*\[+([^\]]+)\]+\s*$")
+_TOML_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_.\-\"']+)\s*=")
+_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._\-]*)")
+_DEP_QUOTED_RE = re.compile(r"""["']([A-Za-z0-9@][A-Za-z0-9@/._\-]*)""")
+_GEM_RE = re.compile(r"""^\s*gem\s+["']([^"']+)["']""", re.M)
+_MIX_RE = re.compile(r"\{\s*:([a-z0-9_]+)\s*,")
+_GRADLE_RE = re.compile(r"""["']([A-Za-z0-9_.\-]+):([A-Za-z0-9_.\-]+)(?::[^"']*)?["']""")
+_POM_RE = re.compile(r"<artifactId>\s*([A-Za-z0-9_.\-]+)\s*</artifactId>")
+
+
+def _yaml_keys(text, sections):
+    """The keys one level under the top-level `sections` of a YAML text (pubspec.yaml) — by indentation only."""
+    out, inside, indent = [], False, None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        lead = len(line) - len(line.lstrip(" "))
+        if lead == 0:
+            inside, indent = line.split(":", 1)[0].strip() in sections, None
+            continue
+        if inside:
+            indent = lead if indent is None else indent
+            if lead == indent and ":" in line:
+                out.append(line.strip().split(":", 1)[0].strip().strip("'\""))
+    return out
+
+
+def _toml_names(text, tables=(), arrays=()):
+    """Keys of a TOML table whose name ends in `dependencies` (Cargo's, poetry's, a poetry group's) or is one of
+    `tables` (Pipfile's), and the names in the arrays `arrays` ((table, key): PEP 621 `dependencies = [...]` of
+    [project]) — line by line, enough for names."""
+    out, table, in_array = [], "", False
+    for line in text.splitlines():
+        m = _TOML_TABLE_RE.match(line)
+        if m:
+            table, in_array = m.group(1).strip(), False
+            continue
+        if in_array:
+            out += [_REQ_NAME_RE.match(q).group(1) for q in _DEP_QUOTED_RE.findall(line) if _REQ_NAME_RE.match(q)]
+            in_array = "]" not in line
+            continue
+        k = _TOML_KEY_RE.match(line)
+        if not k:
+            continue
+        key = k.group(1).strip("\"'")
+        if table in tables or table.endswith("dependencies"):
+            out.append(key)
+        elif (table, key) in arrays:
+            rest = line.split("=", 1)[1]
+            out += [_REQ_NAME_RE.match(q).group(1) for q in _DEP_QUOTED_RE.findall(rest) if _REQ_NAME_RE.match(q)]
+            in_array = "[" in rest and "]" not in rest
+    return out
+
+
+def _go_names(text):
+    """A go.mod's required module paths — each also without its host and as its last element (`looplab/fsm`, `fsm`):
+    the method tables name a Go library the way its users say it."""
+    out, block = [], False
+    for line in text.splitlines():
+        s = line.split("//", 1)[0].strip()
+        if s.startswith("require ("):
+            block = True
+            continue
+        if block and s == ")":
+            block = False
+            continue
+        if s.startswith("require "):
+            s = s[len("require "):].strip()
+        elif not block:
+            continue
+        mod = s.split()[0] if s.split() else ""
+        if mod:
+            parts = mod.split("/")
+            out += [mod, "/".join(parts[1:]) if len(parts) > 1 else mod, parts[-1]]
+    return out
+
+
+def manifest_names(path, text):
+    """The dependency names one manifest declares (METHOD_MANIFESTS, by base name) — [] for another file. Names
+    only, never versions; a part it cannot read is skipped (a name it misses is a signal unknown → false)."""
+    name = posixpath.basename(path)
+    if name == "package.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return []
+        if not isinstance(data, dict):
+            return []
+        secs = [data.get(s) for s in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")]
+        return [k for sec in secs if isinstance(sec, dict) for k in sec]
+    if name == "pubspec.yaml":
+        return _yaml_keys(text, ("dependencies", "dev_dependencies"))
+    if name.startswith("requirements"):
+        return [m.group(1) for line in text.splitlines() if not line.lstrip().startswith(("#", "-"))
+                for m in [_REQ_NAME_RE.match(line)] if m]
+    if name in ("pyproject.toml", "Pipfile"):
+        return _toml_names(text, ("packages", "dev-packages"), (("project", "dependencies"),))
+    if name == "Cargo.toml":
+        return _toml_names(text)
+    if name == "go.mod":
+        return _go_names(text)
+    if name == "Gemfile":
+        return _GEM_RE.findall(text)
+    if name == "mix.exs":
+        return _MIX_RE.findall(text)
+    if name in ("build.gradle", "build.gradle.kts"):
+        return [x for g, a in _GRADLE_RE.findall(text) for x in (a, f"{g}:{a}")]
+    if name == "pom.xml":
+        return _POM_RE.findall(text)
+    return []
+
+
+def method_manifests(paths):
+    """The tracked manifests `method_facts` reads: METHOD_MANIFESTS by base name, outside vendored folders, at most
+    METHOD_MANIFEST_DEPTH folders deep — shallowest first, then by path, at most METHOD_MANIFESTS_MAX."""
+    got = [p for p in paths if posixpath.basename(p) in METHOD_MANIFESTS
+           and p.count("/") <= METHOD_MANIFEST_DEPTH and not set(p.split("/")[:-1]) & _VENDOR_DIRS]
+    return sorted(got, key=lambda p: (p.count("/"), p))[:METHOD_MANIFESTS_MAX]
+
+
+def method_facts(paths, tags, read):
+    """1.2.0 R8b: policy.methods' `repo_facts` — {"paths": [tracked path], "dependencies": [name] or None, "tags":
+    [tag] or None}. `paths` the tracked files (None: unknown), `tags` the tag names (None: unknown), `read(path)` a
+    manifest's text or None. dependencies: the names of every manifest method_manifests picks; None when there is
+    none (or the paths are unknown) — "no manifest read" is not "no dependency". Pure."""
+    deps = None
+    if paths is not None:
+        for p in method_manifests(paths):
+            text = read(p)
+            if text is None:
+                continue
+            deps = (deps or set()) | {n for n in manifest_names(p, text) if isinstance(n, str) and n}
+    return {"paths": sorted(paths) if paths is not None else None,
+            "dependencies": sorted(deps) if deps is not None else None,
+            "tags": list(tags)[:METHOD_TAGS_MAX] if tags is not None else None}
+
+
+def method_facts_at(ctx, sha):
+    """method_facts of the commit `sha` in this checkout: its tree, the manifests' blobs at `sha` (a link or a file
+    over METHOD_MANIFEST_BYTES is not read), the checkout's tag names. Never raises: what git cannot give is unknown
+    (None)."""
+    try:
+        paths = tree_paths(ctx, sha)
+    except HistoryError:
+        paths = None
+    try:
+        tags = [t for t in gitops.git(ctx, "tag", "--list").splitlines() if t]
+    except gitops.GitError:
+        tags = None
+
+    def read(path):
+        try:
+            text = _text_at(ctx, sha, path)
+        except gitops.GitError:
+            return None
+        return text if text is not None and len(text) <= METHOD_MANIFEST_BYTES else None
+    return method_facts(paths, tags, read)
 
 
 def write_text(path, text, root):

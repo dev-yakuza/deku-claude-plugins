@@ -15,7 +15,8 @@ Order:
 
 Stage 4 (`stage4` given) — 1.1.6, human decision 12-01 "PR 본문 / 작업 일지 분리": the BODY is for the reviewer (about 30
 lines): after the stack block 「리뷰어가 볼 것」 (at most 5 items by importance — exceptions and allowances, high-risk
-changes the leader took on, large leader decisions, the assumptions to check; _review_top), 「무엇을 바꿨나」 (the
+changes the leader took on, large leader decisions, the assumptions to check; _review_top picks them by rank from
+the one Disclosure list _disclosures builds, 1.2.0 S6), 「무엇을 바꿨나」 (the
 done-gate leader's `summary`, labelled as the leader's, or three engine-fact lines, and one AC line), 「사람이 확인할
 것」 (the Manual Test Checklist as is, `<!-- guild:manual-qa -->` markers included), the work a person does around the
 merge, 범위 밖 발견 · 분리한 후속 이슈 · 범위 밖이지만 포함한 수정, and a link line to the work log. The WORK LOG
@@ -74,9 +75,12 @@ Stage 2 (V11) decisions — all fail closed (listed as interpretations in the se
 """
 
 import re
+import typing
 
 from . import acparse, codes, defaults, github, globs, repoconfig
 from . import procedure as procedure_mod
+from .policy import disclosure, judgment
+from .policy import limits as limitsmod
 
 TITLE_MAX = 200
 EVIDENCE_MAX = 400      # a leader's per-AC evidence sentence, cut for the table
@@ -345,6 +349,35 @@ def _leader_discovery_lines(index, disp, public_repo):
     return found, included
 
 
+def _finding_answers(proc, results_by_step):
+    """1.2.0 L8: {O id: the latest done-gate answer's `findings` entry} ({} when none)."""
+    res = _done_gate_answer(proc, results_by_step)
+    return {x["id"]: x for x in (res or {}).get("findings") or [] if isinstance(x, dict) and isinstance(x.get("id"), str)}
+
+
+def _finding_made(followups):
+    """1.2.0 L8: {O id: state.followups row} of the open findings create-followups made an Issue of."""
+    return {r["key"].split(":", 1)[0]: r for r in followups or () if isinstance(r, dict)
+            and isinstance(r.get("key"), str) and r["key"].startswith("O")}
+
+
+def finding_disposition_text(ans, made=None):
+    """1.2.0 L8: the leader's disposition of an open review finding as the pull request shows it (L10's place)."""
+    F = codes.FindingDisposition
+    d = (ans or {}).get("disposition")
+    if d == F.FIXED.value:
+        return f"처분(리더): 고쳤음 — `{_one_line(ans.get('fixed_at') or '')}`"
+    if d == F.ACCEPT.value:
+        return f"처분(리더): 그대로 수용 — 이유: {_cut(_one_line(ans.get('reason') or ''), NOTE_MAX)}"
+    if d == F.FOLLOWUP.value:
+        if made and made.get("dry_run"):
+            return "처분(리더): 후속 이슈 — dry-run, 만들지 않음"
+        return "처분(리더): 후속 이슈" + (f" #{made['number']}" if made and made.get("number") else "")
+    if d == F.INCLUDE.value:
+        return "처분(리더): 이번 PR에서 고침(재실행)"
+    return "처분 없음"
+
+
 def _same_as(proc, results_by_step):
     """C4: {grouped D id: representative D id} from the latest done-gate answer's `same_as` ({} when none)."""
     st = _check_step(proc, codes.CheckKind.DONE_GATE.value)
@@ -409,21 +442,24 @@ def _stage3_discovery_lines(index, disp, followups, same=None):
     return found, included, security, grouped
 
 
-def _followup_lines(index, disp, followups, dry_run, is_private=None, deferred=0):
+def _followup_lines(index, disp, followups, dry_run, is_private=None, deferred=0, findings=0, splits=0):
     """"분리한 후속 이슈" (E20, E21, A4): what create-followups made — or, before it ran (the PR is made
-    first), what it will make. Security follow-ups by number only; dry run = counts only."""
+    first), what it will make. Security follow-ups by number only; dry run = counts only. 1.2.0 L8: `findings` = the
+    open review findings the leader made `followup` (counted with the discoveries' before the op ran). 1.2.0 TS1:
+    `splits` = state.limit_splits entries (L2), one follow-up each, named as the split's."""
     D = codes.DiscoveryDisposition
     by_id = {d.get("id"): d for d in index if isinstance(d, dict)}
     if followups is None:
         planned = [(i, w) for i, w in disp.items() if w in (D.FOLLOWUP.value, D.DUPLICATE.value) and i in by_id]
         local = [i for i, _ in planned if is_private is not True and by_id[i].get("kind") == SECURITY_KIND]
         planned = [(i, w) for i, w in planned if i not in local]
-        if not planned and not local and not deferred:
+        if not planned and not local and not deferred and not findings and not splits:
             return []
-        n_new = sum(1 for _, w in planned if w == D.FOLLOWUP.value)
-        n_dup = len(planned) - n_new
+        n_new = sum(1 for _, w in planned if w == D.FOLLOWUP.value) + findings
+        n_dup = len(planned) + findings - n_new
         tail = " (dry-run — 만들지 않음)" if dry_run else ""
         more = " · 미룬 요구 묶음 1건" if deferred else ""
+        more += f" · 상한에서 나눈 단계 {splits}건" if splits else ""                    # 1.2.0 TS1
         more += f" · 보안 발견 {len(local)}건은 엔진 로컬 기록만" if local else ""
         return [f"- 이 PR 뒤 `create-followups` 단계가 처리합니다{tail}: 후속 이슈 {n_new}건 · 중복 댓글 {n_dup}건{more}"]
     rows = [r for r in followups if isinstance(r, dict)]
@@ -443,6 +479,10 @@ def _followup_lines(index, disp, followups, dry_run, is_private=None, deferred=0
             lines.append(f"- 보안 후속 이슈 #{r['number']} — 내용은 이슈에서")
         elif sid == "deferred":
             lines.append(f"- 미룬 요구 → 후속 이슈 #{r['number']}")
+        elif sid == "split":                                        # 1.2.0 TS1: a limit-reached split (L2)
+            lines.append(f"- 상한에서 나눈 단계 → 후속 이슈 #{r['number']}")
+        elif sid.startswith("O"):                                   # 1.2.0 L8: an open review finding
+            lines.append(f"- 리뷰 지적 {sid} → 후속 이슈 #{r['number']}")
         elif r.get("disposition") == D.DUPLICATE.value:
             lines.append(f"- {shown_id(sid)} · {r.get('kind')} → 기존 이슈 #{r['number']}에 댓글")
         else:
@@ -500,6 +540,11 @@ def _repro_lines(proc, facts_by_step):
 def _irreversible_lines(state):
     """E22–E24: one line per detected (category, code | path) at notify / human-decision, and the lowered
     levels. A human-decision entry is shown with its approval (the engine stopped for it)."""
+    return [line for line, _ in _irreversible_rows(state)]
+
+
+def _irreversible_rows(state):
+    """_irreversible_lines with the path each line names (None: a code, or a lowered level) — 1.2.0 D4."""
     irr = state.get("irreversible") or {}
     approved = {(a.get("category"), a.get("code"), a.get("path")): a for a in irr.get("approved") or []
                 if isinstance(a, dict)}
@@ -526,10 +571,14 @@ def _irreversible_lines(state):
                         f" `{_one_line(d.get('where') or '?')}`"
             else:
                 tail = f" — 사람 승인 {a.get('at')}" if a else " — 사람 승인 기록 없음"
-        lines.append(f"- 되돌리기 어려운 변경 ({d.get('category')}, {d.get('level')}): {what} ({d.get('step')}){tail}")
+        lines.append((f"- 되돌리기 어려운 변경 ({d.get('category')}, {d.get('level')}): {what} ({d.get('step')}){tail}",
+                      None if d.get("code") else d.get("path")))
     for cat, (default, level) in lowered.items():
-        lines.append(f"- 저장소 설정이 기본보다 낮춘 수준: {cat} 기본 {default} → {level}")
+        lines.append((f"{LOWERED_PREFIX}: {cat} 기본 {default} → {level}", None))
     return lines
+
+
+LOWERED_PREFIX = "- 저장소 설정이 기본보다 낮춘 수준"
 
 
 NOT_ASKED = {"human-after-merge": "머지 뒤 사람이 하는 작업(역할 표시)",
@@ -684,7 +733,15 @@ def deferred_body(issue, pr_number, rows):
     return "\n".join(lines + [""])
 
 
-def followup_items(issue, pr_number, index, answer, *, is_private, deferred_rows=None):
+def finding_discovery(o):
+    """1.2.0 L8: an open review finding (done_gate.open_findings entry) in the shape followup_body reads — the finder role,
+    kind defaults.REVIEW_FINDING_KIND, where = file:line, note = the finding's text with its step and attempt."""
+    where = str(o.get("file") or "") + (f":{o['line']}" if isinstance(o.get("line"), int) else "")
+    return {"id": o.get("id"), "role": o.get("role"), "kind": defaults.REVIEW_FINDING_KIND, "where": where,
+            "note": f"[{o.get('severity')} — {o.get('step')} attempt {o.get('attempt')}] {str(o.get('text') or '').strip()}"}
+
+
+def followup_items(issue, pr_number, index, answer, *, is_private, deferred_rows=None, findings=None):
     """The `create-followups` work list (E19–E21) from the engine-numbered discoveries and the
     accepted done-gate answer — pure; github.apply_followups runs it.
 
@@ -693,7 +750,10 @@ def followup_items(issue, pr_number, index, answer, *, is_private, deferred_rows
                 duplicate_of}]` and `note`); None → no items
     is_private  state.github.is_private — only True opens the security follow-up (E21)
     deferred_rows  [P2] state.deferred_rows — one more item (kind deferred-requirement, E30), not counted
-                against FOLLOWUPS_MAX (it is the engine's, not a leader disposition)
+                against the `followups` cap (it is the engine's, not a leader disposition)
+    findings    1.2.0 L8: the done-gate call's `done_gate.open_findings` (O1…On) — each answer `findings` entry with
+                disposition followup is one more item (kind review-finding, finding_discovery), counted with the
+                discoveries' follow-ups against the `followups` cap
     Each item: {key, source, kind, disposition, title, body, labels, type_label, target, private_path}.
     PrBodyError when the answer breaks a rule the leader check guarantees (fail-closed).
     """
@@ -728,8 +788,23 @@ def followup_items(issue, pr_number, index, answer, *, is_private, deferred_rows
             item["target"] = target
             item["body"] = duplicate_comment_body(issue, pr_number, d)
         items.append(item)
-    if n_followups > defaults.FOLLOWUPS_MAX:
-        raise PrBodyError(f"{n_followups} follow-ups exceed FOLLOWUPS_MAX {defaults.FOLLOWUPS_MAX}")
+    by_o = {o.get("id"): o for o in findings or () if isinstance(o, dict)}
+    for a in answer.get("findings") or []:
+        if not isinstance(a, dict) or a.get("disposition") != codes.FindingDisposition.FOLLOWUP.value:
+            continue
+        o = by_o.get(a.get("id"))
+        if o is None:
+            raise PrBodyError(f"done-gate answer names unknown open finding {a.get('id')!r}")
+        if not isinstance(a.get("title"), str) or not a["title"].strip():
+            raise PrBodyError(f"{o['id']}: followup without a title")
+        d = finding_discovery(o)
+        n_followups += 1
+        items.append({"key": github.followup_key(o["id"], {k: o.get(k) for k in ("step", "file", "line", "text")}),
+                      "source": o["id"], "kind": d["kind"], "disposition": D.FOLLOWUP.value, "title": a["title"],
+                      "body": followup_body(issue, pr_number, d, answer.get("note")), "labels": [github.FOLLOWUP_LABEL],
+                      "type_label": defaults.FOLLOWUP_TYPE_LABELS.get(d["kind"]), "target": None, "private_path": False})
+    if n_followups > limitsmod.value("followups"):
+        raise PrBodyError(f"{n_followups} follow-ups exceed the followups cap {limitsmod.value('followups')}")
     rows = [r for r in deferred_rows or () if isinstance(r, dict) and r.get("row")]
     if rows:
         kind = defaults.DEFERRED_REQUIREMENT_KIND
@@ -868,6 +943,486 @@ def _mutation_lines(record):
     return lines
 
 
+class Disclosure(typing.NamedTuple):
+    """1.2.0 S6: one thing the PR discloses to its reviewer. `kind` (DISCLOSURE_RANK's keys), `rank` (importance in
+    「리뷰어가 볼 것」, 0 first — ties keep the list order), `line` (the markdown line as written), `source` (what the
+    engine read it from), `listed` (True = a line of 「가정과 검토할 결정」; False = a 「리뷰어가 볼 것」 candidate only,
+    whose own section is elsewhere: 미룬 요구, 단계 이력, 사람이 기각한 지적), `paths` (1.2.0 D4: the repository
+    paths the line names — the overlap with the disclosure lines, OVERLAP)."""
+    kind: str
+    rank: int
+    line: str
+    source: str
+    listed: bool = True
+    paths: tuple = ()
+
+
+DISCLOSURE_RANK = {
+    "test-change-human": 0, "test-change-leader": 0, "golden-config": 0, "denied-write": 0, "flaky": 0,
+    "dismissed": 0,
+    "risk-high": 1, "irreversible-path-rule": 1, "security-followup": 1,
+    "deferred-row": 2, "leader-skip": 2,
+    "assumption": 3,
+    "major-finding": 4, "verification-changed": 4, "irreversible": 4, "irreversible-lowered": 4,
+    "disclosure-undeclared": 0, "disclosure-declared-high": 1, "disclosure-declared": 4, "disclosure-not-found": 4,
+    "disclosure-not-computed": 5, "disclosure-not-found-by-engine": 5,
+    "complexity-increase": 2,
+    "leader-large": 2, "major-accepted": 2,
+    "test-only-code": 2, "single-use": 4,
+}
+"""1.2.0 S6: the rank of each kind — the order 1.1.6 gave 「리뷰어가 볼 것」 (1.2.0 방향 6단계 A), reproduced: 0
+exceptions and allowances, 1 high-risk changes the leader took on, 2 large leader decisions, 3 the analysis's
+assumptions (one item), 4 the rest. 1.1.6 ranked by the line's words: its "머지 뒤 되돌리기 어려운 변경" (rank 1) is the
+path-rule line only, so the engine's recorded detection (stage ≥ 3, "되돌리기 어려운 변경 …", and its lowered levels)
+stays 4 here — S6 changes no byte; D4 decides.
+
+1.2.0 D4 (features.disclosure on — the disclosure summary given): the comparison of the developer's declared exceptions
+with what the engine found, one line per kind and status — undeclared 0 (first of all: listed right after the
+assumptions, so it leads the ties), declared of a high kind (policy.disclosure.HIGH_KINDS) 1, any other declared kind
+and the declared paths the change does not have 4. The rank of an existing kind is unchanged: off, no byte moves.
+DC1 (jli #279): a declaration no rule of its kind covers (the summary's `not_computed` — a path the change has, or an
+Issue-level kind the engine did not compute) 5, below all: nothing is wrong with it, the engine only did not compare
+it — a line of 「가정과 검토할 결정」, in 「리뷰어가 볼 것」 only when fewer than five others are. DC1b (word_app #2184): one
+line per reason (policy.disclosure.not_computed_reason) — `no-rule` keeps DC1's words (the engine did not compare it),
+`not-found-by-engine` is its own kind, same rank 5: the engine computed the kind there and found no such change (it
+counted the assertions and they did not fall) — "did not compare" would be false. DC2 (EV2 poc-service #274): an
+entry with a `basis` (policy.disclosure.not_computed_basis) says why in its own parentheses (BASIS_KO — the removed /
+moved / added assertions of a test moved to another file, a new file, no rule of the kind …) and 「신고·대조」 says the
+rule once (NOT_COMPUTED_RULE_KO): "해당 변경을 찾지 못함" alone read as "nothing was removed". An
+exempt item (test-extended — policy.disclosure.EXEMPT_KINDS) has no line and no rank: the 「신고·대조」 counts only;
+its path still drops a `verification-changed` line (shown once, there).
+
+1.2.0 D5: a large complexity increase (the summary's `complexity`, complexity.judge) 2 — under the exceptions and
+allowances (0) and the high-risk changes (1): it is how hard the change is to read, not a weakened check or a risk,
+and the leader already judged it at the done-gate (simplified, or kept with a reason) like the large leader decisions
+of rank 2; above the assumptions and the rest (3, 4) because nothing else in the PR shows it — a reviewer reading
+line by line does not see a whole change's nesting or length against the repository's own code.
+
+1.2.0 L10 (features.disclosure on — the disclosure summary given, whatever its status): the leader decisions of large
+effect (policy.judgment `large`, direction 4-E) are rank 2 — the PR body's 「리뷰어가 볼 것」 names them, every decision
+stays in the work log's 「리더 결정」. A kind another line already names keeps that line (judgment.large_shown_by:
+leader-skip and deferred-row are 2 already, risk-high stays 1); an open major finding the done gate accepted as it is
+is `major-accepted` (2, its line unchanged); the others — requested steps declined at the add limit, once more past a
+limit, the soft budget passed — get a `leader-large` line of their own from state.leader_calls (stage 4: a 「리뷰어가
+볼 것」-only candidate, like leader-skip). Off: no byte moves.
+
+1.2.0 D5 extension (the summary's complexity row with a `reach`, complexity.reach — only with features.disclosure on):
+new production code only the tests refer to (`test-only-code`) 2, as the large complexity increase — nothing else in
+the PR shows that a function exists for its tests; new functions and classes used in one place (`single-use`) 4 —
+common and often right (a helper named for what it does), a line for the reviewer who looks for a needless
+abstraction, not one of the five."""
+
+DISCLOSURE_KIND_KO = {
+    "fix-without-repro": "재현 없는 버그 수정", "test-deleted": "테스트 파일 삭제", "assertion-decrease": "단언 감소",
+    "skip-added": "skip·only 추가", "test-modified": "기존 테스트 수정",
+    "test-extended": "기존 테스트에 추가만", "golden-change": "골든(기준 이미지) 변경",
+    "ci-change": "CI 설정 변경", "config-change": "테스트·비교 설정 변경", "config-loosening": "검증을 느슨하게 하는 설정 변경",
+    "verification-change": "검증 경로 변경",
+    "other-role-file": "다른 단계 소유 파일 수정", "rule-doc": "규칙·지시 문서 변경", "exception-comment": "예외 표지 주석",
+    "high-risk": "위험 경로 변경", "irreversible": "되돌리기 어려운 경로 변경", "soft-cost-cap": "소프트 비용 상한 도달",
+    "design-deviation": "설계와 다른 구현", "other": "기타 예외",
+    "complexity-increase": "복잡도 증가",
+}
+"""1.2.0 D4: the reader's word for each disclosure kind (policy.disclosure.DECLARABLE)."""
+DISCLOSURE_PATHS_SHOWN = 3
+OVERLAP_KEEP = ("test-change-human", "test-change-leader", "golden-config", "irreversible", "irreversible-path-rule")
+"""1.2.0 D4 — one fact shown once. A line of these kinds says more than a disclosure line about its path (who allowed
+it and why, the comparison-config row, the irreversible category and level): it stays, takes the more important rank
+of the two (min), and the disclosure lines leave its paths out. A `verification-changed` line names a path only: the
+disclosure line carries it and that line goes. The work log's 「신고·대조」 counts every item all the same."""
+OVERLAP_DROP = ("verification-changed",)
+NOT_COMPUTED_WHY_KO = {disclosure.NO_RULE: "엔진이 대조하지 않음",
+                       disclosure.NOT_FOUND_BY_ENGINE: "엔진이 그 종류를 계산했고 해당 변경을 찾지 못함"}
+NOT_COMPUTED_WHY_BASIS_KO = {disclosure.NO_RULE: "엔진이 대조하지 않음 — 이유는 항목마다",
+                             disclosure.NOT_FOUND_BY_ENGINE: "엔진이 그 종류를 계산했고 규칙에 해당하지 않음 — 근거는 "
+                                                             "항목마다"}
+"""DC2: the line's parenthesis when its entries carry a basis (policy.disclosure.not_computed_basis) — each entry then
+says why in its own parentheses (BASIS_KO); "해당 변경을 찾지 못함" read as "nothing was removed" where a test moved."""
+NOT_COMPUTED_LINES = (
+    (disclosure.NO_RULE, "disclosure-not-computed", "신고됐지만 엔진 규칙 범주 밖인 예외"),
+    (disclosure.NOT_FOUND_BY_ENGINE, "disclosure-not-found-by-engine", "신고됐지만 엔진 계산으로는 해당하지 않는 예외"))
+"""DC1b: the `not_computed` entries by reason (policy.disclosure.not_computed_reason) → the Disclosure kind and the
+words of its line; NOT_COMPUTED_LABEL_KO the counts' words. DC1's line is the no-rule one, byte for byte."""
+NOT_COMPUTED_LABEL_KO = {disclosure.NO_RULE: "규칙 범주 밖 신고", disclosure.NOT_FOUND_BY_ENGINE: "엔진 계산상 해당 없는 신고"}
+BASIS_KO = {
+    "net-assertions": "이 파일에서 지운 단언 {removed}개 · 그중 다른 테스트 파일에 같은 줄로 더해진 것(이동) {moved}개 · 이 "
+                      "파일에 더한 단언 {added}개 → 순감소 0",
+    "new-file": "base 에 없던 새 파일 — 원래 있던 테스트가 없음",
+    "deleted-file": "파일 삭제 — 「테스트 파일 삭제」로 셈",
+    "not-deleted": "파일이 삭제되지 않음(변경: {change})",
+    "no-skip-line": "추가된 줄에 skip·only 없음",
+    "no-marker": "추가된 줄에 예외 표지 주석 없음",
+    "no-loosening-line": "검증을 느슨하게 하는 줄 없음",
+    "not-bugfix": "이슈가 버그 수정이 아님",
+    "reproduced": "재현이 통과함",
+    "under-soft-cap": "이번 회차 비용 ${spent} < 소프트 상한 ${soft}",
+    "no-item": "엔진 계산에 그 종류의 항목 없음",
+    "no-path-rule": "이 저장소 설정에 그 경로를 이 종류로 보는 규칙 없음",
+    "settings-unknown": "저장소 설정 없음",
+    "no-owner": "다른 단계의 산출물이 아님",
+    "owners-unknown": "단계별 소유를 모름",
+    "not-test-file": "테스트 파일이 아님",
+    "lines-unread": "변경 줄을 읽지 못함",
+    "not-code": "문서·규칙 문서·이슈 specs 라 줄을 읽지 않음",
+    "loosening-off": "allow-config-change 가 꺼져 계산하지 않음",
+    "not-loosening-file": "느슨함을 보는 설정 파일이 아님",
+    "path-unknown": "경로를 판정하지 못함",
+    "fact-unknown": "엔진이 그 사실(재현 여부·비용)을 모름",
+}
+"""DC2 (EV2 poc-service #274): the reader's words of a not_computed entry's basis (policy.disclosure.BASIS_RULES) —
+the rule the engine computed and its numbers, or why it did not compare. An entry without one (a report written
+before DC2) is shown as before."""
+NOT_COMPUTED_RULE_KO = {disclosure.ASSERTION_DECREASE: (
+    "단언 감소는 원래 테스트 파일마다 「지운 단언 − 다른 테스트 파일에 같은 줄로 더해진 단언(이동) > 그 파일에 더한 단언」"
+    "일 때만 해당합니다. 옮긴 단언은 원래 파일에서 지워졌어도 줄어든 것으로 세지 않고, 새 파일은 줄어들 원래 단언이 "
+    "없습니다.")}
+"""DC2: the rule of a computed kind, said once in 「신고·대조」 when an entry of that kind is not-found-by-engine — the
+line's numbers are read against it."""
+
+
+def _basis_ko(entry):
+    """DC2: the words of a not_computed entry's basis, '' without one (a report written before DC2)."""
+    b = entry.get("basis") if isinstance(entry.get("basis"), dict) else None
+    if not b or not b.get("rule"):
+        return ""
+    words = BASIS_KO.get(b["rule"])
+    try:
+        return words.format(**b) if words else str(b["rule"])
+    except (KeyError, IndexError, ValueError):
+        return str(b["rule"])
+
+
+def _not_computed_entry(entry):
+    """A not_computed entry in its line: "kind `path` (basis)" / "kind (이슈 단위 — basis)" — DC2's basis in the
+    parentheses; without one, DC1b's words."""
+    why = _basis_ko(entry)
+    if entry.get("path"):
+        return f"{entry['kind']} `{_one_line(entry['path'])}`" + (f" ({why})" if why else "")
+    return f"{entry['kind']} (이슈 단위" + (f" — {why})" if why else ")")
+
+
+def _item_rank(it):
+    if it["status"] == disclosure.UNDECLARED:
+        return DISCLOSURE_RANK["disclosure-undeclared"]
+    return DISCLOSURE_RANK["disclosure-declared-high" if it["kind"] in disclosure.HIGH_KINDS else "disclosure-declared"]
+
+
+def _disclosure_items(summ, taken=frozenset()):
+    """1.2.0 D4: the Disclosures of the disclosure summary (policy.disclosure.summary, status ok) — one per (status,
+    kind): undeclared, declared of a high kind, other declared (with the role's reason), then the declared entries of
+    a kind nothing computes, then the declared paths the change does not have. An item whose path is in `taken` (a
+    line of OVERLAP_KEEP shows it) is left out, so is an exempt one (policy.disclosure.EXEMPT_KINDS — no line: no
+    「리뷰어가 볼 것」 candidate, the 「신고·대조」 counts only). Each line names its paths (all in `paths`, the first
+    DISCLOSURE_PATHS_SHOWN in the text). Pure."""
+    groups = {}
+    for it in summ.get("items") or ():
+        if it["status"] == disclosure.EXEMPT:            # nothing to declare: the 「신고·대조」 counts only
+            continue
+        if not set(disclosure.item_paths(it)) & set(taken):
+            groups.setdefault((it["status"], it["kind"]), []).append(it)
+    why = {}
+    for d in summ.get("declared") or ():
+        why.setdefault(d["kind"], d.get("why") or "")
+    order = {k: i for i, k in enumerate(disclosure.DECLARABLE)}
+    out = []
+    for status, kind in sorted(groups, key=lambda k: (_item_rank(groups[k][0]), k[0] != disclosure.UNDECLARED,
+                                                      order.get(k[1], len(order)))):
+        rows = groups[(status, kind)]
+        shown = [it["path"] for it in rows if it["path"]]
+        what = f"{DISCLOSURE_KIND_KO.get(kind, kind)} {len(rows)}건"
+        if shown:
+            what += " — " + ", ".join(f"`{_one_line(p)}`" for p in shown[:DISCLOSURE_PATHS_SHOWN])
+            what += f" 외 {len(shown) - DISCLOSURE_PATHS_SHOWN}개" if len(shown) > DISCLOSURE_PATHS_SHOWN else ""
+        paths = tuple(p for it in rows for p in disclosure.item_paths(it))
+        if status == disclosure.UNDECLARED:
+            line = f"- 신고 없는 예외 (엔진이 변경에서 찾음): {what}"
+            k = "disclosure-undeclared"
+        else:
+            reason = f" — 역할이 밝힌 이유: {_cut(_one_line(why[kind]), NOTE_MAX)}" if why.get(kind) else ""
+            line = f"- 신고된 예외: {what}{reason}"
+            k = "disclosure-declared-high" if kind in disclosure.HIGH_KINDS else "disclosure-declared"
+        out.append(Disclosure(k, DISCLOSURE_RANK[k], line, "disclosure:items", True, paths))
+    for d in summ.get("declared") or ():
+        if d["kind"] not in disclosure.KINDS:            # nothing computes it (design-deviation, other): as declared
+            out.append(Disclosure("disclosure-declared", DISCLOSURE_RANK["disclosure-declared"],
+                                  f"- 신고된 예외: {DISCLOSURE_KIND_KO.get(d['kind'], d['kind'])} — "
+                                  f"{_cut(_one_line(d.get('what') or ''), NOTE_MAX)} — 이유: "
+                                  f"{_cut(_one_line(d.get('why') or ''), NOTE_MAX)}", "disclosure:declared"))
+    nf = summ.get("not_found") or ()
+    if nf:
+        out.append(Disclosure("disclosure-not-found", DISCLOSURE_RANK["disclosure-not-found"],
+                              f"- 신고했지만 변경에서 찾지 못한 예외 {len(nf)}건 (브랜치가 바꾼 파일에 그 경로가 없음) — "
+                              + ", ".join(f"{r['kind']} `{_one_line(r['path'])}`" for r in nf[:DISCLOSURE_PATHS_SHOWN])
+                              + (f" 외 {len(nf) - DISCLOSURE_PATHS_SHOWN}개" if len(nf) > DISCLOSURE_PATHS_SHOWN else ""),
+                              "disclosure:not_found"))
+    for reason, k, head in NOT_COMPUTED_LINES:               # DC1 / DC1b: declared, in the change, no item of the kind
+        nc = [r for r in summ.get("not_computed") or () if disclosure.not_computed_reason(r) == reason]
+        if nc:
+            why = (NOT_COMPUTED_WHY_BASIS_KO if any(r.get("basis") for r in nc) else NOT_COMPUTED_WHY_KO)[reason]
+            out.append(Disclosure(k, DISCLOSURE_RANK[k], f"- {head} {len(nc)}건 ({why}) — "
+                                  + ", ".join(_not_computed_entry(r) for r in nc[:DISCLOSURE_PATHS_SHOWN])
+                                  + (f" 외 {len(nc) - DISCLOSURE_PATHS_SHOWN}개" if len(nc) > DISCLOSURE_PATHS_SHOWN
+                                     else ""), "disclosure:not_computed"))
+    cx = summ.get("complexity")
+    if cx and cx.get("status") == "ok" and cx.get("large"):          # 1.2.0 D5
+        out.append(Disclosure("complexity-increase", DISCLOSURE_RANK["complexity-increase"],
+                              f"- 복잡도가 크게 늘었습니다 (엔진 측정, {COMPLEXITY_BASIS_KO[cx['basis']]} 대비): "
+                              + ", ".join(_complexity_metric(cx, m) for m in cx["over"])
+                              + " — 더 단순하게 쓸 수 있는지 봐 주세요", "disclosure:complexity"))
+    rc = (cx or {}).get("reach") if (cx or {}).get("status") == "ok" else None
+    if rc and rc.get("status") == "ok":                                # 1.2.0 D5 extension
+        for key, kind, text, ask in (
+                ("test_only", "test-only-code", "테스트에서만 쓰는 새 제품 코드", "테스트를 위해서만 있는 코드인지 봐 주세요"),
+                ("single", "single-use", "한 곳에서만 쓰는 새 함수·클래스", "따로 둘 이유가 있는지 봐 주세요")):
+            rows, n = rc[key], rc[f"{key}_count"]
+            if not rows:
+                continue
+            out.append(Disclosure(kind, DISCLOSURE_RANK[kind],
+                                  f"- {text} {n}개 (엔진 근사): " + ", ".join(_reach_name(r) for r in rows[:REACH_NAMES_SHOWN])
+                                  + (f" 외 {n - REACH_NAMES_SHOWN}개" if n > REACH_NAMES_SHOWN else "") + f" — {ask}",
+                                  "disclosure:complexity", True, tuple(dict.fromkeys(r["path"] for r in rows))))
+    return out
+
+
+REACH_NAMES_SHOWN = 3
+"""1.2.0 D5 extension: the names one reach line shows (the count says how many there are)."""
+
+
+def _reach_name(r):
+    return f"`{_one_line(r['name'])}` (`{_one_line(r['path'])}:{r['line']}`)"
+
+
+def _reach_line(rc):
+    """1.2.0 D5 extension: the 「신고·대조」 line of the complexity row's `reach`."""
+    if rc.get("status") != "ok":
+        return f"- 새 함수·클래스 쓰임: 찾지 못함 — {_one_line(rc.get('error') or '')}"
+    langs = "·".join(REACH_LANGS_KO.get(x, x) for x in rc["langs"])
+    return (f"- 새 함수·클래스 쓰임 (엔진 근사, {langs}): 찾아본 이름 {rc['names']}"
+            + (" (앞의 것만 — 더 있음)" if rc["truncated"] else "")
+            + f" · 한 곳에서만 {rc['single_count']} · 테스트에서만 {rc['test_only_count']}"
+            + (f" · 프레임워크 표지·생성자 등 뺀 것 {rc['skipped']}" if rc["skipped"] else "")
+            + (f" · 다른 언어 파일 {rc['unknown']}개는 판단하지 않음" if rc["unknown"] else ""))
+
+
+REACH_LANGS_KO = {"dart": "Dart", "ts": "TS/JS", "python": "Python"}
+
+
+COMPLEXITY_METRIC_KO = {"deep_per_100": ("깊은 줄", "/100줄"), "max_depth": ("최대 중첩", ""),
+                        "function_len_max": ("가장 긴 새 함수", "줄"), "dup_lines": ("중복 줄", "")}
+"""1.2.0 D5: the reader's words for complexity.METRICS (label, unit)."""
+COMPLEXITY_BASIS_KO = {"baseline": "이 저장소 기준값", "absolute": "기준값이 없어 절대값"}
+
+
+def _complexity_metric(cx, name):
+    label, unit = COMPLEXITY_METRIC_KO.get(name, (name, ""))
+    value = cx["metrics"].get(name)
+    shown = "—" if value is None else f"{value:g}{unit}"
+    return f"{label} {shown} (선 {cx['lines'][name]:g})"
+
+
+def _complexity_line(cx):
+    """1.2.0 D5: the 「신고·대조」 line of the summary's complexity row."""
+    if cx.get("status") != "ok":
+        return f"- 복잡도: 재지 못함 — {_one_line(cx.get('error') or '')}"
+    verdict = (f"선을 넘은 지표 {len(cx['over'])}개 — "
+               + ("크게 늘었음" if cx["large"] else "크게 늘지 않음") + f" ({cx['min_over']}개 이상이면 크게)")
+    return (f"- 복잡도 (제품 코드 + {cx['prod_added']}줄, {COMPLEXITY_BASIS_KO[cx['basis']]}): "
+            + " · ".join(_complexity_metric(cx, m) for m in cx["metrics"]) + f" — {verdict}")
+
+
+def _merge_overlap(out, summ):
+    """1.2.0 D4 — OVERLAP_KEEP / OVERLAP_DROP: the S6 list `out` with the disclosure summary's paths shown once →
+    (out rewritten, the paths its kept lines took)."""
+    ranks, named = {}, set()
+    for it in summ.get("items") or ():
+        for p in disclosure.item_paths(it):
+            named.add(p)
+            if it["status"] != disclosure.EXEMPT:      # an exempt item has no line: it raises no rank
+                ranks[p] = min(ranks.get(p, _item_rank(it)), _item_rank(it))
+    kept, taken = [], set()
+    for d in out:
+        hit = [p for p in d.paths if p in named]
+        if hit and d.kind in OVERLAP_DROP:
+            continue
+        if hit and d.kind in OVERLAP_KEEP:
+            taken.update(hit)
+            d = d._replace(rank=min([d.rank] + [ranks[p] for p in hit if p in ranks]))
+        kept.append(d)
+    return kept, taken
+
+
+def _disclosures(proc, state, facts_by_step, results_by_step, cfg, analysis, an, changed, verification, golden,
+                 s3, s4, stage4, summ=None, findings=None, notes=None):
+    """1.2.0 S6: every Disclosure of the PR in the order 「가정과 검토할 결정」 lists them (then, from stage 4, the
+    「리뷰어가 볼 것」-only candidates). The one place a disclosure device writes its line; build renders the listed
+    ones as the section, _review_top picks from all of them. 1.2.0 D4: `summ` (the disclosure summary, status ok) adds
+    its lines right after the assumptions, the overlap merged (_merge_overlap). 1.2.0 L8: `findings` (stage 3+: the
+    done-gate input's open findings O1…On) — each major line ends with the leader's disposition of its open finding,
+    and an earlier attempt's open finding (superseded — the latest attempt does not report it) gets a line of its own
+    after its step's; None keeps the lines byte for byte. 1.2.0 L10: with `summ` given (features.disclosure on) the
+    leader decisions of large effect rank 2 (DISCLOSURE_RANK's text) — `notes` = build's leader["notes"]. Pure."""
+    out = []
+
+    def add(kind, line, source, listed=True, paths=()):
+        out.append(Disclosure(kind, DISCLOSURE_RANK[kind], line, source, listed, tuple(paths)))
+
+    for a in an.get("assumptions") or []:
+        add("assumption", f"- 가정: {_one_line(a)}", "analysis")
+    lead = len(out)
+    opened = [o for o in findings or () if isinstance(o, dict)]
+    answers = _finding_answers(proc, results_by_step) if findings is not None else {}
+    made = _finding_made((s3 or {}).get("followups"))
+
+    def disposed(o):
+        return " — " + finding_disposition_text(answers.get(o.get("id")), made.get(o.get("id"))) if o else ""
+
+    def major(o):            # 1.2.0 L10: an open major the done gate accepted as it is is a large leader decision
+        accepted = (summ is not None and o is not None
+                    and (answers.get(o.get("id")) or {}).get("disposition") == codes.FindingDisposition.ACCEPT.value)
+        return "major-accepted" if accepted else "major-finding"
+
+    for st in proc.steps:
+        res = _latest(results_by_step.get(st.id))
+        for o in [o for o in opened if o.get("step") == st.id and o.get("superseded")]:
+            where = (o.get("file") or "?") + (f":{o['line']}" if o.get("line") is not None else "")
+            add(major(o), f"- {o.get('severity')} 지적 ({st.id} 시도 {o.get('attempt')} — 뒤 시도에서 다시 나오지 "
+                                 f"않음): `{where}` — {_one_line(o.get('text', ''))}{disposed(o)}", f"results:{st.id}")
+        for fd in (res or {}).get("findings") or []:
+            if fd.get("severity") == codes.Severity.MAJOR.value:
+                where = fd.get("file") or "?"
+                if fd.get("line") is not None:
+                    where += f":{fd['line']}"
+                o = next((o for o in opened if o.get("step") == st.id and not o.get("superseded")
+                          and o.get("file") == str(fd.get("file") or "") and o.get("line") == fd.get("line")
+                          and _one_line(fd.get("text", "")).startswith(_one_line(o.get("text", ""))[:200])), None)
+                add(major(o), f"- major 지적 ({st.id}): `{where}` — {_one_line(fd.get('text', ''))}"
+                    + (disposed(o) if findings is not None else ""), f"results:{st.id}")
+    for p in verification:
+        add("verification-changed", f"- 바뀐 검증 경로: `{p}`", "facts:changed_files", paths=(p,))
+    if stage4 is not None and an.get("risk") == codes.Risk.HIGH.value:
+        # 1.1.6 (F1): from stage 4 the leader plans a high risk outside codes.HUMAN_RISK_KINDS — the PR names it
+        kinds = acparse.machine_field(analysis, "risk_kinds") if isinstance(analysis, str) else an.get("risk_kinds")
+        add("risk-high", "- 위험 high: " + (", ".join(f"`{k}`" for k in kinds) if kinds else "종류 미기재")
+            + " — 분석이 높은 위험으로 표시한 변경입니다. 이 부분을 검토해 주세요.", "analysis")
+    grants = {g.get("path"): g for g in s4.get("test_change_grants") or () if isinstance(g, dict)}
+    for p in s4.get("allowed_test_changes") or ():              # H21 (E9-2)
+        here = "이 PR에서 바뀌었습니다" if p in changed else "이 PR에서 바뀌지 않았습니다"
+        g = grants.get(p)
+        if g is None:
+            add("test-change-human", f"- 사람이 허용한 기존 테스트 수정(내용만): `{_one_line(p)}` — {here}",
+                "stage4:allowed_test_changes", paths=(p,))
+            continue
+        # 1.1.3 (jli #274): the leader's allowance, with what the engine checked
+        basis = ("이동 — 지운 단언이 모두 다른 테스트 파일에 있음(엔진이 커밋 게이트 규칙으로 확인)"
+                 if g.get("basis") == codes.TestChangeBasis.MOVED.value
+                 else f"Issue 요구 — 수용 기준 #{g.get('ac')} (엔진은 기준 번호만 확인, 뜻은 리더 판단)")
+        add("test-change-leader", f"- 리더가 허용한 기존 테스트 단언 삭제: `{_one_line(p)}` — 근거: {basis}; 사유: "
+                                  f"{_one_line(g.get('reason') or '')} — {here}", "stage4:test_change_grants",
+            paths=(p,))
+    for st in proc.steps:
+        if st.kind != codes.StepKind.RUN.value:
+            continue
+        for f in _as_list(facts_by_step.get(st.id)):
+            run = f.get("run") or {}
+            rr = run.get("rerun")
+            if rr and _red(run) and not _red(rr):
+                if run.get("head_flaky") is True:        # 1.1.6 (F6): passed like an evidence run (K8-2)
+                    add("flaky", f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 실패 뒤 같은 트리 재실행에서 "
+                                 f"통과해 통과로 판정했습니다(K8-2와 같은 규칙). 첫 실행 로그 "
+                                 f"`{_one_line(run.get('log_file') or '?')}` — 이 Issue가 바꾼 테스트의 실패라면 확인해 주세요",
+                        f"facts:{st.id}")
+                else:
+                    add("flaky", f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 실패 뒤 같은 트리 재실행에서 "
+                                 "통과했습니다. 판정은 실패 그대로입니다(I8)", f"facts:{st.id}")
+            elif run.get("head_flaky") is True:          # VW4 O1
+                first = run.get("head") or {}
+                add("flaky", f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 판정 트리 `test`가 "
+                             f"{_exit(first)}로 통과하지 못한 뒤 같은 트리 재실행에서 통과해 통과로 판정했습니다"
+                             f"(K8-2와 같은 규칙). 첫 실행 로그 `{_one_line(first.get('log_file') or '?')}` — 그 실패가 "
+                             "안전망 테스트 자신의 것이면 그 테스트가 흔들립니다", f"facts:{st.id}")
+    for st in proc.steps:
+        for f in _as_list(facts_by_step.get(st.id)):
+            for d in ((f.get("session") or {}).get("permission_denials") or []):
+                if d.get("tool_name") in DENIED_WRITE_TOOLS:
+                    path = (d.get("tool_input") or {}).get("file_path") or (d.get("tool_input") or {}).get("path") or "?"
+                    add("denied-write", f"- 거절된 쓰기 ({st.id} 시도 {f.get('attempt')}): {d['tool_name']} `{path}`",
+                        f"facts:{st.id}")
+    for g in golden:
+        if g.get("row") == codes.GoldenRow.CONFIG.value:     # [P2] E33: a comparison-config change is a decision
+            add("golden-config", f"- 비교 설정 변경 (C): `{_one_line(g.get('path') or '?')}` — 완화인지는 "
+                                 "`test-change-review`가 봅니다", "facts:golden", paths=[g["path"]] if g.get("path") else ())
+    if s3 is not None and isinstance(state.get("irreversible"), dict):
+        for line, path in _irreversible_rows(state):            # stage 3 (E22–E24): the engine's detection
+            add("irreversible-lowered" if line.startswith(LOWERED_PREFIX) else "irreversible", line,
+                "state:irreversible", paths=[path] if path else ())
+    else:
+        for rule in cfg.path_rules(codes.PathRuleKind.IRREVERSIBLE.value):
+            hits = [p for p in changed if globs.match_any(rule["globs"], p) is not None]
+            level = rule.get("level") or codes.IrreversibleLevel.NOTIFY.value
+            for p in hits:
+                add("irreversible-path-rule", f"- 머지 뒤 되돌리기 어려운 변경 ({rule['category']}, {level}): `{p}`",
+                    "config:path_rules", paths=(p,))
+    if s3 is not None:
+        for row in s3.get("followups") or ():
+            if (isinstance(row, dict) and row.get("kind") == SECURITY_KIND and row.get("number")
+                    and not row.get("dry_run") and not row.get("private_path")):
+                add("security-followup", f"- 보안 후속 이슈 #{row['number']} — 내용은 이슈에서",     # E21 (private)
+                    "stage3:followups")
+    if stage4 is None:
+        return _with_summary(out, lead, summ)
+    # stage 4 (1.1.6): the 「리뷰어가 볼 것」 candidates whose own section is elsewhere
+    for r in [x for x in state.get("deferred_rows") or () if isinstance(x, dict)]:
+        add("deferred-row", f"- 리더가 미룬 요구 {r.get('row')}: {_one_line(r.get('text') or '')} — 후속 이슈로 분리",
+            "state:deferred_rows", listed=False)
+    for s in state.get("steps") or ():
+        if s.get("status") == codes.StepStatus.SKIPPED.value and s.get("reason") == codes.LEADER_SKIP_REASON:
+            add("leader-skip", f"- 리더가 건너뛴 단계: `{s.get('id')}` ({s.get('detail') or '이유 코드 없음'})",
+                "state:steps", listed=False)
+    back = {p.get("step") for p in (state.get("stage_select") or {}).get("put_back") or () if not p.get("behind")}
+    for d in (state.get("stage_select") or {}).get("dropped") or ():          # 1.2.0 L6: the leader's plan.drop
+        if d.get("by") == STAGE_SELECT_BY_LEADER and d.get("step") not in back:
+            add("leader-skip", f"- 리더가 뺀 단계: `{d['step']}` — {_cut(_one_line(d.get('why') or '이유 없음'), NOTE_MAX)}",
+                "state:stage_select", listed=False)
+    if summ is not None:                                          # 1.2.0 L10
+        for line in _large_decision_lines(state, notes):
+            add("leader-large", line, "state:leader_calls", listed=False)
+    for d in [x for x in state.get("dismissed") or () if isinstance(x, dict)]:
+        add("dismissed", f"- 사람이 기각한 리뷰 지적: `{d.get('step')}` 시도 {d.get('attempt')} — "
+                         f"{_one_line(d.get('reason') or '')}", "state:dismissed", listed=False)
+    return _with_summary(out, lead, summ)
+
+
+LARGE_KIND_KO = {"step-skipped": "단계 제외", "steps-declined": "요청 단계 거절(추가 상한)",
+                 "past-limit": "상한 뒤 한 번 더", "split": "쪼개기", "soft-budget-continue": "소프트 예산을 넘어 계속",
+                 "risk-accepted": "3등급 아닌 위험 수용", "major-accepted": "열린 major 수용"}
+"""1.2.0 L10: the reader's words for each policy.judgment large kind."""
+
+
+def _large_decision_lines(state, notes):
+    """1.2.0 L10: one line per answered leader call of a large kind no other line names (judgment.large_shown_by)."""
+    lines = []
+    for c in state.get("leader_calls") or ():
+        if not isinstance(c, dict) or c.get("answer") is None:
+            continue
+        kind = judgment.large(c.get("situation"), c.get("answer"))
+        if kind is None or judgment.large_shown_by(kind) is not None:
+            continue
+        what = f"`{c['situation']}` → `{c['answer']}`" + (f" `{c['step']}`" if c.get("step") else "")
+        note = _first_line((notes or {}).get(leader_note_key(c)))
+        lines.append(f"- 리더 판단 ({LARGE_KIND_KO.get(kind, kind)}): {what} · 이유 `{c.get('reason') or '?'}`"
+                     + (f" — {note}" if note else ""))
+    return lines
+
+
+def _with_summary(out, lead, summ):
+    """1.2.0 D4: `out` as it is without an ok disclosure summary; with one, the overlap merged and the disclosure
+    lines placed after the first `lead` lines (the assumptions)."""
+    if not summ or summ.get("status") != "ok":
+        return out
+    out, taken = _merge_overlap(out, summ)
+    return out[:lead] + _disclosure_items(summ, taken) + out[lead:]
+
+
 def work_log(procedure, state, facts_by_step, results_by_step, config, qa_checklist, analysis, **kw):
     """1.1.6 (human decision 12-01, "PR 본문 / 작업 일지 분리"): the WORK LOG of a stage-4 Issue — the text of the one
     PR comment the engine owns and edits every round (github.upsert_work_log adds its marker): the full 「가정과 검토할
@@ -880,7 +1435,7 @@ def work_log(procedure, state, facts_by_step, results_by_step, config, qa_checkl
 
 
 def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist, analysis,
-          leader=None, public_repo=None, stage3=None, stage4=None, _part="body"):
+          leader=None, public_repo=None, stage3=None, stage4=None, disclosure_summary=None, _part="body"):
     """Return the PR body text (pure).
 
     procedure        the parsed procedure (or its dict)
@@ -893,7 +1448,8 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     leader           stage 2, optional dict: "discoveries" = the `done_gate.discoveries` list of the
                      done-gate call's in/leader-input.json (engine-numbered D1…Dn), "notes" =
                      {leader_note_key(entry) = "<kind>:<situation>:<k>": the leader note of that
-                     state.leader_calls entry}. Both optional.
+                     state.leader_calls entry}. Both optional. 1.2.0 L8 (stage 3+): "open_findings" = the
+                     call's `done_gate.open_findings` (O1…On) — each major line shows the leader's disposition.
     public_repo      False only when the repository is known private (D27); None / True = security
                      discoveries stay out of the stage-2 body.
     stage3           stage 3 only (V8, V16), optional dict — None keeps the stage-2 body byte for byte:
@@ -907,6 +1463,12 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                      human"), 1.1.3 "test_change_grants" = [{path, basis, ac, reason}] of the paths the LEADER allowed
                      (testchange.leader_grants; optional — such a path is shown with its basis), "mutations" = the HEAD's mutation-record dict or None (VB9); 1.1.0 E4: "epic" = the
                      parent Issue of a child the epic supervisor started (state.epic), or None.
+    disclosure_summary  1.2.0 D4, stage 3+ with features.disclosure on: policy.disclosure.summary of the branch's
+                     report — None keeps the body (and the work log) byte for byte. Given: its lines join
+                     「가정과 검토할 결정」 (_disclosures; the overlap merged) and so 「리뷰어가 볼 것」, and the
+                     「신고·대조」 section (counts by kind) follows it — the work log's fold from stage 4.
+                     1.2.0 R8b: stage4["methods"] = leader.method_rows (features.methods on) → the work log's
+                     「방법」 fold after 「모델·effort」; absent (off) — the work log of before.
     Raises PrBodyError (fail-closed). The closing line is added by github.create_pr / update_pr.
     """
     leader = leader or {}
@@ -974,83 +1536,16 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     rmap += [f"| {_cell(req)} | {_ac_refs(ids)} |" for req, ids in an["requirement_map"]]
     add(P_MAP, _section("이슈 요구 ↔ AC 대응표", rmap))
 
-    # 2. assumptions and decisions to review
-    review = []
-    for a in an.get("assumptions") or []:
-        review.append(f"- 가정: {_one_line(a)}")
-    for st in proc.steps:
-        res = _latest(results_by_step.get(st.id))
-        for fd in (res or {}).get("findings") or []:
-            if fd.get("severity") == codes.Severity.MAJOR.value:
-                where = fd.get("file") or "?"
-                if fd.get("line") is not None:
-                    where += f":{fd['line']}"
-                review.append(f"- major 지적 ({st.id}): `{where}` — {_one_line(fd.get('text', ''))}")
+    # 2. assumptions and decisions to review — 1.2.0 S6: one list (_disclosures), rendered here and by _review_top
     verification = [p for p in changed if cfg.matches(codes.PathRuleKind.VERIFICATION.value, p)]
-    for p in verification:
-        review.append(f"- 바뀐 검증 경로: `{p}`")
-    if stage4 is not None and an.get("risk") == codes.Risk.HIGH.value:
-        # 1.1.6 (F1): from stage 4 the leader plans a high risk outside codes.HUMAN_RISK_KINDS — the PR names it
-        kinds = acparse.machine_field(analysis, "risk_kinds") if isinstance(analysis, str) else an.get("risk_kinds")
-        review.append("- 위험 high: " + (", ".join(f"`{k}`" for k in kinds) if kinds else "종류 미기재")
-                      + " — 분석이 높은 위험으로 표시한 변경입니다. 이 부분을 검토해 주세요.")
-    grants = {g.get("path"): g for g in s4.get("test_change_grants") or () if isinstance(g, dict)}
-    for p in s4.get("allowed_test_changes") or ():              # H21 (E9-2)
-        here = "이 PR에서 바뀌었습니다" if p in changed else "이 PR에서 바뀌지 않았습니다"
-        g = grants.get(p)
-        if g is None:
-            review.append(f"- 사람이 허용한 기존 테스트 수정(내용만): `{_one_line(p)}` — {here}")
-            continue
-        # 1.1.3 (jli #274): the leader's allowance, with what the engine checked
-        basis = ("이동 — 지운 단언이 모두 다른 테스트 파일에 있음(엔진이 커밋 게이트 규칙으로 확인)"
-                 if g.get("basis") == codes.TestChangeBasis.MOVED.value
-                 else f"Issue 요구 — 수용 기준 #{g.get('ac')} (엔진은 기준 번호만 확인, 뜻은 리더 판단)")
-        review.append(f"- 리더가 허용한 기존 테스트 단언 삭제: `{_one_line(p)}` — 근거: {basis}; 사유: "
-                      f"{_one_line(g.get('reason') or '')} — {here}")
-    for st in proc.steps:
-        if st.kind != codes.StepKind.RUN.value:
-            continue
-        for f in _as_list(facts_by_step.get(st.id)):
-            run = f.get("run") or {}
-            rr = run.get("rerun")
-            if rr and _red(run) and not _red(rr):
-                if run.get("head_flaky") is True:        # 1.1.6 (F6): passed like an evidence run (K8-2)
-                    review.append(f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 실패 뒤 같은 트리 재실행에서 "
-                                  f"통과해 통과로 판정했습니다(K8-2와 같은 규칙). 첫 실행 로그 "
-                                  f"`{_one_line(run.get('log_file') or '?')}` — 이 Issue가 바꾼 테스트의 실패라면 확인해 주세요")
-                else:
-                    review.append(f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 실패 뒤 같은 트리 재실행에서 "
-                                  "통과했습니다. 판정은 실패 그대로입니다(I8)")
-            elif run.get("head_flaky") is True:          # VW4 O1
-                first = run.get("head") or {}
-                review.append(f"- 불안정(flaky) 표시: `{st.id}` 시도 {f.get('attempt')} — 판정 트리 `test`가 "
-                              f"{_exit(first)}로 통과하지 못한 뒤 같은 트리 재실행에서 통과해 통과로 판정했습니다"
-                              f"(K8-2와 같은 규칙). 첫 실행 로그 `{_one_line(first.get('log_file') or '?')}` — 그 실패가 "
-                              "안전망 테스트 자신의 것이면 그 테스트가 흔들립니다")
-    for st in proc.steps:
-        for f in _as_list(facts_by_step.get(st.id)):
-            for d in ((f.get("session") or {}).get("permission_denials") or []):
-                if d.get("tool_name") in DENIED_WRITE_TOOLS:
-                    path = (d.get("tool_input") or {}).get("file_path") or (d.get("tool_input") or {}).get("path") or "?"
-                    review.append(f"- 거절된 쓰기 ({st.id} 시도 {f.get('attempt')}): {d['tool_name']} `{path}`")
     golden = _golden_rows(proc, facts_by_step, state) if s3 is not None else []
-    for g in golden:
-        if g.get("row") == codes.GoldenRow.CONFIG.value:     # [P2] E33: a comparison-config change is a decision
-            review.append(f"- 비교 설정 변경 (C): `{_one_line(g.get('path') or '?')}` — 완화인지는 `test-change-review`가 봅니다")
-    if s3 is not None and isinstance(state.get("irreversible"), dict):
-        review += _irreversible_lines(state)                    # stage 3 (E22–E24): the engine's detection
-    else:
-        for rule in cfg.path_rules(codes.PathRuleKind.IRREVERSIBLE.value):
-            hits = [p for p in changed if globs.match_any(rule["globs"], p) is not None]
-            level = rule.get("level") or codes.IrreversibleLevel.NOTIFY.value
-            for p in hits:
-                review.append(f"- 머지 뒤 되돌리기 어려운 변경 ({rule['category']}, {level}): `{p}`")
-    if s3 is not None:
-        for row in s3.get("followups") or ():
-            if (isinstance(row, dict) and row.get("kind") == SECURITY_KIND and row.get("number")
-                    and not row.get("dry_run") and not row.get("private_path")):
-                review.append(f"- 보안 후속 이슈 #{row['number']} — 내용은 이슈에서")      # E21 (private repository)
+    items = _disclosures(proc, state, facts_by_step, results_by_step, cfg, analysis, an, changed, verification,
+                         golden, s3, s4, stage4, disclosure_summary,
+                         leader.get("open_findings") if s3 is not None and has_gate else None, leader.get("notes"))
+    review = [d.line for d in items if d.listed]
     add(P_REVIEW, _section("가정과 검토할 결정", review))
+    if disclosure_summary is not None:           # 1.2.0 D4: the comparison by counts (B2)
+        add(P_DISCLOSURE, _section(DISCLOSURE_TITLE, _disclosure_section(disclosure_summary)))
 
     # 3. verification scope (facts only)
     status = {s["id"]: s for s in (state.get("steps") or [])}
@@ -1118,7 +1613,11 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     # 9. stage 3 (V8, V16): appended after the stage-2 sections
     if s3 is not None:
         lines = _followup_lines(index if numbered else [], disp, s3.get("followups"), bool(s3.get("dry_run")),
-                                is_private=s3.get("is_private"), deferred=len(state.get("deferred_rows") or []))
+                                is_private=s3.get("is_private"), deferred=len(state.get("deferred_rows") or []),
+                                splits=len(state.get("limit_splits") or []),
+                                findings=sum(1 for x in _finding_answers(proc, results_by_step).values()
+                                             if x.get("disposition") == codes.FindingDisposition.FOLLOWUP.value
+                                             and isinstance(leader.get("open_findings"), list)))
         if lines:
             add(P_FOLLOWUPS, _section("분리한 후속 이슈", lines))
         dismissed = [d for d in state.get("dismissed") or [] if isinstance(d, dict)]
@@ -1157,10 +1656,14 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
         res = _done_gate_answer(proc, results_by_step)
         labels = {P_AC: f"{len(an['acs'])}개", P_LOCAL: f"{len(local)}개", P_DECISIONS: f"{len(decisions)}건",
                   P_VERDICTS: _verdict_counts(res), P_WARNINGS: f"측정용 사실 경고 {warn}건"}
+        if disclosure_summary is not None:
+            labels[P_DISCLOSURE] = _disclosure_label(disclosure_summary)
         if _part == "log":
-            return "\n".join(_work_log_layout(parts, labels, _history_lines(proc, state, facts_by_step))) + "\n"
+            return "\n".join(_work_log_layout(parts, labels, _history_lines(proc, state, facts_by_step),
+                                              _model_lines(proc, facts_by_step),
+                                              _method_lines(s4.get("methods")))) + "\n"
         out += _stage4_body(parts, _summary_lines(res, an, changed, verification, proc, state, facts_by_step),
-                            _review_top(review, state, an), _ac_line(res, an))
+                            _review_top(items), _ac_line(res, an))
     return "\n".join(out) + "\n"
 
 
@@ -1171,6 +1674,8 @@ P_AC, P_DEFERRED, P_MAP, P_REVIEW, P_SCOPE, P_LOCAL, P_CHECKLIST = (
 P_FOUND, P_INCLUDED, P_VERDICTS, P_DECISIONS, P_FOLLOWUPS, P_DISMISSED = (
     "found", "included", "verdicts", "decisions", "followups", "dismissed")
 P_GOLDEN, P_MUTATIONS, P_REPRO, P_CANDIDATE, P_WARNINGS = ("golden", "mutations", "repro", "candidate", "warnings")
+P_DISCLOSURE = "disclosure"                              # 1.2.0 D4: 「신고·대조」 (features.disclosure on)
+DISCLOSURE_TITLE = "신고·대조"
 P_HUMAN = "human-work"                                   # 1.0.4: the irreversible work a person does after the merge
 P_OUTSIDE = "outside-checks"                             # 1.0.4 (D1): the checks a person runs outside the engine
 CHECKLIST_HEADING = "**Manual Test Checklist**"
@@ -1184,13 +1689,14 @@ decisions to review, deferred requirements, the
 out-of-scope findings, the follow-up Issues split off from them (Q11, 2026-11-28: the engine files every recommended
 follow-up without asking, so the numbers it made — and the existing Issues it commented on — are read, not folded)
 and the out-of-scope fixes this PR carries."""
-STAGE4_FOLDS = (P_AC, P_VERDICTS, P_MAP, P_SCOPE, P_REPRO, P_MUTATIONS, P_GOLDEN, P_LOCAL, P_DECISIONS,
-                P_DISMISSED, P_CANDIDATE, P_WARNINGS)
+STAGE4_FOLDS = (P_AC, P_VERDICTS, P_MAP, P_SCOPE, P_DISCLOSURE, P_REPRO, P_MUTATIONS, P_GOLDEN, P_LOCAL,
+                P_DECISIONS, P_DISMISSED, P_CANDIDATE, P_WARNINGS)
 """Each one `<details>`, in this order. A part in neither list is folded at the end (never dropped)."""
 FOLD_TITLES = {P_AC: "인수 기준 (AC)", P_VERDICTS: "인수 기준 판정 (리더)", P_MAP: "이슈 요구 ↔ AC 대응표",
                P_SCOPE: "검증 범위", P_REPRO: "재현 증거 (버그)", P_MUTATIONS: "뮤테이션 실행", P_GOLDEN: "시각 변경",
                P_LOCAL: "로컬에서 확인하지 않은 항목", P_DECISIONS: "리더 결정",
-               P_DISMISSED: "사람이 기각한 지적", P_CANDIDATE: "새 템플릿 후보", P_WARNINGS: "엔진 기록"}
+               P_DISMISSED: "사람이 기각한 지적", P_CANDIDATE: "새 템플릿 후보", P_WARNINGS: "엔진 기록",
+               P_DISCLOSURE: DISCLOSURE_TITLE}
 SUMMARY_LINE_MAX = 300
 
 
@@ -1228,6 +1734,77 @@ def _summary_lines(res, an, changed, verification, proc, state, facts_by_step):
             f"- 실행 단계 {len(runs) - skipped}개 통과, 건너뜀 {skipped}개" + (f" (최종 HEAD `{head}`)" if head else "")]
 
 
+def _disclosure_label(summ):
+    c = summ.get("counts")
+    if summ.get("status") != "ok" or not c:
+        return "대조 결과 없음"
+    return (f"신고됨 {c['declared']} · 미신고 {c['undeclared']} · 신고했지만 없음 {c['not_found']}"
+            + (f" · 신고 불필요 {c['exempt']}" if c.get("exempt") else "")
+            + "".join(f" · {NOT_COMPUTED_LABEL_KO[r]} {n}" for r, n in _not_computed_counts(summ).items()))
+
+
+def _not_computed_counts(summ):
+    """DC1b: {reason: count} of the summary's not_computed (none: {}) — its counts.not_computed is their sum."""
+    return disclosure.not_computed_counts(summ.get("not_computed") or ())
+
+
+def _disclosure_section(summ):
+    """1.2.0 D4: 「신고·대조」 — the comparison of the developer's declared exceptions with the branch's change, by
+    counts (1.2.0 방향 B2: 범위를 건수로): the totals, one row per kind; the items themselves are lines of
+    「가정과 검토할 결정」."""
+    who = f"`{summ.get('step')}`" + (f" 시도 {summ['attempt']}" if summ.get("attempt") else "")
+    if summ.get("status") != "ok":
+        why = {"missing": "보고 없음", "unreadable": "보고를 읽지 못함", "failed": "엔진이 계산하지 못함"}
+        return [f"- 대조 결과 없음 — {why.get(summ.get('status'), summ.get('status'))} ({who})"
+                + (f": {_one_line(summ['error'])}" if summ.get("error") else "")]
+    c = summ["counts"]
+    lines = [f"엔진이 브랜치 변경(merge-base..`{summ['head'][:12]}`, {who}의 보고)에서 찾은 신고 대상과 역할이 신고한 "
+             "예외를 맞춰 본 건수입니다. 항목은 「가정과 검토할 결정」에 있습니다.", "",
+             f"- 신고됨 {c['declared']} · 미신고 {c['undeclared']} · 신고했지만 변경에 없음 {c['not_found']} "
+             + (f"· 신고 불필요 {c['exempt']} " if c.get("exempt") else "")
+             + "".join(f"· {NOT_COMPUTED_LABEL_KO[r]} {n} " for r, n in _not_computed_counts(summ).items())
+             + f"(항목 {c['items']}, 바뀐 파일 {summ['files']})"]
+    if summ.get("kinds"):
+        lines += ["", "| 종류 | 항목 | 신고됨 | 미신고 |", "|---|---|---|---|"]
+        lines += [f"| {DISCLOSURE_KIND_KO.get(k['kind'], k['kind'])} (`{k['kind']}`) | {k['items']} | {k['declared']} | "
+                  f"{k['undeclared']} |" for k in summ["kinds"]]
+    if c.get("exempt"):
+        lines.append("- 신고 불필요: 기존 테스트 파일에 줄을 더하기만 한 변경(지운 줄 0 — 단언도 줄지 않음)은 검증을 "
+                     "약하게 하지 않아 건수만 셉니다.")
+    nc = _not_computed_counts(summ)
+    if nc.get(disclosure.NO_RULE):                                     # DC1
+        lines.append("- 규칙 범주 밖 신고: 역할이 신고했고 변경에도 있지만, 이 저장소 설정에 그 종류를 계산할 규칙이 없는 "
+                     "경로(또는 엔진이 계산하지 않은 이슈 단위 종류)입니다. 엔진은 대조하지 않았고 신고는 그대로 둡니다.")
+    found = [e for e in summ.get("not_computed") or ()
+             if disclosure.not_computed_reason(e) == disclosure.NOT_FOUND_BY_ENGINE]
+    if found and any(e.get("basis") for e in found):                   # DC2: each entry says what the engine saw
+        lines.append("- 엔진 계산상 해당 없는 신고: 역할이 신고했고 변경에도 있지만, 엔진이 그 경로(또는 이슈)에서 그 "
+                     "종류를 계산해 규칙에 해당하는 변경을 찾지 못했습니다. 엔진이 센 수와 근거는 「가정과 검토할 결정」의 "
+                     "항목마다 괄호에 있습니다. 신고는 그대로 둡니다.")
+        for kind in dict.fromkeys(e["kind"] for e in found):
+            if kind in NOT_COMPUTED_RULE_KO:
+                lines.append(f"  - {NOT_COMPUTED_RULE_KO[kind]}")
+    elif found:                                                        # DC1b
+        lines.append("- 엔진 계산상 해당 없는 신고: 역할이 신고했고 변경에도 있지만, 엔진이 그 경로(또는 이슈)에서 그 "
+                     "종류를 계산해 해당하는 변경을 찾지 못했습니다(예: 단언 수를 셌고 줄지 않음). 신고는 그대로 둡니다.")
+    other = {}
+    for d in summ.get("declared") or ():
+        if d["kind"] not in disclosure.KINDS:
+            other[d["kind"]] = other.get(d["kind"], 0) + 1
+    if other:
+        lines += ["", "- 엔진이 계산하지 않는 종류의 신고: "
+                  + ", ".join(f"{DISCLOSURE_KIND_KO.get(k, k)} {n}" for k, n in sorted(other.items()))]
+    if summ.get("unknown"):
+        lines.append("- 판단하지 못한 것: " + ", ".join(f"`{_one_line(u)}`" for u in summ["unknown"]))
+    if summ.get("complexity"):                                         # 1.2.0 D5
+        lines.append(_complexity_line(summ["complexity"]))
+        if summ["complexity"].get("reach"):                            # 1.2.0 D5 extension
+            lines.append(_reach_line(summ["complexity"]["reach"]))
+    if summ.get("truncated"):
+        lines.append(f"- 항목이 많아 앞의 {disclosure.SUMMARY_ITEMS_MAX}개만 줄로 보였습니다(건수는 전부).")
+    return lines
+
+
 def _fold(title, label, lines):
     """One `<details>` block of a section's lines without its own bold heading line (the summary names it); a
     one-line part ("**새 템플릿 후보**: 예 — …") keeps its line as is. Blank lines around the content so GitHub renders
@@ -1252,40 +1829,27 @@ WORK_LOG_HEADING = ("**Guild 작업 기록** — 엔진이 관리하는 댓글�
 BODY_PARTS = (P_HUMAN, P_OUTSIDE, P_FOUND, P_FOLLOWUPS, P_INCLUDED)
 """1.1.6: the parts of a stage-4 PR body below the checklist (what a person does or decides around the merge, and what
 the PR leaves out); every other part is in the work log (work_log)."""
-_REVIEW_RANK = (
-    ("- 사람이 허용한", 0), ("- 리더가 허용한", 0), ("- 비교 설정 변경", 0), ("- 거절된 쓰기", 0), ("- 불안정(flaky)", 0),
-    ("- 위험 high", 1), ("- 머지 뒤 되돌리기 어려운 변경", 1), ("- 보안 후속 이슈", 1),
-)
-"""1.1.6 (1.2.0 방향 6단계 A): 「리뷰어가 볼 것」 order — 0 exceptions and allowances, 1 high-risk changes the leader
-took on, 2 large leader decisions (deferred requirements, skipped steps, a human's dismissal), 3 the assumptions a
-person must check (one item), 4 the rest (major findings, changed verification paths)."""
-
-
-def _review_top(review, state, an):
-    """1.1.6: at most REVIEW_TOP_MAX items of 「리뷰어가 볼 것」 by importance (_REVIEW_RANK), then one line naming how
-    many more are in the work log. Never empty: says so when nothing needs a look."""
+def _review_top(items):
+    """1.1.6: at most REVIEW_TOP_MAX items of 「리뷰어가 볼 것」 by importance, then one line naming how many more are in
+    the work log. Never empty: says so when nothing needs a look. 1.2.0 S6: picks from the Disclosure list
+    (_disclosures) by its `rank` — the assumptions are one item; ties keep 1.1.6's order: a listed line by its place
+    in 「가정과 검토할 결정」 (assumptions counted), a stage-4-only candidate after them numbered from the count of the
+    listed lines that are not assumptions (so an equal-rank candidate may come before a later listed line)."""
     ranked, assumptions = [], []
-    for i, line in enumerate(review):
-        if line.startswith("- 가정: "):
-            assumptions.append(line[len("- 가정: "):])
+    for i, d in enumerate([d for d in items if d.listed]):
+        if d.kind == "assumption":
+            assumptions.append(d.line[len("- 가정: "):])
             continue
-        rank = next((r for prefix, r in _REVIEW_RANK if line.startswith(prefix)), 4)
-        ranked.append((rank, i, line))
+        ranked.append((d.rank, i, d.line))
     n = len(ranked)
-    for r in [x for x in state.get("deferred_rows") or () if isinstance(x, dict)]:
-        ranked.append((2, n, f"- 리더가 미룬 요구 {r.get('row')}: {_one_line(r.get('text') or '')} — 후속 이슈로 분리"))
-        n += 1
-    for s in state.get("steps") or ():
-        if s.get("status") == codes.StepStatus.SKIPPED.value and s.get("reason") == codes.LEADER_SKIP_REASON:
-            ranked.append((2, n, f"- 리더가 건너뛴 단계: `{s.get('id')}` ({s.get('detail') or '이유 코드 없음'})"))
+    for d in items:
+        if not d.listed:
+            ranked.append((d.rank, n, d.line))
             n += 1
-    for d in [x for x in state.get("dismissed") or () if isinstance(x, dict)]:
-        ranked.append((0, n, f"- 사람이 기각한 리뷰 지적: `{d.get('step')}` 시도 {d.get('attempt')} — "
-                             f"{_one_line(d.get('reason') or '')}"))
-        n += 1
     if assumptions:
         more = f" 외 {len(assumptions) - 1}개" if len(assumptions) > 1 else ""
-        ranked.append((3, n, f"- 분석의 가정 {len(assumptions)}개 — 틀리면 알려 주세요: {assumptions[0]}{more}"))
+        ranked.append((DISCLOSURE_RANK["assumption"], n,
+                       f"- 분석의 가정 {len(assumptions)}개 — 틀리면 알려 주세요: {assumptions[0]}{more}"))
     ranked.sort(key=lambda x: (x[0], x[1]))
     top = [_cut(line[2:], SUMMARY_LINE_MAX) for _, _, line in ranked[:REVIEW_TOP_MAX]]
     out = [f"{k}. {x}" for k, x in enumerate(top, 1)]
@@ -1346,12 +1910,117 @@ def _history_lines(proc, state, facts_by_step):
              + (f" · 비용 ${float(cost):.2f}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "")
              + (f" · PR 리뷰 회차 {(state.get('pr_review') or {}).get('rounds')}"
                 if (state.get("pr_review") or {}).get("rounds") else "")]
-    return rows
+    return rows + _stage_select_lines(state.get("stage_select"))
 
 
-def _work_log_layout(parts, labels, history):
+STAGE_SELECT_BY_LEADER = "plan-drop"
+"""1.2.0 L6: state.stage_select.dropped[].by of the plan-gate leader's `plan.drop` (policy.stages.BY_LEADER)."""
+
+
+def _stage_select_lines(sel):
+    """1.2.0 L6 (features.stage-select): 「단계 이력」's lines on the steps the plan left out — who (the engine's rule
+    or the leader's plan.drop) and why — and the ones the developer's change put back. No state.stage_select (off,
+    or nothing left out): none — the work log of before."""
+    if not isinstance(sel, dict) or not sel.get("dropped"):
+        return []
+    out = ["", f"단계 선택 (`{sel.get('template')}` 템플릿, 분석과 변경으로 엔진이 고름):", ""]
+    for d in sel["dropped"]:
+        who = ("리더 `plan.drop`" if d.get("by") == STAGE_SELECT_BY_LEADER
+               else "엔진 규칙 " + ", ".join(f"`{r}`" for r in d.get("rules") or ()) if d.get("rules") else "엔진")
+        out.append(f"- `{d['step']}` 뺌 — {who}" + (f": {_cut(_one_line(d['why']), NOTE_MAX)}" if d.get("why") else ""))
+    for p in sel.get("put_back") or ():
+        out.append(f"- `{p['step']}` " + ("되돌릴 수 없음 (이미 지난 자리)" if p.get("behind") else "다시 넣음")
+                   + f" — `{p.get('after')}` 시도 {p.get('attempt')} 의 변경: "
+                   + ", ".join(f"`{r}`" for r in p.get("rules") or ()))
+    return out
+
+
+MODEL_LAYER_WHY = {codes.ModelLayer.PLUGIN_DEFAULT.value: "기본",
+                   codes.ModelLayer.PLAN.value: "plan-gate 의 `plan.models`",
+                   codes.ModelLayer.LEADER.value: "rerun 답의 `session`"}
+"""1.2.0 M8 (B7): where a session's base model / effort came from (facts.session.escalation.base.layer)."""
+MODEL_TITLE = "모델·effort"
+
+
+def _model_why(esc):
+    """1.2.0 M8: (raise cell, reason cell, not default?) of one session's escalation (None: a session with no
+    ladder — the leader, or stage ≤ 2 — is the plugin default)."""
+    if not isinstance(esc, dict):
+        return "—", "기본", False
+    base = esc.get("base") if isinstance(esc.get("base"), dict) else {}
+    layer = base.get("layer") or codes.ModelLayer.PLUGIN_DEFAULT.value
+    why = [MODEL_LAYER_WHY.get(layer, f"`{layer}`")]
+    if layer != codes.ModelLayer.PLUGIN_DEFAULT.value:
+        why[0] += f" · 이유 `{_cell(base['reason'])}`" if base.get("reason") else " · 이유 기록 없음 (이전 엔진)"
+    raised = esc.get("raised") if isinstance(esc.get("raised"), dict) else {}
+    moves = [f"{part} {v[0]}→{v[1]}" for part in ("effort", "model")
+             for v in [raised.get(part)] if isinstance(v, list) and len(v) == 2]
+    capped = bool(esc.get("capped"))
+    n = esc.get("returns") if isinstance(esc.get("returns"), int) else 0
+    tops = [f"{part} 상한" for part, at in (("effort", defaults.RAISE_EFFORT_AT), ("model", defaults.RAISE_MODEL_AT))
+            if capped and n >= at and not raised.get(part)] or (["상한"] if capped else [])
+    if moves or capped:
+        why.append(f"되돌아옴 {esc.get('returns')}회 — 재시도 상향" + (" (더 올릴 단이 없음)" if capped else ""))
+    cell = " · ".join(moves + tops) or "없음"
+    return cell, " · ".join(why), layer != codes.ModelLayer.PLUGIN_DEFAULT.value or bool(moves) or capped
+
+
+def _model_lines(proc, facts_by_step):
+    """1.2.0 M8 (B7, human decision 12-01 "단계별 [모델·effort] 이유를 작업 일지에"): 「모델·effort」 of the work log —
+    one row per session attempt (role and leader steps, in procedure order, oldest attempt first): the model and
+    effort the session ran with (facts.session), the raise and why (facts.session.escalation: the base's layer and
+    the override's reason, the returns that raised it). ([], "") with no session. The PR body never has it."""
+    rows, odd = [], 0
+    for st in proc.steps:
+        for f in _as_list(facts_by_step.get(st.id)):
+            sess = (f or {}).get("session")
+            if not isinstance(sess, dict):
+                continue
+            cell, why, other = _model_why(sess.get("escalation"))
+            odd += other
+            rows.append(f"| `{st.id}` | {(f or {}).get('attempt') or '?'} | {_cell(sess.get('model') or '—')} | "
+                        f"{_cell(sess.get('effort') or '—')} | {cell} | {why} |")
+    if not rows:
+        return [], ""
+    head = [f"**{MODEL_TITLE}**", "",
+            "엔진이 기록한 사실(facts)로 만든 표입니다. 상향은 되돌아옴 횟수 규칙(effort "
+            f"{defaults.RAISE_EFFORT_AT}회·model {defaults.RAISE_MODEL_AT}회부터 한 단)이고, 「—」은 올리지 않는 세션(리더 등)입니다.",
+            "",
+            "| 단계 | 시도 | 모델 | effort | 상향 | 이유 |", "|---|---|---|---|---|---|"]
+    return head + rows, f"세션 {len(rows)}개 · 기본 아님 {odd}개"
+
+
+METHODS_TITLE = "방법"
+METHOD_STATUS = {"default": "기본", "picked": "고름", "not-offered": "후보 아님 → 기본",
+                 "kind-not-applying": "이 이슈에 없는 종류의 일 → 쓰지 않음"}
+"""DC2: kind-not-applying says why nothing is used (leader.method_rows: the analysis picked a method for a kind of
+work policy.methods says this Issue does not have) — "해당 없음" alone gave the conclusion only."""
+
+
+def _method_lines(rows):
+    """1.2.0 R8b (features.methods): 「방법」 of the work log — one row per kind of work (leader.method_rows of the
+    committed analysis, stage4["methods"]): the method used, the default, what the analysis picked and why. ([], "")
+    without rows (off). The PR body never has it."""
+    if not rows:
+        return [], ""
+    out = [f"**{METHODS_TITLE}**", "",
+           "엔진이 저장소 사실로 좁힌 후보에서 analysis.md 의 `## Methods` 가 고르고 plan-gate 리더가 확인한 방법입니다"
+           "(features.methods). 기본이 아닌 방법은 그 절차가 뒤 단계에 주어졌습니다.", "",
+           "| 종류 | 쓴 방법 | 기본 | 고른 것 | 이유 |", "|---|---|---|---|---|"]
+    for r in rows:
+        used = f"`{r['used']}`" if r.get("used") else "—"
+        picked = f"`{r['picked']}` ({METHOD_STATUS.get(r.get('status'), r.get('status'))})" if r.get("picked") \
+            else METHOD_STATUS["default"]
+        out.append(f"| {_cell(r.get('kind') or '?')} | {used} | {_cell(r.get('default') or '—')} | {picked} | "
+                   f"{_cell(_one_line(r.get('why') or '—'))} |")
+    other = sum(1 for r in rows if r.get("used") and r.get("used") != r.get("default"))
+    return out, f"{len(rows)}종 · 기본 아님 {other}개"
+
+
+def _work_log_layout(parts, labels, history, models=((), ""), methods=((), "")):
     """1.1.6: the work log — the full review list and deferred requirements open, then every other part folded (the
-    order of STAGE4_FOLDS; a part not named there at the end), the step history and the warnings last."""
+    order of STAGE4_FOLDS; a part not named there at the end), the step history and the warnings last. 1.2.0 M8:
+    「모델·effort」 (`models` = _model_lines) folded right after the step history, when there is a session."""
     by_key = dict(parts)
     out = [WORK_LOG_HEADING, ""]
     for key in (P_REVIEW, P_DEFERRED):
@@ -1362,6 +2031,10 @@ def _work_log_layout(parts, labels, history):
         if key in by_key and key not in skip:
             out += _fold(FOLD_TITLES.get(key, key), labels.get(key, ""), by_key[key])
     out += _fold("단계 이력", "", ["**단계 이력**", ""] + history)
+    if models[0]:
+        out += _fold(MODEL_TITLE, models[1], list(models[0]))
+    if methods[0]:                                       # 1.2.0 R8b: features.methods on
+        out += _fold(METHODS_TITLE, methods[1], list(methods[0]))
     if P_WARNINGS in by_key:
         out += _fold(FOLD_TITLES[P_WARNINGS], labels.get(P_WARNINGS, ""), by_key[P_WARNINGS])
     return out

@@ -366,10 +366,16 @@ class _Run(memberrun.MemberRunner):
         return EXIT_NEEDS_HUMAN
 
     # -- GitHub: the parent's summary comment and labels --
+    def known_comments(self):
+        """1.2.0 H2-R2: the parent's comment ids this record keeps (summary, integration) — github's `known`: a first
+        write takes a landed copy of its exact text that is not one of these (died after the POST, before the save)."""
+        return [c for c in (self.s.get("summary_comment_id"), (self.s.get("integration") or {}).get("comment_id"))
+                if c is not None]
+
     def publish(self, needs_human):
         try:
             cid = self.u.github.upsert_marked(self.gh, self.o.parent, self.s.get("summary_comment_id"),
-                                              summary_text(self.s), SUMMARY_MARKER)
+                                              summary_text(self.s), SUMMARY_MARKER, known=self.known_comments())
             if cid != self.s.get("summary_comment_id"):
                 self.s["summary_comment_id"] = cid
                 store.save_epic(self.epaths, self.s)
@@ -554,7 +560,8 @@ class _Run(memberrun.MemberRunner):
     def comment_integration(self, got):
         try:
             cid = self.u.github.upsert_marked(self.gh, self.o.parent, self.s["integration"].get("comment_id"),
-                                              integration_text(got, self.s), INTEGRATION_MARKER)
+                                              integration_text(got, self.s), INTEGRATION_MARKER,
+                                              known=self.known_comments())
             self.s["integration"]["comment_id"] = cid
             self.save()
         except Exception as e:  # noqa: BLE001
@@ -587,7 +594,8 @@ class _Run(memberrun.MemberRunner):
         integ["status"] = IS.DECIDED.value if decided else IS.PASS.value
         try:
             if decided and note:
-                self.u.github.upsert_marked(self.gh, self.o.parent, None, note, DECIDED_MARKER)
+                self.u.github.upsert_marked(self.gh, self.o.parent, None, note, DECIDED_MARKER,
+                                            known=self.known_comments())
             self.u.github.add_label(self.gh, self.o.parent, github.DONE_LABEL)
             self.u.github.remove_label(self.gh, self.o.parent, github.EPIC_LABEL)
             self.u.github.remove_label(self.gh, self.o.parent, github.NEEDS_HUMAN_LABEL)
@@ -601,7 +609,7 @@ class _Run(memberrun.MemberRunner):
         self.say(f"epic #{self.o.parent} closed" + (" as decided" if decided else " — the integration check passed"))
         try:
             self.u.github.upsert_marked(self.gh, self.o.parent, self.s.get("summary_comment_id"), summary_text(self.s),
-                                        SUMMARY_MARKER)
+                                        SUMMARY_MARKER, known=self.known_comments())
         except Exception:  # noqa: BLE001
             pass
         return EXIT_OK

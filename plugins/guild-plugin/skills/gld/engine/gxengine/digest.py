@@ -290,7 +290,7 @@ def issue_line(paths, state, *, incident=None, now=None, worktree_procedure=None
                   for s in state.get("steps") or ()],
         "roles": _roles(paths, state, log),
         "leader": [{"situation": c.get("situation"), "step": c.get("step"), "answer": c.get("answer"),
-                    "reason": c.get("reason"), "failed": bool(c.get("failed"))}
+                    "reason": codes.leader_reason(c.get("reason")), "failed": bool(c.get("failed"))}
                    for c in state.get("leader_calls") or ()],
         "human_answers": _human_answers(log),
         "included_fixes": len(state.get("included_fixes") or ()),

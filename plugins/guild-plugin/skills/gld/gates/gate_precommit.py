@@ -48,6 +48,11 @@ Two gates (the only M3 set — structure/boundary gates are v2):
                     when another test file gained the same line over the judged range (a MOVE, B2m);
                     `GLD_ALLOWED_TEST_CHANGES` (set by the gld engine for one Issue) lets assertion
                     removals in exactly the listed paths through, as an info line.
+                    1.2.0 A3: `GLD_DISCLOSE_TEST_CHANGES=1` (set by the gld engine on its own sessions
+                    when the repository switched allow-test-change on) records a base test file's
+                    deletion, a net assertion drop and a skip directive as info lines instead of
+                    blocking — the role declares them, the engine's leader judges. A focus directive
+                    is still blocked; a commit made outside the engine never has the variable.
 
 Safety / status model:
 - **Off-switch**: `.claude/guild/config.json` `gates.enabled: false` → allow all.
@@ -350,17 +355,22 @@ ASSERT_RE = re.compile(
 # Lines that are purely a comment. Counting assertions inside comments made a commit that
 # deletes commented-out test code look like it was removing live assertions.
 COMMENT_LINE_RE = re.compile(r"^\s*(//|#|\*|/\*|--|<!--)")
-SKIP_RE = re.compile(
+SKIP_ONLY_PATTERN = (
     r"\b(xit|xdescribe|xtest|xcontext|pytest\.mark\.skip|todo!\()"
     r"|\.skip\(\s*(?:\)|['\"])"  # .skip()/.skip('reason') — a test-skip directive, not
     # Dart's Iterable.skip(n) (a positional count arg, never empty or string-first)
     r"|(?<![\w.])@(Skip|Ignore|Disabled)\b"  # IGNORECASE 의도적 — @skip 등 소문자/혼용도 차단
     r"|\bskip\s*[:=]\s*(true|True)\b"  # Dart `skip: true`, Vitest/node:test `{ skip: true }`
-    r"|^\s*#\[ignore\]"  # Rust
-    # Focus directives disable EVERY OTHER test in the file — a strictly larger weakening
-    # than a single skip, and the one most likely to be committed by accident.
-    r"|\b(it|describe|test|context)\.only\s*\(|\b(fit|fdescribe|ftest)\s*\(",
-    re.IGNORECASE)
+    r"|^\s*#\[ignore\]")  # Rust
+# Focus directives disable EVERY OTHER test in the file — a strictly larger weakening
+# than a single skip, and the one most likely to be committed by accident.
+FOCUS_PATTERN = r"\b(it|describe|test|context)\.only\s*\(|\b(fit|fdescribe|ftest)\s*\("
+# 1.2.0 A3: SKIP_RE (B3: skip OR focus — the same pattern, character for character, as before) is the two parts
+# joined. SKIP_ONLY_RE / FOCUS_RE tell them apart: with the engine's test-change disclosure on
+# (GLD_DISCLOSE_TEST_CHANGES) a skip is recorded and a focus directive is still refused (absolute line 3).
+SKIP_RE = re.compile(SKIP_ONLY_PATTERN + "|" + FOCUS_PATTERN, re.IGNORECASE)
+SKIP_ONLY_RE = re.compile(SKIP_ONLY_PATTERN, re.IGNORECASE)
+FOCUS_RE = re.compile(FOCUS_PATTERN, re.IGNORECASE)
 
 
 # --- git plumbing (memoized: the checks below each need the same 2-3 queries) -----------
@@ -762,6 +772,125 @@ def read_untracked_lines(root, names):
     return result
 
 
+# --- .npmrc: a secret only when it carries credentials (1.1.14, jli #240) ---------------
+# A project `.npmrc` is ordinarily committed config (`engine-strict=true`, `save-exact`, a scope's
+# `@org:registry=`). Blocking it by name alone sent jli #240 (Node version enforcement through a
+# root `.npmrc`) to a human. Human decision 2026-12-04: a `.npmrc` whose COMMITTED content holds no
+# credential is not a secret file; anything else — including content the gate cannot read or parse —
+# stays blocked (fail-closed). Every other SECRET_PATH_RE name (.netrc, .pgpass, …) is unchanged.
+#
+# What counts as a credential — npm's own auth settings (docs.npmjs.com, `npmrc` "Auth related
+# configuration" and `config`):
+#   - `_auth`, `_authToken`, `username`, `_password`: "must all be scoped to a specific registry"
+#     (npm ≥ 9), i.e. written `//host/path/:_authToken=…`; older npm also read them unscoped.
+#   - `email`: the legacy partner of `username`/`_password` (`npm adduser`); `certfile`/`keyfile`
+#     and the inline PEM `cert`/`key`: client-certificate auth; `otp`: a one-time password;
+#     `tokenHelper`: the legacy token-producing command.
+#   - ANY `//host/:` line: npm reads registry-scoped ("nerf-darted") keys only for auth and client
+#     certificates, so the line is auth by shape, whatever key follows.
+#   A credential key blocks whatever its value — `${NPM_TOKEN}` too: npm expands `${VAR}` from the
+#   environment, so the line is still an auth line (the leader's #240 case lists it as blocked). A
+#   `${VAR}` in a NON-credential value (`registry=${REGISTRY}`) is not a credential in the file; one
+#   in a key name hides the key → ambiguous → blocked.
+# Plus value shapes: a URL with user info (`https://user:pass@host`, a `proxy=`/`registry=` with a
+# login), an npm access token (`npm_` + 36), and every INLINE_SECRET_RES pattern.
+NPMRC_NAME_RE = re.compile(r"(^|/)\.npmrc$", re.IGNORECASE)
+NPMRC_CREDENTIAL_KEYS = frozenset({
+    "_auth", "_authtoken", "_password", "username", "email",
+    "certfile", "keyfile", "cert", "key", "otp", "tokenhelper",
+})
+NPMRC_URL_USERINFO_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^/\s@]+@")
+NPMRC_TOKEN_RE = re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")
+NPMRC_MAX_BYTES = 1_000_000
+
+
+def npmrc_credentials(data):
+    """What in this `.npmrc` content is (or may be) a credential — a list of short descriptions with a
+    line number, never a value. Empty list = no credential. Anything undecidable is an entry, so
+    the caller's "empty → allow" is fail-closed."""
+    if data is None:
+        return ["읽을 수 없는 내용"]
+    if b"\0" in data:
+        return ["이진 내용(NUL)"]
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return ["UTF-8 로 읽을 수 없는 내용"]
+    if text.startswith("﻿"):
+        text = text[1:]
+    found = []
+    for i, raw in enumerate(text.splitlines(), 1):
+        if any(rx.search(raw) for rx in INLINE_SECRET_RES) or NPMRC_TOKEN_RE.search(raw):
+            found.append(f"토큰·키 형태의 값({i}행)")
+            continue
+        line = raw.strip()
+        if not line or line[0] in ";#":
+            continue
+        if NPMRC_URL_USERINFO_RE.search(line):
+            found.append(f"사용자 정보가 든 URL({i}행)")
+            continue
+        if line.startswith("["):
+            found.append(f"해석하지 않는 ini 구역 줄({i}행)")
+            continue
+        key = line.split("=", 1)[0].strip().strip("\"'").strip()
+        if key.endswith("[]"):
+            key = key[:-2]
+        if "$" in key:
+            found.append(f"환경 변수로 숨겨진 키 이름({i}행)")
+        elif key.startswith("//"):
+            found.append(f"레지스트리 범위 지정(`//…/:`) 인증 줄({i}행)")
+        elif key.lower().rsplit(":", 1)[-1] in NPMRC_CREDENTIAL_KEYS:
+            # the name only from the fixed list — an unknown "key" may be a pasted token
+            found.append(f"`{key.rsplit(':', 1)[-1]}` 키({i}행)")
+    return found
+
+
+def _git_blob_bytes(root, spec):
+    """Raw bytes of `git cat-file blob <spec>`, or None (missing, too big, git failed)."""
+    try:
+        p = subprocess.run(["git", "-C", root, "cat-file", "blob", spec], capture_output=True, timeout=20)
+    except Exception:
+        return None
+    if p.returncode != 0 or len(p.stdout) > NPMRC_MAX_BYTES:
+        return None
+    return p.stdout
+
+
+def _file_bytes(path):
+    try:
+        if os.path.getsize(path) > NPMRC_MAX_BYTES:
+            return None
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def npmrc_commit_findings(root, name, read_worktree):
+    """Credential descriptions for the content of `name` this commit will carry (empty = none).
+    The index copy is read when there is one; the working-tree copy too when the command stages it
+    while running (`commit -a`, `git add … && git commit`, see commit_scope). No index copy and no
+    working-tree read, or a working-tree copy that cannot be read → an entry (fail-closed)."""
+    found = []
+    blob = _git_blob_bytes(root, ":" + name)
+    if blob is not None:
+        found += npmrc_credentials(blob)
+    elif not read_worktree:
+        return ["커밋될 내용을 읽지 못함"]
+    if read_worktree:
+        data = _file_bytes(os.path.join(root, name))
+        if data is None:
+            return found + ["작업 트리 내용을 읽지 못함"]
+        found += [f for f in npmrc_credentials(data) if f not in found]
+    return found
+
+
+def npmrc_block_message(name, found):
+    shown = ", ".join(found[:3]) + (f" 외 {len(found) - 3}건" if len(found) > 3 else "")
+    return (f"민감 파일 커밋 시도: {name} — 자격 증명 없는 .npmrc 는 허용 — 이 파일에는 {shown} 이(가) 있다 "
+            "(값 미표시)")
+
+
 # --- gates ------------------------------------------------------------------------------
 def check_secrets(root, dismiss, scope):
     include_unstaged, include_untracked = scope
@@ -773,7 +902,13 @@ def check_secrets(root, dismiss, scope):
         if SECRET_PATH_ALLOW_RE.search(n) or dismiss_matches(n, dismiss):
             continue
         if SECRET_PATH_RE.search(n):
-            findings.append(finding("secret", n, f"민감 파일 커밋 시도: {n}"))
+            msg = f"민감 파일 커밋 시도: {n}"
+            if NPMRC_NAME_RE.search(n):
+                found = npmrc_commit_findings(root, n, include_unstaged or n in untracked)
+                if not found:
+                    continue
+                msg = npmrc_block_message(n, found)
+            findings.append(finding("secret", n, msg))
             record_firing("secret", "block", n)
     # inline: added lines (iter_diff_lines — spoof-proof headers, unquoted paths)
     for cur_file, sign, body in iter_diff_lines(changed_diff(root, include_unstaged)):
@@ -1082,9 +1217,55 @@ def engine_allowance():
     return set(got)
 
 
+# --- the engine's test-change disclosure (1.2.0 A3, plan-e-3 §2.2 ③-a) ------------------------------------------
+# A repository that switched `features.allow-test-change` on (with `features.disclosure`) lets the gld engine's
+# sessions change base tests when the Issue needs it, disclosed instead of refused: the developer declares the change
+# in `exceptions`, the engine compares the declaration with the branch, the done-gate leader judges the basis (a move,
+# an acceptance criterion, the Issue's words; none = a human's). The engine says so through the role session's
+# environment and its verify-gate run — GLD_DISCLOSE_TEST_CHANGES=1, set by the engine only, any inherited value
+# dropped (render.render_env), the same way as GLD_ALLOWED_TEST_CHANGES. With it, and only then:
+#   B1 a deleted base test file, B2 a net assertion drop of 3+, B3 a SKIP directive → an info line ("info:disclosed")
+#      and a `verification:disclosed` warn firing, no block;
+#   B3 a FOCUS directive (`.only`, `fit`, …) → still blocked: it silences every other test of the file (mocha's
+#      `.only` every file) — absolute line 3, no switch moves it. A line with both is a focus line.
+# Secrets, boundary rules, the visual drop warning and everything else are unchanged. Absent or empty → today's
+# gate. Any value but "1" → today's gate and an info line saying so (fail-closed). A person's own commit — a
+# terminal, an IDE, a CI job — has no such variable and is judged as before. Which copy runs where: the engine's
+# role session runs THIS plugin file (its own --settings PreToolUse hook with --base; `--setting-sources ""` keeps the
+# repository's .claude/settings.json hooks out; GIT_CONFIG core.hooksPath=/dev/null turns the git hook and lefthook
+# off), and verify-gate runs this plugin file too — so the switch works there with no repository change. The
+# repository's installed copy (.claude/guild/gates/scripts/, run by the git hook, lefthook and a person's own Claude
+# session) judges a person's commits only: no variable there, refused as before; a copy older than this one ignores
+# the variable altogether (fail-closed). policy.allowance `switched` holds the same rule for the engine
+# (test_policy_allowance.GateSwitched holds the two equal; test_test_change_switch.WhichGateRuns pins the wiring).
+DISCLOSE_ENV = "GLD_DISCLOSE_TEST_CHANGES"
+
+
+def engine_discloses():
+    """True when the gld engine says this session discloses test changes (DISCLOSE_ENV exactly "1")."""
+    raw = os.environ.get(DISCLOSE_ENV)
+    if raw is None or raw == "":
+        return False
+    if raw == "1":
+        return True
+    _BASE_INFO.append(finding("info:engine-disclosure", "?",
+                              f"{DISCLOSE_ENV} 의 값이 1 이 아니어서 테스트 변경 공개를 쓰지 않습니다(모든 테스트 보호)"))
+    return False
+
+
+def _disclosed(path, what, kind):
+    """The info line and the firing of one change the engine's test-change disclosure records instead of blocking."""
+    _BASE_INFO.append(finding(
+        "info:disclosed", path,
+        f"{what} — 엔진의 테스트 변경 공개(allow-test-change, {DISCLOSE_ENV})로 거부하지 않고 기록합니다: "
+        f"결과의 `exceptions` 에 {kind} 로 신고하고 근거(evidence)를 적으세요 (INV2 — 리더가 판단)"))
+    record_firing("verification:disclosed", "warn", path)
+
+
 def check_verification(root, dismiss, scope):
     include_unstaged, _ = scope
     findings = []
+    disclose = engine_discloses()
     vtests = visual_test_globs(root)
     deleted = changed_names(root, diff_filter="D", include_unstaged=include_unstaged)
     _base = []
@@ -1105,11 +1286,14 @@ def check_verification(root, dismiss, scope):
                     f"{n}: Issue base {base.sha[:12]} 에 없던 테스트(이 Issue 가 만든 것) — 삭제는 INV2 대상이 아닙니다"))
                 continue
             where = f"; Issue base {base.sha[:12]} 에 있던 테스트" if base is not None else ""
+            if disclose:
+                _disclosed(n, f"테스트 파일 삭제: {n}{where}", "test-deleted")
+                continue
             findings.append(finding("verification:test-deleted", n, f"테스트 파일 삭제: {n} (INV2 — 검증 약화{where})"))
             record_firing("verification", "block", n)
     # (B2/B3) net assertion removal / skip additions
-    add_assert = rm_assert = add_skip = 0
-    skip_files = set()
+    add_assert = rm_assert = add_skip = add_focus = 0
+    skip_files, focus_files, skip_only_files = set(), set(), set()
     vis_re = visual_matcher_re(root)
     vis_add = vis_rm = 0
     vis_files = set()
@@ -1150,6 +1334,11 @@ def check_verification(root, dismiss, scope):
             if SKIP_RE.search(body):
                 add_skip += 1
                 skip_files.add(cur)
+                if FOCUS_RE.search(body):          # 1.2.0 A3: told apart only for the engine's disclosure
+                    add_focus += 1
+                    focus_files.add(cur)
+                else:
+                    skip_only_files.add(cur)
         elif ASSERT_RE.search(body):
             # A dismissal must not be overturned by the very next check. Deleting a test file
             # a human already accepted (B1, above) removes all of its assertions, which B2
@@ -1223,11 +1412,25 @@ def check_verification(root, dismiss, scope):
             "비교되지 않습니다. 의도한 삭제면 PR 본문 '시각 변경' 섹션에 근거와 함께 공개하세요 "
             "(INV2 — 검증 약화일 수 있음)"))
         record_firing("verification:visual-assertion-drop", "warn", where)
-    if add_skip:
+    if add_skip and disclose:
+        if add_focus:
+            where = ", ".join(sorted(focus_files)) or "test"
+            findings.append(finding("verification:test-skip", where,
+                                    f"테스트 focus 지시자 추가 {add_focus}건: {where} (INV2 — 검증 약화; focus 는 엔진의 "
+                                    "테스트 변경 공개로도 허용되지 않습니다)"))
+            record_firing("verification", "block", "test-focus")
+        if add_skip > add_focus:
+            only = ", ".join(sorted(skip_only_files))
+            _disclosed(only, f"테스트 skip 지시자 추가 {add_skip - add_focus}건: {only}", "skip-added")
+    elif add_skip:
         where = ", ".join(sorted(skip_files)) or "test"
         findings.append(finding("verification:test-skip", where, f"테스트 skip/focus 지시자 추가 {add_skip}건: {where} (INV2 — 검증 약화)"))
         record_firing("verification", "block", "test-skip")
-    if rm_assert - add_assert >= 3:
+    if rm_assert - add_assert >= 3 and disclose:
+        droppers = sorted(f for f, n in per_file.items() if n > 0)
+        _disclosed(", ".join(droppers) or "?", f"테스트 assertion 순감소 (~{rm_assert - add_assert}줄: "
+                   f"{', '.join(droppers) or '?'})", "assertion-decrease")
+    elif rm_assert - add_assert >= 3:
         droppers = sorted(f for f, n in per_file.items() if n > 0)
         # `file` names the single contributing file when there is one, so the common case is
         # matchable; `files` always carries the full set for a refiner that needs it.
@@ -2606,7 +2809,8 @@ def main_scan_paths(args):
             sys.stderr.write("guild gate: --scan-paths: could not list tracked files "
                              "(not a git repository, or git failed) — NOT judged\n")
             return EXIT_NOT_JUDGED
-    dismiss = dismissed(repo_root())
+    root = repo_root()
+    dismiss = dismissed(root)
     # stdout is parsed line by line (audit_readiness reads `SECRET-PATH` lines) — notes go to stderr.
     for w in dismissed_warnings():
         sys.stderr.write(f"{INFO_HEADER} {as_message(w)}\n")
@@ -2616,6 +2820,11 @@ def main_scan_paths(args):
         if not name or SECRET_PATH_ALLOW_RE.search(name) or dismiss_matches(name, dismiss):
             continue
         if SECRET_PATH_RE.search(name):
+            # the commit gate's .npmrc rule, on the tracked (index) copy — or, for a --stdin name
+            # git does not track, the file itself; unreadable → reported (fail-closed)
+            if NPMRC_NAME_RE.search(name) and not npmrc_commit_findings(
+                    root, name, _git_blob_bytes(root, ":" + name) is None):
+                continue
             print(f"SECRET-PATH {name}")
             hits += 1
     return 1 if hits else 0

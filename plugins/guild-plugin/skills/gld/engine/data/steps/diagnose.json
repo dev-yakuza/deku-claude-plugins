@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "id": "diagnose",
+  "generated_from": [
+    "data/templates/bug.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "tech-lead",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/diagnose.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "docs/specs/{issue}/test-cases.md"
+    },
+    {
+      "path": "in:failure-summary.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [
+    {
+      "path": "docs/specs/{issue}/diagnosis.md"
+    }
+  ],
+  "templates": {
+    "bug": {
+      "at": 2,
+      "from_stage": 3
+    }
+  }
+}

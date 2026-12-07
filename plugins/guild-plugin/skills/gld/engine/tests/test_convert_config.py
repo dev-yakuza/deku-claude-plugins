@@ -755,6 +755,7 @@ class BaseCheckShell(unittest.TestCase):
 
             class Chk:
                 red, flaky = ["test"], []
+                prepare_missing = []        # 1.2.0 DC4: basecheck._Check's globs that found no file (none here)
                 commands = [{"name": "test", "ok": False, "dirty_files": [], "runs": [
                     {"exit_code": 2, "timed_out": False, "duration_s": 1.5, "log_file": "run-1/test.log"}]},
                             {"name": "lint", "ok": True, "dirty_files": [], "runs": [

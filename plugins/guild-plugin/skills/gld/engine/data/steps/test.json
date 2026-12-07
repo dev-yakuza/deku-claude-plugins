@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "id": "test",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json",
+    "data/templates/safety-net.json"
+  ],
+  "kind": "run",
+  "judgment": 0,
+  "command": {
+    "named": "test"
+  },
+  "templates": {
+    "bug": {
+      "at": 9,
+      "from_stage": 3,
+      "on_fail": {
+        "back_to": "fix",
+        "max": 2
+      }
+    },
+    "feature": {
+      "at": 7,
+      "on_fail": {
+        "back_to": "implement",
+        "max": 2
+      }
+    },
+    "refactor": {
+      "at": 8,
+      "from_stage": 3,
+      "on_fail": {
+        "back_to": "transform",
+        "max": 2
+      }
+    },
+    "refactor-net": {
+      "at": 10,
+      "from_stage": 3,
+      "on_fail": {
+        "back_to": "transform",
+        "max": 2
+      }
+    },
+    "safety-net": {
+      "at": 6,
+      "from_stage": 3,
+      "on_fail": {
+        "back_to": "safety-net",
+        "max": 2
+      }
+    }
+  }
+}

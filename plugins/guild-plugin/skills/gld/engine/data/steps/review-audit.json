@@ -1,0 +1,162 @@
+{
+  "format": 1,
+  "id": "review-audit",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json",
+    "data/templates/safety-net.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "auditor",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/review-audit.md",
+      "stages": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/stage4/review-audit.md",
+      "stages": [
+        4
+      ]
+    }
+  ],
+  "writes": [],
+  "checks": [
+    "diff-review"
+  ],
+  "templates": {
+    "bug": {
+      "at": 14,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/diagnosis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "on_fail": {
+        "back_to": "fix",
+        "max": 2
+      }
+    },
+    "feature": {
+      "at": 12,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "on_fail": {
+        "back_to": "implement",
+        "max": 2
+      }
+    },
+    "refactor": {
+      "at": 13,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "on_fail": {
+        "back_to": "transform",
+        "max": 2
+      }
+    },
+    "refactor-net": {
+      "at": 15,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "on_fail": {
+        "back_to": "transform",
+        "max": 2
+      }
+    },
+    "safety-net": {
+      "at": 8,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "on_fail": {
+        "back_to": "safety-net",
+        "max": 2
+      }
+    }
+  }
+}

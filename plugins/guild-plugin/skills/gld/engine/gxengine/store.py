@@ -271,6 +271,26 @@ def write_brief(paths, step, attempt, brief):
     return _write_json(paths, paths.attempt_file(step, attempt, "brief.json"), obj)
 
 
+RESULT_SCHEMA_FILE = "result-schema.json"
+"""1.2.0 M3: the exact `--json-schema` text a session got, beside its brief.json (brief `result_schema.file`)."""
+
+
+def write_result_schema(paths, step, attempt, text):
+    """Write runs/<step>/<attempt>/result-schema.json — the `--json-schema` text as given, byte for byte."""
+    path = paths.attempt_file(step, attempt, RESULT_SCHEMA_FILE)
+    root = _root(paths)
+    fsafe.make_dirs(os.path.dirname(path), root=root)
+    return fsafe.write_bytes(path, text.encode("utf-8"), root=root)
+
+
+def write_leader_result_schema(paths, k, text):
+    """Write leader/<k>/result-schema.json — the leader call's `--json-schema` text as given."""
+    path = paths.leader_file(k, RESULT_SCHEMA_FILE)
+    root = _root(paths)
+    fsafe.make_dirs(os.path.dirname(path), root=root)
+    return fsafe.write_bytes(path, text.encode("utf-8"), root=root)
+
+
 def read_brief_or_none(paths, step, attempt):
     """A brief.json (validated), or None when it is missing, unreadable or not this attempt's."""
     try:
@@ -296,6 +316,40 @@ def write_facts(paths, step, attempt, facts):
     _validate(obj, "facts", "facts.json")
     _check_ids(paths, step, attempt, obj, "facts.json")
     return _write_json(paths, paths.attempt_file(step, attempt, "facts.json"), obj)
+
+
+DISCLOSURE_FILE = "disclosure.json"
+"""1.2.0 D1: the disclosure.report of a developer attempt (schemas/disclosure, policy.disclosure) — record only."""
+
+
+def write_disclosure(paths, step, attempt, report):
+    """Validate against schemas/disclosure and write runs/<step>/<attempt>/disclosure.json."""
+    obj = _plain(report)
+    _validate(obj, "disclosure", DISCLOSURE_FILE)
+    _check_ids(paths, step, attempt, obj, DISCLOSURE_FILE)
+    return _write_json(paths, paths.attempt_file(step, attempt, DISCLOSURE_FILE), obj)
+
+
+WORK_NOTES_FILE = "notes.json"
+"""1.2.0 R5: the checked work notes of a role attempt (schemas/work-notes, worknotes.record) — features.work-notes."""
+
+
+def write_work_notes(paths, step, attempt, notes):
+    """Validate against schemas/work-notes and write runs/<step>/<attempt>/notes.json."""
+    obj = _plain(notes)
+    _validate(obj, "work-notes", WORK_NOTES_FILE)
+    _check_ids(paths, step, attempt, obj, WORK_NOTES_FILE)
+    return _write_json(paths, paths.attempt_file(step, attempt, WORK_NOTES_FILE), obj)
+
+
+def read_work_notes(paths, step, attempt):
+    """Read a notes.json (validated). FileNotFoundError when the attempt left none."""
+    obj = _read_json(paths, paths.attempt_file(step, attempt, WORK_NOTES_FILE), "work-notes", "work-notes")
+    try:
+        _check_ids(paths, step, attempt, obj, WORK_NOTES_FILE)
+    except ValueError as e:
+        raise CorruptFile(str(e)) from None
+    return obj
 
 
 def read_facts(paths, step, attempt):

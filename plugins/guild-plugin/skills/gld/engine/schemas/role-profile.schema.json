@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/role-profile",
+  "title": "Role profile — the JSON head of a role file (1.2.0 R1, target-design §5.1)",
+  "description": "One role in one place: what the engine needs to run a session of it. A repository's `.claude/guild/roles/<role>.md` or the plugin's `engine/data/roles/profiles/<role>.md` starts with the line `---json`, then this object, then the line `---`; what follows is the role's instruction text — or nothing, when `instructions` points to the file that holds it (one body only, target-design README decision 4). gxengine/roles.py reads it (repository at the base SHA first, then the plugin; none = no session). A `.claude/guild/roles/<role>.md` that does not start with `---json` is a role file of before, not a profile.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "role", "class", "tools", "model", "session_budget_usd", "writes", "judgment"],
+  "properties": {
+    "format": {"const": 1},
+    "role": {"$ref": "#/$defs/name", "description": "The role name — the file stem."},
+    "class": {
+      "enum": ["work", "judge"],
+      "description": "codes.RoleClass: a work role changes the code (Bash, Edit); a judge role reads and writes its own outputs only (I4)."
+    },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z-]*$"},
+      "description": "The session's `--tools`, in order. A judge role has no Edit and no Bash (I4). 1.2.0 R4b: `code-query` (a judge role's word only) — with the repository's features.code-mode in effect the session gets Bash for `gldq …` queries in its place (roles.session_tools), without it nothing."
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "default": {"$ref": "#/$defs/choice", "description": "The (model, effort) of a step of this role no phase names."},
+        "phases": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"$ref": "#/$defs/name"},
+          "additionalProperties": {"$ref": "#/$defs/choice"},
+          "description": "Per phase: a step id, or `review` for a step with checks — the ladder's lookup <role>/review or <role>/<step id>, then the default."
+        },
+        "phases_from_stage": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/name"},
+          "additionalProperties": {"type": "integer", "minimum": 2, "maximum": 4},
+          "description": "A phase that exists from this engine stage only; below it the default (or none) answers."
+        }
+      }
+    },
+    "session_budget_usd": {"type": "number", "minimum": 0, "description": "`--max-budget-usd` of one session (> 0)."},
+    "writes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1},
+      "description": "The outputs this role's steps write — the step contracts' `writes` paths (data/steps/*.json); a step's writes are a subset."
+    },
+    "judgment": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2,
+      "description": "Who decides the outcome of this role's work: 1 the role, 2 the leader (0 engine and 3 human are no role)."
+    },
+    "from_stage": {"type": "integer", "minimum": 1, "maximum": 4, "description": "The engine stage the role exists from (absent = 1)."},
+    "instructions": {
+      "type": "string",
+      "pattern": "^\\.claude/[A-Za-z0-9._/-]+\\.md$",
+      "description": "The repository file (at the base SHA) that holds the instruction text; absent = the text after the head."
+    },
+    "instructions_default": {
+      "type": "string",
+      "pattern": "^roles/[a-z][a-z0-9]*(-[a-z0-9]+)*\\.md$",
+      "description": "Plugin profiles only: the plugin's own text (engine/data/<this>) when the repository has no `instructions` file."
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64},
+    "choice": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"type": "string", "pattern": "^[a-z]+$"},
+      "description": "[model, effort] — a model of defaults.MODEL_LADDER, an effort of defaults.EFFORT_LADDER."
+    }
+  }
+}

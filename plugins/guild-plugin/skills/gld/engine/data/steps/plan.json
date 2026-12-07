@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "id": "plan",
+  "generated_from": [
+    "data/start.json"
+  ],
+  "kind": "check",
+  "judgment": [
+    {
+      "value": 0,
+      "stages": [
+        1
+      ]
+    },
+    {
+      "value": 2,
+      "stages": [
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "check": "plan-gate",
+  "task": [
+    {
+      "file": "tasks/plan-gate.md",
+      "stages": [
+        2
+      ]
+    },
+    {
+      "file": "tasks/leader-stage3/plan-gate.md",
+      "stages": [
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/leader-stage4/plan-gate.md",
+      "stages": [
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:issue.md"
+    }
+  ],
+  "templates": {
+    "start": {
+      "at": 2
+    }
+  }
+}

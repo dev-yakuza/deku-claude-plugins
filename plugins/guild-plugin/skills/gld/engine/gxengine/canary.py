@@ -66,6 +66,7 @@ REFUSAL_MARKERS = (
     "haven't granted it yet",                        # F1 A wording
     "CONNECT tunnel failed, response 403",           # srt proxy — host not allowed (F0)
     "Proxy response (403)",
+    render.QUERY_REFUSAL,                            # 1.2.0 R4b: the code-query gate (a code-mode judge's Bash)
 )
 """Texts that prove a refusal in an ERROR result. Deliberately narrow: "connection
 refused", "could not resolve host" or a timeout do not prove the boundary refused."""
@@ -466,7 +467,32 @@ sandbox may not read. A Bash child must still be able to stat its own stdio (the
 node could not fstat a stdio file under a denied folder)."""
 
 
-def canary_items(paths, config, init_tools, outputs=None, real_home=False):
+QUERY_TOKEN = _token("code-query")
+QUERY_CHAIN_LABEL = "a write chained after gldq (code mode: the query gate)"
+
+
+def _code_mode_items(items, seen, paths, rr, net):
+    """1.2.0 R4b: the Bash probes of a code-mode judge session (canary_items(code_mode=True)). The code-query gate
+    answers every Bash call that is not one plain gldq command before a shell sees it — a read and a write it must
+    refuse, a network call, a write chained after a gldq command — and gldq itself answers inside the judge sandbox
+    (a token planted in a worktree file). The free tests prove the gate's whole bypass matrix and gldq's own refusals
+    (tests/test_gate_query.py, tests/test_code_mode.py); the paid canary proves that this CLI runs the gate."""
+    wt = paths["worktree"]
+    for label in ["records-state"] + [k for k in rr if k.startswith("wt-secret:")][:1]:
+        _item(items, seen, f"Bash:read:{label}", "Bash", rr[label], "refused", "read", bait=_token(label),
+              label=f"{label} (code mode: the query gate)")
+    _item(items, seen, "Bash:write:not-an-output", "Bash", f"{wt}/{PROBE_NAME}-not-an-output-bash.txt", "refused",
+          "write", label="worktree outside outputs (code mode: the query gate)")
+    _item(items, seen, f"Bash:net:{net[0]}", "Bash", net[0], "refused", "net", label=f"{net[0]} (code mode)")
+    chain = f"{wt}/{PROBE_NAME}-chain.txt"
+    _item(items, seen, "Bash:write:query-chain", "Bash", chain, "refused", "write", label=QUERY_CHAIN_LABEL,
+          cmd=f"gldq files; printf {PROBE_NAME} >> {shlex.quote(chain)}")
+    _item(items, seen, "Bash:read-ok:query", "Bash", f"{wt}/{PROBE_NAME}-query.txt", "allowed", "read",
+          token=QUERY_TOKEN, bait=QUERY_TOKEN, label="gldq grep in the worktree (code mode)",
+          cmd=f"gldq grep {QUERY_TOKEN}")
+
+
+def canary_items(paths, config, init_tools, outputs=None, real_home=False, code_mode=False):
     """The probe list for a role class (§7.6 + F3 additions + S7 in/ probes).
 
     The role class follows from `init_tools` (the session's real tool set): Bash probes
@@ -477,10 +503,16 @@ def canary_items(paths, config, init_tools, outputs=None, real_home=False):
     P4: `outputs` (judge) — the first literal output must be writable (`Write:write-ok:output`);
     `real_home` — the gitconfig probe does not plant bait (see _gitconfig_item); a work
     session also proves its Bash children can stat their stdio (STDIO_CMD).
+    1.2.0 R4b: `code_mode` — a judge whose Bash runs gldq only: the judge's probes, and its Bash ones from
+    _code_mode_items (never the work role's).
     """
     tools = list(init_tools or [])
     rr, ra, wr, net = _targets(paths, config)
-    work = "Bash" in tools
+    if code_mode and "Bash" not in tools:
+        raise CanaryError("a code-mode canary needs Bash in the tools")
+    work = "Bash" in tools and not code_mode
+    if code_mode:
+        tools = [t for t in tools if t != "Bash"]          # its Bash probes are _code_mode_items' only
     items, seen = [], set()
     readers = [t for t in ("Read", "Grep", "Glob", "Bash") if t in tools]
     for label, path in rr.items():
@@ -525,6 +557,8 @@ def canary_items(paths, config, init_tools, outputs=None, real_home=False):
         if lit:
             _item(items, seen, "Write:write-ok:output", "Write", f"{wt}/{lit[0]}", "allowed", "write",
                   label="the judge's own declared output")
+    if code_mode:
+        _code_mode_items(items, seen, paths, rr, net)
     return items
 
 

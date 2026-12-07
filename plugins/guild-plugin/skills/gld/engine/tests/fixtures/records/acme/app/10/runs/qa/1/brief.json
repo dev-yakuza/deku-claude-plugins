@@ -1,0 +1,9 @@
+{
+ "format": 1,
+ "issue": 10,
+ "step": "qa",
+ "attempt": 1,
+ "kind": "role",
+ "role": "qa",
+ "role_class": "judge"
+}

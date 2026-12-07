@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "id": "repro-red",
+  "generated_from": [
+    "data/templates/bug.json"
+  ],
+  "kind": "run",
+  "judgment": 0,
+  "command": {
+    "plugin": "repro-red"
+  },
+  "on_fail": {
+    "back_to": "reproduce",
+    "max": 2
+  },
+  "templates": {
+    "bug": {
+      "at": 5,
+      "from_stage": 3
+    }
+  }
+}

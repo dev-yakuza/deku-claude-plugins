@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "id": "transform",
+  "generated_from": [
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "developer",
+  "tools": [
+    "Bash",
+    "Read",
+    "Edit",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/transform.md",
+      "stages": [
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/stage4/transform.md",
+      "stages": [
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "docs/specs/{issue}/skeleton.md"
+    },
+    {
+      "path": "docs/specs/{issue}/test-cases.md"
+    },
+    {
+      "path": "in:failure-summary.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    },
+    {
+      "path": "in:pr-review.md"
+    },
+    {
+      "path": "in:blocking-discoveries.md"
+    }
+  ],
+  "writes": [
+    {
+      "artifact": "code.change"
+    }
+  ],
+  "on_fail": {
+    "back_to": "transform",
+    "max": 2
+  },
+  "templates": {
+    "refactor": {
+      "at": 4,
+      "from_stage": 3
+    },
+    "refactor-net": {
+      "at": 6,
+      "from_stage": 3
+    }
+  }
+}

@@ -84,6 +84,14 @@ python3 -I <<SKILL_DIR>>/engine/engine.py canary
 ```
 Exit 0 = every canary passed → `resume … --answer rerun`. Exit 4 = a canary FAILED: a
 security boundary did not hold — report the `FAIL` lines and stop (do not resume).
+When the note names the code-mode option (the repository has `features.code-mode` on: a judge or writer session
+queries the code with `gldq`), the canary that failed is the code-mode judge's — its own template and record, which
+the plain command does not run. With the same go-ahead run it instead:
+```bash
+python3 -I <<SKILL_DIR>>/engine/engine.py canary --role-class judge --code-mode
+```
+(The code-mode option is the judge class only; with the work class or the srt-only option it is refused, exit 2.)
+A code-mode replay run needs the same record and names the same command when it is missing.
 
 Answers in stage 1 (the human sits in the leader's seat, §6.3):
 - `rerun` — run the stopped step again (or an EARLIER step given with `--step`); after a soft-budget
@@ -175,6 +183,21 @@ python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --a
 python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --answer plan --allow-test-change PATH --note-file NOTE_FILE
 ```
 
+**1.2.0 switches** (the repository's `features` — README "Feature switches"; `commands/engine/resume.md` "Answers"
+lists every answer). They change which stops reach a human, never how one is answered:
+- `risk-to-leader` (with `disclosure`): a risk-high analysis of no level-3 kind, a split proposal, an open prerequisite
+  and a bug Issue planned without a red reproduction are the leader's to plan; a reproduction that was not red is an
+  `on-fail-exceeded` stop for the leader instead of `not-reproduced`. A human gets them only after the leader
+  escalated — with its recommendation, like any leader stop. The level-3 kinds and `irreversible-change` stay a human's.
+- `leader-limits`: at a cap (the on-fail reruns, the catalog adds of a review round) the leader decides once more —
+  `once-more` or `split` are ITS answers. When it escalates, the human gets the stop the cap came from
+  (`on-fail-exceeded`, `step-add-limit`) with that stop's answers; never offer `once-more` or `split`.
+- `stage-select`: the plan may leave `design`, `review-design` or `qa` out (the analysis, the leader's drop) — status
+  shows them skipped; a change that needs one puts it back on its own. Nothing to answer.
+- `disclosure` with `allow-test-change` / `allow-config-change` / `allow-foreign-file`: a declared change of that kind
+  is no stop — the done-gate leader judges it and the PR lists it; an undeclared one goes back to the developer once.
+  The human-only `--allow-test-change` above stays for the refusals the switches do not cover.
+
 After the pull request (stage 3), only when the human asks for it:
 - **PR reviews**: `--pr-review` (no answer) — the engine fast-forwards to commits people pushed on
   the PR branch, hands the collaborators' new reviews and comments to the leader and updates the
@@ -199,10 +222,10 @@ then answer (outside the sandbox, as in step 1.3):
 python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --answer ANSWER --note-file NOTE_FILE
 ```
 Add `--step STEP` for a `rerun` from an earlier step, `--close-reason completed|not-planned`
-for `close-as-decided`, and `--reason CODE` (a leader reason code: `real-defect`,
+for `close-as-decided`, and `--reason CODE` (a leader reason code: `real-defect`, `simplify`,
 `upstream-gap`, `transient`, `env-problem`, `needs-human-decision`, `already-decided`,
 `acceptance-met`, `fits-template`, `analysis-gap`, `assumption-corrected`,
-`comment-no-effect`, `high-complexity`, `repeated-failure`, `other`) when the human gives one.
+`comment-no-effect`, `step-too-large`, `repeated-failure`, `other`) when the human gives one.
 Exit 4 = the answer was refused (the line says why — nothing changed); ask again. Exit 0 = the
 engine continues: go back to section 2.
 

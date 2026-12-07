@@ -16,11 +16,11 @@ the canonical list — omitted three. A number with no definition is not an inva
 
 **INV1 — application always needs human approval.**
 Triggers may fire automatically; *changes never apply unattended*. evolve applies per item
-after a human says yes; role/rule HR is per item; every gate is human-gated; **nothing
+after a human says yes; role HR is per item (evolve proposes no rule demotion); every gate is human-gated; **nothing
 merges a PR**. Unattended runs (`batch`, `sprint`) *defer* this, they do not remove it: the
 leader stands in only for low/medium-stakes discuss decisions, and anything high-stakes
 pauses with `guild:needs-human` (`_handoff.md` Section H).
-*Mechanically*: `permissions.ask` on `gh pr merge`; evolve's per-item HITL loop.
+*Mechanically*: `permissions.ask` on `gh pr merge`; evolve's changes arrive as one PR the human merges (1.2.0 E5 — it was a per-item approval loop before).
 
 **INV2 — nothing weakens verification.**
 A change that deletes a test file, net-removes assertions, or adds skip/focus directives is

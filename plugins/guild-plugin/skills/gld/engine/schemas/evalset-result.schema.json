@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/evalset-result",
+  "title": "Evaluation set run result — one case run by one engine version (1.2.0 M10; written by the M10b runner)",
+  "description": "What `engine.py evalset score` reads (M10a defines it, the M10b runner writes it): the case id, the engine version, how the run ended and what it left — the branch's changed paths (base_sha..the last head, the Issue's docs/specs/<N>/ included), the last attempt of every run step, the last done-gate answer, the writing roles' outputs, cost and turns. A run that never ended (infra failure, the account's usage limit, not started) carries status and no outcome; it is counted apart, never scored as a miss.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "case", "engine_version", "run_id", "status", "outcome", "changed_paths", "runs", "done_gate",
+               "cost_usd", "turns"],
+  "properties": {
+    "format": {"const": 1},
+    "case": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]*-[0-9]+$"},
+    "engine_version": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "repeat": {"description": "the n-th run of this case in the run (noise: the same case twice)", "type": "integer", "minimum": 1},
+    "status": {"enum": ["ran", "infra-failed", "quota", "not-started"]},
+    "outcome": {"enum": ["done", "stopped", "needs_human", "closed-as-decided", null]},
+    "stop_step": {"type": ["string", "null"]},
+    "changed_paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "runs": {
+      "type": "array",
+      "items": {"type": "object", "additionalProperties": false, "required": ["step", "exit_code"],
+                "properties": {"step": {"type": "string"}, "exit_code": {"type": ["integer", "null"]}}}
+    },
+    "done_gate": {
+      "oneOf": [
+        {"type": "null"},
+        {"type": "object", "required": ["answer", "ac_verdicts"],
+         "properties": {"answer": {"type": "string"}, "step": {"type": ["string", "null"]},
+                        "ac_verdicts": {"type": "array",
+                                        "items": {"type": "object", "required": ["ac", "status"],
+                                                  "properties": {"ac": {"type": "integer"},
+                                                                 "status": {"type": "string"}}}}}}
+      ]
+    },
+    "writer_outputs": {"description": "{relative path: text} of the writing roles' last outputs",
+                       "type": "object", "additionalProperties": {"type": "string"}},
+    "human_answers": {"description": "human answers the run needed (an unattended evaluation run: 0)",
+                      "type": "integer", "minimum": 0},
+    "cost_usd": {"type": ["number", "null"]},
+    "turns": {"type": ["integer", "null"]},
+    "duration_s": {"type": ["number", "null"]}
+  }
+}

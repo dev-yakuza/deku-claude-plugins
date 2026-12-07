@@ -67,7 +67,7 @@ import sys
 ENGINE_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, ENGINE_ROOT)
 
-from gxengine import codes, defaults, instructions, jsontext, repoconfig  # noqa: E402
+from gxengine import codes, defaults, instructions, jsontext, repoconfig, roles  # noqa: E402
 
 TOOL_VERSION = 1
 STABLE_CONFIG = ".claude/guild/config.json"
@@ -2075,7 +2075,7 @@ def developer_index(steps):
     first_review = next((i for i, s in enumerate(steps) if isinstance(s, dict) and s.get("role") and s.get("checks")),
                         len(steps))
     work = [i for i, s in enumerate(steps[:first_review])
-            if isinstance(s, dict) and s.get("role") and codes.role_class(s["role"]) == codes.RoleClass.WORK.value]
+            if isinstance(s, dict) and s.get("role") and roles.role_class(s["role"]) == codes.RoleClass.WORK.value]
     return work[-1] if work else None
 
 

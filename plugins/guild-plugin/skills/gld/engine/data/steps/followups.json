@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "id": "followups",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json",
+    "data/templates/safety-net.json"
+  ],
+  "kind": "op",
+  "judgment": 0,
+  "op": "create-followups",
+  "templates": {
+    "bug": {
+      "at": 19,
+      "from_stage": 3
+    },
+    "feature": {
+      "at": 17,
+      "from_stage": 3
+    },
+    "refactor": {
+      "at": 18,
+      "from_stage": 3
+    },
+    "refactor-net": {
+      "at": 20,
+      "from_stage": 3
+    },
+    "safety-net": {
+      "at": 12,
+      "from_stage": 3
+    }
+  }
+}

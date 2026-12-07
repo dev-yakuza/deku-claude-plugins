@@ -39,7 +39,7 @@ P3-Z integration (human decisions 1–7, engine README "Integration (P3-Z)"):
     behind the security boundary; run_step gets the run render paths;
   - toolchain_prepare once per engine start before the first run (copy outside srt, commands
     inside); the I8 base tree gets the worktree_prepare copies;
-  - the absolute attempt cap is procedure steps × defaults.TOTAL_ATTEMPTS_PER_STEP.
+  - the absolute attempt cap is procedure steps × the `attempts-per-step` cap (data/policy/limits.json).
 
 P3-C choices (fail-closed; the report lists them as interpretations):
   - Start-time problems (self check, stable label, closed Issue, wrong checkout, invalid
@@ -96,14 +96,21 @@ import threading
 import time
 import traceback
 
-from . import (acparse, budget, canary, canaryrun, catalog as catalogmod, codes, defaults, digest as digestmod,
-               epic as epicmod, epicgraph, epicinteg as epicintegmod, facts as factsmod,
+from . import (acparse, artifacts, budget, canary, canaryrun, catalog as catalogmod, codequery, codes,
+               complexity as complexitymod, contracts, defaults,
+               digest as digestmod, epic as epicmod, epicgraph, epicinteg as epicintegmod, facts as factsmod,
                features as featuresmod, fsafe, ghfacts,
                github, gitops, globs, history, incidents as incidentsmod, instructions, ladder as laddermod,
                leader as leadermod, lifecycle,
                mutation as mutationmod, outbound, paths as pathsmod, prbody as prbodymod, procedure as procmod,
-               render, repoconfig, results as resultsmod, reviewreuse, rules, runner as runnermod,
+               render, repoconfig, results as resultsmod, reviewreuse, roles, rules, runner as runnermod,
                session as sessionmod, statemachine, store, testchange as testchangemod)
+from .policy import allowance, disclosure, judgment, ownership
+from .policy import reviewdiff
+from .policy import limits as policylimits
+from .policy import limits as limitsmod
+from .policy import stages as stagesmod
+from . import worknotes                                  # 1.2.0 R5
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -203,7 +210,7 @@ def default_self_check(env):
     return ok, ("" if ok else canary.self_check_message(err, pattern))
 
 
-def default_canary_ok(env, role_class, cli_version):
+def default_canary_ok(env, role_class, cli_version, code_mode=False):
     """(ok, key): a passing canary record `<engine home>/canary/<key>.json` must exist (I9).
 
     The record is written by `engine.py canary` (P4, paid); without it no role session starts.
@@ -211,22 +218,25 @@ def default_canary_ok(env, role_class, cli_version):
 
     Stage 3 (K8-1): a missing record makes the engine run the paid canary itself
     (canaryrun.ensure_role_canary — for any CLI version: no list of known versions since FC
-    decision D). Its cost is a `canary` log line, never Issue cost. Why not ok: env.canary_note."""
+    decision D). Its cost is a `canary` log line, never Issue cost. Why not ok: env.canary_note.
+    1.2.0 R4b: `code_mode` — the code-mode judge template's record (canaryrun.ensure_role_canary(code_mode=True))."""
     store._root(env.paths)
     home = env.paths.engine_home
     if env.stage < 3:
-        key = canaryrun.role_key(cli_version, role_class, env.config.raw, environ=env.environ)
+        key = canaryrun.role_key(cli_version, role_class, env.config.raw, environ=env.environ,
+                                 **({"code_mode": True} if code_mode else {}))
         return canaryrun.record_ok(home, key), key
     work = role_class == codes.RoleClass.WORK.value
     got = canaryrun.ensure_role_canary(
         role_class, env.environ, env.plugin_root, home, env.config.raw, cli_version, spent_before=env.canary_spent,
         user_tmp=_with_user_tmp(env, {}).get("user_tmp") if work else None, out=env.out,
-        run_canary=env.units.role_canary)
+        run_canary=env.units.role_canary, **({"code_mode": True} if code_mode else {}))
     if got.ran is not None:
         cost = got.ran.get("cost_usd")
         env.canary_spent += float(cost or 0.0)
         env.log(codes.LogEvent.CANARY.value, note=got.note[:1000] or None, data={
-            "key": got.key, "role_class": role_class, "cli_version": cli_version, "ok": got.ok, "cost_usd": cost,
+            "key": got.key, "role_class": role_class, **({"code_mode": True} if code_mode else {}),
+            "cli_version": cli_version, "ok": got.ok, "cost_usd": cost,
             "sessions": len(got.ran.get("sessions") or ()),
             "evidence": os.path.basename(got.ran.get("evidence") or "") or None})
         env.say(f"role canary {role_class} (CLI {cli_version}): {'PASS' if got.ok else 'FAIL'}, "
@@ -317,6 +327,7 @@ class IssueEnv:
         self.default_branch = None       # 1.0.4 P1: read once when the base branch is a stack (gld/<D>)
         self.canary_spent = 0.0          # K8-1: this engine's own canaries (never Issue cost)
         self.canary_note = None
+        self.stale_seen = set()          # 1.2.0 S4: (step, finished attempt) of this run's stale-shadow lines
         self._catalog = None
         self._templates = None
 
@@ -332,6 +343,12 @@ class IssueEnv:
     @property
     def commands(self):
         return self.config.command_names()
+
+    @property
+    def run_names(self):
+        """1.2.0 D3: the names a procedure's `run:` may use — the commands, then the runs an engine module judges
+        (contracts.run_names). Every grammar check of a procedure gets these; `commands` stays the settings'."""
+        return contracts.run_names(self.config.command_names())
 
     def say(self, msg):
         self.out.write(f"[{store.now_ts()}] {msg}\n")
@@ -484,6 +501,8 @@ def _assemble_templates(env, ctx, base_sha):
     for name in codes.STAGE3_TEMPLATES:
         try:
             raw = _load_template(ctx, base_sha, env.stage, name, env.units.procedure)
+            if _role_text_v2(env):                                       # 1.2.0 W0: review-design's switched checks
+                raw = instructions.switched_template(raw, env.stage)
             reasons = [f"the file names template {raw.get('template')!r}"] if raw.get("template") != name else \
                 list(env.units.procedure.template_problems(start, raw, env.issue, env.commands,
                                                            _path_globs(env.config), stage=env.stage))
@@ -498,6 +517,12 @@ def _assemble_templates(env, ctx, base_sha):
         else:
             usable[name] = raw
     env._templates = (usable, unusable)
+
+
+def _command(env, run_name):
+    """The entry of a procedure run step (RepoConfig.command), or 1.2.0 D3 the entry of a run an engine module judges
+    (contracts.command: cmd and plugin None, `checker`) — a procedure may name both (env.run_names)."""
+    return contracts.command(env.config, run_name)
 
 
 def _is_repro_run(env, run_name):
@@ -561,8 +586,8 @@ def _human_reanalysis(env):
 def _bug_plan_refusal(env, plan):
     """Readiness E4 rule 1, engine side (fail-closed whatever the leader session was offered): the note of a
     refused leader plan that takes a bug Issue onto a template without repro-red, else None."""
-    if env.stage < 3 or not isinstance(plan, dict):
-        return None
+    if env.stage < 3 or not isinstance(plan, dict) or _risk_to_leader(env):
+        return None                     # 1.2.0 D1: risk-to-leader — the leader decides, fix-without-repro is disclosed
     bug = _bug_issue(env)
     if not leadermod.bug_blocks_plan(bug, env.mode, [plan.get("template")]):
         return None
@@ -579,24 +604,62 @@ def bug_stop_note(bug, template=None):
             "(accept the switch), rerun (analyze again), close-as-decided, escalate.")
 
 
+def _evidence_entry(entry):
+    """True when a repository command entry is an evidence run (codes.EVIDENCE_COMMANDS: repro-red, safety-net-proof) —
+    the one place the driver chooses by those names."""
+    return entry.get("plugin") in codes.EVIDENCE_COMMANDS
+
+
 def _evidence_problems(env, raw):
     """An evidence run (repro-red / safety-net-proof) runs the repository's `test` command (E6, E10): a
     template with one is unusable without that command (C's note - found at start, not as a RunnerError
     mid-Issue)."""
     names = {s.get("run") for s in raw["steps"] if s.get("run")}
-    evidence = [n for n in names if n in env.commands and env.config.command(n).get("plugin") in codes.EVIDENCE_COMMANDS]
+    evidence = [n for n in names if n in env.commands and _evidence_entry(env.config.command(n))]
     test = "test" in env.commands and env.config.command("test").get("cmd")
     return [f"run {evidence[0]!r} needs the repository's `test` command"] if evidence and not test else []
 
 
-def _role_body(ctx, base_sha, role):
-    """(text, path, blob sha) of a role file from the base SHA (plugin default for plugin roles)."""
-    path = instructions.role_file_path(role)
+def _profile(ctx, base_sha, role, stage):
+    """1.2.0 R3: the Profile of `role` in engine stage `stage` — the repository's `.claude/guild/roles/<role>.md` at
+    the base SHA when it is a profile (`init profiles` writes them), else the plugin's (roles.profile); None = no
+    profile, no session. Only a role the plugin has a profile of: a role of the repository's own still gets none.
+    From a repository profile the engine takes the model, the session budget and where the text is; class and tools
+    stay the plugin's (I4's boundary, render's template). A repository profile the engine cannot use — it does not
+    parse, or names another class — is Refused (fail closed, never the plugin's quietly)."""
+    plugin = roles.plugin(role, stage)
+    if plugin is None:
+        return None
+    try:
+        got = roles.profile(role, base_sha, lambda rev, path: _blob_text(ctx, rev, path), stage)
+    except roles.ProfileError as e:
+        raise Refused(f"role profile: {e}") from None
+    if got is not None and got.role_class != plugin.role_class:
+        raise Refused(f"role profile: {got.path}: class {got.role_class!r} is not the plugin's {plugin.role_class!r}"
+                      " — a repository profile does not change a role's class")
+    return got
+
+
+def _repo_profile(ctx, base_sha, role, stage):
+    """The repository's profile of `role` (_profile), or None when the plugin's answers (the calls of before R3)."""
+    p = _profile(ctx, base_sha, role, stage)
+    return p if p is not None and p.source == roles.REPO else None
+
+
+def _role_body(ctx, base_sha, role, switches=(), stage=1):
+    """(text, path, blob sha) of a role file from the base SHA (plugin default for plugin roles). `switches` (1.2.0
+    A4): the ③ rule switches in effect — the plugin default's allowance sentences as they read then (a repository's
+    own copy is read as it is). 1.2.0 R3: a repository profile of the role in `stage` (_repo_profile) names the file
+    (`instructions`), or has the text after its head — then that profile file is the path."""
+    repo = _repo_profile(ctx, base_sha, role, stage)
+    if repo is not None and repo.instructions is None:
+        return repo.body, repo.path, _blob_sha(ctx, base_sha, repo.path)
+    path = repo.instructions if repo is not None else instructions.role_file_path(role)
     text = _blob_text(ctx, base_sha, path)
     if text is not None:
         return text, path, _blob_sha(ctx, base_sha, path)
     if role in instructions.PLUGIN_ROLES:
-        return instructions.default_role_file(role), None, None
+        return instructions.default_role_file(role, switches), None, None
     return None, path, None
 
 
@@ -616,20 +679,36 @@ def _budget_key(role):
     return role
 
 
-def _session_choice(env, step, returns=0):
+def _session_choice(env, step, returns=0, profile=None):
     """Stage 3 (V11): {"model", "effort", "escalation"} of a role step - layers 1, 4, 5 and the
-    retry raise (units.ladder). LadderError = no such choice in this repository."""
+    retry raise (units.ladder). LadderError = no such choice in this repository.
+
+    1.2.0 M8 (B7): a base from an override (layer 4 plan-gate `plan.models`, layer 5 `rerun.session`) carries the
+    override's reason in escalation.base.reason — state.model_overrides keeps only the latest override of a step, so
+    each attempt's brief / facts records the reason its session was chosen for (the work log's model table reads it).
+    Record only: the session's model and effort are the same.
+
+    1.2.0 R3: `profile` = the repository's profile of the role (_repo_profile) — layer 1 is its model; None = the
+    plugin's (the call of before)."""
     ladder = env.units.ladder
-    base = ladder.base_choice(step, env.stage, (env.state or {}).get("model_overrides") or {})
-    return ladder.raised(base, returns if ladder.raisable(step) else 0,
-                         env.config.allowed_models(), env.config.allowed_efforts())
+    overrides = (env.state or {}).get("model_overrides") or {}
+    base = ladder.base_choice(step, env.stage, overrides, **({"profile": profile} if profile is not None else {}))
+    out = ladder.raised(base, returns if ladder.raisable(step) else 0,
+                        env.config.allowed_models(), env.config.allowed_efforts())
+    why = (overrides.get(step.id) or {}).get("reason")
+    if isinstance(why, str) and why and base.get("layer") != codes.ModelLayer.PLUGIN_DEFAULT.value:
+        out["escalation"]["base"] = dict(out["escalation"]["base"], reason=why)
+    return out
 
 
-def _model_effort(step):
-    keys = ([f"{step.name}/review"] if step.is_review else [f"{step.name}/{step.id}"]) + [step.name]
-    for k in keys:
-        if k in defaults.MODEL_EFFORT:
-            return defaults.MODEL_EFFORT[k]
+def _model_effort(step, profile=None):
+    """Stages 1-2: the (model, effort) of a role step — its profile's stage-1 row ("review" for a step with checks,
+    else the step id, then the role's default; Profile.choice). 1.2.0 R3: `profile` = the repository's (None: the
+    plugin's)."""
+    p = profile if profile is not None else roles.plugin(step.name)
+    got = p.choice("review" if step.is_review else step.id, 1) if p is not None else None
+    if got is not None:
+        return got
     raise Refused(f"no §7.9 model/effort default for role {step.name!r} (step {step.id!r})")
 
 
@@ -640,16 +719,21 @@ def _role_problems(ctx, base_sha, steps, stage=1, env=None):
     for s in steps:
         if s.kind != ROLE:
             continue
-        if _budget_key(s.name) not in defaults.session_budget_table(stage):
-            problems.append(f"role {s.name!r} has no session budget (defaults.SESSION_MAX_BUDGET_USD)")
+        if _budget_key(s.name) not in roles.session_budget_table(stage):
+            problems.append(f"role {s.name!r} has no session budget (no role profile)")
+        try:
+            repo = _repo_profile(ctx, base_sha, s.name, stage)                     # 1.2.0 R3
+        except Refused as e:
+            problems.append(str(e))
+            continue
         try:
             if stage >= 3:
-                _session_choice(env, s)
+                _session_choice(env, s, profile=repo)
             else:
-                _model_effort(s)
+                _model_effort(s, repo)
         except (Refused, laddermod.LadderError) as e:
             problems.append(str(e))
-        body, path, _ = _role_body(ctx, base_sha, s.name)
+        body, path, _ = _role_body(ctx, base_sha, s.name, stage=stage)
         if body is None:
             problems.append(f"role file {path} is missing at the base SHA")
     return problems
@@ -661,14 +745,14 @@ def _check_roles(ctx, base_sha, proc, stage=1, env=None):
     problems = _role_problems(ctx, base_sha, proc.steps, stage, env)
     if any(s.kind == CHECK for s in proc.steps) and stage >= 2:
         role = leadermod.LEADER_ROLE
-        if role not in defaults.SESSION_MAX_BUDGET_USD:
-            problems.append(f"the leader has no session budget (defaults.SESSION_MAX_BUDGET_USD[{role!r}])")
-        if role not in defaults.MODEL_EFFORT:
+        if role not in roles.session_budget_table(1):
+            problems.append(f"the leader has no session budget (no role profile {role!r})")
+        if role not in roles.model_effort_table(1):
             problems.append(f"the leader has no §7.9 model/effort default ({role!r})")
         # D11: the leader's role file is the plugin's (`.claude/guild/roles/leader.md` or the
         # plugin default) once it is a plugin role; the stable `.claude/agents/leader.md` is never read.
         if role in instructions.PLUGIN_ROLES:
-            body, path, _ = _role_body(ctx, base_sha, role)
+            body, path, _ = _role_body(ctx, base_sha, role, stage=stage)
             if body is None:
                 problems.append(f"leader role file {path} is missing")
     if problems:
@@ -682,14 +766,14 @@ def roles_available(ctx, base_sha, env=None):
     repository's ladders for EVERY catalog step of that role (fail-closed)."""
     stage3 = env is not None and env.stage >= 3
     out = set()
-    for role in defaults.session_budget_table(env.stage if stage3 else 1):
+    for role in roles.session_budget_table(env.stage if stage3 else 1):
         if role == defaults.FORMAT_REPAIR_BUDGET_KEY:
             continue
         if stage3 and not _catalog_choices_ok(env, role):
             continue
         try:
-            body, _, _ = _role_body(ctx, base_sha, role)
-        except (ValueError, gitops.GitError):
+            body, _, _ = _role_body(ctx, base_sha, role, stage=env.stage if stage3 else 1)
+        except (ValueError, gitops.GitError, Refused):
             continue
         if body is not None:
             out.add(role)
@@ -700,11 +784,13 @@ def _catalog_choices_ok(env, role):
     """A layer-1 choice exists for every catalog entry of `role` (False: the role has none)."""
     entries = [e for e in env.catalog.values() if e.role == role]
     try:
+        repo = _repo_profile(env.ctx, env.ctx.base_sha, role, env.stage)        # 1.2.0 R3: None = the plugin's
         for e in entries:
             step = procmod.Step(env.units.catalog.expand(e, env.issue, e.id))
-            env.units.ladder.raised(env.units.ladder.base_choice(step, env.stage, {}), 0,
-                                    env.config.allowed_models(), env.config.allowed_efforts())
-    except laddermod.LadderError:
+            env.units.ladder.raised(env.units.ladder.base_choice(step, env.stage, {},
+                                                                 **({"profile": repo} if repo is not None else {})),
+                                    0, env.config.allowed_models(), env.config.allowed_efforts())
+    except (laddermod.LadderError, Refused):
         return False
     return bool(entries)
 
@@ -775,6 +861,8 @@ def _prepare_worktree(env, dest=None):
     `dest` (the runner's I8 base tree) — regular files only (§7.3). An existing destination is kept (in the Issue
     worktree _refresh_prepared decides about it later)."""
     src_root, rels = _prepare_sources(env)
+    if dest is None:
+        _warn_prepare_missing(env, src_root, rels, "start")
     dest = os.path.realpath(dest) if dest else env.ctx.work_tree
     copied = []
     for rel in rels:
@@ -785,6 +873,17 @@ def _prepare_worktree(env, dest=None):
         fsafe.copy_file(os.path.join(src_root, rel), dst, root=dest, src_root=src_root)
         copied.append(rel)
     return sorted(copied)
+
+
+def _warn_prepare_missing(env, src_root, rels, why):
+    """1.2.0 DC4 (v120-ev2 D1, of the same kind as the evaluation runner's): a worktree_prepare glob that finds no
+    file in the main checkout is a warning (output and log, data.kind worktree-prepare) — never a silent 0 copies.
+    At the Issue's start and at each refresh; a base / overlay tree copies the same files and says nothing more."""
+    missing = env.config.worktree_prepare_missing(rels)
+    if missing:
+        note = f"{repoconfig.prepare_missing_note(missing, len(env.config.worktree_prepare()), src_root)} ({why})"
+        env.say(f"warning: {note}")
+        env.log(codes.LogEvent.WARNING.value, note=note[:800], data={"kind": "worktree-prepare", "missing": missing})
 
 
 def _prepared_hashes(env, rels):
@@ -815,6 +914,7 @@ def _refresh_prepared(env, why):
     done, kept = [], []
     try:
         src_root, rels = _prepare_sources(env)
+        _warn_prepare_missing(env, src_root, rels, why)
         for rel in rels:
             src, dst = os.path.join(src_root, rel), os.path.join(env.ctx.work_tree, rel)
             want = _sha256_file(src)
@@ -1235,7 +1335,7 @@ def _reopen(env):
     text = _blob_text(env.ctx, pinfo["commit"], pinfo["path"]) if pinfo.get("commit") else None
     if text is None:
         raise Refused("the engine's procedure.yaml commit is missing")
-    env.proc = env.units.procedure.parse_procedure(text, commands=env.config.command_names(), stage=env.stage)
+    env.proc = env.units.procedure.parse_procedure(text, commands=env.run_names, stage=env.stage)
     if env.proc.revision != st["revision"] or env.proc.step_ids != [s["id"] for s in st["steps"]]:
         raise Refused("state.json does not follow the committed procedure.yaml")
     env.gh = env.units.make_gh(env.repo, env.environ, env.plugin_root)
@@ -1327,9 +1427,17 @@ def _engine_comment(env, cid):
         ids.append(cid)
 
 
-def _done_gate_discoveries(env):
+def _known_comments(env):
+    """1.2.0 H2-R2: the comment ids this Issue's engine recorded as its own — a marker comment POST first takes a
+    landed copy of its exact text that is not one of these (github._post_comment: died after the POST, before the id
+    was kept), and still writes a new one when the same text was recorded before (an earlier stop)."""
+    return list(env.gstate.get("engine_comment_ids") or ())
+
+
+def _done_gate_discoveries(env, key="discoveries"):
     """The engine-numbered discoveries (D1…Dn) of the latest done-gate call — its
-    in/leader-input.json `done_gate.discoveries` (the numbering lives in leader.py), or None."""
+    in/leader-input.json `done_gate.discoveries` (the numbering lives in leader.py), or None. 1.2.0 L8: `key`
+    "open_findings" — its open review findings (O1…On)."""
     st = next((s for s in env.proc.steps if s.kind == CHECK and s.name == codes.CheckKind.DONE_GATE.value), None)
     n = _sstate(env, st.id).get("latest_attempt") if st is not None else None
     if not n:
@@ -1337,7 +1445,7 @@ def _done_gate_discoveries(env):
     try:
         raw = fsafe.read_bytes(os.path.join(env.paths.in_dir(st.id, n), codes.InFile.LEADER_INPUT.value),
                                root=store._root(env.paths), max_bytes=store.MAX_RECORD_BYTES)
-        disc = (json.loads(raw.decode("utf-8")).get("done_gate") or {}).get("discoveries")
+        disc = (json.loads(raw.decode("utf-8")).get("done_gate") or {}).get(key)
     except (FileNotFoundError, ValueError, UnicodeDecodeError, AttributeError):
         return None
     return disc if isinstance(disc, list) else None
@@ -1419,7 +1527,7 @@ def _publish(env, step_id):
     github.set_stage_label(env.gh, env.issue, step_id, stage_ids=env.proc.step_ids)
     _label_irreversible(env)
     cid = github.upsert_summary(env.gh, env.issue, env.gstate.get("summary_comment_id"),
-                                _summary_body(env))
+                                _summary_body(env), known=_known_comments(env))
     if env.gstate.get("summary_comment_id") != cid:
         env.gstate["summary_comment_id"] = cid
         _engine_comment(env, cid)
@@ -1434,22 +1542,9 @@ def _stopped(env):
     posted = any(l.get("event") == codes.LogEvent.COMMENT.value
                  and (l.get("data") or {}).get("stop_at") == stop.get("at") for l in store.read_log(env.paths))
     if env.gh is not None and not posted:
-        rec = stop.get("recommendation")
-        failed = stop.get("leader_failed")
-        leader_turn = stop["status"] == codes.StepStatus.NEEDS_LEADER.value
-        body = (f"**Guild (gld) stopped — {stop['status']}**\n\n- reason: `{stop['reason']}`\n"
-                f"- step: `{stop.get('step') or '—'}`\n"
-                + (f"- note: {stop['note']}\n" if stop.get("note") else "")
-                + (f"- leader recommendation: `{rec['answer']}`" + (f" `{rec['step']}`" if rec.get("step") else "")
-                   + f" (reason `{rec['reason']}`)" + (f" — {rec['note']}" if rec.get("note") else "") + "\n"
-                   if rec else "")
-                + (f"- the leader could not answer: `{failed['code']}`"
-                   + (f" / `{failed['detail']}`" if failed.get("detail") else "") + "\n" if failed else "")
-                + (f"- answers: {', '.join(q['allowed_answers']) if q else '—'}\n\n" if not leader_turn else
-                   "- waiting for the leader: resume calls the leader again (no answer needed)\n\n")
-                + f"Continue with `/gld resume {env.issue}` in the repository's conversation.\n")
+        body = lifecycle.stop_comment(env.issue, stop, q)       # 1.2.0 H1: the answers line = q's allowed answers
         try:
-            cid = github.post_comment(env.gh, env.issue, body, marker="needs-human")
+            cid = github.post_comment(env.gh, env.issue, body, marker="needs-human", known=_known_comments(env))
             _engine_comment(env, cid)
             env.log(codes.LogEvent.COMMENT.value, data={"id": cid, "kind": "needs-human", "stop_at": stop.get("at")})
             _publish(env, stop.get("step") or env.proc.step_ids[0])
@@ -1571,7 +1666,9 @@ def _pre_step(env, step_id):
     if not statemachine.costless(env.proc.step(step_id)):
         # 1.1.11 (word_app #2134): the budgets stop only a step that costs — a run step, create-pr and
         # create-followups start no LLM session (the $36.88 cap stopped the PR right after the done-gate approved)
-        reason = budget.check(env.state, env.mode, lifecycle.soft_budget_answered(env.paths, env.state))
+        shape = _budget_shape(env)                                               # 1.2.0 L3: None = off
+        reason = budget.check(env.state, env.mode, lifecycle.soft_budget_answered(env.paths, env.state),
+                              **({"soft": _soft_budget(env, shape)} if shape is not None else {}))
         cap = "budget_usd" if reason == SR.ABSOLUTE_LIMIT.value else None
     if reason is None:
         # The leader-call cap (D14) is checked at the leader turn, for counted situations only.
@@ -1612,6 +1709,29 @@ def _roles(env):
     return env.roles
 
 
+def _leader_limits(env):
+    """1.2.0 L2: features.leader-limits is in effect — stage 3+ and the base commit's settings."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, "leader-limits")
+
+
+def _leader_calls_cap(env):
+    """D14: the counted leader calls of a review round before a stop is a human's (the `leader-calls` cap). 1.2.0 L2:
+    with features.leader-limits one more — the last call at the cap, which the leader is told is the last
+    (instructions.LAST_LEADER_CALL)."""
+    return limitsmod.value("leader-calls") + (1 if _leader_limits(env) else 0)
+
+
+def _round_base(env, totals):
+    """state.pr_review.budget_base of a review round that opens now (1.1.1: the totals the caps count from). 1.2.0 L2:
+    with features.leader-limits on also `counts` — statemachine.round_counts, so the catalog-adds, defer and followups
+    caps count this round too (statemachine.round_used)."""
+    base = {"cost_usd": totals.get("cost_usd", 0.0), "attempts": totals.get("attempts", 0),
+            "leader_calls": totals.get("leader_calls", 0), "since": store.now_ts()}
+    if _leader_limits(env):
+        base["counts"] = statemachine.round_counts(env.state)
+    return base
+
+
 def _catalog_added(env):
     """Ids of the steps the catalog put into this procedure (D4: never the developer step)."""
     return [a["step"] for a in env.state.get("catalog_adds") or ()]
@@ -1636,7 +1756,7 @@ def _new_revision(env, raw_steps):
     except (procmod.ProcedureError, ValueError) as e:
         env.log(codes.LogEvent.WARNING.value, note=f"procedure change refused: {e}"[:1000])
         return None
-    errs = env.units.procedure.check(proc, env.commands, stage=env.stage)
+    errs = env.units.procedure.check(proc, env.run_names, stage=env.stage)
     if errs:
         env.log(codes.LogEvent.WARNING.value, note=f"procedure change refused: {'; '.join(errs)}"[:1000])
         return None
@@ -1667,6 +1787,7 @@ def _role_step_done(env, step, attempt):
     for d in res.get("discoveries") or []:
         if d.get("blocks_current_ac") is True:
             _include_discovery(env, step, attempt, d)
+    _stage_select_put_back(env, step, attempt)                     # 1.2.0 L6 (features.stage-select)
 
 
 def _record_outside_checks(env, step, attempt, items):
@@ -1753,7 +1874,8 @@ def _fix_discovery_step(env, step):
         return True
     entry = env.catalog.get(FIX_DISCOVERY)
     added = _catalog_added(env)
-    if entry is None or entry.role not in _roles(env) or len(added) >= defaults.CATALOG_ADDS_MAX:
+    if entry is None or entry.role not in _roles(env) or \
+            statemachine.round_used(env.state, "catalog_adds") >= limitsmod.value("catalog-adds"):
         return False
     cat = env.units.catalog
     pos = cat.position(env.proc, _statuses(env), step.id, entry, added)
@@ -1770,15 +1892,16 @@ def _fix_discovery_step(env, step):
     return True
 
 
-def _apply_requests(env, step, attempt, requests):
+def _apply_requests(env, step, attempt, requests, extra=0):
     """V6: decide every request of one finished role step (catalog.evaluate_requests), write at most
-    ONE procedure revision for all of them, record every end in state.requests."""
+    ONE procedure revision for all of them, record every end in state.requests. 1.2.0 L2: `extra` raises the
+    catalog-adds cap for this call (a limit-reached once-more, _once_more_adds)."""
     if not requests:
         return
     decisions, steps = env.units.catalog.evaluate_requests(
         env.catalog, env.proc, _statuses(env), step.id, requests, roles_available=_roles(env),
-        adds_used=len(env.state.get("catalog_adds") or ()), added=_catalog_added(env),
-        start_steps=tuple(_start_step_ids(env.stage)), limit=defaults.CATALOG_ADDS_MAX)
+        adds_used=statemachine.round_used(env.state, "catalog_adds"), added=_catalog_added(env),
+        start_steps=tuple(_start_step_ids(env.stage)), limit=limitsmod.value("catalog-adds") + extra)
     proc = _new_revision(env, steps) if steps is not None else None
     O = codes.RequestOutcome
     rows = []
@@ -1912,11 +2035,18 @@ def _same_target(irr, category, where):
                and _target_key(d.get("where")) == key for d in irr.get("detected") or ())
 
 
+def _grade(env, category, rule=None):
+    """1.2.0 D1: (level, default level, lowered) of an irreversible category — policy.judgment.grade with the
+    repository's `irreversible_levels` (RepoConfig.irreversible_level gives the same, tests/test_policy_judgment)."""
+    raw = getattr(env.config, "raw", None) or {}
+    return judgment.grade(category, rule, raw.get("irreversible_levels"))
+
+
 def _detect_codes(env, step, attempt, items):
     """E22-2: the codes a role reported (its level = the category's, whatever the path rules say)."""
     for i in items:
         category = codes.IRREVERSIBLE_CODE_CATEGORY[i["code"]]
-        _detect(env, category, env.config.irreversible_level(category), i["code"], None, step.id, attempt,
+        _detect(env, category, _grade(env, category), i["code"], None, step.id, attempt,
                 note=f"{i.get('where') or ''}: {i.get('note') or ''}"[:1000], item=i)
 
 
@@ -1929,7 +2059,7 @@ def _detect_paths(env, step_id):
     order = defaults.IRREVERSIBLE_LEVEL_ORDER
     hits = {}
     for rule in env.config.path_rules(codes.PathRuleKind.IRREVERSIBLE.value):
-        level = env.config.irreversible_level(rule["category"], rule)
+        level = _grade(env, rule["category"], rule)
         for p in changed:
             key = (rule["category"], p)
             if globs.match_any(rule["globs"], p) is not None and \
@@ -1967,8 +2097,7 @@ def _apply_rules(env, step_id, after=None):
         return True
     if not sup.changes_anything:
         return False
-    new_proc, events = env.units.rules.apply(env.proc, env.state, sup, commands=env.config.command_names(),
-                                             stage=env.stage)
+    new_proc, events = env.units.rules.apply(env.proc, env.state, sup, commands=env.run_names, stage=env.stage)
     if new_proc is not env.proc:
         added = [i for i in new_proc.step_ids if i not in env.proc.step_ids]
         rel, sha = _commit_procedure(env, new_proc, f"chore: gld procedure for issue {env.issue} "
@@ -1996,18 +2125,22 @@ def _reverify(env):
     """§4.4-3 before the PR. True when steps went back to pending."""
     head = gitops.head(env.ctx)
     dirty = gitops.tree_state(env.ctx)["dirty_files"]
-    changed_since = {}
+    changed_since, looked = {}, []
     for s in env.state["steps"]:
         p = env.proc.step(s["id"])
         if not (p.is_review or p.kind == RUN) or s["status"] != codes.StepStatus.DONE.value:
             continue
+        looked.append(p)
         sh = s.get("start_head")
         if sh:
             changed_since[s["id"]] = sorted(set(gitops.changed_between(env.ctx, sh, head)) | set(dirty))
-    reset = statemachine.reverify(env.state, env.proc, changed_since)
+    reset = statemachine.reverify(env.state, env.proc, changed_since, _judge_owned(env))
     for sid in reset:
         env.log(codes.LogEvent.REVERIFY.value, step=sid, note="changed after this step's start HEAD (§4.4-3)",
                 data={"paths": changed_since.get(sid)})
+    cache = {}
+    for p in looked:                                  # 1.2.0 S4: shadow — the reset set stays the one above
+        _shadow_now(env, "reverify", p, head, "reset" if p.id in reset else "keep", cache)
     if reset and env.stage >= 2:
         # Stage 2 (D19, D26): the done-gate approval saw the tree the reset steps verified —
         # a done done-gate after a reset step is judged again on the re-verified tree.
@@ -2319,7 +2452,7 @@ def _repro_evidence(env):
     """in/repro-evidence.md (E8): the latest finished repro-red run's conditions and the last lines of
     its red output - passed through, the engine never branches on this text."""
     step = next((s for s in reversed(env.proc.steps) if s.kind == RUN and
-                 env.config.command(s.name).get("plugin") == codes.PluginCommand.REPRO_RED.value), None)
+                 _command(env, s.name).get("plugin") == codes.PluginCommand.REPRO_RED.value), None)
     n = _sstate(env, step.id).get("latest_attempt") if step is not None else None
     run = None
     if n:
@@ -2435,10 +2568,66 @@ def _github_facts(env, head):
         return f"GitHub facts (read-only, collected by the engine)\n\n- not collected: {str(e)[:300]}\n"
 
 
+def _methods_on(env):
+    """1.2.0 R8b: features.methods is in effect (stage 3+, the base commit's settings) — instructions.METHODS."""
+    return featuresmod.enabled(env.config, instructions.METHODS) and env.stage >= 3
+
+
+def _methods_kw(env):
+    """acparse.parse_analysis's `methods` ({id: kind}), passed only when on (a parse of before takes no new argument)."""
+    return {"methods": instructions.method_ids()} if _methods_on(env) else {}
+
+
+METHODS_PICK, METHODS_USE = "pick", "use"
+NO_METHODS_TEXT = "No methods for this step: features.methods is off here, or the Issue keeps every default.\n"
+"""in:methods.md of a step whose procedure names it while _methods_text has nothing (never written otherwise)."""
+
+
+def _methods_mode(env, step):
+    """1.2.0 R8b: METHODS_PICK for the role step that writes analysis.md, METHODS_USE for one whose inputs hold it,
+    None for every other step or with features.methods off — by the paths, never by a step or role name."""
+    if not _methods_on(env) or step.kind != ROLE:
+        return None
+    rel = f"{_specs(env.issue)}/analysis.md"
+    if rel in {o.replace("{issue}", str(env.issue)) for o in step.outputs}:
+        return METHODS_PICK
+    if rel in {i.replace("{issue}", str(env.issue)) for i in step.inputs}:
+        return METHODS_USE
+    return None
+
+
+def _method_rows(env, head):
+    """1.2.0 R8b: leader.method_rows of the analysis committed at `head` and the repository's facts at the recorded
+    base (history.method_facts_at), or None when the analysis is not there or does not parse."""
+    try:
+        an = _analysis(env, head)
+    except (acparse.AcError, gitops.GitError, gitops.UnsafePath):
+        return None
+    return leadermod.method_rows(history.method_facts_at(env.ctx, env.ctx.base_sha), an)
+
+
+def _methods_text(env, step, head):
+    """1.2.0 R8b: in:methods.md of `step` — the methods to pick from (instructions.methods_pick_md) for the step that
+    writes analysis.md, the procedures of the ones the Issue uses beyond the defaults (methods_use_md) for a step that
+    reads it; None when there is nothing to give (off, another step, every default kept, no readable analysis)."""
+    mode = _methods_mode(env, step)
+    if mode == METHODS_PICK:
+        return instructions.methods_pick_md(history.method_facts_at(env.ctx, env.ctx.base_sha))
+    if mode == METHODS_USE:
+        rows = _method_rows(env, head)
+        return instructions.methods_use_md(rows) if rows else None
+    return None
+
+
 def _write_in_files(env, step, attempt, head):
     names = []
     # 1.1.10 / 1.1.11: + the role's engine inputs (defaults.role_engine_inputs — never written into procedure.yaml)
     extra = [n for n in defaults.role_engine_inputs(step.name) if n not in step.engine_inputs()]
+    if _work_notes(env) and codes.InFile.NOTES.value not in step.engine_inputs():
+        extra.append(codes.InFile.NOTES.value)         # 1.2.0 R5: only when an earlier attempt kept a note
+    methods_text = _methods_text(env, step, head)          # 1.2.0 R8b: None (off) — no file, the inputs of before
+    if methods_text is not None and codes.InFile.METHODS.value not in step.engine_inputs() + extra:
+        extra.append(codes.InFile.METHODS.value)
     for name in step.engine_inputs() + extra:
         if name == codes.InFile.ISSUE.value:
             text = env.issue_md or github.build_issue_md(env.gh, env.issue_data, env.gstate.get("engine_comment_ids") or [],
@@ -2448,7 +2637,7 @@ def _write_in_files(env, step, attempt, head):
         elif name == codes.InFile.FAILURE_SUMMARY.value:
             text = _failure_summary(env, step.id, attempt)
         elif name == codes.InFile.REVIEW_DIFF.value:
-            text = gitops.review_diff_text(env.ctx, head)
+            text = _review_diff(env, step, gitops.review_diff_text(env.ctx, head))     # 1.2.0 D6s
         elif name == codes.InFile.REPRO_EVIDENCE.value:
             text = _repro_evidence(env)
         elif name == codes.InFile.BLOCKING_DISCOVERIES.value:
@@ -2465,11 +2654,36 @@ def _write_in_files(env, step, attempt, head):
         elif name == codes.InFile.CODE_SEARCH.value:
             # 1.1.11 (#6 / #24): git grep at HEAD for the reading roles (never raises)
             text = history.code_search_md(env.ctx, head_sha=head, issue=env.issue_data, issue_number=env.issue)
+        elif name == codes.InFile.NOTES.value:
+            text = (worknotes.notes_md(env.paths, env.proc.step_ids, worknotes.blob_reader(env.ctx, head), head)
+                    if _work_notes(env) else None)
+            if text is None:
+                continue
+        elif name == codes.InFile.METHODS.value:
+            text = methods_text if methods_text is not None else NO_METHODS_TEXT
         else:
             raise ValueError(f"unknown engine input {name!r}")
         store.write_in_file(env.paths, step.id, attempt, name, text)
         names.append(name)
     return names
+
+
+def _slim_review_diff(env, step):
+    """1.2.0 D6s: the repository switched features.slim-review-diff on (the base commit's settings) and every check
+    of `step` (template and rule-added) lets its review.diff leave out this Issue's docs/specs/<N>/
+    (instructions.slim_review_diff — decided by the checks, never by the step). Off (the default): the whole diff."""
+    return (featuresmod.enabled(env.config, "slim-review-diff")
+            and instructions.slim_review_diff(rules.step_checks(step, _sstate(env, step.id))[0]))
+
+
+def _review_diff(env, step, text):
+    """1.2.0 D6s: in/review.diff of a role step from the branch's review diff `text` (gitops.review_diff_text):
+    policy.reviewdiff.leave_out when _slim_review_diff, else `text` itself (the same bytes as before D6s). D6s2: it
+    leaves out only the step's own document inputs (reviewdiff.given of step.inputs); the documents stay on the branch
+    and in the step's inputs, the folder's other files stay in the diff."""
+    if not _slim_review_diff(env, step):
+        return text
+    return reviewdiff.leave_out(text, env.issue, reviewdiff.given(step.inputs, env.issue))
 
 
 def _resolved_inputs(env, step, attempt):
@@ -2534,6 +2748,8 @@ def render_paths(env, step_id, attempt, kind):
         if env.stage >= codes.STAGE4 and env.state:
             # 1.1.3 (jli #274): the Issue's allowed test files reach the commit gate (GLD_ALLOWED_TEST_CHANGES)
             p["allowed_test_changes"] = list(env.units.testchange.allowed(env.state))
+        if _test_change_disclosed(env):
+            p["disclose_test_changes"] = True       # 1.2.0 A3: the commit gate records instead of refusing
     else:
         p["srt_tmpdir"] = pathsmod.srt_tmpdir(srt_run_id(env.repo, env.issue, attempt))
     return p
@@ -2549,6 +2765,8 @@ def srt_run_id(repo, issue, attempt, pid=None):
 
 
 def _system_prompt(env, role):
+    """(text, sources, record): `record` = brief `system_prompt` (1.2.0 M3) — the sha256 of the text and, when
+    the role body is the plugin default (no base-SHA blob, so not in `sources`), that file and its sha256."""
     base = env.ctx.base_sha
     sources = []
     parts = []
@@ -2557,10 +2775,15 @@ def _system_prompt(env, role):
         parts.append(text)
         if text is not None:
             sources.append({"path": path, "blob": _blob_sha(env.ctx, base, path)})
-    body, path, sha = _role_body(env.ctx, base, role)
+    switches = _text_switches(env)
+    body, path, sha = _role_body(env.ctx, base, role, switches, env.stage)
+    plugin = None
     if sha is not None:
         sources.append({"path": path, "blob": sha})
-    return instructions.system_prompt(parts[0], parts[1], body), sources
+    elif body is not None:
+        plugin = {"path": instructions.plugin_role_file(role, switches), "sha256": render.text_sha256(body)}
+    text = instructions.system_prompt(parts[0], parts[1], body)
+    return text, sources, {"sha256": render.text_sha256(text), "plugin_role_file": plugin}
 
 
 def _session_limits(role):
@@ -2647,16 +2870,19 @@ def later_work(env, step_id):
     return out
 
 
-def _run_role(env, step, attempt, head, prior_head):
+def _run_role(env, step, attempt, head, prior_head, delta=None):
     """One role attempt in the P3-A call order (P3-Z decision 1): specs dir → start facts
     (requested model/effort, developer re-entry) → session → finish facts → boundary facts
     ONCE (results.add_boundary_facts: control files, ownership against the owners' recorded
     outputs, judge writes on the per-attempt change set) → judge_role (quota reset) → when
-    done, the engine commit of a judge's outputs (facts.outputs read back)."""
+    done, the engine commit of a judge's outputs (facts.outputs read back). 1.2.0 L9: `delta` (_delta_review) —
+    its files after the engine inputs and the brief's `delta`."""
     u = env.units
     s = _sstate(env, step.id)
     _ensure_specs_dir(env)
     in_files = _write_in_files(env, step, attempt, head)
+    if delta:
+        in_files += _write_delta_files(env, step, attempt, delta)
     checks, rule_checks = rules.step_checks(step, s)
     returned = returned_for(env, step.id, attempt)
     work = step.role_class == codes.RoleClass.WORK.value
@@ -2670,16 +2896,19 @@ def _run_role(env, step, attempt, head, prior_head):
             brief_reentry = dict(reentry, later_work=later)
     result_kind = codes.ResultKind.REVIEW.value if step.is_review else codes.ResultKind.WORK.value
     escalation = None
+    repo = _repo_profile(env.ctx, env.ctx.base_sha, step.name, env.stage)       # 1.2.0 R3: None = the plugin's
     if env.stage >= 3:
-        choice = _session_choice(env, step, s.get("returns", 0))
+        choice = _session_choice(env, step, s.get("returns", 0), repo)
         model, effort, escalation = choice["model"], choice["effort"], choice["escalation"]
     else:
-        model, effort = _model_effort(step)
-    tools = list(defaults.TOOLS[step.role_class])
-    max_usd = defaults.session_budget_table(env.stage)[_budget_key(step.name)]
+        model, effort = _model_effort(step, repo)
+    code_mode = _code_mode(env, step)                                    # 1.2.0 R4b — off: the session of before
+    tools = list(roles.session_tools(roles.plugin(step.name, env.stage), code_mode))
+    max_usd = repo.session_budget_usd if repo is not None else \
+        roles.session_budget_table(env.stage)[_budget_key(step.name)]
     resume = None
     account = canary.account_tag(canary.claude_config_dir(env.environ))
-    if (work and returned and s.get("session_id") and s.get("resume_count", 0) < defaults.DEVELOPER_RESUME_MAX
+    if (work and returned and s.get("session_id") and s.get("resume_count", 0) < limitsmod.value("developer-resume")
             and s.get("session_account") == account):     # a session another account made is not there to resume
         resume = s["session_id"]
         if env.stage >= 3:
@@ -2687,15 +2916,17 @@ def _run_role(env, step, attempt, head, prior_head):
             if prev is None or not env.units.ladder.may_resume(prev, {"model": model, "effort": effort}):
                 resume = None                                     # E27: another model (effort) = a new session
     cli_version = u.session.cli_version("claude", env.environ)
-    ok, key = u.canary_ok(env, step.role_class, cli_version)
+    ok, key = u.canary_ok(env, step.role_class, cli_version, **({"code_mode": True} if code_mode else {}))
     if not ok:
         env.plan_note = env.canary_note                       # the stop's note (step_once)
         return statemachine.Outcome("stop", stop=SR.CANARY_FAILED.value), None
     in_dir = env.paths.in_dir(step.id, attempt)
     fields = {"issue": env.issue, "attempt": attempt, "role": step.name, "role_class": step.role_class,
               "inputs": _resolved_inputs(env, step, attempt), "in_dir": in_dir, "in_files": in_files,
-              "outputs": step.declared_outputs, "checks": checks, "rule_checks": rule_checks, "facts": {},
-              "returned": returned, "reentry": brief_reentry}
+              "outputs": step.declared_outputs, "checks": checks, "rule_checks": rule_checks,
+              "facts": _evidence_facts(env, step), "returned": returned, "reentry": brief_reentry}
+    if delta:
+        fields["delta"] = delta["brief"]
     if step.optional_outputs:          # 1.1.8: the instruction says when to write them; the write scope has them
         fields["optional_outputs"] = list(step.optional_outputs)
     if env.stage >= codes.STAGE4 and step.role_class != codes.RoleClass.WORK.value:
@@ -2703,17 +2934,26 @@ def _run_role(env, step, attempt, head, prior_head):
         if allow:          # 1.1.5 (jli #283): the judges see the applied allowances, not only leader-decision.md
             fields["test_change_allowances"] = allow
     outside = _outside_checks(env) if env.stage >= 3 else []
+    declare = {"exceptions": _rule_switches(env) or True} if _disclosure_on(env, step) else {}      # 1.2.0 D2 / B2
+    tests = {"test_change": True} if declare and _test_change_disclosed(env) else {}     # 1.2.0 A3
+    switches = _text_switches(env)                                       # 1.2.0 A4, W0 — off: the calls of before
+    analysis = _design_analysis(env, step, checks, head, switches)       # 1.2.0 R7: None = the call of before
+    notes = {"notes": True} if _work_notes(env) else {}                  # 1.2.0 R5 — off: the calls of before
     instruction = instructions.build_instruction(step, fields, toolchain=_toolchain_hint(env) if work else None,
-                                             stage=env.stage, **({"outside_checks": outside} if outside else {}))
-    sysprompt, sources = _system_prompt(env, step.name)
+                                             stage=env.stage, **({"outside_checks": outside} if outside else {}),
+                                             **declare, **tests, **({"switches": switches} if switches else {}),
+                                             **({"analysis": analysis} if analysis is not None else {}),
+                                             **({"code_mode": True} if code_mode else {}), **notes)
+    sysprompt, sources, sysrecord = _system_prompt(env, step.name)
     limits = _session_limits(step.name)
     brief = dict(fields)
     brief.update({"format": defaults.FORMAT, "step": step.id, "kind": ROLE, "base_sha": env.ctx.base_sha,
                   "start_head": head, "created_at": store.now_ts(), "result_kind": result_kind,
-                  "instruction": instruction, "system_prompt_sources": sources,
+                  "instruction": instruction, "system_prompt_sources": sources, "system_prompt": sysrecord,
                   "session": {"model": model, "effort": effort, "tools": tools, "max_budget_usd": max_usd,
                               "wall_clock_s": limits["wall_clock_s"], "no_output_s": limits["no_output_s"],
-                              "resume": resume, "cli_version": cli_version, "canary_key": key},
+                              "resume": resume, "cli_version": cli_version, "canary_key": key,
+                              **({"code_mode": True} if code_mode else {})},
                   "run": None})
     s3 = {}
     json_schema = codes.RESULT_SCHEMAS[result_kind]
@@ -2722,9 +2962,13 @@ def _run_role(env, step, attempt, head, prior_head):
         if any(escalation["raised"].values()) or escalation["capped"]:
             env.log(codes.LogEvent.MODEL_RAISED.value, step=step.id, attempt=attempt, data=escalation)
         s3 = {"stage": env.stage, "catalog_steps": env.units.catalog.requestable_ids(env.catalog),
-              "outside_checks": [e["name"] for e in outside]}
+              "outside_checks": [e["name"] for e in outside], **declare, **notes}
         json_schema = u.results.result_schema(result_kind, env.stage, s3["catalog_steps"],     # E16
-                                              s3["outside_checks"])
+                                              s3["outside_checks"], **declare, **notes)
+    schema_text = render.json_schema_text(json_schema)     # 1.2.0 M3: what --json-schema gets, for a replay
+    brief["result_schema"] = {"name": codes.result_schemas(env.stage)[result_kind],
+                              "sha256": render.text_sha256(schema_text), "file": store.RESULT_SCHEMA_FILE}
+    store.write_result_schema(env.paths, step.id, attempt, schema_text)
     store.write_brief(env.paths, step.id, attempt, brief)
     rpaths = render_paths(env, step.id, attempt, "role")
     if work:   # P5 F2: the developer gets the repository's sandbox exceptions (allow_write {user_tmp})
@@ -2737,7 +2981,7 @@ def _run_role(env, step, attempt, head, prior_head):
             config=env.config.raw, model=model, effort=effort, tools=tools, max_budget_usd=max_usd,
             json_schema=json_schema, instruction=instruction,
             system_prompt=sysprompt, resume=resume_id,
-            bash_timeout_ms=defaults.RUN_TIMEOUT_MIN * 60 * 1000)
+            bash_timeout_ms=defaults.RUN_TIMEOUT_MIN * 60 * 1000, **({"code_mode": True} if code_mode else {}))
 
     inp = role_input(resume)
     start = u.facts.start_facts(env.ctx, step.id, attempt, env.issue, ROLE)
@@ -2747,7 +2991,8 @@ def _run_role(env, step, attempt, head, prior_head):
 
     def run(i):
         return u.session.run_session(i, env.paths.attempt_dir(step.id, attempt), env.environ, limits=limits,
-                                     version=cli_version, **({"stage": env.stage} if env.stage >= 3 else {}))
+                                     version=cli_version, **({"stage": env.stage} if env.stage >= 3 else {}),
+                                     **({"budget": max_usd} if repo is not None else {}))
 
     sres = run(inp)
     if work and resume and _resume_not_started(sres):
@@ -2785,11 +3030,16 @@ def _run_role(env, step, attempt, head, prior_head):
     own = _owned_kw(env)
     u.results.add_boundary_facts(env.ctx, env.proc, env.state, step, facts, env.state["procedure"]["commit"],
                                  u.results.owner_facts(env.paths, env.state), **own)
+    sw = {"switches": _rule_switches(env)} if _foreign_file_disclosed(env) else {}      # 1.2.0 C1 — off: as before
     outcome = u.results.judge_role(env.proc, step, brief, structured, facts,
-                                   quota_reset_at=getattr(sres, "quota_reset_at", None), **s3, **own)
+                                   quota_reset_at=getattr(sres, "quota_reset_at", None), **s3, **own, **sw)
     if outcome.status == "done" and step.is_judge and step.outputs:
         sha = u.results.commit_judge_outputs(env.ctx, env.proc, step, env.issue, facts)
         env.log(codes.LogEvent.COMMIT.value, step=step.id, attempt=attempt, data={"sha": sha, "kind": "judge-outputs"})
+    if notes:                    # 1.2.0 R5: checked at HEAD now (a judge's outputs committed), for later sessions
+        why = worknotes.record(env.ctx, env.paths, step.id, attempt, structured)[1]
+        if why:
+            env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt, note=why)
     return outcome, facts
 
 
@@ -2850,6 +3100,16 @@ def _discard_judge_draft(env, step, attempt):
     return gone
 
 
+def _judge_owned(env):
+    """path → True when a judge step owns it by its output globs (policy.ownership.owner without `owned`): the
+    judgment documents statemachine.reverify and reviewreuse.decide exempt (I12). 1.2.0 C1: asked here, the core
+    modules import no policy."""
+    def judge_owned(path):
+        owner = ownership.owner(path, {"procedure": env.proc})
+        return owner is not None and env.proc.step(owner).is_judge
+    return judge_owned
+
+
 def _owned_kw(env):
     """Stage 3 (review-q0 D2, K2): `owned=` of results.add_boundary_facts / judge_role — the files each
     work step really changed (results.owned_files), read before this attempt's facts are written."""
@@ -2863,6 +3123,225 @@ def _facts_kw(env):
     return {"config": env.config, "stage": env.stage, "paths": env.paths} if env.stage >= 3 else {}
 
 
+TEST_CHANGE_CHECKS = (codes.PluginCommand.VERIFY_GATE.value, codes.PluginCommand.VERIFICATION_FROZEN.value,
+                      codes.PluginCommand.SAFETY_NET_PROOF.value)
+"""1.2.0 A3: the run checks that take runner.run_step `disclose_test_changes` — verify-gate (its gate gets
+GLD_DISCLOSE_TEST_CHANGES), verification-frozen and safety-net-proof's `existed` (policy.allowance.switched).
+no-production-change and safety-net-proof's `outside` are absolute line 10: they take nothing of it."""
+
+
+def _rule_switches(env):
+    """1.2.0 A4: the ③ rule switches in effect for this Issue's sessions — what policy.allowance.explain fills the
+    instruction sentences of the test-change allowance for (every role's frame / task, a plugin role's default body).
+    () when none is (the texts of before). 1.2.0 B2: policy.allowance.RULE_SWITCHES in effect (stage 3+,
+    features.enabled — with disclosure on), in table order: allow-config-change too (verification-frozen's
+    golden / CI / runner / comparison files, _run_kw). 1.2.0 C1: then allow-foreign-file (_foreign_file_disclosed) —
+    the ownership sentences, and what results.judge_role / policy.ownership rule a work step's foreign output."""
+    return (tuple(s for s in allowance.RULE_SWITCHES if env.stage >= 3 and featuresmod.enabled(env.config, s))
+            + ((ownership.FOREIGN_FILE,) if _foreign_file_disclosed(env) else ()))
+
+
+def _role_text_v2(env):
+    """1.2.0 W0: features.role-text-v2 is in effect (stage 3+; enabled only with features.disclosure on — the base
+    commit's settings): the sessions read the second edition of the texts and the plan gives review-design its switched
+    checks (instructions.ROLE_TEXT_V2). Off: as before."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, instructions.ROLE_TEXT_V2)
+
+
+def _code_mode(env, step):
+    """1.2.0 R4b: the session of `step` runs in code mode — features.code-mode is in effect (stage 3+, the base
+    commit's settings) and the step's role is a judge or writer whose plugin profile names `code-query`
+    (roles.code_query): its tools gain Bash for `gldq …` (roles.session_tools), the render its template and canary, the
+    instruction instructions.code_query_section, the brief `session.code_mode`. Off: as before."""
+    return (env.stage >= 3 and step.role_class == codes.RoleClass.JUDGE.value
+            and featuresmod.enabled(env.config, instructions.CODE_MODE)
+            and roles.code_query(roles.plugin(step.name, env.stage)))
+
+
+def _text_switches(env):
+    """1.2.0 W0: the switches an instruction text of this Issue's role sessions is read with — the ③ rule switches
+    (_rule_switches) and, when it is in effect, role-text-v2 (_role_text_v2). Only the texts read it: every other
+    caller of _rule_switches is unchanged. 1.2.0 L5: then stage-select when it is in effect (_stage_select)."""
+    return (_rule_switches(env) + ((instructions.ROLE_TEXT_V2,) if _role_text_v2(env) else ())
+            + ((stagesmod.SWITCH,) if _stage_select(env) else ()))
+
+
+def _stage_select(env):
+    """1.2.0 L5: features.stage-select is in effect (stage 3+) — the analysis may say docs-only / config-only and
+    `surfaces` (acparse stage_select, ac-format --fields stage-select), and the texts say so (policy.stages.expand)."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, stagesmod.SWITCH)
+
+
+def _work_notes(env):
+    """1.2.0 R5: features.work-notes is in effect (stage 3+) — every role session may leave `notes` (instruction
+    section, result schema), the engine checks and records them (worknotes.record) and a later session gets the kept
+    ones as in/notes.md. Off: as before."""
+    return featuresmod.enabled(env.config, worknotes.SWITCH) and env.stage >= 3
+
+
+def _stage_select_kw(env):
+    """acparse.parse_analysis's stage_select, passed only when on (a parse of before takes no new argument)."""
+    return {"stage_select": True} if _stage_select(env) else {}
+
+
+STAGE_SELECT_FIELDS = ("type", "size", "risk", "changes", "surfaces", "safety_net")
+"""1.2.0 L6: the analysis fields state.stage_select keeps (what policy.stages' rules read; `structure` comes later)."""
+
+
+def _stage_select_plan(env, plan, note=None):
+    """1.2.0 L6 (features.stage-select, stage 3+): after the plan answer wrote its revision, the steps of the template
+    that policy.stages.select drops on the analysis (the change is not known yet) and the leader's `plan.drop` are
+    skipped (status skipped, reason codes.STAGE_SELECT_SKIP_REASON), with a run step whose on_fail goes back to a
+    skipped step (ac-coverage after test-cases, design-format after design). state.stage_select keeps the template,
+    the analysis the selection read, what was dropped by whom and why — the work log's 「단계 선택」 and put_back's
+    input. Nothing dropped: nothing recorded. The procedure is the template's (the steps stay, skipped)."""
+    name = plan["template"]
+    template = (_template_candidates(env)[0] or {}).get(name)
+    if template is None:
+        return
+    try:
+        an = _analysis(env, gitops.head(env.ctx))
+    except acparse.AcError:
+        an = None
+    fields = {k: an.get(k) for k in STAGE_SELECT_FIELDS} if isinstance(an, dict) else None
+    kept, reasons = stagesmod.select(template, fields, None, env.issue)
+    dropped = []
+    if kept is not None:
+        for sid in [s["id"] for s in template["steps"] if s["id"] not in kept]:
+            why = [x for x in reasons if x.get("step") == sid and x["action"] == stagesmod.DROP]
+            dropped.append({"step": sid, "by": stagesmod.BY_ENGINE, "rules": [x["rule"] for x in why],
+                            "why": why[0]["why"] if why else ""})
+    have = {d["step"] for d in dropped}
+    for sid in plan.get("drop") or ():
+        if sid not in have:
+            dropped.append({"step": sid, "by": stagesmod.BY_LEADER, "rules": [], "why": (note or "")[:500]})
+            have.add(sid)
+    for st in env.proc.steps:                       # a run that only goes back to a dropped step goes with it
+        back = (st.on_fail or {}).get("back_to")
+        if st.kind == RUN and back in have and st.id not in have:
+            dropped.append({"step": st.id, "by": stagesmod.BY_ENGINE, "rules": ["follows"],
+                            "why": f"it goes back to {back}"})
+            have.add(st.id)
+    ids = set(env.proc.step_ids)
+    dropped = [d for d in dropped
+               if d["step"] in ids and _sstate(env, d["step"])["status"] == codes.StepStatus.PENDING.value]
+    if not dropped:
+        return
+    for d in dropped:
+        _stage_select_status(env, d["step"], codes.StepStatus.SKIPPED.value,
+                             f"{d['by']}: {', '.join(d['rules'])}" if d["rules"] else d["by"])
+    env.state["stage_select"] = {"template": name, "analysis": fields, "dropped": dropped, "put_back": []}
+
+
+def _stage_select_offer(env):
+    """1.2.0 L6: the plan gate's `plan_gate.stage_select` — per usable template of the analysis' type, what
+    policy.stages.select leaves out on the analysis (the change unknown) and what the leader may drop besides."""
+    usable = _template_candidates(env)[0] or {}
+    try:
+        names = [n for n in _type_templates(env) if n in usable]
+        an = _analysis(env, gitops.head(env.ctx))
+    except (factsmod.FactMissing, acparse.AcError):
+        return {"templates": []}
+    fields = {k: an.get(k) for k in STAGE_SELECT_FIELDS}
+    out = []
+    for n in names:
+        kept, reasons = stagesmod.select(usable[n], fields, None, env.issue)
+        gone = [s["id"] for s in usable[n]["steps"] if kept is not None and s["id"] not in kept]
+        why = {i: [x for x in reasons if x.get("step") == i and x["action"] == stagesmod.DROP] for i in gone}
+        rows = [{"step": i, "rules": [x["rule"] for x in why[i]], "why": why[i][0]["why"] if why[i] else ""}
+                for i in gone]
+        out.append({"name": n, "dropped": rows,
+                    "droppable": [i for i in stagesmod.leader_droppable(usable[n]) if i not in gone]})
+    return {"templates": out}
+
+
+def _stage_select_status(env, step_id, to, detail):
+    s = _sstate(env, step_id)
+    env.log(codes.LogEvent.STATUS.value, step=step_id, attempt=s.get("latest_attempt"),
+            code=codes.STAGE_SELECT_SKIP_REASON, note=detail[:300], **{"from": s["status"], "to": to})
+    s["status"] = to
+    if to == codes.StepStatus.SKIPPED.value:
+        s["reason"], s["detail"] = codes.STAGE_SELECT_SKIP_REASON, detail[:300]
+    else:
+        s.pop("reason", None)
+        s.pop("detail", None)
+
+
+def _design_structure(env):
+    """1.2.0 L6 (R7 A wiring 4): the structure decision of the last checker run whose summary has one
+    (facts.run.checker.summary.structure — design-format's), else None. No step name: the summary says it."""
+    for st in reversed(env.proc.steps):
+        if st.kind != RUN:
+            continue
+        n = _sstate(env, st.id).get("latest_attempt")
+        try:
+            f = store.read_facts(env.paths, st.id, n) if n else None
+        except (FileNotFoundError, store.CorruptFile, store.FormatMismatch, ValueError):
+            f = None
+        got = ((((f or {}).get("run") or {}).get("checker") or {}).get("summary") or {}).get("structure")
+        if got:
+            return got
+    return None
+
+
+
+def _stage_select_put_back(env, step, attempt):
+    """1.2.0 L6: a developer step done — its change (facts.changed_files, merge-base..HEAD) and the design's structure
+    decision checked against the drops (policy.stages.put_back): a dropped step that goes back and still lies ahead
+    (after this step) is pending again; one behind it stays skipped, recorded as `behind`. Each put-back once."""
+    sel = env.state.get("stage_select")
+    if not sel or not _stage_select(env) or step.role_class != codes.RoleClass.WORK.value:
+        return
+    template = (_template_candidates(env)[0] or {}).get(sel["template"])
+    try:
+        changed = store.read_facts(env.paths, step.id, attempt).get("changed_files")
+    except (FileNotFoundError, store.CorruptFile, store.FormatMismatch, ValueError):
+        changed = None
+    if template is None or changed is None:
+        return
+    now = dict(sel.get("analysis") or {}, structure=_design_structure(env))
+    done = {p["step"] for p in sel.get("put_back") or ()}
+    left = [d for d in sel["dropped"] if d["step"] not in done]
+    at = env.proc.index(step.id)
+    for row in stagesmod.put_back(template, left, sel.get("analysis"), now, changed, env.issue):
+        sid = row["step"]
+        if sid not in env.proc.step_ids:
+            continue
+        ahead = env.proc.index(sid) > at and _sstate(env, sid)["status"] == codes.StepStatus.SKIPPED.value
+        if ahead:
+            _stage_select_status(env, sid, codes.StepStatus.PENDING.value, f"put back: {', '.join(row['rules'])}")
+        sel.setdefault("put_back", []).append(dict(row, after=step.id, attempt=attempt, behind=not ahead))
+
+
+CODE_CHANGE = "code.change"
+"""1.2.0 C1: the registry artifact a developer step's contract writes (data/artifacts.json, tools/gen_contracts)."""
+
+
+def _owned_switch_kw(env):
+    """1.2.0 C1: testchange.apply's `switches` — allow-foreign-file in effect: a file another step owns (a safety net,
+    a regression test) is no refusal of a test-change allowance any more. Off: {} (the call of before)."""
+    return {"switches": _rule_switches(env)} if _foreign_file_disclosed(env) else {}
+
+
+def _foreign_file_disclosed(env):
+    """1.2.0 C1 (plan-e-3 §2.2 ③-c): the base commit's settings put `features.allow-foreign-file` in effect (with
+    features.disclosure on) and the engine runs stage 3+: a developer (work) step that changed another step's output
+    is not failed for it (foreign-output) — the item is disclosed as other-role-file (R sends an undeclared one back
+    once, the done-gate leader judges it); a foreign path the disclosure report cannot show still fails
+    (_foreign_unshown). Off (the default): nothing of C1 happens."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, ownership.FOREIGN_FILE)
+
+
+def _test_change_disclosed(env):
+    """1.2.0 A3 (plan-e-3 §2.2 ③-a): the base commit's settings put `features.allow-test-change` in effect
+    (features.enabled — with features.disclosure on) and the engine runs stage 3+: the role sessions' commit gate and
+    the verify-gate run get GLD_DISCLOSE_TEST_CHANGES (render paths `disclose_test_changes`) — a base test file's
+    deletion, a net assertion drop and a skip directive are recorded instead of refused, a focus directive is still
+    refused; verification-frozen and safety-net-proof leave out what policy.allowance.switched discloses
+    (TEST_CHANGE_CHECKS). Off (the default): nothing of A3 happens."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, "allow-test-change")
+
+
 def _run_kw(env, step, entry):
     """Stage 3: the extra arguments of runner.run_step (interfaces.md §3.2) - the path globs, the
     evidence run's own test files (D2: the work step it goes back to, else the nearest earlier
@@ -2870,7 +3349,12 @@ def _run_kw(env, step, entry):
     if env.stage < 3:
         return {}
     kw = {"stage": env.stage, "path_globs": _path_globs(env.config)}
-    if entry.get("plugin") in codes.EVIDENCE_COMMANDS:
+    if _test_change_disclosed(env) and entry.get("plugin") in TEST_CHANGE_CHECKS:
+        kw["disclose_test_changes"] = True        # 1.2.0 A3: what allow-test-change discloses fails no check
+    if (allowance.CONFIG_CHANGE in _rule_switches(env)
+            and entry.get("plugin") in allowance.switched_checks(allowance.CONFIG_CHANGE)):
+        kw["disclose_config_changes"] = True      # 1.2.0 B2: a golden / CI / runner / comparison file is disclosed
+    if _evidence_entry(entry):
         try:
             author = env.proc.step(env.units.runner.evidence_author(env.proc, step.id))
         except runnermod.RunnerError:
@@ -2892,6 +3376,10 @@ def _run_kw(env, step, entry):
         rows = [r["row"] for r in env.state.get("deferred_rows") or ()]
         if rows:
             args += ["--deferred", ",".join(rows)]                # E30: analysis.md must defer exactly these
+        fields = ([stagesmod.SWITCH] if _stage_select(env) else []) + ([instructions.METHODS] if _methods_on(env)
+                                                                       else [])
+        if fields:                      # 1.2.0 L5: docs-only / config-only, surfaces; R8b: the `## Methods` section
+            args += ["--fields", ",".join(fields)]
         kw["plugin_args"] = tuple(args)
     if entry.get("plugin") in codes.GIT_FACT_COMMANDS and factsmod.human_ranges(env.state):
         human = factsmod.human_kept(env.ctx, env.state, gitops.head(env.ctx))
@@ -2907,33 +3395,65 @@ def _run_kw(env, step, entry):
     return kw
 
 
-REMOVAL_CHECKS = (codes.PluginCommand.SAFETY_NET_PROOF.value, codes.PluginCommand.NO_PRODUCTION_CHANGE.value)
+REMOVAL_CHECKS = allowance.removal_checks()
 """1.1.4 (jli #274): the path checks of a safety net that leave out a base test file an allowance of this Issue
 covers while the branch only removes lines from it (runner.run_step `allowed_test_removals`). verification-frozen
-needs nothing new: it already lets an allowed file's content change (E9-2)."""
+needs nothing new: it already lets an allowed file's content change (E9-2). 1.2.0 A1: policy.allowance.removal_checks
+(the checks whose judge takes `held` grants: safety-net-proof, no-production-change)."""
 
 
 def _test_removal_allowances(env):
     """1.1.4 (jli #274): testchange.removal_allowances of this Issue's state — a `moved` allowance re-asked of the
     commit gate's --test-removals at the HEAD the check judges (no verdict = not held), so a later step that removed
-    more than it moved loses it. () when nothing is allowed (the gate is not asked). 1.1.6 (F4): a human's too."""
+    more than it moved loses it. () when nothing is allowed (the gate is not asked). 1.1.6 (F4): a human's too.
+    1.2.0 A1: policy.allowance decides — needs_removals (a grant held only while it is a move: the gate is asked) and
+    held; the gate call and its no-verdict reading stay here."""
     if not env.state.get("allowed_test_changes"):
         return ()
-    grants = testchangemod.leader_grants(env.state)
+    grants = allowance.grants(env.state)
     removals = {}
-    if any(g["basis"] == codes.TestChangeBasis.MOVED.value for g in grants):
+    if allowance.needs_removals(grants):
         try:
             removals = env.units.testchange.test_removals(env.ctx, env.plugin_root)
         except testchangemod.Refused:
             removals = {}
-    return tuple(testchangemod.removal_allowances(env.state, removals))
+    return tuple(allowance.held(grants, removals))
+
+
+def _evidence_facts(env, step):
+    """1.2.0 DC6 (jli #230): the brief facts of a work step that writes the files of a later evidence run
+    (runner.evidence_author) — per run, the command its files run with: the repository `test` command's text and its
+    `files_cmd` when set. Only command strings: the engine does not read the runner's include / exclude settings (how
+    each run uses the command is the task text's). {} for every other step and before stage 3."""
+    if env.stage < 3 or step.role_class != codes.RoleClass.WORK.value or step.id not in env.proc.step_ids:
+        return {}
+    test = env.config.raw.get("commands", {}).get(runnermod.TEST_COMMAND) or {}
+    cmd, files_cmd = test.get("cmd"), test.get(runnermod.TEST_FILES_CMD)
+    if not cmd:
+        return {}
+    out = {}
+    for s in env.proc.steps[env.proc.index(step.id) + 1:]:
+        if s.kind != RUN or not _evidence_entry(_command(env, s.name)):
+            continue
+        try:
+            if env.units.runner.evidence_author(env.proc, s.id) != step.id:
+                continue
+        except runnermod.RunnerError:
+            continue
+        out[f"evidence run `{s.id}`"] = (
+            f"runs your files with the repository `test` command (`{cmd}`)"
+            + (f", single files through its `files_cmd` (`{files_cmd}`)" if files_cmd else "")
+            + ". A file that command does not collect (its runner's include / exclude settings, or a test of another "
+            f"runner) runs no test there — check-failed {codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value}, no "
+            "evidence")
+    return out
 
 
 def _repro_targeted(env, step):
     """1.0.4 (B4): the `evidence.targeted` spec of the last passed repro-red run before `step`, or None (no
     repro-red step, not passed, or it ran the whole `test` command)."""
     for s in env.proc.steps[:env.proc.index(step.id)]:
-        if s.kind != RUN or env.config.command(s.name).get("plugin") != codes.PluginCommand.REPRO_RED.value:
+        if s.kind != RUN or _command(env, s.name).get("plugin") != codes.PluginCommand.REPRO_RED.value:
             continue
         n = _sstate(env, s.id).get("latest_attempt")
         try:
@@ -3018,7 +3538,7 @@ def _run_run(env, step, attempt, head):
     for the I8 base tree and verify-gate's control-file pre-check → facts → boundary facts
     once → judge_run with the runner's own outcome (decision 1)."""
     u = env.units
-    entry = env.config.command(step.name)
+    entry = _command(env, step.name)
     brief = {"format": defaults.FORMAT, "issue": env.issue, "step": step.id, "attempt": attempt, "kind": RUN,
              "base_sha": env.ctx.base_sha, "start_head": head, "created_at": store.now_ts(),
              "role": None, "role_class": None, "result_kind": None, "instruction": None,
@@ -3081,7 +3601,10 @@ def _run_run(env, step, attempt, head):
 def _run_failure_owner(env, step, attempt, facts):
     """1.0.4 (word_app #1946): (owner step id, named files) when the red run's logs name files this branch changed
     and they all belong to one earlier step's work — results.run_failure_owner; None = the step's on_fail as before
-    (no file named, an owner unknown, git or a log unreadable)."""
+    (no file named, an owner unknown, git or a log unreadable). 1.2.0 C1 (F12, plan-e-3 §2.2 ③-c): with
+    allow-foreign-file in effect and an on_fail target whose contract writes code.change (the developer step), the
+    files of the file-owned steps (reproduce's regression test, the safety net) are that target's to repair — a red
+    run on them goes to the developer, not back to the step that wrote the test; a document's owner is still sent to."""
     run = (facts or {}).get("run") or {}
     d = env.paths.attempt_dir(step.id, attempt)
     texts = []
@@ -3103,12 +3626,53 @@ def _run_failure_owner(env, step, attempt, facts):
         owned = _owned_kw(env).get("owned")
     except factsmod.FactMissing:
         return None
+    kw = {}
+    if _foreign_file_disclosed(env) and contracts.writes_artifact(step.on_fail["back_to"], CODE_CHANGE):
+        kw["repaired"] = tuple(ownership.file_owned({"procedure": env.proc}))     # 1.2.0 C1 (F12)
     owner = env.units.results.run_failure_owner(env.proc, step, texts, changed, owned=owned,
-                                                start_steps=_start_step_ids(env.stage))
+                                                start_steps=_start_step_ids(env.stage), **kw)
     if owner is None:
         return None
     named = env.units.results.named_files(texts, changed)
     return owner, named
+
+
+def _design_analysis(env, step, checks, head, switches):
+    """1.2.0 R7 (A wiring 3): the Issue's parsed analysis at `head` when the step's task text asks for it
+    (instructions.wants_analysis — tasks/v2/design.md's {{design-sections}}, role-text-v2 on), else None. An analysis
+    that is not committed or does not parse is None too: no conditional section is asked (designdoc: unknown asks
+    nothing) — the design-format run reads the same file the same way."""
+    if not switches or not instructions.wants_analysis(step.id, checks, env.stage, switches):
+        return None
+    try:
+        return _analysis(env, head)
+    except acparse.AcError:
+        return None
+
+
+def _budget_shape(env):
+    """1.2.0 L3 (A wiring 2): {"template", "size"} of this Issue — the soft budget's row in policy.limits — when
+    features.leader-limits is in effect (_leader_limits: stage 3+ and the base commit's settings — 1.2.0 DC5: stage 1-2
+    keep the flat value, as every other part of the switch), else None: the mode's flat value
+    (defaults.SOFT_BUDGET_USD, the calls of before). template = state.procedure.template (None before the plan
+    answer), size = the committed analysis's at HEAD (None when it is not there or does not parse: the template's row,
+    else the flat value)."""
+    if not _leader_limits(env):
+        return None
+    template = ((env.state or {}).get("procedure") or {}).get("template")
+    try:
+        size = _analysis(env, gitops.head(env.ctx)).get("size")
+    except (acparse.AcError, gitops.GitError, gitops.UnsafePath):
+        size = None
+    return {"template": template if isinstance(template, str) else None,
+            "size": size if size in codes.Size.values() else None}
+
+
+def _soft_budget(env, shape):
+    """The soft budget (USD) of this run: policy.limits' for `shape` (_budget_shape), or the mode's flat value."""
+    if shape is None:
+        return defaults.SOFT_BUDGET_USD[env.mode]
+    return policylimits.value("soft-budget", env.mode, shape)
 
 
 def _analysis(env, head):
@@ -3117,7 +3681,7 @@ def _analysis(env, head):
     if text is None:
         raise acparse.AcError(f"{rel} is not committed")
     if env.stage >= 3:
-        return env.units.acparse.parse_analysis(text, stage=env.stage)
+        return env.units.acparse.parse_analysis(text, stage=env.stage, **_stage_select_kw(env), **_methods_kw(env))
     return acparse.parse_analysis(text)
 
 
@@ -3149,7 +3713,7 @@ def _assumptions_comment(env, items, step_id, attempt=None):
     body = "**Guild (gld) — assumptions from the analysis**\n\n" + (
         "\n".join(f"- {a}" for a in items) if items else "- (none listed)") + \
         "\n\nCorrect any of them with a comment; the engine stops at the next step to ask.\n"
-    cid = github.post_comment(env.gh, env.issue, body, marker="assumptions")
+    cid = github.post_comment(env.gh, env.issue, body, marker="assumptions", known=_known_comments(env))
     _engine_comment(env, cid)
     env.log(codes.LogEvent.COMMENT.value, step=step_id, attempt=attempt, data={"id": cid, "kind": "assumptions"})
     return cid
@@ -3222,6 +3786,9 @@ def _pr_body(env, head, followups=None, log=False):
         lead = {"notes": _leader_notes(env)}
         if disc is not None:
             lead["discoveries"] = disc
+        found = _done_gate_discoveries(env, "open_findings") if env.stage >= 3 else None
+        if found:                                                  # 1.2.0 L8: the dispositions beside the majors
+            lead["open_findings"] = found
         extra = {"leader": lead,
                  "public_repo": _public_repo(env) if prbodymod.security_discovery_count(disc) else None}
     if env.stage >= 3:
@@ -3235,6 +3802,10 @@ def _pr_body(env, head, followups=None, log=False):
             extra["stage4"]["test_change_grants"] = grants                                 # 1.1.3: the leader's
         if env.state.get("epic") is not None:
             extra["stage4"]["epic"] = env.state["epic"]                                     # 1.1.0 E4
+        if log and _methods_on(env):
+            extra["stage4"]["methods"] = _method_rows(env, head) or []                     # 1.2.0 R8b: 「방법」
+    if _disclosure_shown(env):
+        extra["disclosure_summary"] = _disclosure_summary(env)                             # 1.2.0 D4
     fn = env.units.prbody.work_log if log else env.units.prbody.build
     return fn(env.proc, env.state, _latest_facts(env), _latest_results(env), env.config,
               _qa_checklist(env, head), _analysis(env, head), **extra)
@@ -3336,7 +3907,7 @@ def _done_comment(env, step_id):
         return
     cid = github.post_comment(env.gh, env.issue,
                               f"**Guild (gld) — done**\n\n- pull request: {env.gstate.get('pr_number')}\n",
-                              marker="done")
+                              marker="done", known=_known_comments(env))
     _engine_comment(env, cid)
     env.log(codes.LogEvent.COMMENT.value, step=step_id, data={"id": cid, "kind": "done"})
 
@@ -3388,7 +3959,7 @@ def _followup_work(env, step, attempt):
     """(items, index, answer) of create-followups: prbody.followup_items over the engine-numbered discoveries
     of the approving done-gate call (a human approval uses no leader disposition) and the deferred rows.
     A disposition the engine cannot read or that breaks a rule the leader check guarantees → FactMissing
-    (§9.3, fail-closed). Follow-ups past FOLLOWUPS_MAX for this Issue (a PR re-entry) are left out."""
+    (§9.3, fail-closed). Follow-ups past the `followups` cap for this Issue (a PR re-entry) are left out."""
     at = _done_gate_call(env)
     answer = None
     if at is not None:
@@ -3398,10 +3969,13 @@ def _followup_work(env, step, attempt):
     index = _done_gate_discoveries(env) or []
     human = answer is not None and answer.get("answer") == codes.LeaderAnswer.ESCALATE.value
 
+    found = _done_gate_discoveries(env, "open_findings")         # 1.2.0 L8
+
     def work(ans):
         return env.units.prbody.followup_items(env.issue, env.gstate.get("pr_number"), index, ans,
                                                is_private=env.gstate.get("is_private"),
-                                               deferred_rows=env.state.get("deferred_rows") or None)
+                                               deferred_rows=env.state.get("deferred_rows") or None,
+                                               **({"findings": found} if found else {}))
     try:
         items = work(answer)
     except prbodymod.PrBodyError as e:
@@ -3410,24 +3984,44 @@ def _followup_work(env, step, attempt):
         env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
                 note=f"a human approved after the leader's escalate, whose dispositions cannot be used: {e}"[:500])
         answer, items = None, work(None)
-    if human and any(it.get("key", "").startswith("D") for it in items):
+    if human and any(it.get("key", "")[:1] in ("D", "O") for it in items):
         env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
                 note="a human approved the done-gate after the leader's escalate: the leader's follow-up / duplicate "
                      "dispositions of that answer are carried out (1.1.6)")
     F = codes.DiscoveryDisposition.FOLLOWUP.value
     done = {f["key"] for f in env.state.get("followups") or ()}
-    used = sum(1 for f in env.state.get("followups") or () if f["disposition"] == F and f["key"].startswith("D"))
+    used = statemachine.round_used(env.state, "followups")
     out = []
     for it in items:
-        if it["disposition"] == F and it["key"].startswith("D") and it["key"] not in done \
+        if it["disposition"] == F and defaults.leader_followup(it["key"]) and it["key"] not in done \
                 and not it.get("private_path"):
-            if used >= defaults.FOLLOWUPS_MAX:
+            if used >= limitsmod.value("followups"):
                 env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
-                        note=f"follow-up {it['key']} not created: {defaults.FOLLOWUPS_MAX} already for this Issue (cap)")
+                        note=f"follow-up {it['key']} not created: {limitsmod.value('followups')} already for this Issue (cap)")
                 continue
             used += 1
         out.append(it)
+    out += _split_items(env)                                            # 1.2.0 L2
     return out, index, answer
+
+
+def _split_items(env):
+    """1.2.0 L2: one follow-up item per state.limit_splits entry — the catalog steps a limit-reached `split` held
+    back, with the leader's note (not counted against the followups cap: `split` is offered only under it)."""
+    out = []
+    for sp in env.state.get("limit_splits") or ():
+        kind = defaults.LIMIT_SPLIT_KIND
+        body = "\n".join(["**Guild (gld) 후속 이슈 — 상한에서 나눈 단계**", "", f"- 원래 이슈: #{env.issue}",
+                          f"- PR: #{env.gstate.get('pr_number')}" if env.gstate.get("pr_number") else "- PR: (없음)", "",
+                          f"원래 이슈의 리더가 `{sp['cap']}` 상한에서 `split` 으로 이번 PR에서 뺀 단계입니다:", ""]
+                         + [f"- `{s}`" for s in sp["steps"]] + ["", "리더 메모:", "", (sp.get("note") or "").strip()
+                                                                 or "(없음)", ""])
+        out.append({"key": github.followup_key("split", [sp["cap"], sp["steps"], sp.get("note"), sp.get("at")]),
+                    "source": "split", "kind": kind, "disposition": codes.DiscoveryDisposition.FOLLOWUP.value,
+                    "title": f"상한에서 나눈 단계 — Issue {env.issue} ({', '.join(sp['steps'])})", "body": body,
+                    "labels": [github.FOLLOWUP_LABEL], "type_label": defaults.FOLLOWUP_TYPE_LABELS.get(kind),
+                    "target": None, "private_path": False})
+    return out
 
 
 def _triage_pending_kw(env):
@@ -3482,12 +4076,413 @@ def _record_facts(env, step_id, attempt, facts, outcome, status):
     if facts is None:
         return
     facts["outcome"] = _outcome_fields(outcome, status)
+    inputs = _attempt_inputs(env, step_id, attempt, facts)
+    if inputs is not None:
+        facts["inputs"] = inputs                                    # 1.2.0 S4: record only
+        _shadow_rerun(env, step_id, attempt, inputs)
     store.write_facts(env.paths, step_id, attempt, facts)
     n = len(facts.get("warnings") or ())
     if n:
         env.state["totals"]["warnings"] = env.state["totals"].get("warnings", 0) + n
         for w in facts["warnings"]:
             env.log(codes.LogEvent.WARNING.value, step=step_id, attempt=attempt, note=f"{w.get('fact')}: {w.get('note')}")
+
+
+def _record_disclosure(env, step, attempt, facts, report=None):
+    """1.2.0 D1: when a developer (work role) attempt ends with facts, write its disclosure.report — what the branch
+    changes that a role must disclose (policy.disclosure), declared or not (D2: the result's `exceptions`, switch on;
+    off, all undeclared). Record only: nothing reads it, an undeclared item blocks nothing — but 1.2.0 A2: with a
+    rule switch in effect, R (_disclosure_return) computed it already and passes it as `report` (one computation).
+    Never raises: a computation that fails is written as status failed; a report that cannot be written is a
+    warning line."""
+    try:
+        if facts is None or step.kind != ROLE or step.role_class != codes.RoleClass.WORK.value:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    if report is None:
+        report = _disclosure_computed(env, step, attempt, facts)
+    for r in (report, None):
+        try:
+            if r is None:
+                r = disclosure.failed(issue=env.issue, step=step.id, attempt=attempt, error=problem)
+            store.write_disclosure(env.paths, step.id, attempt, r)
+            return
+        except Exception as e:  # noqa: BLE001
+            problem = e
+    try:
+        env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
+                note=f"disclosure report not written: {type(problem).__name__}: {problem}"[:1000])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _disclosure_computed(env, step, attempt, facts):
+    """policy.disclosure.report of the attempt (_disclosure_report), or a failed record — never raises."""
+    try:
+        return _disclosure_report(env, step, attempt, facts)
+    except Exception as e:  # noqa: BLE001 — a record of what to disclose never stops the engine
+        return disclosure.failed(issue=env.issue, step=step.id, attempt=attempt, error=e)
+
+
+def _returning_kinds(env, step):
+    """1.2.0 A2: the computed kinds R sends `step` back for — those of every ③ rule switch in effect
+    (policy.disclosure.SWITCH_KINDS; a switch is in effect only with features.disclosure on, features.enabled), for a
+    work role of stage 3+ (_disclosure_on). () when none: R does nothing and nothing of A2 happens."""
+    if not _disclosure_on(env, step):
+        return ()
+    return tuple(k for name, kinds in disclosure.SWITCH_KINDS.items() if featuresmod.enabled(env.config, name)
+                 for k in kinds)
+
+
+def _foreign_unshown(env, step, attempt, outcome, facts):
+    """1.2.0 C1 — fail closed: with allow-foreign-file in effect, a work attempt judge_role passed although its
+    ownership fact holds foreign outputs (disclosed) → (outcome, report). Every one of them must be an other-role-file
+    item of the attempt's disclosure report (its path or a rename's `from`); one that is not — the change does not
+    show it (the step put another step's file back to the base, or a report that is not ok) — fails the attempt as
+    before: check-failed foreign-output with the way back for those paths (the on_fail path). All shown: the facts'
+    `ownership.disclosed` = each path's blob at end_head — the reference the later non-work steps take for it
+    (results._ownership; R may still send this attempt back, then it is no done attempt and counts for nothing).
+    Nothing to look at: (outcome, None) — the engine of before."""
+    if outcome.status != "done" or facts is None or not _foreign_file_disclosed(env) \
+            or step.role_class != codes.RoleClass.WORK.value:
+        return outcome, None
+    foreign = (facts.get("ownership") or {}).get("foreign") or []
+    if not foreign:
+        return outcome, None
+    report = _disclosure_computed(env, step, attempt, facts)
+    shown = set()
+    if report.get("status") == "ok":
+        for it in report.get("items") or ():
+            if it.get("kind") == disclosure.OTHER_ROLE_FILE:
+                shown.update(p for p in (it.get("path"), it.get("from")) if p)
+    left = [f for f in foreign if f["path"] not in shown]
+    if not left:
+        head = facts.get("end_head") or gitops.head(env.ctx)
+        kept = []
+        for f in foreign:                         # the reference of the steps after it (results._ownership)
+            at = gitops.blob(env.ctx, head, f["path"])
+            kept.append({"path": f["path"], "owner_step": f["owner_step"], "blob": at[1] if at else None})
+        facts["ownership"]["disclosed"] = kept
+        return outcome, report
+    env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
+            note=(f"{len(left)} foreign output(s) the disclosure report does not show — failed as before: "
+                  + ", ".join(f["path"] for f in left[:5]) + (" …" if len(left) > 5 else ""))[:1000])
+    return statemachine.Outcome("failed", code=codes.FailureCode.CHECK_FAILED.value,
+                                detail=codes.CheckFailedReason.FOREIGN_OUTPUT.value,
+                                errors=[resultsmod.foreign_error(f) for f in left]), report
+
+
+def _disclosure_return(env, step, attempt, outcome, facts, report=None):
+    """1.2.0 A2 — the common device R (plan-e-3 §2.1, direction §2): a work attempt that PASSED, with a rule switch
+    in effect, whose branch carries undeclared items of the switched kinds → the step goes back to itself once
+    (statemachine.return_undeclared: check-failed / undeclared-exception, `returned.errors` = the items and "revert
+    or declare"; disclosure_returns + 1, never on_fail, never `returns` — no ladder raise). Its last return sources
+    are worked off (as a done step's). Again undeclared after RETURNS_MAX: no return, a warning line — the done-gate
+    leader judges them (D4's section). 1.2.0 A3: an item of allow-test-change's kinds on a path a test-change allowance
+    of the Issue names (testchange.allowed, stage 4) counts as declared — the allowance path stays (switch off
+    compatibility) and what it allowed needs no second declaration. Returns (report, sent_back): report = the disclosure report it computed (None
+    when it computed none), sent_back = (outcome, decision) of the return or None. No switch in effect, an attempt
+    that did not pass, no facts: (None, None) — the engine of before, byte for byte. 1.2.0 C1: `report` = the one
+    _foreign_unshown computed already (not computed twice)."""
+    if outcome.status != "done" or facts is None:
+        return None, None
+    kinds = _returning_kinds(env, step)
+    if not kinds:
+        return None, None
+    if report is None:
+        report = _disclosure_computed(env, step, attempt, facts)
+    granted = env.units.testchange.allowed(env.state) if env.stage >= codes.STAGE4 and env.state else ()
+    items = disclosure.undeclared_of(report, kinds, granted=granted)      # 1.2.0 A3: an allowance = declared
+    if not items:
+        return report, None
+    s = _sstate(env, step.id)
+    if s.get("disclosure_returns", 0) >= disclosure.RETURNS_MAX:
+        env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
+                note=(f"{len(items)} undeclared item(s) of switched kinds again after "
+                      f"{s['disclosure_returns']} return(s) — not sent back; the done-gate leader judges them: "
+                      + ", ".join(f"{i['kind']} {i['path'] or ''}".strip() for i in items[:5])
+                      + (" …" if len(items) > 5 else ""))[:1000])
+        return report, None
+    failed = statemachine.Outcome("failed", code=codes.FailureCode.CHECK_FAILED.value,
+                                  detail=codes.CheckFailedReason.UNDECLARED_EXCEPTION.value,
+                                  errors=disclosure.return_errors(items))
+    s.pop("return_sources", None)                 # what sent it back before is worked off: this attempt passed
+    decision = statemachine.return_undeclared(env.state, env.proc, step.id, failed, data={
+        "undeclared": len(items), "kinds": sorted({i["kind"] for i in items}),
+        "paths": [i["path"] for i in items if i["path"]][:20]})
+    return report, (failed, decision)
+
+
+def _disclosure_on(env, step):
+    """1.2.0 D2: the repository switched features.disclosure on (the base commit's settings) and `step` is a work role
+    of stage 3+ — its session declares `exceptions` (instruction section, result schema) and its disclosure report
+    compares them. Off (the default): nothing of D2 happens."""
+    return (env.stage >= 3 and step.role_class == codes.RoleClass.WORK.value
+            and featuresmod.enabled(env.config, "disclosure"))
+
+
+def _disclosure_shown(env):
+    """1.2.0 D4: the repository switched features.disclosure on (the base commit's settings) and the engine runs stage
+    3+ — the work log / PR show the comparison and the done-gate leader reads it. Off (the default): as before."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, "disclosure")
+
+
+def _disclosure_summary(env):
+    """1.2.0 D4: policy.disclosure.summary of the branch's disclosure report — the latest attempt of the last
+    developer (work role) step that has one, in procedure order (a report covers merge-base..end_head: the branch so
+    far). No such attempt or no report → missing; a report the engine cannot read → unreadable (never raises)."""
+    last = None
+    for s in env.proc.steps:
+        if s.role_class == codes.RoleClass.WORK.value and _sstate(env, s.id).get("latest_attempt"):
+            last = s
+    if last is None:
+        return disclosure.summary(None)
+    n = _sstate(env, last.id)["latest_attempt"]
+    try:
+        rep = store.read_record(env.paths, env.paths.attempt_file(last.id, n, store.DISCLOSURE_FILE),
+                                "disclosure")
+    except Exception as e:  # noqa: BLE001 — CorruptFile, FormatMismatch, an unsafe path: a report it cannot read
+        return disclosure.summary(None, step=last.id, attempt=n, status=disclosure.UNREADABLE,
+                                  error=f"{type(e).__name__}: {e}")
+    if rep is None:
+        return disclosure.summary(None, step=last.id, attempt=n)
+    return disclosure.summary(rep)
+
+
+def _disclosure_report(env, step, attempt, facts):
+    """1.2.0 D1: policy.disclosure.report over merge-base..end_head (the branch so far, committed) with the facts the
+    policy may not look up itself: the repository settings, the other steps' outputs THIS attempt changed, whether
+    the Issue is a bug fix and was reproduced, the round's cost against the soft cap. 1.2.0 D2: with
+    features.disclosure on, `declared` = the attempt result's `exceptions` (results.exceptions) — record only.
+    1.2.0 D5: with it on, also `complexity` = complexity.row of the same patch text (the test judgment of the items,
+    the repository's baseline lines or the absolute ones); off, no such key. D5 extension: the row's `reach` — the new
+    functions and classes looked up as words in the tree at `head` (codequery.word_hits, one git grep); a lookup that
+    fails is the reach's `failed`, the numbers stand. With it on, a base
+    test file the branch only adds lines to is `test-extended` (exempt — Context.extended); off, `test-modified`.
+    1.2.0 C1: with allow-foreign-file in effect the owners also hold every item of the attempt's ownership fact (the
+    branch's foreign outputs, whichever attempt changed them) — each is an other-role-file item where the change has
+    the path.
+    1.2.0 B2: with allow-config-change in effect too, a CI / runner / comparison file whose lines loosen a check is
+    `config-loosening` (Context.loosening); and the developer's result schema offers that kind (`exceptions` = the
+    switches in effect, results.result_schema)."""
+    head = facts.get("end_head") or gitops.head(env.ctx)
+    base = gitops.merge_base(env.ctx, head)
+    diff = gitops.git(env.ctx, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "--ignore-submodules=none",
+                      base, head)
+    changes = disclosure.parse(gitops.name_status(env.ctx, base, head), diff)
+    rows = facts.get("attempt_files")
+    attempt_paths = {r["path"] for r in rows if isinstance(r, dict) and r.get("path")} \
+        if isinstance(rows, list) else None
+    bugfix, reproduced = _disclosure_repro(env)
+    on = _disclosure_on(env, step)
+    owners = _disclosure_owners(env, step, attempt_paths)
+    if owners is not None and _foreign_file_disclosed(env):         # 1.2.0 C1: every item the ownership check found
+        for f in (facts.get("ownership") or {}).get("foreign") or ():
+            owners.setdefault(f["path"], f["owner_step"])
+    ctx = disclosure.Context(settings=env.config, issue=env.issue, owners=owners,
+                             bugfix=bugfix, reproduced=reproduced, cost=_disclosure_cost(env),
+                             attempt_paths=attempt_paths, extended=on,
+                             loosening=on and allowance.CONFIG_CHANGE in _rule_switches(env))       # 1.2.0 B2
+    declared = resultsmod.exceptions(_read_result(env, step.id, attempt)) if on else ()
+    cx = complexitymod.row(diff, lambda p: disclosure.is_test(p, ctx), env.repo,                    # 1.2.0 D5
+                           hits=lambda names: codequery.word_hits(env.ctx.work_tree, head, names, env.environ)) \
+        if on else None                                       # D5 extension: where the new names are used (`reach`)
+    return disclosure.report(changes, ctx, issue=env.issue, step=step.id, attempt=attempt, base=base, head=head,
+                             declared=declared, complexity=cx)
+
+
+def _disclosure_owners(env, step, attempt_paths):
+    """1.2.0 D1: {path: owner step} of the paths this attempt changed that another step's outputs own
+    (policy.ownership.owner with results.owned_files, as the ownership check asks), or None (unknown)."""
+    if attempt_paths is None:
+        return None
+    try:
+        owned = resultsmod.owned_files(env.paths, env.proc)
+    except Exception:  # noqa: BLE001 — FactMissing and the like: the owners are unknown
+        return None
+    out = {}
+    for p in sorted(attempt_paths):
+        o = ownership.owner(p, {"procedure": env.proc, "owned": owned})
+        if o is not None and o != step.id:
+            out[p] = o
+    return out
+
+
+def _disclosure_repro(env):
+    """1.2.0 D1: (bugfix, reproduced) — bugfix = _bug_issue says this is a bug Issue; reproduced = a repro-red run of
+    the procedure is done (True), the procedure has none (False), it has one not done yet (None). Unknown → None."""
+    try:
+        bug = _bug_issue(env) is not None
+    except Exception:  # noqa: BLE001
+        return None, None
+    if not bug:
+        return False, None
+    runs = [s for s in env.proc.steps if s.kind == RUN and _is_repro_run(env, s.name)]
+    if not runs:
+        return True, False
+    done = any(_sstate(env, s.id)["status"] == codes.StepStatus.DONE.value for s in runs)
+    return True, (True if done else None)
+
+
+def _disclosure_cost(env):
+    """1.2.0 D1: {"spent": this round's Issue cost (budget.issue_cost_split, read only — the state's totals are
+    refreshed later), "soft": the mode's soft cap} or None."""
+    try:
+        spent = budget.issue_cost_split(env.paths, env.state)[0] - budget.round_cost_base(env.state)
+        return {"spent": spent, "soft": _soft_budget(env, _budget_shape(env))}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+STALE_SHADOW_MAX = 100
+"""1.2.0 S4: stale-shadow log lines of one engine run, at most."""
+STALE_SHADOW_CHANGED_MAX = 20
+
+
+def _stale_shadow(env, where, step_id, since, engine, verdict, changed=(), attempt=None):
+    """1.2.0 S4: one `stale-shadow` line — what the engine did to a step that had finished (attempt `since`) differs
+    from what the fingerprints of its inputs say (target-design §3.4, shadow mode). `engine`: run / reset / reuse /
+    keep; `verdict`: artifacts.SAME / CHANGED. Once per step and finished attempt, at most STALE_SHADOW_MAX per run.
+    The engine already did what it does; never raises."""
+    try:
+        key = (step_id, since)
+        if key in env.stale_seen or len(env.stale_seen) >= STALE_SHADOW_MAX:
+            return
+        env.stale_seen.add(key)
+        env.log(codes.LogEvent.STALE_SHADOW.value, step=step_id, attempt=attempt,
+                data={"where": where, "engine": engine, "artifacts": verdict, "since": since,
+                      "changed": list(changed)[:STALE_SHADOW_CHANGED_MAX]})
+    except Exception:  # noqa: BLE001 — a shadow never stops the engine
+        pass
+
+
+def _finished_inputs(env, step_id, before=None):
+    """1.2.0 S4: (attempt, facts.inputs or None) of the step's latest attempt (before `before`) that finished done,
+    or (None, None)."""
+    for n in sorted(store.attempt_numbers(env.paths, step_id), reverse=True):
+        if before is not None and n >= before:
+            continue
+        try:
+            fx = store.read_facts(env.paths, step_id, n)
+        except (FileNotFoundError, store.CorruptFile, store.FormatMismatch, ValueError):
+            continue
+        if (fx.get("outcome") or {}).get("status") == codes.StepStatus.DONE.value:
+            return n, fx.get("inputs")
+    return None, None
+
+
+def _contract_changed(env, step_id, a, b):
+    """1.2.0 S4: the two attempts' briefs name another role or other checks (a mandatory rule added one — rules.apply
+    resets the step for it): a rerun the inputs do not explain, not a saving. A missing brief → False."""
+    x, y = (store.read_brief_or_none(env.paths, step_id, n) for n in (a, b))
+    if x is None or y is None:
+        return False
+    return (x.get("role"), list(x.get("checks") or ())) != (y.get("role"), list(y.get("checks") or ()))
+
+
+def _shadow_rerun(env, step_id, attempt, inputs):
+    """1.2.0 S4: a new attempt of a step that had finished — whatever sent it back (a return, a leader or human
+    rerun, §4.4-3, a rule) — that was given the same artifacts as the finished attempt: incremental rerun would have
+    kept the finished one (a saving candidate) — unless its role or checks changed (_contract_changed). Compared
+    lazily, when the attempt ran (target-design §3.4: a reset target has not run yet when the reset happens). Never
+    raises."""
+    try:
+        if not inputs.get("complete"):
+            return
+        since, prev = _finished_inputs(env, step_id, before=attempt)
+        if since is None or _contract_changed(env, step_id, since, attempt):
+            return
+        verdict, _ = artifacts.compare(prev, inputs["artifacts"])
+        if verdict == artifacts.SAME:
+            _stale_shadow(env, "rerun", step_id, since, "run", verdict, attempt=attempt)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _in_texts_now(env, step, head, cache):
+    """1.2.0 S4: ({in/ file name: the text _write_in_files would write for a new attempt of `step` at `head`},
+    [names it cannot make without a side effect or an attempt: failure-summary, git-history, repo-facts (fetches),
+    github-facts (gh)]). `cache` keeps the texts that do not depend on the step for one comparison round."""
+    def cached(key, fn):
+        if key not in cache:
+            cache[key] = fn()
+        return cache[key]
+
+    I = codes.InFile
+    now = {I.LEADER_DECISION.value: lambda: lifecycle.read_leader_decision(env.paths),
+           I.REVIEW_DIFF.value: lambda: gitops.review_diff_text(env.ctx, head),
+           I.REPRO_EVIDENCE.value: lambda: _repro_evidence(env),
+           I.PR_REVIEW.value: lambda: _pr_review_text(env),
+           I.CODE_SEARCH.value: lambda: history.code_search_md(env.ctx, head_sha=head, issue=env.issue_data,
+                                                               issue_number=env.issue)}
+    if env.issue_md is not None:
+        now[I.ISSUE.value] = lambda: env.issue_md
+    names = step.engine_inputs() + [n for n in defaults.role_engine_inputs(step.name) if n not in step.engine_inputs()]
+    texts, unknown = {}, []
+    for n in names:
+        if n == I.BLOCKING_DISCOVERIES.value:
+            texts[n] = _blocking_discoveries(env, step.id)          # names the step itself: not shared
+        elif n == I.REVIEW_DIFF.value:                              # the branch's diff is shared, the slim one is not
+            texts[n] = _review_diff(env, step, cached((n, head), now[n]))
+        elif n == I.METHODS.value:
+            texts[n] = _methods_text(env, step, head) or NO_METHODS_TEXT
+        elif n in now:
+            texts[n] = cached((n, head), now[n])
+        else:
+            unknown.append(n)
+    if I.METHODS.value not in names:                            # 1.2.0 R8b: added by _write_in_files when there is one
+        mt = _methods_text(env, step, head)
+        if mt is not None:
+            texts[I.METHODS.value] = mt
+    return texts, unknown
+
+
+def _shadow_now(env, where, step, head, engine, cache):
+    """1.2.0 S4: what the engine decided for a finished role step now (`engine`: reuse / keep — its finished attempt
+    stands; reset — it runs again) against its finished attempt's facts.inputs and the fingerprints its inputs have
+    now (_in_texts_now, documents at `head` — dirty ones not fingerprinted). A reset whose artifacts are all the same,
+    or a kept attempt whose artifacts changed, is a `stale-shadow` line. Never raises; nothing here changes what the
+    engine does."""
+    try:
+        if step.kind != ROLE:
+            return
+        since, prev = _finished_inputs(env, step.id)
+        if since is None:
+            return
+        texts, unknown = _in_texts_now(env, step, head, cache)
+        now, ids = _inputs_of(env, step, head, gitops.tree_state(env.ctx)["dirty_files"], texts, in_unknown=unknown)
+        verdict, changed = artifacts.compare(prev, now["artifacts"], ids)
+        if (verdict == artifacts.CHANGED and engine in ("reuse", "keep")) or (verdict == artifacts.SAME
+                                                                               and engine == "reset"):
+            _stale_shadow(env, where, step.id, since, engine, verdict, changed)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _inputs_of(env, step, head, dirty, in_texts, in_unknown=()):
+    """1.2.0 S4: artifacts.inputs_of for the procedure Step `step` at `head` → (record, ids not fingerprinted). The
+    working tree is read beyond the declared inputs (`tree`) by a run / op / check step and a work session."""
+    return artifacts.inputs_of(
+        step.inputs, in_texts, lambda p: (gitops.blob(env.ctx, head, p) or (None, None))[1], issue=env.issue,
+        dirty=dirty, in_unknown=in_unknown, tree=step.kind != ROLE or not step.is_judge)
+
+
+def _attempt_inputs(env, step_id, attempt, facts):
+    """1.2.0 S4: facts.inputs of a finished step attempt — its in/ files as written and its documents at its start
+    HEAD. None when it cannot be taken: the record is left without it and nothing else changes (never raises)."""
+    try:
+        step = env.proc.step(step_id)
+        in_dir = env.paths.in_dir(step_id, attempt)
+        names = sorted(n for n in os.listdir(in_dir) if os.path.isfile(os.path.join(in_dir, n))) \
+            if os.path.isdir(in_dir) else []
+        texts = {n: _in_text_of(env, step_id, attempt, n) for n in names}
+        record, _ = _inputs_of(env, step, facts["start_head"], (facts.get("start_tree") or {}).get("dirty_files") or (),
+                               {n: t for n, t in texts.items() if t is not None},
+                               in_unknown=[n for n, t in texts.items() if t is None])
+        return record
+    except Exception:  # noqa: BLE001 — a record of what was read never stops the engine
+        return None
 
 
 def _in_text_of(env, step_id, attempt, name):
@@ -3531,18 +4526,19 @@ def _review_reuse(env, step, head):
         prose = _prose_changes(env, from_head, changed or ())
     test_code = env.config.path_rules(codes.PathRuleKind.TEST_CODE.value)
 
-    def judge_owned(path):
-        owner = env.proc.owner_of(path)
-        return owner is not None and env.proc.step(owner).is_judge
+    def is_test_code(p):
+        return bool(test_code) and bool(env.config.matches(codes.PathRuleKind.TEST_CODE.value, p))
 
     v = reviewreuse.decide(
         step, checks, prev_brief=brief, prev_result=_read_result(env, step.id, n), prev_status=status,
         returned=bool(env.returned.get(step.id) or s.get("return_sources")), base_sha=env.ctx.base_sha,
         in_now=in_now, in_prev=in_prev, changed=changed,
-        specs_dir=defaults.SPECS_DIR.replace("{issue}", str(env.issue)) + "/", judge_owned=judge_owned,
-        is_test_code=lambda p: bool(test_code) and bool(env.config.matches(codes.PathRuleKind.TEST_CODE.value, p)),
+        specs_dir=defaults.SPECS_DIR.replace("{issue}", str(env.issue)) + "/", judge_owned=_judge_owned(env),
+        is_test_code=is_test_code,
         prose=prose)
     v.data.setdefault("from_head", from_head)
+    if v.reuse:                                       # 1.2.0 S4: a kept pass whose input fingerprints changed is logged
+        _shadow_now(env, "review-reuse", step, head, "reuse", {})
     return v
 
 
@@ -3560,6 +4556,59 @@ def _prose_changes(env, from_head, changed):
     except (gitops.GitError, ValueError):
         return {}
     return {p: counts[p] for p in cand if isinstance(counts.get(p), int)}
+
+
+def _delta_review(env, step, head, rerun):
+    """1.2.0 L9 (features.delta-review, plan-4-5 §3.2 / token-split S2): a review that runs again after a pass only
+    for a change in its scope (reviewreuse.delta) runs as a delta session → ({"brief": {from_attempt, from_head,
+    reason}, "texts": {name: text of reviewreuse.DELTA_FILES}}, None), or (None, why) for a whole review although the
+    reason allowed one (the interdiff not small — reviewreuse.delta_small, a fact not readable), or (None, None): the
+    switch off, stage 1-2, no delta reason. The interdiff is made as review.diff is (_review_diff: slim with D6s);
+    review.diff stays the whole branch's; the done gate reads the whole diff (guard 1)."""
+    if (rerun is None or env.stage < 3 or not featuresmod.enabled(env.config, reviewreuse.DELTA_SWITCH)
+            or not reviewreuse.delta(rerun)):
+        return None, None
+    n = _sstate(env, step.id)["latest_attempt"]
+    frm = rerun.data["from_head"]
+    try:
+        inter = _review_diff(env, step, gitops.interdiff_text(env.ctx, frm, head))
+        if not reviewreuse.delta_small(inter, _review_diff(env, step, gitops.review_diff_text(env.ctx, head))):
+            return None, "interdiff-not-small"
+        rows = gitops.name_status(env.ctx, frm, head)
+    except (gitops.GitError, ValueError) as e:
+        return None, f"git: {e}"[:300]
+    d = {"from_attempt": n, "from_head": frm, "reason": rerun.reason}
+    passed = store.read_brief_or_none(env.paths, step.id, n) or {}
+    since = passed.get("created_at") or ""
+    work = []
+    for p in env.proc.steps:
+        if p.kind != ROLE or p.id == step.id:
+            continue
+        for k in store.attempt_numbers(env.paths, p.id):
+            b = store.read_brief_or_none(env.paths, p.id, k) or {}
+            if not since or (b.get("created_at") or "") < since:
+                continue
+            try:
+                fx = store.read_facts(env.paths, p.id, k)
+            except (FileNotFoundError, store.CorruptFile, store.FormatMismatch):
+                continue
+            got = sorted({r["path"] for r in (fx.get("attempt_files") if isinstance(fx, dict) else None) or ()
+                          if isinstance(r, dict) and isinstance(r.get("path"), str)})
+            if got:
+                work.append({"step": p.id, "attempt": k, "paths": got})
+    L = codes.InFile.LEADER_DECISION.value
+    answers = reviewreuse.answers_since(_in_text_of(env, step.id, n, L), lifecycle.read_leader_decision(env.paths))
+    texts = dict(zip(reviewreuse.DELTA_FILES, (
+        inter, reviewreuse.previous_result_text(n, frm, _read_result(env, step.id, n)),
+        reviewreuse.changed_since_md(d, head, rows, work, answers))))
+    return {"brief": d, "texts": texts}, None
+
+
+def _write_delta_files(env, step, attempt, delta):
+    """1.2.0 L9: a delta review's in/ files (reviewreuse.DELTA_FILES), after the step's engine inputs."""
+    for name in reviewreuse.DELTA_FILES:
+        store.write_in_file(env.paths, step.id, attempt, name, delta["texts"][name])
+    return list(reviewreuse.DELTA_FILES)
 
 
 def _keep_review(env, step, head, verdict):
@@ -3604,6 +4653,7 @@ def step_once(env, step_id):
         rerun = _review_reuse(env, step, head)           # 1.1.0 cost lever 1
         if rerun.reuse:
             return _keep_review(env, step, head, rerun)
+    delta, whole = _delta_review(env, step, head, rerun)     # 1.2.0 L9 — off: (None, None)
     prior_head = env.state.get("last_head")
     attempt = store.new_attempt(env.paths, env.state, step_id)
     if env.stage >= 3 and step.kind == ROLE and step.role_class == codes.RoleClass.WORK.value:
@@ -3613,6 +4663,8 @@ def step_once(env, step_id):
         for event, fields in started:
             if event == codes.LogEvent.ATTEMPT_START.value:
                 fields["data"].update(rerun_reason=rerun.reason, **({"rerun_detail": rerun.data} if rerun.data else {}))
+                if delta or whole:                       # 1.2.0 L9: the delta review's start, or why it is whole
+                    fields["data"].update({"delta_from": delta["brief"]["from_head"]} if delta else {"delta_skip": whole})
     env.log_events(started)
     env.save()
     env.say(f"step {step_id} attempt {attempt}")
@@ -3621,7 +4673,7 @@ def step_once(env, step_id):
     env.plan_note = None
     try:
         if step.kind == ROLE:
-            outcome, facts = _run_role(env, step, attempt, head, prior_head)
+            outcome, facts = _run_role(env, step, attempt, head, prior_head, delta)
         elif step.kind == RUN:
             outcome, facts = _run_run(env, step, attempt, head)
         elif step.kind == CHECK:
@@ -3649,14 +4701,21 @@ def step_once(env, step_id):
             raise
         env.log(codes.LogEvent.WARNING.value, step=step_id, attempt=attempt, note=f"git: {e}"[:1000])
         outcome = statemachine.Outcome("failed", code=F.INFRA.value, detail=codes.InfraReason.OP_FAILED.value)
-    decision = statemachine.apply(env.state, env.proc, step_id, outcome, stage=env.stage, now=env.units.now())
-    if decision.action == "back-to" and env.stage >= 3:
-        env.units.ladder.count_return(_sstate(env, decision.target), codes.ReturnCause.ON_FAIL.value,
-                                      [(step_id, attempt)])
+    outcome, report = _foreign_unshown(env, step, attempt, outcome, facts)           # 1.2.0 C1 — off: (outcome, None)
+    got, sent_back = _disclosure_return(env, step, attempt, outcome, facts, report)  # 1.2.0 A2 (R) — off: (None, None)
+    report = got if got is not None else report
+    if sent_back is not None:
+        outcome, decision = sent_back
+    else:
+        decision = statemachine.apply(env.state, env.proc, step_id, outcome, stage=env.stage, now=env.units.now())
+        if decision.action == "back-to" and env.stage >= 3:
+            env.units.ladder.count_return(_sstate(env, decision.target), codes.ReturnCause.ON_FAIL.value,
+                                          [(step_id, attempt)])
     if decision.action == "stop" and env.plan_note:
         env.state["stop"]["note"] = env.plan_note
     status = _sstate(env, step_id)["status"]
     _record_facts(env, step_id, attempt, facts, outcome, status)
+    _record_disclosure(env, step, attempt, facts, report)           # 1.2.0 D1: record only (A2: R's report, or None)
     env.log(codes.LogEvent.ATTEMPT_END.value, step=step_id, attempt=attempt,
             code=outcome.code or outcome.stop, detail=outcome.detail,
             data=dict({"status": outcome.status,
@@ -3716,11 +4775,13 @@ def _stop_failure_summary(env, stop):
     step_id, n = stop.get("step"), stop.get("attempt")
     lines = ["Why the step stopped", "====================", "", f"- situation: {stop['reason']}",
              f"- step: {step_id or '—'} (attempt {n or '—'})"]
+    detail = None
     if step_id and n:
         try:
             out = store.read_facts(env.paths, step_id, n).get("outcome") or {}
         except (FileNotFoundError, store.CorruptFile, store.FormatMismatch, ValueError):
             out = {}
+        detail = out.get("detail")
         if out.get("code") or out.get("stop"):
             lines.append(f"- outcome: {out.get('code') or out.get('stop')}"
                          + (f" / {out['detail']}" if out.get("detail") else ""))
@@ -3734,7 +4795,33 @@ def _stop_failure_summary(env, stop):
         lines += ["", f"Last lines of the `{step_id}` run output (run.log, verbatim):", "",
                   "````text", tail, "````"]
     lines += _role_findings_lines(env, step_id, n)      # the same block as the developer's (Q7 real run)
+    if detail == codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value and step_id in env.proc.step_ids:
+        lines += ["", EVIDENCE_NOT_COLLECTED_LEADER.format(author=_evidence_author_of(env, step_id))]
+    if _not_reproduced_to_leader(env, stop["reason"], step_id):
+        md = _not_reproduced_facts(env, step_id)[0]   # 1.2.0 D1: rule 2's facts, for the leader
+        lines += ["", NOT_REPRODUCED_LEADER, "", md.rstrip() if md else "(the facts could not be collected)"]
     return "\n".join(lines) + "\n"
+
+
+EVIDENCE_NOT_COLLECTED_LEADER = (
+    "Evidence not collected — " + runnermod.NOT_COLLECTED_FACT + ". The run had no test to judge: it says nothing "
+    "about the bug or the net, and it is not \"not reproduced\". The engine did not send it back to `{author}`: the "
+    "same instruction writes the same file and collects nothing again. The ways on: `rerun` `{author}` with a `note` "
+    "that says where the repository `test` command collects a test of this kind and with which runner (when the "
+    "behaviour can be shown there — the run output above names the command and, for most runners, what it includes "
+    "and excludes); or `escalate` (`needs-human-decision`) so a human sets the evidence command "
+    "(`commands.test.files_cmd` of the repository settings — e.g. an e2e runner) or decides the evidence otherwise. "
+    "A `rerun` with no new direction ends the same way.")
+"""1.2.0 DC6 (jli #230): the paragraph of a needs_leader failure summary whose stopped run is evidence-not-collected."""
+
+
+def _evidence_author_of(env, step_id):
+    """The step that wrote the evidence of a stopped run: runner.evidence_author (the last work step with outputs before
+    it — the bug template's `test` step gets `reproduce`, its `fix` declares none), else its on_fail target."""
+    try:
+        return env.units.runner.evidence_author(env.proc, step_id)
+    except runnermod.RunnerError:
+        return (env.proc.step(step_id).on_fail or {}).get("back_to") or step_id
 
 
 def _usable_templates(env):
@@ -3822,16 +4909,32 @@ def _plan_procedure_s3(env, plan):
     ids = [a["step"] for a in adjust]
     can = env.units.catalog.usable_ids(env.catalog, _roles(env))
     if len(set(ids)) != len(ids) or any(i not in can for i in ids) or \
-            len(_catalog_added(env)) + len(ids) > defaults.CATALOG_ADDS_MAX:
+            statemachine.round_used(env.state, "catalog_adds") + len(ids) > limitsmod.value("catalog-adds"):
         raise lifecycle.AnswerRefused(f"plan adjust {ids} cannot be used (a step twice, a role this repository "
                                       "cannot run, or over the cap)")
     candidate = bool(plan.get("new_template_candidate")) or len(adjust) >= 2
     try:
-        return env.units.procedure.attach_plan(
+        new, added = env.units.procedure.attach_plan(
             base_proc, usable[name], env.commands, path_globs=_path_globs(env.config), catalog=env.catalog,
             adjust=adjust, candidate=candidate)
+        return _contract_steps(env, new), added
     except (procmod.ProcedureError, catalogmod.CatalogError) as e:
         raise lifecycle.AnswerRefused(f"the planned procedure does not pass its checks: {e}") from None
+
+
+def _contract_steps(env, proc):
+    """1.2.0 D3: the plan's revision `proc` with the hand-written step contracts whose `when` holds here
+    (contracts.planned_steps — this stage, the repository's features switches of the base commit; disclosure-check:
+    features.disclosure, stage 3+, right before the first review step). None holds → `proc` itself, written byte for
+    byte as before. ProcedureError when the result fails the grammar (env.run_names)."""
+    raw = contracts.planned_steps(proc, env.stage, lambda feature: featuresmod.enabled(env.config, feature))
+    if raw is None:
+        return proc
+    new = procmod.Procedure(dict(proc.to_json(), steps=raw))
+    errs = env.units.procedure.check(new, env.run_names, stage=env.stage)
+    if errs:
+        raise procmod.ProcedureError(errs)
+    return new
 
 
 def _human_plan(env, template, adds=()):
@@ -3868,7 +4971,7 @@ def _deferred_step_requests(env):
 def _human_adjust(env, template, ids):
     """1.1.2: a human's `--add` ids → the plan's `adjust` entries, with the checks the leader's adjust gets
     (leader._plan_rules, _plan_procedure_s3): a requestable catalog id, a role this repository can run, each once,
-    not already a step of `template`, within CATALOG_ADDS_MAX. AnswerRefused (nothing applied) otherwise. The
+    not already a step of `template`, within the `catalog-adds` cap. AnswerRefused (nothing applied) otherwise. The
     trigger / note come from the matching deferred-to-plan request, else `other` and a human note."""
     known = set(env.units.catalog.requestable_ids(env.catalog))
     can = set(env.units.catalog.usable_ids(env.catalog, _roles(env)))
@@ -3878,9 +4981,9 @@ def _human_adjust(env, template, ids):
     bad += [f"{i!r} needs a role this repository cannot run" for i in ids if i in known and i not in can]
     bad += [f"{i!r} is named twice" for i in sorted({i for i in ids if ids.count(i) > 1})]
     bad += [f"template {template!r} already has {i!r}" for i in ids if i in have]
-    used = len(_catalog_added(env))
-    if used + len(ids) > defaults.CATALOG_ADDS_MAX:
-        bad.append(f"{len(ids)} step(s) to add; {used} of at most {defaults.CATALOG_ADDS_MAX} catalog steps are "
+    used = statemachine.round_used(env.state, "catalog_adds")
+    if used + len(ids) > limitsmod.value("catalog-adds"):
+        bad.append(f"{len(ids)} step(s) to add; {used} of at most {limitsmod.value('catalog-adds')} catalog steps are "
                    "already used")
     if bad:
         raise lifecycle.AnswerRefused("--add: " + "; ".join(bad))
@@ -3947,6 +5050,9 @@ def _after_plan(env, new_proc, who, reason, note, plan=None, added=()):
             for f in env.state.get("included_fixes") or ():
                 if f["handled_by"] == defaults.REPLAN_TARGET and dev is not None:
                     f["handled_by"] = dev                     # found before the template was known (E18)
+            if _stage_select(env):                                 # 1.2.0 L6
+                env.state.pop("stage_select", None)
+                _stage_select_plan(env, plan or {"template": new_proc.origin["template"]}, note)
         env.log(codes.LogEvent.PROCEDURE_WRITTEN.value, who=who, reason=reason, note=note or None,
                 data=_written(env, codes.ProcedureSource.LEADER_PLAN.value, **data))
         env.log(codes.LogEvent.COMMIT.value, data={"sha": sha, "paths": [rel]})
@@ -3991,7 +5097,7 @@ def _close_issue(env, close_reason, note):
     body = (f"**Guild (gld) — closed as decided** (`{close_reason}`)\n\n"
             + (note.strip() or "(no rationale was given)") + "\n")
     try:
-        cid = github.post_comment(env.gh, env.issue, body, marker="closed-as-decided")
+        cid = github.post_comment(env.gh, env.issue, body, marker="closed-as-decided", known=_known_comments(env))
     except outbound.SecretDetected as e:
         _replace_stop(env, SR.SECRET_DETECTED.value, f"close-as-decided rationale: {e}"[:500])
         return None
@@ -4187,7 +5293,8 @@ def _allow_test_changes(env, answer, procedure=None):
     try:
         return env.units.testchange.apply(
             env.state, paths, answer.get("note") or "", step=answer.get("step"),
-            procedure=proc, config=env.config, ctx=env.ctx, now=store.now_ts(), **owned, **kw)
+            procedure=proc, config=env.config, ctx=env.ctx, now=store.now_ts(), **owned, **kw,
+            **_owned_switch_kw(env))
     except testchangemod.Refused as e:
         raise lifecycle.AnswerRefused(str(e)) from None
 
@@ -4217,7 +5324,8 @@ def _leader_test_changes(env, answer, grants, note, procedure):
                    "allowed_test_changes": list(env.state.get("allowed_test_changes") or [])}
         events = tc.apply(scratch, [g["path"] for g in grants], note, step=None, procedure=procedure,
                           config=env.config, ctx=env.ctx, now=store.now_ts(), answer=answer,
-                          who=codes.Actor.LEADER.value, grants=grants, removals=removals, acs=acs, **owned)
+                          who=codes.Actor.LEADER.value, grants=grants, removals=removals, acs=acs, **owned,
+                          **_owned_switch_kw(env))
         return events, scratch["allowed_test_changes"]
     except testchangemod.Refused as e:
         raise lifecycle.AnswerRefused(f"allow_test_changes: {e}") from None
@@ -4302,7 +5410,7 @@ def _count_rerun(env, stop, target, was, sources, who):
         env.returned.pop(target, None)
 
 
-SESSION_REASONS = (codes.LeaderReason.HIGH_COMPLEXITY.value, codes.LeaderReason.REPEATED_FAILURE.value,
+SESSION_REASONS = (codes.LeaderReason.STEP_TOO_LARGE.value, codes.LeaderReason.REPEATED_FAILURE.value,
                    codes.LeaderReason.OTHER.value)
 
 
@@ -4316,13 +5424,15 @@ def _check_session(env, answer, target, reason, session):
 
 
 def _done_gate_facts(env):
-    """Stage 3: what the done-gate leader also judges (E18, E19, E15 outcomes, E30)."""
+    """Stage 3: what the done-gate leader also judges (E18, E19, E15 outcomes, E30); 1.2.0 D4: with features.disclosure
+    on, the disclosure summary (the leader's `done_gate.disclosure` and the instruction's section)."""
     return {"requests": list(env.state.get("requests") or ()),
             "included_fixes": list(env.state.get("included_fixes") or ()),
             "followup_candidates": env.units.github.followup_candidates(env.gh, defaults.FOLLOWUP_CANDIDATES_MAX),
             "deferred_rows": list(env.state.get("deferred_rows") or ()),
             **({"mutations": env.units.mutation.load(env.paths, gitops.head(env.ctx))}
-               if env.stage >= codes.STAGE4 else {})}
+               if env.stage >= codes.STAGE4 else {}),
+            **({"disclosure": _disclosure_summary(env)} if _disclosure_shown(env) else {})}    # 1.2.0 D4
 
 
 def _skippable(env):
@@ -4368,8 +5478,7 @@ def start_pr_review(env):
     budget.refresh(env.paths, env.state)
     t = env.state.get("totals") or {}
     env.state["pr_review"] = {"last_seen_ids": seen, "rounds": old.get("rounds", 0) + 1,
-                              "budget_base": {"cost_usd": t.get("cost_usd", 0.0), "attempts": t.get("attempts", 0),
-                                              "leader_calls": t.get("leader_calls", 0), "since": store.now_ts()}}
+                              "budget_base": _round_base(env, t)}
     statemachine.new_counter_round(env.state)       # 1.1.6 (F2): on_fail counts and rerun caps per round too
     text = env.units.github.build_pr_review_md(items)
     fsafe.write_bytes(pr_review_file(env.paths), text.encode("utf-8", "surrogateescape"), root=store._root(env.paths))
@@ -4465,8 +5574,8 @@ def _request_facts(env, situation):
         raise factsmod.FactMissing("requests", f"no request waits for {situation}")
     if situation == SR.STEP_ADD_LIMIT.value:
         return {"add_limit": {
-            "from_step": wait[0]["from_step"], "limit": defaults.CATALOG_ADDS_MAX,
-            "used": len(env.state.get("catalog_adds") or ()),
+            "from_step": wait[0]["from_step"], "limit": limitsmod.value("catalog-adds"),
+            "used": statemachine.round_used(env.state, "catalog_adds"),
             "requests": [{"step": q["step"], "trigger": q["trigger"], "note": q["note"],
                           "summary": env.catalog[q["step"]].summary} for q in wait]}}
     return {"removal": {"from_step": wait[0]["from_step"], "skippable_steps": _skippable(env),
@@ -4474,7 +5583,10 @@ def _request_facts(env, situation):
 
 
 def _situation_facts(env, situation, step_id, stop):
-    """The LeaderRequest fields only the driver knows, per situation (None where none)."""
+    """The LeaderRequest fields only the driver knows, per situation (None where none). 1.2.0 L2: a limit-reached call
+    gets the facts of the stop it took the place of."""
+    if situation == SR.LIMIT_REACHED.value:
+        situation = stop["limit"]["from"]
     f = {"issue_md": None, "failure_summary": None, "review_diff": None, "templates": None,
          "decision_marker": None, "referenced_issues": None, "new_comments": None, "origin_template": None}
     if situation in (SR.PLAN_GATE.value, SR.DONE_GATE.value, SR.NEW_COMMENT.value):
@@ -4527,7 +5639,16 @@ def leader_request(env, situation, kind, step_id):
         leader_decision=lifecycle.read_leader_decision(env.paths),
         issue_cost=(env.state.get("totals") or {}).get("cost_usd", 0.0),
         soft_acknowledged=lifecycle.soft_budget_answered(env.paths, env.state))
+    shape = _budget_shape(env)
+    if shape is not None:                                  # 1.2.0 L3: leader-limits on — else the request of before
+        fields["budget_shape"] = shape
+    if situation == SR.PLAN_GATE.value and _methods_on(env):     # 1.2.0 R8b — off: the request of before
+        fields["methods"] = _method_rows(env, gitops.head(env.ctx)) or []
+    if situation == SR.PLAN_GATE.value and _stage_select(env):   # 1.2.0 L6 — off: the request of before
+        fields["stage_select"] = _stage_select_offer(env)
     fields.update(_situation_facts(env, situation, step_id, stop))
+    if situation == SR.LIMIT_REACHED.value:
+        fields["limit_reached"] = dict(stop["limit"])                    # 1.2.0 L2
     if env.stage >= codes.STAGE4 and situation in codes.TEST_CHANGE_SITUATIONS:
         fields["test_change_check"] = lambda value: _leader_test_change_problem(env, value)     # 1.1.6 (F9)
     if situation == SR.PR_REVIEW.value:
@@ -4612,22 +5733,43 @@ def _d9_note(stop, res, req):
     return (stop.get("note") or "only escalate is left for the leader — no leader call (D9)") + (why if narrowed else "")
 
 
-def _is_not_reproduced(env, situation, step_id):
-    """Readiness E4 rule 2: this needs_leader stop is a repro-red run that was not red twice on the code before
-    the fix, after every retry of its authoring step (on-fail-exceeded, last failure repro-not-red)."""
-    if env.stage < 3 or situation != SR.ON_FAIL_EXCEEDED.value or env.mode not in defaults.BUG_GUARD_MODES:
-        return False
-    if step_id is None or step_id not in env.proc.step_ids:
+def _repro_not_red(env, situation, step_id):
+    """1.2.0 D1: policy.judgment's `repro_not_red` fact — the stopped step of an on-fail-exceeded stop is a repro-red
+    run whose last failure is repro-not-red (it was not red on the code before the fix, after every retry of its
+    authoring step)."""
+    if situation != SR.ON_FAIL_EXCEEDED.value or step_id is None or step_id not in env.proc.step_ids:
         return False
     st = env.proc.step(step_id)
     return st.kind == RUN and _is_repro_run(env, st.name) and \
         _sstate(env, step_id).get("detail") == codes.CheckFailedReason.REPRO_NOT_RED.value
 
 
-def _hand_not_reproduced(env, step_id):
+def _to_human(env, situation, step_id):
+    """1.2.0 D1: policy.judgment.to_human for this needs_leader stop — judgment.NO_CALL (D9), not-reproduced
+    (readiness E4 rule 2) or None (the leader is called). The switches: risk-to-leader (_risk_to_leader)."""
+    return judgment.to_human(situation, {"stage": env.stage, "mode": env.mode,
+                                         "repro_not_red": _repro_not_red(env, situation, step_id),
+                                         "switches": (judgment.RISK_TO_LEADER,) if _risk_to_leader(env) else ()})
+
+
+def _is_not_reproduced(env, situation, step_id):
+    """Readiness E4 rule 2: this needs_leader stop is a repro-red run that was not red twice on the code before
+    the fix, after every retry of its authoring step (on-fail-exceeded, last failure repro-not-red). 1.2.0 D1:
+    policy.judgment's rule (_to_human)."""
+    return _to_human(env, situation, step_id) == SR.NOT_REPRODUCED.value
+
+
+def _hand_not_reproduced(env, step_id, recommendation=None):
     """Rule 2: collect the facts (history.not_reproduced_facts — never a verdict), write them to the Issue's
     records (defaults.NOT_REPRODUCED_FILE) and stop not-reproduced for a human. A fact git cannot give is
-    written down as not collected; the stop goes to the human either way."""
+    written down as not collected; the stop goes to the human either way. 1.2.0 D1: `recommendation` — the leader's,
+    when it escalated this stop with risk-to-leader in effect (_relabel_not_reproduced)."""
+    note = _not_reproduced_facts(env, step_id)[1]
+    _hand_to_human(env, reason=SR.NOT_REPRODUCED.value, note=note, recommendation=recommendation)
+
+
+def _not_reproduced_facts(env, step_id):
+    """(the facts file's text or None, the stop note) of rule 2 — written to defaults.NOT_REPRODUCED_FILE."""
     n = _sstate(env, step_id).get("latest_attempt")
     try:
         run = store.read_facts(env.paths, step_id, n).get("run") if n else None
@@ -4645,13 +5787,91 @@ def _hand_not_reproduced(env, step_id):
             env.ctx, base_sha=env.ctx.base_sha, head_sha=head, run=run, attempt=n,
             issue_created=issue.get("createdAt"), documents=docs, issue_body=issue.get("body"))
         hint = f"`{defaults.NOT_REPRODUCED_FILE}` in the Issue's engine records"
-        history.write_text(os.path.join(env.paths.issue_dir, defaults.NOT_REPRODUCED_FILE),
-                           history.not_reproduced_md(facts, env.issue), store._root(env.paths))
-        note = history.not_reproduced_note(facts, hint)
+        md = history.not_reproduced_md(facts, env.issue)
+        history.write_text(os.path.join(env.paths.issue_dir, defaults.NOT_REPRODUCED_FILE), md, store._root(env.paths))
+        return md, history.not_reproduced_note(facts, hint)
     except (gitops.GitError, history.HistoryError) as e:
-        note = (f"{codes.CheckFailedReason.REPRO_NOT_RED.value} after every reproduce retry — the engine does not "
-                f"conclude \"already fixed\". The facts could not be collected: {e}"[:1000])
-    _hand_to_human(env, reason=SR.NOT_REPRODUCED.value, note=note)
+        return None, (f"{codes.CheckFailedReason.REPRO_NOT_RED.value} after every reproduce retry — the engine does "
+                      f"not conclude \"already fixed\". The facts could not be collected: {e}"[:1000])
+
+
+def _risk_to_leader(env):
+    """1.2.0 D1 (plan-e-3 §2.2 ③-d): the base commit's settings put `features.risk-to-leader` in effect (with
+    features.disclosure on) and the engine runs stage 3+: policy.judgment gets the switch (_to_human, the leader's
+    allowed answers) — a not-reproduced repro-red run goes to the leader at on-fail-exceeded with the facts in its
+    failure summary (_stop_failure_summary), a leader's escalate of it is the human's not-reproduced stop again
+    (_relabel_not_reproduced), and a leader plan that takes a bug Issue onto a template without repro-red is not
+    refused (_bug_plan_refusal — the disclosure shows fix-without-repro). Off (the default): nothing of D1 happens."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, judgment.RISK_TO_LEADER)
+
+
+def _not_reproduced_to_leader(env, situation, step_id):
+    """1.2.0 D1: this on-fail-exceeded stop is one rule 2 would hand to a human, and risk-to-leader sends it to the
+    leader instead."""
+    return _risk_to_leader(env) and _repro_not_red(env, situation, step_id) and \
+        judgment.to_human(situation, {"stage": env.stage, "mode": env.mode, "repro_not_red": True}) == \
+        SR.NOT_REPRODUCED.value
+
+
+NOT_REPRODUCED_LEADER = (
+    "Not reproduced — this repository has risk-to-leader on, so you judge this stop (readiness E4 rule 2 used to "
+    "hand it to a human). The facts below are the engine's, with no verdict. You may not conclude that the bug is "
+    "already fixed: `rerun` the reproduce step (or diagnose) with a concrete other way to reproduce it, `replan` when "
+    "the Issue is not a bug at all, or `escalate` (`needs-human-decision`) with a `recommendation` — the human then "
+    "gets the not-reproduced answers, close-as-decided included.")
+
+
+def _relabel_not_reproduced(env, step_id, recommendation):
+    """1.2.0 D1: the leader escalated a not-reproduced stop it got with risk-to-leader — the human's stop is the
+    not-reproduced one of rule 2 (its answers: rerun, close-as-decided, escalate), with the leader's recommendation.
+    The stop is needs_human already (lifecycle); it is turned back into a needs_leader stop record and handed again
+    with the reason (statemachine.to_human — one log line)."""
+    stop = env.state.get("stop") or {}
+    s = _sstate(env, step_id) if step_id else None
+    if stop.get("status") != codes.StepStatus.NEEDS_HUMAN.value:
+        return
+    stop["status"] = codes.StepStatus.NEEDS_LEADER.value
+    if s is not None and s.get("status") == codes.StepStatus.NEEDS_HUMAN.value:
+        s["status"] = codes.StepStatus.NEEDS_LEADER.value
+    _hand_not_reproduced(env, step_id, recommendation=recommendation)
+
+
+def _limit_reached(env):
+    """1.2.0 L2 (features.leader-limits, plan-4-5 §3.2): the needs_leader stop becomes limit-reached — the leader's
+    last judgment on the cap (once-more / split / escalate) — once per cap and round: an on-fail-exceeded whose step
+    already had the leader's rerun in this counter round (on_fail_extra used = the on-fail-rerun cap; after a
+    once-more it is past it and the stop stays on-fail-exceeded, rerun narrowed as before), a step-add-limit while no
+    catalog-adds limit-reached was made in this counter round. True when it turned the stop."""
+    stop = env.state["stop"]
+    cap = codes.LIMIT_REACHED_FROM.get(stop["reason"])
+    if cap is None or stop.get("status") != codes.StepStatus.NEEDS_LEADER.value:
+        return False
+    if stop["reason"] == SR.ON_FAIL_EXCEEDED.value:
+        step_id = stop.get("step")
+        if step_id is None or step_id not in env.proc.step_ids or env.proc.step(step_id).on_fail is None:
+            return False
+        used = statemachine.on_fail_extra_used(_sstate(env, step_id))
+        if used != limitsmod.value(cap):
+            return False
+    else:
+        if statemachine.counter_used(env.state, "limit_catalog_adds"):
+            return False
+        used = statemachine.round_used(env.state, "catalog_adds")
+    env.log_events(statemachine.limit_reached(env.state, cap, used, limitsmod.value(cap)))
+    env.save()
+    return True
+
+
+def _once_more_adds(env):
+    """1.2.0 L2: a limit-reached `once-more` at the catalog-adds cap — the waiting requests of step-add-limit are
+    decided again with the cap raised by their number (their pending rows give way to the new ends)."""
+    wait = lifecycle.pending_requests(env.state, SR.STEP_ADD_LIMIT.value)
+    if not wait:
+        return
+    env.state["requests"] = [q for q in env.state.get("requests") or () if q not in wait]
+    _apply_requests(env, env.proc.step(wait[0]["from_step"]), wait[0]["from_attempt"],
+                    [{k: q[k] for k in ("op", "step", "trigger", "note")} for q in wait], extra=len(wait))
+    env.save()
 
 
 def _leader_turn(env):
@@ -4660,24 +5880,28 @@ def _leader_turn(env):
 
     Returns "exit" when the stop stays needs_leader (exit 11; resume calls the leader again —
     D12 infra, D24), else None (the loop goes on: answered, or the stop is now needs_human)."""
+    if _leader_limits(env):
+        _limit_reached(env)                         # 1.2.0 L2: a cap's last judgment takes the stop's place
     stop = env.state["stop"]
     situation, step_id = stop["reason"], stop.get("step")
     kind = CHECK if situation in CHECK_SITUATIONS else LEADER_KIND
-    if _is_not_reproduced(env, situation, step_id):
+    direct = _to_human(env, situation, step_id)     # 1.2.0 D1: policy.judgment
+    if direct == SR.NOT_REPRODUCED.value:
         _hand_not_reproduced(env, step_id)          # readiness E4 rule 2: no leader decision, a human's
         return None
-    if statemachine.escalate_only(situation, env.stage) or situation not in codes.leader_answer_schemas(env.stage):
+    if direct is not None:
         _hand_to_human(env, note="only escalate is left for the leader — no leader call (D9)")
         return None
     counted = situation in codes.LEADER_CALL_COUNTED
     used = (env.state.get("totals") or {}).get("leader_calls", 0) - statemachine.round_base(env.state)["leader_calls"]
-    if counted and used >= defaults.LEADER_CALLS_MAX:
+    if counted and used >= _leader_calls_cap(env):
         # 1.1.6 (F5, word_app #1946): the cap limits leader SESSIONS — the human keeps the situation's own answers
         # (blocked: rerun / replan / an allowance …), not absolute-limit's escalate only. The budget and attempt caps
         # below stay absolute-limit: a human rerun would hit them again at once.
         prev = env.state["stop"].get("note")
-        _hand_to_human(env, note=(f"{used} leader calls reached the cap {defaults.LEADER_CALLS_MAX} (D14) — no leader "
-                                  f"call; the {situation} stop is a human's" + (f". {prev}" if prev else ""))[:1000])
+        last = " and its last call (leader-limits)" if _leader_limits(env) else ""
+        _hand_to_human(env, note=(f"{used} leader calls reached the cap {limitsmod.value('leader-calls')} (D14){last} — no "
+                                  f"leader call; the {situation} stop is a human's" + (f". {prev}" if prev else ""))[:1000])
         return None
     budget.refresh(env.paths, env.state)
     cap = statemachine.exceeded_limit(env.state, {
@@ -4893,6 +6117,10 @@ def _apply_leader_answer(env, situation, res):
                            leader_failed={"code": codes.FailureCode.OUTPUT_FORMAT.value,
                                           "detail": codes.LeaderFormatReason.CLOSE_MISMATCH.value})
             return None
+    stopped_at = env.state["stop"].get("step")
+    limit = env.state["stop"].get("limit")                              # 1.2.0 L2: limit-reached
+    relabel = res.answer == codes.LeaderAnswer.ESCALATE.value and \
+        _not_reproduced_to_leader(env, situation, stopped_at)           # 1.2.0 D1
     try:
         action = apply_answer(env, res.answer, step=res.step, reason=res.reason, note=res.note,
                               who=lifecycle.LEADER, recommendation=res.recommendation, log_data=log_data,
@@ -4902,6 +6130,11 @@ def _apply_leader_answer(env, situation, res):
         _hand_to_human(env, note=f"leader answer {res.answer!r} refused: {e}"[:1000],
                        leader_failed={"code": codes.FailureCode.OUTPUT_FORMAT.value, "detail": None})
         return None
+    if relabel:
+        _relabel_not_reproduced(env, stopped_at, env.state["stop"].get("recommendation"))
+    if limit and res.answer == codes.LeaderAnswer.ONCE_MORE.value and \
+            limit["cap"] == codes.LIMIT_REACHED_FROM[SR.STEP_ADD_LIMIT.value]:
+        _once_more_adds(env)
     env.save()
     env.say(f"leader answer {res.answer}" + (f" {res.step}" if res.step else "") + f" ({res.reason})")
     return _after_answer(env, situation, res, action)
@@ -4970,7 +6203,7 @@ def _loop(env):
                 if env.state.get("closed"):
                     # D18 5: the last summary update only (no stage label on a closed Issue)
                     cid = github.upsert_summary(env.gh, env.issue, env.gstate.get("summary_comment_id"),
-                                                _summary_body(env))
+                                                _summary_body(env), known=_known_comments(env))
                     if env.gstate.get("summary_comment_id") != cid:
                         env.gstate["summary_comment_id"] = cid
                         _engine_comment(env, cid)
@@ -5136,7 +6369,10 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         guard.__enter__()
         for r in lock["released"]:
             env.log(codes.LogEvent.WARNING.value, note=f"released the dead lock {r['path']} (pid {r['pid']})")
-        env.log(codes.LogEvent.ENGINE_START.value, data={"pid": os.getpid(), "mode": mode, "answer": answer})
+        # 1.2.0 M3: the engine of THIS run (state.plugin_version is the Issue's first run's; a resume after an
+        # upgrade runs the later attempts on another engine — metrics and a replay read it from here)
+        env.log(codes.LogEvent.ENGINE_START.value, data={"pid": os.getpid(), "mode": mode, "answer": answer,
+                                                         "plugin_version": _plugin_version(plugin_root)})
         problem = start.problem(mode, stage) if start is not None else None
         if problem:
             raise Refused(problem)

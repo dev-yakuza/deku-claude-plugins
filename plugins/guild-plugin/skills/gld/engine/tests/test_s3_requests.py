@@ -32,7 +32,8 @@ class Requests(S.Stage3):
                                     ("add", "ux-review", "noop", "already-present"),
                                     ("add", "infra-review", "applied", None)])
         self.assertEqual(st["revision"], 3)
-        self.assertEqual(self.ids()[3:8], ["design", "implement", "test", "ux-review", "infra-review"])
+        self.assertEqual(self.ids()[3:9], ["design", "implement", "test", "disclosure-check", "ux-review",
+                                           "infra-review"])     # 1.2.0 K1: disclosure on by default
         by = {s["id"]: s for s in self.procedure()["steps"]}
         self.assertEqual(by["ux-review"]["on_fail"], {"back_to": "implement", "max": 2})
         self.assertEqual([(a["step"], a["source"], a["from_step"], a["revision"]) for a in st["catalog_adds"]],
@@ -90,30 +91,16 @@ class Requests(S.Stage3):
     def four(self):
         return self.sess(design=self.design(*self.FOUR), ux_design=[{"write": {f"{S.SPECS}/ux.md": "u\n"}}])
 
-    def test_tc5_tx4_the_fourth_request_is_the_leaders(self):
-        ld = self.leader({"step-add-limit": [S.LA("continue", reason="other")]})
-        self.ok(self.run3(ld, session=self.four()))
-        call = [c for c in ld.calls if c["situation"] == "step-add-limit"]
-        self.assertEqual([(c["kind"], c["step"]) for c in call], [("leader", "design")])
-        self.assertEqual(call[0]["request"].add_limit,
-                         {"from_step": "design", "limit": 3, "used": 3,
-                          "requests": [{"step": "data-review", "trigger": "schema-change", "note": "index",
-                                        "summary": "data-review summary"}]})
-        st = self.state()
-        self.assertEqual(ends(st)[3], ("add", "data-review", "declined", "limit"))
-        self.assertEqual(st["totals"]["leader_calls"], 1)                     # counted (E35)
-        self.assertEqual(self.sstep("design")["latest_attempt"], 1)           # continue does not rerun the step
-
-    def test_tc5_escalate_then_the_human_continues(self):
-        ld = self.leader({"step-add-limit": [S.LA("escalate", reason="needs-human-decision", recommendation={
-            "answer": "continue", "step": None, "note": ""})]})
+    def test_tc5_the_fourth_request_is_a_limit_reached_call_by_default(self):
+        """1.2.0 K1: leader-limits is on by default — the cap's leader call is `limit-reached` (L2), not
+        step-add-limit; escalated, the human gets the step-add-limit stop. The calls of before: CatalogCapOfBefore."""
+        ld = self.leader()
         self.assertEqual(self.run3(ld, session=self.four()), driver.EXIT_NEEDS_HUMAN)
+        self.assertEqual([c["situation"] for c in ld.calls if c["situation"] in ("step-add-limit", "limit-reached")],
+                         ["limit-reached"])
         st = self.state()
         self.assertEqual((st["stop"]["reason"], st["stop"]["step"], st["stop"]["allowed_answers"]),
                          ("step-add-limit", "design", ["continue", "escalate"]))
-        self.assertEqual(S.steps_of(st)["implement"], "pending")
-        self.ok(self.run3(ld, answer={"answer": "continue"}))
-        self.assertEqual(ends(self.state())[3], ("add", "data-review", "declined", "limit"))
 
     def test_tc8_skip_a_catalog_step(self):
         ld = self.leader({"step-removal-request": [S.LA("skip", reason="other", skip_step="ux-review")]})
@@ -145,6 +132,41 @@ class Requests(S.Stage3):
         self.assertEqual(self.run3(ld, answer={"answer": "skip", "step": "implement"}), driver.EXIT_REFUSED)
         self.ok(self.run3(ld, answer={"answer": "continue"}))
         self.assertEqual(ends(self.state()), [("remove", "ux-design", "declined", "refused")])
+
+
+class CatalogCapOfBefore(S.Stage3):
+    """TC5 / TX4 with features.leader-limits written false (1.2.0 K1: on by default): the fourth request is the
+    leader's step-add-limit call, as before L2."""
+
+    cfg = S.config(features={"leader-limits": False})
+    design = Requests.design
+    FOUR = Requests.FOUR
+    four = Requests.four
+
+    def test_tc5_tx4_the_fourth_request_is_the_leaders(self):
+        ld = self.leader({"step-add-limit": [S.LA("continue", reason="other")]})
+        self.ok(self.run3(ld, session=self.four()))
+        call = [c for c in ld.calls if c["situation"] == "step-add-limit"]
+        self.assertEqual([(c["kind"], c["step"]) for c in call], [("leader", "design")])
+        self.assertEqual(call[0]["request"].add_limit,
+                         {"from_step": "design", "limit": 3, "used": 3,
+                          "requests": [{"step": "data-review", "trigger": "schema-change", "note": "index",
+                                        "summary": "data-review summary"}]})
+        st = self.state()
+        self.assertEqual(ends(st)[3], ("add", "data-review", "declined", "limit"))
+        self.assertEqual(st["totals"]["leader_calls"], 1)                     # counted (E35)
+        self.assertEqual(self.sstep("design")["latest_attempt"], 1)           # continue does not rerun the step
+
+    def test_tc5_escalate_then_the_human_continues(self):
+        ld = self.leader({"step-add-limit": [S.LA("escalate", reason="needs-human-decision", recommendation={
+            "answer": "continue", "step": None, "note": ""})]})
+        self.assertEqual(self.run3(ld, session=self.four()), driver.EXIT_NEEDS_HUMAN)
+        st = self.state()
+        self.assertEqual((st["stop"]["reason"], st["stop"]["step"], st["stop"]["allowed_answers"]),
+                         ("step-add-limit", "design", ["continue", "escalate"]))
+        self.assertEqual(S.steps_of(st)["implement"], "pending")
+        self.ok(self.run3(ld, answer={"answer": "continue"}))
+        self.assertEqual(ends(self.state())[3], ("add", "data-review", "declined", "limit"))
 
 
 class MandatoryGate(S.Stage3):

@@ -1,0 +1,69 @@
+{
+  "format": 1,
+  "issue": 42,
+  "step": "implement",
+  "attempt": 1,
+  "status": "ok",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "files": 2,
+  "items": [
+    {
+      "kind": "assertion-decrease",
+      "path": "test/a_test.dart",
+      "basis": [
+        "gate",
+        "name"
+      ],
+      "detail": {
+        "removed": 1,
+        "added": 0,
+        "moved": 0
+      },
+      "status": "undeclared",
+      "in_attempt": false
+    },
+    {
+      "kind": "test-modified",
+      "path": "test/a_test.dart",
+      "basis": [
+        "gate",
+        "name"
+      ],
+      "detail": {
+        "change": "modified",
+        "added": 0,
+        "removed": 1
+      },
+      "status": "undeclared",
+      "in_attempt": false
+    },
+    {
+      "kind": "exception-comment",
+      "path": "lib/a.dart",
+      "basis": [
+        "marker"
+      ],
+      "detail": {
+        "lines": 1,
+        "samples": [
+          "// TODO: remove after #12"
+        ]
+      },
+      "status": "undeclared",
+      "in_attempt": true
+    }
+  ],
+  "truncated": false,
+  "counts": {
+    "assertion-decrease": 1,
+    "test-modified": 1,
+    "exception-comment": 1
+  },
+  "undeclared": 3,
+  "declared": [],
+  "not_found": [],
+  "unknown": [
+    "settings"
+  ]
+}

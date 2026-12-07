@@ -1,0 +1,118 @@
+{
+  "format": 1,
+  "id": "test-cases",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json",
+    "data/templates/safety-net.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "tester",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/test-cases.md",
+      "stages": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/stage3/test-cases.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "writes": [
+    {
+      "path": "docs/specs/{issue}/test-cases.md"
+    }
+  ],
+  "templates": {
+    "bug": {
+      "at": 0,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:failure-summary.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "feature": {
+      "at": 0,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:failure-summary.md",
+          "from_stage": 3
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "refactor": {
+      "at": 0,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:failure-summary.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "refactor-net": {
+      "at": 0,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:failure-summary.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "safety-net": {
+      "at": 0,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:failure-summary.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    }
+  }
+}

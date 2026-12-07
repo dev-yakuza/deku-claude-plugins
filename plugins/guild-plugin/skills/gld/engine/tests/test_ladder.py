@@ -4,7 +4,7 @@ import copy
 import unittest
 from unittest import mock
 
-from gxengine import codes, defaults, ladder, procedure, schema
+from gxengine import codes, defaults, ladder, procedure, roles, schema
 
 ML = codes.ModelLayer
 M, E = defaults.ALLOWED_MODELS, defaults.ALLOWED_EFFORTS
@@ -45,10 +45,10 @@ class Raisable(unittest.TestCase):
 class BaseChoice(unittest.TestCase):
     def test_layer_1_of_the_stage(self):
         rev = step(id="review-x", role="tech-lead", outputs=[], checks=["c"])
-        want = defaults.model_effort_table(3)["tech-lead/review"]
+        want = roles.model_effort_table(3)["tech-lead/review"]
         self.assertEqual(ladder.base_choice(rev, 3, {}), base(*want))
         d = step(id="diagnose", role="tech-lead", outputs=["d.md"])
-        self.assertEqual(ladder.base_choice(d, 3, None), base(*defaults.model_effort_table(3)["tech-lead/diagnose"]))
+        self.assertEqual(ladder.base_choice(d, 3, None), base(*roles.model_effort_table(3)["tech-lead/diagnose"]))
         with self.assertRaises(ladder.LadderError):          # E17 is a stage-3 key
             ladder.base_choice(d, 2, {})
         with self.assertRaises(ladder.LadderError):

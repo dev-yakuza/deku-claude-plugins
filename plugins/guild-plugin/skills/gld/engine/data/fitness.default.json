@@ -1,0 +1,105 @@
+{
+ "format": 1,
+ "about": "1.2.0 M7: the plugin's fitness definition — used for a repository without .claude/guild/fitness.json at its base SHA (a repository's own file replaces this one as a whole). Measurement only: `engine.py metrics fitness` reads it; no engine judgment does. Baselines: the 1.2.0 ① result files under design/guild/24-redesign/v120/baseline/ (M1 + M5 metrics --github, M4 replay, M6 complexity with the D5 rule). word_app: the Issues of engines 1.1.6 and later (plan-1-2 §5 '기간 묶음'); poc-service has none, so all of its Issues (engines 1.0.0..1.1.4). Every `target` is null: the numbers to reach are a person's decision (1.2.0-direction '진화 대상 표': 적합도 정의 = 제안만; §7 '숫자 목표는 ① 뒤').",
+ "success": [
+  {
+   "id": "fewer-human-questions",
+   "label": "사람 질문 (이슈당 needs_human 정지)",
+   "metric": "human-questions",
+   "direction": "decrease",
+   "decided": "사람 질문 감소 (1.2.0-direction §7 성공 기준)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v120/baseline/quality-2026-12-03.json (engine.py metrics --github, 2026-12-03T12:53:58Z, 1.2.0 M1·M5)",
+    "of": "repos.<repo>.groups.<group>: human-questions.stops / issues",
+    "repos": {
+     "deku-word-app/word_app": {"value": 0.7692, "n": 13, "group": "≥1.1.6", "raw": "10/13"},
+     "japanlifeinfo/poc-service": {"value": 1.5385, "n": 13, "group": "전체", "raw": "20/13", "note": "no Issue on engine 1.1.6+ (1.0.0..1.1.4)"}
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "fewer-rule-stops",
+   "label": "규칙 멈춤 (이슈당 '규칙 후보' 정지, needs_human + needs_leader)",
+   "metric": "rule-stops",
+   "direction": "decrease",
+   "decided": "규칙 멈춤 감소 (1.2.0-direction §7 성공 기준)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v120/baseline/quality-2026-12-03.json (engine.py metrics --github, 2026-12-03T12:53:58Z, 1.2.0 M1)",
+    "of": "repos.<repo>.groups.<group>: rule-stops.by_class.rule-candidate / issues (classes: data/measure/stop-classes.json)",
+    "repos": {
+     "deku-word-app/word_app": {"value": 0.5385, "n": 13, "group": "≥1.1.6", "raw": "7/13"},
+     "japanlifeinfo/poc-service": {"value": 0.1538, "n": 13, "group": "전체", "raw": "2/13", "note": "no Issue on engine 1.1.6+ (1.0.0..1.1.4)"}
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "lower-cost-per-issue",
+   "label": "이슈당 비용 (끝난 이슈 state.totals.cost_usd 중앙, USD)",
+   "metric": "cost-per-issue",
+   "direction": "decrease",
+   "decided": "이슈당 비용 20%+ 감소 (1.2.0-direction §7 성공 기준; 비교 구간·기준 구간은 정하지 않음)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v120/baseline/quality-2026-12-03.json (engine.py metrics --github, 2026-12-03T12:53:58Z, 1.2.0 M1)",
+    "of": "repos.<repo>.groups.<group>: cost.done_total.median (n = done Issues)",
+    "repos": {
+     "deku-word-app/word_app": {"value": 13.1328, "n": 12, "group": "≥1.1.6", "raw": "q1 6.70 · q3 22.00"},
+     "japanlifeinfo/poc-service": {"value": 6.2292, "n": 12, "group": "전체", "raw": "q1 4.53 · q3 9.28", "note": "no Issue on engine 1.1.6+ (1.0.0..1.1.4)"}
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "replay-verdicts-agree",
+   "label": "재생 판정 일치 (verdict·answer 같은 세션 비율)",
+   "metric": "replay-agreement",
+   "direction": "no-decrease",
+   "decided": "품질 유지: 재생 판정 일치 (1.2.0-direction §7 성공 기준; 통과 = ≥ 95% 그리고 ≥ 대조군 − 1세션, plan-1-2 §4.3)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v120/baseline/r0-noise.json (engine.py replay compare, run m4-noise-2026-12-03, variant none, 1.2.0 M4)",
+    "of": "groups.run-vs-original.aggregate.same[0] / same[1]",
+    "repos": {
+     "*": {"value": 1.0, "n": 24, "group": "run-vs-original (무변형 재생 = 대조군)", "raw": "24/24", "note": "word_app and poc-service sessions together"}
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "pr-review-fix-not-up",
+   "label": "PR 리뷰 수정 비율 (엔진 PR 중 PR 뒤 사람이 요청한 코드 변경이 더해진 비율)",
+   "metric": "pr-review-fix",
+   "direction": "no-increase",
+   "decided": "품질 유지: PR 리뷰 수정 비율 비증가 (1.2.0-direction §7 성공 기준)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v120/baseline/quality-2026-12-03.json (engine.py metrics --github, 2026-12-03T12:53:58Z, 1.2.0 M5)",
+    "of": "repos.<repo>.groups.<group>: pr-review-fix.review_fix.fixed / known",
+    "repos": {
+     "deku-word-app/word_app": {"value": 0.3077, "n": 13, "group": "≥1.1.6", "raw": "4/13"},
+     "japanlifeinfo/poc-service": {"value": 0.1667, "n": 12, "group": "전체", "raw": "2/12", "note": "no Issue on engine 1.1.6+ (1.0.0..1.1.4)"}
+    }
+   },
+   "target": null
+  }
+ ],
+ "code_health": [
+  {
+   "id": "engine-prs-not-more-complex",
+   "label": "복잡도 크게 늘어난 엔진 PR 비율 (complexity-rule 의 '크게')",
+   "metric": "complexity-large",
+   "rule": "data/measure/complexity-rule.json",
+   "direction": "no-increase",
+   "decided": "코드 이해 가능성: 엔진 코드가 사람 코드보다 복잡해지지 않음 — 공개하고 리더가 판단, 막지 않음 (1.2.0-direction '코드 이해 가능성', 1.2.0 D5)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v120/baseline/complexity-2026-12-03-since-2026-06-01.json (engine.py metrics complexity, 1.2.0 M6) judged with the rule (complexity.judge, 1.2.0 D5)",
+    "of": "repos.<name>.prs with who = engine (not skipped): judge(row, repo).large / count",
+    "repos": {
+     "deku-word-app/word_app": {"value": 0.1316, "n": 38, "group": "엔진 PR, 2026-06-01..2026-12-03", "raw": "5/38", "note": "the repository's own PRs (outside the engine + unknown): 18/311 = 0.0579"},
+     "japanlifeinfo/poc-service": {"value": 0.0, "n": 11, "group": "엔진 PR, 2026-06-01..2026-12-03", "raw": "0/11", "note": "the repository's own PRs (outside the engine + unknown): 2/69 = 0.029"}
+    }
+   },
+   "target": null
+  }
+ ],
+ "goals": []
+}

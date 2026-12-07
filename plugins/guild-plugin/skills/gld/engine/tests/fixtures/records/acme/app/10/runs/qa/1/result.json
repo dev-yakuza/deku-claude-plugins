@@ -1,0 +1,12 @@
+{
+ "status": "done",
+ "verdict": "pass",
+ "findings": [
+  {
+   "severity": "minor",
+   "file": "lib/c.dart",
+   "line": 1,
+   "text": "w"
+  }
+ ]
+}

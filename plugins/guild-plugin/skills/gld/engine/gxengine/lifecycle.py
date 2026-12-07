@@ -67,7 +67,7 @@ import subprocess
 import sys
 import time
 
-from . import codes, defaults, fsafe, paths as pathsmod, statemachine, store
+from . import catalog, codes, defaults, fsafe, paths as pathsmod, statemachine, store
 
 LOCK_FORMAT = 1
 LOCK_CORRUPT_GRACE_S = 60
@@ -472,7 +472,8 @@ def allowed_answers(reason, state=None, stage=1, soft_answered=False, procedure=
     Stage 2 also drops `replan` while the plan step is not done (D8: replan = back_to plan,
     which needs a done plan — otherwise an earlier stopped step would block the run).
     `procedure` (the Issue's, or None = unknown) lets a budget absolute-limit at a costless step be continued
-    (budget_stop_at_costless_step)."""
+    (budget_stop_at_costless_step). 1.2.0 H1: step-removal-request has `skip` only while a step may be skipped
+    (skippable_steps — the answer names one; a removal request of a template step has none)."""
     if reason not in codes.StopReason.values():
         raise ValueError(f"unknown stop reason {reason!r}")
     if reason in ESCALATE_ONLY:
@@ -495,7 +496,19 @@ def allowed_answers(reason, state=None, stage=1, soft_answered=False, procedure=
         out.remove(A.REPLAN.value)
     if reason == R.BLOCKED.value and A.CLOSE_AS_DECIDED.value in out and not statemachine.close_allowed(state):
         out.remove(A.CLOSE_AS_DECIDED.value)                  # K8-3: never once a developer step has run
+    if reason == R.STEP_REMOVAL_REQUEST.value and A.SKIP.value in out and not skippable_steps(state):
+        out.remove(A.SKIP.value)                              # 1.2.0 H1: `skip` names a skippable step (apply_answer)
     return out
+
+
+def skippable_steps(state):
+    """1.2.0 H1: the steps a `skip` answer may name at the current step-removal-request stop — catalog.skippable_ids
+    over state.steps (the procedure's ids in order), the step statuses, state.catalog_adds and the waiting removal
+    requests: what the driver gives apply_answer as `skippable`. [] without a state (fail-closed: no `skip`)."""
+    steps = (state or {}).get("steps") or ()
+    return catalog.skippable_ids([s["id"] for s in steps], {s["id"]: s["status"] for s in steps},
+                                 (state or {}).get("catalog_adds") or [],
+                                 pending_requests(state or {}, R.STEP_REMOVAL_REQUEST.value))
 
 
 def _plan_done(state):
@@ -534,6 +547,27 @@ def pending_question(state, stage=1, soft_answered=False, procedure=None):
                 "allowed_answers": [], "crashed": True, "leader_turn": False,
                 "recommendation": None, "leader_failed": None}
     return None
+
+
+def stop_comment(issue, stop, q):
+    """1.2.0 H1: the comment the engine posts on Issue `issue` when it stops (driver._stopped, marker needs-human) —
+    the stop, the leader's recommendation (D15) or failure (D12), and the answers a human may give: `q` =
+    pending_question of this stop, so the `answers:` line is the list `resume --answer` accepts (one source, no copy
+    of the row). A needs_leader stop lists no answer: resume calls the leader again (D24)."""
+    rec = stop.get("recommendation")
+    failed = stop.get("leader_failed")
+    leader_turn = stop["status"] == codes.StepStatus.NEEDS_LEADER.value
+    return (f"**Guild (gld) stopped — {stop['status']}**\n\n- reason: `{stop['reason']}`\n"
+            f"- step: `{stop.get('step') or '—'}`\n"
+            + (f"- note: {stop['note']}\n" if stop.get("note") else "")
+            + (f"- leader recommendation: `{rec['answer']}`" + (f" `{rec['step']}`" if rec.get("step") else "")
+               + f" (reason `{rec['reason']}`)" + (f" — {rec['note']}" if rec.get("note") else "") + "\n"
+               if rec else "")
+            + (f"- the leader could not answer: `{failed['code']}`"
+               + (f" / `{failed['detail']}`" if failed.get("detail") else "") + "\n" if failed else "")
+            + (f"- answers: {', '.join(q['allowed_answers']) if q else '—'}\n\n" if not leader_turn else
+               "- waiting for the leader: resume calls the leader again (no answer needed)\n\n")
+            + f"Continue with `/gld resume {issue}` in the repository's conversation.\n")
 
 
 def recover_crashed(state):
@@ -699,7 +733,8 @@ def apply_answer(paths, state, answer, step=None, reason=None, note="", procedur
     Stage 3: `skip` (step-removal-request, E13) skips `skip_step`, which must be in `skippable`
     (catalog.skippable_steps — the caller's); a human names it as `step`. `defer` (E30, the
     caller has checked the rows) = [{"row", "text"}] a leader's replan leaves out of this Issue:
-    back to analyze instead of plan, once per Issue (defaults.DEFER_MAX).
+    back to analyze instead of plan, once per Issue (the `defer` cap; 1.2.0 L2: per review round with
+    features.leader-limits on — statemachine.round_used).
     """
     q, reason = validate_answer(state, answer, step=step, reason=reason, note=note, procedure=procedure,
                                 stage=stage, soft_answered=soft_answered, who=who)
@@ -758,7 +793,7 @@ def validate_answer(state, answer, step=None, reason=None, note="", procedure=No
 def _apply(paths, state, work, q, answer, step, reason, note, procedure, stage, who, recommendation,
            log_data, stop_step, target, events, skip_step=None, skippable=(), defer=None):
     log_data = dict(log_data or {})
-    if defer and (answer != A.REPLAN.value or who != LEADER or len(work.get("deferred_rows") or ()) >= defaults.DEFER_MAX):
+    if defer and (answer != A.REPLAN.value or who != LEADER or statemachine.round_used(work, "deferred_rows") >= defaults.cap("defer")):
         raise AnswerRefused("rows are deferred only by a leader's `replan`, once per Issue (E30)")
     if answer == A.ESCALATE.value:
         action = "stopped"
@@ -839,6 +874,32 @@ def _apply(paths, state, work, q, answer, step, reason, note, procedure, stage, 
         if target is not None:
             events += statemachine.back_to(work, procedure, target, cause=stop_step or target,
                                            data={"answer": answer})
+        action = "continue"
+    elif answer == A.ONCE_MORE.value:
+        # 1.2.0 L2: one more use past the cap. on-fail-rerun: a second allowance of the step in this counter round
+        # and its on_fail rewind; catalog-adds: the driver adds the waiting requests' steps (driver._after_answer)
+        limit = (work.get("stop") or {}).get("limit") or {}
+        if step is not None:
+            raise AnswerRefused(f"`{answer}` names no step (got {step!r})")
+        work["stop"] = None
+        if limit.get("cap") == codes.LIMIT_REACHED_FROM[R.ON_FAIL_EXCEEDED.value]:
+            if stop_step is None or procedure.step(stop_step).on_fail is None:
+                raise AnswerRefused(f"`{answer}` needs a stopped step with an on_fail (got {stop_step!r})")
+            s = _sstep(work, stop_step)
+            s["on_fail_extra"] = s.get("on_fail_extra", 0) + 1
+            target = procedure.step(stop_step).on_fail["back_to"]
+            events += statemachine.back_to(work, procedure, target, cause=stop_step, data={"answer": answer})
+        action = "continue"
+    elif answer == A.SPLIT.value:
+        # 1.2.0 L2: the requested steps stay out (declined at the limit, as `continue`) and become one follow-up Issue
+        # after the pull request (state.limit_splits → driver._followup_work)
+        held = [x["step"] for x in pending_requests(work, R.STEP_ADD_LIMIT.value)]
+        _settle_requests(work, R.STEP_ADD_LIMIT.value, None)
+        cap = ((work.get("stop") or {}).get("limit") or {}).get("cap")
+        if cap != codes.LIMIT_REACHED_FROM[R.STEP_ADD_LIMIT.value] or not held:
+            raise AnswerRefused(f"`{answer}` holds back the steps of a catalog-adds limit, not {cap!r} with {held}")
+        work.setdefault("limit_splits", []).append({"cap": cap, "steps": held, "note": note, "at": store.now_ts()})
+        work["stop"] = None
         action = "continue"
     elif answer == A.SKIP.value:
         skip_step = skip_step or (step if who == HUMAN else None)

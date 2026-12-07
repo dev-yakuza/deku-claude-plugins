@@ -1,0 +1,61 @@
+{
+ "id": "release-notes-three-languages",
+ "kind": "run-step",
+ "summary": "릴리스 노트 ko·ja·en 세 파일이 함께 바뀌었는지 실행 단계로 검사한다",
+ "evidence": [
+  "gt:0f3a9c2b7d114e58",
+  "gate:9b1e44c0aa7d2f13",
+  "rule:5d2c8e1fa0b34c77"
+ ],
+ "targets": [
+  {
+   "at": "docs/standards/release.md:14",
+   "rule": "rule:5d2c8e1fa0b34c77"
+  }
+ ],
+ "check": {
+  "name": "release-notes-languages",
+  "files": [
+   {
+    "path": "tools/check_release_notes.sh",
+    "action": "add",
+    "content": "#!/usr/bin/env bash\nset -euo pipefail\nchanged=$(git diff --name-only \"${BASE_SHA:-origin/main}\"...HEAD -- release_notes/)\n[ -z \"$changed\" ] && exit 0\nfor l in ko ja en; do\n  if ! grep -q \"release_notes/$l/\" <<<\"$changed\"; then\n    echo \"release_notes/$l is not changed: release notes go out in ko, ja and en together. Instead: add the same note to release_notes/ko, release_notes/ja and release_notes/en in one commit.\" >&2\n    exit 1\n  fi\ndone\n"
+   },
+   {
+    "path": ".claude/guild/config.json",
+    "action": "edit",
+    "content": "\"release-notes-languages\": {\"cmd\": \"bash tools/check_release_notes.sh\"}",
+    "replace": [
+     {
+      "old": "  \"commands\": {\n",
+      "new": "  \"commands\": {\n    \"release-notes-languages\": {\"cmd\": \"bash tools/check_release_notes.sh\"},\n"
+     }
+    ]
+   },
+   {
+    "path": ".claude/guild/procedures/feature.yaml",
+    "action": "edit",
+    "content": "{\"id\": \"release-notes-languages\", \"run\": \"release-notes-languages\"}",
+    "replace": [
+     {
+      "old": "    {\n      \"id\": \"done-gate\",\n",
+      "new": "    {\n      \"id\": \"release-notes-languages\",\n      \"run\": \"release-notes-languages\"\n    },\n    {\n      \"id\": \"done-gate\",\n"
+     }
+    ]
+   }
+  ],
+  "command": "bash tools/check_release_notes.sh",
+  "procedures": [
+   {
+    "file": ".claude/guild/procedures/feature.yaml",
+    "id": "release-notes-languages",
+    "run": "release-notes-languages",
+    "after": "develop"
+   }
+  ],
+  "message": {
+   "why": "release notes go out in ko, ja and en together",
+   "instead": "add the same note to release_notes/ko, release_notes/ja and release_notes/en in one commit"
+  }
+ }
+}

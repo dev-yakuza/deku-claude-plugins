@@ -10,7 +10,7 @@ Notes on the index (the scope text against what is built):
   - TB4: "fix makes a NEW test file → foreign-output" is the other way round since review-q0 D2 — a work step
     owns the files it really changed, so fix may add another test (OwnedFiles.test_d2_other_tests_are_free);
     changing / deleting the reproduce step's own file is still foreign-output.
-  - TF7: an answer over FOLLOWUPS_MAX is refused by the leader check (followup-over-cap); one that reaches the op
+  - TF7: an answer over the `followups` cap is refused by the leader check (followup-over-cap); one that reaches the op
     anyway stops it (fail-closed, Q4).
   - TX2: the stage-1 / stage-2 suites themselves run at stage 1 / 2 (D21); the index names their Index tests.
 
@@ -142,8 +142,8 @@ SCENARIOS = {
         'test_catalog.Requests.test_tc4_noop',
     ],
     'TC5': [
-        'test_s3_requests.Requests.test_tc5_tx4_the_fourth_request_is_the_leaders',
-        'test_s3_requests.Requests.test_tc5_escalate_then_the_human_continues',
+        'test_s3_requests.CatalogCapOfBefore.test_tc5_tx4_the_fourth_request_is_the_leaders',
+        'test_s3_requests.CatalogCapOfBefore.test_tc5_escalate_then_the_human_continues',
         'test_leader_stage3.StepAddLimit.test_call',
         'test_rules.Stage3Gates.test_the_limit_never_blocks_a_gate',
     ],
@@ -377,7 +377,7 @@ SCENARIOS = {
         'test_procedure.Stage3WorkOutputs.test_globs_that_name_a_control_file_stay_refused',
     ],
     'TX4': [
-        'test_s3_requests.Requests.test_tc5_tx4_the_fourth_request_is_the_leaders',
+        'test_s3_requests.CatalogCapOfBefore.test_tc5_tx4_the_fourth_request_is_the_leaders',
         'test_s3_pr_review.AfterPr.test_tp1_a_change_request_reruns_and_updates_the_same_pr',
         'test_contracts.Stage3Tables.test_stage3_answer_table',
         'test_s3_requests.Pure.test_the_removal_and_limit_situations_have_a_leader_and_are_counted',
@@ -423,7 +423,7 @@ class EngineStage(unittest.TestCase):
         for call in ("load_start_procedure()", "build_instruction(step, fields, toolchain=_toolchain_hint(env) if "
                                                "work else None)"):
             self.assertNotIn(call, src)
-        self.assertIn("stage=r.stage)", inspect.getsource(leader._instruction))
+        self.assertIn("stage=r.stage", inspect.getsource(leader._instruction))   # D4 adds keyword arguments after it
 
 
 class Q4Wiring(unittest.TestCase):

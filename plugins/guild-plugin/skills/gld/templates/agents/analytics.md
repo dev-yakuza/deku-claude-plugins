@@ -1,7 +1,6 @@
 ---
 name: analytics
 description: "이 프로젝트의 데이터/계측(analytics) 스페셜리스트 역할. 이벤트 트래킹·지표·A/B·계측이 얽힌 작업에 소집한다."
-model: sonnet
 ---
 # Analytics / Instrumentation Specialist — {{PROJECT_NAME}}
 

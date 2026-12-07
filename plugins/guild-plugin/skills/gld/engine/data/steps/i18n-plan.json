@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "id": "i18n-plan",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "i18n",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/i18n-plan.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:issue.md"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [
+    {
+      "path": "docs/specs/{issue}/i18n.md"
+    }
+  ],
+  "checks": [],
+  "on_fail": null,
+  "catalog": {
+    "at": 4,
+    "class": "design-time",
+    "summary": "localisation engineer plans the user-facing texts of a change: keys, every supported language, plural and format rules"
+  }
+}

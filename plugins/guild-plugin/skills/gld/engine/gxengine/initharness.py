@@ -5,6 +5,12 @@
            role files, and then only the MISSING ones: an existing `.claude/agents/<role>.md` is never written over —
            its differences are reported. The LLM command fills the templates (P1 scans, P1.5 interview) and writes the
            files `write` names; the engine writes no role file itself. Read only.
+  profiles (1.2.0 R3, target-design §5.1) the repository's role profiles `.claude/guild/roles/<role>.md`: for each
+           role with a role file in `.claude/agents/` and a plugin profile that points to that file, the plugin
+           profile — its text stays in `.claude/agents/<role>.md` (the profile only points to it, decision 12-01 E).
+           A missing profile is written; an existing one keeps what the repository owns (LOCAL_PROFILE_KEYS, its
+           text) and takes the rest from the plugin profile. leader, auditor and requirements-engineer get none: their
+           text file is at that path. Only where `writes_role_files` is on, and only with `--apply` (else a dry run).
   migrate  (parity P4, R4-13 H1) a repository the 0.98.x Guild set up in THIS channel's settings folder — a `config.json`
            in the 0.98.x form (no `format`) and no `harness.json` — this edition's folder is the 0.98.x one (the first
            promotion). Dry run by default (what would change, what is kept); `--apply` first
@@ -33,15 +39,17 @@ import os
 import re
 import shutil
 
-from . import channel, defaults, fsafe, github, initconfig, jsontext, paths as pathsmod, store
+from . import channel, defaults, fsafe, github, initconfig, jsontext, paths as pathsmod, roles as rolesmod, store
 
 AGENTS_DIR = ".claude/agents"
 TEMPLATES = os.path.join("skills", "gld", "templates", "agents")
 ROSTER = ("leader", "tech-lead", "developer", "tester", "product-owner", "qa", "designer", "infra", "dba", "security",
           "performance", "i18n", "analytics", "tech-writer", "release-manager", "support-triage")
 """The full roster init §2 installs (0.98.7 init §2, `harness.json` `roles` order)."""
-CENTRAL_KEYS = ("name", "model")
-"""Frontmatter keys this plugin owns (0.98.7 init §2: `update` refreshes them, the rest of the frontmatter is local)."""
+CENTRAL_KEYS = ("name",)
+"""Frontmatter keys this plugin owns and compares (`update` refreshes them, the rest of the frontmatter is local). 1.2.0
+R3: the templates carry no `model:` — the engine's model is the role profile's; a repository's `model:` line is local
+(an old command's persona spawn reads it, _model_tiering.md Section 0)."""
 PERSONA_START = defaults.MARKER_PREFIX + "persona:start -->"
 PERSONA_END = defaults.MARKER_PREFIX + "persona:end -->"
 PERSONA_HABITS = defaults.MARKER_PREFIX + "persona:habits -->"
@@ -163,6 +171,113 @@ def format_roles(rep):
     if rep["others"]:
         lines.append("other role files (not in the roster, kept): " + ", ".join(rep["others"]))
     lines.append("harness.json roles: " + (", ".join(rep["roles"]) or "(none)"))
+    return "\n".join(lines) + "\n"
+
+
+# --- profiles: the repository's role profiles (1.2.0 R3) --------------------------------------------------------------
+
+PROFILES_DIR = rolesmod.REPO_DIR
+LOCAL_PROFILE_KEYS = ("model", "session_budget_usd", "instructions")
+"""A repository profile's keys the repository owns — kept as they are (evolve tunes them, as the role file's `model:`
+was the repository's); every other key of the head is the plugin profile's and `init profiles --apply` refreshes it."""
+
+
+def profile_roles():
+    """{role: plugin Profile} of the roles a repository profile is written for — those whose plugin profile points to
+    a `.claude/agents/` file (leader, auditor, requirements-engineer point to the profile's own path: none)."""
+    return {r: p for r, p in rolesmod.plugin_profiles().items()
+            if (p.instructions or "").startswith(AGENTS_DIR + "/")}
+
+
+def _plugin_profile_text(role):
+    with open(os.path.join(rolesmod.PLUGIN_DIR, f"{role}.md"), encoding="utf-8") as f:
+        return f.read()
+
+
+def profile_text(role, existing=None):
+    """(the text `.claude/guild/roles/<role>.md` should have, [the local keys that differ from the plugin profile]).
+    `existing` = the repository profile's text (a profile — ProfileError when it does not parse) or None: the plugin
+    profile as it is. An existing one keeps LOCAL_PROFILE_KEYS and its text; the rest is the plugin's."""
+    plugin = _plugin_profile_text(role)
+    if existing is None:
+        return plugin, []
+    rolesmod.parse(existing, rolesmod.repo_path(role), rolesmod.REPO, role)      # ProfileError: a human repairs it
+    mine, body = rolesmod.split(existing, rolesmod.repo_path(role))
+    head, _ = rolesmod.split(plugin, role)
+    want = {k: v for k, v in head.items() if k not in LOCAL_PROFILE_KEYS}
+    for k in LOCAL_PROFILE_KEYS:
+        if k in mine:
+            want[k] = mine[k]
+    want = {k: want[k] for k in list(head) + list(want) if k in want}
+    local = [k for k in LOCAL_PROFILE_KEYS if mine.get(k) != head.get(k)]
+    if want == head and not body:
+        return plugin, local
+    text = rolesmod.HEAD + json.dumps(want, ensure_ascii=False, indent=2) + rolesmod.END + body
+    rolesmod.parse(text, rolesmod.repo_path(role), rolesmod.REPO, role)
+    return text, local
+
+
+def profiles(top):
+    """{writes_role_files, dir, write: [{role, path, action, line}], kept: [{role, path, line}], none: [{role, why}]}
+    — what `init profiles --apply` writes (`write`: a missing profile, or an existing one whose plugin keys differ)."""
+    writes = channel.value("writes_role_files")
+    folder = os.path.join(top, PROFILES_DIR)
+    if os.path.islink(folder) or (os.path.lexists(folder) and not os.path.isdir(folder)):
+        raise Refused(f"{PROFILES_DIR} is not a plain folder")
+    rep = {"channel": channel.SELF, "writes_role_files": writes, "dir": PROFILES_DIR, "write": [], "kept": [],
+           "none": []}
+    for role, plugin in profile_roles().items():
+        path = rolesmod.repo_path(role)
+        if not os.path.isfile(os.path.join(top, plugin.instructions)):
+            rep["none"].append({"role": role, "why": f"no {plugin.instructions} — the plugin profile answers"})
+            continue
+        full = os.path.join(top, path)
+        if os.path.islink(full):
+            raise Refused(f"{path} is a link — no profile is written")
+        have = _read(full, top)
+        if have is not None and not have.startswith(rolesmod.HEAD):
+            rep["kept"].append({"role": role, "path": path, "line": "not a profile (no `---json` head) — kept; the "
+                                "plugin profile answers until a human moves it"})
+            continue
+        try:
+            text, local = profile_text(role, have)
+        except rolesmod.ProfileError as e:
+            rep["kept"].append({"role": role, "path": path, "line": f"does not parse ({e}) — kept; the role gets no "
+                                "session until a human repairs it"})
+            continue
+        mine = (" — local: " + ", ".join(local)) if local else ""
+        if have is None:
+            rep["write"].append({"role": role, "path": path, "action": "write", "text": text,
+                                 "line": f"the plugin profile (text: {plugin.instructions})"})
+        elif have != text:
+            rep["write"].append({"role": role, "path": path, "action": "refresh", "text": text,
+                                 "line": "the plugin's keys refreshed" + mine})
+        else:
+            rep["kept"].append({"role": role, "path": path, "line": "as the plugin profile" + mine})
+    if not writes:
+        rep["kept"] += [{"role": w["role"], "path": w["path"], "line": f"would {w['action']} — this edition writes no "
+                         "role file"} for w in rep["write"]]
+        rep["write"] = []
+    return rep
+
+
+def apply_profiles(top, rep):
+    for w in rep["write"]:
+        full = os.path.join(top, w["path"])
+        fsafe.make_dirs(os.path.dirname(full), root=top, mode=0o755)
+        fsafe.write_bytes(full, w["text"].encode("utf-8"), root=top, mode=0o644)
+    rep["done"] = True
+    return rep
+
+
+def format_profiles(rep):
+    lines = [f"role profiles ({rep['dir']}/): {len(rep['write'])} to write, {len(rep['kept'])} kept"]
+    lines += [f"  {w['action']:<7} {w['path']} — {w['line']}" for w in rep["write"]]
+    lines += [f"  keep    {k['path']} — {k['line']}" for k in rep["kept"]]
+    lines += [f"  none    {n['role']} — {n['why']}" for n in rep["none"]]
+    if rep["write"]:
+        lines.append("written: commit them — the engine reads a profile at the base commit" if rep.get("done") else
+                     "nothing was changed (dry run) — `init profiles --apply` writes them")
     return "\n".join(lines) + "\n"
 
 
@@ -773,11 +888,12 @@ def format_migrate(rep):
 
 # --- CLI -------------------------------------------------------------------------------------------------------------
 
-ACTIONS = ("roles", "migrate")
+ACTIONS = ("roles", "profiles", "migrate")
 
 
 def run(action, args, environ, out, *, plugin_root, gh=None):
-    """`engine.py init roles|migrate` (cli.py parses: repo, checkout, json; migrate: apply). Exit 0, 4 refused.
+    """`engine.py init roles|profiles|migrate` (cli.py parses: repo, checkout, json; profiles, migrate: apply). Exit 0,
+    4 refused.
     `gh` = a github.Gh of the repository (labels are read once by migrate) or None."""
     if action not in ACTIONS:
         raise ValueError(f"unknown init action {action!r}")
@@ -787,6 +903,10 @@ def run(action, args, environ, out, *, plugin_root, gh=None):
             raise Refused(f"{args.checkout or os.getcwd()} is not a git checkout")
         if action == "roles":
             rep, text = roles(top, plugin_root), format_roles
+        elif action == "profiles":
+            rep, text = profiles(top), format_profiles
+            if args.apply:
+                apply_profiles(top, rep)
         else:
             home = pathsmod.engine_home(environ)
             rep, text = migrate(top, args.repo, plugin_root, home, environ, gh=gh, apply=args.apply), format_migrate
@@ -794,5 +914,7 @@ def run(action, args, environ, out, *, plugin_root, gh=None):
             ValueError) as e:
         out.write(f"refused: {e}\n")
         return EXIT_REFUSED
+    if args.json and action == "profiles":
+        rep = dict(rep, write=[{k: v for k, v in w.items() if k != "text"} for w in rep["write"]])
     out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n" if args.json else text(rep))
     return EXIT_OK

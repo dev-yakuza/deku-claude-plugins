@@ -74,8 +74,10 @@ import subprocess
 import threading
 import time
 
-from . import codes, defaults, fsafe, gitops, globs, render, repoconfig
+from . import codes, contracts, defaults, fsafe, gitops, globs, render, repoconfig
 from . import procedure as procedure_mod
+from .policy import allowance
+from .policy import paths as policypaths
 
 LOG_MAIN = "run.log"
 LOG_RERUN = "run-rerun.log"
@@ -699,16 +701,26 @@ def outcome_of(run, end_tree, head_moved=False):
         return _outcome("failed", cf, codes.CheckFailedReason.RUN_DIRTY_TREE.value)
     if run.get("head_flaky") is True and run.get("rerun") is not None and not is_red(run["rerun"]):
         # 1.1.6 (F6): red, then green on the same tree — passed (the repro check, when there is one, still decides)
-        if run.get("repro_check") is not None and is_red(run["repro_check"]):
-            return _outcome("failed", cf, codes.CheckFailedReason.REPRO_NOT_GREEN.value)
-        return _outcome("done")
+        return _repro_check_outcome(run) or _outcome("done")
     if run.get("timed_out"):
         return _outcome("failed", cf, codes.CheckFailedReason.RUN_TIMEOUT.value)
     if run.get("exit_code") != 0:
         return _outcome("failed", cf, codes.CheckFailedReason.RUN_NONZERO.value)
-    if run.get("repro_check") is not None and is_red(run["repro_check"]):
+    return _repro_check_outcome(run) or _outcome("done")
+
+
+def _repro_check_outcome(run):
+    """The failed outcome run.repro_check gives a passed `test` run, or None: collected no test →
+    evidence-not-collected (1.2.0 DC6), not green → repro-not-green."""
+    rc = run.get("repro_check")
+    if rc is None:
+        return None
+    cf = codes.FailureCode.CHECK_FAILED.value
+    if rc.get("not_collected") is True:
+        return _outcome("failed", cf, codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value)
+    if is_red(rc):
         return _outcome("failed", cf, codes.CheckFailedReason.REPRO_NOT_GREEN.value)
-    return _outcome("done")
+    return None
 
 
 def _outcome(status, code=None, detail=None, stop=None):
@@ -888,11 +900,13 @@ def _base_runs(ctx, cfg, raw, step_id, attempt, issue, paths, name, attempt_dir,
 
 
 def _verify_gate(ctx, raw, step_id, attempt, issue, paths, attempt_dir, base_env, srt_bin, plugin_root,
-                 timeout_s, head_sha, allowed_test_changes=()):
+                 timeout_s, head_sha, allowed_test_changes=(), disclose_test_changes=False):
     """verify-gate (§2.1, F5): read-tree temp tree → the gate under srt, writes only in the temp tree.
     1.1.5 (jli #283): `allowed_test_changes` (the Issue's allowance, testchange.allowed) reaches the gate as it reaches
     the role sessions' commit hook (render ALLOWED_TEST_CHANGES_ENV) — the same gate judging base..HEAD must not block
-    an assertion removal the hook let through for that path (copies already on the base are no move)."""
+    an assertion removal the hook let through for that path (copies already on the base are no move).
+    1.2.0 A3: `disclose_test_changes` (features.allow-test-change in effect) reaches it the same way (render
+    DISCLOSE_TEST_CHANGES_ENV): what the hook recorded instead of refusing is no verify-gate failure either."""
     home = _engine_home(paths)
     tree = os.path.join(paths["run_tmp"], GATE_TREE)
     _make_dir(paths["run_tmp"], home)
@@ -906,6 +920,8 @@ def _verify_gate(ctx, raw, step_id, attempt, issue, paths, attempt_dir, base_env
         gpaths = _temp_paths(paths, tctx, ctx.work_tree, tmp)
         if allowed_test_changes:
             gpaths["allowed_test_changes"] = sorted(set(allowed_test_changes))
+        if disclose_test_changes:
+            gpaths["disclose_test_changes"] = True
         cmd = plugin_command_line(codes.PluginCommand.VERIFY_GATE.value, plugin_root, issue)
         inp = _run_input(raw, step_id, attempt, issue, gpaths, cmd, timeout_s)
         return run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, label="gate",
@@ -918,7 +934,8 @@ def _verify_gate(ctx, raw, step_id, attempt, issue, paths, attempt_dir, base_env
 def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugin_root, *,
              issue, attempt, paths, prepare_tree=None, control_check=None, stage=2, step_files=None,
              path_globs=None, plugin_args=(), heavy_lock=None, allowed_test_changes=(), repro_check=None,
-             human_paths=(), replaced_paths=None, allowed_test_removals=()):
+             human_paths=(), replaced_paths=None, allowed_test_removals=(), disclose_test_changes=False,
+             disclose_config_changes=False):
     """The full run step: command, tree check, I8 extras → StepRun (facts.json `run` object + Outcome).
 
     ctx            gitops.GitContext of the Issue worktree
@@ -944,17 +961,31 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
     repro_check    1.0.4 (B4), the repository `test` command only: the `evidence.targeted` spec of the last
                    passed repro-red run. After a green `test` on a clean tree its command runs once more on the
                    Issue worktree — the same files, the same command, now after the fix — and must be green
-                   (facts run.repro_check; not green → check-failed repro-not-green, a "no test ran" exit too)
+                   (facts run.repro_check; not green → check-failed repro-not-green; 1.2.0 DC6: a run that collected
+                   no test → evidence-not-collected, run.repro_check.not_collected)
     human_paths    1.0.4 (P2): facts.human_kept — paths that hold what people pushed to the PR branch; no step
                    made them, so verification-frozen / no-production-change do not count them
     allowed_test_removals  1.1.4 (jli #274), safety-net-proof / no-production-change only: the leader allowances of
                    this Issue the driver still holds true (testchange.removal_allowances). Such a base test file is
                    not counted (net-scope `outside`, a production change) while HEAD only REMOVES lines from it
                    (gitops.removed_only); any other change of it, and every other path, counts as before
+    disclose_test_changes  1.2.0 A3: features.allow-test-change is in effect (the driver asks — _test_change_disclosed):
+                   verify-gate's gate records a base test file's deletion, a net assertion drop and a skip instead of
+                   refusing them (render DISCLOSE_TEST_CHANGES_ENV); a focus directive still fails it.
+                   verification-frozen and safety-net-proof's `existed` leave out the changes policy.allowance.switched
+                   discloses (a base file every verification rule of which says category test: modified / renamed /
+                   deleted, and a safety net's base file modified / deleted) — named in the run log as disclosed
+    disclose_config_changes  1.2.0 B2: features.allow-config-change is in effect (the driver asks — _rule_switches),
+                   verification-frozen only: it leaves out the changes policy.allowance.switched discloses for that
+                   switch (a base file every verification rule of which says golden / ci / runner /
+                   comparison-config, not fenced — a control file, the gate wiring, a secret path stay: modified /
+                   renamed / deleted) — named in the run log under DISCLOSED_CONFIG_LINE
     replaced_paths 1.0.5, no-production-change only: {path: step id} of facts.replaced_step_files — a violation
                    on such a path is still one; its log line says which replaced step left it and that the
                    authoring step may restore it to the base (facts.release_replaced)
     Raises RunnerError when the run cannot be carried out as specified (never a pass).
+    1.2.0 D3: a run whose hand-written step contract names a `checker` (contracts.checker) is judged by that engine
+    module (_checker_run) — the repository settings have no such command and none of the arguments above applies.
     """
     st = procedure_mod.Step(step)
     if procedure is not None:
@@ -965,6 +996,9 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
             raise RunnerError(str(e)) from e
     if st.kind != codes.StepKind.RUN.value:
         raise RunnerError(f"step {st.id!r} is not a run step")
+    module = contracts.checker(st.name)
+    if module is not None:          # 1.2.0 D3: its hand-written contract names an engine module — no command to run
+        return _checker_run(ctx, st, module, procedure, attempt_dir, paths, issue=issue, attempt=attempt, stage=stage)
     raw = _raw_config(config)
     cfg = _repo_config(config)
     if st.name not in cfg.command_names():
@@ -987,11 +1021,14 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
     if entry["plugin"] in codes.EVIDENCE_COMMANDS:
         return _evidence_run(ctx, cfg, raw, st, entry["plugin"], procedure, attempt, issue, paths, attempt_dir,
                              base_env, srt_bin, prepare_tree, step_files, path_globs, start_head, start_tree, notes,
-                             heavy, allowed_test_removals=allowed_test_removals)
+                             heavy, allowed_test_removals=allowed_test_removals,
+                             disclose_test_changes=disclose_test_changes)
     if entry["plugin"] in codes.GIT_FACT_COMMANDS:
         return _git_fact_run(ctx, cfg, st, entry["plugin"], issue, paths, attempt_dir, path_globs, start_head,
                              start_tree, notes, allowed_test_changes, human_paths, replaced_paths,
-                             allowed_test_removals=allowed_test_removals)
+                             allowed_test_removals=allowed_test_removals,
+                             disclose_test_changes=disclose_test_changes,
+                             disclose_config_changes=disclose_config_changes)
     if entry["plugin"] == codes.PluginCommand.VERIFY_GATE.value:
         if control_check is None:
             raise RunnerError("verify-gate needs the control-file check first (§2.1, F5) — no control_check given")
@@ -1001,7 +1038,8 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
             return StepRun(None, _outcome("needs_human", stop=codes.StopReason.CONTROL_FILE.value),
                            start_tree, start_head, start_head, None, control_files=control, notes=notes)
         main = _verify_gate(ctx, raw, st.id, attempt, issue, paths, attempt_dir, base_env, srt_bin,
-                            plugin_root, timeout_s, start_head, allowed_test_changes=allowed_test_changes)
+                            plugin_root, timeout_s, start_head, allowed_test_changes=allowed_test_changes,
+                            disclose_test_changes=disclose_test_changes)
     elif entry["plugin"]:
         inp = _run_input(raw, st.id, attempt, issue, paths, "true", timeout_s)
         main = run_plugin_command(entry["plugin"], inp, attempt_dir, base_env, srt_bin, timeout_s, plugin_root,
@@ -1069,10 +1107,6 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                    control_files=control, notes=notes)
 
 
-TEST_FILE_RE = re.compile(r"(^|/)(test|tests|__tests__|spec|e2e|cypress|integration_test)/|_test\.|\.test\.|"
-                          r"\.spec\.|\.cy\.|(^|/)test_[^/]*\.py$|[A-Za-z0-9]Tests?\.(cs|swift|java|kt)$")
-"""1.1.6: what counts as a test file for the flaky rule when the repository settings name none (the commit gate's
-shape of a test path)."""
 LOG_SCAN_BYTES = 4 * 1024 * 1024
 
 
@@ -1081,7 +1115,8 @@ def _issue_tests_named(ctx, cfg, head_sha, log_file):
     modified, renamed —, those of them the red run's log names by path or file name). ([], []) = the Issue touched no
     test file: a red-then-green run passes; any test file touched = red, whether the log names one or none (an
     unattributable failure); (None, None) = the branch or the log could not be read (fail-closed: red). A test file is
-    one under a `verification` rule of category test or a `test-code` rule, or (no such rule matches) TEST_FILE_RE."""
+    one under a `verification` rule of category test or a `test-code` rule, or (no such rule matches) the name rule —
+    policy.paths `issue_test` (1.2.0 B1: the one definition; runner's own TEST_FILE_RE copy is gone)."""
     rc = _repo_config(cfg)
     try:
         changes = gitops.name_status(ctx, ctx.base_sha, head_sha)
@@ -1089,13 +1124,8 @@ def _issue_tests_named(ctx, cfg, head_sha, log_file):
         raise
     except (gitops.GitError, ValueError):
         return None, None
-
-    def is_test(path):
-        if rc.verification_category(path) == codes.VerificationCategory.TEST.value \
-                or rc.matches(codes.PathRuleKind.TEST_CODE.value, path):
-            return True
-        return bool(TEST_FILE_RE.search(path))
-    tests = sorted({p for change, p, _ in changes if change in ("added", "modified", "renamed") and is_test(p)})
+    tests = sorted({p for change, p, _ in changes
+                    if change in ("added", "modified", "renamed") and policypaths.classify(p, rc).issue_test})
     if not tests:
         return [], []
     try:
@@ -1117,7 +1147,16 @@ def _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin,
     r = run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_REPRO_CHECK, srt_name=SRT_REPRO_CHECK,
                   label="repro", heavy_lock=heavy)
     out = dict(r.to_facts(), command=spec["command"], files=list(spec.get("files") or ()))
-    if not r.green:
+    if _not_collected(r, spec):
+        # 1.2.0 DC6: the files that were red before the fix collected no test now — no verdict either way
+        out["not_collected"] = True
+        notes.append(f"repro check: {NOT_COLLECTED_FACT} after the fix: {spec['command']}")
+        text = (f"\n--- last lines of {LOG_REPRO_CHECK} ---\n{_log_tail(r.log_file)}\n\n"
+                f"[gld engine] {st.name}: {codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value} — `{TEST_COMMAND}` "
+                f"was green, but the reproduce files that were red before the fix ran alone and "
+                f"{_not_collected_line(r, spec)}\n")
+        _append_log(os.path.join(attempt_dir, LOG_MAIN), paths["engine_records"], text)
+    elif not r.green:
         how = "timed out" if r.timed_out else f"exit {r.exit_code}"
         notes.append(f"repro check: the repro-red files alone were not green after the fix ({how}): {spec['command']}")
         text = (f"\n--- last lines of {LOG_REPRO_CHECK} ---\n{_log_tail(r.log_file)}\n\n"
@@ -1622,11 +1661,23 @@ def _overlay_state(octx, tree_id):
 #   3. else the whole `test` command, as before (fail-safe) — the log says why.
 # A runner's own "no test ran" exit code (pytest 5, dart / flutter 79) is never red, and the JavaScript
 # runners get --passWithNoTests so that zero tests exit 0: a targeted run that ran no test is never red.
+# 1.2.0 DC6 (jli #230: a Playwright reproduction under e2e/, which the package's vitest config excludes — vitest said
+# "No test files found" and exited 0): such a run is not "not red" either. A targeted run that collected nothing (that
+# exit code, or a line of the runner saying it found no test — NOT_COLLECTED_LINES, whatever the exit code: a
+# files_cmd without --passWithNoTests exits 1) is check-failed `evidence-not-collected`, and so is a reproduction the
+# runner cannot run at all (UNRUNNABLE): the `test` command does not collect the file, nothing about the bug was
+# shown. The same holds for the `test` step's repro_check after the fix. safety-net-proof runs the whole `test` command
+# (a net is proven against the suite), which cannot say whether it collected the net files: when its run is green and
+# the files can be run alone, that command runs once more on the same overlay tree as a collection check
+# (run.collect_check) — nothing collected → evidence-not-collected; its red / green decides nothing. A net the `test`
+# command's runner cannot run at all is evidence-not-collected without a run.
 
 TEST_FILES_CMD = "files_cmd"
 FILES_TOKEN = "{files}"
 LOG_REPRO_CHECK = "run-repro.log"
 SRT_REPRO_CHECK = "srt-repro.json"
+LOG_HEAD_COLLECT = "run-head-collect.log"      # 1.2.0 DC6: safety-net-proof's collection check
+SRT_HEAD_COLLECT = "srt-head-collect.json"
 _RESOLVE_DEPTH = 3
 _SHELL_KEYWORDS = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
                    "{", "}", "function", "select", "!", "[[", "]]", "(", ")"}
@@ -1933,9 +1984,45 @@ def targeted_test(ctx, config, sha, files):
     return {"command": cmd, "files": files, "source": f"auto:{kind}", "no_tests_exit": codes_}, None
 
 
-def _no_test_ran(r, spec):
-    """A targeted run whose exit code is its runner's own "no test ran" code (never red)."""
-    return spec is not None and r is not None and not r.timed_out and r.exit_code in spec["no_tests_exit"]
+NOT_COLLECTED_LINES = re.compile(
+    r"^\s*No test files found\b"          # vitest ("No test files found, exiting with code 0 / 1")
+    r"|^\s*No tests found\b"              # jest ("No tests found, exiting with code 0 / 1")
+    r"|^=+ no tests ran\b"                # pytest summary (exit 5)
+    r"|\bNo tests ran\.",                 # dart / flutter test (exit 79)
+    re.M)
+"""1.2.0 DC6: a line of a runner the engine knows (targeted_test) saying it collected no test."""
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+NOT_COLLECTED_FACT = ("the repository `test` command did not collect this file (an exclude setting of its runner, or "
+                      "a file of another runner)")
+"""1.2.0 DC6: the fact sentence of evidence-not-collected (run.log, the failure summaries)."""
+
+
+def _says_not_collected(log_file):
+    """True when the last LOG_SCAN_BYTES of a run log hold a NOT_COLLECTED_LINES line (colours stripped)."""
+    try:
+        with open(log_file, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - LOG_SCAN_BYTES))
+            text = f.read().decode("utf-8", "replace")
+    except (OSError, TypeError, ValueError):
+        return False
+    return bool(NOT_COLLECTED_LINES.search(_ANSI.sub("", text)))
+
+
+def _not_collected(r, spec):
+    """1.2.0 DC6: a targeted run (`spec`) of the `test` command that collected no test — its runner's own "no test
+    ran" exit code, or its output says so (NOT_COLLECTED_LINES, any exit code). Never red, never green."""
+    if spec is None or r is None or r.timed_out:
+        return False
+    return r.exit_code in (spec.get("no_tests_exit") or ()) or _says_not_collected(r.log_file)
+
+
+def _not_collected_line(r, spec):
+    """The run.log line of a targeted run that collected nothing."""
+    how = (f"exit {r.exit_code} is the runner's own \"no test ran\" code" if r.exit_code in (spec.get("no_tests_exit") or ())
+           else f"exit {r.exit_code}, its output says no test was found")
+    return (f"{NOT_COLLECTED_FACT}: {spec['command']} ({spec.get('source') or '?'}; {how}) — no test ran, so this is no verdict "
+            f"({codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value})")
 
 
 AGAIN_RED = "red"                  # repro-red (D10): a red `test` once more — a timeout is never red
@@ -1943,14 +2030,17 @@ AGAIN_NOT_GREEN = "not-green"      # safety-net-proof (VW4 O1, K8-2): red or tim
 
 
 def _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, prepare_tree, ev,
-                  again, notes, heavy=None, targeted=None):
+                  again, notes, heavy=None, targeted=None, collect=None):
     """`setup` + `test` on the overlay tree, once more on the SAME tree when `again` says so and the first
     run left it clean. A run = `setup` while it has not been green yet, then `test` (as _base_runs).
     `again`: AGAIN_RED — only a red `test` (repro-red, D10: both must be red); AGAIN_NOT_GREEN — any run
     that was not green, a timeout and a red `setup` included (safety-net-proof, VW4 O1: K8-2's rule).
-    `targeted` (1.0.4, B4): targeted_test's spec — its command runs instead of the whole `test`, and its
-    runner's "no test ran" exit code is not red (no second run).
-    → (first RunResult, second RunResult or None, (command of the first, command of the second or None))."""
+    `targeted` (1.0.4, B4): targeted_test's spec — its command runs instead of the whole `test`, and a run of it
+    that collected nothing (_not_collected, 1.2.0 DC6) is not red (no second run).
+    `collect` (1.2.0 DC6, safety-net-proof): targeted_test's spec of the net files — after a green `test` (the first
+    run, or the second) on a clean tree its command runs once on the same tree (LOG_HEAD_COLLECT).
+    → (first RunResult, second RunResult or None, (command of the first, command of the second or None),
+    the collection check's RunResult or None)."""
     home = _engine_home(paths)
     path = os.path.join(paths["run_tmp"], OVERLAY_TREE)
     _make_dir(paths["run_tmp"], home)
@@ -2002,28 +2092,38 @@ def _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_en
         clean = state()
         if again == AGAIN_RED:
             want = name == TEST_COMMAND and not first.green and not first.timed_out \
-                and not _no_test_ran(first, targeted)
+                and not _not_collected(first, targeted)
         else:
             want = again == AGAIN_NOT_GREEN and not first.green
-        if not (want and clean):
-            if want:
-                notes.append("overlay run: not green and left the overlay tree dirty — not run again")
-            return first, None, (name, None)
-        second, name2 = once(LOG_HEAD_SETUP_RERUN, SRT_HEAD_SETUP_RERUN_FILE, LOG_HEAD_RERUN, SRT_HEAD_RERUN_FILE,
-                             "overlay-rerun")
+        second, name2 = None, None
+        if want and clean:
+            second, name2 = once(LOG_HEAD_SETUP_RERUN, SRT_HEAD_SETUP_RERUN_FILE, LOG_HEAD_RERUN, SRT_HEAD_RERUN_FILE,
+                                 "overlay-rerun")
+            clean = state()
+        elif want:
+            notes.append("overlay run: not green and left the overlay tree dirty — not run again")
+        last, last_name = (second, name2) if second is not None else (first, name)
+        if collect is None or not (clean and last_name == TEST_COMMAND and last.green):
+            return first, second, (name, name2), None
+        checked = _tree_command(cfg, raw, st.id, attempt, issue, opaths, TEST_COMMAND, attempt_dir, base_env,
+                                srt_bin, log_name=LOG_HEAD_COLLECT, srt_name=SRT_HEAD_COLLECT, label="overlay-collect",
+                                heavy=heavy, cmd=collect["command"])
         state()
-        return first, second, (name, name2)
+        return first, second, (name, name2), checked
     finally:
         _remove_tree(ctx, octx.work_tree, notes)
 
 
 def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, attempt_dir, base_env, srt_bin,
                   prepare_tree, step_files, path_globs, start_head, start_tree, notes, heavy=None,
-                  allowed_test_removals=()):
+                  allowed_test_removals=(), disclose_test_changes=False):
     """repro-red / safety-net-proof → StepRun (interfaces §2.4; K3: a red overlay also runs the base).
 
     1.1.4 (jli #274): safety-net-proof leaves out of `outside` a base test file of `allowed_test_removals` that HEAD
-    only removes lines from (gitops.removed_only) — evidence.scope.test_removals; repro-red never does."""
+    only removes lines from (gitops.removed_only) — evidence.scope.test_removals; repro-red never does.
+    1.2.0 A3: with `disclose_test_changes`, safety-net-proof's own files that exist on the base (`existed`, net-scope)
+    are no failure where policy.allowance.switched discloses them (judge scope.existed: a category-test file modified
+    or deleted) — named in the log; overlay.existed still lists every one. `outside` is absolute line 10: unchanged."""
     C = codes.CheckFailedReason
     repro = command == codes.PluginCommand.REPRO_RED.value
     patterns = _kind_globs(cfg, command, path_globs)
@@ -2047,6 +2147,15 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
             continue
         files.append({"path": p, "blob": h[1] if h else None, "base_blob": b[1] if b else None})
     existed = [] if repro else sorted(f["path"] for f in files if f["base_blob"] is not None)
+    disclosed, still = [], existed
+    if disclose_test_changes and existed:
+        blobs, still = {f["path"]: f["blob"] for f in files}, []
+        for p in existed:
+            kind = _switched(cfg, "scope.existed", p, "modified" if blobs[p] else "deleted")
+            if kind is None:
+                still.append(p)
+            else:
+                disclosed.append(f"{kind}: {p}")
     excused = [] if repro else sorted(p for p in outside if p in set(allowed_test_removals or ())
                                       and _removed_only(ctx, p, start_head))
     outside -= set(excused)
@@ -2063,48 +2172,69 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
         ev["scope"]["released"] = sorted(sf["released"])
         log += [f"`{author}` restored to the recorded base what a step of a replaced procedure left (not outside "
                 "its scope):"] + _listed(ev["scope"]["released"])
-    targeted, unrunnable = None, None
-    if repro and files and not outside:
-        # B4: only the reproduce files (made or changed, not removed), else the whole `test` command
+    targeted, unrunnable, collect = None, None, None
+    if files and not outside and not still:
+        # B4: only the reproduce files (made or changed, not removed), else the whole `test` command.
+        # 1.2.0 DC6: safety-net-proof keeps the whole command; the net files alone are its collection check.
         try:
-            targeted, why = targeted_test(ctx, cfg, ctx.base_sha, [f["path"] for f in files if f["blob"]])
+            spec, why = targeted_test(ctx, cfg, ctx.base_sha, [f["path"] for f in files if f["blob"]])
         except gitops.UnsafePath:
             raise
-        if targeted is None and why.startswith(UNRUNNABLE):
+        if spec is None and why.startswith(UNRUNNABLE):
             unrunnable = why[len(UNRUNNABLE):]
-        elif targeted is None:
+        elif not repro:
+            collect = spec
+            if spec is None:
+                log.append(f"collection of the net files not checked (single test files cannot be run: {why})")
+        elif spec is None:
             log.append(f"the whole `{TEST_COMMAND}` command runs (single test files cannot be run: {why})")
         else:
-            log.append(f"only the reproduce files run ({targeted['source']}): {targeted['command']}")
-        ev["targeted"] = targeted
+            log.append(f"only the reproduce files run ({spec['source']}): {spec['command']}")
+        if repro:
+            targeted = spec
+            ev["targeted"] = targeted
     run = _engine_run(st.name, 1, evidence=ev, head_flaky=False)
+    if disclosed:
+        log += [DISCLOSED_LINE] + _listed(disclosed)
     if outside:
         detail = C.REPRO_SCOPE.value if repro else C.NET_SCOPE.value
         log += [f"`{author}` changed paths outside {patterns}:"] + _listed(sorted(outside))
-    elif existed:
+    elif still:
         detail = C.NET_SCOPE.value
-        log += ["a safety net lives in NEW files only; these exist on the recorded base:"] + _listed(existed)
+        log += ["a safety net lives in NEW files only; these exist on the recorded base:"] + _listed(still)
     elif not files:
         detail = C.REPRO_NOT_RED.value if repro else C.NET_SCOPE.value
         log.append(f"`{author}` left no file of its own inside {patterns} — there is nothing to run")
     elif unrunnable is not None:
-        detail = C.REPRO_NOT_RED.value
-        log.append(f"the repository's `{TEST_COMMAND}` command cannot run any of `{author}`'s files ({unrunnable}) — "
-                   "its red could only be another test's, so nothing runs (B4); put the reproduction in a test file "
-                   "that runner runs, or set commands.test.files_cmd")
+        detail = C.EVIDENCE_NOT_COLLECTED.value       # 1.2.0 DC6: was repro-not-red (a net: a pass)
+        log.append(f"{NOT_COLLECTED_FACT}: its runner cannot run any of `{author}`'s files ({unrunnable}) — "
+                   + ("its red could only be another test's" if repro else "its green would be the other tests'")
+                   + f", so nothing runs (B4; {detail}); put the test in a file that runner runs, or set "
+                   "commands.test.files_cmd")
         log += _listed(f["path"] for f in files if f["blob"])
     else:
         try:
-            first, second, names = _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_env,
-                                                 srt_bin, prepare_tree, ev, AGAIN_RED if repro else AGAIN_NOT_GREEN,
-                                                 notes, heavy, targeted=targeted)
+            first, second, names, checked = _overlay_runs(
+                ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, prepare_tree, ev,
+                AGAIN_RED if repro else AGAIN_NOT_GREEN, notes, heavy, targeted=targeted, collect=collect)
             run["head"] = first.to_facts()
             run["head_rerun"] = second.to_facts() if second is not None else None
             decisive = second if second is not None and not second.green else first
             clean = ev["end_tree"]["clean"]
-            red = not first.green and (second is None or not second.green) \
-                and not any(_no_test_ran(r, targeted) for r in (first, second))
             setup_red = names[0] == SETUP_COMMAND
+            # 1.2.0 DC6: a `test` run (not a red `setup`) of the targeted files that collected no test
+            no_test = [r for r, n in ((first, names[0]), (second, names[1]))
+                       if n == TEST_COMMAND and _not_collected(r, targeted)]
+            red = not first.green and (second is None or not second.green) and not no_test
+            if checked is not None:
+                # 1.2.0 DC6: the net files alone after the green whole command — only "collected nothing" decides
+                run["collect_check"] = dict(checked.to_facts(), command=collect["command"], files=list(collect["files"]))
+                if _not_collected(checked, collect):
+                    run["collect_check"]["not_collected"] = True
+                    no_test.append(checked)
+                else:
+                    log.append(f"collection check (the net files alone, {collect['source']}): {collect['command']} — "
+                               + ("timed out" if checked.timed_out else f"exit {checked.exit_code}"))
             unnamed = False
             if repro and red and targeted is None and not setup_red and not first.timed_out \
                     and not (second is not None and second.timed_out):
@@ -2123,10 +2253,8 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
                                "(K8-2); make the failing test name the file, or let the runner run the file alone "
                                "(commands.test.files_cmd)")
                     log += _listed(own)
-            no_test = [r for r in (first, second) if _no_test_ran(r, targeted)]
-            if no_test and not setup_red:
-                log.append(f"exit {no_test[0].exit_code} = the runner ran no test ({targeted['source']}) — "
-                           "a run of zero tests is never red")
+            if no_test:
+                log.append(_not_collected_line(no_test[0], targeted or collect))
             # VW4 O1: a net run that was not green, then green on the same clean overlay tree, passes (K8-2's
             # rule, as the mutation control, E1). The mark stays in the facts; the first log is the one shown.
             run["head_flaky"] = not repro and second is not None and not red
@@ -2176,6 +2304,8 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
             log += ["the run left the overlay tree dirty:"] + _listed(ev["end_tree"]["dirty_files"])
         elif run["timed_out"]:
             detail = C.RUN_TIMEOUT.value
+        elif no_test:
+            detail = C.EVIDENCE_NOT_COLLECTED.value
         elif repro and (setup_red or not red or unnamed):
             detail = C.REPRO_NOT_RED.value
         elif not repro and red:
@@ -2205,7 +2335,47 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
 # Git facts only: no process, no diff text, no output. Both judge HEAD (a run starts on a clean
 # tree) against the recorded base.
 
-def frozen_violations(ctx, config, head_sha, allowed=(), human=()):
+DISCLOSED_LINE = ("disclosed, not counted — base test files changed with features.allow-test-change in effect (the "
+                  "developer declares each in `exceptions`; the done-gate leader judges its basis):")
+"""1.2.0 A3: the run-log heading of the changes a path check left out because policy.allowance.switched discloses
+them (verification-frozen, safety-net-proof's existed)."""
+DISCLOSED_CONFIG_LINE = ("disclosed, not counted — golden, CI, runner or comparison files changed with "
+                         "features.allow-config-change in effect (the developer declares each in `exceptions`; a line "
+                         "that loosens a check is the done-gate leader's to judge):")
+"""1.2.0 B2: the run-log heading of what verification-frozen left out for allow-config-change."""
+
+
+def test_category(rc, path):
+    """1.2.0 A3: "test" when `path` is under at least one `verification` path rule and every such rule has category
+    test (policy.allowance need `category-test`); else the first other category of those rules (None: no rule, or
+    an uncategorised one) — runner / CI / golden / comparison files and an uncategorised rule are never switched by
+    allow-test-change."""
+    test = codes.VerificationCategory.TEST.value
+    cats = [r.get("category") for r in rc.matches(codes.PathRuleKind.VERIFICATION.value, path)]
+    if cats and all(c == test for c in cats):
+        return test
+    return next((c for c in cats if c and c != test), None)
+
+
+def verification_categories(rc, path):
+    """1.2.0 B2: the category of every `verification` path rule over `path`, in rule order (None for an
+    uncategorised rule) — policy.allowance ctx `categories` (need category-config)."""
+    return tuple(r.get("category") for r in rc.matches(codes.PathRuleKind.VERIFICATION.value, path))
+
+
+def _switched(rc, judge, path, change, origin=None, switches=(allowance.TEST_CHANGE,)):
+    """1.2.0 A3: the disclosure kind the ③ rule switches in effect give this change (policy.allowance.switched), or
+    None — allow-test-change by default (A3's callers). 1.2.0 B2: also `categories` (verification_categories of the
+    base path) and `fenced` (allowance.fenced of the path or its origin, with the settings' secret paths)."""
+    base = origin or path
+    return allowance.switched(judge, allowance.Change(path, change),
+                              {"switches": tuple(switches), "category": test_category(rc, base),
+                               "categories": verification_categories(rc, base),
+                               "fenced": any(allowance.fenced(p, rc.secret_paths()) for p in {path, base})})
+
+
+def frozen_violations(ctx, config, head_sha, allowed=(), human=(), disclosed=None,
+                      switches=(allowance.TEST_CHANGE,)):
     """E9: base files under a `verification` path rule that HEAD does not hold unchanged.
 
     Unchanged = the same path with the same mode and blob, or an EXACT rename: the same mode and
@@ -2215,8 +2385,14 @@ def frozen_violations(ctx, config, head_sha, allowed=(), human=()):
     `allowed` (stage 4, H21): paths a human allowed; a change of their CONTENT alone (same path, same mode)
     is no violation — deleted, renamed, another type or mode still is.
     `human` (1.0.4 P2): paths that hold what people pushed to the PR branch (facts.human_kept) — no step's change.
+    `disclosed` (1.2.0 A3, features.allow-test-change in effect): a list — a violation policy.allowance.switched
+    discloses (judge `frozen`: a category-test file modified / renamed / deleted) is appended to it with its `kind`
+    instead of being returned. None (the default): every violation is returned, as before.
+    `switches` (1.2.0 B2): the ③ rule switches `disclosed` is for — allow-test-change by default (A3's callers);
+    allow-config-change discloses a golden / ci / runner / comparison-config file that is not fenced.
     Raises RunnerError without any verification rule — there would be nothing to prove."""
-    rules = [r["globs"] for r in _repo_config(config).path_rules(codes.PathRuleKind.VERIFICATION.value)]
+    rc = _repo_config(config)
+    rules = [r["globs"] for r in rc.path_rules(codes.PathRuleKind.VERIFICATION.value)]
     if not any(rules):
         raise RunnerError("verification-frozen: the repository settings have no 'verification' path rule")
     base, head = _entries(ctx, ctx.base_sha), _entries(ctx, head_sha)
@@ -2230,6 +2406,14 @@ def frozen_violations(ctx, config, head_sha, allowed=(), human=()):
     for p in sorted(set(head) - set(base)):
         new_paths.setdefault(head[p], []).append(p)
     out = []
+
+    def add(v, origin):
+        kind = _switched(rc, "frozen", v["path"], v["change"], origin, switches) if disclosed is not None else None
+        if kind is None:
+            out.append(v)
+        else:
+            disclosed.append(dict(v, kind=kind))
+
     for p in sorted(base):
         own = covered(p)
         if not own or head.get(p) == base[p] or p in human:
@@ -2238,16 +2422,16 @@ def frozen_violations(ctx, config, head_sha, allowed=(), human=()):
             if p in allowed and base[p][0] == head[p][0] and gitops.is_regular_mode(head[p][0]):
                 continue
             same_type = base[p][0][:3] == head[p][0][:3]
-            out.append({"path": p, "change": "modified" if same_type else "type-changed", "from": None})
+            add({"path": p, "change": "modified" if same_type else "type-changed", "from": None}, p)
             continue
         pool = new_paths.get(base[p], [])
         target = next((q for q in pool if covered(q) & own), None)
         if target is not None:
             pool.remove(target)
         elif p in renamed:
-            out.append({"path": renamed[p], "change": "renamed", "from": p})
+            add({"path": renamed[p], "change": "renamed", "from": p}, p)
         else:
-            out.append({"path": p, "change": "deleted", "from": None})
+            add({"path": p, "change": "deleted", "from": None}, p)
     return out
 
 
@@ -2287,16 +2471,61 @@ def production_violations(ctx, issue, head_sha, patterns, human=(), removals=(),
     return out
 
 
+def _checker_run(ctx, st, module, procedure, attempt_dir, paths, *, issue, attempt, stage):
+    """1.2.0 D3: a run its hand-written step contract gives to an engine module (contracts.checker) → StepRun. No
+    process and no sandbox: the module reads the procedure and the Issue's records (runs/ = the parent of this step's
+    attempt folders) and returns steps.Result — facts.run.checker {module, summary}, its lines as run.log, exit code
+    0 (passed) / 1 (check-failed with its detail). Starts on a clean tree (I7) like every run; a module that raises
+    is infra fact-collection, a missing one a RunnerError. 1.2.0 R7: the module gets the Issue's worktree (steps.Input
+    `worktree`, read only — the tree is clean, so a document there is the committed one; design-format reads them)."""
+    if procedure is None:
+        raise RunnerError(f"run {st.name!r} is judged by gxengine.steps.{module}, which needs the procedure")
+    if paths.get("worktree") != ctx.work_tree:
+        raise RunnerError("paths.worktree is not the Issue worktree of the git context")
+    start_head, start_tree = _head(ctx), _tree(ctx)
+    if not start_tree["clean"]:
+        raise RunnerError(f"a run starts only on a clean tree (I7): {start_tree['dirty_files'][:10]}")
+    t0, notes, records = time.monotonic(), [], paths["engine_records"]
+    try:
+        res = contracts.run_checker(module, issue=issue, step=st, attempt=attempt, stage=stage, procedure=procedure,
+                                    records=records, runs=os.path.dirname(os.path.dirname(attempt_dir)),
+                                    worktree=ctx.work_tree)
+    except contracts.ContractError as e:
+        raise RunnerError(f"run {st.name!r}: {e}") from e
+    except Exception as e:  # noqa: BLE001 — a module that cannot judge is a fact not collected, never a pass
+        return _infra_run(st.name, start_tree, start_head, notes, f"{st.name}: gxengine.steps.{module} raised "
+                          f"{type(e).__name__}: {e}"[:1000])
+    run = _engine_run(st.name, 0 if res.passed else 1, checker={"module": module, "summary": res.summary})
+    _write_engine_log(attempt_dir, records, "\n".join(res.lines) + "\n")
+    end_tree, end_head = _tree(ctx), _head(ctx)
+    moved = end_head != start_head
+    if moved or not end_tree["clean"]:
+        outcome = outcome_of(run, end_tree, moved)                          # run-dirty-tree, as for any run
+    elif res.passed:
+        outcome = _outcome("done")
+    else:
+        outcome = _outcome("failed", codes.FailureCode.CHECK_FAILED.value, res.detail)
+    return StepRun(run, outcome, end_tree, start_head, end_head, round(time.monotonic() - t0, 3), notes=notes)
+
+
 def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, start_head, start_tree, notes,
-                  allowed_test_changes=(), human_paths=(), replaced_paths=None, allowed_test_removals=()):
-    """verification-frozen / no-production-change → StepRun (facts.run.paths_check, exit code 0 / 1)."""
+                  allowed_test_changes=(), human_paths=(), replaced_paths=None, allowed_test_removals=(),
+                  disclose_test_changes=False, disclose_config_changes=False):
+    """verification-frozen / no-production-change → StepRun (facts.run.paths_check, exit code 0 / 1).
+    1.2.0 A3: with `disclose_test_changes` verification-frozen leaves out what frozen_violations discloses — listed in
+    the log, not in paths_check.violations; no-production-change is absolute line 10 and takes nothing of it.
+    1.2.0 B2: `disclose_config_changes` the same for allow-config-change (its own log heading)."""
     C = codes.CheckFailedReason
     t0 = time.monotonic()
     frozen = command == codes.PluginCommand.VERIFICATION_FROZEN.value
     patterns = None if frozen else _kind_globs(cfg, command, path_globs)
     excused = []
+    switches = ((allowance.TEST_CHANGE,) if disclose_test_changes else ()) + \
+        ((allowance.CONFIG_CHANGE,) if disclose_config_changes else ())
+    disclosed = [] if frozen and switches else None
     try:
-        bad = frozen_violations(ctx, cfg, start_head, allowed=allowed_test_changes, human=human_paths) if frozen \
+        bad = frozen_violations(ctx, cfg, start_head, allowed=allowed_test_changes, human=human_paths,
+                                disclosed=disclosed, switches=switches) if frozen \
             else production_violations(ctx, issue, start_head, patterns, human=human_paths,
                                        removals=set(allowed_test_removals or ()), excused=excused)
     except gitops.UnsafePath:
@@ -2318,6 +2547,12 @@ def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, 
         for v in bad) if bad else [])
     if frozen and allowed_test_changes:
         lines += ["content changes a human allowed (E9-2):"] + _listed(sorted(allowed_test_changes))
+    config_kinds = set(allowance.switch_kinds(allowance.CONFIG_CHANGE))
+    for head, part in ((DISCLOSED_LINE, [d for d in disclosed or () if d["kind"] not in config_kinds]),
+                       (DISCLOSED_CONFIG_LINE, [d for d in disclosed or () if d["kind"] in config_kinds])):
+        if part:
+            lines += [head] + _listed(f"{d['kind']}: {d['path']}" + (f" (from {d['from']})" if d["from"] else "")
+                                      for d in part)
     if excused:
         lines += ["not counted — lines only removed from base test files a leader allowance of this Issue covers "
                   "(moved / issue-requires, 1.1.4):"] + _listed(sorted(excused))

@@ -98,6 +98,37 @@ class AcFormat(SpecTree):
                 self.assertIn("deferred", out[0])
         self.assertEqual(self.run_check("ac_format.py")[0], 0, "stage 2 does not look at the section")
 
+    def test_stage_select_fields(self):
+        """1.2.0 L5: `--fields stage-select` (stage 3+) lets the analysis say docs-only / config-only and `surfaces`."""
+        text = fixture("analysis-ok.md").replace("type: feature\n", "type: feature\nsafety_net: none\n"
+                                                 "changes: docs-only\nsurfaces: none\n")
+        self.put("analysis.md", text)
+        rc, out, _ = self.run_check("ac_format.py", "--stage", "3")
+        self.assertEqual(rc, 1)
+        self.assertIn("`changes:` must be one of production, tests-only, mixed, none", out[0])
+        self.assertEqual(self.run_check("ac_format.py", "--stage", "3", "--fields", "stage-select")[0], 0)
+        for args in (("--fields", "stage-select"), ("--stage", "2", "--fields", "stage-select"),
+                     ("--stage", "3", "--fields", "surfaces"), ("--stage", "3", "--fields")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_check("ac_format.py", *args)[0], 2)
+
+    def test_methods_fields(self):
+        """1.2.0 R8b: `--fields methods` (stage 3+) reads the `## Methods` section against policy.methods' table;
+        without it the section is any other section. `stage-select,methods` takes both."""
+        base = fixture("analysis-ok.md").replace("type: feature\n", "type: feature\nsafety_net: none\n")
+        self.put("analysis.md", base + "\n## Methods\n\n- golden: the screens have goldens\n")
+        self.assertEqual(self.run_check("ac_format.py", "--stage", "3", "--fields", "methods")[0], 0)
+        self.assertEqual(self.run_check("ac_format.py", "--stage", "3", "--fields", "stage-select,methods")[0], 0)
+        self.put("analysis.md", base + "\n## Methods\n\n- golden-ish: why\n")
+        self.assertEqual(self.run_check("ac_format.py", "--stage", "3")[0], 0, "off: not read")
+        rc, out, _ = self.run_check("ac_format.py", "--stage", "3", "--fields", "methods")
+        self.assertEqual(rc, 1)
+        self.assertIn("`## Methods`: an item is `- <method>: <why>`", out[0])
+        for args in (("--stage", "3", "--fields", "methods,methods"), ("--stage", "2", "--fields", "methods"),
+                     ("--stage", "3", "--fields", "methods,")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_check("ac_format.py", *args)[0], 2)
+
     def test_missing_file_fails(self):
         rc, out, _ = self.run_check("ac_format.py")
         self.assertEqual(rc, 1)
@@ -166,10 +197,16 @@ class AcCoverage(SpecTree):
         self.assertEqual(out, ["docs/specs/7/test-cases.md references AC #12, which analysis.md does not define"])
 
     def test_unparseable_token_fails_closed(self):
-        self.put("test-cases.md", fixture("test-cases-ok.md") + "\n- C8 [AC #1-3]: a range\n")
+        self.put("test-cases.md", fixture("test-cases-ok.md") + "\n- C8 [AC #3-1]: a range that runs backwards\n")
         rc, out, _ = self.run_check("ac_coverage.py")
         self.assertEqual(rc, 1)
-        self.assertRegex(out[0], r"test-cases\.md:\d+: unparseable AC token")
+        self.assertRegex(out[0], r"test-cases\.md:\d+: AC range 'AC #3-1' runs backwards")
+
+    def test_a_written_range_covers_every_id_in_it(self):
+        """1.2.0 DC3: `(AC #2~#4)` covers AC #2, #3 and #4 (it was refused: `ranges are not supported`)."""
+        self.put("test-cases.md", "- C1: opens (AC #1)\n- C2: the rest (AC #2~#4)\n")
+        rc, out, _ = self.run_check("ac_coverage.py")
+        self.assertEqual((rc, out), (0, ["ok: all 4 AC(s) are referenced"]))
 
     def test_miss_cases_through_the_script(self):
         """S13 end to end: bracket tag (0.102.10) and heading list (0.102.11) cover their ACs."""
@@ -311,6 +348,20 @@ class VerifyGateRealGate(unittest.TestCase):
         head = self.repo.commit("oops")
         rc, out, err = self.gate(self.temp_tree(head))
         self.assertEqual(rc, 1, (out, err))
+
+    def test_npmrc_by_content(self):
+        """1.1.14 (jli #240, human decision 12-04): the verify-gate is the commit gate over base..HEAD, so a repository
+        `.npmrc` without credentials passes there too, and one with an auth line is still blocked."""
+        self.repo.write(".npmrc", "engine-strict=true\n")
+        head = self.repo.commit("enforce node")
+        rc, out, err = self.gate(self.temp_tree(head))
+        self.assertEqual(rc, 0, (out, err))
+        self.repo.git("worktree", "remove", "--force", os.path.join(self.tmp.name, "gate-tree"))
+        self.repo.write(".npmrc", "engine-strict=true\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n")
+        head = self.repo.commit("auth")
+        rc, out, err = self.gate(self.temp_tree(head))
+        self.assertEqual(rc, 1, (out, err))
+        self.assertTrue(any(".npmrc" in ln and "자격 증명 없는 .npmrc 는 허용" in ln for ln in out), out)
 
     def test_range_not_the_working_tree_decides(self):
         """The read-tree tree shows base..head: a violation committed and reverted inside the

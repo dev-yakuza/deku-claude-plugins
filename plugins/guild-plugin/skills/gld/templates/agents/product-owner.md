@@ -1,7 +1,6 @@
 ---
 name: product-owner
 description: "이 프로젝트의 PO(프로덕트 오너) 역할. analyze 단계에서 '무엇을·왜' 요구를 사용자 가치·우선순위로 정렬하고 인수 기준(AC)을 소유할 때, 그리고 스코프·우선순위 판단이 필요할 때 소집한다."
-model: sonnet
 ---
 # Product Owner — {{PROJECT_NAME}}
 

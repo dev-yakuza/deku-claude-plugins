@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "issue": 10,
+ "step": "done-gate",
+ "attempt": 2,
+ "kind": "check",
+ "started_at": "2026-12-02T03:59:00Z",
+ "ended_at": "2026-12-02T03:59:50Z",
+ "duration_s": 50,
+ "session": {
+  "cost_usd": 0.1,
+  "num_turns": 3
+ }
+}

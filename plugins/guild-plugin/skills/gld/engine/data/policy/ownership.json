@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "file_owned": {
+    "role_class": "work",
+    "needs_outputs": true,
+    "repeats": ["procedure.Procedure.file_owned_steps", "results.owned_files (the steps it reads)"]
+  },
+  "lookups": {
+    "owner": {
+      "fold": false,
+      "recorded": false,
+      "outputless_owned": true,
+      "repeats": ["procedure.Procedure.owner_of", "results.owner_step"]
+    },
+    "foreign-output": {
+      "fold": true,
+      "recorded": true,
+      "outputless_owned": false,
+      "kinds": ["role", "run"],
+      "repeats": ["results.check_ownership (results._ownership)"]
+    }
+  },
+  "judge_scope": {
+    "fold": false,
+    "repeats": ["results.judge_writes_outside"]
+  },
+  "rulings": {
+    "judge-outside": {"verdict": "refuse", "level": 3},
+    "foreign-output": {"verdict": "return", "level": 3,
+                       "switched": {"allow-foreign-file": {"verdict": "disclose", "level": 2, "role_class": "work",
+                                                           "kind": "other-role-file"}}}
+  }
+}

@@ -1,0 +1,181 @@
+{
+ "blocked-escalated": {
+  "state": {
+   "developer_started": true
+  },
+  "stop": {
+   "status": "needs_human",
+   "reason": "blocked",
+   "step": "design",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z",
+   "note": "the tech-lead is blocked: the settings screen has two owners",
+   "recommendation": {
+    "answer": "rerun",
+    "step": "analyze",
+    "note": "ask which owner keeps the screen",
+    "reason": "analysis-gap"
+   },
+   "leader_failed": null
+  }
+ },
+ "done-gate-leader-failed": {
+  "stop": {
+   "status": "needs_human",
+   "reason": "done-gate",
+   "step": "done",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z",
+   "note": "approve refused: manual AC(s) [2] not referenced by manual-test-checklist.md (D6)",
+   "recommendation": null,
+   "leader_failed": {
+    "code": "output-format",
+    "detail": "manual-not-in-checklist"
+   }
+  }
+ },
+ "plan-gate-leader-failed": {
+  "stop": {
+   "status": "needs_human",
+   "reason": "plan-gate",
+   "step": "plan",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z",
+   "recommendation": null,
+   "leader_failed": {
+    "code": "output-format",
+    "detail": null
+   }
+  }
+ },
+ "on-fail-limit-escalated": {
+  "stop": {
+   "status": "needs_human",
+   "reason": "on-fail-exceeded",
+   "step": "test",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z",
+   "limit": {
+    "cap": "on-fail-rerun",
+    "from": "on-fail-exceeded",
+    "used": 1,
+    "max": 1
+   },
+   "recommendation": {
+    "answer": "replan",
+    "step": null,
+    "note": "",
+    "reason": "other"
+   },
+   "leader_failed": null
+  }
+ },
+ "removal-no-skippable": {
+  "state": {
+   "requests": [
+    {
+     "from_step": "design",
+     "from_attempt": 1,
+     "op": "remove",
+     "step": "review",
+     "trigger": "scope-question",
+     "note": "docs only",
+     "outcome": "pending",
+     "reason": "removal"
+    }
+   ]
+  },
+  "stop": {
+   "status": "needs_human",
+   "reason": "step-removal-request",
+   "step": "design",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z",
+   "note": "requests: remove review (scope-question)",
+   "recommendation": null,
+   "leader_failed": null
+  },
+  "pending": [
+   "review",
+   "qa"
+  ]
+ },
+ "soft-budget-needs-leader": {
+  "stop": {
+   "status": "needs_leader",
+   "reason": "soft-budget",
+   "step": "test",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z"
+  }
+ },
+ "soft-budget-answered": {
+  "soft": true,
+  "stop": {
+   "status": "needs_human",
+   "reason": "soft-budget",
+   "step": "test",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z",
+   "note": "6.10 USD of the soft 6.00",
+   "recommendation": null,
+   "leader_failed": null
+  }
+ },
+ "infra-stop": {
+  "stop": {
+   "status": "needs_human",
+   "reason": "infra-stop",
+   "step": null,
+   "attempt": null,
+   "at": "2026-12-05T00:00:00Z",
+   "note": "GitHub: HTTP 502"
+  }
+ },
+ "absolute-limit": {
+  "stop": {
+   "status": "needs_human",
+   "reason": "absolute-limit",
+   "step": "implement",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z",
+   "note": "before the leader call at blocked: 40.00 USD"
+  }
+ },
+ "removal-skippable": {
+  "state": {
+   "requests": [
+    {
+     "from_step": "design",
+     "from_attempt": 1,
+     "op": "remove",
+     "step": "review",
+     "trigger": "scope-question",
+     "note": "docs only",
+     "outcome": "pending",
+     "reason": "removal"
+    }
+   ],
+   "catalog_adds": [
+    {
+     "step": "review",
+     "source": "role-request"
+    }
+   ]
+  },
+  "stop": {
+   "status": "needs_human",
+   "reason": "step-removal-request",
+   "step": "design",
+   "attempt": 1,
+   "at": "2026-12-05T00:00:00Z",
+   "note": "requests: remove review (scope-question)",
+   "recommendation": null,
+   "leader_failed": null
+  },
+  "pending": [
+   "review",
+   "qa"
+  ]
+ }
+}

@@ -1,0 +1,87 @@
+{
+  "format": 1,
+  "_about": "1.2.0 L1 (plan-4-5 §3.2 L1, target-design §4.2 `limits`): the caps and budgets of one Issue in one table, read by policy.limits.value / explain. Every value is the constant it replaced (`was`); since L2 the engine reads its count caps from here (policy.limits.value, defaults.cap below the policy layer). `value` is one number, or `by_mode` — one per run mode. `shapes` (optional; the soft budget's only, L3 — `shapes_basis` says where its values come from) — keys `<template>/<size>`, `<template>`, `*/<size>`, the first that matches wins; its value is a number or a by-mode object. `unit`: count or usd. `counted` — what a use is counted against today: issue (the whole Issue), step (one step, never reset), review-round (since a human last reopened the finished work: statemachine.round_base), counter-round (since a decision last opened a counter round: statemachine.new_counter_round), step-counter-round (one step in a counter round). `from_stage` — the engine stage that has the cap. `text` — the sentence explain() writes: {max} the value ($ and two decimals for usd), {max_word} the value in words (counts up to ten), {counted} the counted phrase of `counted_text`. With ctx `used`, explain() adds `used_text`.",
+  "counted_text": {
+    "issue": "per Issue",
+    "step": "per step",
+    "review-round": "per review round",
+    "counter-round": "per counter round",
+    "step-counter-round": "per step and counter round"
+  },
+  "used_text": " This Issue has used {used} of it in this count; {left} left.",
+  "limits": {
+    "leader-calls": {
+      "value": 5, "unit": "count", "counted": "review-round", "from_stage": 2,
+      "was": "defaults.LEADER_CALLS_MAX (driver._leader_turn: codes.LEADER_CALL_COUNTED situations only)",
+      "text": "The engine allows at most {max_word} of these calls per Issue."
+    },
+    "plan-gate-rerun": {
+      "value": 2, "unit": "count", "counted": "counter-round", "from_stage": 2,
+      "was": "defaults.PLAN_GATE_RERUN_MAX (leader narrowing plan-rerun-used)",
+      "text": "The plan gate's `rerun` is allowed at most {max_word} times {counted}."
+    },
+    "done-gate-rerun": {
+      "value": 2, "unit": "count", "counted": "counter-round", "from_stage": 2,
+      "was": "defaults.DONE_GATE_RERUN_MAX (leader narrowing done-rerun-used)",
+      "text": "The done gate's `rerun` is allowed at most {max_word} times {counted}."
+    },
+    "on-fail": {
+      "value": 2, "unit": "count", "counted": "step-counter-round", "from_stage": 1,
+      "was": "on_fail.max of every step of data/templates/*.json and data/catalog.json, rules.GATE_CATALOG max (statemachine.on_fail_allowed)",
+      "text": "A step goes back after a failed check at most {max_word} times {counted}; then it stops (`on-fail-exceeded`)."
+    },
+    "on-fail-rerun": {
+      "value": 1, "unit": "count", "counted": "step-counter-round", "from_stage": 2,
+      "was": "statemachine.grant_rerun (one on_fail_extra per step and round; leader narrowing on-fail-rerun-used)",
+      "text": "The leader's `rerun` after `on-fail-exceeded` gives the step one more attempt, at most {max_word} time {counted}."
+    },
+    "soft-budget-rerun": {
+      "value": 1, "unit": "count", "counted": "review-round", "from_stage": 1,
+      "was": "lifecycle.allowed_answers / soft_budget_answered (soft-budget `rerun` once per round)",
+      "text": "At the soft budget, `rerun` is allowed at most {max_word} time {counted}."
+    },
+    "catalog-adds": {
+      "value": 3, "unit": "count", "counted": "issue", "from_stage": 3,
+      "was": "defaults.CATALOG_ADDS_MAX (catalog, procedure adjust, driver step-add-limit)",
+      "text": "At most {max_word} catalog steps are added {counted}, mandatory gates included."
+    },
+    "defer": {
+      "value": 1, "unit": "count", "counted": "issue", "from_stage": 3,
+      "was": "defaults.DEFER_MAX (lifecycle replan defer, leader narrowing defer-used)",
+      "text": "A `replan` may carry `defer` at most {max_word} time {counted}."
+    },
+    "followups": {
+      "value": 5, "unit": "count", "counted": "issue", "from_stage": 3,
+      "was": "defaults.FOLLOWUPS_MAX (driver create-followups, leader narrowing followup-cap, prbody)",
+      "text": "The engine opens at most {max_word} follow-up Issues {counted}."
+    },
+    "developer-resume": {
+      "value": 2, "unit": "count", "counted": "step", "from_stage": 1,
+      "was": "defaults.DEVELOPER_RESUME_MAX (session.resume_choice, driver)",
+      "text": "A developer step that comes back resumes its own session at most {max_word} times; then it starts a new one."
+    },
+    "attempts-per-step": {
+      "value": 4, "unit": "count", "counted": "review-round", "from_stage": 1,
+      "was": "defaults.TOTAL_ATTEMPTS_PER_STEP (defaults.total_attempts_max: the procedure's steps x this, statemachine.exceeded_limit)",
+      "text": "The attempts of an Issue are capped at {max_word} per step of its procedure {counted}; reaching the cap stops for a human (`absolute-limit`)."
+    },
+    "soft-budget": {
+      "by_mode": {"attended": 44.79, "unattended": 18.44}, "unit": "usd", "counted": "review-round", "from_stage": 1,
+      "was": "defaults.SOFT_BUDGET_USD (budget.check, leader budget input, driver)",
+      "shapes": {
+        "bug/small": 8.6,
+        "feature/small": 10.77,
+        "feature/medium": {"attended": 32.14, "unattended": 18.44},
+        "refactor/small": 5.12,
+        "safety-net/small": 9.53
+      },
+      "shapes_basis": "1.2.0 L3 (plan-4-5 §3.2 L3), first values, set once — later changes are evolve's (1.3.0): the M1 prediction table (design v120/baseline/metrics-2026-12-03b, done Issues of word_app and poc-service, all engine versions, pooled) — the median of state.totals.cost_usd per template x size x 1.5, two decimals, never above the mode's flat value (`by_mode`: a shape only tightens). A template x size with fewer than 3 done Issues (bug/medium, bug/large: 1 each) or no size gets no row — the flat value answers. Medians: bug/small $5.74 (n=10), feature/small $7.18 (n=9), feature/medium $21.42 (n=7), refactor/small $3.41 (n=4), safety-net/small $6.35 (n=3).",
+      "text": "When the Issue's cost {counted} reaches the soft budget of {max}, the engine stops between two steps (`soft-budget`)."
+    },
+    "absolute-budget": {
+      "by_mode": {"attended": 89.57, "unattended": 36.88}, "unit": "usd", "counted": "review-round", "from_stage": 1,
+      "was": "defaults.ABSOLUTE_BUDGET_USD (budget.check, statemachine.exceeded_limit, lifecycle, driver)",
+      "text": "When the Issue's cost {counted} reaches the absolute budget of {max}, the engine stops for a human (`absolute-limit`)."
+    }
+  }
+}

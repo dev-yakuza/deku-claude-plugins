@@ -282,6 +282,44 @@ class RuleLists(unittest.TestCase):
             self.assertIn(f"{wt}/**/{g}", st["sandbox"]["filesystem"]["denyRead"])
 
 
+    def test_repository_npmrc_is_not_a_boundary_secret(self):
+        """1.1.14 (jli #240): the leader read "the work boundary forbids secret files" as covering a repository
+        `.npmrc`. It does not: the boundary's `.npmrc` is the HOME one (defaults.HOME_SECRETS — `~/.npmrc`, kept),
+        the repository's secret paths are `secret_paths` (defaults: .env*/pem/p12/key), and the worktree is a write
+        root. Only the commit gate judged `.npmrc` by name — now by content (gates/gate_precommit.py). Pinned here
+        so a later list change that starts denying a repository `.npmrc` is a decision, not a side effect."""
+        import fnmatch
+
+        def denied(path, entries):
+            # `**` read as `*` (fnmatch's `*` also crosses `/`) and `/**/` also as `/` (zero folders) —
+            # over-matching, so "no entry matches" is safe
+            for e in entries:
+                for g in (e.replace("**", "*"), e.replace("/**/", "/").replace("**", "*")):
+                    if fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g + "/*"):
+                        return e
+            return None
+
+        for st, inp in ((self.sd, self.dev), (render.render_settings(build("work-developer.json",
+                                                                          **{"config.secret_paths": None})), self.dev)):
+            fs, p = st["sandbox"]["filesystem"], inp.paths
+            perm = [r[r.index("(") + 2:-1] for r in st["permissions"]["deny"] if "(/" in r]
+            for rel in (".npmrc", "apps/web/.npmrc"):
+                target = p["worktree"] + "/" + rel
+                for name, entries in (("denyRead", fs["denyRead"]), ("denyWrite", fs["denyWrite"]),
+                                      ("permissions.deny", perm)):
+                    self.assertIsNone(denied(target, entries), f"{rel} denied by {name}")
+                self.assertTrue(any(target.startswith(w + "/") for w in fs["allowWrite"]), rel)
+            home_npmrc = p["home"] + "/.npmrc"
+            self.assertIn(home_npmrc, fs["denyRead"])
+            self.assertIn(f"Read(/{home_npmrc})", st["permissions"]["deny"])
+            self.assertIn(f"Edit(/{home_npmrc})", st["permissions"]["deny"])
+        self.assertNotIn(".npmrc", " ".join(defaults.REPO_SECRET_DEFAULTS))
+        # allow_write's `.npmrc` component ban limits EXTRA write roots (absolute paths), not repository files
+        with self.assertRaises(RenderError):
+            render.render_settings(build("work-developer.json", **{
+                "config.sandbox_exceptions": {"allow_write": ["/opt/x/.npmrc"], "note": "n"}}))
+
+
 class SandboxExceptions(unittest.TestCase):
     """P3-0 keys: allow_local_binding / weaker_network_isolation / allow_write ({user_tmp}) and run_env."""
 
@@ -496,6 +534,28 @@ class Env(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaises(RenderError):
                     build("work-developer.json", **{key: {name: "{cache}/x" if "cache" in key else "[]"}})
+
+    def test_disclose_test_changes_reaches_the_gate_hook_and_verify_gate_only_from_the_engine(self):
+        """1.2.0 A3: paths.disclose_test_changes true → GLD_DISCLOSE_TEST_CHANGES "1" on a role and a run render; false
+        or absent → no variable; an inherited value is always dropped; a repository setting may not name it; a value
+        that is not a bool, or a render that is neither role nor run, is refused."""
+        name = render.DISCLOSE_TEST_CHANGES_ENV
+        self.assertEqual(name, "GLD_DISCLOSE_TEST_CHANGES")
+        self.assertIn(name, render.ENV_RESERVED)
+        inherited = {name: "1"}
+        for fixture in ("work-developer.json", "judge-design.json", "run-test.json"):
+            with self.subTest(fixture=fixture):
+                self.assertEqual(self.env(fixture, **{"paths.disclose_test_changes": True})[name], "1")
+                self.assertNotIn(name, self.env(fixture, inherited))
+                self.assertNotIn(name, self.env(fixture, inherited, **{"paths.disclose_test_changes": False}))
+        for bad in ("1", 1, "true", 0, []):
+            with self.subTest(bad=bad):
+                with self.assertRaises(RenderError):
+                    build("work-developer.json", **{"paths.disclose_test_changes": bad})
+        for key in ("config.run_env", "config.cache_env"):
+            with self.subTest(key=key):
+                with self.assertRaises(RenderError):
+                    build("work-developer.json", **{key: {name: "{cache}/x" if "cache" in key else "1"}})
 
     def test_extra_scrub(self):
         extra = {"GIT_DIR": "/x", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",

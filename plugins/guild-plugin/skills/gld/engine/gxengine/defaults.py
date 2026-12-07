@@ -6,6 +6,10 @@ effort (§9.2), so these values are what every session gets. Numbers marked
 Q7) are `None` until U6 computes them and reports.
 """
 
+import json
+import os
+import re
+
 from . import codes
 
 FORMAT = 1
@@ -18,52 +22,13 @@ the stage-4 sprint / init / base-check commands and member start input). Flipped
 (Q6), to 3 by the stage-3 integration (Q4) and to 4 by the stage-4 integration (VZ); setting it back gives
 the earlier engine. Tests pass `stage=` explicitly and keep every stage."""
 
-# §7.9 role start defaults (layer 2 table, used as layer 1 in stage 1 — I4).
-# Key: role name, or "role/phase" where one role has two rows.
-MODEL_EFFORT = {
-    "leader": ("opus", "high"),
-    "requirements-engineer": ("opus", "medium"),
-    "tech-lead/design": ("sonnet", "high"),
-    "tester/test-cases": ("sonnet", "high"),
-    "developer": ("sonnet", "high"),
-    "auditor": ("opus", "high"),
-    "tech-lead/review": ("sonnet", "medium"),
-    "qa": ("sonnet", "medium"),
-    "designer": ("sonnet", "medium"),
-    "tester/review": ("sonnet", "medium"),   # not in the §7.9 table — see interfaces.md
-}
+# §7.9 role start defaults (layer 2 table, used as layer 1 in stage 1 — I4): 1.2.0 R2 — each role's profile
+# (data/roles/profiles/<role>.md, roles.model_effort_table / Profile.choice). A step with `checks` looks up
+# "<role>/review", any other "<role>/<step id>", then "<role>"; the stage-3 roles and rows have `from_stage` 3.
 
 # §7.8 allow-list initial value: Fable and effort `max` are off unless the repo opens them.
 ALLOWED_MODELS = ("opus", "sonnet", "haiku")
 ALLOWED_EFFORTS = ("low", "medium", "high", "xhigh")
-
-# Stage 3 (E17): layer-1 values of the roles and steps stage 3 adds. A separate table so that
-# stages 1–2 keep refusing those roles (a missing key = no session). Same key rule: a step with
-# `checks` looks up "<role>/review", any other "<role>/<step id>", then "<role>". Provisional.
-STAGE3_MODEL_EFFORT = dict(MODEL_EFFORT, **{
-    "product-owner": ("opus", "medium"),
-    "designer/ux-design": ("sonnet", "high"),
-    "designer/review": ("sonnet", "medium"),
-    "security/threat-model": ("opus", "high"),
-    "security/review": ("opus", "high"),
-    "dba/data-design": ("sonnet", "high"),
-    "dba/review": ("sonnet", "high"),
-    "i18n/i18n-plan": ("sonnet", "medium"),
-    "i18n/review": ("sonnet", "medium"),
-    "performance/review": ("sonnet", "high"),
-    "infra/review": ("sonnet", "medium"),
-    "developer/reproduce": ("sonnet", "high"),
-    "developer/safety-net": ("sonnet", "high"),
-    "developer/fix-discovery": ("sonnet", "high"),
-    "tech-lead/diagnose": ("sonnet", "high"),
-})
-
-
-def model_effort_table(stage):
-    """The layer-1 (model, effort) table of an engine stage."""
-    codes.check_stage(stage)
-    return MODEL_EFFORT if stage < 3 else STAGE3_MODEL_EFFORT
-
 
 # Stage 3 (E26) retry raise: the rungs in order. A rung outside the repository's allow-list
 # (repo-config allowed_models / allowed_efforts, default ALLOWED_*) is not on the ladder.
@@ -73,19 +38,26 @@ MODEL_LADDER = ("haiku", "sonnet", "opus", "fable")
 RAISE_EFFORT_AT = 2                # returns(X) ≥ this → effort + 1
 RAISE_MODEL_AT = 3                 # returns(X) ≥ this → model + 1 too; never more than these two rungs
 
-# I4 / F2 — `--tools` sets per role class (Claude Code 2.1.323 has no Grep/Glob tools).
+# I4 / F2 — `--tools` sets per role class (Claude Code 2.1.323 has no Grep/Glob tools): the class's boundary — the
+# render template and its canary, and render's check of a session's tools. 1.2.0 R2: a role session's own tools are
+# its profile's (`tools`, never outside this set).
 TOOLS = {
     codes.RoleClass.WORK.value: ("Bash", "Read", "Edit", "Write"),
     codes.RoleClass.JUDGE.value: ("Read", "Write"),
 }
+# 1.2.0 R4b (features.code-mode, plan-4-5 §3.1): the boundary of a class is (TOOLS[class], code mode). Code mode widens
+# the JUDGE class by these tools and nothing else — and only as a whole: the code-query gate after the commit gate
+# (gates/gate_query.py: one plain `gldq …` command, every other Bash call denied), the permission `Bash(gldq *)` and
+# never a bare `Bash` allow, gldq on the session PATH — one template of its own (render.template(code_mode=True)), so
+# its own hash and canary key. A work role has Bash already (no code mode); the leader is no code-mode session.
+CODE_MODE_TOOLS = {codes.RoleClass.JUDGE.value: ("Bash",)}
+CODE_QUERY_TOOL = "code-query"
+"""The word a role profile's `tools` (data/roles/profiles) names code mode with: a judge role with it gets
+CODE_MODE_TOOLS when the repository's features.code-mode is in effect (roles.session_tools), and nothing without."""
 
 # §5.1 / §6.2 / §7.4 counters and limits.
 OUTPUT_FORMAT_RETRIES = 1          # one rerun with the error, then a stop
-DEVELOPER_RESUME_MAX = 2           # --resume only when developer comes back (§6.2)
 INFRA_WAIT_MAX_S = 4 * 3600        # quota reset within 4 h → wait (§5.1)
-LEADER_CALLS_MAX = 5               # provisional (§7.4) — stage 2; counts codes.LEADER_CALL_COUNTED only (D14)
-PLAN_GATE_RERUN_MAX = 2            # stage 2 D3: plan-gate `rerun analyze` per Issue
-DONE_GATE_RERUN_MAX = 2            # stage 2 D7: done-gate `rerun <step>` per Issue
 PLAN_GATE_RERUN_TARGET = "analyze"  # D3: the only plan-gate rerun target (start procedure step id)
 REPLAN_TARGET = "plan"             # D8: replan = back_to this step (the plan-gate check step)
 LEADER_FORMAT_RETRIES = {"plan-gate": 2, "default": 1}
@@ -110,11 +82,9 @@ CLOSED_AS_DECIDED_MARKER = "<!-- guild:closed-as-decided -->"
 RUN_TIMEOUT_MIN = 30               # provisional default per named command (§7.10)
 
 # Stage 3 limits (provisional, scope O6).
-CATALOG_ADDS_MAX = 3               # E15: catalog steps added per Issue (mandatory gates count, are never blocked)
-FOLLOWUPS_MAX = 5                  # E19: follow-up Issues per Issue
+OPEN_FINDING_LINE_WINDOW = 10      # 1.2.0 L8: a later attempt's finding this many lines from an earlier one is that one
 PR_SUMMARY_LINES_MAX = 3           # the done-gate `summary` lines at the top of a stage-4 PR body (R2 6단계)
 FOLLOWUP_CANDIDATES_MAX = 30       # E19: duplicate candidates shown to the done-gate leader
-DEFER_MAX = 1                      # E30: replan `defer` per Issue
 REPRO_RED_RUNS = 2                 # review-q0 D10: the overlay tree must be red this many times in a row
 REPRO_EVIDENCE_LOG_LINES = 200     # E8: in:repro-evidence.md carries this many last lines of the red log
 
@@ -149,6 +119,8 @@ SECURITY_LABEL_NAME = "security"
 IRREVERSIBLE_LABEL_NAME = "irreversible"
 FOLLOWUP_MARKER = "<!-- guild:followup origin={issue} key={key} -->"
 DEFERRED_REQUIREMENT_KIND = "deferred-requirement"   # E30: the follow-up of the deferred rows (not a discovery)
+REVIEW_FINDING_KIND = "review-finding"   # 1.2.0 L8: the follow-up of an open review finding (not a discovery)
+LIMIT_SPLIT_KIND = "limit-split"         # 1.2.0 L2: the follow-up of the steps a limit-reached `split` held back
 FOLLOWUP_TYPE_LABELS = {
     codes.DiscoveryKind.BUG.value: "type:bug",
     codes.DiscoveryKind.SECURITY.value: "type:bug",
@@ -156,8 +128,20 @@ FOLLOWUP_TYPE_LABELS = {
     codes.DiscoveryKind.TEST_GAP.value: "type:refactor",
     codes.DiscoveryKind.DOC.value: "type:docs",
     DEFERRED_REQUIREMENT_KIND: "type:feature",
+    REVIEW_FINDING_KIND: "type:bug",            # 1.2.0 L8: a major review finding left for later is a defect
+    LIMIT_SPLIT_KIND: "type:feature",           # 1.2.0 L2
 }
 """Put on a follow-up Issue only when the repository already has that label."""
+FOLLOWUP_LEADER_SOURCES = ("D", "O")
+"""1.2.0 TS1: the numbered sources of a follow-up key `<source>:<8 hex>` (github.followup_key) — D<n> a discovery,
+O<n> an open review finding: a leader's disposition, what the `followups` cap counts (statemachine.round_counts)."""
+FOLLOWUP_ENGINE_SOURCES = {"deferred": DEFERRED_REQUIREMENT_KIND, "split": LIMIT_SPLIT_KIND}
+"""1.2.0 TS1: the engine's own follow-up sources → the follow-up's kind — the deferred rows (E30) and the steps a
+limit-reached `split` held back (L2); no cap counts them. With FOLLOWUP_LEADER_SOURCES the ONE list of key sources:
+github's key check, the triage queue's marker, the cap counts and the PR body's follow-up lines read it."""
+FOLLOWUP_KEY_PATTERN = ("(?:" + "|".join([f"{s}[1-9][0-9]*" for s in FOLLOWUP_LEADER_SOURCES]
+                                         + list(FOLLOWUP_ENGINE_SOURCES)) + "):[0-9a-f]{8}")
+"""A follow-up key as a regular expression (no anchors, no groups)."""
 TRIAGE_LABEL_NAME = "triage"            # 1.2.0 TR1: LABEL_PREFIX + name = an engine follow-up waits for the triage
                                         # meeting (put on by create-followups while features.triage is on)
 NEXT_SPRINT_LABEL_NAME = "next-sprint"  # 1.2.0 TR1: the meeting's `next-sprint` — sprint plan's first candidates
@@ -176,68 +160,74 @@ TRIAGE_OPINION_BUDGET_KEY = "triage-opinion"
 TRIAGE_INPUT_FILE = "triage-input.json"   # the one in/ file every meeting session reads
 TRIAGE_SEATS = ("product-owner", "tech-lead", "qa")   # the opinion seats (QT2); "security" joins for a security follow-up
 TRIAGE_SECURITY_SEAT = "security"
-TRIAGE_SEAT_MODEL_EFFORT = ("sonnet", "medium")       # an opinion seat; the leader decides on MODEL_EFFORT["leader"]
+TRIAGE_SEAT_MODEL_EFFORT = ("sonnet", "medium")       # an opinion seat; the leader decides on its profile's model
 TRIAGE_LEADER_FORMAT_TRIES = 2     # leader answers the engine refuses this many times → the meeting fails (the queue stays)
 TRIAGE_SESSION_WALL_CLOCK_S = 1800 # one meeting session (a judge reading one input file)
 FOLLOWUPS_DRY_RUN_FILE = "followups-dry-run.jsonl"   # <records>/…/<N>/ — what a dry run would have written
 SECURITY_FINDINGS_FILE = "security-findings.md"      # <records>/…/<N>/ — public repositories (E21)
-TOTAL_ATTEMPTS_PER_STEP = 4        # absolute attempt cap = steps of the procedure × this (P3-Z,
-                                   # human decision) — reached → ABSOLUTE_LIMIT stop at once
+# 1.2.0 L2: the count caps (leader calls, the gates' reruns, catalog adds, defer, follow-ups, developer resumes,
+# attempts per step, the leader's on-fail and soft-budget reruns) are rows of data/policy/limits.json, the table of
+# policy.limits — no code constant holds one (target-design R9). Steps and apps ask policy.limits.value; a base,
+# infra or core module may not import policy (tests/test_contracts.py PolicyLayer), so it reads the same rows here.
+LIMITS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "policy",
+                           "limits.json")
+_LIMITS = []
+
+
+def cap(name):
+    """The count cap `name` of data/policy/limits.json (its flat `value`; policy.limits.value gives the same number)
+    — for the modules below the policy layer. A cap that is not a count, or differs by run mode, is a ValueError
+    (fail-closed: a typo must not drop a cap); the budgets are policy.limits'."""
+    if not _LIMITS:
+        with open(LIMITS_FILE, encoding="utf-8") as fh:
+            _LIMITS.append(json.load(fh)["limits"])
+    row = _LIMITS[0].get(name)
+    if row is None or row.get("unit") != "count" or "value" not in row:
+        raise ValueError(f"{name!r} is not a count cap of {LIMITS_FILE}")
+    return row["value"]
 
 
 def total_attempts_max(step_count):
-    """The §7.4 absolute cap on attempts of one Issue: procedure steps × TOTAL_ATTEMPTS_PER_STEP."""
+    """The §7.4 absolute cap on attempts of one Issue (P3-Z, human decision): procedure steps × the `attempts-per-step`
+    cap — reached → ABSOLUTE_LIMIT stop at once."""
     if isinstance(step_count, bool) or not isinstance(step_count, int) or step_count < 1:
         raise ValueError(f"bad step count {step_count!r}")
-    return step_count * TOTAL_ATTEMPTS_PER_STEP
+    return step_count * cap("attempts-per-step")
 
 # §7.9 / §9.5 budgets — attended mode (Q10), corrected baseline.
 SOFT_BUDGET_USD = {codes.RunMode.ATTENDED.value: 44.79, codes.RunMode.UNATTENDED.value: 18.44}
 ABSOLUTE_BUDGET_USD = {codes.RunMode.ATTENDED.value: 89.57, codes.RunMode.UNATTENDED.value: 36.88}
 
-# I13 session limits. `SESSION_MAX_BUDGET_USD` (human decision, P3-0): per role KIND — the
-# role name without the "/phase" suffix of MODEL_EFFORT — passed as `--max-budget-usd`
-# (USD). FORMAT_REPAIR_BUDGET_KEY is the output-format repair session (haiku). A role
-# missing here gets no session (fail-closed: no default budget).
+# I13 session limits (human decision, P3-0): per role KIND — the role name without the "/phase" suffix — passed as
+# `--max-budget-usd` (USD). 1.2.0 R2: a role's cap is its profile's `session_budget_usd` (roles.session_budget_table);
+# here only the sessions of no role. FORMAT_REPAIR_BUDGET_KEY is the output-format repair session (haiku). A key
+# missing from roles.session_budget_table gets no session (fail-closed: no default budget).
 FORMAT_REPAIR_BUDGET_KEY = "format-repair"
 # P4: the paid boundary canary (`engine.py canary`) — one cap per canary session (a batch of
 # probes, haiku), and the deliberately tiny cap of the budget-end shape probe (it must hit
 # the cap after its first turn so the CLI's budget-end result is recorded).
 CANARY_BUDGET_KEY = "canary"
 CANARY_BUDGET_PROBE_KEY = "canary-budget-probe"
-SESSION_MAX_BUDGET_USD = {
-    "developer": 15.0,
-    "requirements-engineer": 8.0,
-    "tech-lead": 8.0,
-    "tester": 8.0,
-    "auditor": 8.0,
-    "qa": 8.0,
-    "designer": 8.0,
-    "leader": 6.0,                     # stage 2 D10 — provisional, below the judge cap (short session)
+OTHER_SESSION_BUDGET_USD = {
     FORMAT_REPAIR_BUDGET_KEY: 1.0,
     CANARY_BUDGET_KEY: 1.5,
     CANARY_BUDGET_PROBE_KEY: 0.0005,   # measured: haiku costs ~$0.00015 a turn (P4)
 }
-# Stage 3 (E17): budgets of the conditional specialists (provisional). Separate so that stages
-# 1–2 still have no session for them (a risk gate stays rule-unfillable there).
-STAGE3_SESSION_MAX_BUDGET_USD = dict(SESSION_MAX_BUDGET_USD, **{
-    "product-owner": 8.0,
-    "security": 8.0,
-    "dba": 8.0,
-    "i18n": 8.0,
-    "performance": 8.0,
-    "infra": 8.0,
+STAGE3_OTHER_SESSION_BUDGET_USD = dict(OTHER_SESSION_BUDGET_USD, **{
     TRIAGE_OPINION_BUDGET_KEY: 1.0,    # 1.2.0 TR3: one opinion seat of the triage meeting (triage.md §2.5)
 })
 
 
-def session_budget_table(stage):
-    """The `--max-budget-usd` table (role kind → USD) of an engine stage."""
+def other_session_budget_table(stage):
+    """The `--max-budget-usd` caps of the sessions of no role (format repair, canary, triage opinion) in a stage."""
     codes.check_stage(stage)
-    return SESSION_MAX_BUDGET_USD if stage < 3 else STAGE3_SESSION_MAX_BUDGET_USD
+    return OTHER_SESSION_BUDGET_USD if stage < 3 else STAGE3_OTHER_SESSION_BUDGET_USD
 
 
 CANARY_TOTAL_MAX_USD = 5.0          # `engine.py canary` stops before a session that could pass this
+SESSION_PROVIDER = "anthropic"
+"""1.2.0 M3: facts.session.provider — who served the session. Every session is the `claude` CLI today; the
+field is the connection point for another provider (a local LLM) and lets a replay / the metrics tell them apart."""
 SESSION_WALL_CLOCK_S = {}          # role key → int
 SESSION_NO_OUTPUT_S = None         # N minutes without a stream-json event, in seconds
 
@@ -434,7 +424,7 @@ EPIC_STACK_MAX_DEPTH = 3                    # 1.1.0 E2: PRs in one stack of an e
 EPIC_HASH_LEN = 12                          # 1.1.0 E2: epicgraph.children_hash
 EPIC_SUPPLEMENTS_MAX = 5                    # 1.1.0 E5 (Q2): supplement children one integration gap makes at most
 EPIC_INTEGRATION_MAX_USD = 10.0             # 1.1.0 E5: spent before a session of the integration check (epic.md §4.7: $1–3)
-EPIC_INTEGRATION_MODEL_EFFORT = ("sonnet", "high")   # 1.1.0 E5: the tech-lead review; the verdict is MODEL_EFFORT["leader"]
+EPIC_INTEGRATION_MODEL_EFFORT = ("sonnet", "high")   # 1.1.0 E5: the tech-lead review; the verdict is the leader profile's
 EPIC_FILE = "epic.json"                     # 1.1.0 E4: records/<o>/<r>/<parent>/ — the epic supervisor's record
 EPIC_LOG_FILE = "epic-log.jsonl"            # 1.1.0 E4: its log (schema epic-log-line; log.jsonl is the driver's)
 DONE_LABEL_NAME = "done"                    # readiness T1 R4-12: LABEL_PREFIX + name = finished by an earlier run
@@ -453,3 +443,18 @@ MUTATION_LOG_LINES = 40                     # last lines of a mutation's run log
 # LEADER_INPUT_TEXT_MAX one log_tail had before.
 MUTATION_EXCERPT_MAX = 3000
 MUTATION_LEADER_TAIL_MAX = 1000
+
+
+def followup_source(key):
+    """1.2.0 TS1: the source of follow-up key `key` — `D3`, `O1`, `deferred`, `split` — or None when it is not one."""
+    if not isinstance(key, str) or not re.fullmatch(FOLLOWUP_KEY_PATTERN, key):
+        return None
+    return key.split(":", 1)[0]
+
+
+def leader_followup(key):
+    """1.2.0 TS1: True when `key` is the follow-up of a leader's disposition — its first letter is a
+    FOLLOWUP_LEADER_SOURCES one (D… / O…), what the `followups` cap counts; the engine's own sources (lower case,
+    FOLLOWUP_ENGINE_SOURCES) and a non-string are False. Only the first letter is read (the counts read state rows as
+    they are)."""
+    return isinstance(key, str) and key[:1] in FOLLOWUP_LEADER_SOURCES

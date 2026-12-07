@@ -607,8 +607,9 @@ class _Run:
         lines += [self.roles_line(d)] if d["roles_missing"] else []
         lines += self.question_lines(qs, answers)
         feats = featuresmod.state(d["config"])
-        lines.append(f"features: {featuresmod.describe(feats)} — a repository turns one on in "
-                     f"{defaults.ENGINE_SETTINGS} `features` after the draft is written")
+        lines.append(f"features: {featuresmod.describe(feats)} — a repository turns one on or "
+                     f"off in {defaults.ENGINE_SETTINGS} `features` after the draft is written (a switch it does not "
+                     "name takes its default)")
         lines.append(f"open questions: {len(todo)} — report: {self.path(REPORT)}")
         self.emit({"sha": d["sha"], "config": d["config"], "templates": sorted(d["templates"]), "unusable": d["unusable"],
                    "warnings": d["warnings"], "roles_missing": d["roles_missing"], "report": self.path(REPORT),

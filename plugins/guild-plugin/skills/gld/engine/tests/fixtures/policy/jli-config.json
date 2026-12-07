@@ -1,0 +1,104 @@
+{
+ "format": 1,
+ "commands": {
+  "test": {
+   "cmd": "pnpm test"
+  }
+ },
+ "path_rules": [
+  {
+   "kind": "verification",
+   "category": "test",
+   "globs": [
+    "**/__tests__/**",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/e2e/**"
+   ]
+  },
+  {
+   "kind": "verification",
+   "category": "ci",
+   "globs": [
+    ".github/workflows/**"
+   ]
+  },
+  {
+   "kind": "verification",
+   "category": "runner",
+   "globs": [
+    "package.json",
+    "**/package.json",
+    "pnpm-workspace.yaml",
+    "turbo.json",
+    "tsconfig.base.json",
+    ".nvmrc"
+   ]
+  },
+  {
+   "kind": "verification",
+   "category": "runner",
+   "globs": [
+    "**/vitest.config.ts",
+    "apps/visa-home/playwright.config.ts"
+   ]
+  },
+  {
+   "kind": "verification",
+   "category": "golden",
+   "globs": [
+    "apps/visa-home/e2e/fixtures/*-baseline.json"
+   ]
+  },
+  {
+   "kind": "test-code",
+   "globs": [
+    "**/*.spec.ts",
+    "**/*.test.js",
+    "**/*.test.mjs",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/__tests__/**/*.js",
+    "**/__tests__/**/*.ts",
+    "**/__tests__/**/*.tsx",
+    "**/e2e/**/*.ts"
+   ]
+  },
+  {
+   "kind": "safety-net",
+   "globs": [
+    "apps/*/src/**/*.safety-net.test.ts",
+    "apps/*/src/**/*.safety-net.test.tsx",
+    "packages/*/src/**/*.safety-net.test.ts",
+    "packages/*/src/**/*.safety-net.test.tsx",
+    "infra/*/src/**/*.safety-net.test.ts"
+   ]
+  },
+  {
+   "kind": "risk",
+   "area": "security",
+   "gate": "security-review",
+   "globs": [
+    "apps/field-editor/src/components/LoginScreen.tsx",
+    "apps/field-editor/src/hooks/useAuth.ts",
+    "apps/field-editor/src/App.tsx",
+    "infra/gas/src/**",
+    "infra/gas/appsscript.json",
+    "apps/visa-home/src/utils/form-submit/**"
+   ]
+  },
+  {
+   "kind": "irreversible",
+   "category": "human-executed",
+   "globs": [
+    "infra/gas/src/**",
+    "infra/gas/appsscript.json",
+    "package.json",
+    "apps/field-editor/package.json",
+    "apps/form-filler/package.json",
+    "apps/visa-home/package.json",
+    "apps/visa-home/scripts/check-dist-endpoint.mjs"
+   ]
+  }
+ ]
+}

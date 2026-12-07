@@ -18,6 +18,10 @@ from tests.helpers.gitrepo import GitRepo
 from tests.test_initconfig import World
 
 BASE = {"format": 1, "commands": {"test": {"cmd": "make test"}}}
+# 1.2.0 K1 (v120/k1-switch-table.md "K1 — 1.2.0 기본값"): the switches on by default, in KNOWN order; every other is off
+K1_ON = ("disclosure", "slim-review-diff", "allow-test-change", "allow-foreign-file", "risk-to-leader", "role-text-v2",
+         "leader-limits", "delta-review")
+K1_ALL_OFF = dict(BASE, features=dict.fromkeys(K1_ON, False))      # a repository that turned every one of them off
 
 
 def built(on=True):
@@ -45,6 +49,181 @@ class Table(unittest.TestCase):
                          "triage are switched off for this repository (features.triage in .claude/guild/config.json)")
         self.assertEqual(features.state(None)["known"]["triage"],
                          {"on": False, "source": "default", "built": True, "enabled": False})
+
+    def test_disclosure_is_on_by_default_and_in_this_version(self):
+        """1.2.0 D2 (plan-1-2 §2): every behaviour change of ② is behind the disclosure switch — 1.2.0 K1: on by
+        default; a repository that wrote false keeps it off."""
+        self.assertEqual((features.KNOWN["disclosure"]["default"], features.KNOWN["disclosure"]["built"]),
+                         (True, True))
+        self.assertIs(features.enabled(None, "disclosure"), True)
+        self.assertIs(features.enabled(BASE, "disclosure"), True)
+        self.assertIs(features.enabled(dict(BASE, features={"disclosure": False}), "disclosure"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"disclosure": True}), "disclosure"), True)
+        self.assertEqual(features.off_reason(dict(BASE, features={"disclosure": False}), "disclosure"),
+                         "disclosure are switched off for this repository (features.disclosure in "
+                         ".claude/guild/config.json)")
+
+    def test_slim_review_diff_is_on_by_default_and_in_this_version(self):
+        """1.2.0 D6s (d6-design §7): the review roles' review.diff without this Issue's docs/specs/<N>/ — 1.2.0 K1: on
+        by default, off when the repository says so."""
+        self.assertEqual((features.KNOWN["slim-review-diff"]["default"], features.KNOWN["slim-review-diff"]["built"]),
+                         (True, True))
+        self.assertIs(features.enabled(None, "slim-review-diff"), True)
+        self.assertIs(features.enabled(dict(BASE, features={"slim-review-diff": True}), "slim-review-diff"), True)
+        self.assertIs(features.enabled(dict(BASE, features={"slim-review-diff": False}), "slim-review-diff"), False)
+
+    def test_the_k1_defaults(self):
+        """1.2.0 K1: exactly the eight switches of the K1 table are on by default, and each is in effect with no
+        settings (what it requires is on by default too — K1's condition ⓓ); every one of them is off again when the
+        repository writes false, and none of the rest is on by default."""
+        self.assertEqual(tuple(n for n, spec in features.KNOWN.items() if spec["default"]), K1_ON)
+        st = features.state(None)
+        for name in features.KNOWN:
+            with self.subTest(name=name):
+                self.assertIs(features.enabled(None, name), name in K1_ON)
+                self.assertEqual(st["known"][name]["on"], name in K1_ON)
+                self.assertEqual(st["known"][name]["source"], "default")
+                if name in K1_ON:
+                    self.assertLessEqual(set(features.KNOWN[name].get("requires", ())), set(K1_ON))
+                    self.assertIsNone(features.off_reason(None, name))
+                    self.assertIs(features.enabled(dict(BASE, features={name: False}), name), False)
+                    self.assertIs(features.enabled(K1_ALL_OFF, name), False)
+        off = features.state(K1_ALL_OFF)
+        self.assertFalse(features.is_default(off))
+        self.assertEqual([n for n, s in off["known"].items() if s["on"]], [])
+        self.assertEqual([n for n, s in off["known"].items() if s["source"] == "repository"], list(K1_ON))
+
+    RULES = ("allow-test-change", "allow-config-change", "allow-foreign-file", "risk-to-leader")
+
+    FOUR_FIVE = ("role-text-v2", "code-mode", "work-notes", "methods", "leader-limits", "stage-select", "delta-review")
+
+    def test_the_seven_switches_of_four_and_five(self):
+        """1.2.0 W0 (plan-4-5 §2): the seven ④⑤ switches are in the table, after the ③ ones — 1.2.0 K1: role-text-v2,
+        leader-limits and delta-review on by default, the rest off; role-text-v2 needs disclosure, stage-select (1.2.0
+        FR1) role-text-v2 and so disclosure. One not built yet is never enabled, whatever the settings say."""
+        self.assertEqual(list(features.KNOWN)[8:], list(self.FOUR_FIVE))
+        needs = {"role-text-v2": ("disclosure",), "stage-select": ("disclosure", "role-text-v2")}
+        for name in self.FOUR_FIVE:
+            with self.subTest(name=name):
+                spec = features.KNOWN[name]
+                self.assertIs(spec["default"], name in K1_ON)
+                self.assertEqual(spec.get("requires"), needs.get(name))
+                on = dict(BASE, features={name: True, "disclosure": True, "role-text-v2": True})
+                self.assertIs(features.enabled(on, name), spec["built"])
+                if not spec["built"]:
+                    self.assertIn("not supported yet", features.off_reason(on, name))
+
+    def test_the_four_rule_switches_need_disclosure(self):
+        """1.2.0 A2 (plan-e-3 §2.1): the four ③ switches, in this version, and in effect only with `disclosure` on —
+        on without it (1.2.0 K1: disclosure is on by default, so the repository wrote it false): not enabled, the
+        status line says so, the settings are not refused. 1.2.0 K1: on by default but allow-config-change."""
+        self.assertEqual(list(features.KNOWN)[4:8], list(self.RULES))
+        for name in self.RULES:
+            with self.subTest(name=name):
+                spec, default = features.KNOWN[name], name in K1_ON
+                self.assertEqual((spec["default"], spec["built"], spec["requires"]), (default, True, ("disclosure",)))
+                self.assertIs(features.enabled(None, name), default)
+                alone = dict(BASE, features={name: True, "disclosure": False})
+                both = dict(BASE, features={name: True, "disclosure": True})
+                self.assertIs(features.enabled(alone, name), False)
+                self.assertIs(features.enabled(dict(BASE, features={name: True}), name), True, "disclosure by default")
+                self.assertIs(features.enabled(both, name), True)
+                self.assertIs(features.enabled(dict(BASE, features={name: False, "disclosure": True}), name), False)
+                self.assertIs(features.enabled(dict(BASE, features={name: False}), name), False)
+                self.assertIs(repoconfig.RepoConfig(alone).feature(name), False, "accepted, not in effect")
+                self.assertIs(repoconfig.RepoConfig(both).feature(name), True)
+                self.assertEqual(features.state(alone)["known"][name], {"on": True, "source": "repository", "built": True,
+                                                                        "enabled": False, "requires": ["disclosure"]})
+                self.assertEqual(features.state(both)["known"][name]["enabled"], True)
+                self.assertEqual(features.state(None)["known"][name], {"on": default, "source": "default",
+                                                                       "built": True, "enabled": default,
+                                                                       "requires": ["disclosure"]})
+                self.assertEqual(features.off_reason(alone, name),
+                                 f"{name} has no effect without disclosure (features.{name} is on, features.disclosure "
+                                 "is off in .claude/guild/config.json)")
+                if default:
+                    self.assertIsNone(features.off_reason(BASE, name))
+                    self.assertEqual(features.off_reason(dict(BASE, features={"disclosure": False}), name),
+                                     f"{name} has no effect without disclosure (features.{name} is on, "
+                                     "features.disclosure is off in .claude/guild/config.json)")
+                else:
+                    self.assertEqual(features.off_reason(BASE, name), f"{name} are switched off for this repository "
+                                     f"(features.{name} in .claude/guild/config.json)")
+                self.assertEqual(features.off_reason(dict(BASE, features={name: False}), name),
+                                 f"{name} are switched off for this repository (features.{name} in "
+                                 ".claude/guild/config.json)")
+                self.assertIsNone(features.off_reason(both, name))
+        self.assertNotIn("requires", features.state(None)["known"]["disclosure"], "the switches of before keep their keys")
+
+    def test_every_requires_is_known_and_lists_what_it_requires(self):
+        """1.2.0 FR1: a requires is a tuple of known switches other than itself, and it names what each of them
+        requires too — the list alone is what a repository turns on with the switch (K1's condition ⓓ reads it)."""
+        for name, spec in features.KNOWN.items():
+            need = spec.get("requires", ())
+            with self.subTest(name=name):
+                self.assertIsInstance(need, tuple)
+                self.assertNotIn(name, need)
+                self.assertLessEqual(set(need), set(features.KNOWN))
+                for n in need:
+                    self.assertLessEqual(set(features.KNOWN[n].get("requires", ())), set(need), n)
+                every = dict(BASE, features=dict.fromkeys((name,) + need, True))
+                self.assertIs(features.enabled(every, name), spec["built"])
+                for n in need:
+                    self.assertIs(features.enabled(dict(BASE, features=dict(every["features"], **{n: False})), name),
+                                  False, f"without {n}")
+
+    def test_stage_select_needs_role_text_v2_and_disclosure(self):
+        """1.2.0 FR1 (K1 mismatch 4): stage-select's analysis sentences are only in the v2 texts and design-format
+        needs both — on without role-text-v2 (or without disclosure, which role-text-v2 needs) it is not in effect;
+        the reason and the status line name the switches that are off."""
+        sel = "stage-select"
+        for feats, off in (({sel: True, "disclosure": False, "role-text-v2": False}, ["disclosure", "role-text-v2"]),
+                           ({sel: True, "disclosure": True, "role-text-v2": False}, ["role-text-v2"]),
+                           ({sel: True, "role-text-v2": True, "disclosure": False}, ["disclosure"]),
+                           ({sel: True, "role-text-v2": False}, ["role-text-v2"])):   # 1.2.0 K1: both on by default
+            cfg = dict(BASE, features=feats)
+            with self.subTest(features=feats):
+                self.assertIs(features.enabled(cfg, sel), False)
+                self.assertIs(repoconfig.RepoConfig(cfg).feature(sel), False, "accepted, not in effect")
+                self.assertEqual(features.state(cfg)["known"][sel], {
+                    "on": True, "source": "repository", "built": True, "enabled": False,
+                    "requires": ["disclosure", "role-text-v2"]})
+                self.assertEqual(features.off_reason(cfg, sel),
+                                 f"stage-select has no effect without {' and '.join(off)} (features.stage-select is "
+                                 f"on, {', '.join('features.' + n for n in off)} {'is' if len(off) == 1 else 'are'} "
+                                 "off in .claude/guild/config.json)")
+                self.assertIn(f"stage-select on (repository; needs {' and '.join(off)} on — no effect)",
+                              features.describe(features.state(cfg)))
+        every = dict(BASE, features={sel: True, "disclosure": True, "role-text-v2": True})
+        self.assertIs(features.enabled(every, sel), True)
+        self.assertIs(features.enabled(dict(BASE, features={sel: True}), sel), True, "1.2.0 K1: what it needs is on")
+        self.assertIsNone(features.off_reason(every, sel))
+        self.assertIn("stage-select on (repository),", features.describe(features.state(every)))
+
+    def test_the_status_line_warns_of_a_rule_switch_without_disclosure(self):
+        line = features.describe(features.state({"features": {"allow-test-change": True, "risk-to-leader": True,
+                                                              "disclosure": False}}))
+        self.assertIn("disclosure off (repository)", line)
+        self.assertIn("allow-test-change on (repository; needs disclosure on — no effect)", line)
+        self.assertIn("risk-to-leader on (repository; needs disclosure on — no effect)", line)
+        self.assertIn("allow-config-change off (default),", line)
+        line = features.describe(features.state({"features": {"allow-test-change": True, "disclosure": True}}))
+        self.assertIn("disclosure on (repository)", line)
+        self.assertIn("allow-test-change on (repository),", line)
+        self.assertNotIn("no effect", line)
+        line = features.describe(features.state({"features": {"disclosure": False}}))      # 1.2.0 K1: on by default
+        for name in ("allow-test-change", "allow-foreign-file", "risk-to-leader", "role-text-v2"):
+            self.assertIn(f"{name} on (default; needs disclosure on — no effect)", line)
+        self.assertIn("allow-config-change off (default),", line)
+        self.assertIn("stage-select off (default),", line)
+
+    def test_every_known_name_fits_the_settings_schema(self):
+        """A name the schema refuses could never be switched on (the settings would be refused whole)."""
+        for name in features.KNOWN:
+            with self.subTest(name=name):
+                need = features.KNOWN[name].get("requires", ())                 # 1.2.0 A2: with what it needs
+                self.assertIs(repoconfig.RepoConfig(dict(BASE, features=dict({name: True}, **dict.fromkeys(need, True)))
+                                                    ).feature(name), features.KNOWN[name]["built"])   # 1.2.0 W0
 
     def test_absent_settings_mean_every_default(self):
         for cfg in (None, {}, BASE, dict(BASE, features={})):
@@ -85,20 +264,21 @@ class Table(unittest.TestCase):
         st = features.state(cfg)
         self.assertEqual(st["unknown"], ["epcis", "triag"])
         self.assertIs(features.enabled(cfg, "epics"), False)
-        self.assertEqual(features.describe(st),
-                         "epics off (default), triage off (default); unknown: epcis, triag (ignored)")
+        self.assertEqual(features.describe(st), "epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default); "
+                         "unknown: epcis, triag (ignored)")
         with built(False):
-            self.assertEqual(features.describe(st), "epics off (default), triage off (default); unknown: epcis, triag "
-                             "(ignored)", "a state keeps what it was made with")
+            self.assertEqual(features.describe(st), "epics off (default), triage off (default), disclosure on "
+                             "(default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default); unknown: epcis, triag (ignored)", "a state keeps what it was made with")
             self.assertEqual(features.describe(features.state(cfg)), "epics off (default; not in this version), "
-                             "triage off (default); unknown: epcis, triag (ignored)")
+                             "triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default); unknown: epcis, triag (ignored)")
 
     def test_describe_and_text(self):
-        self.assertEqual(features.describe(features.state(None)), "epics off (default), triage off (default)")
+        self.assertEqual(features.describe(features.state(None)),
+                         "epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default)")
         self.assertEqual(features.describe(features.state({"features": {"epics": True}})),
-                         "epics on (repository), triage off (default)")
+                         "epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default)")
         self.assertEqual(features.describe(features.state({"features": {"triage": True}})),
-                         "epics off (default), triage on (repository)")
+                         "epics off (default), triage on (repository), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default)")
         self.assertIsNone(features.from_text("not json"))
         self.assertIsNone(features.from_text("[1]"))
         self.assertEqual(features.from_text(json.dumps(dict(BASE, features={"epics": True})))["known"]["epics"]["on"],
@@ -249,7 +429,7 @@ class StatusLine(unittest.TestCase):
         rep = {"repo": "acme/app", "issue": 42, "running": False, "rc": None, "lock": None, "notices": [],
                "state": None, "last_events": [], "records": "/r", "engine_log": "/r/engine.log",
                "features": features.state({"features": {"epics": True}})}
-        self.assertIn("- features: epics on (repository), triage off (default)\n", cli._format_status(rep) + "\n")
+        self.assertIn("- features: epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default)\n", cli._format_status(rep) + "\n")
         rep["features"] = features.state(None)
         self.assertNotIn("features", cli._format_status(rep))
 
@@ -260,10 +440,10 @@ class InitShows(World):
         self.assertEqual(d["features"]["known"]["epics"], {"on": False, "source": "default", "built": True,
                                                            "enabled": False})
         text = self.init("doctor", json_out=False)
-        self.assertIn("    features: epics off (default), triage off (default)\n", text)
+        self.assertIn("    features: epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default)\n", text)
         p = self.init("propose")
         self.assertTrue(features.is_default(p["features"]))
-        self.assertIn("features: epics off (default), triage off (default) —", self.init("propose", json_out=False))
+        self.assertIn("features: epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default) —", self.init("propose", json_out=False))
 
     def test_doctor_reads_the_committed_switches(self):
         self.repo.write(repoconfig.CONFIG_PATH, json.dumps(dict(BASE, features={"epics": True, "x": False})) + "\n")

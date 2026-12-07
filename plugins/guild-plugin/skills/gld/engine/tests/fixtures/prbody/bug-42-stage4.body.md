@@ -209,6 +209,25 @@ G = 이번 실행에서 역할이 찾은 범위 밖 발견 (Guild 발견 번호 
 </details>
 
 <details>
+<summary>모델·effort — 세션 9개 · 기본 아님 0개</summary>
+
+엔진이 기록한 사실(facts)로 만든 표입니다. 상향은 되돌아옴 횟수 규칙(effort 2회·model 3회부터 한 단)이고, 「—」은 올리지 않는 세션(리더 등)입니다.
+
+| 단계 | 시도 | 모델 | effort | 상향 | 이유 |
+|---|---|---|---|---|---|
+| `analyze` | 1 | — | — | — | 기본 |
+| `test-cases` | 1 | — | — | — | 기본 |
+| `design` | 1 | — | — | — | 기본 |
+| `reproduce` | 1 | — | — | — | 기본 |
+| `implement` | 1 | — | — | — | 기본 |
+| `review-design` | 1 | — | — | — | 기본 |
+| `review-tests` | 1 | — | — | — | 기본 |
+| `review-audit` | 1 | — | — | — | 기본 |
+| `qa` | 1 | — | — | — | 기본 |
+
+</details>
+
+<details>
 <summary>엔진 기록 — 측정용 사실 경고 1건</summary>
 
 **측정용 사실 경고**: 1건

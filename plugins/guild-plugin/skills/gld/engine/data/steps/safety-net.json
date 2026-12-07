@@ -1,0 +1,88 @@
+{
+  "format": 1,
+  "id": "safety-net",
+  "generated_from": [
+    "data/templates/refactor-net.json",
+    "data/templates/safety-net.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "developer",
+  "tools": [
+    "Bash",
+    "Read",
+    "Edit",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/safety-net.md",
+      "stages": [
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/stage4/safety-net.md",
+      "stages": [
+        4
+      ]
+    }
+  ],
+  "writes": [
+    {
+      "path": "{path:safety-net}"
+    }
+  ],
+  "on_fail": {
+    "back_to": "safety-net",
+    "max": 2
+  },
+  "templates": {
+    "refactor-net": {
+      "at": 4,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "in:failure-summary.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "safety-net": {
+      "at": 3,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:failure-summary.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        },
+        {
+          "path": "in:pr-review.md"
+        },
+        {
+          "path": "in:blocking-discoveries.md"
+        }
+      ]
+    }
+  }
+}

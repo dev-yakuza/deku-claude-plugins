@@ -93,13 +93,21 @@
         "kind": {
           "enum": [
             "missing-input",
+            "missing-input-file",
             "ambiguous",
+            "rule-conflict",
+            "tool-missing",
+            "out-of-scope",
             "env",
             "other"
           ]
         },
         "note": {
           "type": "string"
+        },
+        "category": {
+          "type": "string",
+          "description": "1.2.0 R9: with kind `other`, a short name of the cause (role-text-v2 asks for it) — kept as the role wrote it for the leader and the stop metrics."
         }
       }
     },
@@ -241,6 +249,92 @@
     "note": {
       "type": "string",
       "description": "Free text for humans and evolve. The engine never branches on it."
+    },
+    "exceptions": {
+      "type": "array",
+      "description": "What this branch changes that departs from a rule or from the design, declared here instead of explained in a code comment or a document: one entry per exception. The engine compares the list with the branch's real change. Declaring allows nothing the rules forbid. Leave it out (or empty) when there is none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "what",
+          "why",
+          "evidence",
+          "paths"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "fix-without-repro",
+              "test-deleted",
+              "assertion-decrease",
+              "skip-added",
+              "test-modified",
+              "golden-change",
+              "ci-change",
+              "config-change",
+              "config-loosening",
+              "verification-change",
+              "other-role-file",
+              "rule-doc",
+              "exception-comment",
+              "high-risk",
+              "irreversible",
+              "soft-cost-cap",
+              "design-deviation",
+              "other"
+            ],
+            "description": "The closest kind. design-deviation = an implementation that differs from the design; other = none fits."
+          },
+          "what": {
+            "type": "string",
+            "description": "What you changed."
+          },
+          "why": {
+            "type": "string",
+            "description": "Why the rule or the design does not hold here."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What shows it is right: a test, an AC, a command's output, a line of the Issue or the design."
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The files (repository-relative); empty when it is not a file."
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "description": "1.2.0 R5 (features.work-notes; results.result_schema leaves the property out when the switch is off): facts this session established that a later session of the Issue would otherwise find again by reading, each with where it can be seen. The engine checks every evidence at the branch's HEAD when the session ends (worknotes.check) and gives the kept notes to the later sessions (in/notes.md). At most 20 are read.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fact",
+          "cue",
+          "evidence"
+        ],
+        "properties": {
+          "fact": {
+            "type": "string",
+            "description": "One sentence: what you saw."
+          },
+          "cue": {
+            "type": "string",
+            "description": "When it matters: the question it answers, the step or the acceptance criterion that needs it."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "`path:line` or `path:start-end` of a file in this branch (repository-relative) where the fact can be seen."
+          }
+        }
+      }
     }
   }
 }

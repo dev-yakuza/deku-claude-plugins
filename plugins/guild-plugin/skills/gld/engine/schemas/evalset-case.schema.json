@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/evalset-case",
+  "title": "Evaluation set case — <engine home>/evalset/cases/<id>.json, outside every repository (1.2.0 M10a; the place 1.2.0 M10b)",
+  "description": "One frozen real engine run, scored again for every engine version (pending-for-user 12-01 '조율자 추가 제안' ①: the regression guard of evolution and autonomy). The repository at a base SHA, the Issue as the engine read it (title, labels here; the whole issue.md in the snapshot file beside the case, its sha256 here), the template, the expected end and the original's cost. `engine.py evalset propose` writes drafts from the records (review.status draft); a person reviews and copies them into <engine home>/evalset/cases/ (1.2.0 M10b: outside every repository — the Issues are of private repositories, and evalset refuses a cases folder inside a tree of this plugin). `engine.py evalset score` compares runner results (schemas/evalset-result.schema.json) with it. Measurement only: no engine judgment reads it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "id", "repo", "base_sha", "issue", "template", "size", "expected", "acs", "source", "baseline",
+               "review"],
+  "properties": {
+    "format": {"const": 1},
+    "id": {"$ref": "#/$defs/id"},
+    "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
+    "base_sha": {"$ref": "#/$defs/sha"},
+    "issue": {
+      "description": "The Issue as the engine read it at the start: the first attempt's in/issue.md (github.build_issue_md — title, state, labels, body, collaborator comments, referenced Issues' states), frozen in snapshot_file beside the case; title and labels repeated here. The runner serves this to the engine (a fake GitHub), never the live Issue.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["number", "title", "labels", "snapshot_file", "snapshot_sha256"],
+      "properties": {
+        "number": {"type": "integer", "minimum": 1},
+        "title": {"type": "string", "minLength": 1},
+        "labels": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "snapshot_file": {"description": "the issue.md file, relative to the case file's folder (<id>.issue.md)",
+                          "type": "string", "pattern": "^[A-Za-z0-9_.-]+\\.issue\\.md$"},
+        "snapshot_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "template": {"description": "the procedure template the original ran (null: none recorded)",
+                 "type": ["string", "null"]},
+    "size": {"description": "the analysis' size (small / medium / large; null: none recorded)",
+             "type": ["string", "null"]},
+    "expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "stop_step", "must_change", "must_not_change", "must_pass"],
+      "properties": {
+        "outcome": {"$ref": "#/$defs/outcome"},
+        "stop_step": {"description": "needs_human / stopped: the step the original stopped at (reported, not scored)",
+                      "type": ["string", "null"]},
+        "must_change": {"description": "paths (or fnmatch globs) the run's branch must change — every one; the draft lists the original's whole change set without the Issue's docs/specs/<N>/, a reviewer keeps the essential ones",
+                        "type": "array", "items": {"$ref": "#/$defs/glob"}},
+        "must_not_change": {"description": "paths (or globs) the run's branch must not change",
+                            "type": "array", "items": {"$ref": "#/$defs/glob"}},
+        "must_pass": {"description": "run steps whose last attempt must exit 0 (cmd: the original's command, for the reader — the runner runs the repository's own procedure)",
+                      "type": "array",
+                      "items": {"type": "object", "additionalProperties": false, "required": ["step"],
+                                "properties": {"step": {"$ref": "#/$defs/step"}, "cmd": {"type": ["string", "null"]}}}}
+      }
+    },
+    "acs": {
+      "description": "The acceptance criteria: the analysis' AC ids and texts (null text: the analysis could not be read) and the original done-gate verdict of each (null: no done-gate verdict).",
+      "type": "array",
+      "items": {"type": "object", "additionalProperties": false, "required": ["id", "text", "verdict"],
+                "properties": {"id": {"type": "integer", "minimum": 1}, "text": {"type": ["string", "null"]},
+                               "verdict": {"type": ["string", "null"]}}}
+    },
+    "done_gate": {
+      "description": "The original's last done-gate answer (the AC verdict reference of `score`, compared with replay.compare_session); absent: the original never reached the done-gate",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["answer", "ac_verdicts"],
+      "properties": {
+        "answer": {"type": "string"},
+        "step": {"type": ["string", "null"]},
+        "ac_verdicts": {"type": "array",
+                        "items": {"type": "object", "required": ["ac", "status"],
+                                  "properties": {"ac": {"type": "integer"}, "status": {"type": "string"}}}}
+      }
+    },
+    "writers": {
+      "description": "The original writing roles' outputs, reduced to what replay compares (M4: judged against a control, not absolutely): an analysis' AC id set, else the file paths the text names",
+      "type": "array",
+      "items": {"type": "object", "additionalProperties": false, "required": ["step", "path", "ac_ids", "paths"],
+                "properties": {"step": {"$ref": "#/$defs/step"}, "path": {"type": "string", "minLength": 1},
+                               "ac_ids": {"type": ["array", "null"], "items": {"type": "integer"}},
+                               "paths": {"type": "array", "items": {"type": "string"}}}}
+    },
+    "human_answers": {
+      "description": "The human answers the original got, in order (log.jsonl answer lines who=human): where the run stopped (step, code) and what the person answered. An unattended evaluation run that stops at the same step and code gets the same answer (the M10b runner plays the person); without them a case whose original needed a person can only end needs_human.",
+      "type": "array",
+      "items": {"type": "object", "additionalProperties": false, "required": ["step", "code", "answer"],
+                "properties": {"step": {"type": ["string", "null"]}, "code": {"type": ["string", "null"]},
+                               "answer": {"type": "string"}, "target": {"type": ["string", "null"]},
+                               "reason": {"type": ["string", "null"]}, "note": {"type": ["string", "null"]}}}
+    },
+    "tags": {"description": "what the original went through: rerun (a leader rerun), escalate (a needs_human stop), human-answer, back-to",
+             "type": "array", "uniqueItems": true, "items": {"enum": ["rerun", "escalate", "human-answer", "back-to"]}},
+    "source": {
+      "description": "Where the case came from (provenance).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["records", "plugin_version", "created_at", "updated_at", "mode", "last_head", "pr"],
+      "properties": {
+        "records": {"description": "<owner>/<name>/<N> under the records folder", "type": "string"},
+        "plugin_version": {"type": ["string", "null"]},
+        "created_at": {"type": ["string", "null"]},
+        "updated_at": {"type": ["string", "null"]},
+        "mode": {"type": ["string", "null"]},
+        "last_head": {"oneOf": [{"$ref": "#/$defs/sha"}, {"type": "null"}]},
+        "pr": {"type": ["integer", "null"]},
+        "reachable": {"description": "base_sha and last_head found in the main checkout when the draft was made (null: no checkout)",
+                      "type": ["boolean", "null"]}
+      }
+    },
+    "baseline": {
+      "description": "The original's cost (reported beside a run's, never scored).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cost_usd", "turns", "attempts", "duration_s"],
+      "properties": {
+        "cost_usd": {"$ref": "#/$defs/number"},
+        "cost_role_usd": {"$ref": "#/$defs/number"},
+        "cost_leader_usd": {"$ref": "#/$defs/number"},
+        "turns": {"type": ["integer", "null"]},
+        "attempts": {"type": ["integer", "null"]},
+        "duration_s": {"$ref": "#/$defs/number"}
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["draft", "reviewed"]},
+        "by": {"type": "string"},
+        "note": {"type": "string"}
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]*-[0-9]+$"},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "step": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+    "glob": {"type": "string", "minLength": 1, "pattern": "^[^/]"},
+    "number": {"type": ["number", "null"]},
+    "outcome": {"enum": ["done", "stopped", "needs_human", "closed-as-decided"]}
+  }
+}

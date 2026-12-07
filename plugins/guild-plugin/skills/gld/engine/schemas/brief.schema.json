@@ -28,13 +28,24 @@
           "required": ["situation", "schema", "allowed_answers", "format_retry"],
           "description": "Stage 2: a leader call (plan-gate / done-gate check attempt, or kind leader).",
           "properties": {
-            "situation": {"enum": ["plan-gate", "blocked", "output-format-twice", "session-limit", "on-fail-exceeded", "soft-budget", "new-collaborator-comment", "done-gate", "step-add-limit", "step-removal-request", "pr-review"]},
+            "situation": {"enum": ["plan-gate", "blocked", "output-format-twice", "session-limit", "on-fail-exceeded", "soft-budget", "new-collaborator-comment", "done-gate", "step-add-limit", "step-removal-request", "pr-review", "limit-reached"]},
             "schema": {"enum": ["leader-answer", "leader-answer-done-gate", "leader-answer-done-gate-s3", "leader-answer-new-comment", "leader-answer-plan-gate", "leader-answer-plan-gate-s3", "leader-answer-pr-review", "leader-answer-s3", "leader-answer-step-removal"]},
-            "allowed_answers": {"type": "array", "minItems": 1, "items": {"enum": ["plan", "close-as-decided", "escalate", "rerun", "replan", "continue", "approve", "skip"]}},
+            "allowed_answers": {"type": "array", "minItems": 1, "items": {"enum": ["plan", "close-as-decided", "escalate", "rerun", "replan", "continue", "approve", "skip", "once-more", "split"]}},
             "format_retry": {"type": "integer", "minimum": 0}
           }
         }
       ]
+    },
+    "result_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "sha256"],
+      "description": "1.2.0 M3 (replay): the result schema the session got with --json-schema — role and leader sessions only; absent in records of earlier engines (a replay recomputes it there).",
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "The schema file name (codes.result_schemas(stage) / codes.leader_answer_schemas(stage) value) the rendered schema was filled from."},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "sha256 of the exact --json-schema argument (render.json_schema_text, UTF-8)."},
+        "file": {"enum": ["result-schema.json", null], "description": "That argument byte for byte, beside this brief.json (store.RESULT_SCHEMA_FILE). null = not written."}
+      }
     },
     "instruction": {"type": ["string", "null"], "description": "The full work instruction text (fixed frame per step kind + step specifics, §6.2)."},
     "system_prompt_sources": {
@@ -47,9 +58,30 @@
         "properties": {"path": {"type": "string"}, "blob": {"$ref": "#/$defs/sha"}}
       }
     },
+    "system_prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "plugin_role_file"],
+      "description": "1.2.0 M3 (replay): the --append-system-prompt text the session got — role and leader sessions only; absent in records of earlier engines.",
+      "properties": {
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "sha256 of the exact text (UTF-8): a replay rebuilt from system_prompt_sources checks itself against it."},
+        "plugin_role_file": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "sha256"],
+              "description": "The role body was the plugin default (no base-SHA blob, so not in system_prompt_sources): its engine-relative file and the sha256 of the body used. 1.2.0 W0: with role-text-v2 its second edition, data/roles/v2/<role>.md (instructions.plugin_role_file).",
+              "properties": {"path": {"type": "string", "pattern": "^data/roles/(v2/)?[a-z][a-z0-9-]*\\.md$"}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+            }
+          ]
+        }
+      }
+    },
     "inputs": {"type": "array", "items": {"type": "string"}, "description": "Resolved input paths: worktree-relative for repo files, absolute for in/ files."},
     "in_dir": {"type": ["string", "null"], "pattern": "^/", "description": "Absolute path of this attempt's in/ folder — the one engine folder the role may read (§7.12 S7)."},
-    "in_files": {"type": "array", "items": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "leader-input.json", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md", "repo-facts.md", "code-search.md", "github-facts.md"]}, "uniqueItems": true},
+    "in_files": {"type": "array", "items": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "leader-input.json", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md", "repo-facts.md", "code-search.md", "github-facts.md", "open-findings.md", "notes.md", "methods.md", "review.interdiff", "previous-result.json", "changed-since.md"]}, "uniqueItems": true},
     "outputs": {"type": "array", "items": {"type": "string"}, "description": "Declared outputs (globs allowed for judge roles, §7.6)."},
     "optional_outputs": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "1.1.8: paths the role MAY write besides its outputs (defaults.OPTIONAL_OUTPUTS: qa → docs/specs/<N>/qa-report.md); present only when the step has some. A missing one is no missing output."},
     "checks": {"type": "array", "items": {"$ref": "#/$defs/name"}, "uniqueItems": true, "description": "Every check id the result must contain (template + rule-added)."},
@@ -78,6 +110,17 @@
           }
         }
       ]
+    },
+    "delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_attempt", "from_head", "reason"],
+      "description": "1.2.0 L9 (features.delta-review, stage 3+, a review only): present when this attempt is a delta review — the step's attempt `from_attempt` passed at `from_head`, and reviewreuse.decide ran it again only for a change in its scope (`reason`). in/ has review.interdiff, previous-result.json and changed-since.md besides the step's engine inputs; the instruction's delta section (instructions.delta_section) says how to read them.",
+      "properties": {
+        "from_attempt": {"type": "integer", "minimum": 1},
+        "from_head": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "reason": {"enum": ["input-changed", "change-in-scope", "prose-change-too-large"]}
+      }
     },
     "reentry": {
       "anyOf": [
@@ -126,6 +169,7 @@
             "cli_version": {"type": "string"},
             "settings_sha256": {"type": "string", "description": "Hash of the rendered --settings file."},
             "canary_key": {"type": "string", "description": "I9 key the canary passed for."},
+            "code_mode": {"const": true, "description": "1.2.0 R4b: the session ran in code mode (features.code-mode: its tools hold Bash for `gldq …` only, the code-mode judge template and its canary key). Absent = not."},
             "escalation": {
               "anyOf": [
                 {"type": "null"},
@@ -139,7 +183,7 @@
                       "type": "object",
                       "additionalProperties": false,
                       "required": ["model", "effort", "layer"],
-                      "properties": {"model": {"type": "string"}, "effort": {"type": "string"}, "layer": {"enum": ["plugin-default", "plan", "leader"]}}
+                      "properties": {"model": {"type": "string"}, "effort": {"type": "string"}, "layer": {"enum": ["plugin-default", "plan", "leader"]}, "reason": {"type": "string", "minLength": 1, "description": "1.2.0 M8 (B7): layer plan / leader only — the reason of the override (state.model_overrides[step].reason) this session was chosen by. Absent = layer plugin-default, or a record of an earlier engine."}}
                     },
                     "returns": {"type": "integer", "minimum": 0},
                     "raised": {

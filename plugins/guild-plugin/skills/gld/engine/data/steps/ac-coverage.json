@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "id": "ac-coverage",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json",
+    "data/templates/safety-net.json"
+  ],
+  "kind": "run",
+  "judgment": 0,
+  "command": {
+    "plugin": "ac-coverage"
+  },
+  "reads": [
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "docs/specs/{issue}/test-cases.md"
+    }
+  ],
+  "on_fail": {
+    "back_to": "test-cases",
+    "max": 2
+  },
+  "templates": {
+    "bug": {
+      "at": 1,
+      "from_stage": 3
+    },
+    "feature": {
+      "at": 1
+    },
+    "refactor": {
+      "at": 1,
+      "from_stage": 3
+    },
+    "refactor-net": {
+      "at": 1,
+      "from_stage": 3
+    },
+    "safety-net": {
+      "at": 1,
+      "from_stage": 3
+    }
+  }
+}

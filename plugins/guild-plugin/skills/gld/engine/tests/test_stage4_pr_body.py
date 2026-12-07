@@ -83,6 +83,11 @@ def bug_log(stage4, summary=None, mutate=None):
                            stage3={"is_private": True, "dry_run": False, "followups": None}, stage4=stage4)
 
 
+def D(kind, line, listed=True):
+    """A Disclosure of that kind at its rank (prbody.DISCLOSURE_RANK)."""
+    return prbody.Disclosure(kind, prbody.DISCLOSURE_RANK[kind], line, "test", listed)
+
+
 def top(body):
     """The 「리뷰어가 볼 것」 items of a body."""
     b = body[body.index(prbody.REVIEW_TOP_HEADING):body.index(prbody.STAGE4_SUMMARY_HEADING)]
@@ -123,18 +128,19 @@ class Layout(unittest.TestCase):
         self.assertTrue(items[0].startswith("1. 사람이 허용한") or items[0].startswith("1. 사람이 기각한")
                         or items[0].startswith("1. 거절된 쓰기") or items[0].startswith("1. 불안정"), items)
         self.assertTrue(items[-1].startswith("- 그 밖 ") and "작업 기록" in items[-1], items)
-        review = ["- 가정: a", "- 가정: b", "- major 지적 (review): `x` — y", "- 위험 high: `touches-security` — r",
-                  "- 리더가 허용한 기존 테스트 단언 삭제: `t.ts` — 근거: moved"]
-        got = prbody._review_top(review, {"deferred_rows": [{"row": "R2", "text": "export"}],
-                                          "steps": [{"id": "ux-review", "status": "skipped", "reason": "leader-skip",
-                                                     "detail": "no-ui"}]}, None)
+        got = prbody._review_top([D("assumption", "- 가정: a"), D("assumption", "- 가정: b"),
+                                  D("major-finding", "- major 지적 (review): `x` — y"),
+                                  D("risk-high", "- 위험 high: `touches-security` — r"),
+                                  D("test-change-leader", "- 리더가 허용한 기존 테스트 단언 삭제: `t.ts` — 근거: moved"),
+                                  D("deferred-row", "- 리더가 미룬 요구 R2: export — 후속 이슈로 분리", False),
+                                  D("leader-skip", "- 리더가 건너뛴 단계: `ux-review` (no-ui)", False)])
         self.assertTrue(got[0].startswith("1. 리더가 허용한"))
         self.assertTrue(got[1].startswith("2. 위험 high"))
         self.assertTrue(got[2].startswith("3. 리더가 미룬 요구 R2"))
         self.assertTrue(got[3].startswith("4. 리더가 건너뛴 단계: `ux-review`"))
         self.assertTrue(got[4].startswith("5. 분석의 가정 2개 — 틀리면 알려 주세요: a 외 1개"))
         self.assertEqual(got[5], "- 그 밖 1건은 작업 기록(첫 댓글)의 「가정과 검토할 결정」에 있습니다.")
-        self.assertEqual(prbody._review_top([], {}, None), ["- 없음 — 예외·허용·높은 위험·큰 리더 결정이 없습니다."])
+        self.assertEqual(prbody._review_top([]), ["- 없음 — 예외·허용·높은 위험·큰 리더 결정이 없습니다."])
 
     def test_f1_a_high_risk_is_named_for_review(self):
         """1.1.6 (F1): from stage 4 the leader plans a high risk outside the human kinds — the reviewer sees it."""
@@ -148,7 +154,7 @@ class Layout(unittest.TestCase):
         self.assertIn("- 위험 high: `touches-security`, `personal-data` — ", body(high, {}, prbody.work_log))
         self.assertIn("위험 high: 종류 미기재", body(analysis.replace("risk: low", "risk: high"), {}, prbody.work_log))
         # ranked right after the exceptions (test_the_top_five_by_importance): here one of the first items
-        ranked = prbody._review_top(["- 가정: a", "- 위험 high: `touches-security` — r"], {}, None)
+        ranked = prbody._review_top([D("assumption", "- 가정: a"), D("risk-high", "- 위험 high: `touches-security` — r")])
         self.assertTrue(ranked[0].startswith("1. 위험 high"))
         self.assertNotIn("위험 high", body(analysis, {}))
         self.assertNotIn("위험 high", body(high, None), "the stage-3 body stays byte for byte")
@@ -181,7 +187,7 @@ class Layout(unittest.TestCase):
                  if ln.startswith("<summary>")]
         self.assertEqual(folds, ["인수 기준 (AC)", "인수 기준 판정 (리더)", "이슈 요구 ↔ AC 대응표", "검증 범위", "재현 증거 (버그)",
                                  "뮤테이션 실행", "로컬에서 확인하지 않은 항목", "리더 결정", "사람이 기각한 지적",
-                                 "새 템플릿 후보", "단계 이력", "엔진 기록"])
+                                 "새 템플릿 후보", "단계 이력", "모델·effort", "엔진 기록"])
         self.assertIn("| 단계 | 상태 | 시도 | 실패(누적) | 되돌아옴 | 비용 |", log)
         self.assertIn("- 합계: 시도 ", log)
         self.assertNotIn(prbody.STAGE4_CHECKLIST_HEADING, log)
@@ -230,6 +236,126 @@ class Layout(unittest.TestCase):
 
 def _counter(text):
     return collections.Counter(ln for ln in text.splitlines() if ln.strip())
+
+
+def _esc(layer="plugin-default", returns=0, effort=None, model=None, capped=False, reason=None, m="sonnet", e="high"):
+    base = {"model": m, "effort": e, "layer": layer}
+    if reason:
+        base["reason"] = reason
+    return {"base": base, "returns": returns, "raised": {"effort": effort, "model": model}, "capped": capped}
+
+
+class ModelTable(unittest.TestCase):
+    """1.2.0 M8 (B7, decision 12-01 "단계별 [모델·effort] 이유를 작업 일지에"): the work log's 「모델·effort」 fold — one
+    row per session attempt from facts.session (model, effort, escalation); the PR body is the same byte for byte."""
+
+    SESSIONS = {"implement": [("claude-sonnet-5-5", "high", _esc()),
+                              ("claude-opus-5-5", "high", _esc("leader", 1, reason="high-complexity", m="opus")),
+                              ("claude-opus-5-5", "xhigh", _esc("leader", 2, effort=["high", "xhigh"],
+                                                                reason="high-complexity", m="opus")),
+                              ("claude-opus-5-5", "xhigh", _esc("plan", 3, effort=["high", "xhigh"], capped=True,
+                                                                m="opus"))],
+                "done-gate": [("claude-opus-5-5", "high", None)]}
+
+    def mutate(self, proc, state, fb, results):
+        for step, rows in self.SESSIONS.items():
+            kind = "check" if step == "done-gate" else "role"
+            fb[step] = [dict(TP.facts(step, n, kind, denials=[]), session=dict(TP.facts(step, n, kind, denials=[])[
+                "session"], model=m, effort=e, escalation=x)) for n, (m, e, x) in enumerate(rows, 1)]
+
+    def table(self, log):
+        part = log.split(f"<summary>{prbody.MODEL_TITLE}")[1].split("</details>")[0]
+        return part, [ln for ln in part.splitlines() if ln.startswith("| `")]
+
+    def test_one_row_per_session_with_its_reason(self):
+        part, rows = self.table(bug_log(FULL, mutate=self.mutate))
+        self.assertTrue(part.startswith(" — 세션 "), part[:40])
+        imp = [r for r in rows if r.startswith("| `implement`")]
+        self.assertEqual(imp, [
+            "| `implement` | 1 | claude-sonnet-5-5 | high | 없음 | 기본 |",
+            "| `implement` | 2 | claude-opus-5-5 | high | 없음 | rerun 답의 `session` · 이유 `high-complexity` |",
+            "| `implement` | 3 | claude-opus-5-5 | xhigh | effort high→xhigh | rerun 답의 `session` · 이유 "
+            "`high-complexity` · 되돌아옴 2회 — 재시도 상향 |",
+            "| `implement` | 4 | claude-opus-5-5 | xhigh | effort high→xhigh · model 상한 | plan-gate 의 "
+            "`plan.models` · 이유 기록 없음 (이전 엔진) · 되돌아옴 3회 — 재시도 상향 (더 올릴 단이 없음) |"])
+        self.assertIn("| `done-gate` | 1 | claude-opus-5-5 | high | — | 기본 |", rows)
+        self.assertIn("기본 아님 3개", part.splitlines()[0])
+
+    def test_after_the_step_history_and_never_in_the_body(self):
+        log = bug_log(FULL, mutate=self.mutate)
+        self.assertLess(log.index("<summary>단계 이력"), log.index(f"<summary>{prbody.MODEL_TITLE}"))
+        self.assertLess(log.index(f"<summary>{prbody.MODEL_TITLE}"), log.index("<summary>엔진 기록"))
+        self.assertNotIn(prbody.MODEL_TITLE, bug_body(FULL, mutate=self.mutate))
+
+        def raised(proc, state, fb, results):       # the same facts, every session raised by a leader override
+            for v in fb.values():
+                for f in prbody._as_list(v):
+                    if isinstance(f.get("session"), dict):
+                        f["session"].update(model="claude-opus-5-5", effort="xhigh", escalation=_esc(
+                            "leader", 3, effort=["high", "xhigh"], model=["sonnet", "opus"], reason="other"))
+        self.assertIn("model sonnet→opus", bug_log(FULL, mutate=raised))
+        self.assertEqual(bug_body(FULL, mutate=raised), bug_body(FULL))            # the body: byte for byte
+
+    def test_no_session_no_fold(self):
+        def none(proc, state, fb, results):
+            for v in fb.values():
+                for f in prbody._as_list(v):
+                    f["session"] = None
+        self.assertNotIn(f"<summary>{prbody.MODEL_TITLE}", bug_log(FULL, mutate=none))
+
+
+class DisclosureList(unittest.TestCase):
+    """1.2.0 S6: every line of 「가정과 검토할 결정」 and every 「리뷰어가 볼 것」 candidate is one Disclosure of one list
+    (prbody._disclosures); the section renders its listed lines, _review_top picks by rank."""
+
+    def items(self, stage4, log=False):
+        got = []
+        real = prbody._disclosures
+
+        def spy(*a, **kw):
+            got.append(real(*a, **kw))
+            return got[-1]
+        with mock.patch.object(prbody, "_disclosures", spy):
+            text = (bug_log if log else bug_body)(stage4) if stage4 is not None else bug_body(None)
+        self.assertEqual(len(got), 1)
+        return got[0], text
+
+    def test_the_section_is_the_listed_lines(self):
+        items, log = self.items(FULL, log=True)
+        section = log.split("**가정과 검토할 결정**\n\n")[1].split("\n\n")[0].splitlines()
+        self.assertEqual(section, [d.line for d in items if d.listed])
+        for d in items:
+            self.assertEqual(d.rank, prbody.DISCLOSURE_RANK[d.kind], d)
+            self.assertTrue(d.source)
+        self.assertEqual([d.kind for d in items if not d.listed], ["deferred-row", "dismissed"])
+        kinds = {d.kind for d in items}
+        for k in ("assumption", "major-finding", "verification-changed", "test-change-human", "flaky", "denied-write",
+                  "irreversible", "irreversible-lowered"):
+            self.assertIn(k, kinds)
+
+    def test_the_body_top_is_picked_from_the_list(self):
+        items, body = self.items(FULL)
+        self.assertEqual(top(body), prbody._review_top(items))
+
+    def test_stages_1_to_3_have_no_top_only_candidates(self):
+        items, _ = self.items(None)
+        self.assertTrue(items and all(d.listed for d in items))
+
+    def test_the_recorded_irreversible_detection_keeps_the_1_1_6_rank(self):
+        """1.1.6 ranked by the line's words; only the path-rule line ("머지 뒤 되돌리기 어려운 변경") was 1 — S6 keeps
+        every byte, D4 decides."""
+        items, _ = self.items(FULL)
+        self.assertEqual({d.rank for d in items if d.kind.startswith("irreversible")}, {4})
+        self.assertEqual(prbody.DISCLOSURE_RANK["irreversible-path-rule"], 1)
+
+    def test_ties_keep_the_1_1_6_order(self):
+        """A top-only candidate is numbered from the count of the listed lines that are not assumptions: with two
+        assumptions in front, an equal-rank candidate comes between the listed ones (1.1.6's order, kept)."""
+        got = prbody._review_top([D("assumption", "- 가정: a"), D("assumption", "- 가정: b"),
+                                  D("flaky", "- f1"), D("flaky", "- f2"), D("flaky", "- f3"),
+                                  D("dismissed", "- d1", False)])
+        self.assertEqual(got[:4], ["1. f1", "2. f2", "3. d1", "4. f3"])
+        self.assertEqual(got[4], "5. 분석의 가정 2개 — 틀리면 알려 주세요: a 외 1개")
 
 
 class NoLineLost(unittest.TestCase):
@@ -298,6 +424,17 @@ class ReviewReadsTheBody(unittest.TestCase):
         dry = prbody._followup_lines([], {}, [dict(made[0], dry_run=True, number=None)], True)
         self.assertTrue(dry[0].startswith("- dry-run — 만들지 않음"), dry)
         self.assertIn("(dry-run — 만들지 않음)", self.doc)
+
+    def test_a_limit_split_follow_up_line(self):
+        """1.2.0 TS1: a limit-reached split's follow-up (key `split:…`) is named as the split's — not `split ·
+        limit-split` — and the line before create-followups counts the splits; review.md's `→ 후속 이슈 #<n>` covers it."""
+        made = [{"key": "split:0a1b2c3d", "disposition": "followup", "kind": "limit-split", "number": 80}]
+        self.assertEqual(prbody._followup_lines([], {}, made, False), ["- 상한에서 나눈 단계 → 후속 이슈 #80"])
+        before = prbody._followup_lines([], {}, None, False, splits=2)
+        self.assertEqual(len(before), 1)
+        self.assertTrue(before[0].startswith("- 이 PR 뒤 `create-followups` 단계가 처리합니다"), before)
+        self.assertTrue(before[0].endswith(" · 상한에서 나눈 단계 2건"), before)
+        self.assertEqual(prbody._followup_lines([], {}, None, False), [])
 
     def test_the_section_titles(self):
         b = bug_body(FULL)

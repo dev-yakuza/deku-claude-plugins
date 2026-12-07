@@ -332,7 +332,7 @@ class Attempts(Base):
     def test_in_files(self):
         p = store.write_in_file(self.ep, "analyze", 1, codes.InFile.ISSUE, "# Issue\n")
         self.assertEqual(p, os.path.join(self.ep.in_dir("analyze", 1), "issue.md"))
-        for bad in ("state.json", "../x", "issue.md/../../state.json", "notes.md"):
+        for bad in ("state.json", "../x", "issue.md/../../state.json", "notes.txt"):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     store.write_in_file(self.ep, "analyze", 1, bad, "x")

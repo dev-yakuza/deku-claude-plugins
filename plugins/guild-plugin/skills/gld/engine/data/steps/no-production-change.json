@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "id": "no-production-change",
+  "generated_from": [
+    "data/templates/safety-net.json"
+  ],
+  "kind": "run",
+  "judgment": 0,
+  "command": {
+    "plugin": "no-production-change"
+  },
+  "on_fail": {
+    "back_to": "safety-net",
+    "max": 2
+  },
+  "templates": {
+    "safety-net": {
+      "at": 5,
+      "from_stage": 3
+    }
+  }
+}

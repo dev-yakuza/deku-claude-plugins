@@ -21,6 +21,9 @@ looks like an AC but cannot be parsed is a failure (fail-closed): the parser rai
     risk_scope: human-after-merge   <- optional, stage 3 only (1.0.4 audit C): with `risk: high`, the only
                                        high-risk thing is work a person does by hand after the merge
     changes: production      <- production | tests-only | mixed | none — stage 3, optional (1.2.0 C1)
+                             1.2.0 L5, with stage_select: also docs-only | config-only
+    surfaces: ui, flow       <- optional, stage 3, with stage_select only (1.2.0 L5): codes.Surface values,
+                                       comma-separated; `none` alone
     risk_kinds: touches-security, personal-data   <- optional, stage 3 (1.1.6 F1): why risk is high —
                                        codes.RiskKind values, comma-separated; only with `risk: high`
     ## Acceptance criteria   <- `AC_HEADING` (English or Korean titles)
@@ -29,12 +32,21 @@ looks like an AC but cannot be parsed is a failure (fail-closed): the parser rai
     ## Assumptions           <- optional, posted publicly by the engine
     ## 미룬 요구             <- stage 3 (E30), only when a replan deferred requirement rows:
     - <the requirement> (deferred R3)   <- one top-level item per deferred row, tag at its end
+    ## Methods               <- optional, stage 3, with `methods` only (1.2.0 R8b): one item per kind of work,
+    - golden: <why>             a method policy.methods offered (in:methods.md); absent = every default
 
 A deferred row has no AC. It may also stay in the requirement map with the same tag at the end
 of its requirement cell and no AC; such a row is not part of `requirement_map`.
 
 Ids are integers (`AC #3` → 3). Fenced code, HTML comments and `>` quote lines are
 ignored; an unclosed fence or comment is an error (it would hide ACs).
+
+1.2.0 DC3: a written range — `AC #4~#6`, `#4-#6`, `#4–#6`, `AC4~6`, `AC #4 ~ #6`, `#4〜#6`, `#4～#6` — stands for
+every id between its ends (`ac_range`, the one rule of every reader: analysis.md, the requirement map, test-cases.md
+tags and headings, ac-coverage and the engine's readers on top). A range that runs backwards, names one id twice,
+spans more than AC_RANGE_MAX ids or has a second end is an error that says which; a range is never a definition
+(`- AC #4-#6: …`). A dash with a space after it is a separator, not a range (`AC #3 - text`, `AC #3 — note`). The
+role and task texts still ask for every id written out; the parser takes a range when one is written anyway.
 
 test-cases.md references (what covers an AC; `parse_test_case_refs`):
 
@@ -78,6 +90,12 @@ hand after the merge; the leader seat reads it together with the analyze step's 
 1.2.0 C1: `changes` — never required, an earlier analysis has no `changes` (null).
 1.1.6 (F1): `risk_kinds` — a list (codes.RiskKind values); absent = None (a risk-high analysis without it stays a
 human's at the plan gate, the earlier rule)."""
+STAGE_SELECT_FIELDS = ("surfaces",)
+STAGE_SELECT_CHANGES = (codes.Changes.DOCS_ONLY.value, codes.Changes.CONFIG_ONLY.value)
+"""1.2.0 L5 (plan-4-5 §3.2): what an analysis may also say when the caller reads it with `stage_select` (features.
+stage-select in effect, stage 3+) — the `changes` values docs-only / config-only and the optional field `surfaces`
+(a list of codes.Surface, `none` alone). Without it `surfaces` is not read (None) and those two values are refused,
+as before. policy.stages checks both claims against the change when it is known (stages.reconcile)."""
 RISK_SCOPE_VALUES = ("human-after-merge",)
 SPLIT_VALUES = ("none", "proposed")
 PREREQUISITE_VALUES = ("none", "met", "open")
@@ -209,6 +227,9 @@ AC_HEADING = re.compile(
     r"(?:[ \t]*[(（][^)）]*[)）])?[ \t]*:?$", re.I)
 MAP_HEADING = re.compile(r"(requirements?[ \t]+map|requirement[ \t]+to[ \t]+ac|대응표)", re.I)
 ASSUMPTIONS_HEADING = re.compile(r"^(?:\d+[.)][ \t]*)?(?:assumptions?|가정)(?:[ \t]*[(（][^)）]*[)）])?[ \t]*:?$", re.I)
+METHODS_HEADING = re.compile(r"^(?:\d+[.)][ \t]*)?(?:methods?|방법론?)(?:[ \t]*[(（][^)）]*[)）])?[ \t]*:?$", re.I)
+"""1.2.0 R8b: the `## Methods` section an analysis has when the caller reads it with `methods` (features.methods)."""
+_METHOD_ITEM_RE = re.compile(r"^[`*_]*([a-z][a-z0-9]*(?:-[a-z0-9]+)*)[`*_]*[ \t]*(?:[:：—–]|--?)[ \t]*(.*)$")
 
 
 # Stage 3 (E30): the section of the deferred requirement rows and its tag, `(deferred R3)`.
@@ -249,18 +270,21 @@ _NUM = re.compile(r"[ \t]*(?:#[ \t]*|-?[ \t]*)(\d+)")
 # (`AC #3, 2 cases` names AC #3 only — 0.102.11).
 _CONT = re.compile(
     r"[ \t]*(?:[,、，/&·・][ \t]*|[ \t]+)(?:(?:and|및|と|&)[ \t]+)?(?:AC[ \t]*)?#[ \t]*(\d+)")
+# 1.2.0 DC3: a range right after an id — `AC #4~#6`, `AC #4-#6`, `AC #4–#6`, `AC #4—#6`, `AC4~6`, `AC #4 ~ #6`,
+# `AC #4〜#6`, `AC #4～#6`, `AC-4~AC-6`. A dash needs no space after it (`AC #3 - text`, `AC #3 — note` are a
+# separator, not a range); a tilde may stand between spaces.
+_RANGE = re.compile(r"(?:[-–—](?! )|[ \t]*[~〜～])[ \t]*(?:AC[ \t]*-?[ \t]*)?#?[ \t]*(\d+)")
+AC_RANGE_MAX = 50
+"""1.2.0 DC3: a written range names at most this many ids (a typo like `AC #4~#60` is refused, not spread)."""
 
 
 def _check_number_end(s, end, token, line):
-    """After the digits of an id: no ASCII letter, `.5`, or an adjacent range."""
+    """After the digits of an id: no ASCII letter or `.5` (a range is read by `ac_range` first)."""
     nxt = s[end:end + 1]
     if nxt and nxt.isascii() and nxt.isalpha():
         raise AcError(f"unparseable AC token {token!r}: a letter follows the number", line, token)
     if nxt == "." and s[end + 1:end + 2].isdigit():
         raise AcError(f"unparseable AC token {token!r}: dotted number", line, token)
-    if nxt in ("-", "–", "—", "~", "〜") and re.match(r"[-–—~〜][ \t]*(?:AC[ \t]*)?#?[ \t]*\d", s[end:]) \
-            and not s[end:end + 2].startswith(("— ", "– ", "- ")):
-        raise AcError(f"unparseable AC token {token!r}: ranges are not supported, list every id", line, token)
 
 
 def _to_id(digits, token, line):
@@ -268,6 +292,33 @@ def _to_id(digits, token, line):
     if n < 1 or n > MAX_AC_ID:
         raise AcError(f"AC id out of range in {token!r}", line, token)
     return n
+
+
+def ac_range(s, start, end, first, line=None):
+    """1.2.0 DC3 — the one rule every AC reader uses for a written range: `first` is the id whose digits end at
+    `end` in `s` (the token began at `start`). Returns (end of the token, [ids]) — [first] when no range follows,
+    else every id from `first` to the range's end. A range that runs backwards (`AC #6~#4`), names one id twice
+    (`AC #4~#4`), spans more than AC_RANGE_MAX ids, has an id out of 1..MAX_AC_ID or a second end (`AC #1~#3~#5`)
+    is an AcError that says which (fail-closed, as before ranges were read)."""
+    m = _RANGE.match(s, end)
+    if not m:
+        _check_number_end(s, end, s[start:end], line)
+        return end, [first]
+    token = s[start:m.end()]
+    last = _to_id(m.group(1), token, line)
+    if last < first:
+        raise AcError(f"AC range {token!r} runs backwards (#{first} > #{last}) — write the smaller id first", line,
+                      token)
+    if last == first:
+        raise AcError(f"AC range {token!r} starts and ends at the same id — write `AC #{first}` once", line, token)
+    if last - first + 1 > AC_RANGE_MAX:
+        raise AcError(f"AC range {token!r} names {last - first + 1} ids, more than {AC_RANGE_MAX} — check the "
+                      "numbers or list every id", line, token)
+    if _RANGE.match(s, m.end()):
+        raise AcError(f"unparseable AC token {s[start:_RANGE.match(s, m.end()).end()]!r}: a range has two ends "
+                      "(`AC #4~#6`)", line, token)
+    _check_number_end(s, m.end(), token, line)
+    return m.end(), list(range(first, last + 1))
 
 
 def _tokens(s, line):
@@ -292,18 +343,13 @@ def _tokens(s, line):
             if not nm:
                 raise AcError(f"unparseable AC token {s[start:start + 12].strip()!r}: no number", line,
                               s[start:start + 12])
-            token = s[start:nm.end()]
-            _check_number_end(s, nm.end(), token, line)
-            ids = [_to_id(nm.group(1), token, line)]
-            end = nm.end()
+            end, ids = ac_range(s, start, nm.end(), _to_id(nm.group(1), s[start:nm.end()], line), line)
             while True:
                 cm = _CONT.match(s, end)
                 if not cm:
                     break
-                tok = s[start:cm.end()]
-                _check_number_end(s, cm.end(), tok, line)
-                ids.append(_to_id(cm.group(1), tok, line))
-                end = cm.end()
+                end, more = ac_range(s, start, cm.end(), _to_id(cm.group(1), s[start:cm.end()], line), line)
+                ids.extend(more)
             out.append((start, end, ids))
             pos = max(end, start + 2)
         except AcError:
@@ -335,6 +381,7 @@ _TAG_LABEL = re.compile(r"[ \t]*[,;、，；/][ \t]*\S|[ \t]+[(（]")
 _ITEM_HEAD = re.compile(
     r"^[ \t]*(?:[-*+]|\d{1,3}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?[*_]{0,2}(?=AC)(?P<list>[^*_:：—–\n]{1,100}?)[*_]{0,2}"
     r"[ \t]*(?:[:：—–]|-[ \t]|$)")
+_ITEM_SEP = re.compile(r"[*_]{0,2}[ \t]*(?:[:：—–]|-[ \t]|$)")
 
 
 def _ac_list_ids(text, line):
@@ -398,10 +445,11 @@ def _line_refs(line, no):
         ids = _segment_tags(line, no)
         head = _ITEM_HEAD.match(line)
         if head:
-            core = head.group("list").strip()
-            found = _tokens(core, no)
-            if len(found) == 1 and found[0][0] == 0 and found[0][1] == len(core):
-                ids.extend(found[0][2])
+            # the line's token that starts the list, followed by the separator (a range `AC #4–#6` has a dash the
+            # head pattern reads as a separator — the token, not the pattern, says where the list ends)
+            tok = next((t for t in toks if t[0] == head.start("list")), None)
+            if tok is not None and _ITEM_SEP.match(line, tok[1]):
+                ids.extend(tok[2])
     counted = set(ids)
     return ids, [n for n in every if n not in counted]
 
@@ -413,7 +461,7 @@ _DEF_RE = re.compile(
     r"[ \t]*(?:(?P<delim>[:：.)\]—–-])|$)[ \t]*(?P<rest>.*)$")
 _STARTS_WITH_AC = re.compile(
     r"^[ ]{0,3}(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?[*_`]{0,2}AC(?=[ \t]*#|[ \t]*-?[ \t]*\d)")
-_FIELD_RE = re.compile(r"^[ ]{0,3}(?:[-*+][ \t]+)?[*_]{0,2}(type|size|risk_kinds|risk_scope|risk|split|prerequisite|safety_net|changes)[*_]{0,2}[ \t]*[:：][ \t]*(.*)$",
+_FIELD_RE = re.compile(r"^[ ]{0,3}(?:[-*+][ \t]+)?[*_]{0,2}(type|size|risk_kinds|risk_scope|risk|split|prerequisite|safety_net|changes|surfaces)[*_]{0,2}[ \t]*[:：][ \t]*(.*)$",
                        re.I)
 
 
@@ -442,10 +490,12 @@ def _sections(lines):
     return out
 
 
-def _field_value(name, raw, no):
+def _field_value(name, raw, no, stage_select=False):
     value = _strip_markup(raw).lower()
     if name == "risk_kinds":
         return _risk_kinds_value(value, raw, no)
+    if name == "surfaces":
+        return _surfaces_value(value, raw, no)
     # a safety_net / risk_scope / changes value has a hyphen of its own (with-refactor, human-after-merge, tests-only)
     end = r"[\s,;:(（—–]+" if name in ("safety_net", "risk_scope", "changes") else r"[\s,;:(（—–-]+"
     first = re.split(end, value, maxsplit=1)[0] if value else ""
@@ -457,7 +507,7 @@ def _field_value(name, raw, no):
         "prerequisite": PREREQUISITE_VALUES,
         "safety_net": codes.SafetyNet.values(),
         "risk_scope": RISK_SCOPE_VALUES,
-        "changes": codes.Changes.values(),
+        "changes": [v for v in codes.Changes.values() if stage_select or v not in STAGE_SELECT_CHANGES],
     }[name]
     if first not in allowed:
         raise AcError(f"`{name}:` must be one of {', '.join(allowed)} (got {raw.strip()!r})", no, raw)
@@ -476,11 +526,31 @@ def _risk_kinds_value(value, raw, no):
     return list(dict.fromkeys(kinds))
 
 
-def machine_field(text, name):
+def _surfaces_value(value, raw, no):
+    """1.2.0 L5: `surfaces:` — codes.Surface values separated by commas (or spaces), each once, in the order written;
+    `none` stands alone. Any other word is an error (fail-closed, like risk_kinds: a misspelt `ui` must not read as no
+    screen)."""
+    got = [k for k in re.split(r"[\s,;]+", value) if k]
+    allowed = codes.Surface.values()
+    none = codes.Surface.NONE.value
+    if not got or [k for k in got if k not in allowed] or (none in got and len(set(got)) > 1):
+        raise AcError(f"`surfaces:` lists values of {', '.join(allowed)}, separated by commas, `{none}` alone "
+                      f"(got {raw.strip()!r})", no, raw)
+    return list(dict.fromkeys(got))
+
+
+def _optional_fields(stage, stage_select):
+    """The optional machine fields an analysis of `stage` is read with (1.2.0 L5: `surfaces` with stage_select)."""
+    if stage < 3:
+        return ()
+    return STAGE3_OPTIONAL_FIELDS + (STAGE_SELECT_FIELDS if stage_select else ())
+
+
+def machine_field(text, name, stage_select=False):
     """Readiness E4: one machine field of an analysis.md text read leniently — the first valid value of
     `name` before the first `##` heading, or None (absent, unreadable). Never raises: the bug guard reads
-    every recorded analysis, also one that ac-format refused."""
-    if name not in STAGE3_MACHINE_FIELDS + STAGE3_OPTIONAL_FIELDS or not isinstance(text, str):
+    every recorded analysis, also one that ac-format refused. 1.2.0 L5: `stage_select` as parse_analysis."""
+    if name not in STAGE3_MACHINE_FIELDS + _optional_fields(3, stage_select) or not isinstance(text, str):
         return None
     for no, line in enumerate(text.split("\n"), 1):
         m = HEADING_RE.match(line)
@@ -489,16 +559,16 @@ def machine_field(text, name):
         fm = _FIELD_RE.match(line)
         if fm and fm.group(1).lower() == name:
             try:
-                return _field_value(name, fm.group(2), no)
+                return _field_value(name, fm.group(2), no, stage_select)
             except AcError:
                 continue
     return None
 
 
-def _parse_fields(lines, stage):
+def _parse_fields(lines, stage, stage_select=False):
     """Machine fields from the preamble (before the first `##` or deeper heading)."""
     wanted = machine_fields(stage)
-    read = wanted + (STAGE3_OPTIONAL_FIELDS if stage >= 3 else ())
+    read = wanted + _optional_fields(stage, stage_select)
     fields = {}
     for no, line in lines:
         m = HEADING_RE.match(line)
@@ -510,7 +580,7 @@ def _parse_fields(lines, stage):
         name = fm.group(1).lower()
         if name not in read:
             continue
-        value = _field_value(name, fm.group(2), no)
+        value = _field_value(name, fm.group(2), no, stage_select)
         if name in fields and fields[name] != value:
             raise AcError(f"`{name}:` is given twice with different values", no, line)
         fields[name] = value
@@ -552,6 +622,14 @@ def _parse_acs(lines, sections):
                 if current is not None:
                     texts[current] += " " + line.strip()
                 continue
+            lead = _STARTS_WITH_AC.match(line)
+            first = lead and _NUM.match(line, lead.end())
+            if first and _RANGE.match(line, first.end()):
+                # 1.2.0 DC3: a range is a reference, never a definition (`- AC #4-#6: …` would define AC #4 with
+                # the text `#6: …`); the token parsed above, so the range itself is a valid one
+                named = next(t[2] for t in _tokens(line, no) if t[0] == lead.end() - 2)
+                raise AcError("an AC definition names one AC — write one `- AC #n: …` item for each of "
+                              + ", ".join(f"AC #{k}" for k in named), no, line)
             dm = _DEF_RE.match(line)
             if dm:
                 n = _to_id(dm.group("n"), line.strip()[:12], no)
@@ -655,18 +733,63 @@ def _parse_assumptions(sections):
     return out
 
 
-def parse_analysis(text, stage=2):
+def _parse_methods(sections, methods):
+    """1.2.0 R8b: [{"id", "kind", "why"}] of the `## Methods` section — one top-level list item per method,
+    `- <id>: <why>` (or `<id> — <why>`), the id one of `methods` ({id: kind}, policy.methods' table), at most one per
+    kind, a why each. None without the section. A line of the section that is not such an item (prose, a nested
+    item, a continuation) is read as the item's why when it follows one, else an error (fail-closed: a pick written
+    another way must not read as no pick)."""
+    found = [s for s in sections if s[1] == 2 and METHODS_HEADING.match(_strip_markup(s[2]))]
+    if not found:
+        return None
+    if len(found) > 1:
+        raise AcError("`## Methods` is given twice", found[1][0])
+    out, kinds = [], {}
+    for no, line in found[0][3]:
+        if not line.strip():
+            continue
+        if not LIST_ITEM_RE.match(line):
+            if out and line.startswith((" ", "\t")):
+                out[-1]["why"] = (out[-1]["why"] + " " + line.strip()).strip()
+                continue
+            raise AcError("`## Methods` holds list items `- <method>: <why>` only", no, line)
+        m = _METHOD_ITEM_RE.match(LIST_ITEM_RE.sub("", line, 1).strip())
+        if not m or m.group(1) not in methods:
+            raise AcError("`## Methods`: an item is `- <method>: <why>`, the method one of "
+                          f"{', '.join(sorted(methods))}", no, line)
+        mid, why = m.group(1), m.group(2).strip()
+        kind = methods[mid]
+        if kind in kinds:
+            raise AcError(f"`## Methods`: one method per kind — {kinds[kind]} and {mid} are both {kind}", no, line)
+        kinds[kind] = mid
+        out.append({"id": mid, "kind": kind, "why": why})
+    for x in out:
+        if not x["why"]:
+            raise AcError(f"`## Methods`: {x['id']} has no why", found[0][0])
+    if not out:
+        raise AcError("`## Methods` names no method (leave the section out to keep every default)", found[0][0])
+    return out
+
+
+def parse_analysis(text, stage=2, stage_select=False, methods=None):
     """{"acs": [ids], "ac_text": {id: text}, "type": AnalysisType, "size": Size, "risk": Risk,
     "split": bool, "prerequisite_open": bool, "requirement_map": [(requirement, [ac ids])],
     "assumptions": [text], "safety_net": SafetyNet (stage < 3: always none), "changes": Changes or None (absent;
     stage < 3: always None — 1.2.0 C1), "risk_kinds": [RiskKind] or None (absent; stage < 3: None — 1.1.6 F1),
     "deferred": [{"row", "text"}] (the `## 미룬 요구` section, E30), "deferred_map": [{"row", "text",
     "acs"}] (requirement-map rows with a deferred tag, left out of requirement_map) — both empty
-    before stage 3}. Raises AcError."""
+    before stage 3, "surfaces": [Surface] or None (absent, or read without stage_select — 1.2.0 L5)}. Raises AcError.
+    1.2.0 L5: `stage_select` (features.stage-select in effect — the caller asks) also reads STAGE_SELECT_FIELDS and
+    STAGE_SELECT_CHANGES; without it they are what they were before L5.
+    1.2.0 R8b: `methods` ({method id: kind} — features.methods in effect, stage 3+; the caller gives policy.methods'
+    table) also reads the `## Methods` section: "methods" = [{"id", "kind", "why"}] or None (no section). Without it
+    the key is absent and the section is any other section (the parse of before)."""
+    if methods is not None and stage < 3:
+        raise ValueError("the methods section is read from stage 3")
     if not (text or "").strip():
         raise AcError("analysis.md is empty")
     lines = _clean_lines(text)
-    fields = _parse_fields(lines, stage)
+    fields = _parse_fields(lines, stage, stage_select)
     sections = _sections(lines)
     ids, texts = _parse_acs(lines, sections)
     rmap, deferred_map = _parse_requirement_map(sections, stage)
@@ -674,7 +797,7 @@ def parse_analysis(text, stage=2):
     # every other AC token anywhere must still parse (fail-closed)
     for no, line in lines:
         _tokens(line, no)
-    return {
+    out = {
         "acs": ids,
         "ac_text": texts,
         "type": fields["type"],
@@ -688,9 +811,13 @@ def parse_analysis(text, stage=2):
         "risk_scope": fields.get("risk_scope"),
         "changes": fields.get("changes"),
         "risk_kinds": fields.get("risk_kinds"),
+        "surfaces": fields.get("surfaces"),
         "deferred": deferred,
         "deferred_map": deferred_map,
     }
+    if methods is not None:
+        out["methods"] = _parse_methods(sections, methods)            # 1.2.0 R8b
+    return out
 
 
 def _deferred_problems(analysis, deferred):
@@ -804,7 +931,7 @@ EXIT_PASS, EXIT_FAIL, EXIT_CANNOT_JUDGE = 0, 1, 2
 cannot judge (also red)."""
 
 
-def _load_analysis(root, issue, stage=2):
+def _load_analysis(root, issue, stage=2, stage_select=False, methods=None):
     """(analysis, None) or (None, (exit code, [reason lines]))."""
     where = f"docs/specs/{issue}/analysis.md"
     try:
@@ -814,16 +941,17 @@ def _load_analysis(root, issue, stage=2):
     if text is None:
         return None, (EXIT_FAIL, [f"{where} not found"])
     try:
-        return parse_analysis(text, stage), None
+        return parse_analysis(text, stage, stage_select, methods), None
     except AcError as e:
         loc = f"{where}:{e.line}" if e.line else where
         return None, (EXIT_FAIL, [f"{loc}: {e.message}"])
 
 
-def check_format(root, issue, stage=2, deferred=()):
+def check_format(root, issue, stage=2, deferred=(), stage_select=False, methods=None):
     """`ac-format`: analysis.md has a parseable AC set and the analysis structure fields.
-    Returns (exit code, [stdout lines])."""
-    analysis, failure = _load_analysis(root, issue, stage)
+    Returns (exit code, [stdout lines]). 1.2.0 L5: `stage_select` as parse_analysis. 1.2.0 R8b: `methods` as
+    parse_analysis (the `## Methods` section, when there is one, names known methods, one per kind, each with a why)."""
+    analysis, failure = _load_analysis(root, issue, stage, stage_select, methods)
     if failure:
         return failure
     problems = check_analysis(analysis, stage, deferred)

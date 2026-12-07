@@ -48,13 +48,13 @@ class Raise(S.Stage3):
         self.assertNotIn("returns", self.sstep("ac-format"))     # §4.4-3 is no return
 
     def test_tm2_the_top_of_the_ladder_goes_on_capped(self):
-        plan = S.plan_ok(reason="high-complexity", models=[{"step": "implement", "model": "opus", "effort": "xhigh"}])
+        plan = S.plan_ok(reason="step-too-large", models=[{"step": "implement", "model": "opus", "effort": "xhigh"}])
         res = S.FakeResults({"review": [FAIL, FAIL, W.done]})
         self.ok(self.run3(self.leader({"plan-gate": [plan]}), results=res))
         self.assertEqual([c[:2] for c in self.choices()], [("opus", "xhigh")] * 3)
         esc = self.log("model-raised")[0]["data"]
         self.assertEqual((esc["capped"], esc["raised"], esc["returns"]), (True, {"effort": None, "model": None}, 2))
-        self.assertEqual(esc["base"], {"model": "opus", "effort": "xhigh", "layer": "plan"})
+        self.assertEqual(esc["base"], {"model": "opus", "effort": "xhigh", "layer": "plan", "reason": "step-too-large"})
 
     def test_tm5_effort_only_keeps_the_session_when_the_ladder_allows_it(self):
         self.ladder = S.FakeLadder(resume_effort_change=True)
@@ -72,14 +72,21 @@ class Raise(S.Stage3):
 
     def test_tm7_rerun_session_is_the_new_base(self):
         res = S.FakeResults({"implement": [W.blocked, W.done]})
-        ld = self.leader({"blocked": [S.LA("rerun", step="implement", reason="high-complexity", defer=None,
+        ld = self.leader({"blocked": [S.LA("rerun", step="implement", reason="step-too-large", defer=None,
                                           session={"model": "opus", "effort": "high"})]})
         self.ok(self.run3(ld, results=res))
         self.assertEqual([c[:2] for c in self.choices()], [("sonnet", "high"), ("opus", "high")])
         st = self.state()
         self.assertEqual(st["model_overrides"]["implement"],
-                         {"model": "opus", "effort": "high", "layer": "leader", "reason": "high-complexity"})
+                         {"model": "opus", "effort": "high", "layer": "leader", "reason": "step-too-large"})
         self.assertEqual(self.sstep("implement")["returns"], 1)
+        # 1.2.0 M8 (B7): each attempt records why its session was chosen — attempt 1 the plugin default (no
+        # reason), attempt 2 the leader's rerun.session with its reason, in the brief and the facts
+        from gxengine import store
+        for n, want in ((1, {"model": "sonnet", "effort": "high", "layer": "plugin-default"}),
+                        (2, {"model": "opus", "effort": "high", "layer": "leader", "reason": "step-too-large"})):
+            self.assertEqual(self.brief("implement", n)["session"]["escalation"]["base"], want)
+            self.assertEqual(store.read_facts(self.w.paths(), "implement", n)["session"]["escalation"]["base"], want)
         ans = [l for l in self.log("answer") if l["code"] == "blocked"][0]
         self.assertEqual(ans["data"]["session"], {"model": "opus", "effort": "high"})
 
@@ -154,7 +161,8 @@ class Returned(S.Stage3):
         self.assertIn(driver.ROLE_FINDINGS_CUT, text)
 
     def test_going_on_after_a_new_comment_is_no_return(self):
-        self.w.set_gh(W.gh_rules(comments_seq=[[], [], [], [], [W.collab(901)]]))
+        # 1.2.0 H2-R2: one more read — the assumptions comment looks for a landed copy before its POST
+        self.w.set_gh(W.gh_rules(comments_seq=[[], [], [], [], [], [W.collab(901)]]))
         ld = self.leader({"new-collaborator-comment": [S.LA("rerun", step="design", reason="assumption-corrected",
                                                             comments=[{"id": 901, "effect": "instruction"}])]})
         self.ok(self.run3(ld))

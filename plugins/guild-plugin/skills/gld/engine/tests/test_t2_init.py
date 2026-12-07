@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from gxengine import channel, cli, initharness
+from gxengine import channel, cli, initharness, roles
 from tests.helpers.gitrepo import GitRepo
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -107,20 +107,31 @@ class Roles(Base):
 
     def test_differences_are_reported_and_the_file_is_kept(self):
         tpl = initharness.template_text(PLUGIN_ROOT, "developer")
-        text = (tpl.replace("model: sonnet", "model: opus")
+        text = (tpl.replace("name: developer", "name: dev")
                 .replace(initharness.PERSONA_HABITS + "\n", "")
                 .replace("최소·명확한 구현.", "최소 구현."))
         path = self.role("developer", text)
         with turned("writes_role_files", True):
             rep = initharness.roles(self.top, PLUGIN_ROOT)
         diff = rep["existing"][0]["differences"]
-        self.assertIn("frontmatter model: 'opus' (template 'sonnet')", diff)
+        self.assertIn("frontmatter name: 'dev' (template 'developer')", diff)
         self.assertTrue(any(d.startswith(initharness.PERSONA_HABITS + " appears 0 time(s)") for d in diff), diff)
         self.assertTrue(any(d.startswith("the persona region differs") for d in diff), diff)
         self.assertIn("a `{{…}}` placeholder is left in the file", diff)
         self.assertNotIn("developer", rep["write"])
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), text, "the engine wrote nothing")
+
+    def test_no_template_names_a_model_and_a_local_model_line_is_no_difference(self):
+        """1.2.0 R3: the engine's model is the role profile's — the templates carry no `model:`; a repository's line
+        (an old command's persona spawn reads it) is local."""
+        for r in initharness.ROSTER:
+            self.assertNotIn("model", initharness._frontmatter(initharness.template_text(PLUGIN_ROOT, r)), r)
+        tpl = initharness.template_text(PLUGIN_ROOT, "qa").replace("{{", "<").replace("}}", ">")
+        self.role("qa", tpl.replace("\nname: qa\n", "\nname: qa\nmodel: opus\n", 1))
+        with turned("writes_role_files", True):
+            rep = initharness.roles(self.top, PLUGIN_ROOT)
+        self.assertEqual(rep["existing"][0]["differences"], [])
 
     def test_a_file_of_the_other_channel_lacks_this_channels_markers(self):
         """A role file whose markers are not this channel's (a 0.98.7 file in the development channel) is kept and
@@ -176,6 +187,112 @@ class Roles(Base):
         rc, text = self.cli("init", "roles", "--repo", REPO, "--checkout", self.top)
         self.assertEqual(rc, 0, text)
         self.assertTrue(text.startswith("role files (.claude/agents/):"), text)
+
+
+class Profiles(Base):
+    """1.2.0 R3: the repository's role profiles `.claude/guild/roles/<role>.md` — the plugin profile, pointing to the
+    role file; an existing one keeps the repository's keys."""
+
+    def read_profile(self, role):
+        return roles.parse(self.read(roles.repo_path(role)), roles.repo_path(role), roles.REPO, role)
+
+    def test_the_roles_are_the_plugin_profiles_that_point_to_a_role_file(self):
+        names = set(initharness.profile_roles())
+        self.assertEqual(names, set(roles.plugin_profiles()) - {"leader", "auditor", "requirements-engineer"})
+        self.assertLessEqual(names, set(initharness.ROSTER))
+
+    def test_a_missing_profile_is_written_for_a_role_file_that_exists(self):
+        self.role("developer")
+        self.role("qa")
+        self.role("leader")
+        with turned("writes_role_files", True):
+            rep = initharness.profiles(self.top)
+            self.assertEqual([(w["role"], w["action"]) for w in rep["write"]], [("developer", "write"), ("qa", "write")])
+            self.assertIn({"role": "tester", "why": "no .claude/agents/tester.md — the plugin profile answers"},
+                          rep["none"])
+            self.assertFalse(os.path.exists(os.path.join(self.top, initharness.PROFILES_DIR)), "a dry run")
+            initharness.apply_profiles(self.top, rep)
+        got = self.read_profile("developer")
+        plugin = roles.plugin_profiles()["developer"]
+        self.assertEqual((got.source, got.instructions, got.body), ("repo", ".claude/agents/developer.md", ""))
+        self.assertEqual((got.model, got.writes, got.tools), (plugin.model, plugin.writes, plugin.tools))
+        self.assertEqual(self.read(roles.repo_path("qa")), initharness._plugin_profile_text("qa"), "byte for byte")
+        self.assertFalse(os.path.exists(os.path.join(self.top, roles.repo_path("leader"))))
+        self.assertTrue(initharness.format_profiles(rep).startswith("role profiles (.claude/guild/roles/): 2 to write"))
+        with turned("writes_role_files", True):
+            again = initharness.profiles(self.top)
+        self.assertEqual(again["write"], [], "idempotent")
+        self.assertEqual([k["line"] for k in again["kept"]], ["as the plugin profile"] * 2)
+
+    def test_an_existing_profile_keeps_the_local_keys_and_takes_the_rest(self):
+        self.role("developer")
+        head, _ = roles.split(initharness._plugin_profile_text("developer"), "x")
+        mine = dict(head, model={"default": ["opus", "high"]}, session_budget_usd=20.0, writes=["old"], judgment=2)
+        path = self.put(roles.repo_path("developer"), roles.HEAD + json.dumps(mine) + roles.END)
+        with turned("writes_role_files", True):
+            rep = initharness.profiles(self.top)
+            self.assertEqual([(w["role"], w["action"], w["line"]) for w in rep["write"]],
+                             [("developer", "refresh", "the plugin's keys refreshed — local: model, session_budget_usd")])
+            initharness.apply_profiles(self.top, rep)
+        got = self.read_profile("developer")
+        self.assertEqual((got.model["default"], got.session_budget_usd), (("opus", "high"), 20.0), "the repository's")
+        self.assertEqual((got.writes, got.judgment), (tuple(head["writes"]), head["judgment"]), "the plugin's")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(list(roles.split(f.read(), "x")[0]), list(head), "the plugin's key order")
+
+    def test_a_profile_with_its_own_text_keeps_it(self):
+        self.role("qa")
+        head, _ = roles.split(initharness._plugin_profile_text("qa"), "x")
+        del head["instructions"]
+        self.put(roles.repo_path("qa"), roles.HEAD + json.dumps(head, indent=2) + roles.END + "# QA\nown text\n")
+        with turned("writes_role_files", True):
+            rep = initharness.profiles(self.top)
+            self.assertEqual(rep["write"], [])
+            self.assertEqual(rep["kept"][0]["line"], "as the plugin profile — local: instructions")
+            initharness.apply_profiles(self.top, rep)
+        self.assertEqual(self.read_profile("qa").body, "# QA\nown text\n")
+
+    def test_a_file_that_is_no_profile_or_does_not_parse_is_kept(self):
+        self.role("qa")
+        self.role("tester")
+        self.put(roles.repo_path("qa"), "# old role text\n")
+        self.put(roles.repo_path("tester"), roles.HEAD + '{"format": 1}' + roles.END)
+        with turned("writes_role_files", True):
+            rep = initharness.profiles(self.top)
+        self.assertEqual(rep["write"], [])
+        lines = {k["role"]: k["line"] for k in rep["kept"]}
+        self.assertTrue(lines["qa"].startswith("not a profile"), lines)
+        self.assertTrue(lines["tester"].startswith("does not parse"), lines)
+        self.assertEqual(self.read(roles.repo_path("qa")), "# old role text\n")
+
+    def test_off_writes_none(self):
+        self.role("developer")
+        with turned("writes_role_files", False):
+            rep = initharness.profiles(self.top)
+        self.assertEqual(rep["write"], [])
+        self.assertEqual(rep["kept"][0]["line"], "would write — this edition writes no role file")
+
+    def test_a_linked_folder_is_refused(self):
+        os.makedirs(os.path.join(self.tmp, "elsewhere"))
+        os.makedirs(os.path.join(self.top, ".claude", "guild"))
+        os.symlink(os.path.join(self.tmp, "elsewhere"), os.path.join(self.top, initharness.PROFILES_DIR))
+        rc, text = self.cli("init", "profiles", "--repo", REPO, "--checkout", self.top, "--apply")
+        self.assertEqual(rc, 4)
+        self.assertIn("is not a plain folder", text)
+
+    def test_cli(self):
+        self.role("developer")
+        rc, text = self.cli("init", "profiles", "--repo", REPO, "--checkout", self.top, "--json")
+        self.assertEqual(rc, 0, text)
+        rep = json.loads(text)
+        self.assertEqual(rep["write"], [{"role": "developer", "path": ".claude/guild/roles/developer.md",
+                                         "action": "write",
+                                         "line": "the plugin profile (text: .claude/agents/developer.md)"}])
+        self.assertFalse(os.path.exists(os.path.join(self.top, roles.repo_path("developer"))))
+        rc, text = self.cli("init", "profiles", "--repo", REPO, "--checkout", self.top, "--apply")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("written: commit them", text)
+        self.assertEqual(self.read_profile("developer").source, "repo")
 
 
 SKILL = os.path.join(PLUGIN_ROOT, "skills", channel.SELF)

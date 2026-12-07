@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "issue": 42,
+  "step": "design",
+  "attempt": 2,
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "created_at": "2026-12-05T10:00:00Z",
+  "kept": [
+    {
+      "fact": "The parser reads the version line before the body.",
+      "cue": "implement: where AC 2's version check goes",
+      "evidence": "src/parse.py:12-20",
+      "path": "src/parse.py",
+      "start": 12,
+      "end": 20,
+      "blob": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "dropped": [
+    {
+      "fact": "The CLI has a --dry-run flag.",
+      "cue": "AC 3",
+      "evidence": "src/cli.py:900",
+      "why": "line 900 is past the end of src/cli.py (120 lines)"
+    }
+  ]
+}

@@ -258,6 +258,10 @@ class NeedsLeader(Stage2):
 
 
 class Budget(Stage2):
+    # the mode's flat soft budget of before 1.2.0 L3 — 1.2.0 DC5: stage 2 keeps it with leader-limits on by default
+    # (K1), as every part of that switch is stage 3+ (driver._leader_limits); its soft budget per template and size:
+    # test_soft_budget_shape; stage 1 with the switch written on: test_driver.Budget
+
     def test_l10_soft_budget_rerun_once_then_absolute_without_the_leader(self):
         sess = W.FakeSession(self.w, {"analyze": [{"write": {f"{SPECS}/analysis.md": W.ANALYSIS}, "cost": 30.0}],
                                       "implement": [{"write": {"src/app.py": "x = 2\n"}, "commit": "f",

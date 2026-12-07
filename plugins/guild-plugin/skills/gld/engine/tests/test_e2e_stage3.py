@@ -81,6 +81,8 @@ class BugEndToEnd(Base):
         st = self.w.state()
         self.assert_all_done(st)
         tpl = [s["id"] for s in Z.instructions.load_default_template("bug", stage=3)["steps"]]
+        # 1.2.0 K1: disclosure is on by default, so the engine's disclosure-check step stands before the first review
+        tpl.insert(tpl.index("review-design"), "disclosure-check")
         self.assertEqual([s["id"] for s in st["steps"]], START + tpl)
         self.assertEqual(st["revision"], 2)
         # E4: procedure.yaml carries the expanded test-code glob, not the placeholder

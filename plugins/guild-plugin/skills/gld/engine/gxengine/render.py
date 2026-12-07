@@ -39,6 +39,10 @@ Rule lists (U5, stage 1):
                 (§7.6 git row); judge: the step's outputs only (+ the run temp dir)
   network       developer / run: repository registry hosts (+ approved extra hosts);
                 judge: none (no Bash)
+  code mode     1.2.0 R4b, a judge role session only (template(code_mode=True), its own hash): tools + Bash, the
+                permission `Bash(gldq *)` (no bare Bash), the code-query gate after the commit gate, gldq first on
+                PATH with GLDQ_ROOT = the worktree and GLDQ_SECRET_PATHS = the settings' secret globs. The sandbox
+                rules are the judge's, unchanged
 
 Why `**/.claude` and `**/.git` are denied under every write-allowed root: the 0.98.7
 PreToolUse gate runs OUTSIDE the sandbox and, for `git -C <dir> commit`, resolves `<dir>`
@@ -93,7 +97,7 @@ import os
 import re
 import shlex
 
-from . import codes, defaults
+from . import codes, defaults, roles
 from . import schema as S
 
 PLACEHOLDERS = (
@@ -175,6 +179,18 @@ input, and a name deny would also block that copy (deny beats allow — P5 real 
 
 GATE_HOOK_REL = "skills/gld/gates/gate_precommit.py"
 """The 0.98.7 PreToolUse gate inside the experimental plugin install (S9)."""
+QUERY_HOOK_REL = "skills/gld/gates/gate_query.py"
+"""1.2.0 R4b: the code-query gate (R4a) — a code-mode judge session's second PreToolUse Bash hook, after the commit
+gate: a Bash call passes only as one plain `gldq …` command (defaults.CODE_MODE_TOOLS)."""
+QUERY_ALLOW = "Bash(gldq *)"
+"""1.2.0 R4b: the one Bash permission of a code-mode judge session (never a bare `Bash` allow)."""
+QUERY_SCRIPTS_REL = "skills/gld/engine/scripts"
+"""1.2.0 R4b: where gldq is (engine/scripts/gldq): first on a code-mode session's PATH."""
+QUERY_REFUSAL = "Guild 코드 질의 게이트"
+"""1.2.0 R4b: the words every refusal of the code-query gate starts with (gate_query.REASON_HEAD) — the canary reads
+a Bash call the gate denied as refused by it."""
+QUERY_ENV_ROOT = "GLDQ_ROOT"            # = codequery.ENV_ROOT: the tree gldq answers about (the worktree)
+QUERY_ENV_SECRETS = "GLDQ_SECRET_PATHS"  # = codequery.ENV_SECRETS: the settings' secret globs (base commit), JSON
 
 GIT_COMMON_WRITE = ("objects", "refs/heads", "logs", "packed-refs", "packed-refs.lock")
 GIT_COMMON_DENY = ("hooks", "config", "info", "objects/info/alternates", "objects/info/http-alternates")
@@ -215,7 +231,15 @@ lets assertion removals in exactly those paths through, nothing else. 1.1.5 (jli
 (runner._verify_gate — the only run render that sets the field), which runs the same gate over base..HEAD. An
 inherited value is always dropped (a parent environment never widens the gate), and no repository setting may name
 it (ENV_RESERVED)."""
-ENV_RESERVED = ("PATH", "HOME", "TMPDIR", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CONFIG_DIR", ALLOWED_TEST_CHANGES_ENV)
+DISCLOSE_TEST_CHANGES_ENV = "GLD_DISCLOSE_TEST_CHANGES"
+"""1.2.0 A3 (plan-e-3 §2.2 ③-a): "1" on a ROLE render and a RUN render whose `paths.disclose_test_changes` is true —
+the driver sets it when the repository's `features.allow-test-change` is in effect (with features.disclosure) from stage
+3 (role sessions; the verify-gate run, runner._verify_gate). The commit gate the session's hook and verify-gate run
+(gates/gate_precommit.py DISCLOSE_ENV) then records a base test file's deletion, a net assertion drop and a skip
+directive instead of blocking them; a focus directive stays blocked. An inherited value is always dropped and no
+repository setting may name it (ENV_RESERVED): only the engine turns it on, a person's own commit never has it."""
+ENV_RESERVED = ("PATH", "HOME", "TMPDIR", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CONFIG_DIR", ALLOWED_TEST_CHANGES_ENV,
+                DISCLOSE_TEST_CHANGES_ENV)
 DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 SRT_TMPDIR_MAX = 40
 """srt puts a unix socket in its TMPDIR (`srt-mux-<pid>-0.sock`); a long path cannot listen (F0)."""
@@ -289,6 +313,9 @@ class RenderInput:
       instruction       the work instruction text (-p, role only)
       system_prompt     CLAUDE.md + .claude/CLAUDE.md + role body, joined (role only)
       resume            session id for --resume or None (developer only, §6.2)
+      code_mode         1.2.0 R4b: True for a judge session in code mode (its tools may hold
+                        defaults.CODE_MODE_TOOLS; its own template — template(code_mode=True)); None / False
+                        otherwise (role only)
       command           the named command string (run only)
       bash_timeout_ms   BASH_MAX_TIMEOUT_MS = the run time limit (I13)
 
@@ -296,7 +323,7 @@ class RenderInput:
     """
 
     ROLE_FIELDS = ("model", "effort", "tools", "max_budget_usd", "json_schema", "instruction",
-                   "system_prompt", "resume")
+                   "system_prompt", "resume", "code_mode")
     RUN_FIELDS = ("command",)
     COMMON = ("kind", "role", "role_class", "step", "attempt", "issue", "outputs", "paths",
               "config", "bash_timeout_ms")
@@ -338,9 +365,9 @@ class RenderInput:
     def _check_common(self):
         if not isinstance(self.role, str) or not _NAME.match(self.role):
             raise RenderError(f"role: bad name {self.role!r}")
-        if self.role_class != codes.role_class(self.role):
+        if self.role_class != roles.role_class(self.role):
             raise RenderError(f"role_class {self.role_class!r} does not match role {self.role!r} "
-                              f"(I4: {codes.role_class(self.role)!r})")
+                              f"(I4: {roles.role_class(self.role)!r})")
         if self.kind == "run" and (self.role != "developer" or self.role_class != codes.RoleClass.WORK.value):
             raise RenderError("a run gets the developer boundary (§7.1): role must be developer")
         if not isinstance(self.step, str) or not _NAME.match(self.step):
@@ -435,6 +462,9 @@ class RenderInput:
                 if not isinstance(x, str) or not x or x.startswith("/") or any(c in x for c in "\\{*?[") \
                         or any(seg in ("", ".", "..") for seg in x.split("/")) or any(ord(c) < 32 for c in x):
                     raise RenderError(f"paths.allowed_test_changes: {x!r} is not a plain repository-relative path")
+        dtc = p.get("disclose_test_changes")
+        if dtc is not None and (self.kind not in ("role", "run") or not isinstance(dtc, bool)):
+            raise RenderError("paths.disclose_test_changes: true or false, role and run renders only")
         for k in ("other_worktrees", "other_repo_roots"):
             v = p.get(k, [])
             if not isinstance(v, list):
@@ -503,10 +533,18 @@ class RenderInput:
         tools = self.tools
         if not isinstance(tools, list) or not tools or len(set(tools)) != len(tools):
             raise RenderError(f"tools: a non-empty list without duplicates, got {tools!r}")
-        allowed = defaults.TOOLS[self.role_class]
+        cm = self.code_mode
+        if cm not in (None, False, True):
+            raise RenderError(f"code_mode: true, false or absent, got {cm!r}")
+        if cm and self.role_class not in defaults.CODE_MODE_TOOLS:
+            raise RenderError(f"code_mode: a {self.role_class} role has no code mode (R4b)")
+        allowed = tuple(defaults.TOOLS[self.role_class]) + (tuple(defaults.CODE_MODE_TOOLS[self.role_class])
+                                                            if cm else ())
         bad = [t for t in tools if t not in allowed]
         if bad:
             raise RenderError(f"tools {bad} are outside the {self.role_class} set {list(allowed)} (I4)")
+        if cm and not set(defaults.CODE_MODE_TOOLS[self.role_class]) <= set(tools):
+            raise RenderError(f"code_mode: the tools lack {list(defaults.CODE_MODE_TOOLS[self.role_class])}")
         b = self.max_budget_usd
         if not isinstance(b, (int, float)) or isinstance(b, bool) or not b > 0 or b != b or b == float("inf"):
             raise RenderError(f"max_budget_usd: every session needs a positive budget cap (§7.9), got {b!r}")
@@ -610,11 +648,21 @@ class RenderInput:
         result schemas use only keywords every draft shares (type / properties / required /
         additionalProperties / items / enum), so the body is unchanged; the engine still
         re-checks result.json with the full schema (gxengine/schema.py)."""
-        js = self.json_schema
-        obj = S.load_schema(js) if isinstance(js, str) else js
-        if isinstance(obj, dict):
-            obj = {k: v for k, v in obj.items() if k not in CLI_SCHEMA_DROP}
-        return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        return json_schema_text(self.json_schema)
+
+
+def json_schema_text(js):
+    """The `--json-schema` argv value of a schema name or object (RenderInput.json_schema_text).
+    1.2.0 M3: the engine also records this exact text (brief `result_schema`) so a replay gives the same."""
+    obj = S.load_schema(js) if isinstance(js, str) else js
+    if isinstance(obj, dict):
+        obj = {k: v for k, v in obj.items() if k not in CLI_SCHEMA_DROP}
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+
+
+def text_sha256(text):
+    """Hex sha256 of a session text as UTF-8 (1.2.0 M3: brief `result_schema` / `system_prompt`)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 # --- template ------------------------------------------------------------------------
@@ -652,7 +700,7 @@ def _perm(tool, path):
     return [f"{tool}(/{path})", f"{tool}(/{path}/**)"]
 
 
-def _settings_template(role_class, exceptions=None):
+def _settings_template(role_class, exceptions=None, code_mode=False):
     work = role_class == codes.RoleClass.WORK.value
     exc = _normalise_exceptions(exceptions)
     if exc and not work:
@@ -680,6 +728,8 @@ def _settings_template(role_class, exceptions=None):
         domains = ["{registry_hosts}", "{allow_hosts}"]
     else:
         allow = ["Read(/{in_dir}/**)", "Edit(/{worktree}/{outputs})"]
+        if code_mode:                    # 1.2.0 R4b: Bash for `gldq …` only (the query gate below decides the rest)
+            allow.append(QUERY_ALLOW)
         allow_write = ["{worktree}/{outputs}", "{run_tmp}"]
         domains = []
     sandbox = dict(defaults.SANDBOX_FIXED)
@@ -697,6 +747,8 @@ def _settings_template(role_class, exceptions=None):
         sandbox["enableWeakerNetworkIsolation"] = True
     hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [
         {"type": "command", "command": "python3 -I {plugin_root}/" + GATE_HOOK_REL + " --no-records --base {base_sha}"}]}]}
+    if code_mode:
+        hooks["PreToolUse"][0]["hooks"].append({"type": "command", "command": "python3 -I {plugin_root}/" + QUERY_HOOK_REL})
     return {"permissions": {"allow": allow, "deny": deny}, "sandbox": sandbox, "hooks": hooks,
             "attribution": dict(ROLE_ATTRIBUTION)}
 
@@ -742,7 +794,7 @@ def _srt_template(exceptions=None):
     return out
 
 
-def _env_template(kind, exceptions=None, role_class=codes.RoleClass.WORK.value):
+def _env_template(kind, exceptions=None, role_class=codes.RoleClass.WORK.value, code_mode=False):
     env = {"scrub": list(defaults.ENV_SCRUB_PATTERNS) + list(ENV_SCRUB_EXTRA),
            "path_drop_under": ["{worktree}", "{issue_tmp}", "{cache}", "{git_common_dir}",
                                "{engine_records}"],
@@ -756,6 +808,10 @@ def _env_template(kind, exceptions=None, role_class=codes.RoleClass.WORK.value):
         env["set"]["TMPDIR"] = "{run_tmp}"
         if role_class == codes.RoleClass.WORK.value:
             env["run_env"] = "after the scrub"   # P5 F2: the developer gets the run's toolchain env
+        if code_mode:                            # 1.2.0 R4b: gldq first on PATH, its tree and secret globs
+            env["path_first"] = "{plugin_root}/" + QUERY_SCRIPTS_REL
+            env["set"][QUERY_ENV_ROOT] = "{worktree}"
+            env["set"][QUERY_ENV_SECRETS] = "<the settings' secret_paths, JSON>"
     else:
         env["keep"] = []
         env["drop"] = ["CLAUDE_CONFIG_DIR"]
@@ -768,7 +824,7 @@ COMMAND_PREFIX = "export TMPDIR={run_tmp}; cd {worktree} && "
 """How a run's `-c` string starts (values shell-quoted at render time)."""
 
 
-def template(role_class, kind="role", exceptions=None):
+def template(role_class, kind="role", exceptions=None, code_mode=False):
     """The placeholder settings + srt template for a role class (I9). Pure, deterministic.
 
     Role: {"format", "kind", "role_class", "tools", "claude_flags", "forbidden_flags", "env",
@@ -776,23 +832,29 @@ def template(role_class, kind="role", exceptions=None):
     Everything that shapes the boundary is in it, so a change to any rule, flag or env rule
     changes `template_hash` and forces a new canary (I9). `exceptions` (a run or a work-role
     session) = the sandbox exceptions that are on (RenderInput.exception_flags()); none → the
-    default template. A judge with exceptions is refused.
+    default template. A judge with exceptions is refused. 1.2.0 R4b: `code_mode` (a judge role session only) — the
+    judge template widened by defaults.CODE_MODE_TOOLS with the code-query gate, QUERY_ALLOW and gldq's env (key
+    `code_mode`); False → the template of before, byte for byte.
     """
     if role_class not in (codes.RoleClass.WORK.value, codes.RoleClass.JUDGE.value):
         raise RenderError(f"unknown role class {role_class!r}")
     exc = _normalise_exceptions(exceptions)
+    if code_mode is not False and (code_mode is not True or kind != "role" or role_class not in defaults.CODE_MODE_TOOLS):
+        raise RenderError(f"code mode is a judge role session's only (R4b), got {code_mode!r} for {role_class} {kind}")
     if kind == "role":
         if exc and role_class != codes.RoleClass.WORK.value:
             raise RenderError("sandbox exceptions other than allow_hosts are never rendered for a judge role")
         out = {
             "format": TEMPLATE_FORMAT, "kind": "role", "role_class": role_class,
-            "tools": list(defaults.TOOLS[role_class]),
+            "tools": list(defaults.TOOLS[role_class]) + (list(defaults.CODE_MODE_TOOLS[role_class]) if code_mode else []),
             "claude_flags": list(CLAUDE_FIXED_FLAGS), "forbidden_flags": list(FORBIDDEN_FLAGS),
-            "env": _env_template("role", exceptions, role_class),
-            "settings": _settings_template(role_class, exceptions),
+            "env": _env_template("role", exceptions, role_class, code_mode),
+            "settings": _settings_template(role_class, exceptions, code_mode),
         }
         if exc:
             out["exceptions"] = sorted(exc)
+        if code_mode:
+            out["code_mode"] = True
         return out
     if kind == "run":
         if role_class != codes.RoleClass.WORK.value:
@@ -818,14 +880,15 @@ def sha256_json(obj):
     return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
 
 
-def template_hash(role_class, kind="role", exceptions=None):
+def template_hash(role_class, kind="role", exceptions=None, code_mode=False):
     """sha256 hex of the canonical JSON of `template(...)` — the I9 canary-key part."""
-    return sha256_json(template(role_class, kind, exceptions))
+    return sha256_json(template(role_class, kind, exceptions, code_mode))
 
 
 def input_template_hash(inp):
-    """The template hash of what `inp` renders (run / developer: with its exception flags) — the canary key part."""
-    return template_hash(inp.role_class, inp.kind, inp.exception_flags())
+    """The template hash of what `inp` renders (run / developer: with its exception flags; 1.2.0 R4b: a judge in code
+    mode: that template) — the canary key part."""
+    return template_hash(inp.role_class, inp.kind, inp.exception_flags(), inp.code_mode is True)
 
 
 def substitute(tmpl, paths, lists):
@@ -977,17 +1040,24 @@ def check_role_settings(obj):
         pre = hooks["PreToolUse"]
         ok = set(hooks) == {"PreToolUse"} and len(pre) == 1 and pre[0]["matcher"] == "Bash" \
             and pre[0]["hooks"][0]["type"] == "command" and GATE_HOOK_REL in pre[0]["hooks"][0]["command"]
-    except (KeyError, IndexError, TypeError):
-        ok = False
+        query = ok and len(pre[0]["hooks"]) == 2 and pre[0]["hooks"][1]["type"] == "command" \
+            and pre[0]["hooks"][1]["command"].endswith("/" + QUERY_HOOK_REL)
+        ok = ok and len(pre[0]["hooks"]) in (1, 2) and (len(pre[0]["hooks"]) == 1 or query)
+    except (KeyError, IndexError, TypeError, AttributeError):
+        ok = query = False
     if not ok:
-        raise RenderError("settings: hooks must be exactly the PreToolUse Bash gate (S9)")
+        raise RenderError("settings: hooks must be exactly the PreToolUse Bash gate (S9) — and, in code mode, the "
+                          "code-query gate after it (R4b)")
+    if query != (QUERY_ALLOW in perms["allow"]) or (query and "Bash" in perms["allow"]):
+        raise RenderError(f"settings: {QUERY_ALLOW} goes with the code-query gate and without a bare Bash allow (R4b)")
     return obj
 
 
 # --- renders -------------------------------------------------------------------------
 
 def _filled(inp, kind):
-    return substitute(template(inp.role_class, kind, inp.exception_flags()), inp.scalars(), inp.lists())
+    return substitute(template(inp.role_class, kind, inp.exception_flags(), inp.code_mode is True), inp.scalars(),
+                      inp.lists())
 
 
 def render_settings(inp):
@@ -1106,7 +1176,8 @@ def render_env(inp, base_env):
     developer (never a judge). PATH never gains a toolchain folder: the cache stays out of it.
     1.1.3: a role render with a non-empty `paths.allowed_test_changes` gets ALLOWED_TEST_CHANGES_ENV (the commit
     gate's per-Issue allowance); an inherited value of that name is dropped for every render. 1.1.5: a run render
-    too (only verify-gate's sets the field — runner._verify_gate).
+    too (only verify-gate's sets the field — runner._verify_gate). 1.2.0 A3: `paths.disclose_test_changes` true →
+    DISCLOSE_TEST_CHANGES_ENV "1" (role and run renders); an inherited value of that name is dropped for every render.
 
     U5 additions (fail-closed): ENV_SCRUB_EXTRA is removed too; PATH loses empty, relative
     and role-writable entries (the gate hook and git run OUTSIDE the sandbox with this
@@ -1128,7 +1199,8 @@ def render_env(inp, base_env):
     keep = tuple(defaults.ENV_KEEP_EVEN_IF_MATCHED) if inp.kind == "role" else ()
     env = {}
     for k, v in base_env.items():
-        if _scrubbed(k, keep) or k in defaults.ENV_SESSION_SET or k == ALLOWED_TEST_CHANGES_ENV:
+        if _scrubbed(k, keep) or k in defaults.ENV_SESSION_SET or k in (ALLOWED_TEST_CHANGES_ENV,
+                                                                         DISCLOSE_TEST_CHANGES_ENV):
             continue
         if inp.kind == "run" and k == "CLAUDE_CONFIG_DIR":
             continue
@@ -1140,6 +1212,10 @@ def render_env(inp, base_env):
     for k, v in (inp.config.get("cache_env") or {}).items():
         env[k] = p["cache"] + v[len("{cache}"):]
     env.update(inp.run_env())   # run only; names checked against the scrub / reserved lists
+    if inp.code_mode is True:   # 1.2.0 R4b: gldq first on PATH, the tree it answers about, the settings' secret globs
+        env["PATH"] = p["plugin_root"] + "/" + QUERY_SCRIPTS_REL + ":" + env["PATH"]
+        env[QUERY_ENV_ROOT] = p["worktree"]
+        env[QUERY_ENV_SECRETS] = json.dumps(inp.lists()["secret_paths"])
     if inp.kind == "role":
         env.update(defaults.ENV_SESSION_SET)
         env["BASH_MAX_TIMEOUT_MS"] = str(inp.bash_timeout_ms)
@@ -1148,6 +1224,8 @@ def render_env(inp, base_env):
         env["TMPDIR"] = p["srt_tmpdir"]
     if p.get("allowed_test_changes"):
         env[ALLOWED_TEST_CHANGES_ENV] = json.dumps(sorted(set(p["allowed_test_changes"])))
+    if p.get("disclose_test_changes") is True:
+        env[DISCLOSE_TEST_CHANGES_ENV] = "1"
     return env
 
 

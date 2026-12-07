@@ -28,6 +28,9 @@ folders — and shows whether an engine is running. It never posts or labels.
    the step requests, irreversible changes (`WAITING for a human` = the open question), raised
    sessions, included fixes, follow-ups and the engine-local security findings (a public
    repository: they exist only here - never copy them to GitHub).
+   `- features: …` (1.1.0+) is shown when the run's settings (its base commit) set a switch or name an unknown one:
+   every switch on / off and why — README "Feature switches" says what each changes; a switch that `needs … on — no
+   effect` is on without the one it requires.
    An epic parent (1.1.0) shows `Epic …` with one line per child and what the epic waits for
    (`commands/engine/dev.md` section 4). A whole sprint: `commands/engine/sprint.md` (`sprint status`). For a machine-readable view add `--json`. When a stop is shown, point to `/gld resume N`.
 3. **Engine records nobody touched for 90 days** (readiness R1 — the only place they are named; nothing is removed

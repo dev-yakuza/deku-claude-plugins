@@ -1,0 +1,5 @@
+{"format": 1, "kind": "issue", "issue": 10, "key": "stopped@a", "outcome": "stopped", "cost": {"total": 1.0}, "human_answers": []}
+{"format": 1, "kind": "issue", "issue": 10, "key": "done@b", "outcome": "done", "cost": {"total": 5.0}, "human_answers": []}
+{broken
+{"format": 1, "kind": "issue", "issue": 11, "key": "needs_human@c", "outcome": "needs_human", "cost": {"total": 2.5}, "human_answers": [{}, {}, {}, {}]}
+{"format": 1, "kind": "rollback", "issue": 11, "key": "rolled-back@x", "action": "rolled-back"}

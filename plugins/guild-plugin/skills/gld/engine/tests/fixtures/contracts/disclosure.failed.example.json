@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "issue": 42,
+  "step": "implement",
+  "attempt": 1,
+  "status": "failed",
+  "error": "RuntimeError: git diff failed"
+}

@@ -47,7 +47,11 @@
       77,
       81
     ],
-    "{test_change_bases}": []
+    "{test_change_bases}": [],
+    "{finding_ids}": [
+      "O1",
+      "O2"
+    ]
   },
   "answer": {
     "answer": "approve",
@@ -87,6 +91,22 @@
       {
         "id": "F1",
         "verdict": "keep"
+      }
+    ],
+    "findings": [
+      {
+        "id": "O1",
+        "disposition": "fixed",
+        "fixed_at": "lib/a.dart:12",
+        "reason": null,
+        "title": null
+      },
+      {
+        "id": "O2",
+        "disposition": "accept",
+        "fixed_at": null,
+        "reason": "AC #2 is on the manual checklist; the finding asks for an automated check of it.",
+        "title": null
       }
     ],
     "summary": [

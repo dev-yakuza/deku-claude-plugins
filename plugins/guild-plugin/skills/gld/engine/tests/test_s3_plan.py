@@ -48,6 +48,17 @@ class Templates(S.Stage3):
         self.assertFalse(rows["i18n-review"]["usable"])             # no .claude/agents/i18n.md
         self.assertEqual(set(rows["ux-review"]), {"id", "role", "class", "summary", "usable"})
 
+    def test_a_written_ac_range_passes_ac_format_dc3(self):
+        """1.2.0 DC3 (replay 5): `AC #1~#2` in the analysis was refused by ac-format and sent analyze back; now the
+        start procedure reaches the plan-gate on the first analysis."""
+        ranged = (S.analysis().replace("[must]\n", "[must]\n- AC #2: The row opens the sheet. [must]\n")
+                  .replace("| Show the quiz type | AC #1 |", "| Show the quiz type | AC #1~#2 |")
+                  .replace("is reused.", "is reused (AC #1–#2)."))
+        req = self.plan_request(ranged)
+        self.assertEqual([t["name"] for t in req.templates], ["feature"])
+        self.assertEqual([l for l in self.log("back-to")], [])
+        self.assertEqual(next(s for s in self.state()["steps"] if s["id"] == "analyze")["latest_attempt"], 1)
+
     def test_an_unreadable_analysis_goes_back_to_analyze_once_z6(self):
         # coordinator decision Z6 (fail-closed): a plan-gate on an analysis that is no stage-3 analysis sends the
         # start procedure back to analyze without a leader call; the second time a human decides
@@ -134,7 +145,8 @@ class PlanAnswer(S.Stage3):
             product_review=[{"write": {f"{S.SPECS}/product.md": "p\n"}}])))
         st = self.state()
         ids = [s["id"] for s in self.procedure()["steps"]]
-        self.assertEqual(ids[3:8], ["product-review", "design", "implement", "test", "ux-review"])
+        self.assertEqual(ids[3:9], ["product-review", "design", "implement", "test", "disclosure-check",  # 1.2.0 K1:
+                                    "ux-review"])                     # disclosure on by default, before the first review
         self.assertEqual(st["revision"], 2)                      # one revision for the whole plan
         self.assertEqual([(a["step"], a["source"], a["from_step"], a["revision"]) for a in st["catalog_adds"]],
                          [("product-review", "leader-plan", None, 2), ("ux-review", "leader-plan", None, 2)])
@@ -152,7 +164,7 @@ class PlanAnswer(S.Stage3):
         self.assertEqual(st["revision"], 1)
 
     def test_tm6_models_apply_from_the_first_attempt(self):
-        plan = S.plan_ok(reason="high-complexity", models=[{"step": "implement", "model": "opus", "effort": "xhigh"},
+        plan = S.plan_ok(reason="step-too-large", models=[{"step": "implement", "model": "opus", "effort": "xhigh"},
                                                            {"step": "review", "model": "opus", "effort": "high"}])
         self.ok(self.run3(self.leader({"plan-gate": [plan]})))
         calls = {c["step"]: c for c in self.session.calls}
@@ -160,9 +172,11 @@ class PlanAnswer(S.Stage3):
         self.assertEqual((calls["review"]["model"], calls["review"]["effort"]), ("opus", "high"))
         st = self.state()
         self.assertEqual(st["model_overrides"]["implement"],
-                         {"model": "opus", "effort": "xhigh", "layer": "plan", "reason": "high-complexity"})
+                         {"model": "opus", "effort": "xhigh", "layer": "plan", "reason": "step-too-large"})
         esc = self.brief("implement", 1)["session"]["escalation"]
         self.assertEqual((esc["base"]["layer"], esc["returns"], esc["capped"]), ("plan", 0, False))
+        self.assertEqual(esc["base"]["reason"], "step-too-large")            # 1.2.0 M8 (B7): why this session
+        self.assertNotIn("reason", self.brief("design", 1)["session"]["escalation"]["base"])    # plugin default
 
     def test_models_outside_the_template_or_the_allow_list_are_refused(self):
         for m in ({"step": "fix", "model": "opus", "effort": "high"},
@@ -384,7 +398,8 @@ class StageTables(unittest.TestCase):
     def test_the_human_rows(self):
         self.assertEqual(lifecycle.allowed_answers("irreversible-change", stage=3), ["continue", "rerun"])
         self.assertEqual(lifecycle.allowed_answers("step-add-limit", stage=3), ["continue", "escalate"])
-        self.assertEqual(lifecycle.allowed_answers("step-removal-request", stage=3), ["skip", "continue", "escalate"])
+        # 1.2.0 H1: `skip` only while a step may be skipped (no state: none — test_human_seat has the states)
+        self.assertEqual(lifecycle.allowed_answers("step-removal-request", stage=3), ["continue", "escalate"])
         self.assertEqual(lifecycle.allowed_answers("pr-review", stage=3), ["continue", "rerun", "escalate"])
         self.assertEqual(codes.allowed_answers_table(2).get("pr-review"), None)
 

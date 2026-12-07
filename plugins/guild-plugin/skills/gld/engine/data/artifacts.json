@@ -1,0 +1,1241 @@
+{
+  "format": 1,
+  "about": "1.2.0 S3 artifact registry (schemas/artifacts, target-design §3.1). A restatement: the engine still uses codes.InFile, the templates' inputs / outputs and the defaults / leader / runner tables; tests/test_artifacts.py holds this file equal to them and to data/steps. Edit it by hand with the code it restates.",
+  "artifacts": [
+    {
+      "id": "issue.text",
+      "kind": "engine-input",
+      "where": {
+        "in": "issue.md"
+      },
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "github.build_issue_md"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "analyze",
+          "data-design",
+          "i18n-plan",
+          "plan",
+          "product-review",
+          "threat-model",
+          "ux-design"
+        ],
+        "every_role": true,
+        "leader": [
+          "blocked",
+          "done-gate",
+          "limit-reached",
+          "new-collaborator-comment",
+          "on-fail-exceeded",
+          "output-format-twice",
+          "plan-gate",
+          "session-limit",
+          "step-add-limit",
+          "step-removal-request"
+        ]
+      },
+      "fingerprint": "text-sha256",
+      "note": "The Issue body and comments. Every role step gets it (defaults.ENGINE_INPUTS_EVERY_ROLE); the leader gets the driver's text (leader request issue_md)."
+    },
+    {
+      "id": "leader.decision",
+      "kind": "engine-input",
+      "where": {
+        "in": "leader-decision.md"
+      },
+      "source": {
+        "records": "leader-decision.md"
+      },
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "lifecycle.read_leader_decision"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "analyze",
+          "data-design",
+          "data-review",
+          "design",
+          "diagnose",
+          "done-gate",
+          "fix",
+          "fix-discovery",
+          "i18n-plan",
+          "i18n-review",
+          "implement",
+          "infra-review",
+          "performance-review",
+          "product-review",
+          "qa",
+          "reproduce",
+          "review-audit",
+          "review-design",
+          "review-tests",
+          "safety-net",
+          "security-review",
+          "test-cases",
+          "threat-model",
+          "transform",
+          "ux-design",
+          "ux-review"
+        ],
+        "leader": [
+          "blocked",
+          "done-gate",
+          "limit-reached",
+          "new-collaborator-comment",
+          "on-fail-exceeded",
+          "output-format-twice",
+          "plan-gate",
+          "pr-review",
+          "session-limit",
+          "step-add-limit",
+          "step-removal-request"
+        ]
+      },
+      "fingerprint": "text-sha256",
+      "note": "The leader's and humans' answers so far, copied from the records file lifecycle writes (lifecycle.LEADER_DECISION_FILE)."
+    },
+    {
+      "id": "engine.failure-summary",
+      "kind": "engine-input",
+      "where": {
+        "in": "failure-summary.md"
+      },
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "driver._failure_summary"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "analyze",
+          "design",
+          "diagnose",
+          "fix",
+          "fix-discovery",
+          "implement",
+          "reproduce",
+          "safety-net",
+          "test-cases",
+          "transform"
+        ],
+        "leader": [
+          "blocked",
+          "limit-reached",
+          "on-fail-exceeded",
+          "output-format-twice",
+          "session-limit"
+        ]
+      },
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "diff.review",
+      "kind": "engine-input",
+      "where": {
+        "in": "review.diff"
+      },
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "gitops.review_diff_text",
+          "driver._review_diff"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "data-review",
+          "done-gate",
+          "i18n-review",
+          "infra-review",
+          "performance-review",
+          "qa",
+          "review-audit",
+          "review-design",
+          "review-tests",
+          "security-review",
+          "ux-review"
+        ],
+        "leader": [
+          "done-gate"
+        ]
+      },
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "leader.input",
+      "kind": "engine-input",
+      "where": {
+        "in": "leader-input.json"
+      },
+      "made_by": {
+        "engine": [
+          "leader.call"
+        ]
+      },
+      "read_by": {
+        "leader": [
+          "base-red",
+          "blocked",
+          "done-gate",
+          "limit-reached",
+          "new-collaborator-comment",
+          "on-fail-exceeded",
+          "output-format-twice",
+          "plan-gate",
+          "pr-review",
+          "rule-unfillable",
+          "session-limit",
+          "soft-budget",
+          "step-add-limit",
+          "step-removal-request"
+        ]
+      },
+      "fingerprint": "text-sha256",
+      "note": "The engine facts of one leader call (stage 2 D25), schemas/leader-input; every leader session reads it."
+    },
+    {
+      "id": "leader.open-findings",
+      "kind": "engine-input",
+      "where": {
+        "in": "open-findings.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "leader.call",
+          "leader.open_findings_md"
+        ]
+      },
+      "read_by": {
+        "leader": [
+          "done-gate"
+        ]
+      },
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "facts.methods",
+      "kind": "engine-input",
+      "where": {
+        "in": "methods.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "instructions.methods_pick_md",
+          "instructions.methods_use_md"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "text-sha256",
+      "note": "1.2.0 R8b, features.methods only: the role step that writes analysis.md gets the methods to pick from, a role step whose inputs hold analysis.md the procedures of the methods the Issue uses beyond the defaults (driver._methods_mode — by the paths, not by role)."
+    },
+    {
+      "id": "review.interdiff",
+      "kind": "engine-input",
+      "where": {
+        "in": "review.interdiff"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_delta_files",
+          "driver._delta_review",
+          "gitops.interdiff_text"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "text-sha256",
+      "note": "1.2.0 L9 (features.delta-review): only a review of stage 3+ that runs again after a pass for a change in its scope (reviewreuse.delta) gets it, after its engine inputs; no template names it."
+    },
+    {
+      "id": "review.previous-result",
+      "kind": "engine-input",
+      "where": {
+        "in": "previous-result.json"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_delta_files",
+          "driver._delta_review",
+          "reviewreuse.previous_result_text"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "text-sha256",
+      "note": "1.2.0 L9 (features.delta-review): only a review of stage 3+ that runs again after a pass for a change in its scope (reviewreuse.delta) gets it, after its engine inputs; no template names it."
+    },
+    {
+      "id": "review.changed-since",
+      "kind": "engine-input",
+      "where": {
+        "in": "changed-since.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_delta_files",
+          "driver._delta_review",
+          "reviewreuse.changed_since_md",
+          "reviewreuse.answers_since"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "text-sha256",
+      "note": "1.2.0 L9 (features.delta-review): only a review of stage 3+ that runs again after a pass for a change in its scope (reviewreuse.delta) gets it, after its engine inputs; no template names it."
+    },
+    {
+      "id": "evidence.repro",
+      "kind": "engine-input",
+      "where": {
+        "in": "repro-evidence.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "driver._repro_evidence"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "done-gate",
+          "fix",
+          "review-design",
+          "review-tests"
+        ],
+        "leader": [
+          "done-gate"
+        ]
+      },
+      "fingerprint": "text-sha256",
+      "note": "How the reproduction failed on the base: the view of the last passed repro-red run's facts.run."
+    },
+    {
+      "id": "discoveries.blocking",
+      "kind": "engine-input",
+      "where": {
+        "in": "blocking-discoveries.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "driver._blocking_discoveries"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "fix",
+          "fix-discovery",
+          "implement",
+          "safety-net",
+          "transform"
+        ]
+      },
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "pr.review",
+      "kind": "engine-input",
+      "where": {
+        "in": "pr-review.md"
+      },
+      "from_stage": 3,
+      "source": {
+        "records": "pr-review.md"
+      },
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "driver._pr_review_text"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "fix",
+          "implement",
+          "safety-net",
+          "transform"
+        ],
+        "leader": [
+          "pr-review"
+        ]
+      },
+      "fingerprint": "text-sha256",
+      "note": "What the last `resume --pr-review` collected, copied from the records file driver.pr_review_file."
+    },
+    {
+      "id": "history.git",
+      "kind": "engine-input",
+      "where": {
+        "in": "git-history.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "history.analyze_history_md"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "analyze"
+        ]
+      },
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "facts.repo",
+      "kind": "engine-input",
+      "where": {
+        "in": "repo-facts.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "driver._repo_facts",
+          "history.repo_facts_md"
+        ]
+      },
+      "read_by": {
+        "roles": [
+          "developer",
+          "qa"
+        ],
+        "leader": [
+          "done-gate"
+        ]
+      },
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "facts.code-search",
+      "kind": "engine-input",
+      "where": {
+        "in": "code-search.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "history.code_search_md"
+        ]
+      },
+      "read_by": {
+        "roles": [
+          "auditor",
+          "dba",
+          "designer",
+          "i18n",
+          "infra",
+          "performance",
+          "product-owner",
+          "qa",
+          "security",
+          "tech-lead",
+          "tester"
+        ]
+      },
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "facts.github",
+      "kind": "engine-input",
+      "where": {
+        "in": "github-facts.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "driver._github_facts",
+          "ghfacts.github_facts_md"
+        ]
+      },
+      "read_by": {
+        "roles": [
+          "requirements-engineer"
+        ],
+        "leader": [
+          "done-gate",
+          "plan-gate"
+        ]
+      },
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "notes.next",
+      "kind": "engine-input",
+      "where": {
+        "in": "notes.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "worknotes.notes_md"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "text-sha256",
+      "note": "1.2.0 R5: with features.work-notes in effect, every role step of stage 3+ gets it once an earlier attempt of the Issue kept a note (notes.work) — no template or role table names it (driver._work_notes)."
+    },
+    {
+      "id": "spec.analysis",
+      "kind": "doc",
+      "where": {
+        "specs": "analysis.md"
+      },
+      "made_by": {
+        "steps": [
+          "analyze"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "ac-coverage",
+          "ac-format",
+          "data-design",
+          "data-review",
+          "design",
+          "diagnose",
+          "done-gate",
+          "fix",
+          "fix-discovery",
+          "i18n-plan",
+          "i18n-review",
+          "implement",
+          "infra-review",
+          "performance-review",
+          "plan",
+          "pr",
+          "product-review",
+          "qa",
+          "reproduce",
+          "review-audit",
+          "review-design",
+          "review-tests",
+          "safety-net",
+          "security-review",
+          "test-cases",
+          "threat-model",
+          "transform",
+          "ux-design",
+          "ux-review"
+        ],
+        "leader": [
+          "blocked",
+          "done-gate",
+          "limit-reached",
+          "new-collaborator-comment",
+          "on-fail-exceeded",
+          "plan-gate",
+          "pr-review",
+          "step-add-limit",
+          "step-removal-request"
+        ],
+        "engine": [
+          "acparse._load_analysis",
+          "driver._analysis",
+          "driver._bug_issue",
+          "driver._github_facts",
+          "driver._hand_not_reproduced",
+          "history.CODE_SEARCH_DOCS",
+          "leader._DONE_GATE_DOCS",
+          "leader._analysis_at",
+          "leader._close_risk",
+          "leader._docs",
+          "rules.GATE_CATALOG"
+        ]
+      },
+      "fingerprint": "blob",
+      "note": "The criteria (AC set) and requirement map; scripts/ac_format.py checks it through acparse."
+    },
+    {
+      "id": "spec.test-cases",
+      "kind": "doc",
+      "where": {
+        "specs": "test-cases.md"
+      },
+      "made_by": {
+        "steps": [
+          "test-cases"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "ac-coverage",
+          "design",
+          "diagnose",
+          "done-gate",
+          "fix",
+          "implement",
+          "qa",
+          "reproduce",
+          "review-audit",
+          "review-tests",
+          "safety-net",
+          "transform"
+        ],
+        "leader": [
+          "done-gate",
+          "pr-review"
+        ],
+        "engine": [
+          "acparse.check_coverage",
+          "history.CODE_SEARCH_DOCS",
+          "leader._DONE_GATE_DOCS"
+        ]
+      },
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.skeleton",
+      "kind": "doc",
+      "where": {
+        "specs": "skeleton.md"
+      },
+      "made_by": {
+        "steps": [
+          "design"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "done-gate",
+          "implement",
+          "qa",
+          "review-audit",
+          "review-design",
+          "safety-net",
+          "transform"
+        ],
+        "leader": [
+          "done-gate",
+          "pr-review"
+        ],
+        "engine": [
+          "history.CODE_SEARCH_DOCS",
+          "leader._DONE_GATE_DOCS"
+        ]
+      },
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.diagnosis",
+      "kind": "doc",
+      "where": {
+        "specs": "diagnosis.md"
+      },
+      "made_by": {
+        "steps": [
+          "diagnose"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "done-gate",
+          "fix",
+          "qa",
+          "reproduce",
+          "review-audit",
+          "review-design"
+        ],
+        "leader": [
+          "done-gate",
+          "pr-review"
+        ],
+        "engine": [
+          "history.CODE_SEARCH_DOCS",
+          "driver._hand_not_reproduced",
+          "leader._DONE_GATE_DOCS"
+        ]
+      },
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.manual-checklist",
+      "kind": "doc",
+      "where": {
+        "specs": "manual-test-checklist.md"
+      },
+      "made_by": {
+        "steps": [
+          "qa"
+        ]
+      },
+      "read_by": {
+        "steps": [
+          "done-gate",
+          "pr"
+        ],
+        "leader": [
+          "done-gate",
+          "pr-review"
+        ],
+        "engine": [
+          "leader._DONE_GATE_DOCS",
+          "leader._checklist_acs"
+        ]
+      },
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.product",
+      "kind": "doc",
+      "where": {
+        "specs": "product.md"
+      },
+      "made_by": {
+        "steps": [
+          "product-review"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.ux",
+      "kind": "doc",
+      "where": {
+        "specs": "ux.md"
+      },
+      "made_by": {
+        "steps": [
+          "ux-design"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.threat-model",
+      "kind": "doc",
+      "where": {
+        "specs": "threat-model.md"
+      },
+      "made_by": {
+        "steps": [
+          "threat-model"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.data",
+      "kind": "doc",
+      "where": {
+        "specs": "data.md"
+      },
+      "made_by": {
+        "steps": [
+          "data-design"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.i18n",
+      "kind": "doc",
+      "where": {
+        "specs": "i18n.md"
+      },
+      "made_by": {
+        "steps": [
+          "i18n-plan"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "blob"
+    },
+    {
+      "id": "spec.qa-report",
+      "kind": "doc",
+      "where": {
+        "specs": "qa-report.md"
+      },
+      "made_by": {
+        "optional_for_roles": [
+          "qa"
+        ]
+      },
+      "read_by": {
+        "leader": [
+          "done-gate",
+          "pr-review"
+        ],
+        "engine": [
+          "leader._DONE_GATE_DOCS"
+        ]
+      },
+      "fingerprint": "blob",
+      "note": "The qa step's optional record a project rule may ask for (1.1.8): a missing one is no missing output."
+    },
+    {
+      "id": "spec.execute-evidence",
+      "kind": "doc",
+      "where": {
+        "specs": "execute-evidence.md"
+      },
+      "made_by": {
+        "instructed": {
+          "roles": [
+            "developer"
+          ],
+          "texts": [
+            "frames/work.md"
+          ]
+        }
+      },
+      "read_by": {
+        "leader": [
+          "done-gate",
+          "pr-review"
+        ],
+        "engine": [
+          "defaults.EXECUTE_EVIDENCE",
+          "leader._DONE_GATE_DOCS"
+        ]
+      },
+      "fingerprint": "blob",
+      "note": "The developer's raw output of the commands a project rule asks for (1.1.11); no code table names its writer."
+    },
+    {
+      "id": "spec.mutations",
+      "kind": "doc",
+      "where": {
+        "specs": "mutations.json"
+      },
+      "schema": "mutations",
+      "made_by": {
+        "instructed": {
+          "roles": [
+            "developer"
+          ],
+          "texts": [
+            "frames/stage4-work.md"
+          ]
+        }
+      },
+      "read_by": {
+        "engine": [
+          "defaults.MUTATIONS_NAME",
+          "mutation._declared"
+        ]
+      },
+      "fingerprint": "blob",
+      "note": "The declared mutations (stage 4 VB9); the engine runs them once per HEAD before the done gate."
+    },
+    {
+      "id": "spec.procedure",
+      "kind": "doc",
+      "where": {
+        "specs": "procedure.yaml"
+      },
+      "schema": "procedure",
+      "control": true,
+      "made_by": {
+        "engine": [
+          "driver._commit_procedure",
+          "paths.procedure_path"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "procedure.parse_procedure",
+          "results._control_files"
+        ]
+      },
+      "fingerprint": "blob",
+      "note": "The Issue's procedure (JSON text), committed by the engine only; a §7.6 control file no role may write."
+    },
+    {
+      "id": "tests.repro",
+      "kind": "path-group",
+      "where": {
+        "path_kind": "test-code"
+      },
+      "made_by": {
+        "steps": [
+          "reproduce"
+        ]
+      },
+      "read_by": {
+        "runs": [
+          "repro-red"
+        ],
+        "engine": [
+          "runner.PATH_KINDS",
+          "runner.evidence_author"
+        ]
+      },
+      "fingerprint": "path-set",
+      "note": "The test-code files the reproduction step changed; runner.evidence_author finds that step by position (the last work step with outputs before the run)."
+    },
+    {
+      "id": "tests.safety-net",
+      "kind": "path-group",
+      "where": {
+        "path_kind": "safety-net"
+      },
+      "made_by": {
+        "steps": [
+          "safety-net"
+        ]
+      },
+      "read_by": {
+        "runs": [
+          "no-production-change",
+          "safety-net-proof"
+        ],
+        "engine": [
+          "runner.PATH_KINDS",
+          "runner.evidence_author"
+        ]
+      },
+      "fingerprint": "path-set"
+    },
+    {
+      "id": "code.change",
+      "kind": "change-set",
+      "where": {
+        "changes": "work-without-outputs"
+      },
+      "made_by": {
+        "steps": [
+          "fix",
+          "fix-discovery",
+          "implement",
+          "transform"
+        ],
+        "engine": [
+          "catalog.developer_step"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "path-set",
+      "note": "What a developer step that declares no outputs changes (production code and the Issue's tests). No template names it: today's on_fail.back_to names the step, and a catalog `@developer` is catalog.developer_step. 1.2.0 C1: the contracts of the steps that make it write it (`writes: [{\"artifact\": \"code.change\"}]`, tools/gen_contracts.py). Its readers are the runs and reviews after it (target-design §3.2) — no code table lists them yet."
+    },
+    {
+      "id": "record.brief",
+      "kind": "record",
+      "where": {
+        "records": [
+          "runs/{step}/{attempt}/brief.json",
+          "leader/{k}/brief.json"
+        ]
+      },
+      "schema": "brief",
+      "made_by": {
+        "engine": [
+          "store.write_brief",
+          "store.write_leader_brief"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "store.read_brief_or_none"
+        ]
+      },
+      "fingerprint": "file-sha256"
+    },
+    {
+      "id": "record.result",
+      "kind": "record",
+      "where": {
+        "records": [
+          "runs/{step}/{attempt}/result.json",
+          "leader/{k}/result.json"
+        ]
+      },
+      "made_by": {
+        "engine": [
+          "store.write_result",
+          "store.write_leader_result"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "driver._latest_results",
+          "driver._read_result",
+          "leader._latest_result"
+        ]
+      },
+      "fingerprint": "file-sha256",
+      "note": "The session's answer (schemas/result-* / leader-answer-*)."
+    },
+    {
+      "id": "record.facts",
+      "kind": "record",
+      "where": {
+        "records": [
+          "runs/{step}/{attempt}/facts.json",
+          "leader/{k}/facts.json"
+        ]
+      },
+      "schema": "facts",
+      "made_by": {
+        "engine": [
+          "store.write_facts",
+          "store.write_leader_facts"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "store.read_facts"
+        ]
+      },
+      "fingerprint": "file-sha256",
+      "note": "The facts the engine collected for the attempt — for a run step its evidence (facts.run)."
+    },
+    {
+      "id": "disclosure.report",
+      "kind": "record",
+      "where": {
+        "records": [
+          "runs/{step}/{attempt}/disclosure.json"
+        ]
+      },
+      "schema": "disclosure",
+      "made_by": {
+        "engine": [
+          "driver._record_disclosure",
+          "store.write_disclosure"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "file-sha256",
+      "note": "1.2.0 D1: what a developer attempt's branch changes that a role must disclose (policy.disclosure), written by the driver when the attempt ends (status failed when it could not be computed). Shadow: nothing reads it yet (D3 / D4 will)."
+    },
+    {
+      "id": "notes.work",
+      "kind": "record",
+      "where": {
+        "records": [
+          "runs/{step}/{attempt}/notes.json"
+        ]
+      },
+      "schema": "work-notes",
+      "made_by": {
+        "engine": [
+          "worknotes.record",
+          "store.write_work_notes"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "worknotes.earlier",
+          "store.read_work_notes"
+        ]
+      },
+      "fingerprint": "file-sha256",
+      "note": "1.2.0 R5: the notes a role attempt returned (features.work-notes), each evidence path:line checked at the branch's HEAD when the session ended — kept with the file's blob id, or dropped with why. Its kept notes go to the later attempts as notes.next."
+    },
+    {
+      "id": "record.result-schema",
+      "kind": "record",
+      "where": {
+        "records": [
+          "runs/{step}/{attempt}/result-schema.json",
+          "leader/{k}/result-schema.json"
+        ]
+      },
+      "made_by": {
+        "engine": [
+          "store.write_result_schema",
+          "store.write_leader_result_schema"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "file-sha256"
+    },
+    {
+      "id": "record.session",
+      "kind": "record",
+      "where": {
+        "records": [
+          "runs/{step}/{attempt}/stream.jsonl",
+          "runs/{step}/{attempt}/stderr.log",
+          "runs/{step}/{attempt}/settings.json",
+          "runs/{step}/{attempt}/srt.json",
+          "leader/{k}/stream.jsonl",
+          "leader/{k}/stderr.log",
+          "leader/{k}/settings.json",
+          "leader/{k}/srt.json"
+        ]
+      },
+      "made_by": {
+        "engine": [
+          "session.run_session"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "file-sha256",
+      "note": "What one claude session streamed and ran under."
+    },
+    {
+      "id": "record.run-log",
+      "kind": "record",
+      "where": {
+        "records": [
+          "runs/{step}/{attempt}/run.log",
+          "runs/{step}/{attempt}/run-rerun.log",
+          "runs/{step}/{attempt}/run-base.log",
+          "runs/{step}/{attempt}/run-base-rerun.log",
+          "runs/{step}/{attempt}/run-base-setup.log",
+          "runs/{step}/{attempt}/run-base-setup-rerun.log",
+          "runs/{step}/{attempt}/run-head.log",
+          "runs/{step}/{attempt}/run-head-rerun.log",
+          "runs/{step}/{attempt}/run-head-setup.log",
+          "runs/{step}/{attempt}/run-head-setup-rerun.log",
+          "runs/{step}/{attempt}/run-repro.log",
+          "runs/{step}/{attempt}/run-head-collect.log",
+          "runs/{step}/{attempt}/prepare-{name}.log",
+          "runs/{step}/{attempt}/srt.json",
+          "runs/{step}/{attempt}/srt-base.json",
+          "runs/{step}/{attempt}/srt-base-{n}.json",
+          "runs/{step}/{attempt}/srt-head.json",
+          "runs/{step}/{attempt}/srt-head-2.json",
+          "runs/{step}/{attempt}/srt-head-setup.json",
+          "runs/{step}/{attempt}/srt-head-setup-2.json",
+          "runs/{step}/{attempt}/srt-repro.json",
+          "runs/{step}/{attempt}/srt-head-collect.json",
+          "runs/{step}/{attempt}/srt-prepare-{name}.json"
+        ]
+      },
+      "made_by": {
+        "engine": [
+          "runner.run_step"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "driver._run_log_tail"
+        ]
+      },
+      "fingerprint": "file-sha256",
+      "note": "A run step's command output and srt settings (runner.LOG_* / SRT_*)."
+    },
+    {
+      "id": "record.mutation",
+      "kind": "record",
+      "where": {
+        "records": [
+          "mutations/{head}/record.json",
+          "mutations/{head}/superseded-{n}.json",
+          "mutations/{head}/setup.log",
+          "mutations/{head}/control.log",
+          "mutations/{head}/control.rerun.log",
+          "mutations/{head}/{id}.log",
+          "mutations/{head}/{id}.rerun.log",
+          "mutations/{head}/srt-{label}.json"
+        ]
+      },
+      "schema": "mutation-record",
+      "made_by": {
+        "engine": [
+          "mutation.prove"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "mutation.load"
+        ]
+      },
+      "fingerprint": "file-sha256",
+      "note": "What the engine saw when it ran the declared mutations at one HEAD (stage 4 VB9)."
+    },
+    {
+      "id": "record.resume-note",
+      "kind": "record",
+      "where": {
+        "records": [
+          "resume-note.txt"
+        ]
+      },
+      "made_by": {
+        "engine": [
+          "cli._note_path"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "cli._read_note"
+        ]
+      },
+      "fingerprint": "file-sha256",
+      "note": "A human's note for `resume --note-file`, kept beside the Issue's records (cli.NOTE_FILE)."
+    },
+    {
+      "id": "record.not-reproduced",
+      "kind": "record",
+      "where": {
+        "records": [
+          "not-reproduced.md"
+        ]
+      },
+      "made_by": {
+        "engine": [
+          "driver._hand_not_reproduced",
+          "history.not_reproduced_md"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "file-sha256",
+      "note": "The facts of a not-reproduced stop, for a human."
+    },
+    {
+      "id": "record.followups-dry-run",
+      "kind": "record",
+      "where": {
+        "records": [
+          "followups-dry-run.jsonl"
+        ]
+      },
+      "made_by": {
+        "engine": [
+          "driver._run_followups"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "file-sha256",
+      "note": "What a dry run of the followups op would have written."
+    },
+    {
+      "id": "record.security-findings",
+      "kind": "record",
+      "where": {
+        "records": [
+          "security-findings.md"
+        ]
+      },
+      "made_by": {
+        "engine": [
+          "driver._run_followups"
+        ]
+      },
+      "read_by": {
+        "engine": [
+          "driver.read_security_findings"
+        ]
+      },
+      "fingerprint": "file-sha256",
+      "note": "Security findings of a public repository, kept out of GitHub (E21)."
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # SCAN: git (evolve P1 — durable signal reader)
 
-**Read-only git-history reader for `/gld evolve` Phase 1.** One of the five evolve scans (`_signals.md` Section E). Derives **durable** friction signals from `git log` — signals that are re-derivable any time, so evolve reads them live (no capture infra). Independently spawnable; returns a compact `>>> RESULT <<<` JSON that P2 (synthesize) consumes.
+**Read-only git-history reader for `/gld evolve` Phase 1.** One of evolve's sub-agent scans (`_signals.md` Section E). Derives **durable** friction signals from `git log` — signals that are re-derivable any time, so evolve reads them live (no capture infra). Independently spawnable; returns a compact `>>> RESULT <<<` JSON that P2 (synthesize) consumes.
 
 > **Bash**: simple calls only (`_bash_rules.md`) — no `|`, `&&`, `$(...)`, redirections. For code discovery use Grep/Glob/Read, never Bash `find`. **Read-only**: no Edit/Write, no git mutations.
 >

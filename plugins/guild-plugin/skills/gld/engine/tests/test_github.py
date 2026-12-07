@@ -342,6 +342,22 @@ class Followups(Base):
         with self.assertRaises(ValueError):
             github.followup_key("F1", {})
 
+    def test_followup_key_sources_are_one_list(self):
+        """1.2.0 TS1: every source of defaults' list makes a key github accepts and reads back; the D / O ones are
+        a leader's (the cap counts them), the engine's own are not; anything else is no key."""
+        for src in [s + "3" for s in defaults.FOLLOWUP_LEADER_SOURCES] + list(defaults.FOLLOWUP_ENGINE_SOURCES):
+            k = github.followup_key(src, ["x"])
+            self.assertEqual(defaults.followup_source(k), src)
+            self.assertTrue(github.followup_marker(42, k).endswith(f"key={k} -->"))
+            self.assertEqual(defaults.leader_followup(k), src[:1] in defaults.FOLLOWUP_LEADER_SOURCES
+                             and src not in defaults.FOLLOWUP_ENGINE_SOURCES, src)
+        for bad in (None, 3, "", "D1", "D0:0a1b2c3d", "x:0a1b2c3d", "deferred3:0a1b2c3d", "split:0A1B2C3D"):
+            self.assertIsNone(defaults.followup_source(bad))
+        for no in (None, 3, "", "x:1", "d1:1", "deferred:1", "split:0a1b2c3d"):
+            self.assertFalse(defaults.leader_followup(no), no)
+        self.assertTrue(defaults.leader_followup("D1:x") and defaults.leader_followup("O12"))   # the first letter only
+        self.assertFalse({s[:1] for s in defaults.FOLLOWUP_ENGINE_SOURCES} & set(defaults.FOLLOWUP_LEADER_SOURCES))
+
     def test_find_followup_reads_only_the_first_line(self):
         q = "repos/acme/app/issues?labels=guild%3Afollowup&state=all&per_page=100"
         marker = github.followup_marker(42, KEY_D1)
@@ -387,10 +403,25 @@ class Followups(Base):
         marker = github.followup_marker(42, "D2:11111111")
         path = self.rules([{"args": ["api", "repos/acme/app/labels?per_page=100", "--paginate"], "json": []},
                            {"args": ["api", "repos/acme/app/issues/77/comments", "--paginate"],
-                            "json": [{"id": 4, "body": "hi"}, {"id": 8, "body": marker + "\nx"}]}])
+                            "json": [{"id": 4, "body": "hi"}, {"id": 8, "body": marker + "\nx",
+                                                                 "author_association": "OWNER"}]}])
         got = self.apply(self.gh(path), [item("D2:11111111", disposition="duplicate", target=77)])
         self.assertEqual((got[0]["number"], got[0]["comment_id"]), (77, 8))
         self.assertEqual(self.writes(), [])
+
+    def test_an_outsiders_marker_comment_does_not_count_as_the_engines(self):
+        """1.2.0 H2: a comment whose first line is the marker but that no collaborator wrote is not the engine's —
+        the engine's own comment is still written (an outsider cannot suppress it by posting the marker first)."""
+        marker = github.followup_marker(42, "D2:11111111")
+        path = self.rules([{"args": ["api", "repos/acme/app/labels?per_page=100", "--paginate"], "json": []},
+                           {"args": ["api", "repos/acme/app/issues/77/comments", "--paginate"],
+                            "json": [{"id": 8, "body": marker + "\nx", "author_association": "NONE"},
+                                     {"id": 9, "body": marker + "\ny", "author_association": "CONTRIBUTOR"}]},
+                           {"args": ["api", "-X", "POST", "repos/acme/app/issues/77/comments", "--input", "-"],
+                            "json": {"id": 12}}])
+        got = self.apply(self.gh(path), [item("D2:11111111", disposition="duplicate", target=77)])
+        self.assertEqual(got[0]["comment_id"], 12)
+        self.assertEqual(len(self.writes()), 1)
 
     def test_tf8_private_security_followup_gets_the_security_label(self):
         it = item("D3:22222222", kind="security", labels=[github.FOLLOWUP_LABEL, github.SECURITY_LABEL])
@@ -583,6 +614,139 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class LostPostAnswer(Base):
+    """1.2.0 H2 (B4): a comment POST whose answer gh lost (a time-out, a 5xx, an answer without an id) may have landed
+    — the comments are read and the collaborator comment with exactly the sent text is taken, so the caller's retry
+    never writes it twice. GitHub's own refusal (4xx) and a text not found still raise."""
+
+    def fake(self, err, lands=True):
+        g = self.gh()
+        store = {"comments": [{"id": 1, "body": "a reviewer's comment", "author_association": "NONE"}], "calls": []}
+
+        def api(method, path, payload=None, paginate=False):
+            store["calls"].append((method, path))
+            if method == "GET":
+                return [dict(c) for c in store["comments"]]
+            if method == "POST":
+                if lands:
+                    store["comments"].append({"id": 100 + len(store["comments"]), "body": payload["body"],
+                                              "author_association": "OWNER"})
+                raise github.GhError("gh api: failed", (), None if err == "timeout" else 1, err)
+            raise AssertionError(method)
+        g.api = api
+        return g, store
+
+    def test_every_comment_write_takes_the_comment_that_landed(self):
+        writes = (("summary", lambda g: github.upsert_summary(g, 77, None, "s")),
+                  ("stop / assumptions / done", lambda g: github.post_comment(g, 77, "b", marker="needs-human")),
+                  ("work log", lambda g: github.upsert_work_log(g, 77, None, "w")),
+                  ("comment once", lambda g: github.comment_once(g, 77, "c", github.followup_marker(42, "D1:11111111"))),
+                  ("epic", lambda g: github.upsert_marked(g, 77, None, "e", "<!-- guild:epic-summary -->")))
+        for err in ("timeout", "HTTP 502: Bad Gateway"):
+            for name, write in writes:
+                with self.subTest(err=err, write=name):
+                    g, store = self.fake(err)
+                    self.assertEqual(write(g), 101)
+                    self.assertEqual(len(store["comments"]), 2)
+                    self.assertEqual(store["calls"][-1][0], "GET", "looked for it after the lost answer")
+
+    def test_a_refusal_or_a_comment_not_there_raises(self):
+        g, store = self.fake("gh: Validation Failed (HTTP 422)")
+        with self.assertRaises(github.GhError):
+            github.post_comment(g, 77, "b")
+        self.assertEqual([m for m, _ in store["calls"]], ["POST"], "a 4xx did not land: nothing to look for")
+        g, store = self.fake("timeout", lands=False)
+        with self.assertRaises(github.GhError):
+            github.post_comment(g, 77, "b")
+        g, store = self.fake("timeout", lands=False)
+        store["comments"].append({"id": 5, "body": "<!-- guild:comment -->\nb", "author_association": "NONE"})
+        with self.assertRaises(github.GhError, msg="an outsider's comment with the same text is not the engine's"):
+            github.post_comment(g, 77, "b")
+
+
+class LandedBeforeTheId(Base):
+    """1.2.0 H2-R2: the engine died after a comment POST landed and before it kept the id — with `known` (the ids the
+    caller recorded) the next write reads the comments first and takes that comment instead of writing it twice."""
+
+    def fake(self, comments=()):
+        g = self.gh()
+        store = {"comments": [dict(c) for c in comments], "calls": []}
+
+        def api(method, path, payload=None, paginate=False):
+            store["calls"].append((method, path))
+            if method == "GET":
+                return [dict(c) for c in store["comments"]]
+            if method == "POST":
+                cid = 100 + len(store["comments"])
+                store["comments"].append({"id": cid, "body": payload["body"], "author_association": "OWNER"})
+                return {"id": cid}
+            raise AssertionError(method)
+        g.api = api
+        return g, store
+
+    WRITES = (("stop / assumptions / done / closed", "<!-- guild:needs-human -->\nb",
+               lambda g, k: github.post_comment(g, 77, "b", marker="needs-human", known=k)),
+              ("summary", github.SUMMARY_MARKER + "\ns", lambda g, k: github.upsert_summary(g, 77, None, "s", known=k)),
+              ("epic", "<!-- guild:epic-summary -->\ne",
+               lambda g, k: github.upsert_marked(g, 77, None, "e", "<!-- guild:epic-summary -->", known=k)))
+
+    def test_a_landed_comment_is_taken_not_written_again(self):
+        for name, text, write in self.WRITES:
+            with self.subTest(write=name):
+                g, store = self.fake([{"id": 7, "body": "a human's", "author_association": "OWNER"},
+                                      {"id": 9, "body": text, "author_association": "OWNER"}])
+                self.assertEqual(write(g, [3]), 9)
+                self.assertEqual([m for m, _ in store["calls"]], ["GET"], "found before the POST: nothing written")
+
+    def test_what_is_not_the_same_comment_is_written(self):
+        for name, text, write in self.WRITES:
+            with self.subTest(write=name):
+                body = text.split("\n", 1)
+                for other in ({"id": 9, "body": text, "author_association": "OWNER"},       # recorded: a new one
+                              {"id": 9, "body": text, "author_association": "NONE"},        # an outsider's copy
+                              {"id": 9, "body": body[0] + "\nother", "author_association": "OWNER"},
+                              {"id": 9, "body": "quoted\n" + text, "author_association": "OWNER"}):
+                    g, store = self.fake([other])
+                    self.assertEqual(write(g, [9] if other["author_association"] == "OWNER" and other["body"] == text
+                                           else []), 101)
+                    self.assertEqual([m for m, _ in store["calls"]], ["GET", "POST"])
+
+    def test_the_newest_unrecorded_copy_wins(self):
+        text = "<!-- guild:needs-human -->\nb"
+        g, _ = self.fake([{"id": c, "body": text, "author_association": "MEMBER"} for c in (4, 6, 8)])
+        self.assertEqual(github.post_comment(g, 77, "b", marker="needs-human", known=[8]), 6)
+
+    def test_no_known_is_as_before_and_a_failed_read_posts(self):
+        text = "<!-- guild:needs-human -->\nb"
+        g, store = self.fake([{"id": 9, "body": text, "author_association": "OWNER"}])
+        self.assertEqual(github.post_comment(g, 77, "b", marker="needs-human"), 101)
+        self.assertEqual([m for m, _ in store["calls"]], ["POST"], "known=None: no look-up")
+        g, store = self.fake()
+        real = g.api
+
+        def api(method, path, payload=None, paginate=False):
+            if method == "GET":
+                store["calls"].append((method, path))
+                raise github.GhError("gh api: failed", (), None, "timeout")
+            return real(method, path, payload, paginate)
+        g.api = api
+        self.assertEqual(github.post_comment(g, 77, "b", marker="needs-human", known=[]), 100)
+        self.assertEqual([m for m, _ in store["calls"]], ["GET", "POST"])
+
+    def test_the_lost_answer_read_skips_the_known_ids(self):
+        text = "<!-- guild:needs-human -->\nb"
+        g, store = self.fake([{"id": 9, "body": text, "author_association": "OWNER"}])
+
+        def api(method, path, payload=None, paginate=False):
+            store["calls"].append((method, path))
+            if method == "GET":
+                return [dict(c) for c in store["comments"]]
+            raise github.GhError("gh api: failed", (), None, "timeout")       # the POST did not land
+        g.api = api
+        with self.assertRaises(github.GhError, msg="the recorded #9 is an earlier comment, not this POST's"):
+            github.post_comment(g, 77, "b", marker="needs-human", known=[9])
+
+
 class WorkLog(Base):
     """1.1.6 (PR body / work log split): ONE engine comment on the PR, PATCHed in place; a retry after a POST whose id
     was lost finds it by its marker instead of adding a second one."""
@@ -597,7 +761,7 @@ class WorkLog(Base):
                 return [dict(c) for c in store["comments"]]
             if method == "POST":
                 cid = 100 + len(store["comments"])
-                store["comments"].append({"id": cid, "body": payload["body"]})
+                store["comments"].append({"id": cid, "body": payload["body"], "author_association": "OWNER"})
                 return {"id": cid}
             cid = int(path.rsplit("/", 1)[1])
             for c in store["comments"]:
@@ -625,6 +789,15 @@ class WorkLog(Base):
         cid = github.upsert_work_log(g, 77, None, "round 1 again")
         self.assertEqual((cid, len(store["comments"])), (101, 2))
         self.assertIn("round 1 again", store["comments"][1]["body"])
+
+    def test_an_outsiders_marker_comment_is_not_edited(self):
+        """1.2.0 H2: a comment that starts with the work-log marker but that no collaborator wrote is left alone — the
+        engine posts its own instead of PATCHing a stranger's comment into its work log."""
+        g, store = self.fake()
+        store["comments"].append({"id": 2, "body": "<!-- guild:work-log -->\nnot mine", "author_association": "NONE"})
+        cid = github.upsert_work_log(g, 77, None, "round 1")
+        self.assertEqual(cid, 102)
+        self.assertEqual(store["comments"][1]["body"], "<!-- guild:work-log -->\nnot mine")
 
     def test_a_failure_is_a_gh_error(self):
         g, _ = self.fake()

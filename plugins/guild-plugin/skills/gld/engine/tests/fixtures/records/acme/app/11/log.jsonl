@@ -1,0 +1,14 @@
+{"format": 1, "ts": "2026-11-29T00:30:00Z", "issue": 11, "who": "engine", "event": "procedure-written", "data": {"origin": {"template": "start"}}}
+{"format": 1, "ts": "2026-11-29T00:50:00Z", "issue": 11, "who": "engine", "event": "procedure-written", "data": {"origin": {"template": "bug"}}}
+{"format": 1, "ts": "2026-11-29T01:00:00Z", "issue": 11, "who": "engine", "event": "stop", "step": "plan", "to": "needs_human", "code": "plan-gate", "note": "only escalate is left for the leader — no leader call (D9) Narrowed for the leader: risk-high (plan, rerun, close-as-decided)"}
+this line is not JSON
+{"format": 1, "ts": "2026-11-29T03:00:00Z", "issue": 11, "who": "human", "event": "answer", "step": "plan", "code": "plan-gate", "data": {"answer": "plan"}}
+{"format": 1, "ts": "2026-11-29T04:00:00Z", "issue": 11, "who": "engine", "event": "stop", "step": "implement", "attempt": 1, "to": "needs_leader", "code": "blocked"}
+{"format": 1, "ts": "2026-11-29T04:04:00Z", "issue": 11, "who": "leader", "event": "answer", "step": "implement", "code": "blocked", "reason": "needs-human-decision", "data": {"answer": "escalate", "situation": "blocked"}}
+{"format": 1, "ts": "2026-11-29T04:05:00Z", "issue": 11, "who": "engine", "event": "stop", "step": "implement", "attempt": 1, "to": "needs_human", "code": "blocked", "data": {"recommendation": {"answer": "rerun", "step": "implement", "reason": "needs-human-decision"}}}
+{"format": 1, "ts": "2026-11-29T04:20:00Z", "issue": 11, "who": "human", "event": "test-change-allowed", "step": "implement", "data": {"paths": ["test/x_test.dart"]}}
+{"format": 1, "ts": "2026-11-29T04:35:00Z", "issue": 11, "who": "human", "event": "answer", "step": "implement", "code": "blocked", "data": {"answer": "rerun", "target": "implement"}}
+{"format": 1, "ts": "2026-11-29T04:35:01Z", "issue": 11, "who": "engine", "event": "back-to", "step": "implement", "data": {"target": "implement", "cause": "answer"}}
+{"format": 1, "ts": "2026-11-29T06:00:00Z", "issue": 11, "who": "engine", "event": "stop", "step": "implement", "to": "needs_human", "code": "absolute-limit", "note": "5 leader calls reached the cap 5 (D14) — at blocked"}
+{"format": 1, "ts": "2026-11-29T07:00:00Z", "issue": 11, "who": "human", "event": "answer", "step": "implement", "code": "absolute-limit", "data": {"answer": "escalate"}}
+{"format": 1, "ts": "2026-11-29T08:00:00Z", "issue": 11, "who": "engine", "event": "stop", "step": "implement", "to": "needs_human", "code": "mystery-stop"}

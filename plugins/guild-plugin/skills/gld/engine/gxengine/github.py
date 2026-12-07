@@ -55,6 +55,7 @@ LABEL_COLOR = "5319e7"
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+_REFUSED_RE = re.compile(r"HTTP 4[0-9][0-9]\b")
 
 
 class GhError(Exception):
@@ -397,12 +398,73 @@ def _comment_id(row, expect=None):
     return cid
 
 
-def upsert_summary(gh, number, comment_id, body):
-    """PATCH the summary comment (or create it when comment_id is None). Returns the id."""
+def marked_comment_id(rows, marker=None, same=None):
+    """The id of the first comment of `rows` (GitHub comment rows, oldest first) whose first line is `marker` (or
+    `same(first_line)` holds) and that a collaborator wrote, else None — what every "the engine wrote it already"
+    look-up asks. 1.2.0 H2: only a collaborator's comment counts (the engine's account is one) — an outsider who posts
+    the marker line first neither stops an engine comment nor gets the engine to edit theirs as its own."""
+    for c in rows or ():
+        if not isinstance(c, dict) or not _assoc_ok(c):
+            continue
+        first = (c.get("body") or "").split("\n", 1)[0].strip()
+        if (marker is not None and first == marker) or (same is not None and same(first)):
+            return _comment_id(c)
+    return None
+
+
+def _landed(rows, text, known=()):
+    """The id of the newest comment of `rows` that is `text` exactly — its first line the marker (marked_comment_id:
+    a collaborator's only) and the whole body the same — and that is not one of `known` (the ids the caller already
+    recorded as its own), else None. 1.2.0 H2-R2: a POST that landed before the engine kept its id."""
+    if not isinstance(rows, list):
+        return None
+    known = set(known or ())
+    same = [c for c in rows if isinstance(c, dict) and c.get("id") not in known
+            and (c.get("body") or "").rstrip() == text.rstrip()]
+    return marked_comment_id(same[::-1], text.split("\n", 1)[0].strip())
+
+
+def _post_comment(gh, number, text, known=None):
+    """POST comment `text` on Issue / PR `number` → its id. 1.2.0 H2 (B4): when gh does not give the answer — a time-out,
+    a 5xx, an answer without an id — the POST may have landed all the same; before the error goes up, the comments are
+    read and a collaborator's comment with exactly `text` (the newest) is taken as this one, so the caller's retry never
+    writes it twice. A 4xx (GitHub refused it) and a comment not found raise the POST's own GhError.
+    1.2.0 H2-R2: `known` (the comment ids the caller recorded as its own; None = no look-up, as before) — the comments
+    are read BEFORE the POST and a collaborator's comment that is `text` exactly and not a known one is taken as this
+    one (_landed): an engine that died after its POST landed and before it kept the id does not write it again on the
+    next run. A failed read posts as before. The B4 read after a lost answer skips the known ids too."""
+    path = gh.path("issues", number, "comments")
+    if known is not None:
+        try:
+            found = _landed(gh.api("GET", path, paginate=True) or [], text, known)
+        except GhError:
+            found = None
+        if found is not None:
+            return found
+    try:
+        return _comment_id(gh.api("POST", path, {"body": text}))
+    except GhError as e:
+        if _REFUSED_RE.search(e.stderr or ""):
+            raise
+        try:
+            rows = gh.api("GET", path, paginate=True) or []
+        except GhError:
+            raise e from None
+        skip = set(known or ())
+        hits = [c for c in rows if isinstance(c, dict) and _assoc_ok(c) and c.get("id") not in skip
+                and (c.get("body") or "").rstrip() == text.rstrip()] if isinstance(rows, list) else []
+        if not hits:
+            raise
+        return _comment_id(hits[-1])
+
+
+def upsert_summary(gh, number, comment_id, body, known=None):
+    """PATCH the summary comment (or create it when comment_id is None). Returns the id. `known`: _post_comment's
+    (1.2.0 H2-R2)."""
     _number(number)
     text = _outgoing(gh, body, head=SUMMARY_MARKER + "\n")
     if comment_id is None:
-        return _comment_id(gh.api("POST", gh.path("issues", number, "comments"), {"body": text}))
+        return _post_comment(gh, number, text, known)
     _number(comment_id)
     return _comment_id(gh.api("PATCH", gh.path("issues", "comments", comment_id), {"body": text}), comment_id)
 
@@ -423,19 +485,20 @@ def upsert_work_log(gh, pr_number, comment_id, body):
         rows = gh.api("GET", gh.path("issues", pr_number, "comments"), paginate=True) or []
         if not isinstance(rows, list):
             raise GhError("comments: not a list")
-        comment_id = next((_comment_id(c) for c in rows if isinstance(c, dict)
-                           and (c.get("body") or "").split("\n", 1)[0].strip() == marker), None)
+        comment_id = marked_comment_id(rows, marker)
         if comment_id is None:
-            return _comment_id(gh.api("POST", gh.path("issues", pr_number, "comments"), {"body": text}))
+            return _post_comment(gh, pr_number, text)
     _number(comment_id)
     return _comment_id(gh.api("PATCH", gh.path("issues", "comments", comment_id), {"body": text}), comment_id)
 
 
-def post_comment(gh, number, body, marker="comment"):
-    """A new comment (assumptions / needs_human / completion only). Returns the id."""
+def post_comment(gh, number, body, marker="comment", known=None):
+    """A new comment (assumptions / needs_human / completion only). Returns the id. `known`: _post_comment's — the
+    caller's recorded comment ids, so the same text already landed but not recorded is not written twice (1.2.0
+    H2-R2)."""
     _number(number)
     text = _outgoing(gh, body, head=_marker(marker) + "\n")
-    return _comment_id(gh.api("POST", gh.path("issues", number, "comments"), {"body": text}))
+    return _post_comment(gh, number, text, known)
 
 
 def stage_label(step_id):
@@ -658,18 +721,19 @@ LABEL_DESCRIPTIONS = {
     NEXT_SPRINT_LABEL: "Guild (gld) triage: take it in the next sprint",
     BACKLOG_LABEL: "Guild (gld) triage: backlog",
 }
-_KEY_RE = re.compile(r"^(D[1-9][0-9]*|deferred):[0-9a-f]{8}$")
+_KEY_RE = re.compile(f"^{defaults.FOLLOWUP_KEY_PATTERN}$")   # 1.2.0 TS1: the sources are defaults'
 _LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._ -]{0,49}$")
 
 
 def followup_key(source, payload):
-    """`<D id | deferred>:<8 hex>` — the idempotency key of one follow-up (E20). The hash is over the
-    canonical JSON of `payload` (the engine-numbered discovery, or the deferred rows), so a D id that
-    a later done-gate gives to another discovery makes another key."""
+    """`<D id | O id | deferred | split>:<8 hex>` — the idempotency key of one follow-up (E20; 1.2.0 L8: O = an open
+    review finding; 1.2.0 L2: split = the steps a limit-reached `split` held back). The hash is over the canonical JSON of `payload` (the engine-numbered discovery or finding, or the
+    deferred rows), so a D id that a later done-gate gives to another discovery makes another key."""
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     key = f"{source}:{digest[:8]}"
     if not _KEY_RE.match(key):
-        raise ValueError(f"follow-up source must be D<n> or deferred, got {source!r}")
+        raise ValueError(f"follow-up source must be D<n>, O<n> or one of {sorted(defaults.FOLLOWUP_ENGINE_SOURCES)}, "
+                         f"got {source!r}")
     return key
 
 
@@ -787,19 +851,16 @@ def comment_followup(gh, number, body, marker):
 def comment_once(gh, number, body, marker, *, tail="", same=None):
     """One engine comment whose first line is `marker`; an existing one is kept (its id returned). `same(first_line)`
     widens what counts as existing (1.2.0 TR4: the same follow-up decided by an earlier meeting). `tail` = engine
-    lines added after neutralising (e.g. `Duplicate of #M`)."""
+    lines added after neutralising (e.g. `Duplicate of #M`). Only a collaborator's comment counts as existing (H2)."""
     _number(number)
     rows = gh.api("GET", gh.path("issues", number, "comments"), paginate=True) or []
     if not isinstance(rows, list):
         raise GhError("comments: not a list")
-    for c in rows:
-        if not isinstance(c, dict):
-            continue
-        first = (c.get("body") or "").split("\n", 1)[0].strip()
-        if first == marker or (same is not None and same(first)):
-            return _comment_id(c)
+    found = marked_comment_id(rows, marker, same)
+    if found is not None:
+        return found
     text = _outgoing(gh, body, head=marker + "\n", tail=tail)
-    return _comment_id(gh.api("POST", gh.path("issues", number, "comments"), {"body": text}))
+    return _post_comment(gh, number, text)
 
 
 def close_followup(gh, number, reason="not_planned"):
@@ -1070,15 +1131,27 @@ def open_labelled(gh, label):
     return sorted((r for r in _issue_list(rows, f"{label} Issues") if r["state"] == "open"), key=lambda r: r["number"])
 
 
+SEARCH_FIELDS = "number,title,state,authorAssociation"
+WITHHELD_TITLE = "(title not shown: not a collaborator's Issue)"
+
+
+def shown_title(row):
+    """1.2.0 H2: the title of a search hit as a role may read it — a collaborator's (`authorAssociation`) as written,
+    anyone else's withheld (WITHHELD_TITLE): anyone can open an Issue, and a search hit reaches the roles and the
+    leader. The number and the state stay — they are facts, not text."""
+    return str(row.get("title") or "") if row.get("authorAssociation") in COLLABORATOR_ASSOCIATIONS else WITHHELD_TITLE
+
+
 def search_issues(gh, words, limit=defaults.TRIAGE_SEARCH_HITS_MAX):
-    """`gh search issues` in this repository (any state) for all of `words` — [{number, title, state}], at most `limit`.
+    """`gh search issues` in this repository (any state) for all of `words` — [{number, title, state}], at most `limit`;
+    the title of an Issue no collaborator wrote is withheld (shown_title).
     Words that are not plain letters / digits are dropped (they never reach gh as flags); none left → []."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 30:
         raise ValueError(f"limit must be 1..30, got {limit!r}")
     words = [w for w in words if isinstance(w, str) and _SEARCH_WORD_RE.match(w)]
     if not words:
         return []
-    raw = gh.call("search", "issues", "--repo", gh.repo, "--limit", str(limit), "--json", "number,title,state",
+    raw = gh.call("search", "issues", "--repo", gh.repo, "--limit", str(limit), "--json", SEARCH_FIELDS,
                   "--", *words)
     try:
         rows = json.loads(raw or "[]")
@@ -1091,7 +1164,7 @@ def search_issues(gh, words, limit=defaults.TRIAGE_SEARCH_HITS_MAX):
         n = r.get("number") if isinstance(r, dict) else None
         if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
             raise GhError("search issues: a hit without a number")
-        out.append({"number": n, "title": str(r.get("title") or ""), "state": str(r.get("state") or "").lower()})
+        out.append({"number": n, "title": shown_title(r), "state": str(r.get("state") or "").lower()})
     return out[:limit]
 
 
@@ -1245,16 +1318,17 @@ def child_issues(gh):
     return out
 
 
-def upsert_marked(gh, number, comment_id, body, marker):
+def upsert_marked(gh, number, comment_id, body, marker, known=None):
     """PATCH the engine comment `comment_id` (or create it when None), its first line `marker` (a whole
-    `<!-- guild:… -->` text). Returns the id. The epic's summary and integration comments."""
+    `<!-- guild:… -->` text). Returns the id. The epic's summary and integration comments. `known`: _post_comment's
+    (1.2.0 H2-R2)."""
     _number(number)
     if not (isinstance(marker, str) and marker.startswith(defaults.MARKER_PREFIX) and marker.endswith(" -->")
             and "\n" not in marker):
         raise ValueError(f"not an engine marker: {marker!r}")
     text = _outgoing(gh, body, head=marker + "\n")
     if comment_id is None:
-        return _comment_id(gh.api("POST", gh.path("issues", number, "comments"), {"body": text}))
+        return _post_comment(gh, number, text, known)
     _number(comment_id)
     return _comment_id(gh.api("PATCH", gh.path("issues", "comments", comment_id), {"body": text}), comment_id)
 

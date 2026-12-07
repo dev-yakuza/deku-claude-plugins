@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "description": "1.2.0 L7 (v120/plan-4-5 §3.2): what the step contracts change when a repository turns `role-text-v2` on. tools/gen_contracts.py copies each step's block into data/steps/<id>.json `switches.role-text-v2`; nothing in the engine reads it until W0 (branch A) picks the v2 texts and these checks together. Off, every step keeps the checks of its template.",
+  "steps": {
+    "review-design": {
+      "templates": {
+        "bug": {
+          "checks": [
+            "root-cause-addressed",
+            "simplicity-consistency"
+          ]
+        },
+        "feature": {
+          "checks": [
+            "simplicity-consistency"
+          ]
+        },
+        "refactor": {
+          "checks": [
+            "structure-improved",
+            "behavior-preserved",
+            "simplicity-consistency"
+          ]
+        },
+        "refactor-net": {
+          "checks": [
+            "structure-improved",
+            "behavior-preserved",
+            "simplicity-consistency"
+          ]
+        }
+      },
+      "check_catalog": {
+        "simplicity-consistency": {
+          "covers_diff": false,
+          "reuse_scope": "code",
+          "summary": "the simplest change that meets the Issue, in the patterns the code already uses: no special case, duplication, extra argument or new pattern laid on top; a departure from the design only when it is better"
+        }
+      }
+    }
+  }
+}

@@ -6,12 +6,12 @@ rules in these docstrings are the contract between C and B2 — change them only
 
 Layer L1; imports only L0 modules.
 
-Layers, lowest first: 1 plugin default (defaults.model_effort_table) · 4 plan-gate
+Layers, lowest first: 1 plugin default (the role profiles, roles.model_effort_table) · 4 plan-gate
 `plan.models` · 5 `rerun.session` (both in `state.model_overrides`; the later one overwrites)
 · 6 the raise below, on top of that base. Layers 2–3 are stage 6.
 """
 
-from . import codes, defaults
+from . import codes, defaults, roles
 
 EFFORT_CHANGE_RESUMES = True
 """E27: does an effort-only change keep the developer's --resume? V18 measured that a resumed
@@ -48,20 +48,27 @@ def raisable(step):
     return step.kind == codes.StepKind.ROLE.value and not step.checks
 
 
-def base_choice(step, stage, overrides):
+def base_choice(step, stage, overrides, profile=None):
     """{"model", "effort", "layer"} (layer = codes.ModelLayer value) of a role step.
 
     `overrides` = state.model_overrides ({step id: {"model", "effort", "layer", "reason"}});
-    without one: defaults.model_effort_table(stage) by "<role>/review" (a step with checks) or
-    "<role>/<step id>", then "<role>". No key → LadderError (the driver refuses, as today)."""
+    without one: the role's profile (roles.model_effort_table(stage), 1.2.0 R2) by "<role>/review" (a step with checks) or
+    "<role>/<step id>", then "<role>". No key → LadderError (the driver refuses, as today).
+    1.2.0 R3: `profile` = the repository's roles.Profile of the role — layer 1 is its Profile.choice (the same
+    lookup) instead of the plugin's table; None = the plugin's."""
     if step.kind != codes.StepKind.ROLE.value:
         raise LadderError(f"step {step.id!r} is not a role step — it has no model")
-    table = defaults.model_effort_table(stage)
+    table = roles.model_effort_table(stage)
     o = (overrides or {}).get(step.id)
     if o is not None:
         if o["layer"] not in (codes.ModelLayer.PLAN.value, codes.ModelLayer.LEADER.value):
             raise LadderError(f"step {step.id!r}: an override of layer {o['layer']!r}")
         return {"model": o["model"], "effort": o["effort"], "layer": str(o["layer"])}
+    if profile is not None:
+        got = profile.choice("review" if step.checks else step.id, stage)
+        if got is None:
+            raise LadderError(f"no §7.9 model/effort for role {step.name!r} (step {step.id!r}) in {profile.path}")
+        return {"model": got[0], "effort": got[1], "layer": codes.ModelLayer.PLUGIN_DEFAULT.value}
     for key in (f"{step.name}/review" if step.checks else f"{step.name}/{step.id}", step.name):
         if key in table:
             model, effort = table[key]

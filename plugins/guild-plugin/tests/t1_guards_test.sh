@@ -18,9 +18,7 @@ has   "plan: 에픽 생성 뒤 안내 — 스위치 켬은 부모 dev, 꺼짐은
 has   "plan: roster 안내 — 꺼짐이면 부모를 거부" "$C/plan.md" 'off, develop the children one by one (`/gld dev <child>`) — `/gld dev $1` refuses the parent (`unsupported-epic`)'
 lacks "plan: 'dev 가 자식을 돌린다' 문구 없음" "$C/plan.md" 'This routes `/gld dev $1` into child orchestration'
 lacks "plan: Phase 2b 오케스트레이션 안내 없음" "$C/plan.md" '자식들을 의존성 순서로 오케스트레이션합니다'
-has   "design: 분할 반환 — 꺼짐이면 자식 개별 안내" "$C/design.md" 'Off: `/gld dev` and `/gld resume` refuse the parent (`unsupported-epic`)'
-lacks "design: 'dev 가 자식을 돌린다' 문구 없음" "$C/design.md" 'This routes `/gld dev` into child orchestration'
-for f in analyze.md design.md test.md qa.md atoms/_execute_spine.md; do
+for f in atoms/_execute_spine.md; do                          # 1.2.0 K2: the stage commands are gone
   has   "$f: 분할 부모 FAIL — 스위치 꺼짐이면 자식을 개별로" "$C/$f" 'otherwise develop them one by one (`/gld dev <child>`).'
   lacks "$f: 분할 부모 FAIL 이 dev 로 보내지 않는다" "$C/$f" '`) to drive the children'
 done
@@ -42,14 +40,11 @@ has   "_preflight: 요약 댓글 표식" "$PF" '(`<!-- guild:summary -->`) on th
 has   "_preflight: 거부 문구는 resume 안내" "$PF" 'REFUSED: #<N> is run by the engine (<the marks the line names>) — continue it with /gld resume <N> (state: /gld status <N>).'
 has   "_preflight: 판정 못 하면 통과 아님" "$PF" 'guard could not judge, so it never passes.'
 has   "_preflight: 무인도 같은 거부" "$PF" '**Unattended** (`GLD_UNATTENDED=1`): the same — the stage returns `FAIL: engine Issue` and touches nothing.'
-for f in analyze.md design.md test.md qa.md atoms/_execute_spine.md; do
+for f in atoms/_execute_spine.md; do                          # 1.2.0 K2: the stage commands are gone
   has "$f: Step 0 이 엔진 가드를 먼저 돈다" "$C/$f" '**First, the engine guard** — `_preflight.md` **Section 0**'
 done
-for f in implement.md debug.md refactor.md; do
-  has "$f: 실행 단계는 spine Step 0(엔진 가드 포함)을 돈다" "$C/$f" 'Steps 0–6 of'
-done
 has   "rollback: 엔진 가드 — stage·PR(gld/ 브랜치)·SHA" "$C/rollback.md" '**Then the engine guard** (`_preflight.md` **Section 0**), before step 1 reads anything else'
-has   "rollback: gld/<M> 머리 PR — 머지됐으면 revert 흐름" "$C/rollback.md" 'a head `gld/<M>` is the engine'"'"'s branch of Issue `<M>`: `state` `MERGED` → the merged-PR flow of steps 1–4 below'
+has   "rollback: gld/<M> 머리 PR — 머지됐으면 revert 흐름" "$C/rollback.md" 'A head `gld/<M>` (a number) is the engine'"'"'s branch of Issue `<M>`: `state` `MERGED` → the merged-PR flow of steps 1–4 below'
 has   "rollback: gld/<M> 머리 PR — 안 됐으면 엔진 rollback" "$C/rollback.md" '`OPEN` or `CLOSED` → **section E** for Issue `<M>`'
 has   "rollback: 엔진 이슈 번호는 엔진 rollback" "$C/rollback.md" 'exit 4 (an engine Issue) → **section E** (the engine'"'"'s rollback) instead of steps 1–4'
 has   "rollback: 엔진 이슈의 stage 는 거부·안내" "$C/rollback.md" 'a stopped run goes back with /gld resume $2 --answer rerun --step <an earlier step>; to undo the run, /gld rollback $2.'

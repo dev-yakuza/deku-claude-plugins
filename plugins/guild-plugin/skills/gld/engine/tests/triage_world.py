@@ -43,9 +43,9 @@ class FakeGh(github.Gh):
         self._cid = 5000
 
     # world setup ------------------------------------------------------------------------------------------------------
-    def issue(self, number, title, body="", labels=(), state="open", created_at=None):
+    def issue(self, number, title, body="", labels=(), state="open", created_at=None, association="MEMBER"):
         self.issues[number] = {"number": number, "title": title, "body": body, "labels": list(labels),
-                               "state": state, "state_reason": None, "comments": [],
+                               "state": state, "state_reason": None, "comments": [], "association": association,
                                "created_at": created_at or f"2026-11-{10 + number % 18:02d}T00:00:00Z"}
         return self.issues[number]
 
@@ -70,7 +70,8 @@ class FakeGh(github.Gh):
             self.reads.append(("search", words))
             self._maybe_fail("SEARCH", " ".join(words))
             hits = self.search.get(words, [])
-            return json.dumps([{"number": n, "title": self.issues[n]["title"], "state": self.issues[n]["state"].upper()}
+            return json.dumps([{"number": n, "title": self.issues[n]["title"], "state": self.issues[n]["state"].upper(),
+                                "authorAssociation": self.issues[n].get("association", "MEMBER")}
                                for n in hits if n in self.issues])
         raise github.GhError(f"fake gh: no rule for {args}", args, 1, "no rule")
 
@@ -126,7 +127,8 @@ class FakeGh(github.Gh):
                 return [dict(c) for c in it["comments"]]
             if parts[2] == "comments" and method == "POST":
                 self._cid += 1
-                it["comments"].append({"id": self._cid, "body": fields["body"]})
+                it["comments"].append({"id": self._cid, "body": fields["body"],
+                                       "author_association": "OWNER"})      # the engine's account, as GitHub says
                 return {"id": self._cid}
             if parts[2] == "labels" and method == "POST":
                 for n in fields["labels"]:

@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "_about": "1.2.0 R8a: how a bug is tracked down (the shape of every data/methods/<kind>.json: see test.json).",
+  "applies_if": {"field": "type", "in": ["bug"]},
+  "default": "repro-first",
+  "signals": {
+    "release-tags": {"tags": ["v*", "*.*"]}
+  },
+  "methods": [
+    {"id": "repro-first", "why": "the default: an automated reproduction that fails today, then the cause it explains"},
+    {"id": "git-bisect", "when": {"field": "repo.release-tags", "in": [true]},
+     "why": "the repository tags its releases — when the bug is a regression, a tagged version without it lets git bisect name the commit that brought it"}
+  ]
+}

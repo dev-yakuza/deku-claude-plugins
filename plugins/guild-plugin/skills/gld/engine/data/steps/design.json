@@ -1,0 +1,88 @@
+{
+  "format": 1,
+  "id": "design",
+  "generated_from": [
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "tech-lead",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/design.md",
+      "stages": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "writes": [
+    {
+      "path": "docs/specs/{issue}/skeleton.md"
+    }
+  ],
+  "templates": {
+    "feature": {
+      "at": 2,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:failure-summary.md",
+          "from_stage": 3
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "refactor": {
+      "at": 2,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:failure-summary.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "refactor-net": {
+      "at": 2,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:failure-summary.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    }
+  }
+}

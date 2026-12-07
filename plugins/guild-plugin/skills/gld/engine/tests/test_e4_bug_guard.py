@@ -18,10 +18,11 @@ import tempfile
 import unittest
 
 from gxengine import codes, defaults, driver, gitops, history, instructions, leader as leadermod, lifecycle
-from gxengine import procedure as procmod, render, store
+from gxengine import procedure as procmod, render, roles, store
 from tests import c_world as W
 from tests import s3_world as S
 from tests.helpers.gitrepo import GitRepo, run_git
+from tests.helpers.switches import pinned
 
 SR = codes.StopReason
 LA = W.leader_answer
@@ -184,7 +185,7 @@ class AnalyzeTools(unittest.TestCase):
         start = instructions.load_start_procedure(stage=4)
         analyze = next(s for s in start["steps"] if s["id"] == "analyze")
         self.assertIn("in:git-history.md", analyze["inputs"])
-        self.assertEqual(codes.role_class(analyze["role"]), codes.RoleClass.JUDGE.value)
+        self.assertEqual(roles.role_class(analyze["role"]), codes.RoleClass.JUDGE.value)
         t = render.template(codes.RoleClass.JUDGE.value)
         self.assertEqual(t["tools"], ["Read", "Write"])
         for bad in ("Bash", "Edit", "WebFetch", "WebSearch", "Grep", "Glob"):
@@ -214,7 +215,10 @@ def gh(labels=("type:bug",), created=T0, body=ISSUE_BODY):
 
 class Rule1PlanGate(S.Stage3):
     """VW2 (#1910): analyze 1 says bug, the leader reruns analyze toward refactor / safety_net only, then plans
-    safety-net. The engine does not take that plan; a human decides."""
+    safety-net. The engine does not take that plan; a human decides. 1.2.0 K1: risk-to-leader (and leader-limits) are
+    on by default — this is the engine with them written off; with risk-to-leader on: test_risk_to_leader.Rule1On."""
+
+    cfg = S.config(features=pinned())
 
     def setUp(self):
         super().setUp()
@@ -353,7 +357,8 @@ class Rule1PlanGate(S.Stage3):
 class Rule2NotReproduced(S.Stage3):
     """The bug template on an Issue already fixed by a later commit: repro-red stays green → not-reproduced."""
 
-    cfg = S.config(path_rules=[{"kind": "test-code", "globs": ["test/**/*_test.dart"]}, S.SAFETY_NET])
+    cfg = S.config(path_rules=[{"kind": "test-code", "globs": ["test/**/*_test.dart"]}, S.SAFETY_NET],
+                   features=pinned())       # 1.2.0 K1: risk-to-leader, leader-limits written off (on: Rule2On)
     extra = dict(FILES)
 
     def setUp(self):

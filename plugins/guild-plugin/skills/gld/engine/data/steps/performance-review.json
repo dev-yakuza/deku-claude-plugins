@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "id": "performance-review",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "performance",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/performance-review.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:review.diff"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [],
+  "checks": [
+    "performance-regression"
+  ],
+  "on_fail": {
+    "back_to": "@developer",
+    "max": 2
+  },
+  "catalog": {
+    "at": 9,
+    "class": "diff-review",
+    "summary": "performance engineer reviews hot paths, rendering, queries and payloads of the diff for a regression"
+  }
+}

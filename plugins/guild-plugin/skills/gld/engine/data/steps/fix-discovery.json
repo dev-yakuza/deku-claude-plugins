@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "id": "fix-discovery",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "developer",
+  "tools": [
+    "Bash",
+    "Read",
+    "Edit",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/fix-discovery.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:blocking-discoveries.md"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:failure-summary.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [
+    {
+      "artifact": "code.change"
+    }
+  ],
+  "checks": [],
+  "on_fail": null,
+  "catalog": {
+    "at": 11,
+    "class": "fix",
+    "summary": "developer fixes a discovery that blocks an acceptance criterion, found after the developer step was done (engine only, never requested)"
+  }
+}

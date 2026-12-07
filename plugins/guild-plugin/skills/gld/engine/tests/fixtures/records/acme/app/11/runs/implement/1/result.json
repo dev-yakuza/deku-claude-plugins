@@ -1,0 +1,11 @@
+{
+  "status": "blocked",
+  "outputs": [],
+  "requests": [],
+  "blocked_by": {
+    "kind": "env",
+    "note": "the simulator does not start on this host"
+  },
+  "discoveries": [],
+  "note": "blocked"
+}

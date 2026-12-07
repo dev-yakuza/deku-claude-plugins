@@ -1,0 +1,134 @@
+{
+  "format": 1,
+  "_about": "1.2.0 L4 (plan-4-5 §3.2 L4, 1.2.0 direction §5 단계 줄이기): which steps of a template an Issue runs, read by policy.stages.select(template, analysis, changed_paths). Nothing calls it in the engine yet (L6 makes the procedure use it); `engine.py stages simulate` applies it to the records. A step no rule names is kept: every step without a role (the machine runs and the engine's own steps — verify-gate, done-gate, pr, followups) and every step listed in `always` can never be dropped, a rule naming one is a table error. `follows`: a step without a role that goes with the step it follows (its input is that step's output). A rule drops its `steps` when `drop_if` is true, or when `keep_if` is false; a condition that cannot be told (the analysis has no such field, the change is not known yet) is unknown, and an unknown keeps the step. `template_rules` say a template does not fit the Issue (`exclude_if` true) — select then answers no steps. Conditions: {field, in | at_least, absent} on the analysis (a list value matches when one of its items is in `in`; `at_least` follows codes.Size order; `absent`: unknown (default) or false — what a missing field is), {paths: any | only, kinds, changes, absent} on the changed paths (kinds of `path_kinds`; `changes` = added / modified / deleted / renamed, any when not given; `absent` is what an unknown change is), {all | any: [...]}, {not: c}, {first_known: [...]} (the first condition that is not unknown), {ref: name} (a condition of `conditions`). `why` is the sentence a reason carries. 1.2.0 L5: `claims` — what the analysis says about the change (`changes` docs-only / config-only, `surfaces`) checked against the change once it is known (policy.stages.reconcile): a claim whose `when` is true on the analysis does not hold when its `holds` is false on the change; the steps the plan left out on the claim and the change keeps go back (L6 puts them in the procedure). 1.2.0 L6: `leader_drop` — the steps a plan-gate leader may also drop with `plan.drop` (features.stage-select: only those of the chosen template; every other step — the machine runs, test-cases, review-tests, review-audit, verify-gate, done-gate, pr, the catalog steps — is refused); a dropped step whose keep rule the change (or a later fact of the analysis: the design's structure decision) makes true goes back (policy.stages.put_back).",
+  "leader_drop": [
+    "design",
+    "review-design",
+    "qa"
+  ],
+  "always": ["review-audit"],
+  "follows": {
+    "ac-coverage": "test-cases"
+  },
+  "path_kinds": {
+    "_about": "The kind of one changed path, outside this Issue's own docs/specs/<N>/ (the engine's documents, left out). test: policy.paths says a test (the commit gate's test path or the name rule) — first; then the first `first` row whose globs match; else `fallback`. `screen`: a path that is not a test and matches one of these globs is also of kind screen (a user-facing screen, layout, widget or style). Dependency manifests and lock files are code: a build changes with them.",
+    "first": [
+      {"kind": "code", "globs": ["**/package.json", "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock",
+                                 "**/pubspec.yaml", "**/pubspec.lock", "**/go.mod", "**/go.sum", "**/Cargo.toml",
+                                 "**/Cargo.lock", "**/pyproject.toml", "**/requirements*.txt", "**/Gemfile",
+                                 "**/Gemfile.lock", "**/Podfile", "**/Podfile.lock", "**/build.gradle",
+                                 "**/build.gradle.kts"]},
+      {"kind": "docs", "globs": ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.adoc", "docs/**", "**/LICENSE*",
+                                 "**/CHANGELOG*", "**/AUTHORS*"]},
+      {"kind": "config", "globs": [".github/**", ".gitlab/**", "**/.gitignore", "**/.gitattributes",
+                                   "**/.editorconfig", "**/.npmrc", "**/.nvmrc", "**/.cspell.json", "**/*.yml",
+                                   "**/*.yaml", "**/*.toml", "**/*.ini", "**/*.cfg", "**/.prettierrc*",
+                                   "**/.eslintrc*", "**/tsconfig*.json", "**/*.config.js", "**/*.config.mjs",
+                                   "**/*.config.cjs", "**/*.config.ts"]}
+    ],
+    "fallback": "code",
+    "screen": ["**/*_screen/**", "**/*_screen.dart", "**/screens/**", "**/widgets/**", "**/pages/**",
+               "**/components/**", "**/layouts/**", "**/*.astro", "**/*.tsx", "**/*.jsx", "**/*.vue",
+               "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"]
+  },
+  "conditions": {
+    "docs-config-only": {"first_known": [
+      {"paths": "only", "kinds": ["docs", "config"]},
+      {"field": "changes", "in": ["docs-only", "config-only"]}
+    ]}
+  },
+  "rules": [
+    {
+      "id": "docs-config-short-path",
+      "steps": ["test-cases", "design", "diagnose", "review-design", "qa"],
+      "drop_if": {"ref": "docs-config-only"},
+      "why": "the Issue changes only documents or configuration: the short path (machine steps, review-audit, verify-gate, done-gate, pr) — the change when it is known, else the analysis' `changes` (direction §5, plan-4-5 §5 어긋남 3)"
+    },
+    {
+      "id": "docs-config-short-path-tests",
+      "steps": ["review-tests"],
+      "drop_if": {"all": [
+        {"ref": "docs-config-only"},
+        {"not": {"paths": "any", "kinds": ["test"], "absent": "false"}}
+      ]},
+      "why": "the short path keeps review-tests only when a test file changes (plan-4-5 §5 어긋남 3: the engine puts it back when the change touches a test)"
+    },
+    {
+      "id": "review-design-size",
+      "steps": ["review-design"],
+      "keep_if": {"any": [
+        {"field": "size", "at_least": "medium"},
+        {"field": "structure", "in": ["tidy-first", "separate-issue"], "absent": "false"}
+      ]},
+      "why": "review-design runs for a medium or large Issue, or when the design's structure decision is ② tidy first in this PR or ③ a separate Issue (R7 names that field; none today)"
+    },
+    {
+      "id": "qa-surfaces",
+      "steps": ["qa"],
+      "keep_if": {"first_known": [
+        {"any": [
+          {"field": "surfaces", "in": ["ui", "flow"], "absent": "false"},
+          {"paths": "any", "kinds": ["screen"]}
+        ]},
+        {"field": "surfaces", "in": ["ui", "flow"]}
+      ]},
+      "why": "qa runs when the analysis names a ui or flow surface (L5's `surfaces`) or the change touches a screen path; before the change is known, the analysis' `surfaces` alone (none written: qa stays)"
+    },
+    {
+      "id": "design-small",
+      "steps": ["design"],
+      "drop_if": {"field": "size", "in": ["small"]},
+      "why": "a small Issue has no design step (direction §5: 규모 S 는 design 생략)"
+    }
+  ],
+  "claims": [
+    {
+      "id": "docs-only",
+      "when": {"field": "changes", "in": ["docs-only"]},
+      "holds": {"paths": "only", "kinds": ["docs"]},
+      "why": "the analysis says `changes: docs-only`, and the change has a path that is not a document"
+    },
+    {
+      "id": "config-only",
+      "when": {"field": "changes", "in": ["config-only"]},
+      "holds": {"paths": "only", "kinds": ["config"]},
+      "why": "the analysis says `changes: config-only`, and the change has a path that is not configuration"
+    },
+    {
+      "id": "no-screen",
+      "when": {"not": {"field": "surfaces", "in": ["ui", "flow"]}},
+      "holds": {"not": {"paths": "any", "kinds": ["screen"]}},
+      "why": "the analysis' `surfaces` names no ui or flow, and the change touches a screen path"
+    }
+  ],
+  "texts": {
+    "_about": "1.2.0 L5: the instruction sentences of the analysis claims, by key — a text of the plugin holds {{stage-select:<key>}} where one goes and instructions fills it (policy.stages.expand): `on` when features.stage-select is in effect for the session, else `off` (the text of before — empty but for 1.2.0 L6's `leader.plan-drop`, the sentence it replaces).",
+    "analyze.fields": {
+      "off": "",
+      "on": " With the engine's step selection on, two more claims decide which optional steps run, and the engine checks both against the real change at the end — a claim the change contradicts cancels the short path and puts the dropped steps back, so say what the change will be, not what keeps the work short: `changes` may also be `docs-only` (only documents change — no code, test or configuration file) or `config-only` (only configuration — CI, lint, build or tool settings — no code or test file); and the optional machine field `surfaces:` (after `changes`) names what the Issue changes that a person or another system meets, comma-separated: `ui` (a screen, its layout or style), `flow` (the steps a user goes through), `api` (an interface other code or systems call), `data` (a stored or exchanged format) — or `none` alone. Values only on that line; leave the field out when you cannot tell."
+    },
+    "leader.plan-drop": {
+    "off": "The template's steps are fixed; you cannot remove one.",
+    "on": "The template's steps are fixed apart from the optional ones this repository's step selection lets go: `plan_gate.stage_select` names, per offered template, the steps the engine already leaves out on this analysis (`dropped`, with the rule and why) and the ones you may leave out too (`droppable`). Name one in `plan.drop` only for a concrete reason of this Issue the rules cannot see — `design` for a change whose shape the analysis already fixes, `review-design` for a change with no structural decision, `qa` for a change no person meets — and say why in `note`; never to save a session alone. The engine puts a left-out step back when the developer's change makes it necessary (a screen path for qa, a structure decision for review-design). Every other step stays; you cannot remove one."
+  },
+  "role.changes": {
+      "off": "",
+      "on": " With the engine's step selection on (your instruction says so), also `docs-only` (only documents change — no code, test or configuration file) and `config-only` (only configuration — CI, lint, build or tool settings — no code or test file), and the optional machine field `surfaces:` after `changes`: what the Issue changes that a person or another system meets, comma-separated — `ui` (a screen, its layout or style), `flow` (the steps a user goes through), `api` (an interface other code or systems call), `data` (a stored or exchanged format) — or `none` alone. The engine picks the optional steps from them and checks them against the real change at the end."
+    },
+    "role.format": {
+      "off": "",
+      "on": "; with the engine's step selection on, also docs-only | config-only, and `surfaces` ui | flow | api | data (comma-separated) or none (step 9)"
+    }
+  },
+  "template_rules": [
+    {
+      "id": "tests-only-existing-tests",
+      "template": "safety-net",
+      "exclude_if": {"all": [
+        {"field": "changes", "in": ["tests-only"]},
+        {"paths": "any", "kinds": ["test"], "changes": ["modified", "deleted", "renamed"]}
+      ]},
+      "why": "a tests-only Issue that changes an existing test is not a safety net: the safety-net template's no-production-change and frozen base tests stop it (word_app #2150)"
+    }
+  ]
+}

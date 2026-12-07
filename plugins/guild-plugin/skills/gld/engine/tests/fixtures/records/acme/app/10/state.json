@@ -1,0 +1,59 @@
+{
+ "format": 1,
+ "issue": 10,
+ "repo": "acme/app",
+ "mode": "unattended",
+ "plugin_version": "1.1.13",
+ "procedure": {
+  "template": "feature"
+ },
+ "created_at": "2026-12-02T00:00:00Z",
+ "updated_at": "2026-12-02T05:00:00Z",
+ "totals": {
+  "attempts": 10,
+  "cost_usd": 5.0,
+  "cost_role_usd": 4.0,
+  "cost_leader_usd": 1.0
+ },
+ "stop": null,
+ "leader_calls": [
+  {
+   "situation": "soft-budget",
+   "cost_usd": 0.2
+  }
+ ],
+ "steps": [
+  {
+   "id": "plan",
+   "status": "done",
+   "latest_attempt": 1
+  },
+  {
+   "id": "implement",
+   "status": "done",
+   "latest_attempt": 2,
+   "on_fail_count": 0
+  },
+  {
+   "id": "review-design",
+   "status": "done",
+   "latest_attempt": 1
+  },
+  {
+   "id": "qa",
+   "status": "done",
+   "latest_attempt": 1
+  },
+  {
+   "id": "review-tests",
+   "status": "done",
+   "latest_attempt": 2,
+   "on_fail_count": 1
+  },
+  {
+   "id": "done-gate",
+   "status": "done",
+   "latest_attempt": 2
+  }
+ ]
+}

@@ -14,6 +14,7 @@ from gxengine import codes, schema, store
 from gxengine import procedure as PR
 from gxengine import statemachine as SM
 from gxengine.statemachine import Outcome
+from gxengine.policy import ownership as OWN
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ENGINE, "tests", "fixtures")
@@ -181,6 +182,22 @@ class OnFail(Base):
         self.finish("test", Outcome("done"))
         self.assertEqual(self.st("test")["on_fail_count"], 1)
 
+    def test_dc6_a_not_retried_detail_stops_at_once(self):
+        """1.2.0 DC6: evidence-not-collected is not sent back by on_fail — the same instruction collects nothing again."""
+        self.run_until("test")
+        self.start("test")
+        d = self.finish("test", Outcome("failed", code="check-failed",
+                                        detail=codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value))
+        self.assertEqual(d.stop, ("needs_human", "on-fail-exceeded"))
+        self.assertEqual(self.st("test")["on_fail_count"], 1)
+        self.assertEqual(self.st("developer")["status"], "done", "nothing was sent back")
+        note = self.state["stop"]["note"]
+        self.assertTrue(note.startswith("check-failed evidence-not-collected: the repository `test` command did not "
+                                        "collect the evidence file"), note)
+        self.assertIn("not sent back to `developer` (on_fail)", note)
+        self.assertIn("commands.test.files_cmd", note)
+        self.assertEqual(set(SM.NOT_RETRIED), {codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value})
+
     def test_failed_without_on_fail_stops(self):
         self.run_until("design")
         self.start("design")
@@ -267,6 +284,48 @@ class OnFail(Base):
         self.start("ac-format")
         d = self.finish("ac-format", Outcome("failed", code="check-failed", detail="run-nonzero"))
         self.assertEqual(d.target, "analyze")
+
+
+class ReturnUndeclared(Base):
+    """1.2.0 A2 (R): a passed work attempt whose branch carries undeclared items of a switched kind goes back to
+    itself — failed with check-failed / undeclared-exception, then pending with every later step; counted in
+    disclosure_returns, never on_fail_count."""
+    R = Outcome("failed", code="check-failed", detail="undeclared-exception", errors=["undeclared exception: x"])
+
+    def test_back_to_itself_counted_apart(self):
+        self.run_until("developer")
+        self.start("developer")
+        d = SM.return_undeclared(self.state, self.proc, "developer", self.R, data={"undeclared": 2})
+        self.events += d.events
+        self.assertEqual((d.action, d.step, d.target), ("back-to", "developer", "developer"))
+        s = self.st("developer")
+        self.assertEqual((s["status"], s["reason"], s["detail"], s["disclosure_returns"]),
+                         ("pending", "check-failed", "undeclared-exception", 1))
+        self.assertNotIn("on_fail_count", s)
+        self.assertNotIn("returns", s)
+        i = self.proc.index("developer")
+        self.assertTrue(all(x["status"] == ("pending" if self.proc.index(x["id"]) >= i else "done")
+                            for x in self.state["steps"]))
+        self.assertEqual(SM.next_runnable(self.state, self.proc), "developer")
+        back = [f for e, f in d.events if e == "back-to"]
+        self.assertEqual(back, [{"step": "developer", "data": {"target": "developer", "cause": "developer",
+                                                               "undeclared": 2, "detail": "undeclared-exception",
+                                                               "disclosure_returns": 1}}])
+        self.assertEqual([(f["from"], f["to"], f.get("code")) for e, f in d.events if e == "status"],
+                         [("running", "failed", "check-failed"), ("failed", "pending", None)])
+        self.start("developer")
+        self.finish("developer", Outcome("done"))
+        self.assertEqual(self.st("developer")["disclosure_returns"], 1, "kept after the step is done")
+
+    def test_only_a_running_step_and_only_its_own_outcome(self):
+        self.run_until("developer")
+        with self.assertRaises(SM.StateError):
+            SM.return_undeclared(self.state, self.proc, "developer", self.R)
+        self.start("developer")
+        for bad in (Outcome("failed", code="check-failed", detail="run-nonzero"), Outcome("done")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                SM.return_undeclared(self.state, self.proc, "developer", bad)
+        self.events += SM.apply(self.state, self.proc, "developer", Outcome("done"), now=NOW).events
 
 
 class OutputFormat(Base):
@@ -467,9 +526,14 @@ class Reverify(Base):
         out.update(override)
         return out
 
+    def judge_owned(self, path):
+        """What the driver passes (driver._judge_owned): a judge step owns it by its globs (policy.ownership)."""
+        owner = OWN.owner(path, {"procedure": self.proc})
+        return owner is not None and self.proc.step(owner).is_judge
+
     def test_v3_code_change_resets_reviews_and_runs(self):
         self.all_done()
-        reset = SM.reverify(self.state, self.proc, self.changed(["src/a.py"]))
+        reset = SM.reverify(self.state, self.proc, self.changed(["src/a.py"]), self.judge_owned)
         self.assertEqual(reset, ["ac-format", "setup", "test", "review", "review-tests", "verify-gate"])
         for sid in ("design", "test-cases", "developer", "analyze", "plan"):
             self.assertEqual(self.st(sid)["status"], "done", sid)
@@ -478,7 +542,7 @@ class Reverify(Base):
     def test_v4_judge_documents_are_exempt(self):
         self.all_done()
         reset = SM.reverify(self.state, self.proc, self.changed(
-            ["docs/specs/42/review-auditor.md", "docs/specs/42/design.md"]))
+            ["docs/specs/42/review-auditor.md", "docs/specs/42/design.md"]), self.judge_owned)
         self.assertEqual(reset, [])
 
     def test_v4_other_specs_paths_are_not_exempt(self):
@@ -487,25 +551,25 @@ class Reverify(Base):
             with self.subTest(path=path):
                 self.setUp()
                 self.all_done()
-                reset = SM.reverify(self.state, self.proc, self.changed([path]))
+                reset = SM.reverify(self.state, self.proc, self.changed([path]), self.judge_owned)
                 self.assertIn("review", reset)
                 self.tearDown()
 
     def test_only_steps_with_changes_after_their_head(self):
         self.all_done()
         ch = self.changed([], **{"review-tests": ["src/a.py"], "verify-gate": ["src/a.py"]})
-        self.assertEqual(SM.reverify(self.state, self.proc, ch), ["review-tests", "verify-gate"])
+        self.assertEqual(SM.reverify(self.state, self.proc, ch, self.judge_owned), ["review-tests", "verify-gate"])
         self.assertEqual(SM.next_runnable(self.state, self.proc), "review-tests")
 
     def test_missing_fact_resets(self):
         self.all_done()
         ch = self.changed([])
         del ch["test"]
-        self.assertEqual(SM.reverify(self.state, self.proc, ch), ["test"])
+        self.assertEqual(SM.reverify(self.state, self.proc, ch, self.judge_owned), ["test"])
 
     def test_pending_steps_are_ignored(self):
         self.run_until("test")
-        self.assertEqual(SM.reverify(self.state, self.proc, self.changed(["src/a.py"])), ["ac-format", "setup"])
+        self.assertEqual(SM.reverify(self.state, self.proc, self.changed(["src/a.py"]), self.judge_owned), ["ac-format", "setup"])
 
 
 class AbsoluteLimits(Base):

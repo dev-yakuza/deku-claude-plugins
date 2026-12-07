@@ -1,6 +1,6 @@
 # SCAN: failures (evolve P1 — durable signal reader)
 
-**Read-only failure-signal reader for `/gld evolve` Phase 1.** One of the five evolve scans (`_signals.md` Section E). Derives **durable** failure signals — CI outcomes and recorded harness gaps — that are re-derivable any time, so evolve reads them live. Independently spawnable; returns a compact `>>> RESULT <<<` JSON that P2 (synthesize) consumes.
+**Read-only failure-signal reader for `/gld evolve` Phase 1.** One of evolve's sub-agent scans (`_signals.md` Section E). Derives **durable** failure signals — CI outcomes and recorded harness gaps — that are re-derivable any time, so evolve reads them live. Independently spawnable; returns a compact `>>> RESULT <<<` JSON that P2 (synthesize) consumes.
 
 > **Bash**: simple calls only (`_bash_rules.md`) — no `|`, `&&`, `$(...)`, redirections. Codebase discovery via Grep/Glob/Read. **Read-only**: no Edit/Write, no installs, no git mutations.
 > Model: **Haiku** (mostly mechanical reads); if CI-log ranking gets analytical, Sonnet is fine.
@@ -31,7 +31,7 @@ Two durable failure sources (`_signals.md` Section A). **This scan does NOT run 
    - Extract the gap findings with their severity (BLOCKER / MAJOR / MINOR) and map each: verification gaps (no tests / no coverage) → ⑥ / gate · static-gate gaps (no linter / typecheck) → gate (fail-to-rule) · committed-secret → gate / security · label/CI gaps → routing.
    - Absent → `readiness_gaps: []` (the report is written by `/gld init` P3.5; a repo may predate it). Not a failure.
 
-3. *(optional, bounded)* **Gate findings** — `.claude/guild/gates/findings.json` is seeded by every `/gld init` and kept current by `gate_precommit.py` (rewritten on every commit, cleared to `{"open": []}` once a prior violation is resolved) — read open violations and fold them in. If genuinely absent (e.g. a pre-init repo state) → skip silently.
+The gate's own record is **not** read here: `engine.py evolve signals` (evolve Phase 1 step 1) gives every gate firing, through the gate's de-duplicating reader, with its id.
 
 ---
 
@@ -54,7 +54,6 @@ Exactly one `>>> RESULT <<<` line + compact JSON.
   "ci": [ { "pattern": "e2e.yml fails on PRs missing the `run-e2e` label", "runs": 5, "mapping": "gate / routing" } ],
   "readiness_gaps": [ { "id": "committed-secret-file", "severity": "BLOCKER", "mapping": "gate / security" },
                       { "id": "no-e2e", "severity": "MAJOR", "mapping": "⑥ fact / gate" } ],
-  "gate_findings": [],
   "degraded": false,
   "notes": "커밋된 시크릿(#890) = 최우선; e2e는 라벨 게이트." } }
 ```

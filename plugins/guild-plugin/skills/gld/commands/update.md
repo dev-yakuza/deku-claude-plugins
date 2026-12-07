@@ -137,6 +137,14 @@ Preserving local content throughout:
   Then check `git config --get core.hooksPath` — on the unmanaged path a non-empty value means Guild's hook will never fire, so report it rather than claiming the gate is active; on the managed path it is expected and harmless.
 - **Universal gate rules** → refresh `.claude/guild/gates/rules/secrets.md` and `rules/verification.md` (central-owned; overwrite) — **but only together with the gate script**. ⚠ These files *declare* what the gate enforces; the script *is* the enforcement. Refreshing the declaration while the script stays behind makes it claim protection the repo does not have: a 0.52.0 `secrets.md` lists `.key`/`.p8`/`id_rsa`/`.netrc`/`kubeconfig`/`.tfvars`, and against an older script none of those are actually checked. A human reading it would reasonably stop worrying about exactly the files still going through. **If the gate-script update is skipped (a local extension pending migration), skip these too** and say they stay at the old version for that reason — a declaration that overstates coverage is worse than one that is merely old. These two are the **human-readable declaration** of what the gate enforces, not inputs it parses: the secret and verification checks are hardcoded in `gate_precommit.py` precisely because they are universal and non-hallucinated. Only `rules/boundaries.md` is data-driven (the gate reads its `- forbid:` lines, and its **frontmatter** `status:` decides block vs warn).
 - **settings.json** → union the latest central `PreToolUse` entries — **both** the `Bash` early-warning hook and the `Edit|Write|MultiEdit` `--guard-config` hook — and the `permissions.ask` list (INV1/INV3 made mechanical). **Preserve local `permissions.allow` and any local hooks**; dedupe by full command string, which includes the mode flag (deduping by script path alone would collapse the three modes into one).
+- **Role profiles** (`.claude/guild/roles/<role>.md`, 1.2.0 R3) → the engine decides them — its own Bash call,
+  a dry run first:
+  ```bash
+  python3 -I <<SKILL_DIR>>/engine/engine.py init profiles --repo <owner>/<repo>
+  ```
+  Show its lines and confirm (INV1), then run it again with `--apply`. It writes a missing profile and refreshes the
+  plugin's keys of an existing one; `model`, `session_budget_usd`, `instructions` and a profile's own text are LOCAL
+  and kept. A file it names `kept` (not a profile, or one that does not parse) is reported, never touched.
 - **Role persona frontmatter** (`.claude/agents/*.md`) → refresh the central keys
   `name` and `description` from the role's template; leave `model` and any other key
   untouched (they are LOCAL). Everything below the frontmatter is untouched here.
@@ -405,7 +413,7 @@ On the **managed** path, also confirm the gate is registered in the manager's co
 
 ⚠ **"The plugin updated" ≠ "this repo updated."** These are two different things and conflating them produces a false success report — observed: a run that applied nothing still told the human "Guild 플러그인 업데이트가 적용됐네요", because the *plugin* had indeed reached a new version while the *repo harness* sat untouched at its old one. Step 1 already draws this distinction; the report must keep it. Always name the repo-side version explicitly (`v<old> → v<new>`), never just "updated".
 
-**5. Report** — what updated, what was preserved, the repo-side version transition, and any newly-available commands. Reversible (git — the update is uncommitted working-tree changes the human reviews + commits). If step 4 found nothing applied, the report is that finding.
+**5. Report** — what updated, what was preserved, the repo-side version transition, and any newly-available commands. Reversible (git — the update is uncommitted working-tree changes the human reviews + commits). If step 4 found nothing applied, the report is that finding. **From 1.1.x to 1.2.x** (the transition crosses 1.2.0): add one paragraph — the README's "What changed in 1.2.0" and "Upgrading from 1.1.x" say what runs differently; the new behaviour is behind feature switches in the engine settings (`.claude/guild/config.json` `"features"`), which update never writes — every switch the repository did not write is at the version's default, and one is kept off by writing `false` there and merging it (`/gld config` shows them).
 
 ## Hard rules
 - **Preserve local evolution** (INV4 additive/merge) — agents (**except `name`, and `description`/the marker region when `config.language == "ko"`**) · knowledge · standards · overlay · ledger are LOCAL-owned and never overwritten. Only central-owned *structure* is refreshed.

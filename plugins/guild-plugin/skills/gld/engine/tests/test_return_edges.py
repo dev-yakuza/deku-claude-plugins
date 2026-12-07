@@ -22,8 +22,9 @@ import json
 import os
 import unittest
 
-from gxengine import catalog as catalogmod, codes, defaults, driver, instructions, store
+from gxengine import catalog as catalogmod, codes, defaults, driver, instructions, roles, store
 from tests import z_world as Z
+from tests.helpers.switches import pinned
 
 STAGE = defaults.ENGINE_STAGE
 SPECS = Z.SPECS
@@ -47,7 +48,7 @@ def _developer(steps, added=()):
                  len(steps))
     dev = None
     for s in steps[:first]:
-        if "role" in s and codes.role_class(s["role"]) == codes.RoleClass.WORK.value and s["id"] not in added:
+        if "role" in s and roles.role_class(s["role"]) == codes.RoleClass.WORK.value and s["id"] not in added:
             dev = s["id"]
     return dev
 
@@ -99,7 +100,7 @@ def _kind_of(steps, step_id):
         return "op"
     if s.get("checks"):
         return "review-with-outputs" if s.get("outputs") else "review"
-    if codes.role_class(s["role"]) == codes.RoleClass.WORK.value:
+    if roles.role_class(s["role"]) == codes.RoleClass.WORK.value:
         return "work-with-outputs" if s.get("outputs") else "work"
     return "start-judge" if s["id"] in [x["id"] for x in instructions.load_start_procedure(STAGE)["steps"]] \
         else "judge"
@@ -509,7 +510,30 @@ class Worlds(unittest.TestCase):
             if l["event"] == "attempt-start" and l["step"] in REVIEWS and l["attempt"] > 1:
                 self.assertIn("rerun_reason", l["data"], l)
         self.assert_own_changes(sc)
+        self.assert_inputs_recorded(st)
         return st
+
+    def assert_inputs_recorded(self, st):
+        """1.2.0 S4: every step attempt the driver wrote facts.json for says what it was given (facts.inputs); a judge session
+        reading registered inputs only is complete; the stale-shadow lines only say what the engine did (record
+        only — the assertions above are the behaviour)."""
+        p = self.w.paths()
+        for s in st["steps"]:
+            for n in store.attempt_numbers(p, s["id"]):
+                try:
+                    fx = store.read_facts(p, s["id"], n)
+                except FileNotFoundError:
+                    continue
+                if fx["kind"] == "check":
+                    continue                     # a leader session (leader.call writes its facts): no inputs
+                self.assertIn("inputs", fx, (s["id"], n))
+                if fx["kind"] != "role":
+                    self.assertTrue(fx["inputs"]["tree"], (s["id"], n))
+        for l in self.w.log():
+            if l["event"] == "stale-shadow":
+                self.assertIn((l["data"]["where"], l["data"]["engine"], l["data"]["artifacts"]),
+                              {("rerun", "run", "same"), ("review-reuse", "reuse", "changed"),
+                               ("reverify", "reset", "same"), ("reverify", "keep", "changed")}, l)
 
     def assert_own_changes(self, sc):
         """Each role attempt was charged with the files its own session wrote — nothing a later step committed."""
@@ -561,7 +585,9 @@ class Worlds(unittest.TestCase):
         self.go("refactor-net", "safety-net-proof", "safety-net", "net-proof")
 
     def test_verify_gate_back_to_implement(self):
-        self.go("feature", "verify-gate", "implement", "verify-gate")
+        """1.2.0 K1: allow-test-change is on by default (a base test deleted is declared, not refused — an undeclared
+        one goes back through R: test_disclosure_return) — this is the gate's refusal with the switches written off."""
+        self.go("feature", "verify-gate", "implement", "verify-gate", cfg=Z.config3({"features": pinned()}))
 
     # on-fail: review → developer
     def test_review_tests_back_to_implement(self):

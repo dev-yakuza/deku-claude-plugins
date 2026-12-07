@@ -22,7 +22,7 @@ import copy
 import json
 import os
 
-from . import codes, defaults, globs, schema
+from . import codes, defaults, globs, roles, schema
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 CATALOG_FILE = os.path.join(DATA_DIR, "catalog.json")
@@ -150,7 +150,7 @@ def _entry_errors(e):
         if e.on_fail is None:
             errs.append(f"a diff-review entry goes back to {codes.CATALOG_DEVELOPER_TOKEN}")
     else:
-        if codes.role_class(e.role) != WORK:
+        if roles.role_class(e.role) != WORK:
             errs.append("a fix entry is a work role")
         if e.outputs or e.checks:
             errs.append("a fix entry has no outputs and no checks")
@@ -305,19 +305,21 @@ def insert(procedure, entry_steps, added=()):
 # --- requests ---------------------------------------------------------------------
 
 def evaluate_requests(catalog, procedure, statuses, current, requests, *, roles_available, adds_used,
-                      added=(), start_steps=(), limit=defaults.CATALOG_ADDS_MAX):
+                      added=(), start_steps=(), limit=None):
     """E15: decide every `requests` item ({"op", "step", "trigger", "note", …}) of one finished role step.
 
     Returns (decisions, steps): `decisions` = [Decision] in request order, `steps` = the new raw
     step list, or None when nothing is applied. Order per `add`: current in `start_steps` →
     deferred-to-plan · role → declined(role-unavailable) · same id in the procedure (or applied
     earlier in this call) → noop(already-present) · position → declined(position) · adds_used +
-    applied so far ≥ limit → pending(limit) · else applied. `remove` / `skip` → pending(removal).
+    applied so far ≥ limit → pending(limit) · else applied. `remove` / `skip` → pending(removal). `limit`: the
+    `catalog-adds` cap (data/policy/limits.json) when not given.
     The caller bumps the revision once for `steps`, runs procedure.check and the mandatory
     rules; when check refuses, it turns every applied into declined(grammar) and drops `steps`.
     An `add` outside requestable_ids (the rendered schema refuses it before) → declined(grammar)."""
     O, R = codes.RequestOutcome, codes.RequestReason
     op = codes.RequestOp
+    limit = defaults.cap("catalog-adds") if limit is None else limit
     roles, starts = set(roles_available or ()), set(start_steps or ())
     allowed = set(requestable_ids(catalog))
     have = {s.id for s in procedure.steps}
@@ -360,8 +362,14 @@ def skippable_steps(procedure, statuses, catalog_adds, requests):
     the catalog added (`state.catalog_adds`, source not mandatory-rule) and that are not done,
     in procedure order. An already skipped step is left out too, and a step any catalog_adds
     entry of which is a mandatory gate (§7: not even the leader lifts it)."""
+    return skippable_ids([s.id for s in procedure.steps], statuses, catalog_adds, requests)
+
+
+def skippable_ids(step_ids, statuses, catalog_adds, requests):
+    """skippable_steps over the procedure's step ids in order — 1.2.0 H1: lifecycle's, from state.steps (the same ids
+    in the same order, statemachine._aligned), for the human's `skip` row."""
     gone = (codes.StepStatus.DONE.value, codes.StepStatus.SKIPPED.value)
     named = {r["step"] for r in requests if r["op"] in (codes.RequestOp.REMOVE.value, codes.RequestOp.SKIP.value)}
     fixed = {a["step"] for a in catalog_adds if a["source"] == codes.ProcedureSource.MANDATORY_RULE.value}
     ours = {a["step"] for a in catalog_adds} - fixed
-    return [s.id for s in procedure.steps if s.id in named & ours and statuses.get(s.id) not in gone]
+    return [i for i in step_ids if i in named & ours and statuses.get(i) not in gone]

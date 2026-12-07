@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "_about": "1.2.0 R8a (plan-4-5 §3.1 R8a, 1.2.0 direction 추가 결정: 방법론): how the tests of an Issue are written. One file per kind of work (data/methods/<kind>.json, read by policy.methods): `default` is the method a role uses unless it picks another, `methods` the default and its alternatives — an alternative is a candidate only when its `when` is true for the Issue (unknown: not a candidate, the default stays). `applies_if` (absent: always) says whether the kind is the Issue's at all. Conditions are policy.stages' (data/policy/stage-select.json) on the analysis fields plus one field `repo.<signal>` per `signals` row: true when one of the repository's tracked paths matches a `paths` glob, one of its dependency names is in `dependencies` or one of its tags matches a `tags` glob; false when that list is known and nothing matches; unknown without it. The procedure of a method is data/methods/<id>.md, loaded only when the method is picked.",
+  "default": "tdd",
+  "signals": {
+    "goldens": {"paths": ["**/goldens/**", "**/__goldens__/**", "**/*.golden", "**/__snapshots__/**", "**/*.snap"]},
+    "property-library": {"dependencies": ["glados", "hypothesis", "fast-check", "jsverify", "proptest", "quickcheck",
+                                         "jqwik", "gopter", "rapid", "stream_data", "propcheck"]}
+  },
+  "methods": [
+    {"id": "tdd", "why": "the default: one failing test per acceptance criterion first, then the code that makes it pass"},
+    {"id": "golden", "when": {"field": "repo.goldens", "in": [true]},
+     "why": "the repository already compares rendered output with golden files — a screen or a formatted output is checked the way its other ones are"},
+    {"id": "property-based", "when": {"field": "repo.property-library", "in": [true]},
+     "why": "the repository has a property-testing library — an acceptance criterion that holds for every value of a range or order is one property, not a list of examples"}
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "id": "ux-review",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "designer",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/ux-review.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:review.diff"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [],
+  "checks": [
+    "ux-conformance"
+  ],
+  "on_fail": {
+    "back_to": "@developer",
+    "max": 2
+  },
+  "catalog": {
+    "at": 5,
+    "class": "diff-review",
+    "summary": "designer reviews a user-interface change: states, layout, accessibility and conformance to the UX spec when one exists"
+  }
+}

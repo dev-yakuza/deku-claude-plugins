@@ -1,0 +1,36 @@
+{
+ "id": "directives-ordering",
+ "kind": "convert",
+ "summary": "import 순서 규칙을 directives_ordering lint 로 바꾼다",
+ "evidence": [
+  "rule:77aa66bb55cc44dd",
+  "gate:1b2c3d4e5f607182"
+ ],
+ "targets": [
+  {
+   "at": "docs/standards/dart.md:8",
+   "rule": "rule:77aa66bb55cc44dd"
+  }
+ ],
+ "check": {
+  "rung": "lint",
+  "files": [
+   {
+    "path": "analysis_options.yaml",
+    "action": "edit",
+    "content": "    - directives_ordering\n",
+    "replace": [
+     {
+      "old": "  rules:\n",
+      "new": "  rules:\n    - directives_ordering\n"
+     }
+    ]
+   }
+  ],
+  "command": "flutter analyze",
+  "message": {
+   "why": "import 순서가 파일마다 다르면 리뷰에서 매번 지적된다",
+   "instead": "dart: → package: → 상대 경로 순서로 import 를 쓴다 (dart fix --apply)"
+  }
+ }
+}

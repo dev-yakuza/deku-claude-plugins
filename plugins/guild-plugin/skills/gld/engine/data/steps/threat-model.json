@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "id": "threat-model",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "security",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/threat-model.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:issue.md"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [
+    {
+      "path": "docs/specs/{issue}/threat-model.md"
+    }
+  ],
+  "checks": [],
+  "on_fail": null,
+  "catalog": {
+    "at": 2,
+    "class": "design-time",
+    "summary": "security engineer models the threats of a change to authentication, secrets, permissions or exposed surface, with the required mitigations"
+  }
+}

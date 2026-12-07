@@ -7,7 +7,8 @@ one repo reached 383KB / 33 runs, past what a single Read returns, so Phase 0 co
 newest runs or miscount the next run number. This tool owns every mechanical part:
 
     ledger.py status            one line: runs, next run number, last run date, window, archived
-                                run count, line count of the active file (to Read only its tail)
+                                run count, line count of the active file (to Read only its tail);
+                                an `in-flight:` line per evolve branch whose run the ledger lacks
     ledger.py context           status + what older runs must still say (below) + the window
                                 runs — what evolve Phase 0 reads; bounded by OUTPUT_CHARS
     ledger.py compact           move every run outside the window from the active ledger to
@@ -37,6 +38,12 @@ Contract (design/guild/10-ledger-hygiene.md):
   • next = the highest run number written in ANY level-2 heading + 1, fences or not, so a
     number the parser could not attribute is still never reused (a `warning:` line names it,
     and `where` still points at that heading).
+  • 1.2.0 E5 — a run's key is its number AND its branch: evolve applies on `gld/evolve-<n>` and
+    the entry reaches this file only when the human merges that PR. Until then the number is held
+    by the branch alone, so next also counts every `gld/evolve-<n>` the checkout can see (local
+    or remote-tracking, `git for-each-ref`, read only) and each one the ledger lacks is an
+    `in-flight:` line. A ledger written before (no branch, `applied-onto:` entries) reads the
+    same; no git, or not a checkout → no branches.
   • Window = the newest runs by NUMBER: at most WINDOW_RUNS, at most WINDOW_CHARS characters in
     total, but never fewer than WINDOW_MIN (Phase 0 reads the last 3 runs' applied targets).
     When those minimum runs alone pass WINDOW_CHARS, `context` prints the oldest of them as an
@@ -55,6 +62,7 @@ import argparse
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -105,8 +113,33 @@ ARCHIVE_HEADER = (
 )
 
 
+# 1.2.0 E5: evolve's branch (evolvepr.BRANCH_PREFIX) — a run whose PR is not merged holds its number there.
+EVOLVE_BRANCHES = ("refs/heads/gld/evolve-*", "refs/remotes/*/gld/evolve-*")
+_BRANCH_RUN = re.compile(r"^refs/(?:heads|remotes/[^/]+)/gld/evolve-([1-9][0-9]*)$")
+_GIT_KEEP = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
+
+
 class LedgerError(Exception):
     pass
+
+
+def evolve_branches(root):
+    """{run number: [ref]} of the evolve branches the checkout at `root` can see — read only, hooks irrelevant.
+    Not a git checkout, or git missing → {}."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in _GIT_KEEP}
+    try:
+        p = subprocess.run(["git", "-C", root, "-c", "core.fsmonitor=false", "for-each-ref", "--format=%(refname)",
+                            *EVOLVE_BRANCHES], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    out = {}
+    if p.returncode == 0:
+        for ref in p.stdout.decode("utf-8", "replace").splitlines():
+            m = _BRANCH_RUN.match(ref.strip())
+            if m:
+                out.setdefault(int(m.group(1)), []).append(ref.strip())
+    return out
 
 
 def repo_root():
@@ -223,6 +256,7 @@ class Ledger:
                       for m in [_ANY_RUN.match(l.lstrip("\ufeff"))] if m}
         self.shaped = {int(m.group(1)) for t in (a or "", b or "") for l in lines_of(t)
                        for m in [_SHAPED.match(l.lstrip("\ufeff"))] if m}
+        self.branches = evolve_branches(root)
 
     def runs(self):
         """[(number, text, path, first-line)] for every run in both files."""
@@ -255,7 +289,7 @@ class Ledger:
             m = _DATE.search(head)
             last = m.group(0) if m else "-"
         n_arch = len({n for n, _, _ in self.chunks_b if n is not None})
-        every = nums + sorted(self.loose | self.shaped)
+        every = nums + sorted(self.loose | self.shaped | set(self.branches))
         top = max(every) if every else 0
         lines = ["ledger: runs=%d next=%d last=%s window=%s archived=%d lines=%d" % (
             len(nums), top + 1, last,
@@ -272,6 +306,9 @@ class Ledger:
         if shaped:
             lines.append("warning: evolve %s written as a run but not as a level-2 heading — make "
                          "each `## Run — evolve #<n> (<date>)`" % nums_s(shaped))
+        held = sorted(set(self.branches) - set(nums) - self.loose - self.shaped)
+        lines += ["in-flight: evolve #%d — %s (no entry here yet: its PR is open, or closed unmerged); the number "
+                  "is taken" % (n, ", ".join(sorted(self.branches[n])[:2])) for n in held[:20]]
         return lines
 
 

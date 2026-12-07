@@ -1,0 +1,198 @@
+{
+  "format": 1,
+  "about": "1.2.0 M1 (engine.py metrics): the class of a needs_human / needs_leader stop line. Order: `notes` (an engine-written note text, any code) -> the code's `needs_leader` row (a stop line to the leader) -> the narrowings a D9 note names (`narrowings`; the note lists the answers each one removed: the ones that alone remove every answer the line's narrowings remove decide — none alone: all of them; one class for the deciding ones, else unclassified) -> `old_d9` (a D9 note without a narrowings list from an engine before `before`) -> the leader's escalate reason on the stop line (`data.recommendation.reason`, `recommendation_reasons`) -> the stop's own attempt files (runs/<step>/<attempt>/, read only): `blocked_by` = result.json blocked_by.kind, `flaky` = facts.json run red then green on the same tree (runner.is_flaky) -> the code's `default`. Before all but `notes`: `cases`, one audited stop each (repo, issue, step, attempt, code). A claim keeps its claimant in the class name (3등급(리더 주장), 3등급(역할 주장)) so it is not read as a checked tier 3. A code not in `codes` is unclassified. Nothing is guessed: a row without a source is `unclassified`. Sources are paths under design/guild/24-redesign/ (D = 1.2.0-direction.md, README = path-audit/README.md, report = path-audit/report.md, collect = metrics/collect.py).",
+  "classes": {
+    "gate": "관문",
+    "absolute-line": "절대 선",
+    "tier3": "3등급",
+    "tier3-leader-claim": "3등급(리더 주장)",
+    "tier3-role-claim": "3등급(역할 주장)",
+    "env": "환경",
+    "rule-candidate": "규칙 후보",
+    "machine": "기계",
+    "engine-defect": "엔진 결함",
+    "old-record": "옛 기록",
+    "unclassified-base-red": "미분류(base-red)",
+    "unclassified": "미분류"
+  },
+  "notes": [
+    {"match": "leader calls reached the cap", "class": "rule-candidate",
+     "basis": "README:34 '리더 상한 1' · report:94 LEADER_CALLS_MAX(5) (F5) · driver._leader_turn note (D14)"}
+  ],
+  "cases": [
+    {"repo": "deku-word-app/word_app", "issue": 2070, "step": "lint", "attempt": 1, "code": "base-red", "class": "env",
+     "basis": "path-audit report:39 F8 '기록 W#2070 L77-85 lint base-red (오래된 lib/env/env.dart, 사람이 손으로 재생성)' · report:96 '3건 모두 환경 원인' — 정지 줄·facts 로는 못 가림(head·base 모두 두 번 빨강)"},
+    {"repo": "japanlifeinfo/poc-service", "issue": 224, "step": "repro-red", "attempt": 1, "code": "base-red", "class": "env",
+     "basis": "path-audit report:96 '3건 모두 환경 원인(흔들림, 낡은 생성 파일, 샌드박스)' J#224 — 정지 줄·facts 로는 못 가림(head·base 모두 두 번 빨강)"}
+  ],
+  "old_d9": {"match": "no leader call (D9)", "before": "1.0.4", "class": "old-record",
+             "basis": "driver._d9_note: 1.0.4 (audit C) 부터 D9 note 에 좁히기 목록(Narrowed for the leader)을 적음 — 목록 없는 note 는 그 전 엔진의 기록이라 이유를 줄에서 읽을 수 없음"},
+  "codes": {
+    "plan-gate": {
+      "needs_leader": {"class": "gate", "basis": "D §5 (plan-gate 는 정상 관문) · v120/plan-1-2.md §5 '관문(plan/done-gate 정상)'"},
+      "default": {"class": "unclassified", "basis": "needs_human 인데 정지 줄에 좁히기 목록도 리더 escalate 이유도 없음"}
+    },
+    "done-gate": {
+      "needs_leader": {"class": "gate", "basis": "D §5 'done-gate 항상' · v120/plan-1-2.md §5"},
+      "default": {"class": "unclassified", "basis": "needs_human 인데 정지 줄에 좁히기 목록도 리더 escalate 이유도 없음"}
+    },
+    "blocked": {
+      "blocked_by": {
+        "env": {"class": "env", "basis": "역할이 그 시도의 result.json blocked_by.kind env 로 신고 (frames/common.md:11 'env') — 역할의 말"},
+        "missing-input": {"class": "tier3-role-claim", "basis": "역할이 blocked_by.kind missing-input(입력에 없는 정보) 로 신고 — D 판단 등급 3 '값·범위·권한·정보 — 사람' 의 '정보', 역할의 주장이며 검증하지 않음"},
+        "ambiguous": {"class": "tier3-role-claim", "basis": "역할이 blocked_by.kind ambiguous(요구가 두 갈래로 읽힘, roles/requirements-engineer.md:25) 로 신고 — D 판단 등급 3 '범위', 역할의 주장이며 검증하지 않음"},
+        "missing-input-file": {"class": "engine-defect", "basis": "1.2.0 R9: 역할이 blocked_by.kind missing-input-file(이 단계가 읽을 파일이 없음) 로 신고 — 엔진이 단계 입력(in:)을 다 건네지 못한 결함 후보, 역할의 말이며 검증하지 않음"},
+        "rule-conflict": {"class": "rule-candidate", "basis": "1.2.0 R9: 역할이 blocked_by.kind rule-conflict(두 규칙, 또는 규칙과 Issue 가 함께 지켜지지 않음) 로 신고 — 규칙을 고칠 후보(evolve), 역할의 말 (word_app #1946·#2065·#2150 의 other note 가 이 종류)"},
+        "tool-missing": {"class": "env", "basis": "1.2.0 R9: 역할이 blocked_by.kind tool-missing(필요한 도구·명령을 쓸 수 없음) 로 신고 — 환경, 역할의 말 (word_app #1950 의 other note: 한 줄 20만 토큰 파일을 Read 로 못 읽음)"},
+        "out-of-scope": {"class": "tier3-role-claim", "basis": "1.2.0 R9: 역할이 blocked_by.kind out-of-scope(범위 밖 일 없이는 못 함) 로 신고 — D 판단 등급 3 '범위', 역할의 주장이며 검증하지 않음"},
+        "other": {"class": "unclassified", "basis": "blocked_by.kind other — 종류가 원인을 말하지 않음 (note 는 자유 글; 1.2.0 R9 의 category 는 키에만 — other/<category>)"}
+      },
+      "default": {"class": "unclassified", "basis": "역할의 blocked — 정지 줄에 원인이 없고 그 시도의 result.json blocked_by 도 없음 (v120/plan-1-2.md §9-7)"}
+    },
+    "output-format-twice": {
+      "default": {"class": "machine", "basis": "report:135 '출력 형식 1회 재시도 → 리더 (a)' · codes.STOP_CAUSE engine"}
+    },
+    "session-limit": {
+      "default": {"class": "machine", "basis": "report:137 '세션 예산 개발자 $15 / judge $8 (a)' · codes.STOP_CAUSE engine"}
+    },
+    "on-fail-exceeded": {
+      "needs_leader": {"class": "machine", "basis": "report:133 'on_fail max 2 (스텝당) (a)' · D §4 B (상한에 닿으면 리더가 한 번 마지막 판단)"},
+      "default": {"class": "unclassified", "basis": "needs_human 인데 정지 줄에 좁히기 목록도 리더 escalate 이유도 없음"}
+    },
+    "soft-budget": {
+      "default": {"class": "rule-candidate", "basis": "report:93 'SOFT_BUDGET → 리더 호출 (b)' · README:36 'soft budget' · D §4 C"}
+    },
+    "new-collaborator-comment": {
+      "default": {"class": "gate", "basis": "codes.LEADER_CALL_COUNTED 설명 '(planned, or called by a human's input)' — 사람 입력이 부르는 관문 · D §6"}
+    },
+    "rule-unfillable": {
+      "default": {"class": "unclassified", "basis": "path-audit·D 에 행 없음"}
+    },
+    "base-red": {
+      "flaky": {"class": "env", "basis": "그 시도의 facts.json run: 빨강 뒤 같은 트리 재실행 초록 (runner.is_flaky) — report:37 F6 '흔들림 = 빨강', report:96 '3건 모두 환경 원인' (W#2016)"},
+      "default": {"class": "unclassified-base-red", "basis": "base 도 빨강 — 정지 줄·facts 에 환경인지 규칙인지 가릴 근거가 없음. path-audit 의 환경 3건(report:96)은 흔들림(facts) 또는 `cases`"}
+    },
+    "step-add-limit": {
+      "default": {"class": "unclassified", "basis": "path-audit·D 에 행 없음"}
+    },
+    "limit-reached": {
+      "needs_leader": {"class": "machine", "basis": "1.2.0 L2 · D §4 B (상한에 닿으면 리더가 한 번 마지막 판단) — features.leader-limits"},
+      "default": {"class": "unclassified", "basis": "사람은 limit-reached 를 받지 않음(statemachine.to_human 이 원래 정지로 돌림) — 이 줄은 엔진 결함 후보"}
+    },
+    "step-removal-request": {
+      "default": {"class": "unclassified", "basis": "path-audit·D 에 행 없음"}
+    },
+    "pr-review": {
+      "default": {"class": "gate", "basis": "codes.LEADER_CALL_COUNTED 설명 '(planned, or called by a human's input)' — 사람 입력이 부르는 관문 · D §6"}
+    },
+    "control-file": {
+      "default": {"class": "absolute-line", "basis": "D §1-2 '엔진 제어 파일 수정' · report:106 (a)"}
+    },
+    "judge-wrote-outside-outputs": {
+      "default": {"class": "machine", "basis": "report:106 'judge 출력 밖 쓰기 (a) 보안 경계' · collect:275 MECHANICAL_OK"}
+    },
+    "canary-failed": {
+      "default": {"class": "machine", "basis": "collect:275 MECHANICAL_OK (① 기계 정지)"}
+    },
+    "self-check-failed": {
+      "default": {"class": "machine", "basis": "collect:275 MECHANICAL_OK"}
+    },
+    "unsafe-path": {
+      "default": {"class": "machine", "basis": "collect:275 MECHANICAL_OK"}
+    },
+    "secret-detected": {
+      "default": {"class": "absolute-line", "basis": "D §1-1 '비밀값 커밋' · report:105 (a)"}
+    },
+    "close-keyword": {
+      "default": {"class": "machine", "basis": "collect:275 MECHANICAL_OK"}
+    },
+    "remote-diverged": {
+      "default": {"class": "machine", "basis": "collect:275 MECHANICAL_OK"}
+    },
+    "absolute-limit": {
+      "default": {"class": "absolute-line", "basis": "D §1-9 '절대 비용 상한(회차별)' · report:95 '절대 예산·시도 상한 (a)'"}
+    },
+    "infra-stop": {
+      "default": {"class": "engine-defect", "basis": "collect:279 ENGINE_DEFECT · codes.STOP_CAUSE engine"}
+    },
+    "engine-error": {
+      "default": {"class": "engine-defect", "basis": "collect:279 ENGINE_DEFECT · codes.STOP_CAUSE engine"}
+    },
+    "format-mismatch": {
+      "default": {"class": "engine-defect", "basis": "collect:279 ENGINE_DEFECT · codes.STOP_CAUSE engine"}
+    },
+    "stable-label": {
+      "default": {"class": "machine", "basis": "collect:275 MECHANICAL_OK (옛 기록만)"}
+    },
+    "irreversible-change": {
+      "default": {"class": "absolute-line", "basis": "D §1-5 'DB·데이터 이전·외부 공개·머지(사람에게)' · report:97 (a)"}
+    },
+    "not-reproduced": {
+      "default": {"class": "tier3", "basis": "report:99 'not-reproduced → 사람 (a) 버그 전제 포기 = 사람' · D 판단 등급 3"}
+    },
+    "issue-closed": {
+      "default": {"class": "unclassified", "basis": "path-audit·D 에 행 없음 (codes.STOP_CAUSE issue)"}
+    },
+    "unsupported-epic": {
+      "default": {"class": "unclassified", "basis": "시작 거절 — 정지 줄이 생기지 않음 (codes.StopReason 설명)"}
+    },
+    "open-closing-pr": {
+      "default": {"class": "unclassified", "basis": "시작 거절 — 정지 줄이 생기지 않음 (codes.StopReason 설명)"}
+    },
+    "done-unconfirmed": {
+      "default": {"class": "unclassified", "basis": "시작 거절 — 정지 줄이 생기지 않음 (codes.StopReason 설명)"}
+    },
+    "epic-waiting": {
+      "default": {"class": "unclassified", "basis": "에픽 정지 — epic.json 에만, 이슈 정지 줄 아님"}
+    },
+    "epic-no-children": {
+      "default": {"class": "unclassified", "basis": "에픽 정지 — epic.json 에만, 이슈 정지 줄 아님"}
+    },
+    "epic-unreadable": {
+      "default": {"class": "unclassified", "basis": "에픽 정지 — epic.json 에만, 이슈 정지 줄 아님"}
+    },
+    "integration-gap": {
+      "default": {"class": "unclassified", "basis": "에픽 정지 — epic.json 에만, 이슈 정지 줄 아님"}
+    }
+  },
+  "narrowings": {
+    "type-not-feature": {"class": "machine", "basis": "report:87 'TYPE_NOT_FEATURE / NO_TEMPLATE_FOR_TYPE (a) 유지'"},
+    "split-proposed": {"class": "rule-candidate", "basis": "report:86 'SPLIT_PROPOSED (c)' · README:34 'split 1'"},
+    "prerequisite-open": {"class": "rule-candidate", "basis": "report:85 'PREREQUISITE_OPEN (c)'"},
+    "risk-high": {"class": "rule-candidate", "basis": "report:84 'RISK_HIGH (a)는 4종만, 나머지 (b)' · README:34 'risk-high 13' (F1)"},
+    "unattended-no-decision-marker": {"class": "machine", "basis": "report:98 'close-as-decided 좁히기 (개발 시작 후, risk, 무인 표시) (a)'"},
+    "plan-rerun-used": {"class": "machine", "basis": "report:91 'PLAN_RERUN_USED / DONE_RERUN_USED (a) 상한 유지, 라운드별 (F2)'"},
+    "done-rerun-used": {"class": "machine", "basis": "report:91 'PLAN_RERUN_USED / DONE_RERUN_USED (a) 상한 유지, 라운드별 (F2)'"},
+    "on-fail-rerun-used": {"class": "rule-candidate", "basis": "report:92 'ON_FAIL_RERUN_USED (Issue 당 1회) (c)' · README:34 'on-fail rerun 1회 제한 1'"},
+    "soft-budget-rerun-used": {"class": "rule-candidate", "basis": "report:93 'SOFT_BUDGET (b)'"},
+    "plan-not-done": {"class": "unclassified", "basis": "path-audit·D 에 행 없음"},
+    "no-rerun-target": {"class": "unclassified", "basis": "path-audit·D 에 행 없음"},
+    "no-template-for-type": {"class": "machine", "basis": "report:87 'TYPE_NOT_FEATURE / NO_TEMPLATE_FOR_TYPE (a) 유지'"},
+    "template-unusable": {"class": "machine", "basis": "report:88 'TEMPLATE_UNUSABLE (a)'"},
+    "defer-used": {"class": "unclassified", "basis": "path-audit·D 에 행 없음 (답이 아닌 필드를 좁힘)"},
+    "no-skippable-step": {"class": "unclassified", "basis": "path-audit·D 에 행 없음"},
+    "followup-cap": {"class": "unclassified", "basis": "path-audit·D 에 행 없음 (답이 아닌 필드를 좁힘)"},
+    "developer-started": {"class": "machine", "basis": "report:98 'close-as-decided 좁히기 (개발 시작 후, risk, 무인 표시) (a)'"},
+    "close-risk": {"class": "machine", "basis": "report:98 'close-as-decided 좁히기 (개발 시작 후, risk, 무인 표시) (a)'"},
+    "bug-without-repro-red": {"class": "rule-candidate", "basis": "report:89 'BUG_WITHOUT_REPRO (b)' · README:34 'bug-without-repro 2'"},
+    "tests-only-frozen": {"class": "rule-candidate", "basis": "report:90 'TESTS_ONLY_FROZEN (c)'"},
+    "no-split": {"class": "machine", "basis": "1.2.0 L2: limit-reached 의 split 은 catalog-adds 상한에서만, follow-ups 상한 안에서만"}
+  },
+  "recommendation_reasons": {
+    "needs-human-decision": {"class": "tier3-leader-claim", "basis": "리더가 escalate 이유로 '값·범위·권한·정보 — 사람' 을 댐 (codes.LeaderReason) · D 판단 등급 3 — 리더의 주장이며 검증하지 않음"},
+    "env-problem": {"class": "env", "basis": "리더 escalate 이유 env-problem '환경·base·인프라' (codes.LeaderReason) — 리더의 말"},
+    "repeated-failure": {"class": "unclassified", "basis": "정지 줄만으로 규칙을 못 가림"},
+    "fits-template": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "analysis-gap": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "assumption-corrected": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "comment-no-effect": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "real-defect": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "simplify": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값 (done-gate 단순화 rerun, 1.2.0 R6a)"},
+    "upstream-gap": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "transient": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "already-decided": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "acceptance-met": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값"},
+    "step-too-large": {"class": "unclassified", "basis": "escalate 이유로 쓰이지 않는 값 (옛 이름 high-complexity 도 여기로 — codes.leader_reason)"},
+    "other": {"class": "unclassified", "basis": "정지 줄만으로 규칙을 못 가림"}
+  }
+}

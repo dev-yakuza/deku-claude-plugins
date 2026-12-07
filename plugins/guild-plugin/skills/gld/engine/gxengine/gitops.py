@@ -294,6 +294,19 @@ def _plain_git(cwd, args, base_env=None, timeout=TIMEOUT_S):
     return _decode(p.stdout).strip()
 
 
+def read_only(cwd, args, input=None, base_env=None, timeout=TIMEOUT_S):
+    """1.2.0 M6: one reading git call in a repository the engine runs no Issue in (engine.py metrics complexity) →
+    stdout bytes, unstripped. Hooks off (SAFE_CONFIG), no optional lock or index refresh (GIT_OPTIONAL_LOCKS=0),
+    paths unquoted (core.quotePath=false). The caller passes only reading commands; nothing here checks that."""
+    env = _base_env(base_env)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    p = _spawn(["git", *SAFE_CONFIG, "-c", "core.quotePath=false", *args], env, cwd, input, timeout)
+    if p.returncode != 0:
+        err = _decode(p.stderr).strip()
+        raise GitError(f"git {' '.join(args)}: rc={p.returncode}: {err[:500]}", args, p.returncode, err)
+    return p.stdout
+
+
 _held = {}                 # (lock path, thread) → [fd, depth]: re-entry in one thread never waits for itself
 _held_guard = threading.Lock()
 
@@ -489,10 +502,17 @@ def tree_state(ctx):
 _CHANGE = {"A": "added", "M": "modified", "D": "deleted", "R": "renamed", "C": "copied", "T": "type-changed"}
 
 
+NAME_STATUS_ARGS = ("diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", "--ignore-submodules=none")
+
+
 def _name_status(ctx, *args):
     """`diff --name-status -z -M` → [(change, path, from)]. Unknown status letters → GitError."""
-    raw = _decode(_git_bytes(ctx, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M",
-                             "--ignore-submodules=none", *args))
+    return parse_name_status(_decode(_git_bytes(ctx, *NAME_STATUS_ARGS, *args)))
+
+
+def parse_name_status(raw):
+    """The decoded output of NAME_STATUS_ARGS → [(change, path, from)] (1.2.0 D4: replay reads a checkout without a
+    GitContext). Unknown status letters → GitError."""
     fields = raw.split("\0")
     out = []
     i = 0
@@ -1030,13 +1050,23 @@ def diff_text(ctx, head_sha):
                "--ignore-submodules=none", f"{mb}..{head_sha}")
 
 
+REVIEW_DIFF_ARGS = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=none")
+
+
 def review_diff_text(ctx, head_sha):
     """The review diff (in:review.diff): `diff_text` without `-a`, so a binary file is one
     "Binary files … differ" line (P5 real run: golden PNGs filled the review input with bytes).
     The push scan keeps `diff_text` (it must see every byte that leaves)."""
     mb = merge_base(ctx, head_sha)
-    return git(ctx, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-               "--ignore-submodules=none", f"{mb}..{head_sha}")
+    return git(ctx, *REVIEW_DIFF_ARGS, f"{mb}..{head_sha}")
+
+
+def interdiff_text(ctx, from_sha, head_sha):
+    """1.2.0 L9: in/review.interdiff — the review diff's form (REVIEW_DIFF_ARGS) from the commit a review passed at to
+    `head_sha` (replay reads a checkout with the same arguments)."""
+    _need_sha(from_sha, "from_sha")
+    _need_sha(head_sha, "head_sha")
+    return git(ctx, *REVIEW_DIFF_ARGS, f"{from_sha}..{head_sha}")
 
 
 def log_text(ctx, head_sha):

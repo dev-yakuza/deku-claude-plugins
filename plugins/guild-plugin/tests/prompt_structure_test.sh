@@ -900,9 +900,6 @@ fi
 
 PFMD="$GLD/commands/atoms/_preflight.md"
 ESMD="$GLD/commands/atoms/_execute_spine.md"
-IMPMD="$GLD/commands/implement.md"
-RFMD="$GLD/commands/refactor.md"
-TSTMD="$GLD/commands/test.md"
 hasfx "M9: Item 4 가 디렉터리가 아니라 산출물을 지정한다" "$PFMD" 'not the directory'
 hasfx "M9: 전수 독자 다섯이 예산 밖이라고 못박는다" "$PFMD" 'five jobs compare the CHANGE against the WHOLE intent'
 hasfx "M9: 셋이 서브에이전트라 이 파일을 안 읽는다고 적는다" "$PFMD" 'sub-agents that never read this file'
@@ -913,77 +910,15 @@ hasfx "M9: Read 잘림에 표시가 없다고 적는다" "$PFMD" 'adds no trunca
 # ⚠ **정합성 ①** — 서브에이전트 셋의 스폰 프롬프트에 통독 요구가 **실제로** 있어야 한다.
 # 카브아웃에 이름만 올리는 것은 의도를 적을 뿐 전달하지 않는다.
 M9N=0
-grep -qF -- 'Read it whole, in one Read' "$IMPMD" && M9N=$((M9N+1))
-grep -qF -- 'Read it whole, in one Read' "$RFMD"  && M9N=$((M9N+1))
-grep -qF -- 'whole, in one Read' "$TSTMD"         && M9N=$((M9N+1))
 grep -qF -- 'read the intent whole, not a slice' "$ESMD" && M9N=$((M9N+1))
-# ⚠⚠ **존재 검사만으로는 부족했다 — 실증.** 이 ⚠ 절을 삽입하면서 `test.md` 의 스폰 프롬프트에서
-# `docs/specs/$1/test-cases.md` 가 **문장 중간에 쪼개졌는데**(`…test-cases.` + 300자 + `.md`)
-# 위 네 줄은 전부 PASS 했다. 파일 경로가 **온전한 한 토큰으로** 있는지 본다.
-PATHOK="$("$PY" - "$GLD" <<'PATHPY'
-import os, re, sys
-# ⚠ **파일 전체를 보면 안 된다.** 같은 경로가 리더의 Step 0 줄에도 있어서, 스폰 프롬프트에서
-# 경로가 쪼개져도 통과한다(실증). **스폰 프롬프트 줄 안에서만** 찾는다.
-skill_dir = sys.argv[1]
-want = {
-    "commands/test.md":      (r"Adopt the persona in `\.claude/agents/tester\.md`",
-                              r"`docs/specs/\$1/test-cases\.md`"),
-    "commands/implement.md": (r"Review the implementation on the current branch",
-                              r"`docs/specs/\$1/skeleton\.md`"),
-    "commands/refactor.md":  (r"Review the refactor on the current branch",
-                              r"`docs/specs/\$1/skeleton\.md`"),
-}
-bad = []
-for rel, (marker, pat) in want.items():
-    hit = False
-    for ln in open(os.path.join(skill_dir, rel), encoding="utf-8"):
-        if re.search(marker, ln) and re.search(pat, ln):
-            hit = True
-            break
-    if not hit:
-        bad.append(rel)
-print("OK" if not bad else "BROKEN " + " ".join(bad))
-PATHPY
-)"
-if [ "$PATHOK" = "OK" ]; then
-  ok "M9: 스폰 프롬프트의 산출물 경로가 온전하다 (문장 중간에 안 쪼개졌다)"
+if [ "$M9N" -eq 1 ]; then   # 1.2.0 K2: implement/refactor/test removed — the spine is the only spawn site left
+  ok "M9: 서브에이전트 스폰 프롬프트 1곳에 통독 요구가 있다"
 else
-  bad "M9: 스폰 프롬프트의 산출물 경로가 온전하다" "온전" "$PATHOK — ⚠ 절을 경로 한가운데 끼워 넣었다"
-fi
-if [ "$M9N" -eq 4 ]; then
-  ok "M9: 서브에이전트 스폰 프롬프트 4곳에 통독 요구가 있다"
-else
-  bad "M9: 서브에이전트 스폰 프롬프트에 통독 요구가 있다" "4곳" "${M9N}곳 — 카브아웃에 이름만 올렸다"
-fi
-# ⚠ **정합성 ②** — `qa.md` 의 `Load:` 열거가 깨지지 않았는가.
-# 라운드 3과 이번에 **두 번** 같은 사고를 냈다: ⚠ 절을 문장 중간에 끼워 넣으면서
-# `and the hotspot list` 가 열거에서 떨어져 무의미한 꼬리가 됐다. 소비자가 실재한다(Step 1).
-# ⚠ **문자열 존재로 판정하면 안 된다** — 떨어져 나간 꼬리도 같은 문자열을 만족한다(실증).
-# `Load:` 와 `⚠` 사이, 즉 **열거 구간 안에** 있는지를 위치로 본다.
-QAPOS="$("$PY" - "$GLD/commands/qa.md" <<'QAPY'
-import sys
-# Locate the Load: line by content, not by a fixed index — a line added above the Step 0
-# paragraph (the 0.87.0 stage-start mark) shifted it and broke a check about something else.
-_lines = [l for l in open(sys.argv[1], encoding="utf-8").read().split("\n") if "Load:" in l]
-if len(_lines) != 1:
-    print("BROKEN"); raise SystemExit
-ln = _lines[0]
-try:
-    lo = ln.index("Load:"); hi = ln.index("⚠", lo); h = ln.index("hotspot list", lo)
-except ValueError:
-    print("BROKEN"); raise SystemExit
-print("OK" if lo < h < hi else "BROKEN")
-QAPY
-)"
-if [ "$QAPOS" = "OK" ]; then
-  ok "M9: qa Load 열거 **안에** hotspot list 가 있다"
-else
-  bad "M9: qa Load 열거 안에 hotspot list 가 있다" "Load: 와 ⚠ 사이" "그 밖으로 떨어졌다 — Step 1 의 리스크 기반 계획이 입력을 잃는다"
+  bad "M9: 서브에이전트 스폰 프롬프트에 통독 요구가 있다" "1곳" "${M9N}곳 — 카브아웃에 이름만 올렸다"
 fi
 
 ESMD="$GLD/commands/atoms/_execute_spine.md"
 STMD="$GLD/commands/atoms/_stagnation.md"
-QAMD="$GLD/commands/qa.md"
 hasfx "M11-①: 3.5a 트립와이어의 before 판독이 파일로 남는다" "$ESMD" 'mutation-before.json'
 hasfx "M11-①: 파일이 없으면 기억으로 대체하지 않는다" "$ESMD" 'do not fall back to memory'
 hasfx "M11-②: 정체 가드가 audit record 에서 사유를 읽는다" "$STMD" "read them from the Issue's"
@@ -999,18 +934,16 @@ else
   bad "M11-②: 기록 스키마에 역할 축도 있다" "있음" "없음 — `_stagnation.md` 가 읽으라는 것을 `_execute_spine.md` 가 쓰지 않는다"
 fi
 hasfx "M11-②: 숫자 상한이 대체재가 아니라고 못박는다" "$STMD" 'a **backstop, not a substitute**'
-hasfx "M11-③: PR 본문을 파일로 먼저 받는다" "$QAMD" 'gld-pr-<PR_NUM>-body.md'
-hasfx "M11-③: 파일이 비면 쓰지 않는다" "$QAMD" '**If the file is missing or empty, do NOT write**'
 # ⚠ **정합성 검사** — 존재 검사만으로는 부족하다. 세 곳이 **같은 근거(8.5%)** 를 들어야 한다.
 # 한 축만 고치고 나머지를 두는 것이 이 작업에서 가장 자주 재발한 결함이다.
 M11N=0
-for _f in "$ESMD" "$STMD" "$QAMD"; do
+for _f in "$ESMD" "$STMD"; do
   grep -qE -- '(^|[^0-9.])8\.5%' "$_f" && M11N=$((M11N+1))   # ⚠ -F 였을 때 98.5% 도 통과했다
 done
-if [ "$M11N" -eq 3 ]; then
-  ok "M11: 세 곳이 같은 근거(유인 8.5% 압축)를 든다"
+if [ "$M11N" -eq 2 ]; then   # 1.2.0 K2: qa.md removed
+  ok "M11: 두 곳이 같은 근거(유인 8.5% 압축)를 든다"
 else
-  bad "M11: 세 곳이 같은 근거를 든다" "3곳" "${M11N}곳 — 한 축만 고치고 나머지를 뒀다"
+  bad "M11: 두 곳이 같은 근거를 든다" "2곳" "${M11N}곳 — 한 축만 고치고 나머지를 뒀다"
 fi
 
 CONFMD="$GLD/commands/config.md"
@@ -1260,8 +1193,9 @@ for c in $(sed -n 's/^- Valid commands: //p' "$SKILLMD" | tr -d '`' | tr ',' ' '
   NCMD=$((NCMD+1)); [ -f "$GLD/commands/$c.md" ] || MISSING="$MISSING $c"
 done
 # ⚠ 바닥선이 없으면 라우팅 줄을 통째로 지워도 빈 목록이 "전부 해석됨"으로 통과한다 — 이 검사가
-#   막으려던 사고(축약이 남겨야 할 것을 지움)가 정확히 그 형태다. 오늘 25개.
-if [ "$NCMD" -lt 20 ]; then bad "SKILL.md: 라우팅 표가 남아 있다" "커맨드 20개 이상" "$NCMD 개"
+#   막으려던 사고(축약이 남겨야 할 것을 지움)가 정확히 그 형태다. 오늘 17개
+#   (1.2.0 K2: analyze·design·implement·debug·refactor·test·qa·batch 8개가 빠져 25 → 17).
+if [ "$NCMD" -lt 17 ]; then bad "SKILL.md: 라우팅 표가 남아 있다" "커맨드 17개 이상" "$NCMD 개"
 elif [ -z "$MISSING" ]; then ok "SKILL.md: valid-command $NCMD 개가 전부 commands/*.md 로 해석된다"
 else bad "SKILL.md: valid-command 가 전부 해석된다" "모두 존재" "없음:$MISSING"; fi
 
@@ -1417,6 +1351,10 @@ for root, dirs, files in os.walk(skill_dir):
         if not f.endswith((".md", ".py", ".sh")):
             continue
         path = os.path.join(root, f)
+        # the engine's own tests hold fixture strings ("src/app.py:3", "a.py:1: x"), not citations of plugin
+        # files (1.1.12 split two of them by hand; 1.2.0 M2 added another) — they are indexed, never scanned
+        if os.sep + os.path.join("engine", "tests") + os.sep in path + os.sep:
+            continue
         for line in open(path, encoding="utf-8", errors="replace").read().split("\n"):
             for m in pat.finditer(line):
                 found.setdefault((m.group(1), int(m.group(2))), 0)
@@ -1643,8 +1581,8 @@ for f in sorted(SCAN):
         total += 1
         if [strip(x) for x in body[a+1:b]] != canon:
             problems.append("%s:%d drifted from canonical" % (rel, a+2))
-if total != 12:
-    problems.append("found %d result-contract copies, expected exactly 12 — one appeared or "
+if total != 5:   # 1.2.0 K2: test, design(3), qa(2), analyze removed (12 → 5)
+    problems.append("found %d result-contract copies, expected exactly 5 — one appeared or "
                     "vanished; update this number deliberately" % total)
 # 스폰 프롬프트 안의 센티널은 **정확히 하나** 여야 한다. 펜스 본문이 정본과 같아도, 펜스 밖
 # 블록쿼트에 다른 센티널을 적어 넣으면 서브에이전트는 그것을 따른다.
@@ -1682,9 +1620,9 @@ print("OK %d" % total if not problems else "PROBLEMS " + " | ".join(problems))
 PYC
 OUTC="$("$PY" "$WORK3/contract.py" "$GLD")"
 case "$OUTC" in
-  "OK 12") ok "result-contract: 트리 전체에서 사본 12개, 전부 정본과 바이트 동일" ;;
-  OK*)     bad "result-contract: 사본 12개" "OK 12" "$OUTC" ;;
-  *)       bad "result-contract: 사본이 정본과 동일" "OK 12" "$OUTC" ;;
+  "OK 5") ok "result-contract: 트리 전체에서 사본 5개, 전부 정본과 바이트 동일" ;;   # 1.2.0 K2: test·design·qa·analyze removed (12 → 5)
+  OK*)    bad "result-contract: 사본 5개" "OK 5" "$OUTC" ;;
+  *)      bad "result-contract: 사본이 정본과 동일" "OK 5" "$OUTC" ;;
 esac
 
 # 펜스가 블록 *끝* 에 붙으면 `_execute_spine.md:6` 의 언어 불변조건("모든 스폰 프롬프트는
@@ -1695,8 +1633,8 @@ esac
 cat > "$WORK3/lang.py" <<'PYL'
 import os, re, sys
 skill_dir = sys.argv[1]
-EXPECT = {"commands/test.md":1, "commands/design.md":3, "commands/qa.md":2,
-          "commands/analyze.md":1, "commands/atoms/_execute_spine.md":2,
+# 1.2.0 K2: test.md(1) design.md(3) qa.md(2) analyze.md(1) removed — 10 → 3
+EXPECT = {"commands/atoms/_execute_spine.md":2,
           "commands/plan.md":0, "commands/sprint/plan.md":1}
 OPEN = "<!-- guild:result-contract -->"
 TAIL = "Write output in `config.language`."
@@ -1731,8 +1669,8 @@ print("OK %d" % total if not problems else "PROBLEMS " + " | ".join(problems))
 PYL
 OUTL="$("$PY" "$WORK3/lang.py" "$GLD")"
 case "$OUTL" in
-  "OK 10") ok "스폰 프롬프트 10곳이 여전히 언어 지시로 끝난다 (펜스가 뒤에 붙지 않았다)" ;;
-  *)      bad "스폰 프롬프트가 언어 지시로 끝난다" "OK 10" "$OUTL" ;;
+  "OK 3") ok "스폰 프롬프트 3곳이 여전히 언어 지시로 끝난다 (펜스가 뒤에 붙지 않았다)" ;;   # 1.2.0 K2: test·design·qa·analyze removed (10 → 3)
+  *)      bad "스폰 프롬프트가 언어 지시로 끝난다" "OK 3" "$OUTL" ;;
 esac
 
 # 은퇴한 문구가 정본 파일에 남아 있지 않은가 — 같은 규칙의 두 판본이 남으면 하나만 검사를 받는다.
@@ -1769,10 +1707,10 @@ else bad "무인 narration 문안이 스폰 프롬프트에 상주하지 않는�
 
 # Section E 참조 카운트 — 정보성이다. 0건 차단은 Section C 패턴에만 적용한다(위 섹션 37).
 # E 는 리더가 읽는 절이므로 스폰 프롬프트에서 이름으로 불러도 무방하지만, 개수가 조용히
-# 변하면 B 의 범위가 이동했다는 신호다. 오늘 3건(qa.md ×2 · _execute_spine.md ×1)이 정상.
+# 변하면 B 의 범위가 이동했다는 신호다. 오늘 1건(_execute_spine.md ×1)이 정상 (1.2.0 K2: qa.md ×2 removed, 3 → 1).
 NSE="$(grep -rc '^  > .*_handoff\.md` Section E' "$GLD/commands/" 2>/dev/null | awk -F: '{n+=$2} END{print n+0}')"
-if [ "$NSE" = "3" ]; then ok "Section E 참조가 기대값 3건이다 (정보성 드리프트 신호)"
-else bad "Section E 참조 개수" "3 (정보성)" "$NSE — B 의 범위가 이동했는지 확인하라"; fi
+if [ "$NSE" = "1" ]; then ok "Section E 참조가 기대값 1건이다 (정보성 드리프트 신호)"   # 1.2.0 K2: qa.md removed (3 → 1)
+else bad "Section E 참조 개수" "1 (정보성)" "$NSE — B 의 범위가 이동했는지 확인하라"; fi
 
 # D 폐기가 기록으로 남아 있는가 — 다음 사람이 같은 가설을 다시 세우지 않도록.
 hasfx "_bash_rules.md: 무인 완화 폐기 사유가 기록돼 있다" "$GLD/commands/atoms/_bash_rules.md" 'Asked and answered: the atomic rule is NOT relaxed'
@@ -1825,15 +1763,15 @@ for f in sorted(glob.glob(os.path.join(skill_dir, "commands/**/*.md"), recursive
             problems.append("%s:%d names %s, not in Section C" % (rel, n, ",".join(sorted(toks - TABLE))))
 # ⚠ 라운드 9 의 규칙 ①(바닥선은 측정값과 같게)이 여기만 빠져 있었다 — 8번째 축소 사이트가
 #   생겨도 통과했다. 0.98.6 Y3: sprint plan 의 PO 프롬프트(규칙 밖 부분 읽기 → `BLOCKED: partial read`)가 8번째.
-if sites != 8:
-    problems.append("found %d reduction sites, expected exactly 8 — one appeared or was dropped"
+if sites != 3:   # 1.2.0 K2: implement/test/design/qa/analyze/debug/refactor reduction sites removed (8 → 3)
+    problems.append("found %d reduction sites, expected exactly 3 — one appeared or was dropped"
                     % sites)
 print("OK %d" % sites if not problems else "PROBLEMS " + " | ".join(problems))
 PYE
 OUTE="$("$PY" "$WORK3/enum_check.py" "$GLD")"
 case "$OUTE" in
   OK*) ok "enum 축소 문장이 Section C 표의 부분집합이고 사이트가 남아 있다 (${OUTE#OK })" ;;
-  *)   bad "enum 축소 문장이 Section C 표와 정합" "OK >=7" "$OUTE" ;;
+  *)   bad "enum 축소 문장이 Section C 표와 정합" "OK 3" "$OUTE" ;;
 esac
 # ── 스폰 프롬프트의 문장 융합 ────────────────────────────────────────────
 # ⚠ 라운드 13: `test.md:30` 이 «…page from there if they differ **Verify gate:** your pass
@@ -1847,8 +1785,7 @@ import io, os, re, sys
 skill_dir = sys.argv[1]
 FUSE = re.compile(r"[a-z] (?=(?:Verify|Evidence|Conformance) gate:|Honesty-of-scope)")
 bad = []
-for rel in ("test.md", "implement.md", "refactor.md", "debug.md", "qa.md",
-            "atoms/_execute_spine.md"):
+for rel in ("atoms/_execute_spine.md",):   # 1.2.0 K2: test·implement·refactor·debug·qa removed
     f = os.path.join(skill_dir, "commands", rel)
     if not os.path.exists(f):
         continue
@@ -1913,15 +1850,12 @@ fi
 # 좁혀지거나 ② 라운드 10 처럼 **이미 있는데 없다고 적힌** 상태가 된다 — 후자는 읽는 사람이
 # 보장이 없다고 믿게 만든다. 사이트를 세고 carve-out 이 그 수를 아는지 본다.
 _WR=0
-for _pair in "$GLD/commands/implement.md:Read it whole" \
-             "$GLD/commands/refactor.md:Read it whole" \
-             "$GLD/commands/test.md:Read that file whole" \
-             "$GLD/commands/atoms/_execute_spine.md:read the intent whole"; do
+for _pair in "$GLD/commands/atoms/_execute_spine.md:read the intent whole"; do   # 1.2.0 K2: implement·refactor·test removed (4 → 1)
   _file="${_pair%%:*}"; _needle="${_pair#*:}"
   if grep -qF -- "$_needle" "$_file"; then _WR=$((_WR+1))
   else bad "M9: 통째읽기 요건 — $(basename "$_file")" "'$_needle' 있음" "없음"; fi
 done
-if [ "$_WR" -eq 4 ]; then ok "M9: 통째읽기 요건이 네 스폰 사이트 전부에 있다"; fi
+if [ "$_WR" -eq 1 ]; then ok "M9: 통째읽기 요건이 남은 스폰 사이트(_execute_spine)에 있다"; fi   # 1.2.0 K2: 4 → 1
 # carve-out 이 그 사실을 알고 있는가 (없다고 적혀 있으면 위 4건과 모순)
 if grep -qF -- "until it does, do not assert" "$PFMD"; then
   bad "M9: carve-out 이 스폰 사이트의 실제 상태와 맞는다" "요건 있음을 반영" "아직 없다고 적혀 있다"
@@ -1994,7 +1928,7 @@ RTPY
   #    제목/본문이 명백히 연결을 보여주면» 이다. 뒤 절반은 **판단**이고, regex 매치만 내보내는
   #    jq 는 그것을 조용히 삭제한다 — retro 의 B-1 과 같은 클래스(참조만 보면 42% 를 놓쳤다).
   #    `strict`(권위) + `candidates`(제목만, 본문 없음) 둘 다 나와야 한다.
-  for _f in qa review status; do
+  for _f in review status; do   # 1.2.0 K2: qa removed
     _p="$GLD/commands/$_f.md"
     if grep -q 'strict:' "$_p" && grep -q 'candidates:' "$_p"; then
       ok "$_f: PR 찾기가 strict + candidates 를 둘 다 낸다 (판단 경로 보존)"
@@ -2146,7 +2080,7 @@ PCT = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:–[0-9]+(?:\.[0-9]+)?)?%")
 TURN = re.compile(r"(?<![\w\-\u2212])([0-9]+)\*{0,2} turns?\b")
 bad = []
 for rel in ("atoms/_bash_rules.md", "atoms/_preflight.md", "atoms/_execute_spine.md",
-            "atoms/_stagnation.md", "qa.md", "test.md", "implement.md", "refactor.md"):
+            "atoms/_stagnation.md"):   # 1.2.0 K2: qa·test·implement·refactor removed
     f = os.path.join(skill_dir, "commands", rel)
     if not os.path.exists(f):
         continue
@@ -2193,10 +2127,10 @@ print("%d %s" % (persona, " ".join(wrong)))
 TIERPY
 _tier="$("$PY" "$WORK3/tier.py" "$GLD")"
 _tier_n="${_tier%% *}"; _tier_bad="${_tier#* }"; [ "$_tier_bad" = "$_tier" ] && _tier_bad=""
-if [ -z "$_tier_bad" ] && [ "${_tier_n:-0}" -ge 14 ]; then
+if [ -z "$_tier_bad" ] && [ "${_tier_n:-0}" -ge 7 ]; then   # 1.2.0 K2: analyze/design/implement/debug/refactor/test/qa persona spawns removed (15 → 8 sites; floor 14 → 7, same one-site slack)
   ok "every persona spawn reads its tier from the role file ($_tier_n sites)"
 else
-  bad "every persona spawn reads its tier from the role file" ">=14 sites, none literal" "n=$_tier_n literal/missing: $_tier_bad"
+  bad "every persona spawn reads its tier from the role file" ">=7 sites, none literal" "n=$_tier_n literal/missing: $_tier_bad"
 fi
 hasfx "tiering: Section 0 defines the role-file default and its fallback" "$GLD/commands/atoms/_model_tiering.md" 'Accept exactly `haiku`, `sonnet` or `opus`'
 hasfx "tiering: Section C says a role-file change moves every stage of that role" "$GLD/commands/atoms/_model_tiering.md" 'which **other** stages that role runs in will move with it'
@@ -2220,21 +2154,21 @@ hasfx "evolve: model-tier items are excluded from the per-signal regression matc
 hasfx "scan_corrections: emits execute_rejections for the scorecard" "$GLD/commands/atoms/scan_corrections.md" '**Also emit `execute_rejections[]`**'
 hasfx "scan_corrections: emits merged_prs with a range search (no > in the arg)" "$GLD/commands/atoms/scan_corrections.md" 'gh pr list --state merged --search "merged:<window-start>..*"'
 hasfx "tiering: numerator counts rejections at any time, not only in the window" "$GLD/commands/atoms/_model_tiering.md" '**at any time**, not only inside the window'
-hasfx "tiering: window starts at the previous evolve commit time" "$GLD/commands/atoms/_model_tiering.md" 'the committer timestamp of the commit whose subject starts `chore(guild): evolve #<n-1> —`'
+hasfx "tiering: window starts at the previous evolve commit time" "$GLD/commands/atoms/_model_tiering.md" 'the committer timestamp of the commit whose subject starts `<type>: evolve #<n-1> —`'
 hasfx "tiering: window start excludes rollback reverts" "$GLD/commands/atoms/_model_tiering.md" 'anchored so a rollback'
 lacksfx "spine: no stale 'never pass --escalated' on auditor captures" "$GLD/commands/atoms/_execute_spine.md" 'Never pass `--escalated` on this capture'
 # Consolidation moves an applied item's evidence out of the active log; reading only the active
 # log would deflate the follow-up's "before" share and the revert could never fire (round 5).
 hasfx "scan_corrections: execute_rejections also reads consolidated.jsonl" "$GLD/commands/atoms/scan_corrections.md" 'Read `.claude/guild/memory/consolidated.jsonl` too, with the same filter'
 lacksfx "scan_corrections: escalated no longer said to feed the scorecard" "$GLD/commands/atoms/scan_corrections.md" "feeds evolve's Phase 2.5 model-tier scorecard"
-hasfx "evolve: window start is subject-anchored (a rollback revert cannot match)" "$GLD/commands/evolve.md" 'git log -1 --format=%cI --grep="^chore(guild): evolve #<n-1> —"'
+hasfx "evolve: window start is subject-anchored (a rollback revert cannot match)" "$GLD/commands/evolve.md" 'git log -1 --format=%cI -E --grep="^[a-z][a-z0-9-]*(\(guild\))?: evolve (#|＃)<n-1> —"'
 hasfx "tiering: an unmeasured run neither passes nor breaks the streak" "$GLD/commands/atoms/_model_tiering.md" 'A run with **no measurement at all**'
 # The bar and the follow-up read PAST windows; without a ledger row per run there is no series
 # to read and a raise can never be proposed from durable data (round 6).
 hasfx "evolve: Phase 7 writes a model-tier scorecard row every run, with a status" "$GLD/commands/evolve.md" '- **Model-tier scorecard** — **every run writes one row**, measured or not'
 lacksfx "spine: auditor cap no longer cites an escalated rate" "$GLD/commands/atoms/_execute_spine.md" 'would inflate the `--escalated` rate'
 lacksfx "audit: escalation rate is not read as evidence a higher tier was needed" "$GLD/commands/audit.md" 'most recent loop-backs needed the bumped tier'
-hasfx "evolve: model-tier HR targets the redone role" "$GLD/commands/evolve.md" 'propose raising **the role whose output was redone**'
+hasfx "evolve: model-tier HR targets the redone role" "$GLD/commands/evolve.md" 'proposes raising **the role whose output was redone**'
 hasfx "spine: --escalated only when the tier was actually raised" "$GLD/commands/atoms/_execute_spine.md" 'add `--escalated` when Step 4 actually raised the retry'
 
 echo "== capture reconciliation at stage exit (_signals.md Section C) =="
@@ -2243,22 +2177,20 @@ echo "== capture reconciliation at stage exit (_signals.md Section C) =="
 hasfx "signals: capture reconciliation is defined" "$GLD/commands/atoms/_signals.md" '### Capture reconciliation (stage exit — execute, test, qa)'
 hasfx "signals: review captures the human's own finding" "$GLD/commands/atoms/_signals.md" 'Human finds a defect **themselves** at PR review'
 hasfx "review: the human's own fixed finding is captured" "$GLD/commands/review.md" "**Also capture the human's OWN finding**"
-for _st in "$SPINE" "$GLD/commands/test.md" "$GLD/commands/qa.md"; do
+for _st in "$SPINE"; do   # 1.2.0 K2: test.md and qa.md removed
   hasfx "$(basename "$_st"): marks the stage start durably" "$_st" 'capture_signal.py --mark --issue'
   hasfx "$(basename "$_st"): reconciles captures before returning" "$_st" '*Capture reconciliation'
 done
 # The Step 0 mark line also contains "*Capture reconciliation", so the loop above cannot tell
 # whether the exit-side pointer survived; pin the exit-side sentences themselves (round 3).
-hasfx "test.md: Step 3 reconciles immediately before each return" "$GLD/commands/test.md" '**Capture reconciliation immediately before each return line below**'
-hasfx "qa.md: Step 3 reconciles immediately before each return" "$GLD/commands/qa.md" '**Capture reconciliation immediately before each return line below**'
 hasfx "spine: Step 6 reconciles first" "$SPINE" '**Capture reconciliation first**'
-hasfx "qa.md: a defect is captured before the Step 2 return" "$GLD/commands/qa.md" '**make the capture in the next bullet first**, then return'
 
 hasfx "spine: audit-record blocks carry the invocation line" "$SPINE" 'Each block also carries the ASCII line `invocation: <stage-start>`'
 hasfx "handoff K: invocation: is a machine token" "$HANDOFF" 'the `invocation: <ISO>` line'
 hasfx "signals: owed is counted per axis (auditor-only and MAJOR owe nothing)" "$GLD/commands/atoms/_signals.md" 'a loop-back driven only by the auditor owes'
 hasfx "review: the human's own finding uses the non-roster role human" "$GLD/commands/review.md" 'Same call with `--role human`'
-hasfx "scan_corrections: role human is in the strongest (human) tier" "$GLD/commands/atoms/scan_corrections.md" 'a defect the human found **themselves** at PR review (`role: human`'
+# 1.2.0 E4: the ground-truth log is read by `engine.py evolve signals`; evolve's Phase 2 weighs its `role`.
+hasfx "evolve: role human is in the strongest (human) tier" "$GLD/commands/evolve.md" 'a defect the human found **themselves** at PR review (`role: human`'
 hasfx "evolve: role human is never an HR subject" "$GLD/commands/evolve.md" '`role: auditor` and `role: human` are never HR subjects'
 hasfx "signals: reconcile per kind" "$GLD/commands/atoms/_signals.md" 'Per kind, because a total lets one kind'
 hasfx "signals: a missing mark at exit is skipped, never re-marked" "$GLD/commands/atoms/_signals.md" '**Exit 2 (no mark) → skip the reconciliation and say so in the narration.**'
@@ -2313,11 +2245,18 @@ hasfx "tester 템플릿: 시각 케이스" "$GLD/templates/agents/tester.md" '�
 hasfx "tester 템플릿: 갱신 명령 금지" "$GLD/templates/agents/tester.md" '기준 이미지를 **갱신하는 명령은 실행하지 않고**'
 hasfx "tester 템플릿: 프로젝트 특화 토큰" "$GLD/templates/agents/tester.md" '{{VISUAL_TEST_SETUP}}'
 hasfx "designer 템플릿: 이미지를 직접 Read" "$GLD/templates/agents/designer.md" '이미지를 직접 Read로 열어'
-DESIGN="$GLD/commands/design.md"
-hasfx "design: VISUAL 판정을 스폰 전에" "$DESIGN" 'Visual decision first'
-hasfx "design: tester 프롬프트가 VISUAL 을 받는다" "$DESIGN" 'Visual cases — `VISUAL = <yes|no>`'
-hasfx "design: 시각 케이스 마커는 번역하지 않는다" "$DESIGN" '`<!-- guild:visual-cases -->` on its own line — the marker is **never translated**'
-hasfx "design: 시각 케이스는 동작 케이스를 대체하지 않는다" "$DESIGN" 'A visual case never replaces a behavior case'
+# 1.2.0 R6c (ideas 2026-12-03 #3·#8·#9, 2026-12-04): 검사로 만들 수 없는 것만 역할 문장으로.
+hasfx "developer 템플릿: 우회 코드는 패턴이 아니다" "$GLD/templates/agents/developer.md" '주변의 우회·임시 코드는 패턴이 아니다'
+hasfx "developer 템플릿: 타이밍 꼼수 대신 근본 원인" "$GLD/templates/agents/developer.md" '타이밍 꼼수(`setTimeout`·`sleep`·임의 지연)로 넘기지 말고 근본 원인을 고친다'
+hasfx "developer 템플릿: 예외는 주석이 아니라 테스트로" "$GLD/templates/agents/developer.md" '주석으로 정당화하지 말고 그 동작을 고정하는 테스트로 남긴다'
+hasfx "developer 템플릿: 한 번 쓰는 추상화·테스트 전용 코드 금지" "$GLD/templates/agents/developer.md" '테스트에서만 쓰이는 제품 코드를 만들지 않는다'
+hasfx "tester 템플릿: 속성 기반 테스트 후보" "$GLD/templates/agents/tester.md" '**속성 기반 테스트**를 후보로 본다'
+hasfx "tester 템플릿: 과잉 테스트 금지" "$GLD/templates/agents/tester.md" '**과잉 테스트를 쓰지 않는다**'
+hasfx "tech-lead 템플릿: UI 흐름이면 상태 전이도" "$GLD/templates/agents/tech-lead.md" '**UI 흐름이 바뀌는 이슈면** `skeleton.md`에 상태를 가진 코드의 **상태 전이도**'
+hasfx "designer 템플릿: 화면 흐름은 상태 전이도" "$GLD/templates/agents/designer.md" '화면 흐름은 `ux.md`에 **상태 전이도**'
+for r in tech-lead security infra; do
+  hasfx "$r 템플릿: 주석·문서 속 예외 이유는 지적 대상" "$GLD/templates/agents/$r.md" '는 근거가 아니라 **지적 대상**이다 — 테스트·코드로 옮기거나 지우라고 되먹인다.'
+done
 SPINE="$GLD/commands/atoms/_execute_spine.md"
 hasfx "spine: 생성·갱신은 visual.create 로, 범위 한정" "$SPINE" '**or whose screen you changed** (a color/style fix touches no test file but changes its images), never the whole suite'
 hasfx "spine: developer 가 baselines: 로 자기보고 (A 는 case 인용)" "$SPINE" '`A <path> — case: <visual case / ux.md state>`'
@@ -2325,21 +2264,6 @@ hasfx "spine: 자기보고를 git 으로 대조 (--no-renames)" "$SPINE" "git di
 hasfx "spine: 미신고 변경은 not-green" "$SPINE" 'undeclared visual change: <paths>'
 hasfx "spine: PR 시각 변경 섹션 마커" "$SPINE" '<!-- guild:visual-changes -->'
 hasfx "spine: 비교 설정 → 갱신 → 추가 순서" "$SPINE" 'a changed comparison setting changes what *every* image means'
-hasfx "implement: 시각 케이스를 golden/VRT 로 구현" "$GLD/commands/implement.md" 'implement each row as a golden / VRT test'
-hasfx "refactor: 원장에 C/M/D 없음" "$GLD/commands/refactor.md" 'must hold **no `C`, `M`, `D`, `P` or replacing `A`, and no `A` without an existing visual case**'
-hasfx "debug: 버그를 기록한 기준 이미지" "$GLD/commands/debug.md" 'whose existing baseline *recorded the bug*'
-TESTMD="$GLD/commands/test.md"
-hasfx "test: VISUAL_CASES / VISUAL_RUN 판정" "$TESTMD" '`VISUAL_CASES = yes` when `test-cases.md` carries'
-hasfx "test: commands.vrt 를 실행" "$TESTMD" 'run `commands.vrt` after the test command'
-hasfx "test: 갱신 명령·비교 설정 금지" "$TESTMD" 'Never run a create/update/approve command'
-hasfx "test: 커버 안 된 시각 케이스는 미커버 AC" "$TESTMD" 'is **uncovered**, exactly like an AC with no test'
-hasfx "test: 검증 범위에 원장 블록을 그대로" "$TESTMD" '(c) **the `<!-- guild:visual-baselines -->` block copied verbatim**'
-lacksfx "test: 시각 QA 를 통째로 '안 돌린 것' 으로 두지 않는다" "$TESTMD" 'and manual/visual QA** (deferred / the human in M1)'
-QAMD="$GLD/commands/qa.md"
-hasfx "qa: 시각 주장도 자동화 먼저" "$QAMD" '**Visual claims** (a state renders'
-hasfx "qa: designer 가 이미지 목록을 받는다" "$QAMD" '**Images — `<image list>`**'
-hasfx "qa: designer 게이트는 읽기 전용" "$QAMD" 'this gate is read-only'
-hasfx "qa: 바뀐 시각 기대값은 사람 체크리스트" "$QAMD" '**changed visual expectations**'
 REVIEWMD="$GLD/commands/review.md"
 hasfx "review: 기준 이미지는 기계적 산출물이 아니다" "$REVIEWMD" 'Visual baselines are not mechanical'
 lacksfx "review: golden 이미지를 lockfile 과 함께 가볍게 묶지 않는다" "$REVIEWMD" 'generated artifacts (golden images, lockfiles)'
@@ -2357,13 +2281,8 @@ hasfx "handoff L.4: 비교 설정 완화도 검증 약화" "$HO" 'loosening a co
 hasfx "handoff L.5: 환경 의심은 재작성 사유가 아니다" "$HO" '**L.5 Environment, not regression.**'
 hasfx "scan_repo: 모노레포는 도구의 디렉터리 플래그로" "$SCAN" 'Every step runs from the repo root'
 hasfx "scan_repo: test 에 이미 포함된 golden 은 vrt 로 두 번 기록하지 않음" "$SCAN" 'recording them twice runs them twice'
-hasfx "design: VISUAL 은 VISUAL_AVAILABLE(runnable) 기준" "$DESIGN" '`VISUAL_AVAILABLE` per `_handoff.md` Section L.1'
 hasfx "spine: developer 의 시각 실행은 visual.run_file 로 범위 한정" "$SPINE" 'run `<visual.run_file>` for each visual test file you touched or whose screen you changed'
-hasfx "test: 환경 의심은 developer 루프 대신 사람에게" "$TESTMD" 'visual failures look environmental'
-hasfx "test: diff 이미지는 이 호스트에 있을 때만" "$TESTMD" '**only if they exist on this host**'
-hasfx "qa: designer 이미지 상한 12" "$QAMD" '**at most 12 in all**'
 hasfx "review: PR head 가 체크아웃일 때만 Read" "$REVIEWMD" '**only when the PR head is the current checkout**'
-lacksfx "implement: spine 규칙을 되풀이하지 않는다 (Section A)" "$GLD/commands/implement.md" 'and the `baselines:` line when'
 lacksfx "handoff: 시각 QA 를 통째로 사람 몫으로 두지 않는다" "$HO" "and manual/visual QA is the human's step."
 # 2회차 적대적 리뷰
 hasfx "handoff L.0: visual.tests (게이트가 테스트 경로로 취급)" "$HO" '| `visual.tests` |'
@@ -2378,9 +2297,6 @@ hasfx "spine: runnable 이 아니면 생성 금지를 대입" "$SPINE" 'else "no
 hasfx "spine: PATCH 시 visual-changes 블록도 교체·제거" "$SPINE" 'and the `<!-- guild:visual-changes -->` block replaced or appended'
 hasfx "scan_repo: 스크립트 이름만으로는 VRT 아님" "$SCAN" '**a script name alone (`test:view`, `vrt`) is not evidence**'
 hasfx "scan_repo: vrt_create 는 vrt 와 같은 태그·환경" "$SCAN" '**same tag/selection flags and environment**'
-hasfx "design: visual.packages 안의 UI 만" "$DESIGN" '**inside `visual.packages`**'
-hasfx "test: 모든 시각 실패에 환경 의심 예외" "$TESTMD" '- **Visual failures** (any golden/VRT failure'
-hasfx "test: 케이스 이름을 남기는 verbose reporter" "$TESTMD" '`--reporter=verbose`'
 hasfx "update: 로컬 영역의 시각 설정 줄은 확인받아 추가 제안" "$GLD/commands/update.md" 'also **offer** (one confirm, additive — INV4)'
 # 3회차 적대적 리뷰
 hasfx "handoff L.3: 원장 첫 줄 run: (시각 케이스 없이도 시각 스위트 실행)" "$HO" 'run: <yes|no>'
@@ -2391,9 +2307,6 @@ hasfx "spine: pathspec 없는 git diff 를 막는다" "$SPINE" 'a `git diff` wit
 hasfx "spine: 커스텀 Screenshot 매처까지 -G 로" "$SPINE" 'to[A-Za-z]*Screenshot|matches(Golden|Reference)File'
 hasfx "spine: 이전 원장은 페이지네이션해 읽는다" "$SPINE" 'paginated and checked for truncation exactly like Step 4'
 hasfx "spine: 패키지 변경 여부를 run: 에" "$SPINE" 'git diff --name-only <base>...HEAD -- <visual.packages dir 1>'
-hasfx "test: run: yes 면 시각 케이스 없이도 VRT" "$TESTMD" 'the execute ledger'"'"'s first line reads `run: yes`'
-hasfx "test: 리포터 플래그 외 커맨드 변경 금지" "$TESTMD" '**a reporter flag is the only change you may make to the command**'
-hasfx "test: runnable 아니면 VRT 미실행을 밝힌다" "$TESTMD" '`commands.vrt` 미실행'
 hasfx "scan_repo: skip: 관용구는 --run-skipped" "$SCAN" '**`flutter test --tags golden --run-skipped`**'
 hasfx "scan_repo: runnable 은 시험 실행으로" "$SCAN" '**Decide `vrt_runnable` from evidence when you can**'
 # 4회차 적대적 리뷰
@@ -2407,20 +2320,15 @@ hasfx "update: visual 블록은 어디에도 쓰지 않는다 (T3 P9)" "$GLD/com
 lacksfx "update: 옛 visual 블록 기본값 쓰기가 없다 (T3 P9)" "$GLD/commands/update.md" '"visual": {"baselines": []'
 lacksfx "scan_repo: 비실행 예시에 run_file 을 두지 않는다" "$SCAN" '"vrt_run_file": "flutter test --tags golden <file>"'
 # 5회차 적대적 리뷰
-hasfx "debug: 버그를 기록한 이미지는 수정 후 red + M 행이 증거" "$GLD/commands/debug.md" '**One carve-out — a visual-only bug whose existing image recorded the bug**'
 hasfx "spine: execute 에서도 L.5 환경 의심은 사람에게" "$SPINE" '**Environment, not regression (`_handoff.md` Section L.5)**'
 hasfx "scan_repo: exclude_tags 는 --tags 로 못 뒤집는다" "$SCAN" '**`exclude_tags: golden` cannot be overridden by `--tags`**'
 hasfx "scan_repo: 0건 실행은 깨진 커맨드" "$SCAN" '**A run that reports zero tests'
-hasfx "design: 한 호출이 여러 이미지를 쓰면 한 행" "$DESIGN" 'one row covers all of them'
 hasfx "handoff L.4: 의도 밖 재작성 이미지는 되돌린다" "$HO" 'Restore those to their merge-base state before committing'
 # 6회차 적대적 리뷰
 hasfx "handoff L.3: 바이트 동일 이동은 R 한 행" "$HO" 'R <old path> -> <new path> — moved, unchanged'
 hasfx "handoff L.3: 재생성 필요 P 행" "$HO" '`P` (pending regeneration)'
 hasfx "spine: 정확한 이동은 --find-renames=100%" "$SPINE" 'git diff --name-status --find-renames=100% <base>...HEAD'
 hasfx "spine: PR 에 재생성 필요 행" "$SPINE" '**재생성 필요**'
-hasfx "refactor: R 이동은 허용" "$GLD/commands/refactor.md" '(an `R` — the image moved byte-for-byte with its component — is fine)'
-hasfx "debug: 재작성 전에 red 를 먼저 남긴다" "$GLD/commands/debug.md" '**first** run `visual.run_file` on that test file against the old image'
-hasfx "qa: P 행은 재생성 체크리스트" "$QAMD" '에서 재생성 필요한 기준 이미지'
 lacksfx "handoff L.1: expect.element 를 단언으로 세지 않는다" "$HO" '`expect.element(`/`expectLater(` count as assertions'
 # 7회차 적대적 리뷰
 hasfx "spine: 이전 원장의 P 행을 이어받는다" "$SPINE" '**carry forward every `P` row of the previous block**'
@@ -2434,15 +2342,12 @@ hasfx "spine: developer 가 P 를 철회" "$SPINE" 'a `P-withdrawn` line drops i
 hasfx "spine: 100% 이름 변경은 replaces 가 아니라 R" "$SPINE" '**unless call 4 pairs the old and new image as a 100% rename**'
 hasfx "spine: create 가 null 이면 none 대입" "$SPINE" 'when visual.runnable is true and visual.create is non-null'
 hasfx "handoff L.4: 시각 케이스 없는 이슈의 A 는 추가(근거)" "$HO" 'an `A` with a reason there is a plain addition'
-hasfx "test: P 경로만의 실패는 루프 대신 사람에게" "$TESTMD" '**Except pending regeneration**'
 # 9회차 적대적 리뷰
 hasfx "spine: developer 에게 이전 P 행을 넘긴다" "$SPINE" '(earlier `P` rows: `<P rows of the previous block, or none>`)'
 hasfx "spine: 되돌리기는 merge base 로 (HEAD 아님)" "$SPINE" '`git checkout <mb> -- <path>`, or `git rm` it when `<mb>` has no such file'
 hasfx "spine: 케이스 없는 이슈의 A <path> — <reason> 형식" "$SPINE" 'Use `A <path> — <reason>` (no `case:`) only when'
 hasfx "spine: 철회는 PR 에 보인다" "$SPINE" '- 철회 — `<path>`'
 hasfx "handoff L.4: 되돌리기는 merge base 로" "$HO" '(`git checkout <mb> -- <path>`, or `git rm` when the merge base has no such file'
-hasfx "test: 재생성 대기 시 라벨을 execute 로 되돌린다 (resume 이 execute 로 재진입)" "$TESTMD" '**move the stage label back to execute** in the same call that pauses'
-hasfx "debug: 실행 불가 시각 버그는 PR 전에 멈추지 않는다" "$GLD/commands/debug.md" 'do not pause before the PR exists'
 hasfx "spine: 철회만 있어도 PR 섹션을 만든다" "$SPINE" 'or this invocation recorded a `P-withdrawn`'
 lacksfx "handoff: HEAD 로 되돌리지 않는다" "$HO" '`git checkout HEAD -- <path>`) instead of declaring'
 
@@ -2452,7 +2357,6 @@ lacksfx "handoff: HEAD 로 되돌리지 않는다" "$HO" '`git checkout HEAD -- 
 # 린트 룰은 반복 실패라는 근거가 필요하므로 evolve 경로에 남긴다.
 echo "== 리팩토링 슬롯 안전망 =="
 PLANMD="$GLD/commands/sprint/plan.md"
-RFMD="$GLD/commands/refactor.md"
 hasfx "plan: 공백 검사 (테스트·시각)" "$PLANMD" '**The gap check**'
 hasfx "plan: 안전망만 하는 2b 초안" "$PLANMD" '2b. **A safety-net-only draft**'
 hasfx "plan: 2b 는 공백 근거가 있어야" "$PLANMD" 'a hotspot that is already tested is no reason to fill the slot'
@@ -2463,12 +2367,6 @@ hasfx "plan: 안전망 규칙 — 의심 버그는 고정하지 않음" "$PLANMD
 hasfx "plan: 크기 초과면 안전망을 남기고 리팩토링을 미룸" "$PLANMD" 'keep the net and drop the refactor to a later'
 hasfx "plan: 안전망만 마커" "$PLANMD" '<!-- guild:safety-net-only -->'
 hasfx "plan: 사람에게 안전망 줄을 보여 준다" "$PLANMD" '🧹 리팩토링 슬롯 (안전망만)'
-hasfx "refactor: SAFETY_NET 판정" "$RFMD" 'Hold `SAFETY_NET` = `only` when the second is present'
-hasfx "refactor: 프로덕션 파일보다 먼저 안전망" "$RFMD" 'Otherwise do this **first, before touching any production file**'
-hasfx "refactor: 안전망 커밋에서 green 실행 증거" "$RFMD" 'RESULT extras for this paragraph: `safety-net: <commit sha (net laid first) or tree sha (step 6)>`'
-hasfx "refactor: 안전망 커밋에 프로덕션 변경 없음을 git 으로" "$RFMD" 'git diff --name-only <mb> <sha>'
-hasfx "refactor: 구현 고정 테스트는 BLOCKED" "$RFMD" 'a test that pins implementation, or one that cannot fail, is a `BLOCKED`'
-hasfx "refactor: only 는 구조 개선 대신 커버리지 검사" "$RFMD" 'For `only`, check (2) and this coverage check **instead of** (1)'
 hasfx "README.md: 리팩토링 슬롯 안전망" "$GLD/../../README.md" 'safety-net-only slot'
 hasfx "README.ko.md: 리팩토링 슬롯 안전망" "$GLD/../../README.ko.md" '안전망만 까는 자리'
 hasfx "README.ja.md: 리팩토링 슬롯 안전망" "$GLD/../../README.ja.md" '安全網だけを敷く枠'
@@ -2485,25 +2383,7 @@ hasfx "plan: 2b 머지 이력은 같은 경로 제외에서 면제" "$PLANMD" 'i
 hasfx "plan: 기존 Issue 에 안전망을 덧붙인다" "$PLANMD" '**For an existing or resumed slot that gained a Safety net**'
 hasfx "plan: tech-lead 스폰에 VISUAL 전달" "$PLANMD" 'VISUAL: <available or not per `_handoff.md` Section L.1'
 hasfx "retro: 슬롯 kind 기록" "$GLD/commands/sprint/retro.md" '`kind` — `"safety-net-only"` when'
-hasfx "analyze: 안전망 줄은 각각 AC (safety net)" "$GLD/commands/analyze.md" 'every line of that section becomes its own AC, tagged `(safety net)`'
-hasfx "design: 안전망 시각 케이스면 VISUAL=yes" "$DESIGN" '**Safety net override**'
-hasfx "design: 안전망만 슬롯의 skeleton" "$DESIGN" '구조 변경 없음 — 커버리지만'
-hasfx "design: tester 의 안전망 케이스는 red-first 아님" "$DESIGN" 'passes on today'"'"'s code (it is not red-first)'
-hasfx "refactor: 안전망은 test-cases 의 (safety net) 케이스" "$RFMD" 'The cases tagged `(safety net)` in `docs/specs/$1/test-cases.md`'
-hasfx "refactor: 이동·import 만 수정은 허용" "$RFMD" 'git diff --name-status -M <sha> <branch>'
-hasfx "refactor: post-transform-net 은 증명 안 됨으로 표시" "$RFMD" '`post-transform-net: <path @ blob sha, one per file — or none>`'
-hasfx "refactor: 시임 없으면 테스트 불가 → 보고" "$RFMD" 'untestable without a seam: <behavior> — needs <seam>'
-hasfx "refactor: 실패할 수 없는 테스트는 BLOCKED" "$RFMD" 'would each **fail if their behavior broke**'
-hasfx "test: 안전망 케이스에 vacuous 가드, deferred 는 미실행으로" "$TESTMD" '**Safety-net cases**'
 # SN 2회차 적대적 리뷰
-hasfx "refactor: 이름 변경 검사는 pathspec 없이 (git 은 주어진 경로끼리만 짝짓는다)" "$RFMD" '(no pathspec on the last call'
-hasfx "refactor: 안전망 증거 ASCII 블록" "$RFMD" '<!-- guild:safety-net-evidence -->'
-hasfx "refactor: 재진입 시 안전망을 다시 깔지 않는다" "$RFMD" '**If an earlier block says `verified: yes`, the net already exists**'
-hasfx "refactor: 안전망은 자기 새 파일에" "$RFMD" 'Write the net in **new test files of its own**'
-hasfx "refactor: 시각 안전망 이미지는 안전망 커밋 안에" "$RFMD" 'an image made after the transform pins the transformed code'
-hasfx "refactor: post-transform-net 은 추가만" "$RFMD" '**added in new files only**'
-hasfx "refactor: deferral 은 tech-lead 가 확인" "$RFMD" 'confirm the developer'"'"'s "tried" line'
-hasfx "refactor: deferred 동작 위로 변환 금지" "$RFMD" 'the transform must not proceed over it'
 hasfx "plan: 이미 안전망 있으면 다시 안 붙임" "$PLANMD" 'never a second net'
 hasfx "plan: analyze 이후 단계 Issue 는 안전망 없음" "$PLANMD" 'already **past analyze**'
 hasfx "plan: fix 커밋 노이즈 제거" "$PLANMD" '**Drop noise** by subject'
@@ -2511,18 +2391,7 @@ hasfx "plan: 같은 브랜치 fix 는 하나로" "$PLANMD" '**Collapse one branc
 hasfx "plan: 지금도 미커버인지 확인" "$PLANMD" '**Check it is still uncovered today**'
 hasfx "plan: 2b 는 라벨 거절 시 빠진다" "$PLANMD" '(없으면 이 안전망 슬롯은 빠집니다'
 hasfx "plan: 시각 불가 2b 는 (로직만)" "$PLANMD" '`(로직만)` — the human approving'
-hasfx "design: 시각 행도 (safety net) 태그 유지" "$DESIGN" 'behavior row **and** visual row alike'
-hasfx "test: deferred 케이스를 tester 에게 넘긴다" "$TESTMD" '**Safety-net deferred cases —'
 # SN 3회차 적대적 리뷰
-hasfx "refactor: verified: no 면 증명만 다시" "$RFMD" '**If it says `verified: no`**'
-hasfx "refactor: 증거 블록은 Step 2 의 한 번의 PATCH 안에서" "$RFMD" 'writes **inside Step 2'"'"'s one PATCH of that comment**'
-hasfx "refactor: run 은 모든 net 파일 실행을 보여야" "$RFMD" 'does not show every net file **in `sha`** (by its path there'
-hasfx "refactor: 동작 케이스는 commands.test 러너 파일에" "$RFMD" '**Behavior cases go in files the `commands.test` runner picks up**'
-hasfx "refactor: 안전망 이미지는 safety-net- 접두사" "$RFMD" 'with a `safety-net-`'
-hasfx "refactor: 다시 증명하되 reset 하지 않는다" "$RFMD" '**Re-prove, never reset**'
-lacksfx "refactor: reset --hard 를 지시하지 않는다 (INV3)" "$RFMD" '(`git reset --hard <mb>`'
-hasfx "refactor: tech-lead 에 deferred 줄 대입" "$RFMD" '`<the deferred: lines of the safety-net evidence block, or none>`'
-hasfx "design: 2b 안전망은 항상 새 파일" "$DESIGN" 'always a **new** file beside the existing tests'
 hasfx "plan: 2b 전환 시 Title·마커·Prepares 도 다시 씀" "$PLANMD" 'reduced to the members whose files share a file with the narrowed Files'
 hasfx "plan: 공백 검사 예산 명시" "$PLANMD" '≤ ~3 commit diffs **in total**'
 hasfx "plan: step 0/1 로그는 디렉터리 범위" "$PLANMD" 'scoped to the Files'"'"' **directories**, not the files'
@@ -2530,61 +2399,21 @@ hasfx "plan: analyze 이후라 안전망 없음을 사람에게" "$PLANMD" '안�
 hasfx "plan: step 3 은 슬롯 멤버 먼저" "$PLANMD" '**Do the slot member first.**'
 hasfx "plan: PAST SLOTS 항목에 kind" "$PLANMD" '{issue, outcome, kind, paths, merged_at,'
 # SN 4회차 적대적 리뷰
-hasfx "refactor: 증명은 커밋 없이 write-tree (훅·ref·브랜치 없음)" "$RFMD" 'that **tree** sha is the proof'
-lacksfx "refactor: update-ref 를 쓰지 않는다 (사용자 설정에서 거부)" "$RFMD" 'git update-ref'
-hasfx "refactor: --no-verify 금지 명시" "$RFMD" 'Never use `--no-verify`'
-hasfx "refactor: 잔여물 검사는 브랜치가 정해진 뒤 (BRANCH + RESUME PROBE)" "$RFMD" 'run the EVIDENCE RULE'"'"'s **proof residue check** here — after the branch is bound'
-hasfx "refactor: detached 판정은 symbolic-ref 로" "$RFMD" '`git symbolic-ref -q HEAD` (prints `refs/heads/<name>` on a branch'
-hasfx "refactor: detached + 스테이징은 HEAD 가 base 의 조상일 때만 crash 로" "$RFMD" 'git merge-base --is-ancestor HEAD <base>'
-hasfx "refactor: 복사본은 내용이 branch 에 있을 때만 (이름만으로는 안 됨)" "$RFMD" 'it never makes a path a proof copy by itself'
-hasfx "refactor: 다른 브랜치의 스테이징은 이 Issue 일이 아님" "$RFMD" '**On another branch**'
-hasfx "refactor: switch 실패는 버리지 않고 사람에게" "$RFMD" 'never by discarding them'
-hasfx "refactor: 브랜치 위 스테이징은 tip 이 mb 여도 작업" "$RFMD" 'even when the branch tip still equals `<mb>`'
-hasfx "refactor: developer 복귀 후 detached 면 브랜치로 되돌린다" "$RFMD" 'Right after the developer returns with nothing staged: `git switch <branch>`'
-hasfx "refactor: 스냅샷 이동 전 대상 디렉터리 생성" "$RFMD" 'create a missing destination directory first with `mkdir -p`'
-hasfx "refactor: 증거 블록에 leftover 줄" "$RFMD" 'leftover: <untracked paths a proof run left behind'
 hasfx "spine: 변형의 전환 전 검사 훅이 슬롯 표에" "$SPINE" 'any check the variant runs after (a) binds an existing branch and **before** (c) switches to it'
-hasfx "refactor: 브랜치 위 스테이징은 작업이지 잔여물 아님" "$RFMD" 'that is work, never residue'
-hasfx "refactor: 증명 실행은 no-write 모드" "$RFMD" 'with the runner'"'"'s **no-write** mode'
-hasfx "refactor: 스냅샷도 함께 git mv" "$RFMD" '`git mv` each net file **and its snapshot/screenshot files**'
-hasfx "refactor: switch 전 index 가 mb 인지 확인" "$RFMD" 'confirm `git diff --cached --quiet` (the index is `<mb>` again) before'
-lacksfx "refactor: 추적 안 되는 파일을 rm 하지 않는다" "$RFMD" 'and delete (`rm`) any untracked file'
-hasfx "test: 안전망 증거 블록은 시각 설정과 무관하게 복사" "$TESTMD" 'block whenever the execute evidence has one** (independent of any visual config)'
-hasfx "refactor: 정리는 mb 대비 새 파일만 rm" "$RFMD" 'git diff --cached --name-only --diff-filter=A <mb>'
-hasfx "refactor: 추적 파일 미커밋 변경 없음을 확인" "$RFMD" '`git diff --quiet` and `git diff --cached --quiet`'
-hasfx "refactor: 증명 트리가 사라지면 재증명" "$RFMD" '**A proof tree that is gone**'
-hasfx "refactor: 증명에 없는 net 스냅샷은 not-done" "$RFMD" 'a **snapshot file of a net test** appears as `A`'
-hasfx "refactor: only 검사도 branch 기준" "$RFMD" 'git diff --name-only <mb>...<branch>'
 hasfx "run: 해시 불일치 + 미적용 slot-net 이면 plan 재실행 안내" "$GLD/commands/sprint/run.md" 'tell the human to re-run `/gld sprint plan` first'
-hasfx "refactor: 스냅샷 파일도 net" "$RFMD" 'a `.snap` written after the transform would pin the transformed output'
 hasfx "plan: 거절된 2b 는 2b 만 막는다" "$PLANMD" 'the human rejected that coverage, not a refactor of them'
-lacksfx "refactor: -net-proof 브랜치를 만들지 않는다 (브랜치 탐색과 충돌)" "$RFMD" 'git switch -c <branch>-net-proof'
-hasfx "refactor: 이동 후 안전망은 mb 시점 경로로 옮겨 증명" "$RFMD" 's tests live **at `<mb>`**'
-hasfx "refactor: developer 프롬프트에 mb·branch 대입" "$RFMD" 'merge base `<mb>`, branch `<branch>`**'
-hasfx "refactor: 재증명 시 post-transform-net 비움" "$RFMD" 'and `post-transform-net:` is cleared'
-hasfx "refactor: verified 는 감사자 net 지적도 확인" "$RFMD" 'neither the tech-lead nor the 3.5a auditor named a net finding'
-lacksfx "refactor: revert 로 되살리지 않는다 (안전망 수정까지 되돌림)" "$RFMD" 'git revert --no-edit'
-hasfx "refactor: verified 는 tech-lead 확인 후" "$RFMD" '**At Step 4, once the tech-lead'"'"'s verdict is in, PATCH the block once more**'
-hasfx "refactor: 모듈 경로만 바뀐 줄 허용 (jest.mock 포함)" "$RFMD" 'only in a quoted module path'
-hasfx "refactor: post-transform-net 은 blob 으로 동결" "$RFMD" 'differs from the blob recorded when it was added'
-hasfx "refactor: PR 있고 미검증이면 사람에게" "$RFMD" 'safety net has no evidence on an open PR'
-hasfx "refactor: tech-lead 에 실행 가능한 러너 목록" "$RFMD" 'a tool Guild cannot run here does not count against the deferral'
-hasfx "refactor: 분리 불가 deferred 는 무인 처리 포함" "$RFMD" 'OK PAUSE: needs-human — deferred net behavior'
 hasfx "plan: Guild 가 돌릴 수 있는 단언만 커버리지" "$PLANMD" '**Only an assertion Guild can run counts as coverage**'
 hasfx "plan: 2b 라벨 거절은 Phase 5 에서 human-declined" "$PLANMD" '(`skip (human-declined)`, the seat refilled per Phase 3'
 hasfx "plan: 승인된 안전망을 트래커 코멘트에 보관" "$PLANMD" '<!-- guild:sprint:slot-net -->'
 hasfx "plan: Phase 0 에서 끊긴 안전망 덧붙이기를 마친다" "$PLANMD" '**An interrupted net splice** — only now, after the verdict above is `proceed`'
-hasfx "design: safety-net 마커에도 슬롯 지침" "$DESIGN" 'carries `<!-- guild:refactor-slot -->` or `<!-- guild:safety-net -->`'
 # SN 5회차 적대적 리뷰
 hasfx "plan: 러너가 다룰 수 없는 동작은 공백 아닌 finding" "$PLANMD" '**but only if it can be'
 hasfx "plan: 안전망은 최대 5줄" "$PLANMD" '**at most 5 net lines in all**'
 hasfx "plan: slot-net 코멘트에 slot 번호와 두 부분" "$PLANMD" 'a `slot: #<n>` line, then the three parts to splice'
 hasfx "plan: --create 2b 드롭 후 다시 제시" "$PLANMD" 'the sprint is presented again before anything is created — the'
-hasfx "refactor: 바이트 동일 이동은 reshaping 아님" "$RFMD" 'a byte-identical move (`R100`) does not reshape it'
-hasfx "refactor: 기존 VRT 미실행을 PR 에" "$RFMD" 'existing VRT not run here'
 
 # 후속 Issue 판정 (0.90.0) — 이슈를 만들지 말지를 사람에게 되던지지 않는다
-FUMD="$GLD/commands/review.md"; FQMD="$GLD/commands/qa.md"
+FUMD="$GLD/commands/review.md"
 hasfx "review: 범위 밖 MAJOR 는 후속 Issue 등록 필요 판정" "$FUMD" '→ 후속 Issue 등록 필요 (MAJOR) — <이번 PR에서 고치지 않는 근거'
 hasfx "review: BLOCKER 는 미루지 않는다" "$FUMD" '`BLOCKER` is **never** deferred'
 hasfx "review: Step 5 에서 한 번만 묻는다" "$FUMD" '**후속 Issue (binary per item — asked once, before the 종합 판정).**'
@@ -2622,20 +2451,14 @@ hasfx "review: 네/아니요가 아니면 확인 후 생성" "$FUMD" '**Any answ
 hasfx "review: 불필요 항목을 지목해도 이유 없이 등록하지 않는다" "$FUMD" 'is not registered unless the human says why the covering Issue does not cover it'
 hasfx "review: 권장하지 않음만 있을 때 아니요는 unfiled 유지" "$FUMD" 'a no leaves them `unfiled`, to be asked again by the next review'
 hasfx "review: rebase 만 한 커밋은 변경이 아니다" "$FUMD" 'a commit that only rebased what qa already saw is not a change'
-hasfx "qa: 네/아니요가 아니면 확인 후 생성" "$FQMD" 'any answer other than a plain yes or a flat no → echo the final set and create only on confirm'
 hasfx "review: 기준 시각은 qa 만 쓰는 qa:output 의 updated_at" "$FUMD" 'the `<!-- guild:qa:output -->` comment'"'"'s `updated_at`, which only qa writes'
 hasfx "review: 후보가 있을 때만 따로 읽는다" "$FUMD" 'Read that time only when an item is a candidate, as its own call'
 hasfx "review: 아니요는 권장하지 않음 줄을 unfiled 로 둔다" "$FUMD" 'except a `등록 권장하지 않음` line, which a no leaves `unfiled`'
 hasfx "review: 보류 결과의 기록 형식" "$FUMD" '`unfiled (보류 — 다음 review에서 다시 묻습니다)`'
 hasfx "review: 생성 실패한 (a) 는 두 결과를 함께" "$FUMD" '`등록 권장 → unfiled (생성 실패) → 수정 필요로 복귀`'
-hasfx "qa: 답변 해석은 review 와 같다" "$FQMD" 'except that numbers alone mean only those numbers'
 hasfx "review: 권장하지 않은 항목의 기록을 질문에 밝힌다" "$FUMD" 'a yes that left out a `등록 권장하지 않음` line the question named as recorded so'
 hasfx "review: 코멘트 기록은 권장 → 결과" "$FUMD" 'each item as `<recommendation> → <outcome>`'
 lacksfx "review: 옛 질문 문구가 남지 않았다" "$FUMD" '위 등록 필요 2건을'
-hasfx "qa: 대화형 후속 항목에도 권장 표시" "$FQMD" '→ 등록 권장 — <남는 결과: 무엇이 어떻게 문제가 되는지>'
-hasfx "qa: 권장 표시는 금지어의 유일한 예외" "$FQMD" 'The one exception is the attended prompt below'
-hasfx "qa: review 는 설계 문서를 다시 읽지 않는다 (review 와 일치)" "$FQMD" 'it does not re-read the design docs'
-lacksfx "qa: 옛 질문 문구가 남지 않았다" "$FQMD" '위 등록 필요 <k>건을'
 hasfx "review: 범위 밖 MAJOR 는 항상 등록 권장" "$FUMD" '**(a) finding → always `등록 권장`**'
 hasfx "review: 질문의 기본값은 권장 항목" "$FUMD" '권장 2건(①②)을 등록하고, 권장하지 않은 ③은 등록하지 않음으로 기록할까요?'
 hasfx "review: 권장 항목이 없어도 물어본다" "$FUMD" '권장하는 항목은 없습니다 — ③을 등록하지 않음으로 기록할까요?'
@@ -2643,19 +2466,12 @@ lacksfx "review: 맨 판정만 보여 주던 예시가 남지 않았다" "$FUMD"
 hasfx "review: 등록돼야만 머지 판정에서 빠진다" "$FUMD" '**A `후속 Issue 등록 필요` finding counts as addressed only when it is actually tracked**'
 hasfx "review: 생성 실패는 미등록" "$FUMD" 'no URL printed means **not registered**'
 lacksfx "review: '후속 Issue를 제안할 것' 이 사라졌다" "$FUMD" '후속 Issue를 제안할 것'
-hasfx "qa: 항목마다 판정 먼저" "$FQMD" '**Every examined item gets exactly one verdict, stated before any question**'
-hasfx "qa: 후속 기록은 별도 코멘트" "$FQMD" 'It is a **separate comment, not a section of `<!-- guild:qa:output -->`**'
-hasfx "qa: declined 는 다시 묻지 않는다" "$FQMD" 'carry it forward as `declined` and **do not ask again**'
-lacksfx "qa: 판정 없는 '지금 이슈로 만들까요?' 가 사라졌다" "$FQMD" '— 지금 이슈로 만들까요?'
-lacksfx "qa: 언어 고정 헤딩 '### 미등록 후속 항목' 이 사라졌다" "$FQMD" '### 미등록 후속 항목'
 hasfx "handoff: guild:followups 마커" "$GLD/commands/atoms/_handoff.md" '| `<!-- guild:followups -->` … `<!-- /guild:followups -->` | qa (leader, Step 2.6);'
 
 # 후속 Issue 1회차 적대적 리뷰
 hasfx "review: PR 번호면 Issue 를 따로 해석" "$FUMD" '3. **Resolve the Issue too — `<ISSUE>`**'
 hasfx "review: Step 5 답을 followups 에 기록" "$FUMD" '**Record the (b) outcomes on the Issue'
 hasfx "review: (a) 는 열린 Issue 만 추적으로 친다" "$FUMD" '**For an (a) finding, only an OPEN Issue covers it**'
-hasfx "qa: followups 는 페이지네이션해 읽는다" "$FQMD" 'issues/$1/comments --paginate --jq'
-hasfx "qa: filed/declined 를 매번 이월" "$FQMD" '**every rewrite carries both forward**'
 hasfx "handoff K: followups 토큰" "$GLD/commands/atoms/_handoff.md" "- the follow-up record's status tokens"
 # 후속 Issue 2회차 적대적 리뷰
 hasfx "review: 답이 무엇이든 followups 에 기록" "$FUMD" '**Record the (b) outcomes on the Issue — always, whatever the answer**'
@@ -2663,23 +2479,15 @@ hasfx "review: 일괄 거절은 모두 declined" "$FUMD" '**a flat no makes ever
 hasfx "review: 구버전 섹션이면 followups 새로 생성" "$FUMD" '**create** a new `<!-- guild:followups -->` comment on `<ISSUE>`'
 hasfx "review: PR 이면 임의 번호의 closing 참조" "$FUMD" "not item 2's regex, which is anchored on"
 lacksfx "review: docs/specs/\$1 예시를 쓰지 않는다" "$FUMD" '[설계 유예] <제목> — docs/specs/$1/<file>'
-hasfx "qa: 미계획으로 닫힌 Issue 는 거절로 존중" "$FQMD" '`등록 불필요 — #<n> 미계획으로 닫힘`'
-hasfx "qa: 무인 실행은 PR 에도 알린다" "$FQMD" '`<!-- guild:followups:pr:$1 -->`'
 hasfx "handoff F: 후속 Issue 생성 실패는 스테이지를 멈추지 않는다" "$GLD/commands/atoms/_handoff.md" '**Follow-up Issue creates are not stage state either.**'
 # 후속 Issue 3회차 적대적 리뷰
-hasfx "qa: 이전 기록의 declined 는 판정으로" "$FQMD" '**`등록 불필요 — 이전에 거절됨`**'
-hasfx "qa: 자기 Issue 는 덮는 Issue 가 아니다" "$FQMD" '**Never count `#$1` itself**'
 hasfx "review: 자기 Issue 는 덮는 Issue 가 아니다" "$FUMD" '**Never count `<ISSUE>` itself, or any Issue in this PR'"'"'s `closingIssuesReferences`, as the covering Issue**'
-hasfx "qa: PR 알림을 기록과 맞춘다 (두 분기 모두)" "$FQMD" '**Keep the PR notice in step with the record — in every mode and on both branches above.**'
 hasfx "review: PR 알림은 (b) 가 비어도 정리" "$FUMD" '**The PR notice is settled separately, and even when (b) was empty**'
 hasfx "review: Issue 쪽 \$1 은 <ISSUE>" "$FUMD" '**From here on, every Issue-side use of `$1` in this command means `<ISSUE>`**'
-lacksfx "qa: 정의되지 않은 <N> 을 쓰지 않는다" "$FQMD" '/gld review <N>'
 # 후속 Issue 4회차 적대적 리뷰
 hasfx "review: <ISSUE> 가 없으면 PR 알림을 건드리지 않는다" "$FUMD" 'but never when `<ISSUE>` = none'
-hasfx "qa: DUPLICATE 는 원본을 따라간다" "$FQMD" '`DUPLICATE` → follow it to the Issue it duplicates'
 hasfx "review: DUPLICATE 는 원본을 따라간다" "$FUMD" '`DUPLICATE` → follow it to the Issue it duplicates'
 # 후속 Issue 5회차 적대적 리뷰
-lacksfx "qa: Issue 번호 없는 PR 알림 마커를 쓰지 않는다" "$FQMD" '<!-- guild:followups:pr -->'
 hasfx "review: 자기 Issue 의 알림만 정리" "$FUMD" 'match exactly `<!-- guild:followups:pr:<ISSUE> -->`'
 lacksfx "review: 기록이 없다고 알림을 처리됨으로 바꾸지 않는다" "$FUMD" '(or there is no record)'
 # 후속 Issue 6회차 적대적 리뷰 (MINOR 정리)
@@ -2695,10 +2503,18 @@ lacksfx "evolve: Phase 0 이 원장 전체를 Read 하지 않는다" "$EVO" 'Loa
 hasfx "evolve: <n> 은 next= 값이다" "$EVO" '`<n>` = **the `next=` value that call printed**'
 lacksfx "evolve: <n> 을 항목 수로 세지 않는다" "$EVO" 'the count of run entries already in the ledger, plus 1'
 hasfx "evolve: 거절 목록 한 줄은 색인일 뿐 — 일치하면 원문을 연다" "$EVO" 'A carried line is only an index'
-hasfx "evolve: 원장 항목 추가는 꼬리만 읽는다" "$EVO" 'reading only its tail (`offset` = Phase 0'"'"'s `lines=` value minus 30, at least 1)'
-hasfx "evolve: compact 는 게이트 뒤에 돈다" "$EVO" '**after** the gate, so a gate failure never has an archive to restore'
-hasfx "evolve: 0건 실행도 compact 한다" "$EVO" 'run the same `ledger.py compact` + `git add` as Phase 6 step 7'
-hasfx "evolve: compact 실패는 커밋을 막지 않는다" "$EVO" 'Non-zero exit → it put both files back; commit without it'
+hasfx "evolve: 원장 항목 추가는 꼬리만 읽는다(E5: 워크트리의 lines=)" "$EVO" 'reading only its tail (`python3 <<SKILL_DIR>>/commands/atoms/ledger.py --root <wt> status` prints its `lines=`; `offset` = that value minus 30, at least 1)'
+hasfx "evolve(E5c): 원장 항목은 실행 폴더에 쓰고 엔진이 붙인다" "$EVO" 'to **`<evolve-dir>/ledger-entry.md`** with the Write tool (the run folder, outside the repository — never the worktree'"'"'s ledger itself)'
+hasfx "evolve(E5c): 원장 붙이기 명령" "$EVO" 'python3 -I <<SKILL_DIR>>/engine/engine.py evolve apply --repo <owner>/<repo> --run <n> --ledger'
+hasfx "evolve(E5c): 적용은 엔진 명령" "$EVO" 'python3 -I <<SKILL_DIR>>/engine/engine.py evolve apply --repo <owner>/<repo> --run <n>'
+hasfx "evolve(E5c): 워크트리 파일을 Edit/Write 로 고치지 않음" "$EVO" '**never edits a worktree file with the Edit or Write tool, nor with a Bash `python3` / `sed` carrying the text**'
+hasfx "evolve(E5c): 제안이 정확한 치환을 담는다" "$EVO" 'copy each `old` **exactly** — whole lines, enough of them that the text occurs **once** in the file'
+lacksfx "evolve(E5c): 적용 단계에 Edit/Write 대상 지시 없음" "$EVO" 'Edit/Write `<wt>/<target>`'
+lacksfx "evolve(E5c): 흐름 개선 후보를 Edit/Write 로 쓰지 않음" "$EVO" 'contribute-candidates.md` with the Edit/Write tool'
+hasfx "_knowledge(E5c): ⑥ 은 evolve apply 로" "$GLD/commands/atoms/_knowledge.md" '`engine.py evolve apply` writes the proposal'"'"'s exact `edits`, never the Edit/Write tool'
+hasfx "evolve(E5): compact 는 워크트리에서, 커밋 전" "$EVO" 'Then **move old runs to the archive** — its own Bash call, `python3 <<SKILL_DIR>>/commands/atoms/ledger.py --root <wt> compact`'
+hasfx "evolve(E5): 0건 실행도 같은 PR 경로(compact 포함)" "$EVO" 'step 7'"'"'s entry, `where <n>` and `compact` as there, step 8'"'"'s commit (`<type>: evolve #<n> — 0 changes applied`), step 10'"'"'s PR'
+hasfx "evolve: compact 실패는 커밋을 막지 않는다" "$EVO" 'Non-zero exit → it put both files back; go on without it'
 hasfx "evolve: ③ 습관도 densify 한다" "$EVO" '**Densify (③ habits and ⑥ knowledge — growth = density):**'
 hasfx "evolve: 크기 기준은 harness_size.py 에서 온다" "$EVO" 'python3 <<SKILL_DIR>>/commands/atoms/harness_size.py'
 hasfx "evolve: 한 실행은 최대 3줄만 다룬다" "$EVO" 'Take **at most the first 3 lines** this run'
@@ -2725,17 +2541,18 @@ hasfx "retro: 원장 인용은 ledger.py" "$GLD/commands/sprint/retro.md" 'ledge
 hasfx "evolve: model-tier 행은 태그 한 줄" "$EVO" 'Write the row as one line starting `model-tier:`, status first'
 hasfx "evolve: model-tier 항목은 태그 한 줄" "$EVO" 'write the item as one line starting `model-tier-item: <role> raise`'
 hasfx "evolve: overseer 줄은 태그" "$EVO" 'each starting `overseer:`'
-hasfx "evolve: 게이트 실패 롤백은 HEAD 에서" "$EVO" '`git checkout HEAD -- <path>` when it existed before this run, `git rm -f <path>` when it is new'
+hasfx "evolve(E5): 훅 거부는 우회하지 않는다" "$EVO" '**Never `--no-verify`, never `core.hooksPath`, never edit or skip the hook**'
 hasfx "rollback: PR 경로도 evolve 실행을 알아본다" "$GLD/commands/rollback.md" 'leaving out any that end `— 0 changes applied` (nothing to undo)'
-hasfx "rollback: evolve 커밋 제목은 앞부분 고정으로만 인식" "$GLD/commands/rollback.md" "If the subject **starts** \`chore(guild): evolve #<n> —\`"
+hasfx "rollback: evolve 커밋 제목은 앞부분 고정으로만 인식" "$GLD/commands/rollback.md" "If the subject **starts** \`<type>: evolve #<n> —\`"
 hasfx "rollback: PR 은 evolve 커밋만, 자기 oid 로 되돌린다" "$GLD/commands/rollback.md" 'Revert the run'"'"'s commit by its own `oid` from `commits`'
 hasfx "rollback: PR 커밋을 먼저 fetch" "$GLD/commands/rollback.md" '`git fetch origin pull/<p>/head <baseRefName>`'
 hasfx "rollback: 실행이 여럿이면 사람에게 묻는다" "$GLD/commands/rollback.md" 'several → ask the human which, and undo each chosen run newest first with its own note'
 hasfx "rollback: evolve 실행이 없는 merge PR 은 -m 1" "$GLD/commands/rollback.md" 'a merge commit (`git rev-list --parents -n 1 <mergeCommit.oid>` prints three hashes) is reverted with `-m 1`'
-hasfx "rollback: 커밋 제목의 변경 수는 <k>" "$GLD/commands/rollback.md" 'chore(guild): evolve #<n> — <k> changes applied'
+hasfx "rollback: 커밋 제목의 변경 수는 <k>" "$GLD/commands/rollback.md" '<type>: evolve #<n> — <k> changes applied'
 lacksfx "rollback: 여러 커밋 PR 에서 SHA 를 되묻지 않는다" "$GLD/commands/rollback.md" 'ask the human for the SHA of the commit that carries the run'
 hasfx "rollback: merge·squash SHA 는 PR 경로로" "$GLD/commands/rollback.md" 'or a subject ending `(#<p>)` — may carry an evolve run inside it'
-hasfx "evolve: 커밋 제목의 변경 수는 <k>" "$EVO" 'chore(guild): evolve #<n> — <k> changes applied'
+hasfx "evolve: 커밋 제목의 변경 수는 <k>" "$EVO" '<type>: evolve #<n> — <k> changes applied'
+hasfx "evolve(E5c): 커밋 제목은 저장소 제목 규칙 — 스코프 없음" "$EVO" "never a scope: the commit subject is the PR's title"
 hasfx "rollback: PR 번호와 실행 번호를 다른 자리표시자로" "$GLD/commands/rollback.md" '(any number — not `<p>`)'
 hasfx "rollback: evolve 없는 rebase PR 은 커밋별로" "$GLD/commands/rollback.md" 'revert the PR'"'"'s commits by their `oid`s from `commits`, newest first, which is right for both'
 hasfx "rollback: 충돌 주석을 커밋 메시지에서 뺀다" "$GLD/commands/rollback.md" '`git commit --no-edit --cleanup=strip`'
@@ -2743,17 +2560,17 @@ hasfx "rollback: 0건 실행만 있는 PR 은 멈춘다" "$GLD/commands/rollback
 hasfx "rollback: baseRefName 을 읽는다" "$GLD/commands/rollback.md" 'headRefName,baseRefName,mergeCommit'
 hasfx "rollback: 머지 방식과 무관하게 동작" "$GLD/commands/rollback.md" 'that works however the PR was merged (merge, squash or rebase'
 hasfx "evolve: 꼬리 읽기 offset 은 최소 1" "$EVO" 'minus 30, at least 1)'
-hasfx "evolve: 0건 실행도 꼬리만 읽어 덧붙인다" "$EVO" 'write the entry here (appended after a tail Read, as in Phase 6 step 7)'
+hasfx "evolve(E5): 0건 실행도 항목 하나만 담은 PR" "$EVO" 'Phase 6 runs all the same with the entry as the only change'
 hasfx "audit: 배너는 status 한 줄" "$GLD/commands/audit.md" '`runs=` from `python3 <<SKILL_DIR>>/commands/atoms/ledger.py status`, one line'
 hasfx "audit: E 가 범위일 때만 context" "$GLD/commands/audit.md" 'made only when this dimension is in scope'
 hasfx "evolve: 실행 제목 형식이 고정돼 있다" "$EVO" 'exactly `## Run — evolve #<n> (<YYYY-MM-DD>)`'
-hasfx "evolve: 항목을 쓴 뒤 where 로 읽히는지 확인" "$EVO" 'Then confirm the entry is readable as run `<n>`'
+hasfx "evolve: 항목을 쓴 뒤 where 로 읽히는지 확인" "$EVO" 'Then the engine appends it and confirms it is readable as run `<n>`'
 hasfx "evolve: warning 줄은 사람 말로 알린다" "$EVO" 'A `warning:` line → tell the human in one plain sentence'
-hasfx "evolve: 게이트 거부는 Phase 7 커밋도 없다" "$EVO" '**do not commit — and write no Phase 7 entry either**'
+hasfx "evolve(E5): 두 번 고쳐도 거부면 push 없음" "$EVO" 'Still refused after two → stop and report the table and the worktree path; nothing is pushed.'
 hasfx "rollback: 3단계 revert 충돌은 예상된 것" "$GLD/commands/rollback.md" '(a non-zero exit from a conflict is expected here — go on)'
 hasfx "rollback: 같은 번호 두 항목은 applied-onto 로 고른다" "$GLD/commands/rollback.md" 'the entry is the one whose `applied-onto:` equals the evolve commit'"'"'s parent'
 hasfx "monitoring: 추세는 runs 2 이상일 때만" "$GLD/commands/monitoring.md" 'made only when `status` printed `runs=` of 2 or more'
-hasfx "evolve: where 는 exit 0 만 통과" "$EVO" 'Only exit 0 passes. Exit 2 (found, but under a heading that is not a run heading)'
+hasfx "evolve: where 는 exit 0 만 통과" "$EVO" 'Only exit 0 passes. Exit 1 (no run heading, or `where` exit 2 — found under a heading that is not a run heading'
 hasfx "evolve: 거절 항목 첫 줄에 주제" "$EVO" 'its first line `- [rejected] <theme> — <reason>`'
 hasfx "evolve: 적용 항목 첫 줄에 주제" "$EVO" 'its first line `- [applied] <theme> — <target>`'
 lacksfx "evolve: 커밋 거부 시 원장 항목을 지우는 분기가 없다" "$EVO" 'take the move back out'
@@ -2797,7 +2614,7 @@ hasfx "evolve: --firing-log 출력 행 수 대조" "$GLD/commands/evolve.md" 'co
 # 같은 단계(test)를 다시 돌렸고, 무인 실행이 끊기면 라벨이 test 에 남아 의도·횟수가 사라졌으며,
 # 정체 가드는 컴팩션 뒤 비교할 "직전 이유" 가 없었다.
 HOMD="$GLD/commands/atoms/_handoff.md"
-for f in "$HOMD" "$GLD/commands/dev.md" "$GLD/commands/test.md" "$GLD/commands/qa.md"; do
+for f in "$HOMD" "$GLD/commands/dev.md"; do   # 1.2.0 K2: test.md and qa.md removed
   hasfx "OK LOOPBACK 토큰 — $(basename "$f")" "$f" 'OK LOOPBACK: execute'
 done
 hasfx "Section D 에 OK LOOPBACK 행" "$HOMD" '| `OK LOOPBACK: execute` |'
@@ -2813,7 +2630,7 @@ hasfx "Section K: loopback 토큰 등재" "$HOMD" 'the loop-back record (`<!-- g
 hasfx "Section K: 다섯 가지 멤버" "$HOMD" 'That class currently has five members:'
 hasfx "Section H: 상한은 여기서만 정의" "$HOMD" '**this row defines the cap; every other file says `<cap>`**'
 # 상한 리터럴은 Section H 한 곳만 — 표시 문구는 <cap> 자리표시자
-for f in test.md qa.md dev.md batch.md status.md resume.md; do
+for f in dev.md status.md resume.md; do   # 1.2.0 K2: test.md qa.md batch.md removed
   if grep -qE 'loop-backs so far: [^<]|≤ ?2 attempts|bounded loop-back to execute \(≤2' "$GLD/commands/$f"; then
     bad "상한 리터럴 없음 — $f" "<cap> 만" "리터럴 2"
   else ok "상한 리터럴 없음 — $f"; fi
@@ -2824,9 +2641,6 @@ hasfx "dev: 사람의 루프백 답은 같은 래퍼가 처리" "$GLD/commands/d
 hasfx "dev: 리더 루프백도 같은 절차 (from: leader)" "$GLD/commands/dev.md" 'the loop-back procedure with `from: leader`'
 hasfx "dev 2b: 자식의 루프백 질문은 인라인 예외" "$GLD/commands/dev.md" '**The one inline exception — a test/qa "loop back to execute?" `NEEDS_HUMAN` (attended)**'
 hasfx "dev 2b: 자식의 OK LOOPBACK 처리" "$GLD/commands/dev.md" '`OK LOOPBACK: execute` → handle it exactly as Phase 2 does, for `C`'
-hasfx "qa: Step 2 조기 NEEDS_HUMAN 반환 제거" "$GLD/commands/qa.md" "never an early \`NEEDS_HUMAN\` from here"
-hasfx "test: 루프백 진입점" "$GLD/commands/test.md" '**Loop-back entries (right after the label read, before any other work):**'
-hasfx "qa: 루프백 진입점" "$GLD/commands/qa.md" '**Loop-back entries (right after the label read, before any other work):**'
 hasfx "execute Step 0: 미처리 루프백 읽기" "$GLD/commands/atoms/_execute_spine.md" '**Pending loop-back** (its own `gh api` call, before the branch work)'
 hasfx "execute Step 0(a): 루프백 branch 우선" "$GLD/commands/atoms/_execute_spine.md" 'If `<loopback>` is set and its `branch:` is among them'
 hasfx "execute Step 1: resume 문구 교체" "$GLD/commands/atoms/_execute_spine.md" 'replace everything after the summary slot with'
@@ -2836,15 +2650,11 @@ hasfx "_signals: 루프백 재진입은 owed 0" "$GLD/commands/atoms/_signals.md
 hasfx "_bash_rules: loopback 도 누적형 id·body 동시 조회" "$GLD/commands/atoms/_bash_rules.md" '`<!-- guild:loopback -->` has the same cumulative shape'
 hasfx "rollback: loopback-reset" "$GLD/commands/rollback.md" '### loopback-reset'
 hasfx "status: 활성 루프백 수 표시" "$GLD/commands/status.md" 'Loop-backs: <active>/<cap>'
-hasfx "test: 무인 분기는 루프백 절차를 호출" "$GLD/commands/test.md" 'run the **loop-back procedure** (`_handoff.md` Section B) with `from: test`'
-hasfx "qa: 무인 분기는 루프백 절차를 호출" "$GLD/commands/qa.md" 'run the **loop-back procedure** (`_handoff.md` Section B) with `from: qa`'
 # 사람의 답이 가드에 다시 뒤집히지 않는다 (사람이 "loop back" 해도 정체 판정이 PAUSE 로 막던 회귀)
 hasfx "답 재실행은 steps 1, 4–7 (가드 2–3 은 질문에 이미 반영)" "$HOMD" 'and runs steps 1, 4–7 — **not** 2–3'
 lacksfx "답 재실행이 steps 1–7 을 돌지 않음" "$HOMD" 'and runs steps 1–7.'
 hasfx "질문에 상한/정체 표시" "$HOMD" ' — cap reached; yes overrides it'
 hasfx "질문에 정체 접미사" "$HOMD" ' — same failure as loop-back <n>; yes tries again anyway'
-hasfx "test: 질문이 접미사를 참조" "$GLD/commands/test.md" 'with the cap / stagnation suffix'
-hasfx "qa: 질문이 접미사를 참조" "$GLD/commands/qa.md" 'with the cap / stagnation suffix'
 hasfx "Asking first 는 리더에게도" "$HOMD" '**Asking first (attended — test, qa, and the leader alike)**'
 hasfx "리더 변형: output 댓글·NEEDS_HUMAN 없음" "$HOMD" 'and **never returns `NEEDS_HUMAN`**'
 hasfx "리더 변형: '아니오' 처리" "$HOMD" 'On "no" it does not loop back: it continues the'
@@ -2861,8 +2671,6 @@ _cap_n="$(grep -c '`<cap>` = 2' "$HOMD")"
 lacksfx "Section A 의 무조건 needs-human 제거 문구 제거" "$HOMD" 'removing `guild:needs-human` in the same call when present.'
 lacksfx "루프백 프롬프트에 '중단된 실행' 전제 잔존 금지" "$GLD/commands/atoms/_execute_spine.md" 'with "keep committed work unrelated to the failure below"\'
 hasfx "사람 결정 루프백은 decided: human 으로 기록 (중단 재진입도 needs-human 제거)" "$HOMD" 'step 6 reads `decided: human` from'
-hasfx "직접 호출 test 는 리더가 묻고 재실행" "$GLD/commands/test.md" 'is asked by the leader right here (`AskUserQuestion`)'
-hasfx "직접 호출 qa 는 리더가 묻고 재실행" "$GLD/commands/qa.md" 'the leader asks a `NEEDS_HUMAN` loop-back question itself'
 hasfx "execute: 루프백 시 partial-work 요약 슬롯 유지" "$GLD/commands/atoms/_execute_spine.md" 'keep the partial-work summary slot itself'
 lacksfx "execute: 'the documented exception' 단수 표현 제거" "$GLD/commands/atoms/_execute_spine.md" 'This marker is the documented exception'
 lacksfx "_stagnation: 상한 리터럴 (≤2) 제거" "$GLD/commands/atoms/_stagnation.md" 'numeric cap (≤2)'
@@ -2870,7 +2678,7 @@ lacksfx "_stagnation: 상한 리터럴 (≤2) 제거" "$GLD/commands/atoms/_stag
 _pfx="$(grep -rnE '(count|세)[^.]{0,40}`### loopback`' "$GLD/commands" | grep -vi 'never count by' || true)"
 [ -z "$_pfx" ] && ok "어떤 파일도 '### loopback' 접두로 세지 않음" || bad "접두로 세는 지시" "none" "$(printf '%s' "$_pfx" | head -2 | tr '\n' '|')"
 _lb_files="$(grep -rl 'guild:loopback' "$GLD/commands" | sed 's#.*/##' | sort | tr '\n' ' ')"
-for want in _handoff.md test.md qa.md _execute_spine.md _stagnation.md rollback.md status.md resume.md review.md _bash_rules.md; do
+for want in _handoff.md _execute_spine.md _stagnation.md rollback.md status.md resume.md review.md _bash_rules.md; do
   case " $_lb_files " in *" $want "*) ok "guild:loopback 철자 — $want" ;; *) bad "guild:loopback 철자 — $want" "present" "missing" ;; esac
 done
 
@@ -2917,7 +2725,6 @@ hasfx "retro: supply/depth 는 +1 차단" "$GLD/commands/sprint/retro.md" '**유
 hasfx "retro: 목표 달성 지표" "$GLD/commands/sprint/retro.md" '| 목표 달성 |'
 hasfx "retro: history capacity·shortfall" "$GLD/commands/sprint/retro.md" '"capacity": 7, "shortfall": "none",'
 hasfx "daily: 목표/목표 외 줄" "$GLD/commands/sprint/daily.md" '`목표: 머지 <g_merged>/<g> · 목표 외: 머지 <o_merged>/<o>`'
-hasfx "analyze: 계획 중 결정 블록을 근거로" "$GLD/commands/analyze.md" '**Decisions already made in sprint planning.**'
 hasfx "_handoff: plan-decision 마커" "$HOMD" '| `<!-- guild:plan-decision -->` … `<!-- /guild:plan-decision -->` |'
 hasfx "_handoff: K 에 구분·기계 줄" "$HOMD" "the sprint plan's fill record: the member table's \`구분\` values"
 hasfx "plan: 이미 결정된 차원은 다시 묻지 않음" "$SPP" '**Already decided**: a candidate whose body'
@@ -3640,9 +3447,9 @@ hasfx "plan(0.98.2 R3): 실행 중 변경은 커밋 게이트가 알림" "$P2_PL
 # ── 0.98.3 (21-0983 design, W1–W11) ──────────────────────────────────────────────
 echo ""
 echo "== 0.98.3 =="
-P3_PLAN="$GLD/commands/sprint/plan.md"; P3_AN="$GLD/commands/analyze.md"; P3_HO="$GLD/commands/atoms/_handoff.md"
+P3_PLAN="$GLD/commands/sprint/plan.md"; P3_HO="$GLD/commands/atoms/_handoff.md"
 P3_SP="$GLD/commands/atoms/_execute_spine.md"; P3_RETRO="$GLD/commands/sprint/retro.md"; P3_DAILY="$GLD/commands/sprint/daily.md"
-P3_QA="$GLD/commands/qa.md"; P3_EVO="$GLD/commands/evolve.md"; P3_RB="$GLD/commands/rollback.md"; P3_RV="$GLD/commands/review.md"
+P3_EVO="$GLD/commands/evolve.md"; P3_RB="$GLD/commands/rollback.md"; P3_RV="$GLD/commands/review.md"
 # W1 — 결정 답의 전제(비멤버 후보)
 hasfx "plan(W1·0.98.4 X2): PO (needs #d) 토큰 위치 — 한 줄 형식" "$P3_PLAN" '`- <X>) <answer>[ (needs #<d>)][ (recommended)] — <reason>`'
 lacksfx "plan(0.98.4 X2): 옛 (needs #d) 형식 예 제거" "$P3_PLAN" '`- A) <answer> (needs #<d>) (recommended) — <reason>`'
@@ -3670,13 +3477,6 @@ hasfx "plan(W1): analyze 이후는 경고만" "$P3_PLAN" 'non-member `#d` only g
 hasfx "plan(W1): 선행 대기(결정 전제)" "$P3_PLAN" '`선행 대기(결정 전제): #n ← #d`'
 hasfx "plan(W1): TL 프롬프트 — 전제 decided 줄은 (a) 의존" "$P3_PLAN" 'A `decided:` line ending `(전제: #<d>)` is a dependency in (a)'
 hasfx "_handoff(W1): K 에 (needs #<d>) 토큰" "$P3_HO" 'the premise token `(needs #<d>)` in the same position on an option'
-hasfx "analyze(W1): Never re-ask 예외" "$P3_AN" 'Never re-ask a question the block answers — **except** when its answer'"'"'s premise is missing (below): then it does not answer it.'
-hasfx "analyze(W1): 충족 판정 호출" "$P3_AN" "gh issue view <d> --json state,stateReason,labels,comments --jq '{state, stateReason, labels: [.labels[].name], split: ([.comments[].body | select(contains(\"<!-- guild:children:output -->\"))] | length > 0)}'"
-hasfx "analyze(W1): split 거짓일 때만 done 충족" "$P3_AN" '**or** `guild:done` in `labels` with `split` false'
-hasfx "analyze(W1): 번호 없는 기능 이름은 판정하지 않음" "$P3_AN" 'A feature name with no number is not judged this way'
-hasfx "analyze(W1): high 고정" "$P3_AN" 'stakes fixed at **high / scope-defining**'
-hasfx "analyze(W1): 재해석 금지" "$P3_AN" '**Never make a decision line fit by reading its words in another sense**'
-lacksfx "analyze(W1): v3 조상 검사 없음" "$P3_AN" 'git merge-base --is-ancestor origin/<head> HEAD'
 lacksfx "plan(W1): v3 조상 검사 없음" "$P3_PLAN" 'git merge-base --is-ancestor origin/<head> HEAD'
 # W2 — 같은 파일 병렬
 hasfx "plan(W2): 경고 줄" "$P3_PLAN" '`⚠ 같은 파일 병렬: <file> — #a · #b (서로 쌓여 있지 않음 — 뒤에 머지되는 PR 은 충돌 해소가 필요할 수 있습니다; 쌓으려면 "쌓기 #b ← #a")`'
@@ -3758,14 +3558,6 @@ hasfx "daily(W5): 하류만 run 재실행" "$P3_DAILY" '`그 뒤 막힌 #q… �
 hasfx "daily(W5): 호출 예산" "$P3_DAILY" '사람 대기 멤버·자식마다 원인 한 호출'
 lacksfx "daily(W5): v1 묶음 줄 없음" "$P3_DAILY" '→ 해결 후 각각 /gld resume <n> (또는 sprint run 재실행)'
 hasfx "retro(W5): 사람 대기 행 env" "$P3_RETRO" '`N회 — 그중 env:<키> k회(#…)`'
-hasfx "qa(W5-b): PR CI 기록" "$P3_QA" '**`### PR CI` — one line, both modes (a record, not a gate).**'
-hasfx "qa(W5-b): Step 2.5 찾기 재사용" "$P3_QA" '`<pr>` is the result of **Step 2.5'"'"'s PR lookup**'
-hasfx "qa(W5-b): PR 없음" "$P3_QA" 'No PR → `PR CI: 없음`'
-hasfx "qa(W5-b): headRefOid" "$P3_QA" '`gh pr view <pr> --json headRefOid --jq .headRefOid`'
-hasfx "qa(W5-b): check-runs" "$P3_QA" "gh api repos/<owner>/<repo>/commits/<sha>/check-runs --paginate --jq '.check_runs[] | {id, name, conclusion, annotations: .output.annotations_count}'"
-hasfx "qa(W5-b): annotations" "$P3_QA" "gh api repos/<owner>/<repo>/check-runs/<id>/annotations --jq '.[] | .message'"
-hasfx "qa(W5-b): 기록 형식" "$P3_QA" '`PR CI: green` / `red <name…>` / `시작되지 않음 <name…> (env: ci-blocked)` / `진행 중` / `없음`'
-hasfx "qa(W5-b): 판정 불변" "$P3_QA" '**The verdict does not change**'
 # W6 — densify
 hasfx "evolve(W6): densify 는 rewrite 가 아니다" "$P3_EVO" '**A densify merge or compression is not a rewrite**'
 hasfx "evolve(W6): HABIT_LONG 800" "$P3_EVO" 'one bullet'"'"'s ceiling is `HABIT_LONG` 800'
@@ -3793,8 +3585,8 @@ hasfx "_handoff(W10): Section B 행" "$P3_HO" '| `<!-- guild:central-owned -->` 
 hasfx "review(W10): 중앙 관리 파일 표시" "$P3_RV" 'mark the change-unit holding it in Step 3'"'"'s plan as `중앙 관리 파일`'
 hasfx "review(W10): Step 5 한 줄" "$P3_RV" '- **중앙 관리 파일** (Step 2): when the PR changes one, one line before the 종합 판정'
 # W11 — 로컬 해시
-hasfx "evolve(W11): applied-onto 는 로컬 부모" "$P3_EVO" '`applied-onto` is **the local parent at apply time**'
-hasfx "evolve(W11): 보고의 grep 명령" "$P3_EVO" 'git log --fixed-strings --grep "chore(guild): evolve #<n> —" --format="%h %s"'
+hasfx "evolve(W11→E5): 옛 항목의 applied-onto 도 읽힌다" "$P3_EVO" 'Entries written before 1.2.0 carry `applied-onto: <parent-sha>` instead'
+hasfx "evolve(W11→E5): 보고는 로컬 해시 대신 PR" "$P3_EVO" 'No local hash to look up — evolve committed nothing in this checkout.'
 hasfx "rollback(W11): 1순위는 커밋이 추가한 항목" "$P3_RB" '**first, the entry that commit added itself**: `git show <sha> -- .claude/guild/evolution-log.md`'
 hasfx "retro(W11): push 전 표기" "$P3_RETRO" 'is written as its hash + `(push 전)` +'
 hasfx "retro(W11): 변경 없으면 건너뜀" "$P3_RETRO" '`git diff --quiet HEAD -- .claude/guild/harness.json` — exit 0'
@@ -3810,10 +3602,6 @@ hasfx "plan(r1): 3개 이상 같은 파일" "$P3_PLAN" '`<file> — #a · #b · 
 hasfx "retro(r1): 예시 수 일치" "$P3_RETRO" '감사자        기록 9 · 클린 3 · 멈춤 3 · 줄 수 fixed 3 · recorded 1 · dismissed 1(#104) · 위반 0'
 hasfx "retro(r1): 커밋 전 스테이징 확인" "$P3_RETRO" '**Nothing else staged?** `git diff --cached --name-only` must print nothing (`plan.md` Phase 6'
 hasfx "retro(r1): 기본 브랜치 조회" "$P3_RETRO" '`gh repo view <owner>/<repo> --json defaultBranchRef --jq .defaultBranchRef.name`'
-hasfx "qa(r1): check-run 0 개" "$P3_QA" '**0 check-runs** → `없음(check-run 없음 — commit status 는 보지 않음)`'
-hasfx "qa(r1): red 결론 목록" "$P3_QA" 'a run with conclusion `failure` · `timed_out` · `cancelled` · `action_required` → red'
-hasfx "qa(r1): null 은 진행 중" "$P3_QA" 'any run with conclusion `null` (still running) → `진행 중`'
-hasfx "qa(r1): neutral/skipped 는 red 아님" "$P3_QA" '(`neutral` and `skipped` are not red)'
 hasfx "rollback(r1): applied-onto 범위는 적용 시점 기준" "$P3_RB" '(적용 시점 기준 — rebase 뒤에는 성립하지 않음)'
 
 # 0.98.3 리뷰 2차
@@ -3825,13 +3613,11 @@ hasfx "plan(r2): resolved 게이트는 일반 후보만" "$P3_PLAN" '**for an or
 hasfx "plan(r2): TL resolved 는 에픽 아님" "$P3_PLAN" 'whole need — **not an epic'"'"'s** — is **already resolved**'
 hasfx "plan(r2): Add ⓪ 경고는 구분 문장 뒤" "$P3_PLAN" 'anything else → `other`). A candidate out as ⓪ (the tech-lead'"'"'s'
 lacksfx "plan(r2): 구분 문장 앞의 ⓪ 경고 없음" "$P3_PLAN" '`readiness: —(PO 미평가)`. A candidate out as ⓪'
-hasfx "analyze(r2): 사람의 답이 해소" "$P3_AN" 'A decision the human gives now (the attended answer, or the answer a resume brings) settles it'
-hasfx "analyze(r2): 출구 안내" "$P3_AN" '`Issue 본문의 결정 줄을 고치거나 #d 를 먼저 끝내세요`'
 
 # ── 0.98.4 (22-0984 design, X1–X16) ──────────────────────────────────────────────
 echo ""
 echo "== 0.98.4 =="
-P4_PLAN="$GLD/commands/sprint/plan.md"; P4_HO="$GLD/commands/atoms/_handoff.md"; P4_AN="$GLD/commands/analyze.md"
+P4_PLAN="$GLD/commands/sprint/plan.md"; P4_HO="$GLD/commands/atoms/_handoff.md"
 P4_SP="$GLD/commands/atoms/_execute_spine.md"; P4_RETRO="$GLD/commands/sprint/retro.md"; P4_RV="$GLD/commands/review.md"
 P4_RUN="$GLD/commands/sprint/run.md"; P4_DAILY="$GLD/commands/sprint/daily.md"; P4_DEV="$GLD/commands/dev.md"
 P4_EVO="$GLD/commands/evolve.md"; P4_BOARD="$GLD/commands/sprint/board.md"; P4_INV="$GLD/commands/atoms/_invariants.md"
@@ -3861,8 +3647,6 @@ lacksfx "_handoff(X2): K 옛 권장 형식 예 제거" "$P4_HO" '`- A) <answer> 
 # X3 — type:refactor 기능 멤버
 hasfx "plan(X3): 구분은 좌석, 실행 변형은 type: 라벨" "$P4_PLAN" 'The member'"'"'s `구분` is its seat; its execution variant is its `type:` label (`dev.md` Phase 1) —'
 hasfx "plan(X3): 비고 토큰" "$P4_PLAN" '(behavior-preserving); its Phase 5 table 비고 says `type:refactor — 동작 보존 흐름` (display only).'
-hasfx "analyze(X3): refactor 는 관찰 가능한 동작이 같을 때만" "$P4_AN" '**`type:refactor` holds only while the observable behavior stays the same** — when the AC require a new capability (a new event, API, screen or setting) or a behavior change, reclassify to `type:feature`'
-hasfx "analyze(X3): 판단 근거는 분석 댓글에" "$P4_AN" 'When the call is close, write its reason in the analysis comment (the same rule unattended — not a stakes judgment).'
 # X5 — invocation 은 호출 시작
 hasfx "spine(X5): 같은 호출의 시도는 같은 invocation" "$P4_SP" '같은 호출의 시도들은 같은 값 — 시도 시각이 아니라 호출 시작'
 # X7 — reviewDecision 빈 값은 미집계
@@ -3937,10 +3721,10 @@ hasfx "_invariants(X16): dismissed.md 처럼 검토" "$P4_INV" 'an approver line
 
 # ── 0.98.6 — Bash 텍스트 가드·본문 계약·부분 읽기·1b 기록·감사자 기록 점검·사람 지시·evolve 신선도 ──
 P6_BR="$GLD/commands/atoms/_bash_rules.md"; P6_HO="$GLD/commands/atoms/_handoff.md"; P6_SP="$GLD/commands/atoms/_execute_spine.md"
-P6_QA="$GLD/commands/qa.md"; P6_DAG="$GLD/commands/atoms/_sprint_dag.md"; P6_SPP="$GLD/commands/sprint/plan.md"
+P6_DAG="$GLD/commands/atoms/_sprint_dag.md"; P6_SPP="$GLD/commands/sprint/plan.md"
 P6_PL="$GLD/commands/plan.md"; P6_RETRO="$GLD/commands/sprint/retro.md"; P6_EVO="$GLD/commands/evolve.md"
 P6_AUD="$GLD/commands/audit.md"; P6_INV="$GLD/commands/atoms/_invariants.md"
-P6_RV="$GLD/commands/review.md"; P6_DES="$GLD/commands/design.md"
+P6_RV="$GLD/commands/review.md"
 P6_PH='— by the Write/Edit tool (never a `python3 -c`/`sed`/heredoc carrying the text: `_bash_rules.md`, #1774)'
 # Y1 — 문구
 hasfx "_bash_rules(Y1): 절 제목이 재작성까지" "$P6_BR" '## Posting and rewriting Issue/PR text: the temp-file pattern (mandatory)'
@@ -3951,12 +3735,11 @@ hasfx "_bash_rules(Y1): 파일만 다루는 스크립트는 허용, 본문 리�
 hasfx "_bash_rules(Y1): 금지 목록에 python3 -c · node -e · 명령 줄" "$P6_BR" '`printf ... > file && gh ...`, `python3 -c "<…body text…>"`, `node -e`, and any command line that carries the text.'
 hasfx "_bash_rules(Y1): --title 은 백틱·\$( 없을 때만" "$P6_BR" 'Single-line `--title "..."` is safe **only without a backtick or `$(`**; a title carrying one goes in single quotes.'
 lacksfx "_bash_rules(Y1): 무조건 안전하다는 옛 --title 문장 제거" "$P6_BR" 'Single-line `--title "..."` is safe.'
-for f in "$P6_QA" "$P6_SP" "$P6_HO" "$P6_DAG" "$P6_SPP" "$P6_DES"; do
+for f in "$P6_SP" "$P6_HO" "$P6_DAG" "$P6_SPP"; do   # 1.2.0 K2: qa.md and design.md removed
   hasfx "$(basename "$f")(Y1): Write/Edit 구절" "$f" "$P6_PH"
 done
 P6_N="$(grep -cF -- "$P6_PH" "$P6_SP")"
 [ "$P6_N" = 3 ] && ok "_execute_spine(Y1): 구절 3곳(증거·PR 본문 PATCH·docs/specs 리더 덧붙이기)" || bad "_execute_spine(Y1): 구절 3곳" "3" "$P6_N"
-hasfx "qa(Y1): 마커 밖에 줄을 끼우지 않음" "$P6_QA" 'Insert no line outside the markers — qa'"'"'s other records go in the `<!-- guild:qa:output -->` comment.'
 hasfx "_execute_spine(Y1): PR 본문 PATCH (2) 에 구절" "$P6_SP" 'everything outside the markers preserved byte-for-byte — by the Write/Edit tool'
 hasfx "_execute_spine(Y1): 증거 파일" "$P6_SP" '- Body: the raw runner summary line(s) the developer captured, written to the evidence file — by the Write/Edit tool'
 hasfx "_handoff(Y1): Section E 증거 파일" "$P6_HO" 'the evidence file is written and updated — by the Write/Edit tool'
@@ -4144,7 +3927,6 @@ hasfx "_handoff(Y6): 넓히지 않는다 목록" "$P6_HO" 'children (the tracker
 hasfx "_handoff(Y6): attended 질문" "$P6_HO" '(`#244 의 "…" 지시를 이 Issue 에도 적용할까요?`)'
 hasfx "_handoff(Y6): 무인 멈춤 줄" "$P6_HO" '`적용 가능한 사람 지시: #<m> "<한 줄>" — 이 Issue(또는 트래커 #<t>)에 남기면 다음 재개에 적용됩니다`.'
 hasfx "_handoff(Y6): 적용 기록 줄" "$P6_HO" '`사람 지시 적용: #<m> (<댓글 URL>) — <한 줄>`.'
-hasfx "qa(Y6): PR CI 의 repo habit 뒤 Section M" "$P6_QA" '(a repo habit) — **first read the human directives in scope** (`_handoff.md` Section M'
 hasfx "_execute_spine(Y6): Step 4 리더 판정 앞 Section M" "$P6_SP" 'read the human directives in scope — `_handoff.md` Section M'
 # Y7 — evolve 신선도 · retro ① 처리
 hasfx "evolve(Y7): step 2b" "$P6_EVO" '2b. **Is the checkout fresh?** (each its own Bash call)'
@@ -4215,15 +3997,10 @@ hasfx "daily(Z2): :210 정정" "$P3_DAILY" 'which it derives by the rule in step
 lacksfx "daily(Z2): 옛 already derives from the DAG" "$P3_DAILY" 'which it already derives from the DAG'
 hasfx "_sprint_dag(Z2): Section B 줄" "$P6_DAG" 'A member with a same-repo MERGED PR whose Issue is CLOSED · COMPLETED is never `needs-human` in `terminal` — the supervisor'"'"'s builder drops it, and `--mode blocked` drops it again for a hand-built input that carries `closed`; `daily` applies the same rule in prose (step 5).'
 hasfx "_sprint_dag(Z6): closed_done 스키마" "$P6_DAG" '- **`closed_done`** (0.98.7, optional) — members closed as decided'
-hasfx "analyze(Z2): :50 예외 구절" "$P3_AN" 'blocks the downstream of a hard dependency that ended needs-human/failed (unless its PR merged and the Issue closed `COMPLETED`)'
 # Z3 — base-red
 hasfx "_handoff(Z3·W5): env 원인 단어" "$P3_HO" '`env: <ci-blocked|base-red|credential|service|other> — <one-line>`'
 hasfx "_handoff(Z3): base-red 정의" "$P3_HO" '`base-red` = the same check fails without this change — on the default branch'"'"'s tip, on the last merged PR'"'"'s head, or on an unrelated PR; the cause line names that run URL'
 hasfx "_handoff(Z3): Section M 예시 키" "$P3_HO" 'with one line after the cause line (`env: <key> — …`):'
-hasfx "qa(Z3): 세 갈래 원인 키" "$P3_QA" 'never started → `env: ci-blocked`; red that the base already has (shown by a run URL'
-hasfx "qa(Z3): base-red 원인 줄" "$P3_QA" '`env: base-red — <check> (근거 <run URL>)`; this PR'"'"'s own red → the cause line starts `defect: <check> — …`'
-lacksfx "qa(Z3): 옛 무조건 ci-blocked" "$P3_QA" 'starts its cause line with `env: ci-blocked`'
-hasfx "qa(Z3): 기록 형식에 base-red" "$P3_QA" '`red <name…> (env: base-red)`'
 hasfx "daily(Z3): base-red 처방" "$P3_DAILY" '`env: base-red <k>회(#…) — 고치는 PR(#<fix>) 머지 → 각 PR 에 기본 브랜치 반영(쌓인 멤버는 /gld sprint sync) → /gld dev <n>`'
 hasfx "run(Z3): 기본 브랜치 읽기" "$P7_RUN" '1. `gh repo view <owner>/<repo> --json defaultBranchRef --jq .defaultBranchRef.name` → `<d>`'
 hasfx "run(Z3): check-runs 스트림" "$P7_RUN" "2. \`gh api repos/<owner>/<repo>/commits/<d>/check-runs --paginate --jq '.check_runs[] | {id, name, conclusion, annotations: .output.annotations_count}'\`"
@@ -4251,19 +4028,7 @@ hasfx "sprint/plan(Z5): 둘이면 토큰 둘" "$P6_SPP" 'Two Issues → two toke
 hasfx "sprint/plan(Z5): 태그 제거 each" "$P6_SPP" '`(needs #<d>)` — each one: an option with two carries two, and both go'
 hasfx "sprint/plan(Z5): 전제마다 한 줄" "$P6_SPP" 'one `(전제: #d)` per premise'
 hasfx "sprint/plan(Z5): TL conditional" "$P6_SPP" 'A body alternative that decides or closes the candidate by another candidate'"'"'s result is `conditional: #n ← #d (조건: <that option>)`, not `soft:`'
-hasfx "analyze(Z5): 전제는 각각, 모두 충족" "$P3_AN" '**each** plain `(전제: #d)` the plan writes'
-hasfx "analyze(Z5): all must be met" "$P3_AN" '— **all must be met**.'
 # Z6 — 결정대로 닫힘
-hasfx "analyze(Z6): 0b 머리" "$P3_AN" '0b. **Close as decided** (0.98.7).'
-hasfx "analyze(Z6): 무인은 plan-decision 만" "$P3_AN" 'Unattended, **only from a plan-decision line**'
-hasfx "analyze(Z6): ① analyze:output 줄" "$P3_AN" '`결정대로 닫음: «<답>» — 코드 변경 없음`'
-hasfx "analyze(Z6): ② 마커 댓글" "$P3_AN" '② a `<!-- guild:closed-as-decided -->` … `<!-- /guild:closed-as-decided -->` comment'
-hasfx "analyze(Z6): ③ 라벨" "$P3_AN" '③ `gh issue edit $1 --remove-label <Step 0'"'"'s stage> --remove-label guild:needs-human --add-label guild:done`'
-hasfx "analyze(Z6): ④ close 두 갈래" "$P3_AN" '④ `gh issue close $1 --reason "<completed|not planned>"` — `completed` when the decision says the goal **is already met**'
-hasfx "analyze(Z6): ⑤ Return" "$P3_AN" '⑤ Return `OK DONE: closed-as-decided — <한 줄>`.'
-hasfx "analyze(Z6): 정지 표식 아님" "$P3_AN" '**`guild:needs-human` is never a stop marker** — `guild:done` is what stops the supervisor (its done arm)'
-hasfx "analyze(Z6): Hard rule" "$P3_AN" 'only the Issue comment + label + the decided close (0b).'
-hasfx "analyze(Z6): NOT_PLANNED 는 충족 아님" "$P3_AN" '**and not `CLOSED`/`NOT_PLANNED`**'
 hasfx "_handoff(Z6): Section D 새 행" "$P3_HO" '| `OK DONE: closed-as-decided — <one-line>` | analyze closed the Issue by a human decision'
 hasfx "_handoff(Z6): 둘째 예외" "$P3_HO" '**A second exception: analyze'"'"'s decided close**'
 hasfx "_handoff(Z6): 마커 행" "$P3_HO" '| `<!-- guild:closed-as-decided -->` … `<!-- /guild:closed-as-decided -->` | analyze (leader, Step 1 item 0b) |'
@@ -4301,7 +4066,6 @@ hasfx "_handoff(N4): 원인 줄 점검 명령" "$P3_HO" "\`grep -nE -m1 '^(defec
 hasfx "_handoff(N4): 2: 로 시작" "$P3_HO" 'output that does not start with `2:` (line 1 is the marker) → fix that file only and check once more'
 hasfx "_handoff(N5): 그대로 읽기" "$P3_HO" 'run these reads **exactly as given**: no `.body[0:N]`, `head` or filter, the bodies-contract'"'"'s rule'
 hasfx "_handoff(N5): 기록 의무 줄" "$P3_HO" '`사람 지시 확인: 없음 — 읽음: #<n> · 트래커 #<t>[ · 부모 #<p>]`'
-hasfx "qa(N5): 사람 지시 확인 줄" "$P3_QA" 'and write the `사람 지시 확인:` line (Section M)'
 hasfx "_handoff(N7): 모든 댓글은 마커로 시작" "$P3_HO" '**Every comment Guild posts opens with a `<!-- guild:` marker** — a note that is no stage output (a pause kept on resume, a PR-created note, a status line) opens with `<!-- guild:note -->`'
 hasfx "_handoff(N7): note 마커 행" "$P3_HO" '| `<!-- guild:note -->` | any command, for a comment that is no stage output |'
 hasfx "dev(N7): 일시정지 메모 마커" "$P7_DEV" 'a note you post about it opens with `<!-- guild:note -->`'
@@ -4331,6 +4095,181 @@ hasfx "rollback(r2): 네 조건 — 마커·done·CLOSED·PR 없음" "$P3_RB" '*
 hasfx "rollback(r2): PR 귀속 확인 호출" "$P3_RB" '`gh pr list --repo <owner>/<repo> --state all --limit 200 --json number,headRefName,closingIssuesReferences --jq '"'"'[.[] | select(([.closingIssuesReferences[]? | select(.repository.owner.login == "<owner>" and .repository.name == "<repo>") | .number] | index($2)) or ((.headRefName // "") | test("(^|[^0-9])#?$2([^0-9]|$)")))] | length'"'"'`'
 hasfx "rollback(r2): 0 이 아니거나 실패면 보통 규칙" "$P3_RB" '`0` → closed as decided; anything else, or the call failed → the ordinary rule.'
 
+# ── 1.2.0 E4 — evolve 판단 단계 (design/guild/24-redesign/v120/plan-e-3.md §1.2 E4) ─────────────────
+# Phase 1: 엔진이 판단 없이 읽을 수 있는 것은 엔진 명령이, 나머지(git·CI·닫힌 PR)만 하위 에이전트가 읽는다.
+# 출력은 저장소 밖 run 폴더에 쓰고, 대화에는 .md 요약만 — JSON 은 통째로 읽지 않는다.
+E4="$GLD/commands/evolve.md"
+hasfx "evolve(E4): run 폴더는 저장소 밖" "$E4" '`<engine home>/evolve/<owner>/<repo>/run-<n>`'
+hasfx "evolve(E4): engine home 은 printenv 로" "$E4" 'what `printenv GLD_ENGINE_HOME` prints, else `<home>/.gld`'
+hasfx "evolve(E4): Phase 1 signals 호출" "$E4" 'python3 -I <<SKILL_DIR>>/engine/engine.py evolve signals --repo <owner>/<repo> --repo-dir <abs-repo-path> --json <evolve-dir>/signals.json --md <evolve-dir>/signals.md'
+hasfx "evolve(E4): Phase 1 rules 호출" "$E4" 'python3 -I <<SKILL_DIR>>/engine/engine.py evolve rules --repo-dir <abs-repo-path> --json <evolve-dir>/rules.json --md <evolve-dir>/rules.md'
+hasfx "evolve(E4): .md 만 읽고 JSON 통째 금지" "$E4" '**Read the two `.md` files, never the `.json` whole**'
+hasfx "evolve(E4): 필요한 신호는 Grep" "$E4" 'Grep `signals.json` for `"kind": "<kind>"`'
+hasfx "evolve(E4): 없음 출처는 신호 없음이 아님" "$E4" 'never read as "no signals there"'
+lacksfx "evolve(E4): scan_engine.py 를 직접 부르지 않음" "$E4" 'python3 <<SKILL_DIR>>/commands/atoms/scan_engine.py'
+hasfx "evolve(E4): scan_git 은 하위 에이전트로 남음" "$E4" '| scan_git | `<<SKILL_DIR>>/commands/atoms/scan_git.md` | sonnet |'
+hasfx "evolve(E4): stop 은 분류로 주인을 가린다" "$E4" 'a `stop:` signal'"'"'s `stop_class` says whose stop it was'
+hasfx "evolve(E4): gate 발화는 교정이 아니다" "$E4" 'A `gate:` firing is a check doing its job'
+lacksfx "scan_corrections(E4): ground_truth 주제를 내지 않음" "$GLD/commands/atoms/scan_corrections.md" '"ground_truth": ['
+hasfx "scan_corrections(E4): 로그는 evolve signals 가 읽음" "$GLD/commands/atoms/scan_corrections.md" 'The ground-truth log'"'"'s entries are **not** read here any more'
+lacksfx "scan_failures(E4): findings.json 을 읽지 않음" "$GLD/commands/atoms/scan_failures.md" 'read open violations and fold them in'
+hasfx "_signals(E4): evolve 의 첫 읽기는 엔진" "$GLD/commands/atoms/_signals.md" '**evolve'"'"'s first read is the engine'"'"'s** (`engine.py evolve signals`'
+hasfx "_data_sufficiency(E4): evolve 의 a·b·c·f 는 evolve signals" "$GLD/commands/atoms/_data_sufficiency.md" '**evolve takes the captured and engine terms from `engine.py evolve signals`**'
+
+# 1.2.0 E4 — rule HR 없음: 검사를 끄거나 강등·은퇴시키는 제안은 INV2·check-proposal weakens 와 맞지 않는다.
+hasfx "evolve(E4): rule 성적은 보고 한 줄, 검사를 느슨하게 하는 제안 없음" "$E4" '→ **a report line, never a proposal that loosens a check.**'
+hasfx "evolve(E4): rule 보고도 3회 이상 추세" "$E4" 'Only a run whose trend is **consistent across ≥3 cycles** names one'
+hasfx "evolve(E4): Hard rule — no rule HR" "$E4" '- **INV2 — no rule HR**: evolve never proposes demoting, disabling, narrowing or retiring a check'
+lacksfx "evolve(E4): block → warn → off 강등 제안 없음" "$E4" '**demote** a noisy rule'
+lacksfx "help(E4): evolve 가 demote/retire 한다고 하지 않음" "$GLD/commands/help.md" 'scorecard → demote/retire'
+
+# 1.2.0 E4 — 사다리·제안 파일·check-proposal: 교정은 검사 먼저, 산문은 이유와 함께, 검사 통과한 것만 다음 단계로.
+hasfx "evolve(E4): 사다리 데이터 파일을 읽는다" "$E4" 'Read `<<SKILL_DIR>>/engine/data/evolve/ladder.json` once'
+hasfx "evolve(E4): 사다리 순서 lint → test → run-step → prose" "$E4" 'go down its `order` — **lint → test → run-step → prose** — and stop at the **first rung whose `when` all hold and no `not_when` holds**'
+hasfx "evolve(E4): 제안은 엔진 스키마 형식의 한 파일" "$E4" '`<<SKILL_DIR>>/engine/schemas/evolve-proposal.schema.json`, all of this run'"'"'s proposals as one JSON list in **`<evolve-dir>/proposals.json`**'
+hasfx "evolve(E4): 파일에 없는 주제는 제안이 아님" "$E4" 'a theme that is not in the file is not proposed'
+hasfx "evolve(E4): 검사 메시지에 이유와 대신 쓸 것" "$E4" '`check.message` = `why` (the lesson, from the evidence) + `instead` (what to write instead)'
+hasfx "evolve(E4): run-step 은 스크립트·명령·절차 한 묶음" "$E4" '**A run-step is one bundle**'
+hasfx "evolve(E4): 일이 커도 산문으로 내려가지 않음" "$E4" 'never fall back to prose because the check is work'
+hasfx "evolve(E4): 산문은 단계마다 검사 못 하는 이유" "$E4" '- **Prose** gives `why_not_checkable` — one short reason per rung (`lint`, `test`, `run-step`)'
+hasfx "evolve(E4): 테스트·게이트·검사 약화 금지" "$E4" '- **Never a weaker check** (INV2): no proposal deletes, narrows or switches off a test, a gate, a lint or a check'
+hasfx "evolve(E4): check-proposal 호출" "$E4" 'python3 -I <<SKILL_DIR>>/engine/engine.py evolve check-proposal <evolve-dir>/proposals.json --signals <evolve-dir>/signals.json --rules <evolve-dir>/rules.json'
+hasfx "evolve(E4): 거부는 두 번까지 고치고 아니면 뺀다" "$E4" 'run the check again — **at most twice**'
+hasfx "evolve(E4): weakens 는 고쳐 쓰지 않고 뺀다" "$E4" '**`weakens` is never fixed by rewording**'
+hasfx "evolve(E4): refused 면 사람에게 가지 않음" "$E4" 'no proposal reaches the human unchecked'
+hasfx "evolve(E4): exit 0 인 파일만 Phase 4" "$E4" '**Only a file that exits 0 goes to Phase 4**'
+hasfx "evolve(E4): 패널 뒤 다시 검사, 통과만 Phase 5" "$E4" '**Only proposals in a file that exits 0 reach Phase 5**'
+hasfx "evolve(E4): 패널이 산문 이유를 검증" "$E4" 'is each `why_not_checkable` reason true'
+hasfx "evolve(E4): 엔진 발견은 제안함으로, 저장소에 안 넣음" "$E4" '`<engine home>/proposals/<owner>/<repo>/<YYYY-MM-DD>-evolve-<n>.md`'
+hasfx "evolve(E4): 엔진 발견은 저장소 밖" "$E4" '**never into the repository** (no engine path, no plugin file)'
+hasfx "evolve(E4): 후속·결정·탈락 줄" "$E4" '**Follow-ups and decisions → `<evolve-dir>/follow-ups.md`**'
+hasfx "evolve(E4): HR·모델 등급은 decide 줄" "$E4" 'org items (HR, model tier) and noisy checks are `decide:` lines, not proposals'
+hasfx "evolve(E4): 검사·산문 비율을 먼저 보인다" "$E4" '검사로 막는 제안 N건(lint a · 테스트 b · 실행 단계 c) · 문장 제안 M건'
+hasfx "evolve(E4): Hard rule — 검사 먼저" "$E4" '- **Checks first, prose last**'
+hasfx "evolve(E4): 근거 id — 스캔 발견" "$E4" '`git:<sha>` (a revert, a hotspot commit), `pr:<number>` (a PR closed unmerged)'
+
+# 약속이 데이터와 맞는지: evolve.md 의 사다리 순서·종류 표가 ladder.json·스키마와 같고, 엔진 호출이 CLI 로 파싱된다.
+E4_OUT="$("$PY" - "$GLD" <<'PYX'
+import json, os, re, sys
+gld = sys.argv[1]
+doc = open(os.path.join(gld, "commands", "evolve.md"), encoding="utf-8").read()
+lad = json.load(open(os.path.join(gld, "engine", "data", "evolve", "ladder.json"), encoding="utf-8"))
+sch = json.load(open(os.path.join(gld, "engine", "schemas", "evolve-proposal.schema.json"), encoding="utf-8"))
+bad = []
+order = " → ".join(lad["order"])
+if "**%s**" % order not in doc:
+    bad.append("ladder order %s" % order)
+for kind in sch["properties"]["kind"]["enum"]:
+    if not re.search(r"^\|[^\n]*`%s`[^\n]*\|" % re.escape(kind), doc, re.M):
+        bad.append("kind %s not in a table row" % kind)
+sys.path.insert(0, os.path.join(gld, "engine"))
+from gxengine import cli
+sub = {"<owner>/<repo>": "o/r", "<abs-repo-path>": "/r", "<evolve-dir>": "/e", "<n>": "7", "<d>": "main"}
+# 1.2.0 E5: the apply path's calls sit in Phase 6's numbered steps (indented code blocks)
+calls = re.findall(r"^ *python3 -I <<SKILL_DIR>>/engine/engine\.py (evolve [a-z-]+ .+)$", doc, re.M)
+for c in calls:
+    for k, v in sub.items():
+        c = c.replace(k, v)
+    try:
+        cli.build_parser().parse_args(c.split())
+    except SystemExit:
+        bad.append("does not parse: " + c)
+# 1.2.0 E5c: + apply (the engine writes the proposals and the ledger entry)
+if sorted({c.split()[1] for c in calls}) != ["apply", "check-proposal", "commit", "pr", "rules", "signals", "worktree"]:
+    bad.append("calls: %s" % sorted({c.split()[1] for c in calls}))
+print("OK" if not bad else " | ".join(bad))
+PYX
+)"
+[ "$E4_OUT" = "OK" ] && ok "evolve(E4·E5·E5c): 사다리 순서·제안 종류·엔진 호출 7개가 ladder.json·스키마·CLI 와 맞다" \
+  || bad "evolve(E4): 사다리·종류·호출이 데이터와 맞음" "OK" "$E4_OUT"
+
+# 1.2.0 E4 — 기존 규칙: 전환(문장은 남김) → green 뒤 축소, 근거 있는 삭제만, 템플릿 문장은 손대지 않음.
+hasfx "evolve(E4): 기존 규칙 절" "$E4" '**Existing rules → a check, one line, or nothing — a full pass over `evolve rules`'"'"' lists**'
+hasfx "evolve(E4): 단서는 판정이 아님 — 원문을 읽는다" "$E4" 'Read each candidate at its `file:line` before judging: a clue is a word match, never a verdict.'
+hasfx "evolve(E4): 한 번에 기존 규칙 제안 10개까지" "$E4" '**At most 10 existing-rule proposals per run**'
+# 1.2.0 E4b — 기존 규칙은 고르지 않고 전수 판단한다(word_app evolve #33 dry-run: 단서 30·근거 1건 24·중복 37 → 전환 0·삭제 0).
+hasfx "evolve(E4b): 기존 규칙 전수 패스" "$E4" '**This is a pass, not a pick: every rule on the lists below is judged one by one, and each gets a row in `<evolve-dir>/rules-review.md`**'
+lacksfx "evolve(E4b): 테마 근처 규칙만 고르지 않음" "$E4" 'and the rules this run'"'"'s themes touch (their `area`, their files)'
+hasfx "evolve(E4b): 출처 — 강제 단서" "$E4" '1. `enforced` — every rule of `rules.md`'"'"'s *이미 강제됨 단서* table, one row each.'
+hasfx "evolve(E4b): 출처 — 근거 1건" "$E4" '2. `single-evidence` — every location of its *근거 1건* table, one row each'
+hasfx "evolve(E4b): 출처 — 중복 묶음" "$E4" '3. `duplicate` — every group of its *파일 사이 중복 묶음* table, one row per group.'
+hasfx "evolve(E4b): 출처 — 낡은 사실(버전은 고정 파일과 대조)" "$E4" '4. `stale` — stale-fact candidates, which `evolve rules` does not mark'
+hasfx "evolve(E4b): 출처 — 표준 문서 기계적 규칙" "$E4" '5. `standards` — the rules of `CLAUDE.md` and `docs/standards/**` not on sources 1–4'
+hasfx "evolve(E4b): 보류는 이유를 단다" "$E4" '**A `hold` names why this run cannot propose what the row would**'
+hasfx "evolve(E4b): 상한 우선순위 — 전환·삭제 먼저" "$E4" '**`convert` first, then `delete`, then `shrink`, then a copy'"'"'s pointer**'
+lacksfx "evolve(E4b): 상한을 근거 많은 순으로 채우지 않음" "$E4" '(most evidence first; pending shrinks below do not count)'
+hasfx "evolve(E4b): 상한 넘은 줄은 다음 회차 보류" "$E4" '`hold — 상한(다음 회차)`'
+hasfx "evolve(E4b·EV1): 검토표 첫 줄 건수 — 사람 저작은 건수만" "$E4" '`rules: enforced <a> · single-evidence <b> · duplicate <c> · stale <d> · standards <e> (n/a <f> without rows) · human-authored <m> (rules.md, no rows) — propose <p> · hold <h> · n/a <x> · over-cap <o>`'
+hasfx "evolve(E4b): 검토표 행 형식" "$E4" '`| source | rule (rule: id · file:line) | clue | verdict | reason |`'
+hasfx "evolve(E4b): 행 수를 rules.md 건수와 맞춘다" "$E4" '**Count before going on**'
+hasfx "evolve(E4b): 사다리 — 테마마다 앞 단계가 아닌 이유" "$E4" '**Record every theme'"'"'s rung and why not the rungs above**'
+hasfx "evolve(E4b): 사다리 표 형식" "$E4" '`| theme | evidence | rung | not lint | not test | not run-step |`'
+hasfx "evolve(E4b): 보고 줄에 검토 건수" "$E4" '기존 규칙 검토 R건(제안 p · 보류 h · 해당 없음 a)'
+hasfx "evolve(E4b): dry-run 끝에 검토표 경로" "$E4" '규칙 검토표: `<evolve-dir>/rules-review.md`'
+hasfx "evolve(E4): persona 템플릿 문장은 대상 아님" "$E4" '- **Never a `block: persona` rule**'
+# 1.2.0 EV1 — 사람이 쓴 규칙은 판단 대상이 아니다(word_app evolve #33 이 charter 논스코프 원칙을 삭제 후보로 올림).
+hasfx "evolve(EV1): 사람 저작 규칙은 대상 아님" "$E4" '- **Never a human'"'"'s rule (1.2.0 EV1'
+hasfx "evolve(EV1): 사람 저작 — 어느 출처의 행도 아님" "$E4" 'It gets **no row** in any source (not `stale`, not `standards`)'
+hasfx "evolve(EV1): 사람 저작 — decide 줄도 없음" "$E4" 'and no `decide:` line: the human wrote it and changes it when they choose.'
+hasfx "evolve(EV1): 습관 정리·포인터화에서도 사람 줄은 남는다" "$E4" 'a human'"'"'s line is never the one that goes.'
+hasfx "evolve(E4): convert 는 문장을 남긴다" "$E4" 'a `convert` adds the check and changes no word of the rule'
+hasfx "evolve(E4): shrink 는 검사를 읽어 확인한 뒤" "$E4" 'read the check the clue names'
+hasfx "evolve(E4): delete 는 ladder 의 기준만" "$E4" 'only for a `delete_reason.basis` of `data/evolve/ladder.json`'"'"'s `delete_bases`'
+hasfx "evolve(E4): 근거 2건 이상은 single-evidence 아님" "$E4" 'A rule with two or more cited cases is never `single-evidence`'
+hasfx "evolve(E4): pending-shrink 는 원장 Grep" "$E4" 'Find them with the Grep tool — pattern `pending-shrink`'
+hasfx "evolve(E4): 검사가 기본 브랜치에 머지됐는지" "$E4" '`git cat-file -e origin/<d>:<path>`'
+hasfx "evolve(E4): 기본 브랜치 CI 결과" "$E4" '`gh run list --branch <d> --limit 1 --json conclusion,headSha,name`'
+hasfx "evolve(E4): green 증명은 검사 자체 실행" "$E4" 'the apply step runs `green_command` on the default branch before the sentence goes'
+hasfx "evolve(E4): Phase 7 pending-shrink 줄" "$E4" 'one line `pending-shrink: <rule id> · <file>:<line> · check <check file> · green: <check.command> · evolve #<n>`'
+hasfx "evolve(E4): 축소 완료 줄" "$E4" '`pending-shrink-done: <rule id> · evolve #<n>`'
+
+# ── 1.2.0 E5 — 적용은 PR 로 (plan-e-3.md §1.2 E5): 항목별 승인 → PR 리뷰, 사용자 체크아웃은 그대로, 저장소 훅을
+#    그대로 거친다(--no-verify 금지 — 게이트 우회 금지), 원장 키 = 번호 + 브랜치.
+E5="$GLD/commands/evolve.md"
+hasfx "evolve(E5): INV1 은 PR 머지" "$E5" '**INV1 — nothing lands without a human merging its pull request**'
+hasfx "evolve(E5): 항목별 질문 없음" "$E5" '**The panel'"'"'s verdict decides what goes into the PR — there is no per-item question**'
+hasfx "evolve(E5): 패널 반대는 PR 밖, decide 줄" "$E5" '→ **not in the PR**: a real dissent on a self-modification is enough to keep it out'
+hasfx "evolve(E5): 무인도 PR 까지" "$E5" 'Unattended runs end at the PR too'
+hasfx "evolve(E5): 워크트리 호출" "$E5" 'python3 -I <<SKILL_DIR>>/engine/engine.py evolve worktree --repo <owner>/<repo> --repo-dir <abs-repo-path> --run <n> --base <d>'
+hasfx "evolve(E5): 모든 쓰기는 워크트리" "$E5" 'From here, **every path is under `<wt>`**'
+hasfx "evolve(E5): 커밋은 엔진이 훅과 함께" "$E5" 'python3 -I <<SKILL_DIR>>/engine/engine.py evolve commit --repo <owner>/<repo> --run <n>'
+hasfx "evolve(E5): weakens 는 바꿔 말해 넘기지 않는다" "$E5" '**never reworded around**'
+hasfx "evolve(E5): base-check 는 그 커밋과 새 설정" "$E5" '--sha <commit sha> --config <wt>/.claude/guild/config.json --json'
+hasfx "evolve(E5): base-check 는 전경" "$E5" '**foreground** (never `run_in_background`'
+hasfx "evolve(E5): base-check 빨강은 후속 이슈로" "$E5" '`follow-up: <command> — base-check 빨강(<red names>)'
+hasfx "evolve(E5): push·PR 은 엔진" "$E5" 'python3 -I <<SKILL_DIR>>/engine/engine.py evolve pr --repo <owner>/<repo> --run <n>'
+hasfx "evolve(E5): 손으로 push·PR·머지 안 함" "$E5" 'Never push by hand, never `gh pr create` by hand, never merge'
+hasfx "evolve(E5): 축소 전 green_command 실행" "$E5" '⚠ **A `shrink` takes its sentence out only after its check is shown green here**'
+hasfx "evolve(E5): 열린 성장 PR 은 묻는다" "$E5" '성장 PR #<p> 이 아직 열려 있습니다'
+hasfx "evolve(E5): 닫힌 PR 은 거절로 남긴다" "$E5" '`[rejected] <theme> — PR #<p> 닫힘(<the human'"'"'s reason, or 사유 없음>)`'
+hasfx "evolve(E5): 원장 키는 번호와 브랜치" "$E5" '**A run'"'"'s key is its number and its branch `gld/evolve-<n>` (1.2.0 E5).**'
+hasfx "evolve(E5): 원장 항목의 base·branch" "$E5" '`base: <base sha> · branch: gld/evolve-<n>`'
+hasfx "evolve(E5): 창 시작은 squash 제목도" "$E5" 'evolve (#|＃)<n-1> —"'
+hasfx "evolve(E5): 흐름 개선 후보는 워크트리로" "$E5" '`<wt>/.claude/guild/overlay/contribute-candidates.md`'
+hasfx "evolve(E5): 정리는 PR 뒤에만" "$E5" '**Only after a PR was opened**'
+hasfx "evolve(E5): resolved 줄" "$E5" '`resolved: <signal id> — <the channel that closed it>`'
+hasfx "evolve(E5): 훅을 돌아가지 않는다" "$E5" '- **Never around the repository'"'"'s hooks**'
+lacksfx "evolve(E5): --no-verify 커밋이 없다" "$E5" 'Use `--no-verify`'
+lacksfx "evolve(E5): 게이트를 따로 돌리는 우회가 없다" "$E5" 'python3 .claude/guild/gates/scripts/gate_precommit.py --git-hook'
+lacksfx "evolve(E5): 사용자 체크아웃의 clean-tree 게이트가 없다" "$E5" '**Step 0 — clean-tree gate'
+lacksfx "evolve(E5): dry-run 쓰기 예외가 없다" "$E5" 'This is a genuine exception to INV1'
+lacksfx "evolve(E5): 항목별 accept 질문이 없다" "$E5" '적용(accept) / 거절(reject) / 수정(edit) 중 무엇으로 할까요?'
+lacksfx "evolve(E5): push 하지 않는다는 옛 문장이 없다" "$E5" 'Do **not** push/PR automatically'
+hasfx "engine/evolve(E5): 세 명령 문서" "$GLD/commands/engine/evolve.md" '# EVOLVE WORKTREE · APPLY · COMMIT · PR — the apply path'
+hasfx "ledger(E5): next 는 evolve 브랜치도 센다" "$GLD/commands/atoms/ledger.py" 'next also counts every `gld/evolve-<n>` the checkout can see'
+hasfx "rollback(E5): evolve PR 머리는 gld/evolve-<k>" "$GLD/commands/rollback.md" 'a head `gld/evolve-<k>` is **an evolve run'"'"'s PR**'
+hasfx "rollback(E5): 열린 evolve PR 은 브랜치를 남기고 닫는다" "$GLD/commands/rollback.md" '`gh pr close <p>` without `--delete-branch`'
+hasfx "rollback(E5): 새 항목의 branch 키" "$GLD/commands/rollback.md" 'carry `base: <sha> · branch: gld/evolve-<n>` instead'
+hasfx "rollback(E5): 두 키 모두 읽는다" "$GLD/commands/rollback.md" 'An entry may carry either key; read whichever it has.'
+hasfx "rollback(E5): 2단계 예외" "$GLD/commands/rollback.md" 'is closed **without** `--delete-branch`'
+hasfx "retro(E5): 인자 없는 evolve 는 PR 까지" "$GLD/commands/sprint/retro.md" 'execute it, **passing nothing** — with no argument evolve runs on to **one PR** of its own'
+hasfx "retro(E5): PR 을 대신 머지하지 않는다" "$GLD/commands/sprint/retro.md" '**retro does not approve, merge or close that PR on the human'"'"'s behalf**'
+lacksfx "retro(E5): 항목별 승인 게이트 문구가 없다" "$GLD/commands/sprint/retro.md" 'evolve'"'"'s normal per-item approval gate runs'
+for rd in README.md README.ko.md README.ja.md; do
+  lacksfx "$rd(E5): evolve 줄에 --apply·항목별 승인 없음" "$GLD/../../$rd" '`evolve [--dry-run|--apply]`'
+done
+hasfx "README(E5): evolve 줄은 PR" "$GLD/../../README.md" 'one PR through your repo'"'"'s hooks — you approve by merging'
+
 echo "결과: PASS=$PASS FAIL=$FAIL"
 
 # ⚠ A FLOOR ON THE CHECK COUNT. This file is a long list of `hasfx`/`lacksfx` calls, and an
@@ -4338,7 +4277,7 @@ echo "결과: PASS=$PASS FAIL=$FAIL"
 # then reports FAIL=0 over silently skipped checks. That happened: PASS fell from 62 to 38 with
 # zero failures, which is the exact "green over a hole" shape these tests exist to prevent.
 # Raise the floor whenever checks are added on purpose.
-BOARD_MIN_CHECKS=1999  # ⚠ 실측 PASS 와 같게 유지한다 (04-sprint-window-tests.md T9)
+BOARD_MIN_CHECKS=1947  # 1.2.0 K2: 8 stage-command files removed (2111 → 1947: 2153 − 206 checks removed − 0 net new) # ⚠ 실측 PASS 와 같게 유지한다 (04-sprint-window-tests.md T9)
 if [ "$((PASS + FAIL))" -lt "$BOARD_MIN_CHECKS" ]; then
   echo "FAIL  실행된 검사가 $((PASS + FAIL))건뿐입니다 (최소 ${BOARD_MIN_CHECKS}건) —"
   echo "      어딘가에서 인용이 닫히지 않아 이후 검사가 문자열로 삼켜졌을 가능성이 큽니다."

@@ -457,8 +457,9 @@ class TestChange(Stage4World):
         self.assertEqual(self.state()["stop"]["reason"], "blocked")
         answer["note"] = "the signature changed"
         self.ok(self.run4(ld, answer=answer, results=res, testchange=Double))
-        self.assertEqual(seen[-1], (["test/a_test.py"], "the signature changed",
-                                    ["config", "ctx", "now", "owned", "procedure", "removals", "step"]))
+        self.assertEqual(seen[-1], (["test/a_test.py"], "the signature changed",          # 1.2.0 K1: allow-foreign-file
+                                    ["config", "ctx", "now", "owned", "procedure", "removals", "step", "switches"]))
+        # on by default — `switches` (1.2.0 C1); written off, the call of before: test_foreign_file_switch.Driver
         self.assertEqual(self.state()["allowed_test_changes"][0]["path"], "test/a_test.py")
         self.assertEqual(self.log("test-change-allowed")[0]["who"], "human")
         self.assertIn(("test/a_test.py",), [a for _, a in self.runner.s4])

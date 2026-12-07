@@ -1,0 +1,9 @@
+{
+ "format": 1,
+ "issue": 10,
+ "step": "review-tests",
+ "attempt": 1,
+ "kind": "role",
+ "role": "tester",
+ "role_class": "judge"
+}

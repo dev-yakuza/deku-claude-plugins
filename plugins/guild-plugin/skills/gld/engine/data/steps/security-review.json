@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "id": "security-review",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "security",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/security-review.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:review.diff"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [],
+  "checks": [
+    "security-review"
+  ],
+  "on_fail": {
+    "back_to": "@developer",
+    "max": 2
+  },
+  "catalog": {
+    "at": 6,
+    "class": "diff-review",
+    "summary": "security engineer reviews the diff adversarially: authentication, authorisation, secrets, injection, exposure (also the mandatory risk-area gate)"
+  }
+}

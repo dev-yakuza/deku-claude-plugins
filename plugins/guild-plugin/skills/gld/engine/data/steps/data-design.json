@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "id": "data-design",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "dba",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/data-design.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:issue.md"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [
+    {
+      "path": "docs/specs/{issue}/data.md"
+    }
+  ],
+  "checks": [],
+  "on_fail": null,
+  "catalog": {
+    "at": 3,
+    "class": "design-time",
+    "summary": "database engineer designs a schema, storage-format or migration change: shape, migration order, rollback and data safety"
+  }
+}

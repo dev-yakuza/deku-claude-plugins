@@ -1,0 +1,25 @@
+diff --git a/tools/check.py b/tools/check.py
+new file mode 100644
+index 0000000..819b89c
+--- /dev/null
++++ b/tools/check.py
+@@ -0,0 +1,19 @@
++import os
++
++
++class Checker:
++    def __init__(self, root):
++        self.root = root
++
++    async def run(self):
++        for name in os.listdir(self.root):
++            if name.endswith(".py"):
++                if name.startswith("_"):
++                    continue
++        return True
++
++
++def main(
++    argv=None,
++) -> int:
++    return 0

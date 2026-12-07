@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/artifacts",
+  "title": "Artifact registry — engine/data/artifacts.json (1.2.0 S3, target-design §3.1)",
+  "description": "Every artifact one Issue's steps make or read, once: the engine-made in/ files (codes.InFile), the documents in docs/specs/<N>/, the path groups a template names as {path:<kind>}, the change of a work step that declares no outputs, and the engine's records of the Issue. Each entry says where it lives, who makes it, who reads it, and how its fingerprint is taken (gxengine/artifacts.py). 1.2.0 S3: a restatement — the engine still decides with codes.InFile, the templates' inputs / outputs and the defaults / leader / runner tables; tests/test_artifacts.py holds this file equal to them and to the step contracts (data/steps) in both directions. Out of scope: repository settings and instructions (CLAUDE.md, .claude/**), plugin data, and the records of sprints, epics, triage, init and the canary — no Issue step makes or reads them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "artifacts"],
+  "properties": {
+    "format": {"const": 1},
+    "about": {"type": "string", "minLength": 1},
+    "artifacts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/artifact"}
+    }
+  },
+  "$defs": {
+    "step": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+    "role": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+    "steps": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/step"}},
+    "roles": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/role"}},
+    "file": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$"},
+    "code": {
+      "type": "array",
+      "uniqueItems": true,
+      "minItems": 1,
+      "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"},
+      "description": "gxengine attributes, `<module>.<name>` — the code that makes / reads it (the test resolves every one)."
+    },
+    "where": {
+      "description": "Exactly one place. `in`: the name in the attempt's in/ folder (a template names it `in:<name>`). `specs`: the file name in docs/specs/<N>/ (defaults.SPECS_DIR; a template names it `docs/specs/{issue}/<name>`). `path_kind`: the repository path rule a template names `{path:<kind>}` (codes.TEMPLATE_PATH_KINDS). `changes`: what a work step changes without declaring outputs. `records`: patterns under the Issue's engine records folder (<records>/<owner>/<repo>/<N>/), with {step} {attempt} {k} {head} {name} {n} {id} placeholders.",
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["in"], "properties": {"in": {"$ref": "#/$defs/file"}}},
+        {"type": "object", "additionalProperties": false, "required": ["specs"], "properties": {"specs": {"$ref": "#/$defs/file"}}},
+        {"type": "object", "additionalProperties": false, "required": ["path_kind"], "properties": {"path_kind": {"enum": ["test-code", "safety-net"]}}},
+        {"type": "object", "additionalProperties": false, "required": ["changes"], "properties": {"changes": {"const": "work-without-outputs"}}},
+        {"type": "object", "additionalProperties": false, "required": ["records"], "properties": {
+          "records": {"type": "array", "minItems": 1, "uniqueItems": true,
+                      "items": {"type": "string", "pattern": "^[A-Za-z0-9_{}][A-Za-z0-9_.{}/-]*$"}}}}
+      ]
+    },
+    "made_by": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "steps": {"$ref": "#/$defs/steps", "description": "Step ids whose contract `writes` (template outputs) name it."},
+        "optional_for_roles": {"$ref": "#/$defs/roles", "description": "Roles whose every step may write it besides its outputs (defaults.OPTIONAL_OUTPUTS)."},
+        "instructed": {
+          "type": "object", "additionalProperties": false, "required": ["roles", "texts"],
+          "description": "No code table names the writer: an instruction text asks the role to write it.",
+          "properties": {
+            "roles": {"$ref": "#/$defs/roles"},
+            "texts": {"type": "array", "minItems": 1, "uniqueItems": true,
+                      "items": {"type": "string", "pattern": "^(frames|tasks|roles)/[a-z0-9/_-]+\\.md$"}}
+          }
+        },
+        "engine": {"$ref": "#/$defs/code"}
+      }
+    },
+    "read_by": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "steps": {"$ref": "#/$defs/steps", "description": "Step ids whose contract `reads` (template inputs) name it."},
+        "every_role": {"const": true, "description": "The driver gives it to every role step (defaults.ENGINE_INPUTS_EVERY_ROLE)."},
+        "roles": {"$ref": "#/$defs/roles", "description": "The driver gives it to every step of these roles (defaults.ROLE_ENGINE_INPUTS)."},
+        "leader": {
+          "type": "array", "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+          "description": "Leader situations whose session gets it by name (leader._in_file_names for in/ files, leader._docs for documents). A stopped step's own inputs reach the leader too (leader._docs) — not listed."
+        },
+        "runs": {"$ref": "#/$defs/steps", "description": "Run steps whose engine check reads it (runner.PATH_KINDS)."},
+        "engine": {"$ref": "#/$defs/code"}
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "where", "made_by", "read_by", "fingerprint"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"},
+        "kind": {
+          "enum": ["engine-input", "doc", "path-group", "change-set", "record"],
+          "description": "engine-input: an in/ file the engine writes per attempt. doc: a file in docs/specs/<N>/ (committed on the Issue branch). path-group: the files of one path rule kind a step changed. change-set: the files a work step without outputs changed. record: a file of the engine's records (never committed)."
+        },
+        "where": {"$ref": "#/$defs/where"},
+        "from_stage": {"type": "integer", "minimum": 2, "maximum": 4, "description": "The first engine stage a procedure may name it (codes.STAGE3_IN_FILES). Absent = every stage."},
+        "source": {"type": "object", "additionalProperties": false, "required": ["records"],
+                   "properties": {"records": {"$ref": "#/$defs/file"}},
+                   "description": "engine-input only: the records file its text is copied from."},
+        "schema": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "schemas/<name>.schema.json the engine validates it with."},
+        "control": {"const": true, "description": "A §7.6 control file (defaults.CONTROL_FILE_GLOBS): no role may write it."},
+        "made_by": {"$ref": "#/$defs/made_by"},
+        "read_by": {"$ref": "#/$defs/read_by"},
+        "fingerprint": {
+          "enum": ["text-sha256", "blob", "path-set", "file-sha256"],
+          "description": "How gxengine/artifacts.py fingerprints it: text-sha256 = the in/ file's text; blob = the git blob id at HEAD; path-set = the sorted (path, blob) list of the files; file-sha256 = the records file's bytes. Absent → artifacts.ABSENT."
+        },
+        "note": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

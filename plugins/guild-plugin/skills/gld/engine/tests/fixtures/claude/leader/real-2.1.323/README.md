@@ -34,3 +34,8 @@ passes the judge check, the real `result.structured_output` passes `check_answer
 refused what the engine refuses, and each recording replays through the fake claude into the
 recorded `LeaderResult`. The stage-2 `l-*` scenarios replay these streams (their own
 `structured_output` replaces the recorded one).
+
+1.2.0 R6a: the reason code `high-complexity` was renamed `step-too-large` — the `<name>.schema.json`
+files carry the new name in the `reason` enum (that one string edited in place, not re-recorded; no
+recorded answer used it); the same release added `simplify` after `real-defect` in that enum, in place
+alike. Everything else is the recording.

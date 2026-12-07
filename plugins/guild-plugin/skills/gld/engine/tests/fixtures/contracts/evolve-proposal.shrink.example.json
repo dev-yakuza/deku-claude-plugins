@@ -1,0 +1,32 @@
+{
+ "id": "shrink-pr-title",
+ "kind": "shrink",
+ "summary": "PR 제목 규칙을 '검사 pr-title 이 강제함' 한 줄로 줄인다",
+ "evidence": [
+  "rule:1234abcd5678ef90",
+  "gt:00aa11bb22cc33dd"
+ ],
+ "targets": [
+  {
+   "at": "CLAUDE.md:21-24",
+   "rule": "rule:1234abcd5678ef90"
+  }
+ ],
+ "shrink": {
+  "enforced_by": "commands.pr-title",
+  "green_command": "bash tools/check_pr_title.sh",
+  "replace_with": "PR 제목: 검사 pr-title 이 강제함"
+ },
+ "edits": [
+  {
+   "path": "CLAUDE.md",
+   "action": "edit",
+   "replace": [
+    {
+     "old": "- PR 제목은 `type: 설명` 으로 쓴다.\n- 스코프를 붙이지 않는다.\n- 끝에 `(#N)` 을 붙이지 않는다.\n- 이슈 연결은 본문 `Closes #N` 으로 한다.\n",
+     "new": "- PR 제목: 검사 pr-title 이 강제함\n"
+    }
+   ]
+  }
+ ]
+}

@@ -15,8 +15,8 @@ import unittest
 from unittest import mock
 
 from gxengine import (acparse, catalog as catalogmod, codes, defaults, github, gitops, ladder as laddermod,
-                      prbody as prbodymod, procedure as procmod, repoconfig, rules, runner as runnermod, schema,
-                      store)
+                      prbody as prbodymod, procedure as procmod, repoconfig, results as resultsmod, rules,
+                      roles, runner as runnermod, schema, store)
 from tests import c_world as W
 
 SPECS = W.SPECS
@@ -133,7 +133,8 @@ class FakeCatalog(Delegate):
         return steps
 
     def evaluate_requests(self, catalog, procedure, statuses, current, requests, *, roles_available, adds_used,
-                          added=(), start_steps=(), limit=defaults.CATALOG_ADDS_MAX):
+                          added=(), start_steps=(), limit=None):
+        limit = defaults.cap("catalog-adds") if limit is None else limit
         D = catalogmod.Decision
         out, put = [], []
         dev = self.developer_step(procedure, added)
@@ -316,11 +317,13 @@ class FakeLadder(Delegate):
     def raisable(self, step):
         return step.kind == "role" and not step.checks
 
-    def base_choice(self, step, stage, overrides):
+    def base_choice(self, step, stage, overrides, profile=None):
         o = (overrides or {}).get(step.id)
         if o:
             return {"model": o["model"], "effort": o["effort"], "layer": o["layer"]}
-        table = defaults.model_effort_table(stage)
+        if profile is not None:                                    # 1.2.0 R3: a repository profile — the real rule
+            return laddermod.base_choice(step, stage, overrides, profile)
+        table = roles.model_effort_table(stage)
         for k in ([f"{step.name}/review"] if step.is_review else [f"{step.name}/{step.id}"]) + [step.name]:
             if k in table:
                 return {"model": table[k][0], "effort": table[k][1], "layer": "plugin-default"}
@@ -355,14 +358,16 @@ class FakeLadder(Delegate):
 
 
 class FakeResults(W.FakeResults):
-    def result_schema(self, kind, stage, catalog_steps, outside_checks=()):
-        return schema.fill_enums(schema.load_schema(codes.result_schemas(stage)[kind]),
-                                 {"{catalog_steps}": list(catalog_steps), "{outside_checks}": list(outside_checks)})
+    def result_schema(self, kind, stage, catalog_steps, outside_checks=(), exceptions=False, notes=False):
+        """The real one (1.2.0 D2: it drops `exceptions` unless the disclosure switch is on; R5: `notes`)."""
+        return resultsmod.result_schema(kind, stage, catalog_steps, outside_checks, exceptions, notes=notes)
 
     def judge_role(self, procedure, step, brief, result, facts, quota_reset_at=None, stage=2, catalog_steps=(),
-                   owned=None, outside_checks=()):
+                   owned=None, outside_checks=(), exceptions=False, switches=(), notes=False):
         self.judged = getattr(self, "judged", []) + [{"step": step.id, "stage": stage,
-                                                      "catalog_steps": list(catalog_steps), "owned": owned}]
+                                                      "catalog_steps": list(catalog_steps), "owned": owned,
+                                                      "exceptions": exceptions, "switches": tuple(switches),
+                                                      "notes": notes}]
         return self._next(step.id)
 
     def owned_files(self, paths, procedure):
@@ -416,7 +421,7 @@ class FakeRunner(W.FakeRunner):
 
 class FakeSession(W.FakeSession):
     def run_session(self, inp, attempt_dir, base_env, claude_bin="claude", limits=None, version=None, budget_key=None,
-                    stage=2):
+                    stage=2, budget=None):
         n = len(self.calls)
         got = super().run_session(inp, attempt_dir, base_env, claude_bin=claude_bin, limits=limits, version=version,
                                   budget_key=budget_key)

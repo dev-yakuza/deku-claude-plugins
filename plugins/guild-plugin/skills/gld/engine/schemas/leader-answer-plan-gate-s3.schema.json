@@ -31,13 +31,14 @@
         "assumption-corrected",
         "comment-no-effect",
         "real-defect",
+        "simplify",
         "upstream-gap",
         "transient",
         "env-problem",
         "needs-human-decision",
         "already-decided",
         "acceptance-met",
-        "high-complexity",
+        "step-too-large",
         "repeated-failure",
         "other"
       ],
@@ -132,7 +133,8 @@
         "template",
         "adjust",
         "models",
-        "new_template_candidate"
+        "new_template_candidate",
+        "drop"
       ],
       "properties": {
         "template": {
@@ -217,6 +219,15 @@
         "new_template_candidate": {
           "type": "boolean",
           "description": "true = the template needed so much adjusting that it should become a template of its own (evolve input). The engine also sets it itself when adjust has two or more entries."
+        },
+        "drop": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "{droppable_steps}"
+            ]
+          },
+          "description": "1.2.0 L6 (features.stage-select only — otherwise not offered): optional steps of the chosen template you leave out (plan_gate.stage_select.templates[].droppable), each once; the engine skips them and puts one back when the change needs it. Empty = none."
         }
       },
       "description": "Set exactly when answer is plan."

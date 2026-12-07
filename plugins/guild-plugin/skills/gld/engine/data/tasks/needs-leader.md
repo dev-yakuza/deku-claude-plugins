@@ -24,11 +24,11 @@ The engine stopped the Issue because the procedure could not go on by itself, an
 | `analysis-gap` | the analysis (criteria, map, machine fields) is the cause; `rerun` `analyze` |
 | `transient` | the failure is a format slip or a one-off; one more try as is |
 | `repeated-failure` | the same failure came back after an attempt; not a retry again |
-| `high-complexity` | the step is too large for one session; it needs another plan |
+| `step-too-large` | the step is too large for one session; it needs another plan |
 | `env-problem` | the environment, the base or the infrastructure is the cause; a human |
 | `needs-human-decision` | scope, value, permission or information only a human holds |
 | `assumption-corrected` / `comment-no-effect` | new collaborator comment only |
-| `fits-template`, `already-decided`, `acceptance-met` | the plan gate and the done gate use these; not here |
+| `fits-template`, `already-decided`, `acceptance-met`, `simplify` | the plan gate and the done gate use these; not here |
 
 The engine allows at most five of these calls per Issue, and a `rerun` after a step ran out of its attempts (`on-fail-exceeded`) only once. A rerun that offers the stopped role the same task with the same information will end the same way: change something in `note`, or choose a different step, or escalate.
 
@@ -46,7 +46,7 @@ A role's result did not meet the format twice. Facts: the `stopped` section. `st
 
 ## Situation: session-limit
 
-The session hit its budget (the `stopped` section, `stopped.session`: the cap and the real cost) before it finished. The step is probably too big for one session or the role is wandering. `rerun` of the same step with the same scope is a waste. If the work can be cut — `note` tells the role what to do first and what to leave — `rerun` with that narrower instruction (`high-complexity`); if the plan itself is too big for the template, `replan`; otherwise `escalate`.
+The session hit its budget (the `stopped` section, `stopped.session`: the cap and the real cost) before it finished. The step is probably too big for one session or the role is wandering. `rerun` of the same step with the same scope is a waste. If the work can be cut — `note` tells the role what to do first and what to leave — `rerun` with that narrower instruction (`step-too-large`); if the plan itself is too big for the template, `replan`; otherwise `escalate`.
 
 ## Situation: on-fail-exceeded
 
@@ -54,11 +54,11 @@ A step failed more often than its `on_fail` allows (the `stopped` section: `stop
 - The same-tree re-run fails again and the base is green: the change is at fault. `rerun` the step that makes the code (usually `implement`) with the failure's cause in `note` (`real-defect`). This `rerun` is offered once per step and round (a review round, a human's rerun / replan or a `replan` opens a new one, and the step's `on_fail_count` counts from there); the answer list shows whether it is still there.
 - The failure traces to an earlier document — a test case that asserts the wrong thing, a skeleton that cannot work: `rerun` that earlier step (`upstream-gap`).
 - The failure shows the plan is wrong (the work does not fit what the analysis promised): `replan`.
-- The base is red, the failure is in the environment or a tool, or the same cause came back after the one rerun: `escalate` (`env-problem` or `repeated-failure`).
+- The base is red, the failure is in the environment or a tool, or the same cause came back after the one rerun: `escalate` (`env-problem` or `repeated-failure`).{{allowance:leader.not-reproduced}}
 
 ## Situation: soft-budget
 
-The Issue's cost passed the soft budget, between two steps. The `budget` section lists the cost per step, the remaining steps and `next_step`. Spending is not itself a defect: look at where it went. If the money went into steps that did their job and what remains is the normal tail, go on with `rerun` of `next_step` (it resumes the procedure from there; offered once, and the engine does not ask again afterwards). If it went into a loop of the same failure, or the remaining work is as large as what was spent, `replan` or `escalate` (`repeated-failure` / `high-complexity`). The absolute budget is not in your hands: the engine stops at it without asking.
+The Issue's cost passed the soft budget, between two steps. The `budget` section lists the cost per step, the remaining steps and `next_step`. Spending is not itself a defect: look at where it went. If the money went into steps that did their job and what remains is the normal tail, go on with `rerun` of `next_step` (it resumes the procedure from there; offered once, and the engine does not ask again afterwards). If it went into a loop of the same failure, or the remaining work is as large as what was spent, `replan` or `escalate` (`repeated-failure` / `step-too-large`). The absolute budget is not in your hands: the engine stops at it without asking.
 
 ## Situation: new-collaborator-comment
 

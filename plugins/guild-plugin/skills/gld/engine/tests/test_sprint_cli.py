@@ -295,15 +295,14 @@ class NoBypass(unittest.TestCase):
         for rel in ("templates/sprint-supervisor.sh", "commands/atoms/render_supervisor.py", "commands/atoms/spawn_supervisor.py"):
             self.assertFalse(os.path.exists(os.path.join(Documents.SKILL, rel)), rel)
 
-    def test_batch_is_refused(self):
+    def test_batch_is_gone(self):
+        """1.2.0 K2: batch (refused since the engine) is removed with the stage commands — an unknown command."""
         with open(os.path.join(Documents.SKILL, "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
         valid = next(l for l in text.split("\n") if l.startswith("- Valid commands:"))
         self.assertNotIn("`batch`", valid)
-        with open(os.path.join(Documents.SKILL, "commands/batch.md"), encoding="utf-8") as f:
-            batch = f.read()
-        self.assertIn("/gld sprint run", batch)
-        self.assertNotIn("claude -p", batch)
+        self.assertNotIn("commands/batch.md", text)
+        self.assertFalse(os.path.exists(os.path.join(Documents.SKILL, "commands/batch.md")))
 
 
 if __name__ == "__main__":

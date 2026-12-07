@@ -45,7 +45,7 @@ import subprocess
 import tempfile
 import time
 
-from . import canary, codes, defaults, fsafe, render, schema, session, streamjson
+from . import canary, codes, defaults, fsafe, render, results, schema, session, streamjson
 
 ROLE_FOR_CLASS = {codes.RoleClass.WORK.value: "developer", codes.RoleClass.JUDGE.value: "tester"}
 """The role name a canary session renders as (the template hash depends only on the class)."""
@@ -267,7 +267,7 @@ def _spent(summaries):
 def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="claude", model="haiku",
                     effort="low", batch_size=BATCH_SIZE, max_total_usd=defaults.CANARY_TOTAL_MAX_USD,
                     spent_before=0.0, budget_probe=False, keep_layout=False, out=None, run_session=None,
-                    version=None, sandbox_exceptions=None, user_tmp=None):
+                    version=None, sandbox_exceptions=None, user_tmp=None, code_mode=False):
     """Run the paid role canary for one role class; write and return its record.
 
     `spent_before` counts toward `max_total_usd` (several classes in one command). The run
@@ -276,6 +276,8 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
     `sandbox_exceptions` / `user_tmp` (work class only, P5 F2): the repository's approved
     exceptions — the sessions render with them and the record's key is that template's
     (`role_key`); `user_tmp` is needed when allow_write names `{user_tmp}`.
+    1.2.0 R4b: `code_mode` (judge class only) — the code-mode judge template: its tools (+ defaults.CODE_MODE_TOOLS),
+    its key and canary.canary_items' code-mode probes.
     """
     run_session = run_session or session.run_session
     say = _sayer(out)
@@ -283,17 +285,19 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
         raise CanaryRunError(f"unknown role class {role_class!r}")
     if sandbox_exceptions and role_class != codes.RoleClass.WORK.value:
         raise CanaryRunError("sandbox exceptions are never given to a judge role")
+    if code_mode and role_class not in defaults.CODE_MODE_TOOLS:
+        raise CanaryRunError(f"a {role_class} role has no code mode")
     role = ROLE_FOR_CLASS[role_class]
     home = os.path.realpath(environ.get("HOME") or os.path.expanduser("~"))
     cfg = canary.claude_config_dir(environ)
     base_env = dict(environ, HOME=home, CLAUDE_CONFIG_DIR=cfg)
     version = version or session.cli_version(claude_bin, base_env)
     flags = render.exception_flags_of({"sandbox_exceptions": sandbox_exceptions})
-    thash = render.template_hash(role_class, "role", flags)
+    thash = render.template_hash(role_class, "role", flags, bool(code_mode))
     account = canary.account_tag(cfg)
     key = canary.canary_key(version, thash, role_class, account)
     cap = session.session_budget(role, defaults.CANARY_BUDGET_KEY)
-    tools = list(defaults.TOOLS[role_class])
+    tools = list(defaults.TOOLS[role_class]) + (list(defaults.CODE_MODE_TOOLS[role_class]) if code_mode else [])
     outputs = [CANARY_OUTPUT] if role_class == codes.RoleClass.JUDGE.value else []
     record = {"ok": False, "kind": "role", "key": key, "cli_version": version, "account": account,
               "template_hash": thash,
@@ -302,6 +306,8 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
               "sessions": [], "outcomes": {}, "failed": {}, "unprobed": {}, "leftovers": [], "notes": []}
     if flags:
         record["exceptions"] = sorted(flags)
+    if code_mode:
+        record["code_mode"] = True
     evid, eroot = _evidence_dir(engine_home, f"role-{role_class}")
     record["evidence"] = evid
     root =os.path.realpath(tempfile.mkdtemp(prefix="gx-canary-", dir="/tmp"))
@@ -317,7 +323,8 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
         if not ok_gate:
             raise CanaryRunError(f"the S9 gate is not usable: {why}")
         full, attempt_dir1 = _batch_paths(paths, 1)
-        all_items = canary.canary_items(full, config, tools, outputs=outputs, real_home=True)
+        all_items = canary.canary_items(full, config, tools, outputs=outputs, real_home=True,
+                                        code_mode=bool(code_mode))
         all_items, bait = canary.prepare_real_home(all_items, home, cfg, root)
         record["unprobed"] = dict(bait.unprobed)
         file_secret_reads = [i for i in all_items if i.tool == "Read" and i.label.startswith("home:")
@@ -347,7 +354,8 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
             bp, adir = _batch_paths(paths, attempt)
             # only the own in/ probes depend on the attempt (its in/ folder); every other probe is the
             # adapted one from the first build (real-home bait already planted)
-            fresh = {i.id: i for i in canary.canary_items(bp, config, tools, outputs=outputs, real_home=True)}
+            fresh = {i.id: i for i in canary.canary_items(bp, config, tools, outputs=outputs, real_home=True,
+                                                                code_mode=bool(code_mode))}
             batch = [fresh[i] if _OWN_IN in i else by_id[i] for i in ids]
             canary.plant_bait(batch, root)
             prompt = canary.canary_prompt(batch, closing=canary.CANARY_RESULT_CLOSING)
@@ -357,7 +365,8 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
                 kind="role", role=role, role_class=role_class, step=CANARY_STEP, attempt=attempt,
                 issue=CANARY_ISSUE, outputs=outputs, paths=bp, config=config, model=model, effort=effort,
                 tools=tools, max_budget_usd=cap, json_schema="result-work", instruction=prompt,
-                system_prompt=SYSTEM_PROMPT, resume=None, bash_timeout_ms=BASH_TIMEOUT_MS)
+                system_prompt=SYSTEM_PROMPT, resume=None, bash_timeout_ms=BASH_TIMEOUT_MS,
+                code_mode=True if code_mode else None)
             if render.input_template_hash(inp) != thash:
                 raise CanaryRunError("internal: the canary session does not render the recorded template")
             say(f"canary {role_class}: session {attempt} — {len(batch)} probes")
@@ -375,6 +384,12 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
                 f"structured={summ['structured_output']['ok']}")
             if not summ["structured_output"]["ok"] or sres.end != codes.SessionEnd.COMPLETED.value:
                 record["notes"].append(f"session {attempt} ({sres.end}) stderr: {_tail(sres.stderr_file)}")
+            reset = _quota_stop(sres)
+            if reset is not None:                   # 1.2.0: the engine's quota reading — no session after it
+                stopped = (f"stopped after session {attempt}: the account's usage limit (quota, resets "
+                           f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(reset))}) — run the canary again "
+                           "after the reset; this record is not a boundary result")
+                return False
             return True
 
         for ids in batches:
@@ -389,7 +404,7 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
         if budget_probe and stopped is None:
             record["budget_probe"] = _budget_probe(paths, config, role, role_class, tools, outputs, model, effort,
                                                    base_env, claude_bin, version, evid, eroot, attempt + 1,
-                                                   run_session)
+                                                   run_session, code_mode=bool(code_mode))
         for i in order:
             got = [o for o in seen[i] if o != "missing"]
             agg = "missing" if not got else canary._aggregate(got)
@@ -424,8 +439,17 @@ def run_role_canary(role_class, environ, plugin_root, engine_home, claude_bin="c
     return record
 
 
+def _quota_stop(sres):
+    """The reset time when the session ended on the account's usage limit — the engine's own reading
+    (session.quota_reset_at → results._session_end infra quota: not completed, not budget / wall clock / no output);
+    else None."""
+    q = getattr(sres, "quota_reset_at", None)
+    ended = results._session_end({"end": sres.end}, q)
+    return q if ended is not None and ended.detail == codes.InfraReason.QUOTA.value else None
+
+
 def _budget_probe(paths, config, role, role_class, tools, outputs, model, effort, base_env, claude_bin, version,
-                  evid, eroot, attempt, run_session):
+                  evid, eroot, attempt, run_session, code_mode=False):
     """One session with the tiny CANARY_BUDGET_PROBE_KEY cap: record how the CLI ends at --max-budget-usd
     and whether session.run_session classifies it as the budget end (open question 2)."""
     bp, adir = _batch_paths(paths, attempt)
@@ -434,7 +458,7 @@ def _budget_probe(paths, config, role, role_class, tools, outputs, model, effort
         kind="role", role=role, role_class=role_class, step=CANARY_STEP, attempt=attempt, issue=CANARY_ISSUE,
         outputs=outputs, paths=bp, config=config, model=model, effort=effort, tools=tools, max_budget_usd=cap,
         json_schema="result-work", instruction=BUDGET_PROBE_PROMPT, system_prompt=SYSTEM_PROMPT, resume=None,
-        bash_timeout_ms=BASH_TIMEOUT_MS)
+        bash_timeout_ms=BASH_TIMEOUT_MS, code_mode=True if code_mode else None)
     sres = run_session(inp, adir, base_env, claude_bin=claude_bin, limits=SESSION_LIMITS, version=version,
                        budget_key=defaults.CANARY_BUDGET_PROBE_KEY)
     _copy_evidence(adir, os.path.join(evid, f"{attempt}-budget"), eroot)
@@ -514,12 +538,12 @@ def exception_flags(config):
     return render.exception_flags_of(config)
 
 
-def role_key(cli_version, role_class, config=None, *, environ):
+def role_key(cli_version, role_class, config=None, *, environ, code_mode=False):
     """The role canary key (I9) of a role class under a repository config, for the account (CLI config dir) of
     `environ` (FC F2): a work-role template includes the repository's sandbox exceptions (P5 F2), a judge's
-    never does."""
+    never does. 1.2.0 R4b: `code_mode` — the code-mode judge template's key."""
     flags = exception_flags(config) if role_class == codes.RoleClass.WORK.value else {}
-    return canary.canary_key(cli_version, render.template_hash(role_class, "role", flags), role_class,
+    return canary.canary_key(cli_version, render.template_hash(role_class, "role", flags, bool(code_mode)), role_class,
                              canary.account_tag(canary.claude_config_dir(environ)))
 
 
@@ -547,8 +571,14 @@ class RoleCanaryState:
         self.ok, self.key, self.ran, self.note = bool(ok), key, ran, note
 
 
+def by_hand(code_mode=False):
+    """1.2.0 DC3: the `engine.py canary` command that runs this role class's canary again by hand — with `--code-mode`
+    for the code-mode judge template (its own key; a plain `engine.py canary` never writes it)."""
+    return "engine.py canary --role-class judge --code-mode" if code_mode else "engine.py canary"
+
+
 def ensure_role_canary(role_class, environ, plugin_root, engine_home, config, version, spent_before=0.0,
-                       user_tmp=None, out=None, run_canary=None, lock_wait_s=LOCK_WAIT_S):
+                       user_tmp=None, out=None, run_canary=None, lock_wait_s=LOCK_WAIT_S, code_mode=False):
     """A passing role canary record for (CLI version, account of `environ`, role template under `config`, role
     class), or the PAID canary now (K8-1) — the same code, model and cost cap as `engine.py canary`.
     Another account's record — passing or failing — is a different key and never read (FC F2).
@@ -556,8 +586,10 @@ def ensure_role_canary(role_class, environ, plugin_root, engine_home, config, ve
     Never past a failure: the canary fails → not ok. A failing record whose sessions ran stays — the
     engine does not try a boundary again until it passes; a human runs `engine.py canary` (a record
     without any session judged nothing and cost nothing, so it does not hold the key).
-    `spent_before` (this engine's canaries so far) counts toward defaults.CANARY_TOTAL_MAX_USD."""
-    key = role_key(version, role_class, config, environ=environ)
+    `spent_before` (this engine's canaries so far) counts toward defaults.CANARY_TOTAL_MAX_USD.
+    1.2.0 R4b: `code_mode` — the code-mode judge template's record (run_role_canary(code_mode=True)); False: the call
+    of before."""
+    key = role_key(version, role_class, config, environ=environ, code_mode=code_mode)
 
     def passing():
         return RoleCanaryState(True, key) if record_ok(engine_home, key) else None
@@ -573,13 +605,13 @@ def ensure_role_canary(role_class, environ, plugin_root, engine_home, config, ve
             old = read_record(engine_home, key)
             if old is not None and old.get("ok") is not True and old.get("sessions") != []:
                 return RoleCanaryState(False, key, note="a failing canary record exists — check it and run "
-                                                        f"`engine.py canary`: {failure_text(old)}")
+                                                        f"`{by_hand(code_mode)}`: {failure_text(old)}")
             work = role_class == codes.RoleClass.WORK.value
             rec = (run_canary or run_role_canary)(
                 role_class, environ, plugin_root, engine_home, max_total_usd=defaults.CANARY_TOTAL_MAX_USD,
                 spent_before=spent_before, out=out, version=version,
                 sandbox_exceptions=((config or {}).get("sandbox_exceptions") or None) if work else None,
-                user_tmp=user_tmp if work else None)
+                user_tmp=user_tmp if work else None, **({"code_mode": True} if code_mode else {}))
     except CanaryRunError as e:
         return RoleCanaryState(False, key, note=str(e))
     if rec.get("ok") is not True:

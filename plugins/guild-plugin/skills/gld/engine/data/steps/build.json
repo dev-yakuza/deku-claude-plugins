@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "id": "build",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json"
+  ],
+  "kind": "run",
+  "judgment": 0,
+  "command": {
+    "named": "build"
+  },
+  "templates": {
+    "bug": {
+      "at": 10,
+      "from_stage": 3,
+      "on_fail": {
+        "back_to": "fix",
+        "max": 2
+      }
+    },
+    "feature": {
+      "at": 8,
+      "on_fail": {
+        "back_to": "implement",
+        "max": 2
+      }
+    },
+    "refactor": {
+      "at": 9,
+      "from_stage": 3,
+      "on_fail": {
+        "back_to": "transform",
+        "max": 2
+      }
+    },
+    "refactor-net": {
+      "at": 11,
+      "from_stage": 3,
+      "on_fail": {
+        "back_to": "transform",
+        "max": 2
+      }
+    }
+  }
+}

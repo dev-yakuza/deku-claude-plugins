@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "_about": "1.2.0 R8a: how a refactoring keeps behaviour (the shape of every data/methods/<kind>.json: see test.json).",
+  "applies_if": {"field": "type", "in": ["refactor"]},
+  "default": "safety-net-first",
+  "signals": {},
+  "methods": [
+    {"id": "safety-net-first", "why": "the default: tests that pin today's behaviour first, then the change in small steps that keep them green"},
+    {"id": "parallel-change", "when": {"any": [
+        {"field": "risk_kinds", "in": ["public-api-break", "data-migration"]},
+        {"field": "surfaces", "in": ["api", "data"]}
+      ]},
+     "why": "the change reaches an interface or a stored format other code or data depends on — the new form goes in beside the old one, callers move over, then the old one goes"}
+  ]
+}

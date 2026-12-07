@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "id": "data-review",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "dba",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/data-review.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:review.diff"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [],
+  "checks": [
+    "data-integrity"
+  ],
+  "on_fail": {
+    "back_to": "@developer",
+    "max": 2
+  },
+  "catalog": {
+    "at": 7,
+    "class": "diff-review",
+    "summary": "database engineer reviews schema, migration and data-handling changes for integrity, reversibility and data loss (also the data-migration gate)"
+  }
+}

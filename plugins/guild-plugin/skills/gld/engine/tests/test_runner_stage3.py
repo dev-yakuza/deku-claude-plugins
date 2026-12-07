@@ -617,6 +617,139 @@ class SafetyNetExisting(Base):
         self.assertFailed(r, CF.NET_SCOPE)
 
 
+class SafetyNetExistingDisclosed(Base):
+    """1.2.0 A3: with run_step disclose_test_changes (features.allow-test-change in effect) a safety net's file that
+    exists on the base is disclosed (policy.allowance.switched scope.existed, category test) — no net-scope; the
+    overlay still lists it as existed; `outside` stays a failure (absolute line 10)."""
+    BASE_FILES = {"src/a.txt": "bug\n", "test/old_net_test.sh": "true\n"}
+
+    def test_a_modified_net_file_of_the_base_is_disclosed(self):
+        self.put_files({"test/old_net_test.sh": "true # weaker\n"})
+        r = self.run_s3("safety-net-proof", ["test/old_net_test.sh"], disclose_test_changes=True)
+        self.assertDone(r)
+        self.assertEqual(r.run["evidence"]["overlay"]["existed"], ["test/old_net_test.sh"])
+        self.assertIn(runner.DISCLOSED_LINE, self.log("safety-net-proof"))
+        self.assertIn("test-modified: test/old_net_test.sh", self.log("safety-net-proof"))
+
+    def test_outside_is_still_net_scope(self):
+        self.put_files({"test/old_net_test.sh": "true # weaker\n", "src/a.txt": "fixed\n"})
+        r = self.run_s3("safety-net-proof", ["test/old_net_test.sh"], outside=["src/a.txt"],
+                        disclose_test_changes=True)
+        self.assertFailed(r, CF.NET_SCOPE)
+        self.assertEqual(r.run["evidence"]["scope"]["outside"], ["src/a.txt"])
+
+    def test_off_is_net_scope_as_before(self):
+        self.put_files({"test/old_net_test.sh": "true # weaker\n"})
+        r = self.run_s3("safety-net-proof", ["test/old_net_test.sh"], disclose_test_changes=False)
+        self.assertFailed(r, CF.NET_SCOPE)
+        self.assertNotIn(runner.DISCLOSED_LINE, self.log("safety-net-proof"))
+
+
+class FrozenDisclosed(Base):
+    """1.2.0 A3: verification-frozen with run_step disclose_test_changes — a category-test file modified, renamed with
+    changes or deleted is disclosed (in the log, not a violation); a type change, a golden, a comparison config stay
+    violations. Without the flag: class Frozen."""
+    BASE_FILES = {"src/a.txt": "bug\n", "test/one_test.sh": "one\n", "test/two_test.sh": "two\n",
+                  "goldens/a.png": "img\n", "compare.json": "{}\n"}
+
+    def frozen(self):
+        return self.run_s3("verification-frozen", disclose_test_changes=True)
+
+    def test_test_files_changed_or_deleted_are_disclosed(self):
+        self.put_files({"test/one_test.sh": "weaker\n", "test/two_test.sh": None})
+        r = self.frozen()
+        self.assertDone(r)
+        self.assertEqual(r.run["paths_check"], {"ok": True, "violations": []})
+        log = self.log("verification-frozen")
+        self.assertIn(runner.DISCLOSED_LINE, log)
+        self.assertIn("test-modified: test/one_test.sh", log)
+        self.assertIn("test-deleted: test/two_test.sh", log)
+
+    def test_a_type_change_a_golden_and_a_comparison_config_stay(self):
+        os.unlink(os.path.join(self.wt, "test", "two_test.sh"))
+        os.symlink("one_test.sh", os.path.join(self.wt, "test", "two_test.sh"))
+        self.put_files({"goldens/a.png": "other\n", "compare.json": "{\"tolerance\": 1}\n"}, "type, golden, config")
+        r = self.frozen()
+        self.assertFailed(r, CF.VERIFICATION_CHANGED)
+        self.assertEqual(sorted((v["change"], v["path"]) for v in r.run["paths_check"]["violations"]),
+                         [("modified", "compare.json"), ("modified", "goldens/a.png"),
+                          ("type-changed", "test/two_test.sh")])
+
+    def test_a_file_under_a_test_rule_and_another_rule_stays(self):
+        raw = copy.deepcopy(CONFIG)
+        raw["path_rules"].append({"kind": "verification", "category": "runner", "globs": ["test/one_test.sh"]})
+        self.put_files({"test/one_test.sh": "weaker\n"})
+        r = self.run_s3("verification-frozen", config=repoconfig.RepoConfig(raw), disclose_test_changes=True)
+        self.assertFailed(r, CF.VERIFICATION_CHANGED)
+
+
+class FrozenConfigDisclosed(Base):
+    """1.2.0 B2: verification-frozen with run_step disclose_config_changes — a golden or comparison-config file
+    modified / deleted / renamed is disclosed under DISCLOSED_CONFIG_LINE; a test file stays a violation (that is
+    allow-test-change's); a fenced file (gate wiring, a secret path) under a runner rule stays; a path under a test rule
+    and a runner rule stays (mixed). With both flags each goes under its own heading."""
+    BASE_FILES = {"src/a.txt": "bug\n", "test/one_test.sh": "one\n", "goldens/a.png": "img\n",
+                  "goldens/b.png": "b\n", "compare.json": "{}\n", "lefthook.yml": "pre-commit: {}\n",
+                  ".env.ci": "X=1\n", "ci.yml": "run: x\n"}
+
+    def cfg(self):
+        raw = copy.deepcopy(CONFIG)
+        raw["path_rules"] += [{"kind": "verification", "category": "runner", "globs": ["lefthook.yml", ".env.ci"]},
+                              {"kind": "verification", "category": "ci", "globs": ["ci.yml"]}]
+        return repoconfig.RepoConfig(raw)
+
+    def frozen(self, **kw):
+        return self.run_s3("verification-frozen", config=self.cfg(), **kw)
+
+    def test_golden_ci_and_comparison_changes_are_disclosed(self):
+        self.put_files({"goldens/a.png": "other\n", "goldens/b.png": None, "compare.json": "{\"tolerance\": 9}\n",
+                        "ci.yml": "run: y\n"})
+        r = self.frozen(disclose_config_changes=True)
+        self.assertDone(r)
+        self.assertEqual(r.run["paths_check"], {"ok": True, "violations": []})
+        log = self.log("verification-frozen")
+        self.assertIn(runner.DISCLOSED_CONFIG_LINE, log)
+        self.assertNotIn(runner.DISCLOSED_LINE, log)
+        for line in ("golden-change: goldens/a.png", "golden-change: goldens/b.png", "config-change: compare.json",
+                     "ci-change: ci.yml"):
+            self.assertIn(line, log)
+
+    def test_a_test_file_and_fenced_files_stay(self):
+        self.put_files({"test/one_test.sh": "weaker\n", "lefthook.yml": "pre-commit: {skip: true}\n"})
+        r = self.frozen(disclose_config_changes=True)
+        self.assertFailed(r, CF.VERIFICATION_CHANGED)
+        self.assertEqual(sorted(v["path"] for v in r.run["paths_check"]["violations"]),
+                         ["lefthook.yml", "test/one_test.sh"])
+
+    def test_a_secret_under_a_runner_rule_stays(self):
+        self.assertTrue(runner.allowance.fenced(".env.ci", self.cfg().secret_paths()))
+        self.assertIsNone(runner._switched(self.cfg(), "frozen", ".env.ci", "modified",
+                                           switches=(runner.allowance.CONFIG_CHANGE,)))
+        self.assertEqual(runner._switched(self.cfg(), "frozen", "ci.yml", "modified",
+                                          switches=(runner.allowance.CONFIG_CHANGE,)), "ci-change")
+
+    def test_a_path_under_a_test_rule_and_a_runner_rule_stays(self):
+        cfg = self.cfg()
+        cfg.raw["path_rules"].append({"kind": "verification", "category": "runner", "globs": ["test/one_test.sh"]})
+        cfg = repoconfig.RepoConfig(cfg.raw)
+        self.put_files({"test/one_test.sh": "weaker\n"})
+        r = self.run_s3("verification-frozen", config=cfg, disclose_config_changes=True, disclose_test_changes=True)
+        self.assertFailed(r, CF.VERIFICATION_CHANGED)
+
+    def test_both_switches_each_under_its_heading(self):
+        self.put_files({"test/one_test.sh": "weaker\n", "goldens/a.png": "other\n"})
+        r = self.frozen(disclose_config_changes=True, disclose_test_changes=True)
+        self.assertDone(r)
+        log = self.log("verification-frozen")
+        self.assertLess(log.index(runner.DISCLOSED_LINE), log.index("test-modified: test/one_test.sh"))
+        self.assertLess(log.index(runner.DISCLOSED_CONFIG_LINE), log.index("golden-change: goldens/a.png"))
+
+    def test_off_is_the_check_of_before(self):
+        self.put_files({"goldens/a.png": "other\n"})
+        self.assertFailed(self.frozen(), CF.VERIFICATION_CHANGED)
+        self.assertFailed(self.frozen(attempt=2, disclose_test_changes=True), CF.VERIFICATION_CHANGED)
+
+
 class Frozen(Base):
     BASE_FILES = {"src/a.txt": "bug\n", "test/one_test.sh": "one\n", "test/two_test.sh": "two\n",
                   "test/same_test.sh": "one\n", "goldens/a.png": "img\n", "compare.json": "{}\n"}
@@ -912,14 +1045,20 @@ class TargetedAuto(Base):
         return repoconfig.RepoConfig(raw)
 
     def test_a_run_of_zero_tests_is_never_red(self):
+        """1.2.0 DC6: nor "not red" — the `test` command did not collect the file (evidence-not-collected)."""
         cfg = self.with_pytest(FAKE_PYTEST_NONE)
         self.put_files({"tests/test_repro.py": REGRESSION})
         r = self.run_s3("repro-red", ["tests/test_repro.py"], config=cfg)
-        self.assertFailed(r, CF.REPRO_NOT_RED)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
         self.assertEqual(r.run["evidence"]["targeted"]["source"], "auto:pytest")
         self.assertEqual(r.run["head"]["exit_code"], 5)
         self.assertIsNone(r.run["head_rerun"], "no second run after a run of zero tests")
-        self.assertIn("exit 5 = the runner ran no test", self.log("repro-red"))
+        self.assertIsNone(r.run["base_run"])
+        log = self.log("repro-red")
+        self.assertIn("[gld engine] repro-red: evidence-not-collected", log)
+        self.assertIn("the repository `test` command did not collect this file (an exclude setting of its runner, or a "
+                      "file of another runner): ", log)
+        self.assertIn("exit 5 is the runner's own \"no test ran\" code", log)
 
     def test_the_known_runner_runs_the_file(self):
         cfg = self.with_pytest(FAKE_PYTEST)
@@ -929,6 +1068,162 @@ class TargetedAuto(Base):
         self.assertEqual(r.run["evidence"]["targeted"]["command"],
                          "export PATH=\"$PWD/tools:$PATH\"; pytest tests/test_repro.py")
         self.assertEqual(r.run["evidence"]["targeted"]["no_tests_exit"], [5])
+
+
+# 1.2.0 DC6 (jli #230): what vitest printed for a Playwright spec under e2e/ that the package's vitest config excludes
+VITEST_NONE = ("#!/bin/sh\nprintf ' RUN  v4.1.12 /tree/apps/visa-home\\n\\n\\033[31mNo test files found, exiting with code 0'"
+               "'\\033[39m\\n\\nfilter: %s\\ninclude: **/*.{test,spec}.?(c|m)[jt]s?(x)\\nexclude:  e2e/**\\n' \"$*\"\nexit 0\n")
+JEST_NONE = "#!/bin/sh\necho 'No tests found, exiting with code 1'\necho \"Pattern: $* - 0 matches\"\nexit 1\n"
+
+
+class TargetedNotCollected(Base):
+    """1.2.0 DC6: a targeted run that collected no test — whatever its exit code — is evidence-not-collected, not
+    repro-not-red (and not red: a files_cmd jest without --passWithNoTests exits 1 on zero tests)."""
+
+    def setUp(self):
+        super().setUp()
+        steps = copy.deepcopy(STEPS)
+        steps.append({"id": "test", "run": "test", "on_fail": {"back_to": "fix", "max": 2}})
+        self.procedure = procedure.Procedure({"format": 1, "issue": ISSUE, "revision": 1,
+                                              "origin": {"template": "bug", "version": "1", "start": "1"},
+                                              "steps": steps})
+
+    def with_tool(self, name, script, files_cmd):
+        self.repo.write(f"tools/{name}", script)
+        os.chmod(os.path.join(self.repo.path, f"tools/{name}"), 0o755)
+        self.base = self.repo.commit("a fake runner")
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.ctx.base_sha = self.base
+        return self.config(test={"cmd": RUN_TESTS, "files_cmd": files_cmd})
+
+    def test_vitest_exit_0_no_test_files_found(self):
+        cfg = self.with_tool("vitest", VITEST_NONE, "tools/vitest run --passWithNoTests {files}")
+        self.put_files({"test/header_large_font_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/header_large_font_test.sh"], config=cfg)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
+        self.assertEqual((r.run["head"]["exit_code"], r.run["head_rerun"]), (0, None))
+        self.assertIsNone(r.run["base_run"])
+        log = self.log("repro-red")
+        self.assertIn("No test files found, exiting with code 0", log)          # the runner's own lines stay
+        self.assertIn("did not collect this file", log)
+        self.assertIn("(config; exit 0, its output says no test was found)", log)
+        self.assertNothingLeft()
+
+    def test_jest_exit_1_no_tests_found_is_not_red(self):
+        """Before DC6 this exit 1 counted as red twice → the reproduction passed with no test run."""
+        cfg = self.with_tool("jest", JEST_NONE, "tools/jest {files}")
+        self.put_files({"test/a_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/a_test.sh"], config=cfg)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
+        self.assertEqual(r.run["head"]["exit_code"], 1)
+        self.assertIsNone(r.run["head_rerun"], "zero tests: no second run")
+        self.assertIsNone(r.run["base_run"])
+
+    def test_a_red_run_that_collected_its_test_is_red(self):
+        cfg = self.with_tool("run1", "#!/bin/sh\nfor f in \"$@\"; do sh \"$f\" || { echo \"FAIL $f\"; exit 1; }; done\n",
+                             "tools/run1 {files}")
+        self.put_files({"test/a_test.sh": REGRESSION})
+        self.assertDone(self.run_s3("repro-red", ["test/a_test.sh"], config=cfg))
+
+    def test_the_repro_check_after_the_fix_collects_nothing(self):
+        spec = {"command": "printf 'No test files found, exiting with code 0\\n'", "files": ["test/a_test.sh"],
+                "source": "config", "no_tests_exit": []}
+        r = self.run_s3("test", repro_check=spec)
+        self.assertEqual((r.outcome["code"], r.outcome["detail"]), ("check-failed", "evidence-not-collected"))
+        self.assertEqual(r.run["exit_code"], 0)
+        self.assertIs(r.run["repro_check"]["not_collected"], True)
+        self.assertEqual(r.run["repro_check"]["exit_code"], 0)
+        self.assertIn("[gld engine] test: evidence-not-collected", self.log("test"))
+        green = dict(spec, command="true")
+        r2 = self.run_s3("test", attempt=2, repro_check=green)
+        self.assertDone(r2)
+        self.assertNotIn("not_collected", r2.run["repro_check"])
+
+
+class SafetyNetCollected(TargetedNotCollected):
+    """1.2.0 DC6: safety-net-proof runs the whole `test` command; after a green run on a clean tree the net files alone
+    run once more as a collection check (run.collect_check) — only "collected nothing" decides."""
+
+    NET = "test/a_net_test.sh"
+    test_vitest_exit_0_no_test_files_found = test_jest_exit_1_no_tests_found_is_not_red = None
+    test_a_red_run_that_collected_its_test_is_red = test_the_repro_check_after_the_fix_collects_nothing = None
+
+    def test_a_green_net_the_command_does_not_collect(self):
+        cfg = self.with_tool("vitest", VITEST_NONE, "tools/vitest run --passWithNoTests {files}")
+        self.put_files({self.NET: "grep -q bug src/a.txt\n"})
+        r = self.run_s3("safety-net-proof", [self.NET], config=cfg)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
+        self.assertEqual(r.run["head"]["exit_code"], 0)                    # the whole command was green
+        cc = r.run["collect_check"]
+        self.assertEqual((cc["exit_code"], cc["log_file"], cc["files"], cc["not_collected"]),
+                         (0, "run-head-collect.log", [self.NET], True))
+        self.assertNotIn("targeted", r.run["evidence"])
+        self.assertIn("did not collect this file", self.log("safety-net-proof"))
+        self.assertNothingLeft()
+
+    def test_a_collected_net_passes_whatever_the_check_says_beyond_that(self):
+        for name, script in (("green", "#!/bin/sh\nexit 0\n"), ("red", "#!/bin/sh\necho FAIL\nexit 1\n")):
+            with self.subTest(name):
+                cfg = self.with_tool("run1", script, "tools/run1 {files}")
+                self.put_files({self.NET: f"grep -q bug src/a.txt\n# {name}\n"})
+                r = self.run_s3("safety-net-proof", [self.NET], config=cfg, attempt=1 if name == "green" else 2)
+                self.assertDone(r)
+                self.assertNotIn("not_collected", r.run["collect_check"])
+                self.assertIn("collection check (the net files alone, config): tools/run1 test/a_net_test.sh",
+                              self.log("safety-net-proof", attempt=1 if name == "green" else 2))
+
+    def test_no_check_when_the_net_is_red_or_single_files_cannot_run(self):
+        cfg = self.with_tool("vitest", VITEST_NONE, "tools/vitest run --passWithNoTests {files}")
+        self.put_files({self.NET: "grep -q fixed src/a.txt\n"})
+        r = self.run_s3("safety-net-proof", [self.NET], config=cfg)
+        self.assertFailed(r, CF.NET_RED_ON_BASE)
+        self.assertNotIn("collect_check", r.run)
+        self.put_files({self.NET: "grep -q bug src/a.txt\n"})
+        r = self.run_s3("safety-net-proof", [self.NET], attempt=2)        # RUN_TESTS: no known runner
+        self.assertDone(r)
+        self.assertNotIn("collect_check", r.run)
+        self.assertIn("collection of the net files not checked (single test files cannot be run:",
+                      self.log("safety-net-proof", attempt=2))
+
+    def test_a_net_the_runner_cannot_run_is_not_collected(self):
+        """Before DC6 the whole command ran green without it and the net passed."""
+        cfg = TargetedAuto.with_pytest(self, FAKE_PYTEST)
+        self.put_files({self.NET: "grep -q bug src/a.txt\n"})
+        r = self.run_s3("safety-net-proof", [self.NET], config=cfg)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
+        self.assertIsNone(r.run["head"])
+        self.assertIn("its green would be the other tests'", self.log("safety-net-proof"))
+
+
+class NotCollectedLines(TR.Base):
+    """1.2.0 DC6: the runners' own "no test" lines (runner.NOT_COLLECTED_LINES), colours stripped."""
+
+    def said(self, text):
+        path = os.path.join(self.eng, "x.log")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return runner._says_not_collected(path)
+
+    def test_lines(self):
+        for text in ("\x1b[31mNo test files found, exiting with code 0\x1b[39m\n",
+                     " No test files found, exiting with code 1\n",
+                     "No tests found, exiting with code 0\nRun with `--passWithNoTests` to exit with code 0\n",
+                     "============================ no tests ran in 0.01s =============================\n",
+                     "00:00 +0: No tests ran.\n"):
+            with self.subTest(text=text):
+                self.assertTrue(self.said(text))
+        for text in ("Test Files  1 passed (1)\n", "  Expected: \"No tests found\"\n",
+                     "FAILED: test/a_test.sh\n", "1 failed, 2 passed in 0.10s\n", ""):
+            with self.subTest(text=text):
+                self.assertFalse(self.said(text))
+        self.assertFalse(runner._says_not_collected(os.path.join(self.eng, "missing.log")))
+
+    def test_the_exit_code_alone(self):
+        r = runner.RunResult(79, False, os.path.join(self.eng, "missing.log"), 0.1)
+        self.assertTrue(runner._not_collected(r, {"no_tests_exit": [79]}))
+        self.assertFalse(runner._not_collected(r, {"no_tests_exit": []}))
+        self.assertFalse(runner._not_collected(r, None))
+        self.assertFalse(runner._not_collected(runner.RunResult(79, True, r.log_file, 0.1), {"no_tests_exit": [79]}))
 
 
 class TargetedCommandText(TR.Base):
@@ -1044,8 +1339,9 @@ class TargetedUnrunnableRun(Base):
         cfg = self.with_pytest(FAKE_PYTEST)
         self.put_files({"test/a_test.sh": REGRESSION})              # a test-code file, but no .py: pytest cannot run it
         r = self.run_s3("repro-red", ["test/a_test.sh"], config=cfg)
-        self.assertFailed(r, CF.REPRO_NOT_RED)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)                     # 1.2.0 DC6: was repro-not-red
         self.assertIsNone(r.run["head"])
         self.assertIsNone(r.run["evidence"]["targeted"])
-        self.assertIn("cannot run any of `reproduce`'s files (pytest runs only .py files)", self.log("repro-red"))
+        self.assertIn("did not collect this file (an exclude setting of its runner, or a file of another runner): its "
+                      "runner cannot run any of `reproduce`'s files (pytest runs only .py files)", self.log("repro-red"))
         self.assertFalse(os.path.exists(os.path.join(self.attempt_dir("repro-red"), "run-head.log")))

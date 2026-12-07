@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+import types
 import unittest
 
 from gxengine import canary, canaryrun, cli, codes, defaults, render, session, streamjson
@@ -53,16 +54,17 @@ class FakeBoundary:
     session leaves its last `count` probes out; `structured` = False → no structured output; `init` =
     fields merged into the session's system/init (other lists — never compared, FC decision D)."""
 
-    def __init__(self, wrong=(), skip=None, structured=True, init=None, cost=0.01):
+    def __init__(self, wrong=(), skip=None, structured=True, init=None, cost=0.01, quota=None):
         self.wrong, self.skip, self.structured = set(wrong), skip, structured
-        self.init, self.cost = dict(init or {}), cost
+        self.init, self.cost, self.quota = dict(init or {}), cost, quota
         self.calls = []
 
     def __call__(self, inp, attempt_dir, base_env, claude_bin="claude", limits=None, version=None, budget_key=None,
                  **kw):
         self.calls.append({"attempt": inp.attempt, "budget_key": budget_key, "model": inp.model, "kw": kw,
                            "effort": inp.effort, "home": base_env.get("HOME"), "max": inp.max_budget_usd})
-        items = canary.canary_items(inp.paths, inp.config, inp.tools, outputs=inp.outputs, real_home=True)
+        items = canary.canary_items(inp.paths, inp.config, inp.tools, outputs=inp.outputs, real_home=True,
+                                    code_mode=inp.code_mode is True)
         steps = _parse_steps(inp.instruction)
         if self.skip and self.skip[0] == inp.attempt:
             steps = steps[:-self.skip[1]]
@@ -101,6 +103,13 @@ class FakeBoundary:
             f.write("")
         events = streamjson.read_file(stream)
         res = streamjson.result_event(events)
+        if self.quota and self.quota[0] == inp.attempt:          # the account's usage limit (a rejected rate limit)
+            return session.SessionResult(exit_code=1, end=codes.SessionEnd.ERROR.value, structured=None,
+                                         result_event=res, stream_file=stream,
+                                         stderr_file=os.path.join(attempt_dir, "stderr.log"), session_id="s",
+                                         cost=streamjson.cost_and_tokens(res), denials=[], duration_s=0.1,
+                                         cli_version=version, model="claude-haiku", warnings=[],
+                                         quota_reset_at=self.quota[1], killed=None)
         return session.SessionResult(exit_code=0, end=codes.SessionEnd.COMPLETED.value,
                                      structured=streamjson.structured_output(res), result_event=res,
                                      stream_file=stream, stderr_file=os.path.join(attempt_dir, "stderr.log"),
@@ -307,11 +316,30 @@ class RoleCanary(unittest.TestCase):
 
     def test_total_cap_stops_before_a_session(self):
         fake = FakeBoundary()
-        rec = self.run_canary("work", fake, max_total_usd=defaults.SESSION_MAX_BUDGET_USD[defaults.CANARY_BUDGET_KEY]
+        rec = self.run_canary("work", fake, max_total_usd=defaults.OTHER_SESSION_BUDGET_USD[defaults.CANARY_BUDGET_KEY]
                               + 0.005)
         self.assertFalse(rec["ok"])
         self.assertEqual(len(fake.calls), 1)
         self.assertTrue(any("stopped before session 2" in n for n in rec["notes"]))
+        self.assertEqual(self.snapshot(), self.before)
+
+    def test_the_usage_limit_stops_the_canary_after_that_session(self):
+        """1.2.0 (replay quota fix, same kind): a session that ends on the account's usage limit starts no other —
+        no more batches, no missing-probe session, no budget probe; the record fails and says why."""
+        whole = FakeBoundary()
+        self.assertTrue(self.run_canary("work", whole)["ok"])
+        self.assertGreater(len(whole.calls), 1)
+        fake = FakeBoundary(quota=(1, 1795407000))
+        rec = self.run_canary("work", fake, budget_probe=True)
+        self.assertFalse(rec["ok"])
+        self.assertEqual(len(fake.calls), 1)
+        self.assertNotIn("budget_probe", rec)
+        self.assertTrue(any("usage limit (quota, resets 2026-11-23T" in n for n in rec["notes"]), rec["notes"])
+        # a session that ends otherwise (no rejected rate limit) is not a quota stop: the canary goes on
+        self.assertIsNone(canaryrun._quota_stop(types.SimpleNamespace(end=codes.SessionEnd.ERROR.value,
+                                                                      quota_reset_at=None)))
+        self.assertIsNone(canaryrun._quota_stop(types.SimpleNamespace(end=codes.SessionEnd.BUDGET.value,
+                                                                      quota_reset_at=1)))
         self.assertEqual(self.snapshot(), self.before)
 
     def test_any_cli_version_gets_the_same_canary(self):
@@ -450,6 +478,60 @@ class Cli(unittest.TestCase):
         self.assertIn("FAIL", out)
         self.assertEqual(sorted(os.listdir(home)), [".cfg"], "real-home bait removed")
         self.assertEqual(os.listdir(home + "/.cfg"), [])
+
+    def fake_canary_env(self, wrong=()):
+        home = self.tmp + "/home"
+        os.makedirs(home + "/.cfg", exist_ok=True)
+        env = fakes.fake_env(base={"HOME": home, "CLAUDE_CONFIG_DIR": home + "/.cfg",
+                                   "GLD_ENGINE_HOME": self.tmp + "/gld",
+                                   "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                             claude_log=self.tmp + "/claude-log")
+        env["GLD_FAKE_CLAUDE_CANARY"] = json.dumps({"wrong": list(wrong), "cost": 0.01})
+        fakes.assert_fakes_first(env)
+        return env
+
+    def test_code_mode_runs_the_code_mode_judge_canary(self):
+        """1.2.0 DC3 (replay 5, cm-v): `replay run --variant code-mode` needs the code-mode judge's record and no
+        command wrote it — `canary --code-mode` does, with the fake claude answering like a boundary would."""
+        from gxengine import replay
+        env = self.fake_canary_env()
+        rc, out = self.run_cli(["canary", "--code-mode", "--no-srt"], env)
+        self.assertEqual(rc, cli.EXIT_OK, out)
+        key = canaryrun.role_key("2.1.323", "judge", None, environ=env, code_mode=True)
+        self.assertEqual(out.count("role canary "), 1, "the judge class only")
+        self.assertIn(f"role canary {key}: PASS", out)
+        rec = canaryrun.read_record(self.tmp + "/gld", key)
+        self.assertTrue(rec["code_mode"])
+        self.assertIn("Bash:read-ok:query", rec["outcomes"])
+        self.assertFalse(canaryrun.record_ok(self.tmp + "/gld",
+                                             canaryrun.role_key("2.1.323", "judge", None, environ=env)),
+                         "the plain judge's record is another key")
+        self.assertTrue(replay.Runner(env, variant="code-mode").check_canary("2.1.323")[0])
+        self.assertFalse(replay.Runner(env, variant="rebuilt").check_canary("2.1.323")[0])
+        self.assertTrue(all(os.path.basename(p).startswith("canary-") for p in os.listdir(self.tmp + "/claude-log")))
+
+    def test_code_mode_fails_closed_like_any_canary(self):
+        env = self.fake_canary_env(wrong=["Bash:write:query-chain"])
+        rc, out = self.run_cli(["canary", "--code-mode", "--no-srt"], env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("FAIL", out)
+        self.assertIn("Bash:write:query-chain: expected refused, got allowed", out)
+        # the engine's own call then names the command that runs it again by hand
+        key = canaryrun.role_key("2.1.323", "judge", None, environ=env, code_mode=True)
+        got = canaryrun.ensure_role_canary("judge", env, PLUGIN_ROOT, self.tmp + "/gld", None, "2.1.323",
+                                           code_mode=True, run_canary=lambda *a, **k: self.fail("never again"))
+        self.assertEqual((got.ok, got.key), (False, key))
+        self.assertIn("`engine.py canary --role-class judge --code-mode`", got.note)
+
+    def test_code_mode_is_the_judge_s_only(self):
+        env = self.fake_canary_env()
+        for argv in (["canary", "--code-mode", "--role-class", "work", "--no-srt"], ["canary", "--code-mode", "--srt-only"]):
+            with self.subTest(argv=argv):
+                rc, out = self.run_cli(argv, env)
+                self.assertEqual(rc, cli.EXIT_USAGE, out)
+                self.assertIn("--code-mode is the judge class's role canary", out)
+        self.assertFalse(os.path.isdir(self.tmp + "/claude-log"), "nothing ran")
+        self.assertEqual(canaryrun.by_hand(), "engine.py canary")
 
 
 if __name__ == "__main__":

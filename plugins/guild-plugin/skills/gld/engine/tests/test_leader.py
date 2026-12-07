@@ -307,9 +307,9 @@ def _cell(situation, cond):
     elif cond == "unattended-marker":
         kw.update(mode="unattended", decision_marker=True)
     elif cond == "plan-rerun-used":
-        state["counters"] = {"plan_rerun": defaults.PLAN_GATE_RERUN_MAX}
+        state["counters"] = {"plan_rerun": defaults.cap("plan-gate-rerun")}
     elif cond == "done-rerun-used":
-        state["counters"] = {"done_rerun": defaults.DONE_GATE_RERUN_MAX}
+        state["counters"] = {"done_rerun": defaults.cap("done-gate-rerun")}
     elif cond == "on-fail-rerun-used":
         state["steps"][6]["on_fail_extra"] = 1
     elif cond == "soft-rerun-used":
@@ -915,7 +915,7 @@ class Call(unittest.TestCase):
         self.assertEqual(res.answer, "rerun")
         self.assertNotIn("plan", w.call_schema()["properties"]["answer"]["enum"])
         self.assertEqual(res.input["allowed"]["narrowed"], [{"reason": "type-not-feature", "removed": ["plan"]}])
-        w.state["counters"] = {"plan_rerun": defaults.PLAN_GATE_RERUN_MAX}
+        w.state["counters"] = {"plan_rerun": defaults.cap("plan-gate-rerun")}
         res = leader.call(w.request(SR.PLAN_GATE.value, "check", "plan", scenarios=["l-plan-gate-close.json"]))
         self.assertEqual(res.answer, "close-as-decided")
         self.assertEqual(w.call_schema()["properties"]["answer"]["enum"], ["close-as-decided", "escalate"])
@@ -1081,7 +1081,7 @@ class Call(unittest.TestCase):
         res = leader.call(w.request(SR.DONE_GATE.value, "check", "done",
                                     scenarios=["l-done-gate-rerun-implement.json"]))
         self.assertEqual((res.answer, res.step), ("rerun", "implement"))
-        w.state["counters"] = {"done_rerun": defaults.DONE_GATE_RERUN_MAX}
+        w.state["counters"] = {"done_rerun": defaults.cap("done-gate-rerun")}
         res = leader.call(w.request(SR.DONE_GATE.value, "check", "done",
                                     scenarios=["l-done-gate-rerun-implement.json"] * 2))
         self.assertEqual(res.failed["detail"], F.ANSWER_SCHEMA.value)

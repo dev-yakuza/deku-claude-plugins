@@ -12,7 +12,7 @@ import os
 import sys
 import unittest
 
-from gxengine import codes, defaults, render
+from gxengine import codes, defaults, render, roles
 from gxengine import schema as S
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -61,7 +61,23 @@ class SchemaFiles(unittest.TestCase):
                 # 1.1.0 E4
                 "epic-state", "epic-log-line",
                 # 1.1.0 E5 (integration-review is an enum template)
-                "leader-answer-integration"}
+                "leader-answer-integration",
+                # 1.2.0 S2
+                "step-contract",
+                # 1.2.0 S3
+                "artifacts",
+                # 1.2.0 D1
+                "disclosure",
+                # 1.2.0 M7
+                "fitness",
+                # 1.2.0 M10a
+                "evalset-case", "evalset-result",
+                # 1.2.0 E3
+                "evolve-proposal",
+                # 1.2.0 R1
+                "role-profile",
+                # 1.2.0 R5
+                "work-notes"}
 
     def test_every_schema_present_and_keyword_checked(self):
         self.assertEqual(set(S.schema_names()), self.EXPECTED)
@@ -276,7 +292,7 @@ class EnumSync(unittest.TestCase):
         log = S.load_schema("log-line")["properties"]
         self.assertEqual(set(log["event"]["enum"]), set(codes.LogEvent.values()))
         self.assertEqual(set(log["trigger"]["enum"]), set(codes.Trigger.values()))
-        self.assertEqual(set(log["reason"]["enum"]), set(codes.LeaderReason.values()))
+        self.assertEqual(set(log["reason"]["enum"]), set(codes.RECORD_LEADER_REASONS))
 
     def test_step_kinds_checks_ops(self):
         d = S.load_schema("procedure")["$defs"]
@@ -309,6 +325,8 @@ class EnumSync(unittest.TestCase):
             self.assertEqual(p["irreversible"]["items"]["properties"]["code"]["enum"], codes.IrreversibleCode.values())
         w = S.load_schema("result-work-s3")["properties"]
         self.assertEqual(w["golden_reasons"]["items"]["properties"]["reason"]["enum"], codes.GoldenReason.values())
+        from gxengine.policy import disclosure                                   # 1.2.0 D2
+        self.assertEqual(w["exceptions"]["items"]["properties"]["kind"]["enum"], list(disclosure.DECLARABLE))
 
     def test_facts_enums(self):
         f = S.load_schema("facts")["properties"]
@@ -339,8 +357,8 @@ class EnumSync(unittest.TestCase):
         self.assertEqual(set(enum_at(S.load_schema("state"), "properties", "mode")), set(codes.RunMode.values()))
         self.assertEqual(set(enum_at(S.load_schema("brief"), "properties", "role_class")) - {None},
                          set(codes.RoleClass.values()))
-        self.assertEqual(codes.role_class("developer"), "work")
-        self.assertEqual(codes.role_class("auditor"), "judge")
+        self.assertEqual(roles.role_class("developer"), "work")
+        self.assertEqual(roles.role_class("auditor"), "judge")
 
     # --- stage 2 (V1) ---------------------------------------------------------------
 
@@ -357,13 +375,18 @@ class EnumSync(unittest.TestCase):
 
     def test_leader_reason_everywhere(self):
         want = set(codes.LeaderReason.values())
-        self.assertEqual(len(want), 14, "scope D20")
+        self.assertEqual(len(want), 15, "scope D20; 1.2.0 R6a + simplify")
         for name in LEADER_ANSWER_NAMES + S3_LEADER_ANSWER_NAMES:
             self.assertEqual(set(S.load_schema(name)["properties"]["reason"]["enum"]), want, name)
-        self.assertEqual(set(S.load_schema("state")["$defs"]["leader_reason"]["enum"]), want)
-        self.assertEqual(set(S.load_schema("leader-input")["$defs"]["leader_reason"]["enum"]), want)
-        old = {"real-defect", "high-complexity", "repeated-failure", "other"}
+        record = set(codes.RECORD_LEADER_REASONS)                           # 1.2.0 R6a: + the old names
+        self.assertEqual(record, want | set(codes.LEADER_REASON_ALIASES))
+        self.assertEqual(set(S.load_schema("state")["$defs"]["leader_reason"]["enum"]), record)
+        self.assertEqual(set(S.load_schema("leader-input")["$defs"]["leader_reason"]["enum"]), record)
+        old = {"real-defect", "repeated-failure", "other"}
         self.assertTrue(old <= want, "the P2-0 draft codes stay valid (old log lines, resume --reason)")
+        self.assertEqual(codes.leader_reason("high-complexity"), "step-too-large")      # an old record reads so
+        self.assertTrue(set(codes.LEADER_REASON_ALIASES.values()) <= want)
+        self.assertFalse(set(codes.LEADER_REASON_ALIASES) & want, "an old name is no answer any more")
 
     def test_answers_and_situations(self):
         answers = set(codes.LeaderAnswer.values())
@@ -557,14 +580,14 @@ class Stage2Tables(unittest.TestCase):
 
     def test_stage2_defaults(self):
         self.assertGreaterEqual(defaults.ENGINE_STAGE, 2, "flipped to 2 by the stage-2 merge (D21, Q6)")
-        self.assertEqual(defaults.MODEL_EFFORT["leader"], ("opus", "high"))                 # D10, §7.9
-        self.assertEqual(defaults.SESSION_MAX_BUDGET_USD["leader"], 6.0)                    # D10 provisional
-        self.assertEqual(codes.role_class("leader"), "judge")                               # D10: judge boundary
-        self.assertEqual((defaults.PLAN_GATE_RERUN_MAX, defaults.DONE_GATE_RERUN_MAX), (2, 2))  # D3, D7
+        self.assertEqual(roles.model_effort_table(2)["leader"], ("opus", "high"))           # D10, §7.9
+        self.assertEqual(roles.session_budget_table(2)["leader"], 6.0)                      # D10 provisional
+        self.assertEqual(roles.role_class("leader"), "judge")                               # D10: judge boundary
+        self.assertEqual((defaults.cap("plan-gate-rerun"), defaults.cap("done-gate-rerun")), (2, 2))  # D3, D7
         self.assertEqual(defaults.leader_format_retries("plan-gate"), 2)                    # D12
         self.assertEqual(defaults.leader_format_retries("done-gate"), 1)
         self.assertEqual(defaults.leader_format_retries("blocked"), 1)
-        self.assertEqual(defaults.LEADER_CALLS_MAX, 5)                                      # D14
+        self.assertEqual(defaults.cap("leader-calls"), 5)                                   # D14
         self.assertTrue(defaults.PLAN_DECISION_MARKER.startswith(defaults.MARKER_PREFIX))
         self.assertTrue(defaults.CLOSED_AS_DECIDED_MARKER.startswith(defaults.MARKER_PREFIX))
         self.assertEqual(codes.STAGE2_OPS, codes.STAGE1_OPS)
@@ -581,7 +604,8 @@ class Stage3Tables(unittest.TestCase):
                          [["create-pr"], ["create-pr"], ["create-followups", "create-pr"]])
         self.assertIs(codes.allowed_answers_table(3), codes.STAGE3_ALLOWED_ANSWERS)
         self.assertEqual(codes.leader_situations(2), codes.LEADER_SITUATIONS)
-        self.assertEqual(codes.leader_situations(3) - codes.LEADER_SITUATIONS, {"step-add-limit", "step-removal-request", "pr-review"})
+        self.assertEqual(codes.leader_situations(3) - codes.LEADER_SITUATIONS,
+                         {"step-add-limit", "step-removal-request", "pr-review", "limit-reached"})          # + 1.2.0 L2
         self.assertIs(codes.leader_answer_schemas(2), codes.LEADER_ANSWER_SCHEMAS)
         self.assertIs(codes.leader_answer_schemas(3), codes.STAGE3_LEADER_ANSWER_SCHEMAS)
         self.assertEqual(codes.result_schemas(2), {"work": "result-work", "review": "result-review"})
@@ -590,7 +614,7 @@ class Stage3Tables(unittest.TestCase):
         with self.assertRaises(ValueError):
             codes.leader_answer_schemas(1)
         for fn in (codes.stage_ops, codes.leader_situations, codes.result_schemas, codes.leader_answer_schemas,
-                   defaults.model_effort_table, defaults.session_budget_table):
+                   roles.model_effort_table, roles.session_budget_table):
             for bad in (0, True, "3", None):
                 with self.subTest(fn=fn.__name__, bad=bad), self.assertRaises(ValueError):
                     fn(bad)
@@ -604,7 +628,7 @@ class Stage3Tables(unittest.TestCase):
         self.assertNotIn("close-as-decided", codes.STAGE2_ALLOWED_ANSWERS["blocked"])
         self.assertEqual(set(t) - set(codes.STAGE2_ALLOWED_ANSWERS),
                          {"step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced",
-                          "issue-closed"})
+                          "issue-closed", "limit-reached"})                                     # + 1.2.0 L2
         self.assertNotIn("replan", t["done-gate"])                                            # E34
         self.assertEqual([s for s, r in t.items() if "skip" in r], ["step-removal-request"])   # E13
         self.assertEqual([s for s, r in t.items() if "approve" in r], ["done-gate"], "§6.3")
@@ -673,24 +697,26 @@ class Stage3Tables(unittest.TestCase):
         self.assertEqual(set(defaults.IRREVERSIBLE_LEVEL_ORDER), set(codes.IrreversibleLevel.values()))
 
     def test_stage3_defaults(self):
-        self.assertEqual((defaults.CATALOG_ADDS_MAX, defaults.FOLLOWUPS_MAX, defaults.FOLLOWUP_CANDIDATES_MAX, defaults.DEFER_MAX),
+        self.assertEqual((defaults.cap("catalog-adds"), defaults.cap("followups"), defaults.FOLLOWUP_CANDIDATES_MAX, defaults.cap("defer")),
                          (3, 5, 30, 1))
         self.assertEqual(defaults.REPRO_RED_RUNS, 2)                          # review-q0 D10
         self.assertIs(defaults.FOLLOWUPS_DRY_RUN_DEFAULT, False)              # A4: the default really creates
         self.assertTrue(defaults.FOLLOWUP_MARKER.startswith(defaults.MARKER_PREFIX))
-        self.assertEqual(set(defaults.FOLLOWUP_TYPE_LABELS) - {defaults.DEFERRED_REQUIREMENT_KIND}, set(codes.DiscoveryKind.values()))
+        self.assertEqual(set(defaults.FOLLOWUP_TYPE_LABELS) - {defaults.DEFERRED_REQUIREMENT_KIND, defaults.REVIEW_FINDING_KIND,
+                                                               defaults.LIMIT_SPLIT_KIND},
+                         set(codes.DiscoveryKind.values()))
         self.assertTrue(set(defaults.ALLOWED_MODELS) < set(defaults.MODEL_LADDER))
         self.assertTrue(set(defaults.ALLOWED_EFFORTS) < set(defaults.EFFORT_LADDER))
 
     def test_stage3_role_defaults(self):
         """E17 — and stages 1–2 still refuse the conditional specialists."""
         new = {"product-owner", "security", "dba", "i18n", "performance", "infra"}
-        b2, b3 = defaults.session_budget_table(2), defaults.session_budget_table(3)
-        self.assertIs(b2, defaults.SESSION_MAX_BUDGET_USD)
+        b2, b3 = roles.session_budget_table(2), roles.session_budget_table(3)
+        self.assertEqual(b2, roles.session_budget_table(1))
         self.assertFalse(new & set(b2))
         self.assertEqual({r: b3[r] for r in new}, {r: 8.0 for r in new})
-        m2, m3 = defaults.model_effort_table(2), defaults.model_effort_table(3)
-        self.assertIs(m2, defaults.MODEL_EFFORT)
+        m2, m3 = roles.model_effort_table(2), roles.model_effort_table(3)
+        self.assertEqual(m2, roles.model_effort_table(1))
         for k, v in m2.items():
             self.assertEqual(m3[k], v, k)
         for k, (model, effort) in m3.items():
@@ -817,9 +843,10 @@ class Stage4Tables(unittest.TestCase):
         self.assertIs(codes.leader_answer_schemas(4), codes.STAGE3_LEADER_ANSWER_SCHEMAS)
         self.assertIs(codes.result_schemas(4), codes.STAGE3_RESULT_SCHEMAS)
         self.assertEqual(codes.stage_ops(4), codes.STAGE3_OPS)
-        self.assertEqual(len(codes.StopReason.values()), 36,
+        self.assertEqual(len(codes.StopReason.values()), 37,
                          "no new stop reason but readiness E4's not-reproduced, readiness T1's three, 1.0.4's "
-                         "issue-closed (D4) and 1.1.0 E4's four epic stops; init-mismatch removed (FC decision D)")
+                         "issue-closed (D4), 1.1.0 E4's four epic stops and 1.2.0 L2's limit-reached; init-mismatch "
+                         "removed (FC decision D)")
         self.assertNotIn("init-mismatch", codes.StopReason.values())
         t1 = ("unsupported-epic", "open-closing-pr", "done-unconfirmed")
         for reason in t1:              # T1: start refusals of stage >= 4 — never a leader situation, never answered
@@ -986,12 +1013,16 @@ class SchemaShapes(unittest.TestCase):
     def test_stage3_results_extend_the_stage2_ones(self):
         work, review = S.load_schema("result-work-s3"), S.load_schema("result-review-s3")
         for key, val in work["properties"].items():
-            if key != "golden_reasons":       # E33: work roles only
+            if key not in ("golden_reasons", "exceptions"):       # E33, 1.2.0 D2: work roles only
                 self.assertEqual(review["properties"][key], val, key)
-        self.assertEqual(set(work["properties"]) - set(review["properties"]), {"golden_reasons"})
+        self.assertEqual(set(work["properties"]) - set(review["properties"]), {"golden_reasons", "exceptions"})
         for s3, s2 in ((work, "result-work"), (review, "result-review")):
             old = S.load_schema(s2)
-            self.assertEqual(set(s3["required"]), set(s3["properties"]))
+            # 1.2.0 D2: `exceptions` is the one optional property (features.disclosure; results.result_schema drops it
+            # when the switch is off). 1.2.0 R5: and `notes` (features.work-notes), work and review alike
+            self.assertEqual(set(s3["properties"]) - set(s3["required"]),
+                             {"exceptions", "notes"} if s3 is work else {"notes"})
+            self.assertLessEqual(set(s3["required"]), set(s3["properties"]))
             self.assertEqual(S.schema_tokens(s3), set(codes.RESULT_SCHEMA_TOKENS))
             for key, val in old["properties"].items():
                 if key != "requests":
@@ -1261,6 +1292,7 @@ LAYERS = {
     # L2 boundary and the outside world
     "render": 2, "gitops": 2, "outbound": 2, "github": 2, "canary": 2, "instructions": 2,
     "sprinttracker": 2,                                                         # stage 4 (V1)
+    "codequery": 2,                                                             # 1.2.0 R4a: gldq (read-only queries)
     # L3 step mechanics
     "statemachine": 3, "facts": 3, "session": 3, "runner": 3, "results": 3, "rules": 3, "budget": 3, "prbody": 3,
     "leader": 3,
@@ -1270,6 +1302,7 @@ LAYERS = {
     "digest": 3,                                                                # 1.2.0 EV2
     "reviewreuse": 3,                                                           # 1.1.0 cost lever 1
     "ghfacts": 3,                                                               # 1.1.11 in:github-facts.md
+    "worknotes": 3,                                                             # 1.2.0 R5: work notes
     # L4 orchestration
     "lifecycle": 4, "driver": 4, "cli": 4, "canaryrun": 4,
     "sprint": 4, "basecheck": 4, "initconfig": 4,                               # stage 4 (V1)
@@ -1281,11 +1314,29 @@ LAYERS = {
     "memberrun": 4,                                                             # 1.1.0 E3
     "epic": 4,                                                                  # 1.1.0 E4
     "epicinteg": 4,                                                             # 1.1.0 E5
+    "measure": 4,                                                               # 1.2.0 M1: engine.py metrics
+    "replay": 4,                                                                # 1.2.0 M2: engine.py replay
+    "evalset": 4,                                                               # 1.2.0 M10a: engine.py evalset
+    "evalgh": 4,                                                                # 1.2.0 M10b: the evaluation run's fake GitHub
+    "evalrun": 4,                                                               # 1.2.0 M10b: engine.py evalset run
+    "sprintfacts": 4,                                                           # 1.2.0 M9: engine.py sprint facts
+    "evolvesig": 4,                                                             # 1.2.0 E1: engine.py evolve signals
+    "evolverules": 4,                                                           # 1.2.0 E2: engine.py evolve rules
+    "evolvepr": 4,                                                              # 1.2.0 E5: engine.py evolve worktree|commit|pr
+    "stagesim": 4,                                                              # 1.2.0 L4: engine.py stages simulate
+    "replay_variants": 3,       # 1.2.0 M2: the named variants; D4: L3 by its imports (instructions, policy.disclosure)
+    "artifacts": 1,                                                             # 1.2.0 S3: the artifact registry
+    "roles": 1,                                                                 # 1.2.0 R1: the role profiles
+    "policy": 1,                # 1.2.0 S5: the package gxengine/policy/ (codes, defaults, globs only — PolicyLayer)
+    "complexity": 1,                                                            # 1.2.0 M6: the numbers of a diff (pure)
+    "contracts": 2,             # 1.2.0 D3: the step contracts the engine reads (asks catalog's positions)
+    "steps": 3,                 # 1.2.0 D3: the package gxengine/steps/ — checker modules, loaded by contracts only
 }
 SAME_LAYER = {
     ("defaults", "codes"), ("globs", "codes"), ("globs", "defaults"),
     ("store", "paths"),
     ("procedure", "catalog"),                                                   # stage 3 (V1)
+    ("procedure", "roles"), ("catalog", "roles"), ("ladder", "roles"),           # 1.2.0 R2: a role's class, model
     ("outbound", "gitops"), ("github", "outbound"), ("canary", "render"),
     ("results", "facts"), ("results", "statemachine"), ("rules", "statemachine"), ("prbody", "facts"),
     ("leader", "session"), ("leader", "facts"), ("leader", "statemachine"),     # stage 2 (V1)
@@ -1312,16 +1363,86 @@ SAME_LAYER = {
     ("epic", "memberrun"), ("epic", "lifecycle"), ("driver", "epic"), ("cli", "epic"),   # 1.1.0 E4 (no driver in epic)
     ("epicinteg", "canaryrun"), ("driver", "epicinteg"),                        # 1.1.0 E5: the judge canary record
     ("sprint", "epic"),                                                         # 1.1.0 E6: sprint check's epic note
+    ("cli", "measure"),                                                         # 1.2.0 M1: engine.py metrics
+    ("cli", "sprintfacts"), ("sprintfacts", "measure"),                         # 1.2.0 M9: the gh budget (M5's)
+    ("sprintfacts", "memberrun"),                                               # and local_facts (the dep rule)
+    ("cli", "evalset"), ("evalset", "replay"),                                  # 1.2.0 M10a: engine.py evalset; the
+                                                                                # M2 comparer (replay.compare_session)
+    ("evalset", "measure"),                                                     # 1.2.0 M10a: propose reads the records
+                                                                                # with measure.scan
+    ("cli", "evalrun"), ("evalrun", "evalset"), ("evalrun", "evalgh"),         # 1.2.0 M10b: engine.py evalset run;
+    ("evalrun", "replay"), ("evalrun", "measure"),                              # the cases / results, the fake GitHub,
+                                                                                # the git and record readers, the facts
+    ("cli", "evolvesig"), ("evolvesig", "measure"),                             # 1.2.0 E1: engine.py evolve signals;
+                                                                                # the stops, PR quality and gh budget (M5)
+    ("cli", "evolverules"),                                                     # 1.2.0 E2: engine.py evolve rules
+    ("cli", "evolvepr"), ("evolvepr", "evolvesig"), ("evolvepr", "basecheck"),  # 1.2.0 E5: the PR path; the proposal
+                                                                                # check, consumed.jsonl; the green record
+    ("cli", "stagesim"), ("stagesim", "measure"),                               # 1.2.0 L4: engine.py stages simulate
+    ("cli", "replay"), ("replay", "canaryrun"),                                 # 1.2.0 M2: engine.py replay; the judge
+                                                                                # canary record (as triage)
+}
+
+# 1.2.0 S1: the second table — the target layer of every module (design target-design §1.1). Report only: nothing
+# here decides an import; tests/test_architecture_baseline.py counts the imports this table calls wrong (upward, or
+# same-layer inside core / policy / steps) and fails only when that count grows. A module §1.1 does not name is marked
+# "(S1)": its layer is this table's reading. A new module gets a row here as well as in LAYERS.
+TARGET_LAYERS = {
+    # base
+    "codes": "base", "defaults": "base", "schema": "base", "fsafe": "base", "globs": "base", "jsontext": "base",
+    "features": "base",
+    # infra
+    "paths": "infra", "store": "infra", "gitops": "infra", "github": "infra", "outbound": "infra", "render": "infra",
+    "session": "infra", "streamjson": "infra", "canary": "infra", "repoconfig": "infra",
+    "acparse": "infra", "catalog": "infra", "ladder": "infra", "sprintdag": "infra", "issuerefs": "infra",  # (S1)
+    "roles": "infra",                                            # 1.2.0 R1: the role profiles (read, as repoconfig)
+    "codequery": "infra",                                        # 1.2.0 R4a: gldq, read-only git queries
+    "epicgraph": "infra", "sprinttracker": "infra", "ghfacts": "infra", "history": "infra",                # (S1)
+    # core
+    "statemachine": "core", "procedure": "core", "lifecycle": "core", "budget": "core", "reviewreuse": "core",
+    "facts": "core",                                                                                       # (S1)
+    "artifacts": "core",                                         # 1.2.0 S3: the artifact registry (target-design §1)
+    "contracts": "core",                                         # 1.2.0 D3: core/contracts.py of target-design §1
+    # policy
+    "testchange": "policy", "rules": "policy",
+    "policy": "policy",                                          # 1.2.0 S5: the package gxengine/policy/
+    "complexity": "policy",                                      # 1.2.0 M6: shared by measure and (D5) disclosure
+    # steps
+    "runner": "steps", "leader": "steps",
+    "results": "steps", "mutation": "steps", "instructions": "steps", "prbody": "steps",                   # (S1)
+    "steps": "steps",                                            # 1.2.0 D3: the package gxengine/steps/
+    "worknotes": "steps",                                        # 1.2.0 R5: work notes (checked, given on)
+    # apps
+    "cli": "apps", "sprint": "apps", "epic": "apps", "epicinteg": "apps", "memberrun": "apps", "triage": "apps",
+    "initconfig": "apps", "initharness": "apps", "canaryrun": "apps", "rollback": "apps", "retention": "apps",
+    "channel": "apps", "basecheck": "apps", "digest": "apps", "incidents": "apps",
+    "driver": "apps", "measure": "apps",                         # (S1) driver: apps until its loop moves to core
+    "replay": "apps", "replay_variants": "apps",                 # 1.2.0 M2: the R0 tool and its variants
+    "evalset": "apps",                                           # 1.2.0 M10a: the evaluation set
+    "evalgh": "apps",                                            # 1.2.0 M10b: the evaluation run's fake GitHub
+    "evalrun": "apps",                                           # 1.2.0 M10b: the evaluation set runner
+    "sprintfacts": "apps",                                       # 1.2.0 M9: engine.py sprint facts (read only)
+    "evolvesig": "apps",                                         # 1.2.0 E1: engine.py evolve signals (read only)
+    "evolverules": "apps",                                       # 1.2.0 E2: engine.py evolve rules (read only)
+    "evolvepr": "apps",                                          # 1.2.0 E5: engine.py evolve worktree|commit|pr
+    "stagesim": "apps",                                          # 1.2.0 L4: engine.py stages simulate (read only)
 }
 
 
 def internal_imports(path):
+    """(gxengine modules, other top-level modules) a source file imports. 1.2.0 D1: in a file of a package
+    (gxengine/policy/), `from . import x` / `from .x import y` is the package itself (a sibling module), not the
+    top-level gxengine module x."""
     with open(path, encoding="utf-8") as f:
         tree = ast.parse(f.read())
+    here = os.path.dirname(os.path.abspath(path))
+    package = os.path.basename(here) if os.path.dirname(here) == os.path.abspath(PKG) else None
     out, ext = set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            if node.level >= 1:
+            if node.level == 1 and package:
+                out.add(package)
+            elif node.level >= 1:
                 if node.module:
                     out.add(node.module.split(".")[0])
                 else:
@@ -1341,14 +1462,32 @@ def internal_imports(path):
     return out, ext
 
 
+def package_files(mod):
+    """The source files of a gxengine module: <mod>.py, or every .py of the package <mod>/ (1.2.0 S5: policy)."""
+    d = os.path.join(PKG, mod)
+    if os.path.isdir(d):
+        return [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".py")]
+    return [os.path.join(PKG, mod + ".py")]
+
+
+def engine_modules():
+    """Every gxengine module: the top-level files and the packages (a folder with __init__.py)."""
+    return {f[:-3] for f in os.listdir(PKG) if f.endswith(".py") and f != "__init__.py"} | \
+        {f for f in os.listdir(PKG) if os.path.isfile(os.path.join(PKG, f, "__init__.py"))}
+
+
 class ModuleBoundaries(unittest.TestCase):
     def test_every_module_has_a_layer(self):
-        mods = {f[:-3] for f in os.listdir(PKG) if f.endswith(".py") and f != "__init__.py"}
-        self.assertEqual(mods, set(LAYERS), "add new modules to LAYERS here and to the README map")
+        self.assertEqual(engine_modules(), set(LAYERS), "add new modules to LAYERS here and to the README map")
+
+    def test_every_module_has_a_target_layer(self):
+        """1.2.0 S1: the second table names every module once, with one of the six target layers."""
+        self.assertEqual(set(TARGET_LAYERS), set(LAYERS), "add new modules to TARGET_LAYERS too")
+        self.assertEqual(set(TARGET_LAYERS.values()) - {"base", "infra", "core", "policy", "steps", "apps"}, set())
 
     def test_dependency_direction(self):
         for mod, layer in LAYERS.items():
-            deps, _ = internal_imports(os.path.join(PKG, mod + ".py"))
+            deps = set().union(*(internal_imports(f)[0] for f in package_files(mod))) - {mod}
             for dep in deps:
                 with self.subTest(mod=mod, dep=dep):
                     self.assertIn(dep, LAYERS, f"{mod} imports unknown gxengine module {dep}")
@@ -1373,7 +1512,7 @@ class ModuleBoundaries(unittest.TestCase):
             self.assertFalse({"driver", "cli"} & deps, mod)
 
     def test_standard_library_only(self):
-        files = [os.path.join(PKG, f) for f in os.listdir(PKG) if f.endswith(".py")]
+        files = [os.path.join(PKG, "__init__.py")] + [f for mod in LAYERS for f in package_files(mod)]
         for sub in ("scripts", "tools", os.path.join("tests", "helpers"), os.path.join("tests", "fakes", "bin")):
             d = os.path.join(ENGINE, sub)
             files += [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".py") or "bin" in sub]
@@ -1388,6 +1527,57 @@ class ModuleBoundaries(unittest.TestCase):
         for mod in LAYERS:
             with self.subTest(mod=mod):
                 importlib.import_module(f"gxengine.{mod}")
+
+
+class PolicyLayer(unittest.TestCase):
+    """1.2.0 S5: the `policy` layer of target-design §1 / §4 — gxengine/policy/ is the shared rules. It imports base /
+    infra / core modules only (§4.2: "core's types and infra"), never a step module or the driver; no base / infra /
+    core module imports it (R2: the core asks policy through a port, never by import)."""
+
+    BELOW = ("base", "infra", "core")
+
+    def test_policy_imports_only_lower_layers(self):
+        ok = {m for m, layer in TARGET_LAYERS.items() if layer in self.BELOW}
+        for f in package_files("policy"):
+            deps, ext = internal_imports(f)
+            with self.subTest(file=os.path.relpath(f, PKG)):
+                self.assertEqual(deps - ok - {"policy"}, set(),
+                                 "a policy module imports base / infra / core only (and its sibling policy modules)")
+                self.assertFalse(ext - set(sys.stdlib_module_names) - {"gxengine"}, ext)
+
+    def test_lower_layers_do_not_import_policy(self):
+        for mod, layer in TARGET_LAYERS.items():
+            if layer in self.BELOW and mod != "policy":
+                deps = set().union(*(internal_imports(f)[0] for f in package_files(mod)))
+                with self.subTest(mod=mod):
+                    self.assertNotIn("policy", deps)
+
+    def test_policy_modules_import(self):
+        import importlib
+        for f in package_files("policy"):
+            name = os.path.basename(f)[:-3]
+            if name != "__init__":
+                importlib.import_module(f"gxengine.policy.{name}")
+
+    def test_policy_names_no_step(self):
+        """target-design §6 R4: core / policy code holds no step name. The S1 counter (tests/helpers/architecture)
+        reads gxengine/*.py only, so it is run here on the package. One site is known: paths.PathClass.issue_test
+        repeats runner's 1.1.6 rule "a test-code rule matches" — a path rule kind the counter counts because
+        templates name `{path:test-code}`. It may only go down."""
+        from tests.helpers import architecture as A
+        cl = A._Classifier()
+        hits = []
+        for f in package_files("policy"):
+            with open(f, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            v = A._SpecialCases(cl)
+            v.visit(tree)
+            sets, every = A._local_name_sets(cl, tree)
+            w = A._SameKind(cl, every)
+            w.visit(tree)
+            hits += [(os.path.basename(f), h[1], h[2]) for h in v.hits + w.hits]
+        self.assertLessEqual(len(hits), 1, hits)
+        self.assertTrue(all(h == ("paths.py", "issue_test", "test-code") for h in hits), hits)
 
 
 if __name__ == "__main__":

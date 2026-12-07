@@ -1,0 +1,33 @@
+{
+ "id": "drop-one-case-rule",
+ "kind": "delete",
+ "summary": "#1480 한 건에서 나온 규칙 사본을 지운다",
+ "evidence": [
+  "rule:aa01bb02cc03dd04"
+ ],
+ "targets": [
+  {
+   "at": "docs/standards/conventions.md:32",
+   "rule": "rule:aa01bb02cc03dd04"
+  }
+ ],
+ "delete_reason": {
+  "basis": "single-evidence",
+  "detail": "#1480 한 건의 교정이 규칙으로 굳었다",
+  "refs": [
+   "#1480"
+  ]
+ },
+ "edits": [
+  {
+   "path": "docs/standards/conventions.md",
+   "action": "edit",
+   "replace": [
+    {
+     "old": "- 크래시 보고값을 바꾸면 security 를 부른다 (#1480)\n",
+     "new": ""
+    }
+   ]
+  }
+ ]
+}

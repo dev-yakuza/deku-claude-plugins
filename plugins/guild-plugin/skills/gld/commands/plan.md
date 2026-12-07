@@ -107,7 +107,7 @@ Create issues in **dependency order** (temp-file body per `_bash_rules.md`; each
 
 - **dry-run** (no `--create`): present the proposed set + *"확정하려면 `--create`로 다시 실행하세요."* Return `OK: proposed N issues (dry-run)`.
 - **created**: report the created issues (#s, titles, order) + the next command:
-  - **file mode** → *"`/gld batch <issues>`로 일괄 개발하거나, 순서대로 `/gld dev <첫 이슈>`부터 시작하세요."*
+  - **file mode** → *"`/gld sprint run <이슈,이슈>`로 무인 개발하거나, 순서대로 `/gld dev <첫 이슈>`부터 시작하세요."*
   - **issue mode** → *"저장소 설정 `features.epics` 가 켜져 있으면 `/gld dev #$1` 이 자식을 의존성 순서대로 돌리고, 모두 머지되면 통합 점검 뒤 부모를 닫습니다. 꺼져 있으면 자식을 의존성 순서대로 하나씩 `/gld dev <자식>` 으로 개발하세요 (부모 `/gld dev #$1` 은 `unsupported-epic` 으로 거부됩니다)."*
 
 Returns: `OK: created N issues` · `OK: proposed N issues (dry-run)` · `NEEDS_HUMAN: <...>` · `FAIL: <reason>`.

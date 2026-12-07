@@ -1,21 +1,20 @@
 # SCAN: corrections (evolve P1 — the strongest signal reader)
 
-**Read-only human-correction reader for `/gld evolve` Phase 1.** One of the five evolve scans (`_signals.md` Section E). Corrections — things a **human** overturned — are the **strongest** evolve signal ("사람이 되돌린 것 = 가장 강한 신호"). This atom aggregates them from three sources and **anchors every one to real ground truth** (Section B). Independently spawnable; returns a compact `>>> RESULT <<<` JSON.
+**Read-only human-correction reader for `/gld evolve` Phase 1.** One of evolve's sub-agent scans (`_signals.md` Section E). Corrections — things a **human** overturned — are the **strongest** evolve signal ("사람이 되돌린 것 = 가장 강한 신호"). This atom reads the two durable sources the engine does not — closed-unmerged PRs and reverts — and **anchors every one to real ground truth** (Section B). The ground-truth log's entries are **not** read here any more: `engine.py evolve signals` (evolve Phase 1 step 1) gives each with its id and evidence links, without a model. Independently spawnable; returns a compact `>>> RESULT <<<` JSON.
 
 > **Bash**: simple calls only (`_bash_rules.md`). Codebase/log reads via Grep/Glob/Read/git. **Read-only**: no Edit/Write, no git mutations.
 > Model: **Sonnet** (anchor judgment — a rejection with no reason ≠ a real correction).
 
 ---
 
-## Goal — three correction sources (plus two slim lists for the model-tier scorecard)
+## Goal — two correction sources (plus two slim lists for the model-tier scorecard)
 
 | Source | Durability | What |
 |---|---|---|
-| **ground-truth log** (`.claude/guild/memory/ground-truth.jsonl`) | ephemeral, **captured at occurrence** (① — `capture_signal.py`) | in-session `correction` / `verify-gap` / `stagnation` entries with a `surprise` flag (`revert` is NOT a captured kind — it's the durable row below, read on-demand) |
 | **PR reject / close** (`gh pr list --state closed`) | durable | PRs closed **unmerged** = rejected work; human review corrections |
 | **git revert** (`git log --grep=revert`) | durable | a Guild-authored commit that was reverted (overlaps `scan_git` — P2 dedups by SHA) |
 
-**Auxiliary, not correction sources**: `execute_rejections[]` (step 1) and `merged_prs[]` (step 3) feed only evolve's model-tier scorecard (`_model_tiering.md` Section C); the `window-start` input comes from the evolve prompt.
+**Auxiliary, not correction sources**: `execute_rejections[]` (step 1 — the only thing this scan still reads from the ground-truth log) and `merged_prs[]` (step 3) feed only evolve's model-tier scorecard (`_model_tiering.md` Section C); the `window-start` input comes from the evolve prompt.
 
 Maps to: ③ habit + ⑥ fact (a correction usually teaches both a habit *and* a fact), **+ gate** when the same correction recurs (fail-to-rule).
 
@@ -32,12 +31,9 @@ Every correction MUST be anchored to a **real human action or objective outcome*
 
 ## Procedure (each step its own read-only Bash call / Read)
 
-1. **Ground-truth log** — Read `.claude/guild/memory/ground-truth.jsonl` (Read tool):
-   - Present → parse each line (one JSON object: `ts`, `kind`, `issue`, `stage`, `role`, `summary`, `evidence`, `surprise`, `escalated`). Group by theme; carry the `surprise` flag through (it is the ranking lever — `_signals.md` Section D) and carry `escalated` through too, as a bump marker only — `_model_tiering.md` Section C's test does **not** read it.
-   - **Weight by anchor source (`role` discriminates — `_signals.md` Section B):** a discuss-override (`role: leader`, a real human overturning the recommendation) and a defect the human found **themselves** at PR review (`role: human` — the whole spine, auditor included, passed it) are the **strongest** — both are real human actions, not a role's opinion; a `stagnation` entry (the same blocking reason recurring across loop-back attempts — `_stagnation.md`) ranks next, above a single **cross-role reversal** (`role: tech-lead|qa|designer|security|…`, one role overturning another's confident output, anchored to a `BLOCKED`/defect) — the *body* of the distribution, weighing **below** a human correction and **above** an unanchored opinion; a `verify-gap` is anchored to raw runner output. Set `anchored: true` for all four (each carries an objective anchor by construction) but tag the source so P2 can rank human > stagnation > cross-role > verify-gap **as the secondary tiebreaker among entries that already tie on `surprise`** — `surprise` is the primary sort key (`_signals.md` Section D); this kind-hierarchy never overrides it. This is **not** self-review — the log only ever holds sanctioned captures (`_signals.md` Section C), never an agent grading its own work.
-   - **Missing or empty → this is normal, not a failure.** The log is gitignored and only fills once a live `/gld dev` run hits a discuss-override or verify-gap (① dogfooding may not have run yet). Set `gt_log_status: "missing"` / `"empty"` and continue on the durable sources. **Do not block or warn loudly.**
-   - The log is **advisory / low-weight** until P2 corroborates it with a durable signal (2-tier safety).
-   - **Also emit `execute_rejections[]`** — a slim list for evolve's model-tier scorecard (`_model_tiering.md` Section C): one item `{ts, issue, role, kind}` per log line with `stage: execute` and `kind` `correction` or `verify-gap`, nothing else (no summary — this list is joined, not read). ⚠ **Read `.claude/guild/memory/consolidated.jsonl` too, with the same filter** (absent → fine). evolve's consolidation bridge moves an applied item's evidence out of `ground-truth.jsonl` into that file, so the active log alone would hide exactly the loop-backs behind an applied model-tier raise — and Section C's follow-up, which compares the share before and after the raise, would see the "before" deflated and could never call for a revert. Keep it separate from the theme-grouped `ground_truth[]`, which de-duplicates and would lose the per-Issue facts the scorecard needs.
+1. **Execute rejections** (the model-tier scorecard's slim list — `_model_tiering.md` Section C). The ground-truth log's themes, weights and `surprise` flags are `evolve signals`' now (evolve weighs them in Phase 2); here Read `.claude/guild/memory/ground-truth.jsonl` (Read tool) only for this list:
+   - **Also emit `execute_rejections[]`** — one item `{ts, issue, role, kind}` per log line with `stage: execute` and `kind` `correction` or `verify-gap`, nothing else (no summary — this list is joined, not read). ⚠ **Read `.claude/guild/memory/consolidated.jsonl` too, with the same filter** (absent → fine). evolve's consolidation bridge moves an applied item's evidence out of `ground-truth.jsonl` into that file, so the active log alone would hide exactly the loop-backs behind an applied model-tier raise — and Section C's follow-up, which compares the share before and after the raise, would see the "before" deflated and could never call for a revert.
+   - **Missing or empty → this is normal, not a failure** (the log is gitignored and only fills once a live run captures something): `execute_rejections: []`, `gt_log_status: "missing"` / `"empty"`, and continue. **Do not block or warn loudly.**
 
 2. **PR rejections** — closed-unmerged PRs (durable human correction):
    ```bash
@@ -70,7 +66,6 @@ Exactly one `>>> RESULT <<<` line + compact JSON.
 ```
 ```json
 { "scan": "corrections", "findings": {
-  "ground_truth": [ { "kind": "correction", "issue": 893, "role": "tech-lead", "stage": "execute", "summary": "설계 override: 전역 토큰 → 위젯 레벨", "surprise": true, "escalated": false, "anchored": true } ],
   "execute_rejections": [ { "ts": "2026-09-30T13:10:25Z", "issue": 893, "role": "tech-lead", "kind": "correction" } ],
   "merged_prs": [ { "pr": 894, "mergedAt": "2026-10-01T09:49:44Z", "branch": "fix/893-token-scope", "issues": [893] } ],
   "merged_prs_truncated": false,
@@ -79,14 +74,14 @@ Exactly one `>>> RESULT <<<` line + compact JSON.
   "gt_log_status": "present",
   "excluded_self_reviews": 6,
   "degraded": false,
-  "notes": "ground-truth 로그 캡처됨; #893 override는 surprise (확신 뒤집힘 → 랭킹 상위 후보)." } }
+  "notes": "PR #892 는 사람이 잘못된 base 로 닫음 — 확신한 작업이 뒤집힘." } }
 ```
-- `gt_log_status`: `present` | `empty` | `missing` — tells P2 whether ephemeral capture is live.
+- `gt_log_status`: `present` | `empty` | `missing` — whether the log behind `execute_rejections` exists.
 - `excluded_self_reviews`: how many self-authored reviews were dropped (anchor transparency; kill-gate C7).
 - `degraded`: true if a durable source (gh) was unreadable.
 
 ## Hard rules
 - **Anchor everything** to a real human action or objective outcome. **AI self-review ≠ ground truth** — exclude self-authored reviews.
-- **A missing ground-truth log is normal** — degrade silently to the durable sources; never block.
+- **A missing ground-truth log is normal** — `execute_rejections: []`; never block.
 - **Read-only.** No Edit/Write, no git mutations. Never paste bulk log/diff into RESULT — name the evidence artifact.
 - Return exactly one `>>> RESULT <<<` line + JSON.

@@ -121,13 +121,19 @@ def _budgets(mode):
     return defaults.SOFT_BUDGET_USD[mode], defaults.ABSOLUTE_BUDGET_USD[mode]
 
 
-def check(state, mode, soft_acknowledged=False):
+def check(state, mode, soft_acknowledged=False, soft=None):
     """None, or the codes.StopReason value (SOFT_BUDGET / ABSOLUTE_LIMIT) for the current total.
 
     Reads `state.totals.cost_usd` (the driver refreshes it from issue_cost before every
     attempt) less round_cost_base — this review round's cost. The absolute budget wins over the soft one.
+    `soft` (1.2.0 L3): the soft budget the driver read for the Issue's shape (policy.limits, leader-limits on);
+    None = the mode's flat value.
     """
-    soft, absolute = _budgets(mode)
+    flat, absolute = _budgets(mode)
+    if soft is None:
+        soft = flat
+    elif isinstance(soft, bool) or not isinstance(soft, (int, float)) or soft < 0:
+        raise ValueError(f"bad soft budget {soft!r}")
     cost = (state.get("totals") or {}).get("cost_usd", 0.0)
     if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
         raise ValueError(f"bad totals.cost_usd {cost!r}")

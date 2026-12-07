@@ -1,0 +1,9 @@
+{
+ "format": 1,
+ "issue": 10,
+ "step": "review-design",
+ "attempt": 1,
+ "kind": "role",
+ "role": "tech-lead",
+ "role_class": "judge"
+}

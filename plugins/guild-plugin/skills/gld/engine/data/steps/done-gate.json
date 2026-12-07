@@ -1,0 +1,154 @@
+{
+  "format": 1,
+  "id": "done-gate",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json",
+    "data/templates/safety-net.json"
+  ],
+  "kind": "check",
+  "judgment": 2,
+  "check": "done-gate",
+  "task": [
+    {
+      "file": "tasks/done-gate.md",
+      "stages": [
+        2
+      ]
+    },
+    {
+      "file": "tasks/leader-stage3/done-gate.md",
+      "stages": [
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/leader-stage4/done-gate.md",
+      "stages": [
+        4
+      ]
+    }
+  ],
+  "templates": {
+    "bug": {
+      "at": 17,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "docs/specs/{issue}/diagnosis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/manual-test-checklist.md"
+        },
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "in:repro-evidence.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "feature": {
+      "at": 15,
+      "from_stage": 2,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/manual-test-checklist.md"
+        },
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "refactor": {
+      "at": 16,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/manual-test-checklist.md"
+        },
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "refactor-net": {
+      "at": 18,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/manual-test-checklist.md"
+        },
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    },
+    "safety-net": {
+      "at": 10,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ]
+    }
+  }
+}

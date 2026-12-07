@@ -1,0 +1,131 @@
+{
+ "format": 1,
+ "commands": {
+  "test": {
+   "cmd": "flutter test"
+  }
+ },
+ "path_rules": [
+  {
+   "kind": "verification",
+   "category": "golden",
+   "globs": [
+    "test/**/goldens/**"
+   ]
+  },
+  {
+   "kind": "verification",
+   "category": "comparison-config",
+   "globs": [
+    "**/flutter_test_config.dart",
+    "dart_test.yaml",
+    "test/helpers/load_font.dart"
+   ]
+  },
+  {
+   "kind": "verification",
+   "category": "test",
+   "globs": [
+    "test/**",
+    "integration_test/**",
+    "**/*_test.dart",
+    "**/*.test.*",
+    "**/tests/**",
+    "**/test_*.py"
+   ]
+  },
+  {
+   "kind": "verification",
+   "category": "ci",
+   "globs": [
+    ".github/workflows/**",
+    ".github/actions/**"
+   ]
+  },
+  {
+   "kind": "verification",
+   "category": "runner",
+   "globs": [
+    "scripts/verify_test_coverage.sh",
+    "scripts/check_verification_doc_refs.sh",
+    "scripts/check_test_coverage_wiring.sh",
+    "scripts/verify_release_notes_length.sh",
+    "package.json",
+    "**/package.json",
+    "pubspec.yaml",
+    "analysis_options.yaml",
+    "dart_test.yaml",
+    "lefthook.yml",
+    ".cspell.json",
+    ".remarkrc.json",
+    ".remarkignore",
+    ".fvmrc",
+    ".nvmrc"
+   ]
+  },
+  {
+   "kind": "test-code",
+   "globs": [
+    "**/tests/**/*.py",
+    "integration_test/**/*.dart",
+    "test/**/*_test.dart"
+   ]
+  },
+  {
+   "kind": "safety-net",
+   "globs": [
+    "test/**/*_safety_net_test.dart"
+   ]
+  },
+  {
+   "kind": "risk",
+   "area": "security",
+   "gate": "security-review",
+   "globs": [
+    "lib/controller/iap_controller.dart",
+    "lib/controller/store/iap_store.dart",
+    "lib/helpers/google_api_helpers/google_auth_client.dart",
+    "lib/services/sync/google_sign_in_failure.dart",
+    "lib/services/api_service/api_service.dart",
+    "lib/controller/sync_data_controller.dart",
+    "lib/helpers/google_api_helpers/google_drive_helper.dart",
+    "lib/env/**",
+    "env/*/src/env/**"
+   ]
+  },
+  {
+   "kind": "risk",
+   "area": "data-migration",
+   "gate": "data-review",
+   "globs": [
+    "lib/helpers/db_helper.dart"
+   ]
+  },
+  {
+   "kind": "irreversible",
+   "category": "external-side-effect",
+   "globs": [
+    ".github/workflows/publish_release_notes.yml",
+    ".github/workflows/release_android.yml",
+    ".github/workflows/release_ios.yml",
+    ".github/workflows/update_release_notes_draft.yml",
+    "android/fastlane/**",
+    "ios/fastlane/**"
+   ]
+  },
+  {
+   "kind": "irreversible",
+   "category": "human-executed",
+   "globs": [
+    "bin/release_app.dart"
+   ]
+  },
+  {
+   "kind": "irreversible",
+   "category": "hard-to-revert",
+   "globs": [
+    "lib/helpers/db_helper.dart"
+   ]
+  }
+ ]
+}

@@ -12,6 +12,7 @@ Parse `$1` onward:
 - `--max-stack-depth=<n>` → set `sprint.max_stack_depth` (default `3`). See the section below.
 - `--refactor-slot=<on|off>` → set `sprint.refactor_slot` (default `on`). Whether `/gld sprint plan` reserves one member slot for a refactor. See the section below.
 - `--window=<HH:MM-HH:MM|none>` → set `sprint.window` (default `null` = no window). The run window: `/gld sprint run` only starts a **new** member inside it. See the section below.
+- `--features…` or a feature switch name (e.g. `--stage-select=off`) → **not a `config` key**: the feature switches are the engine's settings (`.claude/guild/config.json` `features`, committed — the engine reads the base commit's file), never `harness.json`. Write nothing; say where they live and how to change one — see "Feature switches" below.
 - Other keys → report "unknown/unsupported config key" and list the supported ones.
 
 > **Bash**: `_bash_rules.md`. Read/write JSON via the Read/Write tools (not `jq -i`).
@@ -47,6 +48,20 @@ Parse `$1` onward:
                `sprint daily`·`sprint board` 가 그것을 렌더한다
    ```
    Render `roles` from the array in the file — **do not enumerate the roster from memory or from this document.** The installed roster is whatever `.claude/guild/harness.json` lists and `.claude/agents/` contains; a repo may have grown or pruned it via `evolve` HR, so a hardcoded 16-name list would silently misreport it. Spine roles always run; specialists are convened per task by the leader (participation model: `_handoff.md` Section G).
+
+## Feature switches
+
+1.2.0's new behaviour is switched per repository, in the engine settings — not in `harness.json`, and `config` neither
+shows nor sets them. The README's "Feature switches" table lists every switch with its default and the switch it
+requires; the README's "What changed in 1.2.0" says what each one changes.
+- **Show** (read only, inside the sandbox is fine) — its own Bash call; the line `features (default branch settings): …`
+  is every switch, on or off, and why (`default` / `repository`, `needs disclosure on — no effect`):
+  ```bash
+  python3 -I <<SKILL_DIR>>/engine/engine.py taken --repo OWNER/REPO
+  ```
+- **Change** — the human edits the engine settings `.claude/guild/config.json` `"features"`
+  (e.g. `"features": {"delta-review": false}` — a switch it does not name takes its default) and merges it through a
+  pull request; a run reads the file of its base commit, so it counts from the next run after the merge. Do not write the engine's settings file from this command.
 
 ## Set a value
 1. Read `.claude/guild/harness.json` (parse as JSON in context).

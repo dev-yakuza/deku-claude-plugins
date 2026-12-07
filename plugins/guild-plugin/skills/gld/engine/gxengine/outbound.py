@@ -149,15 +149,20 @@ def find_close_keywords(log_text):
             if _KEYWORD_RE.search(line) and _REF_RE.search(line)]
 
 
-def check_push_range(ctx, head_sha, plugin_root):
-    """Scan diff -a + log of merge-base..HEAD; raise SecretDetected / CloseKeyword.
-
-    Order: commit messages (close keywords, per commit so the stop names the commit), then
-    the log text and the diff through the secret scanner. Any scanner failure → ScanError.
-    """
-    for sha, message in gitops.commit_messages(ctx, head_sha):
+def check_push_texts(messages, log_text, diff_text, plugin_root):
+    """The push checks over what a push sends: `messages` [(sha, full message)] oldest first (close keywords, per
+    commit so the stop names the commit), then `log_text` and `diff_text` through the secret scanner. Raises
+    CloseKeyword / SecretDetected; any scanner failure → ScanError. `log_text` / `diff_text` may be callables (read
+    only when the check before passed)."""
+    for sha, message in messages:
         hits = find_close_keywords(message)
         if hits:
             raise CloseKeyword(sha, hits[0])
-    check_text(gitops.log_text(ctx, head_sha), plugin_root, "log")
-    check_text(gitops.diff_text(ctx, head_sha), plugin_root, "diff")
+    check_text(log_text() if callable(log_text) else log_text, plugin_root, "log")
+    check_text(diff_text() if callable(diff_text) else diff_text, plugin_root, "diff")
+
+
+def check_push_range(ctx, head_sha, plugin_root):
+    """Scan diff -a + log of merge-base..HEAD; raise SecretDetected / CloseKeyword (check_push_texts)."""
+    check_push_texts(gitops.commit_messages(ctx, head_sha), lambda: gitops.log_text(ctx, head_sha),
+                     lambda: gitops.diff_text(ctx, head_sha), plugin_root)

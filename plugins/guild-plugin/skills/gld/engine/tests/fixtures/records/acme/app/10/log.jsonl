@@ -1,0 +1,14 @@
+{"format": 1, "ts": "2026-12-02T00:00:00Z", "issue": 10, "who": "engine", "event": "engine-start", "data": {"mode": "unattended"}}
+{"format": 1, "ts": "2026-12-02T00:10:00Z", "issue": 10, "who": "engine", "event": "stop", "step": "plan", "to": "needs_leader", "code": "plan-gate"}
+{"format": 1, "ts": "2026-12-02T00:11:00Z", "issue": 10, "who": "leader", "event": "answer", "step": "plan", "code": "plan-gate", "reason": "fits-template", "data": {"answer": "plan", "situation": "plan-gate"}}
+{"format": 1, "ts": "2026-12-02T01:00:00Z", "issue": 10, "who": "engine", "event": "stop", "step": "implement", "to": "needs_leader", "code": "soft-budget", "note": "issue cost $18.50, attempts 20"}
+{"format": 1, "ts": "2026-12-02T01:01:00Z", "issue": 10, "who": "leader", "event": "answer", "step": "implement", "code": "soft-budget", "reason": "transient", "data": {"answer": "rerun", "target": "implement", "situation": "soft-budget"}}
+{"format": 1, "ts": "2026-12-02T01:01:01Z", "issue": 10, "who": "engine", "event": "back-to", "step": "implement", "data": {"target": "implement", "cause": "soft-budget"}}
+{"format": 1, "ts": "2026-12-02T02:30:00Z", "issue": 10, "who": "engine", "event": "canary", "data": {"role_class": "work", "ok": true, "cost_usd": 0.05}}
+{"format": 1, "ts": "2026-12-02T03:00:00Z", "issue": 10, "who": "engine", "event": "stop", "step": "done-gate", "to": "needs_leader", "code": "done-gate"}
+{"format": 1, "ts": "2026-12-02T03:01:00Z", "issue": 10, "who": "leader", "event": "answer", "step": "done-gate", "code": "done-gate", "reason": "real-defect", "data": {"answer": "rerun", "target": "implement", "situation": "done-gate"}}
+{"format": 1, "ts": "2026-12-02T03:01:01Z", "issue": 10, "who": "engine", "event": "back-to", "step": "implement", "data": {"target": "implement", "cause": "done-gate"}}
+{"format": 1, "ts": "2026-12-02T03:01:02Z", "issue": 10, "who": "engine", "event": "reverify", "step": "review-tests"}
+{"format": 1, "ts": "2026-12-02T03:01:03Z", "issue": 10, "who": "engine", "event": "reverify", "step": "qa"}
+{"format": 1, "ts": "2026-12-02T04:00:00Z", "issue": 10, "who": "engine", "event": "stop", "step": "done-gate", "to": "needs_leader", "code": "done-gate"}
+{"format": 1, "ts": "2026-12-02T04:01:00Z", "issue": 10, "who": "leader", "event": "answer", "step": "done-gate", "code": "done-gate", "reason": "acceptance-met", "data": {"answer": "approve", "situation": "done-gate"}}

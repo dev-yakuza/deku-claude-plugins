@@ -19,6 +19,8 @@ Rules this module owns:
   - result status blocked → stop without looking at verdict (I5-3).
   - I3: a block whose findings point at another step's outputs goes back to that owner.
   - §4.4-3: steps whose recorded start HEAD is older than a non-exempt change → pending.
+  - 1.2.0 A2 (R): return_undeclared — a passed work attempt with undeclared items of a switched kind goes back to
+    itself (disclosure_returns, apart from on_fail; the driver decides when and how often).
 
 Events are `(event, fields)` pairs for `store.append_log(paths, event, **fields)`.
 
@@ -407,6 +409,10 @@ def apply(state, procedure, step_id, outcome, stage=1, now=None):
             return _stop(state, step_id, codes.StopReason.ON_FAIL_EXCEEDED.value, stage, now, events,
                          note=f"check-failed {count} > on_fail max {allowed}")
         target = outcome.back_to if outcome.back_to is not None else p.on_fail["back_to"]
+        if outcome.detail in NOT_RETRIED:
+            # 1.2.0 DC6: the same instruction gets the same result — up at once, the step's count as it is
+            return _stop(state, step_id, codes.StopReason.ON_FAIL_EXCEEDED.value, stage, now, events,
+                         note=NOT_RETRIED[outcome.detail].format(detail=outcome.detail, target=target))
         try:
             ti = procedure.index(target)
         except KeyError:
@@ -418,6 +424,18 @@ def apply(state, procedure, step_id, outcome, stage=1, now=None):
         return Decision("back-to", step=step_id, target=target, events=events)
 
     raise ValueError(f"unhandled failure code {code!r}")
+
+
+NOT_RETRIED = {
+    codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value: (
+        "check-failed {detail}: the repository `test` command did not collect the evidence file (an exclude setting "
+        "of its runner, or a file of another runner) — not sent back to `{target}` (on_fail): the same instruction "
+        "writes the same file and collects nothing again. Ways on: `{target}` writes the test where that command "
+        "collects it, with its runner (a rerun with that direction), or a human sets the evidence command "
+        "(commands.test.files_cmd of the repository settings) or decides the evidence otherwise"),
+}
+"""1.2.0 DC6 (jli #230): check-failed details on_fail does not send back — the step stops on-fail-exceeded at once
+with this note (needs_leader from stage 2: the leader gets the same ways in its failure summary)."""
 
 
 def engine_error(state, step_id=None, stage=1, now=None, note=None):
@@ -433,7 +451,8 @@ def engine_error(state, step_id=None, stage=1, now=None, note=None):
 
 
 def back_to(state, procedure, target, cause=None, data=None):
-    """Reset `target` and every later step to pending (§4.4-1). Returns the log events.
+    """Reset `target` and every later step to pending (§4.4-1) — 1.2.0 L6: but a step skipped by the stage selection
+    (codes.STAGE_SELECT_SKIP_REASON), which stays skipped. Returns the log events.
 
     Counters (on_fail_count, on_fail_extra, their round bases) and latest_attempt are kept; the
     output-format retry allowance starts again.
@@ -448,12 +467,14 @@ def back_to(state, procedure, target, cause=None, data=None):
         d.update({k: v for k, v in data.items() if v is not None})
     events.append((codes.LogEvent.BACK_TO.value, {"step": cause or target, "data": d}))
     for s in state["steps"][i:]:
+        if s["status"] == S.SKIPPED.value and s.get("reason") == codes.STAGE_SELECT_SKIP_REASON:
+            continue                    # 1.2.0 L6: a step the plan left out stays out (put back only by the change)
         s["output_format_retries"] = 0
         _set_status(s, S.PENDING.value, events, note=f"back_to {target}")
     return events
 
 
-def reverify(state, procedure, changed_since):
+def reverify(state, procedure, changed_since, judge_owned):
     """§4.4-3. `changed_since` maps step id → paths changed since that step's start_head.
 
     Exempt: docs/specs/<N>/ judgment documents the engine committed (I12). Review and run
@@ -462,7 +483,9 @@ def reverify(state, procedure, changed_since):
     Only done review / run steps are looked at. A done review / run step missing from
     `changed_since` is reset too (fail-closed: no fact, no exemption). "Judgment
     document" = a path under docs/specs/<N>/ owned (procedure outputs) by a judge role
-    step; procedure.yaml and anything else is not exempt.
+    step; procedure.yaml and anything else is not exempt. `judge_owned` = path → True when a judge
+    step owns it (1.2.0 C1: the caller asks policy.ownership — a core module imports no policy, as
+    reviewreuse.decide).
     """
     _aligned(state, procedure)
     specs = defaults.SPECS_DIR.replace("{issue}", str(procedure.issue)) + "/"
@@ -479,10 +502,8 @@ def reverify(state, procedure, changed_since):
         else:
             stale = False
             for path in changed:
-                if path.startswith(specs):
-                    owner = procedure.owner_of(path)
-                    if owner is not None and procedure.step(owner).is_judge:
-                        continue
+                if path.startswith(specs) and judge_owned(path):
+                    continue
                 stale = True
                 break
         if stale:
@@ -501,6 +522,30 @@ def round_base(state):
     b = (state.get("pr_review") or {}).get("budget_base") or {}
     return {"attempts": b.get("attempts", 0), "budget_usd": b.get("cost_usd", 0.0),
             "leader_calls": b.get("leader_calls", 0), "since": b.get("since")}
+
+
+ROUND_COUNTS = ("catalog_adds", "deferred_rows", "followups")
+
+
+def round_counts(state):
+    """1.2.0 L2: the Issue counts the count caps compare — catalog steps added (state.catalog_adds), requirement rows
+    deferred (state.deferred_rows) and the follow-ups a leader disposition made (state.followups rows with disposition
+    followup of a discovery D… or an open finding O…: what the `followups` cap counts; the deferred rows' follow-up is
+    the engine's)."""
+    F = codes.DiscoveryDisposition.FOLLOWUP.value
+    return {"catalog_adds": len(state.get("catalog_adds") or ()),
+            "deferred_rows": len(state.get("deferred_rows") or ()),
+            "followups": sum(1 for f in state.get("followups") or ()
+                             if f.get("disposition") == F and defaults.leader_followup(f.get("key")))}
+
+
+def round_used(state, name):
+    """1.2.0 L2: round_counts()[name] since the review round opened — `budget_base.counts`, which only an engine with
+    features.leader-limits on records (driver._round_base); without it the whole Issue's count (as before L2)."""
+    if name not in ROUND_COUNTS:
+        raise ValueError(f"unknown round count {name!r}")
+    base = ((state.get("pr_review") or {}).get("budget_base") or {}).get("counts") or {}
+    return max(round_counts(state)[name] - base.get(name, 0), 0)
 
 
 def check_absolute_limits(state, limits):
@@ -620,6 +665,28 @@ def follow_procedure(state, procedure):
     return new
 
 
+def return_undeclared(state, procedure, step_id, outcome, data=None):
+    """1.2.0 A2 (R, direction §2): the running step's attempt passed, but its branch carries undeclared items of a
+    switched kind (the driver judged it — policy.disclosure.undeclared_of). The step → failed with the outcome's
+    check-failed / undeclared-exception → back to itself (back_to: it and every later step pending). Counted in
+    `disclosure_returns` only — never on_fail_count, never on_fail max (a step without on_fail goes back too); the
+    driver keeps it out of `returns` (no ladder raise). Returns Decision back-to."""
+    _aligned(state, procedure)
+    s = _sstep(state, step_id)
+    if s["status"] != S.RUNNING.value:
+        raise StateError(f"step {step_id!r} is {s['status']}, not running")
+    if outcome.code != codes.FailureCode.CHECK_FAILED.value \
+            or outcome.detail != codes.CheckFailedReason.UNDECLARED_EXCEPTION.value:
+        raise ValueError(f"a return for undeclared exceptions is check-failed / undeclared-exception, got {outcome!r}")
+    events = []
+    s["reason"], s["detail"] = outcome.code, outcome.detail
+    _set_status(s, S.FAILED.value, events, code=outcome.code, detail=outcome.detail)
+    s["disclosure_returns"] = s.get("disclosure_returns", 0) + 1
+    events += back_to(state, procedure, step_id, cause=step_id,
+                      data=dict(data or {}, detail=outcome.detail, disclosure_returns=s["disclosure_returns"]))
+    return Decision("back-to", step=step_id, target=step_id, events=events)
+
+
 def reopen_step(state, step_id, note):
     """Stage 3 (coordinator decision K1): a done / skipped step goes back to pending WITHOUT being a
     return (no counter, no later step reset). Returns the log events ([] when it has not run yet)."""
@@ -649,6 +716,9 @@ def to_human(state, stage, now=None, reason=None, note=None, recommendation=None
     events = []
     step_id = stop.get("step")
     new_reason = reason or stop["reason"]
+    limit = stop.get("limit") if stop["reason"] == codes.StopReason.LIMIT_REACHED.value else None
+    if new_reason == codes.StopReason.LIMIT_REACHED.value:
+        new_reason = limit["from"]      # 1.2.0 L2: a human answers the stop limit-reached took the place of
     s = _sstep(state, step_id) if step_id is not None else None
     if s is not None and s["status"] == S.NEEDS_LEADER.value:
         _set_status(s, S.NEEDS_HUMAN.value, events, code=new_reason)
@@ -657,6 +727,8 @@ def to_human(state, stage, now=None, reason=None, note=None, recommendation=None
     rec["status"] = S.NEEDS_HUMAN.value
     rec["recommendation"] = recommendation
     rec["leader_failed"] = leader_failed
+    if limit is not None and new_reason == limit["from"]:
+        rec["limit"] = dict(limit)
     state["stop"] = rec
     f = {"step": step_id, "attempt": rec["attempt"], "to": rec["status"], "code": new_reason}
     if rec.get("note") is not None:
@@ -676,14 +748,32 @@ def grant_rerun(state, step_id):
     grant: it opens a new round (new_counter_round). Returns the step's new on_fail_extra.
     """
     s = _sstep(state, step_id)
-    if on_fail_extra_used(s):
+    if on_fail_extra_used(s) >= defaults.cap("on-fail-rerun"):
         raise StateError(f"the leader's rerun after on_fail exceeded is allowed once per step and round — "
                          f"{step_id!r} had it (replan or escalate)")
     s["on_fail_extra"] = s.get("on_fail_extra", 0) + 1
     return s["on_fail_extra"]
 
 
-RERUN_COUNTERS = ("plan_rerun", "done_rerun")
+RERUN_COUNTERS = ("plan_rerun", "done_rerun", "limit_catalog_adds")    # 1.2.0 L2: + the catalog-adds limit-reached
+
+
+def limit_reached(state, cap, used, maximum):
+    """1.2.0 L2 (features.leader-limits — the driver decides when): the current needs_leader stop of a
+    codes.LIMIT_REACHED_FROM situation becomes limit-reached, the leader's last judgment on `cap` in this round —
+    stop.limit {cap, from, used, max}. A catalog-adds one counts in counters.limit_catalog_adds (once per counter
+    round). Returns the log events (one `stop` line)."""
+    stop = state.get("stop")
+    if not stop or stop.get("status") != S.NEEDS_LEADER.value or codes.LIMIT_REACHED_FROM.get(stop["reason"]) != cap:
+        raise StateError(f"no needs_leader stop of the {cap!r} cap to turn into limit-reached")
+    stop["limit"] = {"cap": cap, "from": stop["reason"], "used": used, "max": maximum}
+    stop["reason"] = codes.StopReason.LIMIT_REACHED.value
+    if cap == codes.LIMIT_REACHED_FROM[codes.StopReason.STEP_ADD_LIMIT.value]:
+        c = state.setdefault("counters", {})
+        c["limit_catalog_adds"] = c.get("limit_catalog_adds", 0) + 1
+    return [(codes.LogEvent.STOP.value, {"step": stop.get("step"), "attempt": stop.get("attempt"),
+                                         "to": stop["status"], "code": stop["reason"],
+                                         "data": {"limit": dict(stop["limit"])}})]
 
 
 def on_fail_used(s):

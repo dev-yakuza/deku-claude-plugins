@@ -8,7 +8,7 @@
     python3 -I <plugin>/skills/gld/engine/engine.py taken  --repo owner/name [--json]               (readiness T1 P7)
     python3 -I <plugin>/skills/gld/engine/engine.py rollback --repo owner/name --issue N [--apply] [--keep-remote] [--delete-remote] [--close-followups] [--json]   (1.2.0 RB1)
     python3 -I <plugin>/skills/gld/engine/engine.py rollback --repo owner/name --issue N --mark-reverted PR [--json]
-    python3 -I <plugin>/skills/gld/engine/engine.py canary [--role-class work|judge] [--srt-only|--no-srt] [--config FILE] [--model M] [--effort E] [--max-usd X] [--budget-probe] [--json]
+    python3 -I <plugin>/skills/gld/engine/engine.py canary [--role-class work|judge] [--code-mode] [--srt-only|--no-srt] [--config FILE] [--model M] [--effort E] [--max-usd X] [--budget-probe] [--json]
 
 `dev`/`resume` detach (lifecycle.spawn_detached) unless --foreground, print the engine
 log path and exit 0. `status` merges state.json, log.jsonl and the attempt folders
@@ -36,6 +36,10 @@ U18 choices (the P3-C report lists them):
     Records go to `<engine home>/canary/` (canaryrun). Exit 0 when every canary passed,
     4 when one failed. Needed by hand only after a failed one: a stage-3 engine runs a missing
     role canary itself (K8-1), but never again a failed one. `--repo` is accepted for symmetry and only echoed.
+    1.2.0 DC3: `--code-mode` runs the judge class only, as the code-mode judge template (features.code-mode, R4b: the
+    judge's tools + Bash for `gldq`, the query gate) — its own key and record, the one a code-mode judge session and a
+    `replay run --variant code-mode` need (the driver runs a missing one itself; a replay, and a failed one, need this).
+    With `--role-class work` or `--srt-only` it is refused (exit 2).
 
 Stage 2 (scope §2.7, D17, D24, V9): `dev` / `resume` run with defaults.ENGINE_STAGE (2 since
 the stage-2 merge, Q6; `main(stage=)` for tests). resume takes the stage-2 answers
@@ -65,9 +69,11 @@ Stage 4 (stage-4 scope; the commands below are refused, exit 4, by an earlier st
     engine.py sprint status --repo O/N --tracker T [--json] [--wait S]
     engine.py sprint report --repo O/N --tracker T --json
     engine.py sprint check  --repo O/N --tracker T
+    engine.py sprint facts  --repo O/N --tracker T [--json]   1.2.0 M9: members, PRs, merge order, waits, times (read)
     engine.py sprint stop   --repo O/N --tracker T
     engine.py init doctor|propose|answer|check|write --repo O/N [--checkout DIR] …
     engine.py init roles --repo O/N [--checkout DIR] [--json]          (readiness T2 R4-3: which role files init writes)
+    engine.py init profiles --repo O/N [--checkout DIR] [--apply] [--json]  (1.2.0 R3: the repository's role profiles)
     engine.py init migrate --repo O/N [--checkout DIR] [--apply] [--json]   (readiness T2 P4: a 0.98.x install → the engine settings)
     engine.py base-check --repo O/N [--checkout DIR] [--sha SHA] [--config FILE] [--force] [--json]
     engine.py resume … --answer rerun --step S --allow-test-change PATH … --note-file F     (E9-2, H21)
@@ -85,6 +91,87 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
                                                           --json: the lines + this repository's incidents)
     engine.py records digest --repo O/N --backfill [--json]   one line per finished / stopped state.json it lacks
     engine.py records digest --repo O/N --prune-older-than DAYS [--apply] [--json]   retro: drop lines older than DAYS
+
+1.2.0 M1 (design/guild/24-redesign/v120/plan-1-2.md §5; read only, no network but M5's --github):
+
+    engine.py metrics [--records DIR] [--repo O/N …] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--md OUT] [--json OUT]
+                      [--github]                          the baseline metrics of the engine records (measure);
+                                                          --github: the engine PRs' review metrics (gh, read only)
+    engine.py metrics complexity --git DIR … [--ref REF] [--since D] [--until D] [--md OUT] [--json OUT]
+                                                          1.2.0 M6: engine PRs vs PRs outside the engine (git only)
+    engine.py metrics fitness [--repo O/N …] [--records DIR] [--since D] [--until D] [--github] [--replay FILE]
+                              [--git DIR --repo O/N [--ref REF]] [--md OUT] [--json OUT]
+                                                          1.2.0 M7: the fitness definition (the repository's
+                                                          .claude/guild/fitness.json at --ref, else the plugin
+                                                          default) — baseline · now · direction · target per row
+
+1.2.0 L4 (v120/plan-4-5.md §3.2 L4; read only — commands/engine/stages.md):
+
+    engine.py stages simulate [--records DIR] [--repo O/N …] [--since D] [--until D] [--md OUT] [--json OUT|-]
+                                                          the step selection rules (policy.stages) applied to the
+                                                          past Issues: steps dropped, cost saved, missed findings
+
+1.2.0 M2 (plan-1-2.md §4; R0 replay — `run` is a dry run unless --yes, sessions are paid):
+
+    engine.py replay plan [--repo O/N …] [--issue N …] [--step S …] [--kind judge|writer|leader …] [--since D]
+                          [--limit 30] [--per-step 6] [--checkout O/N=PATH …] [--json OUT]
+                                                          the stratified sample + expected cost (read only)
+    engine.py replay run (--plan FILE | selection) [--variant none|model:<m>|effort:<e>] [--max-total-usd 40]
+                         [--yes] [--run-id ID [--resume]] replay into <engine home>/replay/<run-id>/;
+                                                          --resume: only the run's sessions not started yet
+    engine.py replay compare RUN [--against CONTROL] [--md OUT] [--json OUT]   §4.3 agreement table
+
+1.2.0 M10a (plan-1-2.md §3.1 M10; the evaluation set — the cases live outside every repository, default
+<engine home>/evalset/cases; a cases folder inside a tree of this plugin is refused, M10b):
+
+    engine.py evalset check [DIR]                         every case file of DIR valid (schema, snapshot, ids)
+    engine.py evalset score [--cases DIR] RESULT … [--control VERSION] [--md OUT] [--json OUT]
+                                                          runner results against the cases, a score per engine
+                                                          version (writing roles: against the --control version)
+    engine.py evalset propose --out DIR [--records DIR] [--repo O/N …] [--count 25] [--checkout O/N=PATH …]
+                                                          drafts from the records (read only): finished Issues
+                                                          stratified by repository × template × size
+    engine.py evalset run [--cases DIR] [--case ID …] [--checkout O/N=PATH …] [--engine DIR] [--max-total-usd USD]
+                          [--yes] [--run-id ID [--resume]]
+                                                          1.2.0 M10b: each case end to end with an engine tree on a
+                                                          local clone pinned at its base, against a fake GitHub
+                                                          (evalgh) — dry run unless --yes and --max-total-usd;
+                                                          results in <engine home>/evalset/runs/<run-id>/results/
+
+1.2.0 E1 (v120/plan-e-3.md §1.2; read only — commands/engine/evolve.md):
+
+    engine.py evolve signals --repo O/N --repo-dir DIR [--since YYYY-MM-DD] [--no-github] [--records DIR]
+                             [--json OUT|-] [--md OUT]  every evolve signal with its id and evidence links; the
+                                                          ones <engine home>/evolve/<o>/<r>/consumed.jsonl names
+                                                          (or consolidated.jsonl holds) are counted as processed
+    engine.py evolve rules --repo-dir DIR [--json OUT|-] [--md OUT]
+                                                          (1.2.0 E2) every prose rule bullet at file:line — the
+                                                          issues it cites, duplicates across files, already-
+                                                          enforced clues; clues only, no judgment
+    engine.py evolve check-proposal F [--signals FILE] [--rules FILE]
+                                                          (1.2.0 E3) evolve proposals (schemas/evolve-proposal) checked:
+                                                          the form, a run-step's script in the proposal, prose's reasons,
+                                                          a delete's basis, nothing weakens a test, gate or check — a
+                                                          table; exit 0, 1 one rejected, 4 refused
+
+1.2.0 E5 (v120/plan-e-3.md §1.2 — evolve's changes reach the repository only as a PR; commands/engine/evolve.md):
+
+    engine.py evolve worktree --repo O/N --repo-dir DIR --run N --base BRANCH [--json]
+                                                          a fresh worktree on gld/evolve-<n> from origin/BRANCH under
+                                                          <engine home>/evolve/<o>/<r>/run-<n>/ (the checkout untouched);
+                                                          refused when run N is taken (ledger, branch, remote)
+    engine.py evolve apply --repo O/N --run N [--ledger] [--dry-run] [--json]
+                                                          1.2.0 E5c: proposals.json's file entries (check.files, edits)
+                                                          and contribute lines written into the worktree exactly
+                                                          (replace old found once); --ledger: ledger-entry.md appended
+                                                          and `ledger.py where N`; exit 0, 1 not done
+    engine.py evolve commit --repo O/N --run N [--dry-run] [--json]
+                                                          the worktree's changes checked against proposals.json (stray
+                                                          file, weakened check, large check code, ledger entry), then
+                                                          one commit through the repository's hooks; exit 0, 1 not done
+    engine.py evolve pr --repo O/N --run N [--dry-run] [--json]
+                                                          a green base-check record when `commands` changed, push
+                                                          through the hooks, the PR, consumed.jsonl; exit 0, 1 not done
 
 `sprint run` detaches like dev (supervisor.log / supervisor.rc in the sprint's records; under `caffeinate -i`
 with a window); `--foreground` is the supervisor itself. Exit: 0 finished / detached, 3 another supervisor of the
@@ -106,9 +193,11 @@ import time
 from . import (basecheck, canary, canaryrun, channel as channelmod, codes, defaults, digest as digestmod, driver,
                epic as epicmod, epicgraph,
                features as featuresmod, fsafe, github, gitops,
-               incidents, initconfig, initharness, lifecycle, paths as pathsmod, repoconfig, retention,
+               evalrun as evalrunmod, evalset as evalsetmod, evolvepr, evolverules, evolvesig, incidents, stagesim, initconfig, initharness, lifecycle, measure as measuremod,
+               paths as pathsmod, repoconfig,
+               replay as replaymod, retention,
                rollback as rollbackmod, sprint as sprintmod,
-               sprintdag, sprinttracker, store, testchange, triage as triagemod)
+               sprintdag, sprintfacts as sprintfactsmod, sprinttracker, store, testchange, triage as triagemod)
 
 EXIT_OK = driver.EXIT_OK
 EXIT_USAGE = driver.EXIT_USAGE
@@ -251,6 +340,8 @@ def build_parser():
     g.add_argument("--srt-only", action="store_true", help="only the free srt canary")
     g.add_argument("--no-srt", action="store_true", help="skip the srt canary")
     c.add_argument("--config", help="a repository config (.claude/guild/config.json): its sandbox exceptions shape the srt canary and the work-role canary")
+    c.add_argument("--code-mode", action="store_true",
+                   help="1.2.0 DC3: the judge class only, as the code-mode judge template (features.code-mode)")
     c.add_argument("--model", default="haiku")
     c.add_argument("--effort", default="low")
     c.add_argument("--max-usd", type=float, default=None)
@@ -259,6 +350,31 @@ def build_parser():
     c.add_argument("--json", action="store_true")
     _stage4_parsers(sub)
     _retention_parsers(sub)
+    mt = sub.add_parser("metrics", allow_abbrev=False,
+                        help="1.2.0 M1: the baseline metrics of the engine records (read only; network only with --github)")
+    mt.add_argument("--records", metavar="DIR", help="the records folder (default: <engine home>/records)")
+    mt.add_argument("--repo", action="append", type=_repo, help="owner/name (one each; default: every repository)")
+    mt.add_argument("--since", metavar="YYYY-MM-DD", help="Issues started on or after this day (state.created_at)")
+    mt.add_argument("--until", metavar="YYYY-MM-DD", help="Issues started on or before this day")
+    mt.add_argument("--md", metavar="OUT", help="write the markdown report here")
+    mt.add_argument("--json", metavar="OUT", help="write the JSON report here")
+    mt.add_argument("--github", action="store_true",
+                    help="1.2.0 M5: also read the engine PRs from GitHub (gh, read only, bounded) — PR review fix "
+                         "ratio, human review items / threads, CHANGES_REQUESTED, time to merge")
+    mt.add_argument("what", nargs="?", choices=("complexity", "fitness"),
+                    help="1.2.0 M6: complexity — engine PRs against the PRs outside the engine, from git (--git); "
+                         "1.2.0 M7: fitness — the fitness definition's baselines against the current values")
+    mt.add_argument("--git", action="append", metavar="DIR",
+                    help="complexity: a local repository (one each); fitness: the repository whose "
+                         ".claude/guild/fitness.json is read at --ref (else the plugin default) and whose engine PRs "
+                         "are judged by the complexity rule")
+    mt.add_argument("--ref", help="complexity / fitness: the line to read (default: origin/HEAD, origin/main, main, HEAD)")
+    mt.add_argument("--replay", metavar="FILE",
+                    help="fitness: an `engine.py replay compare --json` file — the replay agreement now")
+    replaymod.add_parsers(sub, _repo, _Parser)
+    evalrunmod.add_parsers(evalsetmod.add_parsers(sub, _repo, _Parser))                 # 1.2.0 M10b: evalset run
+    evolvepr.add_parsers(evolverules.add_parsers(evolvesig.add_parsers(sub, _repo, _Parser)), _repo)  # 1.2.0 E1·E2·E5
+    stagesim.add_parsers(sub, _repo, _Parser)                                           # 1.2.0 L4: stages simulate
     return p
 
 
@@ -319,6 +435,8 @@ def _stage4_parsers(sub):
     x = one("report")
     x.add_argument("--json", action="store_true", required=True)
     one("check", help="read the member table, hash and order; writes nothing")
+    x = one("facts", help="1.2.0 M9: the sprint's facts and time metrics (read only, bounded gh reads)")
+    x.add_argument("--json", action="store_true")
     one("stop", help="ask the supervisor to stop after the running member")
 
     it = sub.add_parser("init", help="stage 4: make the engine settings of a repository").add_subparsers(
@@ -344,6 +462,8 @@ def _stage4_parsers(sub):
         x.add_argument("--json", action="store_true")
         if name == "migrate":
             x.add_argument("--apply", action="store_true", help="make the migration (default: a dry run)")
+        if name == "profiles":
+            x.add_argument("--apply", action="store_true", help="write the profiles (default: a dry run)")
 
     b = sub.add_parser("base-check", allow_abbrev=False, help="stage 4: are the named commands green on a base commit?")
     b.add_argument("--repo", required=True, type=_repo, help="owner/name")
@@ -594,9 +714,8 @@ def owned_report(paths, gh):
         rows = gh.api("GET", gh.path("issues", paths.issue, "comments"), paginate=True) or []
         if not isinstance(rows, list):
             raise github.GhError("comments: not a list")
-        ids = [c.get("id") for c in rows if isinstance(c, dict)
-               and (c.get("body") or "").split("\n", 1)[0].strip() in (github.SUMMARY_MARKER, epicmod.SUMMARY_MARKER)]
-        rep["summary_comment"] = min(ids) if ids else None
+        rep["summary_comment"] = github.marked_comment_id(         # 1.2.0 H2: a collaborator's comment only
+            rows, same=lambda first: first in (github.SUMMARY_MARKER, epicmod.SUMMARY_MARKER))
     except github.GhError as e:
         rep["problem"] = str(e)[:300]
     marks = records or bool(rep["remote_branch"]) or rep["open_pr"] is not None or rep["summary_comment"] is not None
@@ -672,10 +791,16 @@ def _rollback_text(rep):
     return "\n".join(lines) + "\n"
 
 
+# 1.2.0 DC5: what taken / triage --facts-only say when the default branch's settings were not read — every switch at
+# its default (features.KNOWN; 1.2.0 K1 turned eight on), as sprint plan / check read None (sprint.member_blocks).
+FEATURES_NOT_READ = "not read — every switch counts at its default"
+
+
 def _default_branch_features(gh):
     """1.1.0 E1: the feature switches (features.state) of the engine settings committed on the default branch — what a
     run starting now reads (sprint plan asks `features.epics`, epic.md §4.2). No settings file → the defaults; GitHub
-    not answering or a file that is not a JSON object → None (the plan reads None as every switch off)."""
+    not answering or a file that is not a JSON object → None (FEATURES_NOT_READ: the plan reads None as the
+    defaults — `features.epics` off; 1.2.0 K1: the eight switches on by default count as on, features.KNOWN)."""
     try:
         text = github.default_branch_file(gh, repoconfig.CONFIG_PATH)
     except github.GhError:
@@ -718,7 +843,7 @@ def _taken(args, environ, out, units=None):
         return EXIT_OK
     taken = sorted(set(closing) | set(branches))
     out.write("features (default branch settings): "
-              + (featuresmod.describe(feats) if feats else "not read — every switch counts as off") + "\n")
+              + (featuresmod.describe(feats) if feats else FEATURES_NOT_READ) + "\n")
     out.write(f"taken Issues of {args.repo}: {len(taken)}\n")
     for n in taken:
         what = []
@@ -734,7 +859,7 @@ def _taken(args, environ, out, units=None):
 
 def _triage_facts_text(inp, feats):
     out = ["features (default branch settings): "
-           + (featuresmod.describe(feats) if feats else "not read — every switch counts as off"),
+           + (featuresmod.describe(feats) if feats else FEATURES_NOT_READ),
            f"triage queue of {inp['repo']}: {len(inp['candidates'])} engine follow-up(s) waiting"]
     for c in inp["candidates"]:
         d, o = c["discovery"], c["origin"]
@@ -1135,8 +1260,13 @@ def _canary(args, environ, out):
             cfg = repoconfig.RepoConfig.from_text(f.read().decode("utf-8")).raw
     exc = cfg.get("sandbox_exceptions") or {}
     user_tmp = driver._user_tmp() if defaults.USER_TMP_TOKEN in (exc.get("allow_write") or []) else None
+    if args.code_mode and (args.srt_only or args.role_class == codes.RoleClass.WORK.value):
+        out.write("usage: --code-mode is the judge class's role canary (not with --role-class work or --srt-only)\n")
+        return EXIT_USAGE
     if not args.srt_only:
         classes = [args.role_class] if args.role_class else [codes.RoleClass.WORK.value, codes.RoleClass.JUDGE.value]
+        if args.code_mode:                                # 1.2.0 DC3: the code-mode judge template only
+            classes = [codes.RoleClass.JUDGE.value]
         cap = args.max_usd if args.max_usd is not None else defaults.CANARY_TOTAL_MAX_USD
         spent = 0.0
         with canaryrun.role_canary_lock(home):            # K8-1: never beside an engine's own canary
@@ -1147,7 +1277,8 @@ def _canary(args, environ, out):
                                                 budget_probe=args.budget_probe and rc == classes[-1],
                                                 keep_layout=args.keep_layout, out=None if args.json else out,
                                                 sandbox_exceptions=(exc or None) if work else None,
-                                                user_tmp=user_tmp if work else None)
+                                                user_tmp=user_tmp if work else None,
+                                                **({"code_mode": True} if args.code_mode else {}))
                 spent += float(rec.get("cost_usd") or 0.0)
                 recs.append(rec)
     if not args.no_srt:
@@ -1189,6 +1320,9 @@ def _sprint(args, environ, out, stage, units=None):
     if args.action == "check":
         gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
         return sprintmod.check(gh, args.tracker, out, home=home)
+    if args.action == "facts":
+        gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
+        return sprintfactsmod.run(gh, sp, out, as_json=args.json)
     if args.action == "stop":
         return sprintmod.stop(sp, out)
     if args.window is not None:
@@ -1489,6 +1623,19 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
             return _canary(args, environ, out)
         if args.command in ("sprint", "init", "base-check"):
             return _stage4(args, environ, out, defaults.ENGINE_STAGE if stage is None else stage, units)
+        if args.command == "metrics":
+            return measuremod.run(args, environ, out)
+        if args.command == "replay":
+            return replaymod.run_cli(args, environ, out, _plugin_root())
+        if args.command == "evalset":
+            return (evalrunmod.run_cli if args.action == "run" else evalsetmod.run_cli)(args, environ, out)
+        if args.command == "stages":
+            return stagesim.run_cli(args, environ, out)
+        if args.command == "evolve":
+            if args.action in ("worktree", "apply", "commit", "pr"):                 # 1.2.0 E5 · E5c: the PR path
+                return evolvepr.run_cli(args, environ, out, plugin_root=_plugin_root())
+            return {"rules": evolverules.run_cli, "check-proposal": evolvesig.run_check_cli}.get(
+                args.action, evolvesig.run_cli)(args, environ, out)
         if args.command in ("incidents", "records"):
             try:
                 return (_incidents if args.command == "incidents" else _records)(args, environ, out, units)
@@ -1496,7 +1643,8 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
                 out.write(f"refused: {e}\n")
                 return EXIT_REFUSED
     except (ValueError, OSError, repoconfig.ConfigError, store.CorruptFile, store.FormatMismatch,
-            canaryrun.CanaryRunError) as e:
+            canaryrun.CanaryRunError, measuremod.MeasureError, replaymod.ReplayError, evalsetmod.EvalsetError,
+            evolvesig.SignalsError, evolverules.RulesError, evolvepr.EvolvePrError) as e:
         out.write(f"refused: {e}\n")
         return EXIT_REFUSED
     return EXIT_USAGE

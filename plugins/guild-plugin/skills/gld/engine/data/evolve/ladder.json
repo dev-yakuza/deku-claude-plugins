@@ -1,0 +1,90 @@
+{
+ "format": 1,
+ "about": "1.2.0 E3 (design/guild/24-redesign/v120/plan-e-3.md §1.1 '검사 우선'; ideas/2026-12-03-all-code-is-slop.md #1·#2·#10): the ladder /gld evolve judges every theme on. Go down `order` and stop at the first rung whose `when` all hold and no `not_when` holds; prose only when no check can hold the rule — and then the proposal says, for each rung above prose, why not (`why_not_checkable`). The proposal form is schemas/evolve-proposal.schema.json; `engine.py evolve check-proposal` checks it. `kinds` names every proposal kind (the four rungs and the four that are not a rung); `delete_bases` the only reasons a prose rule may be deleted. A test, a gate or a check is never deleted or weakened (evolve INV2).",
+ "order": ["lint", "test", "run-step", "prose"],
+ "rungs": [
+  {
+   "rung": "lint",
+   "check": "a rule of a linter the repository already runs (analysis_options.yaml, eslint, ruff, …): turn a built-in rule on, or add a custom lint rule",
+   "when": [
+    "the mistake is visible in one file's source text or syntax tree",
+    "the repository's linter has, or can have, a rule for it",
+    "turned on, it leaves no existing violation — or the fixes are part of the proposal or a follow-up issue"
+   ],
+   "not_when": [
+    "seeing it needs the program to run",
+    "it is about several files together (a test or a script sees that)",
+    "it is about the change itself — the diff, the PR, the Issue (run-step)"
+   ],
+   "proposal": "check.files: the linter's settings file (edit: its exact replace old/new or append — the lines it adds); check.command: how the linter runs; check.message: why, and what to write instead (a built-in rule's own text cannot carry it: put the message in the rule's comment line)",
+   "examples": [
+    {"rule": "imports in one fixed order", "check": "analysis_options.yaml: linter.rules += directives_ordering", "command": "flutter analyze"},
+    {"rule": "no hard-coded text colour, use the theme token", "check": "a custom lint rule over Color(0x…) literals in lib/", "command": "dart run custom_lint"}
+   ]
+  },
+  {
+   "rung": "test",
+   "check": "a test the repository's suite runs: the behaviour, or a fact across files the suite can read (a guard test)",
+   "when": [
+    "the rule is about behaviour, or about files the test suite can read together",
+    "a failing test can name the place and the fix in its message"
+   ],
+   "not_when": [
+    "one file's source shows it (lint is cheaper and earlier)",
+    "it is about the change itself — the diff, the PR, the Issue (run-step)"
+   ],
+   "proposal": "check.files: the test file (add with its whole content, or name it for a follow-up issue when it is large); check.command: how to run it; check.message: the failure's why and instead — when the content is in the proposal, the instead text is in it",
+   "examples": [
+    {"rule": "every key of languages/ko.dart is in en.dart and ja.dart", "check": "test/guard/languages_parity_guard_test.dart", "command": "flutter test test/guard/languages_parity_guard_test.dart"},
+    {"rule": "no `TC-` / `AC #` / `§` case ids in test names or comments", "check": "a guard test over test/**", "command": "flutter test test/guard/"}
+   ]
+  },
+  {
+   "rung": "run-step",
+   "check": "a script in the repository, registered as config.json `commands.<name>` and run by a procedure step {\"id\", \"run\": \"<name>\"} — the engine runs it at that step of every Issue",
+   "when": [
+    "the rule is about the change itself (the diff, the PR, the files an Issue touched) rather than the code at rest",
+    "no lint or test can see it"
+   ],
+   "not_when": [
+    "a lint or a test can see it (they run on every commit and in CI, not only in an engine Issue)"
+   ],
+   "proposal": "one bundle: check.files holds the script's whole text (add with content) and the exact edits (replace / append) of config.json's commands entry and of each procedure file; check.name is the commands name; check.command runs the script; check.procedures the step lines (run = check.name); the script prints check.message.instead when it fails",
+   "examples": [
+    {"rule": "release notes change in ko, ja and en together", "check": "tools/check_release_notes.sh", "command": "bash tools/check_release_notes.sh", "procedures": "{\"id\": \"release-notes-languages\", \"run\": \"release-notes-languages\"} after develop"},
+    {"rule": "a release note is at most 500 characters", "check": "tools/check_release_note_length.sh", "command": "bash tools/check_release_note_length.sh", "procedures": "{\"id\": \"release-note-length\", \"run\": \"release-note-length\"} after develop"}
+   ]
+  },
+  {
+   "rung": "prose",
+   "check": null,
+   "when": [
+    "no rung above can hold it: a judgment call (a trade-off, a taste), or a fact for people that no tool reads"
+   ],
+   "not_when": [
+    "any rung above can hold it"
+   ],
+   "proposal": "targets: where the sentence goes; edits: the exact change at each target file (replace old/new, append); why_not_checkable: one reason for each rung above (lint, test, run-step)",
+   "examples": [
+    {"rule": "of two equally correct designs, pick the simpler one", "why_not_checkable": {"lint": "simplicity is not visible in one file's syntax", "test": "behaviour does not tell which design is simpler", "run-step": "the diff alone cannot compare against the design not taken"}}
+   ]
+  }
+ ],
+ "kinds": {
+  "lint": "a new check on the lint rung",
+  "test": "a new check on the test rung",
+  "run-step": "a new check on the run-step rung (the script, the command and the procedure lines in one proposal)",
+  "prose": "a new or changed prose rule — only when no rung above can hold it",
+  "convert": "an existing prose rule (each target names its `engine.py evolve rules` id) becomes a check on rung check.rung; the sentence stays until the check is green on main (pending-shrink)",
+  "shrink": "after a convert merged and its check is green on main (shrink.green_command), the rule's sentence goes, or becomes the one line shrink.replace_with",
+  "delete": "a prose rule goes, for one of delete_bases; never a test, a gate or a check",
+  "engine": "an engine-level finding: goes to the proposals box (~/.gld/proposals/<owner>/<repo>/), never into the repository"
+ },
+ "delete_bases": {
+  "single-evidence": "the rule rests on one case (one issue / PR — `engine.py evolve rules` single_evidence; a rule Guild wrote, never a human's — 1.2.0 EV1); refs name it",
+  "counterexample": "a case where following the rule was wrong; refs name it",
+  "conflict": "it contradicts another rule; refs name the other rule's id",
+  "enforced": "a check already enforces it (prefer shrink, which keeps one line naming the check); refs name the check",
+  "stale": "the fact it states is no longer true (a tool version, a file that moved); refs name the fact now"
+ }
+}

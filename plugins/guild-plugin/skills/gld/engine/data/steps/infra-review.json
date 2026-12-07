@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "id": "infra-review",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "infra",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/infra-review.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:review.diff"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [],
+  "checks": [
+    "infra-safety"
+  ],
+  "on_fail": {
+    "back_to": "@developer",
+    "max": 2
+  },
+  "catalog": {
+    "at": 10,
+    "class": "diff-review",
+    "summary": "infrastructure engineer reviews build, CI, deployment and configuration changes for safety and reproducibility"
+  }
+}

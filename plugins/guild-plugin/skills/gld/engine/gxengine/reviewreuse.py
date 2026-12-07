@@ -25,7 +25,8 @@ cannot read, runs the review — the doubt goes to quality):
        - a declared repository input of the step → in scope (the review reads it);
        - docs/specs/<N>/ owned by a judge step (a judgment document, the §4.4-3 exemption) → outside;
        - scope `code` (every check of the step is a `reuse_scope: code` check of
-         instructions.CHECK_CATALOG): a path of the repository's `test-code` rule → outside;
+         instructions.CHECK_CATALOG, 1.2.0 W0 or a switch file's — check_meta): a path of the repository's
+         `test-code` rule → outside;
        - (1.1.12) a prose document — `prose` names it: prose_path() holds (a .md / .markdown / .txt / .rst /
          .adoc file, no dot folder, no well-known build or web file name), no path rule of the repository
          (verification, risk, irreversible, test-code, safety-net) matches it, and git counted its lines (no
@@ -39,7 +40,16 @@ cannot read, runs the review — the doubt goes to quality):
 
 The done-gate is never reused (it is a check step, not a review): it reads the whole diff at the final HEAD
 every time it opens, and the leader input marks a review whose verdict was kept with the HEAD it was given at.
+
+1.2.0 L9 (plan-4-5 §3.2, token-split S2) — the delta review, features.delta-review: a review that cannot keep its
+pass for no other reason than a change in its scope (`delta`: DELTA_REASONS — rules 1-4 held) runs as a delta
+session when its change is small (`delta_small`): its in/ gets, besides its engine inputs (review.diff still the
+whole branch), DELTA_FILES — the diff since the pass (review.interdiff), that pass's result (previous_result_text)
+and what changed since (changed_since_md: the paths, the step attempts that changed them, the answers added to
+leader-decision.md since — answers_since). The done gate still reads the whole diff (guard 1).
 """
+
+import json
 
 from . import codes, instructions
 
@@ -91,7 +101,7 @@ def scope_of(checks):
     """SCOPE_CODE when every check is a `reuse_scope: code` check of the catalog, else SCOPE_DIFF (an unknown
     check, or none, is the whole diff)."""
     checks = list(checks or ())
-    if checks and all((instructions.CHECK_CATALOG.get(c) or {}).get("reuse_scope") == SCOPE_CODE for c in checks):
+    if checks and all((instructions.check_meta(c) or {}).get("reuse_scope") == SCOPE_CODE for c in checks):
         return SCOPE_CODE
     return SCOPE_DIFF
 
@@ -114,8 +124,8 @@ def prose_reusable(checks):
     """1.1.12: True when every check is a catalog check a prose-only change cannot touch (`reuse_prose` not False;
     an unknown check, or none, is not)."""
     checks = list(checks or ())
-    return bool(checks) and all(c in instructions.CHECK_CATALOG
-                                and instructions.CHECK_CATALOG[c].get("reuse_prose", True) for c in checks)
+    return bool(checks) and all(instructions.check_meta(c) is not None
+                                and instructions.check_meta(c).get("reuse_prose", True) for c in checks)
 
 
 def appended(prev, now):
@@ -167,7 +177,7 @@ def decide(step, checks, *, prev_brief, prev_result, prev_status, returned, base
     in_prev       {engine input name: text that attempt got, None when missing}
     changed       paths changed since that attempt's start HEAD (committed + dirty), None when unknown
     specs_dir     "docs/specs/<N>/"
-    judge_owned   path → True when a judge step owns it (procedure.owner_of)
+    judge_owned   path → True when a judge step owns it (policy.ownership.owner)
     is_test_code  path → True when the repository's test-code rule matches it
     prose         {path: lines changed (added + deleted)} of the changed paths that are prose documents
                   (driver: prose_path, no repository path rule, git numstat); None / {} = none (1.1.12)
@@ -223,3 +233,87 @@ def decide(step, checks, *, prev_brief, prev_result, prev_status, returned, base
     if answered:
         data["answers_since"] = True
     return Verdict(True, REUSED, **data)
+
+
+# --- 1.2.0 L9: the delta review (features.delta-review) ------------------------------------------------------------
+
+DELTA_SWITCH = "delta-review"
+DELTA_REASONS = (R_INPUT, R_SCOPE, R_PROSE_LINES)
+"""The reasons of `decide` a delta session may follow: rules 1-4 held — the same step, checks, inputs and base as a
+pass, no engine input other than review.diff differs (an appended leader-decision.md included, 1.1.12) — and paths in
+its scope changed. Any other reason runs the whole review: no pass to start from, a return to it (a leader, a human or
+a later step sends it to look again), another definition, a moved base, an engine input that differs, unknown
+changes, a review with outputs."""
+DELTA_SHARE_MAX = 0.5
+"""The most the interdiff may be of the whole review diff (bytes): above it a delta session saves nothing — the
+review reads the whole diff."""
+DELTA_FILES = (codes.InFile.REVIEW_INTERDIFF.value, codes.InFile.PREVIOUS_RESULT.value,
+               codes.InFile.CHANGED_SINCE.value)
+"""The in/ files of a delta session, after the step's engine inputs, in this order."""
+CHANGED_SINCE_PATHS_MAX = 200
+
+
+def delta(verdict):
+    """1.2.0 L9: True when the review `decide` did not keep (`verdict`) may run as a delta session from its last pass —
+    the reason is one of DELTA_REASONS and the pass's start HEAD is known (the driver's data `from_head`)."""
+    return (isinstance(verdict, Verdict) and not verdict.reuse and verdict.reason in DELTA_REASONS
+            and isinstance(verdict.data.get("from_head"), str) and len(verdict.data["from_head"]) == 40)
+
+
+def delta_small(interdiff, whole):
+    """1.2.0 L9: the interdiff is not empty and at most DELTA_SHARE_MAX of the whole review diff (bytes)."""
+    if not isinstance(interdiff, str) or not isinstance(whole, str) or not interdiff.strip():
+        return False
+    return len(interdiff.encode("utf-8", "surrogateescape")) <= DELTA_SHARE_MAX * len(
+        whole.encode("utf-8", "surrogateescape"))
+
+
+def answers_since(prev, now):
+    """1.2.0 L9: the part of leader-decision.md `now` added after the copy `prev` an attempt got ("" — none), None when
+    `now` is not `prev` with answers appended (`appended`)."""
+    if not appended(prev, now):
+        return None
+    if prev == now:
+        return ""
+    if prev == NO_DECISION_TEXT:
+        return now
+    return now[len(prev.rstrip("\n")) + 1:]
+
+
+def previous_result_text(attempt, head, result):
+    """1.2.0 L9: in/previous-result.json — the pass a delta session starts from: its attempt, the HEAD it ran at and
+    its result.json as recorded."""
+    return json.dumps({"attempt": attempt, "head": head, "result": result}, ensure_ascii=False, indent=1) + "\n"
+
+
+def changed_since_md(delta_, head, rows, work, answers):
+    """1.2.0 L9: in/changed-since.md. `delta_` the brief's delta ({from_attempt, from_head, reason}); `head` this
+    attempt's HEAD; `rows` git's name-status of from_head..head ([(change, path, from)] — gitops.parse_name_status);
+    `work` the role attempts of other steps that started after the pass and changed files ([{step, attempt, paths}]);
+    `answers` answers_since of leader-decision.md (None: not known, "" none)."""
+    by_path = {}
+    for w in sorted(work or (), key=lambda w: (w["step"], w["attempt"])):      # the engine's and replay's order alike
+        for p in w.get("paths") or ():
+            by_path.setdefault(p, []).append(f"`{w['step']}` attempt {w['attempt']}")
+    lines = ["Changed since your last pass (the engine's facts)", "",
+             f"Your pass: attempt {delta_['from_attempt']} at HEAD `{delta_['from_head']}`. This attempt: HEAD `{head}`.",
+             "", f"Paths changed since (`git diff --name-status {delta_['from_head'][:12]}..{head[:12]}`), with the step "
+                 "attempts since your pass that changed them:", ""]
+    rows = list(rows or ())
+    for change, path, old in rows[:CHANGED_SINCE_PATHS_MAX]:
+        who = by_path.get(path) or (by_path.get(old) if old else None)
+        name = f"`{old}` → `{path}`" if old else f"`{path}`"
+        lines.append(f"- {change} {name} — " + (", ".join(who) if who else "no step attempt since your pass "
+                                                                          "recorded it (an engine commit)"))
+    if not rows:
+        lines.append("- none committed")
+    elif len(rows) > CHANGED_SINCE_PATHS_MAX:
+        lines.append(f"- … {len(rows) - CHANGED_SINCE_PATHS_MAX} more (review.interdiff has them all)")
+    lines += ["", "Leader and human answers given since your pass (added to leader-decision.md):", ""]
+    if answers is None:
+        lines.append("Not known: leader-decision.md is not the copy your pass got with answers added — read it whole.")
+    elif not answers.strip():
+        lines.append("None.")
+    else:
+        lines.append(answers.rstrip("\n"))
+    return "\n".join(lines) + "\n"

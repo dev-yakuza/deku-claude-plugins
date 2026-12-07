@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "id": "product-review",
+  "generated_from": [
+    "data/catalog.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "product-owner",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/product-review.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:issue.md"
+    },
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [
+    {
+      "path": "docs/specs/{issue}/product.md"
+    }
+  ],
+  "checks": [],
+  "on_fail": null,
+  "catalog": {
+    "at": 0,
+    "class": "design-time",
+    "summary": "product owner settles a scope or value question before the design: what is in, what is out, and why"
+  }
+}

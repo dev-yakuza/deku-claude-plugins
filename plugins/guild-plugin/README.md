@@ -34,9 +34,9 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **Setup** — `init [lang]` (one-time onboarding, harness build + readiness audit) · `onboard [area]` (guided codebase tour for a human maintainer) · `config` (dials, off-switches) · `update [--check]` (adopt central improvements, preserve local evolution)
 
-**Develop** (spine: analyze → design → execute → test → qa — `execute` always runs a read-only **external auditor** over the developer's diff before the PR opens; `BLOCKER` findings loop back and the fix is re-verified by `test`/`qa`, while `review` re-runs the same auditor outside the flow as the independent measure of whether the in-flow one is working) — `plan <doc|epic-issue> [--create]` (decompose an epic/design doc into a dependency-ordered Issue backlog) · `dev <issue>` (full flow, auto-selects the execute variant) · `analyze` · `design` · `implement` (feature) · `debug` (bug: reproduce→root-cause→fix) · `refactor` (behavior-preserving) · `test` · `qa` · `review <issue|PR>` (guided pair-review + adversarial pre-scan, accepts an Issue or a PR number directly) · `resume` · `status` · `batch [issues]` (unattended; waits out a rate limit whose reset is within 4h)
+**Develop** (spine: analyze → design → execute → test → qa — `execute` always runs a read-only **external auditor** over the developer's diff before the PR opens; `BLOCKER` findings loop back and the fix is re-verified by `test`/`qa`, while `review` re-runs the same auditor outside the flow as the independent measure of whether the in-flow one is working) — `plan <doc|epic-issue> [--create]` (decompose an epic/design doc into a dependency-ordered Issue backlog) · `dev <issue>` (full flow, auto-selects the execute variant) · `review <issue|PR>` (guided pair-review + adversarial pre-scan, accepts an Issue or a PR number directly) · `resume` · `status`
 
-**Diagnose & grow** — `audit` (read-only, routes to evolve/refactor) · `evolve [--dry-run|--apply]` (scan → adversarial panel → per-item approval → apply with backup/rollback/provenance/ledger) · `contribute` (upstream a flow improvement)
+**Diagnose & grow** — `audit` (read-only, routes to evolve/refactor) · `evolve [--dry-run]` (scan → adversarial panel → apply in its own worktree with backup/rollback/provenance/ledger → one PR through your repo's hooks — you approve by merging; `--dry-run` = proposals only) · `contribute` (upstream a flow improvement)
 
 **On-demand & observe** — `rollback <target>` (non-destructive undo) · `ask <question>` (cited Q&A over standards + ⑥) · `monitoring [--html]` (state snapshot)
 
@@ -44,11 +44,43 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **Continuing a sprint that Guild 0.98.7 planned.** The engine reads its tracking Issue (the member table and plan hash are the same format) but does not take over what 0.98.7 did: a member counts as finished only from this machine's engine record or from its Issue being closed as completed — 0.98.7 labels, branches and PRs are not read. Review and merge or close the 0.98.7 member PRs **before** `sprint run`: a member an open PR already closes is refused (`open-closing-pr`), never developed a second time. Close a merged member's Issue if a stacked merge left it open, take `guild:done` off a member you want redeveloped, make sure the 0.98.7 supervisor is not running, and give the window with `--window` — `sprint run` shows this checklist. After the engine has run the tracker, `sprint daily` and `sprint retro` do not read the 0.98.7 `.sprint-logs/<tracker>/failures.jsonl`: those events are from before the engine.
 
+## What changed in 1.2.0
+
+1.2.0 keeps a short list of absolute lines and lets the roles and the leader decide the rest — then checks the result and shows it in the pull request. Almost every change below is behind a [feature switch](#feature-switches) — eight of them are on by default (the table's `on` rows): with a switch off, that part runs as in 1.1.x.
+
+| Area | 1.1.x | 1.2.0 | Switch |
+|---|---|---|---|
+| Who decides | rules for who answers what were spread over the code | one judgment table: the engine (mechanical checks), the leader (judgment calls), a human (data migration, external publishing, weakening security, breaking a public API) | — (same answers, one table) |
+| Absolute lines | — | what no switch and no leader lifts: a committed secret, an edit of the engine's control files, a test run narrowed with `.only` and the like, production code in a safety-net step, the absolute cost cap, and the human's kinds above | — |
+| Allow, then check | a test, CI / config / golden or another step's file changed outside the rules was refused | the developer may change it and declares why; the engine compares the declaration with the branch, an undeclared change goes back once, then to the leader at the done gate; the PR lists what was declared and what was not | `disclosure` + `allow-test-change` / `allow-config-change` / `allow-foreign-file` |
+| Risk | an analysis that asked for a split or a prerequisite narrowed the leader's answers; a bug that was not reproduced stopped for a human | those go to the leader with its full answers; the human's kinds and irreversible changes still stop for a human | `risk-to-leader` |
+| Steps | the template's steps all ran; the leader could add catalog steps | `review-design` runs for medium / large work or a structure decision, `qa` when there is a UI or user-flow surface; the leader may drop `design`, `review-design` or `qa` at the plan gate — a dropped step comes back if the change needs it; the work log says what was picked | `stage-select` |
+| Docs / config only | the full procedure | an Issue that changes only documents or only configuration skips the test-case, design / diagnose and review-design steps and `qa` (the test review too when no test changed); if the change turns out to touch code, they come back | `stage-select` |
+| At a limit | at a reached cap the leader could no longer rerun — the Issue went to a human | the leader decides once more per cap and round — one more try (`once-more`) or the rest as a follow-up Issue (`split`); only then a human | `leader-limits` |
+| Soft budget | one amount per run mode | per template and size (never above the old amount); the leader still answers the stop, the absolute budget is still a human's | `leader-limits` |
+| Role instructions | checklists | goal, done-when, context and never, with the engine's checks after the role; the design review checks simplicity and consistency (a better departure from the design is no finding) | `role-text-v2` |
+| Design document | free form | a fixed outline (spec, direction, decisions, files and boundaries, structure fit) checked by the engine; it can send the design back twice | `role-text-v2` + `stage-select` |
+| Code queries | judge roles read what they were given | judge roles may query the code read-only through the engine's gate (`gldq`) | `code-mode` |
+| Work notes | each session started from its inputs | a session's facts with `path:line` evidence, checked at HEAD, go to the next session | `work-notes` |
+| Methods | — | the analysis picks a way of working per kind of work, the leader confirms it at the plan gate, the work log says why | `methods` |
+| Re-review | a review that ran again re-read the whole branch | it reads the change since its last pass (the done gate still reads the whole diff) | `delta-review` |
+| Review diff | the review roles' diff included the Issue's working documents | they are left out (listed at the top); the roles still get them as inputs | `slim-review-diff` |
+| PR body / work log | a short PR body and the work log as the PR's first comment (1.1.6) | the work log also shows each session's model and effort and why; with `disclosure`, the declarations, a large complexity increase and the leader's larger decisions get a line | model / effort: — · the rest: `disclosure` |
+| `evolve` | each proposal approved one by one, applied to the checked-out branch | applied in its own worktree, committed through the repository's hooks and opened as one pull request — merging it is the approval | — |
+| `rollback` | an engine Issue, a commit or a merged PR | the same; an `evolve` pull request is closed (open) or its run reverted (merged) | — |
+
+## Upgrading from 1.1.x
+
+1. Update `guild-plugin` from its marketplace (`/plugin`).
+2. In each repository, run `/gld update`. It refreshes the harness (gate script, hooks, settings, the central part of the role personas) as working-tree changes; review them and merge them through a pull request. 1.1.x engine settings (`.claude/guild/config.json`), engine records (`~/.gld/records`) and a repository without role profiles are read as they are — nothing to migrate.
+3. Switches: every 1.2.0 switch is listed under [Feature switches](#feature-switches) with its default. A repository that already wrote `"features"` keeps what it wrote. To keep one off, write `false` for it in the engine settings (`.claude/guild/config.json`) and merge that through a pull request.
+4. An Issue stopped under 1.1.x is answered with `/gld resume <N>` as before; its stop keeps the answers it had. Every answer and where it is offered: [`commands/engine/resume.md`](skills/gld/commands/engine/resume.md#answers).
+
 ## Safety (the invariants)
 
 Guild is a self-modifying system, so safety is deterministic, not advisory:
 
-- **INV1 — application always needs human approval.** Triggers auto-fire; changes never apply unattended (evolve apply, HR, and every gate are per-item human-gated).
+- **INV1 — application always needs human approval.** Triggers auto-fire; changes never apply unattended (evolve's changes arrive as one PR you merge; HR and every gate are human-gated).
 - **INV2 — nothing weakens verification.** A change that deletes/weakens a test or gate is hard-blocked (commit gate + evolve validation).
 - **INV3 — everything is reversible** (git · `/gld rollback` · evolve auto-rollback on validation failure).
 - **INV4 — additive, never clobbers** local evolution (agents, knowledge, standards, overlay).
@@ -83,7 +115,7 @@ net drop of screenshot/golden matcher calls warns (that one in every repo). Guil
 ## Reference
 
 ### What Guild is
-Guild installs a **harness** into the target repo and grows a per-repo agent organization — **the Guild** — of role agents that develop the codebase. The codebase (**결과물**) and the Guild (**개발자**) co-evolve. The harness combines an **advisory** layer (standards, knowledge, agent roster) with a **deterministic enforcement layer**: `init` installs a commit gate — authoritative as a `.git/hooks/pre-commit`, plus a `PreToolUse` early-warning pass — confirmed = block on secrets/verification-weakening from day one (further, stack-specific rules start `status: draft` = WARN-only until a human confirms them — INV6 draft→confirm→enforce). The six invariants are defined in one place: `<<SKILL_DIR>>/commands/atoms/_invariants.md`, which also states the gate's honest limits (`--no-verify` bypasses it; `.git/hooks/` does not survive a clone). The `evolve` growth loop reads traces and proposes how the Guild should grow; the human reviews and applies changes per item — never auto-applied (INV1). Full unattended autonomy (`sprint`) is built and **not readiness-gated** (see the note above): `run`'s preflight blocks only on what makes the flow meaningless — a repo with no way to *run* tests — and warns on everything else. The human still reviews and merges every PR (INV1).
+Guild installs a **harness** into the target repo and grows a per-repo agent organization — **the Guild** — of role agents that develop the codebase. The codebase (**결과물**) and the Guild (**개발자**) co-evolve. The harness combines an **advisory** layer (standards, knowledge, agent roster) with a **deterministic enforcement layer**: `init` installs a commit gate — authoritative as a `.git/hooks/pre-commit`, plus a `PreToolUse` early-warning pass — confirmed = block on secrets/verification-weakening from day one (further, stack-specific rules start `status: draft` = WARN-only until a human confirms them — INV6 draft→confirm→enforce). The six invariants are defined in one place: `<<SKILL_DIR>>/commands/atoms/_invariants.md`, which also states the gate's honest limits (`--no-verify` bypasses it; `.git/hooks/` does not survive a clone). The `evolve` growth loop reads traces and proposes how the Guild should grow; its changes arrive as one pull request the human reviews and merges — never auto-applied (INV1). Full unattended autonomy (`sprint`) is built and **not readiness-gated** (see the note above): `run`'s preflight blocks only on what makes the flow meaningless — a repo with no way to *run* tests — and warns on everything else. The human still reviews and merges every PR (INV1).
 
 ### The Guild (per-repo agent organization)
 - The **leader** is not a separate spawned subagent — the main session **embodies** the leader role (loaded from `.claude/agents/leader.md`): it assembles the team for a task, delegates to roles, arbitrates, and judges completion.
@@ -98,7 +130,7 @@ analyze → design → execute → test → qa
 - The **execute** stage always runs a persona-less **external auditor** on the developer's diff before the PR opens (`commands/atoms/_execute_spine.md` Step 3.5a): read-only, severity-tagged findings, `BLOCKER` blocks and loops back so the fix is still verified by `test`/`qa`. `/gld review` runs the same auditor again *outside* `dev` — duplicated on purpose, as the independent measure of whether the in-spine one is working.
 - Conditional participants + **gate reviews** the leader inserts before advancing when risk matches: designer (UI → design + a UI/UX review gate), security (→ a security review gate), infra (CI/CD·deploy·env·IaC → an execute review gate; **review-only — never authors its own diff**). Those three gate roles are the ones that can block a stage *by trigger* — plus the always-on external auditor above, whose `BLOCKER` blocks the same way; the remaining specialists participate without a gate. Full roster and triggers: `commands/atoms/_handoff.md` Section G.
 - Work type comes from the issue's `type:` label; `analyze` may reclassify. The execute variant is chosen accordingly — `implement` (feature), `debug` (bug), or `refactor` (refactor) — see the spine diagram above.
-- `/gld dev <issue>` runs the whole spine and auto-selects the execute variant. Individual stages are also invocable (`/gld analyze`, `design`, `implement`, `test`).
+- `/gld dev <issue>` runs the whole spine and auto-selects the execute variant. 1.2.0 has no command per stage (the 0.98.7 `analyze`·`design`·`implement`·`debug`·`refactor`·`test`·`qa` and `batch` are removed; many Issues: `sprint run`).
 
 ### Repo layout Guild manages
 ```
@@ -131,7 +163,27 @@ docs/adr/ , docs/specs/
 
 ### Feature switches
 
-A large new capability ships switched off. A repository turns it on in its engine settings (`.claude/guild/config.json`, committed): `"features": {"epics": true}`; once it has been checked, a later version makes it the default. A switch for a capability the installed version does not have changes nothing, and names it does not know are ignored. `engine.py init doctor` and `status` show the switches. In this version: `epics` (1.1.0 — `/gld dev <epic>` runs its children in order, waits for merges and closes the parent after an integration check; off, an epic is refused and its children are developed one by one).
+A large new capability ships switched off. A repository turns it on in its engine settings (`.claude/guild/config.json`, committed — the engine reads the base commit's file): `"features": {"epics": true}`; once it has been checked, a later version makes it the default, and a repository that wrote `false` keeps it off. A switch with a *requires* has no effect while one of those switches is off (the settings are not refused; `status` says so). Names a version does not know are ignored. `engine.py init doctor` and `status` show every switch, on or off and why.
+
+| Switch | Default | Requires | What it turns on |
+|---|---|---|---|
+| `epics` | `off` | — | 1.1.0 — `/gld dev <epic>` runs the children in order, waits for their merges and closes the parent after an integration check; off, an epic is refused and its children are developed one by one |
+| `triage` | `off` | — | a follow-up Issue the engine creates waits for a triage meeting (`guild:triage`, `engine.py triage`) that decides when it is done |
+| `disclosure` | `on` | — | the developer declares what departs from a rule or the design; the engine compares it with the branch and the PR shows both |
+| `slim-review-diff` | `on` | — | the review roles' diff leaves out the Issue's own working documents (`docs/specs/<N>/`), which they get as inputs anyway |
+| `allow-test-change` | `on` | `disclosure` | a test changed, deleted, weakened or skipped with a declared reason is checked, not refused |
+| `allow-config-change` | `off` | `disclosure` | a CI, configuration or golden change with a declared reason; the leader judges a loosening |
+| `allow-foreign-file` | `on` | `disclosure` | a file another step owns, changed with a declared reason; the leader judges it at the done gate |
+| `risk-to-leader` | `on` | `disclosure` | a risk that is not a human's decision goes to the leader instead of stopping for a human |
+| `role-text-v2` | `on` | `disclosure` | the second edition of the role instructions (goal, done-when, context, never) with the engine's checks after a role, and the simplicity-consistency check of the design review |
+| `code-mode` | `off` | — | the judge roles query the code read-only through the engine's gate (`gldq`) |
+| `work-notes` | `off` | — | a session's facts with `path:line` evidence, checked and handed to the next session |
+| `methods` | `off` | — | the analysis picks a way of working per kind of work, the leader confirms it at the plan gate, the work log says why |
+| `leader-limits` | `on` | — | limits per review round; at a limit the leader decides once more (one more use, or a follow-up Issue); the soft budget is set per template and size |
+| `stage-select` | `off` | `disclosure` + `role-text-v2` | the optional steps are picked from the analysis (a docs-only or config-only change takes a short path) and the leader may drop one |
+| `delta-review` | `on` | — | a review that runs again after a pass reads only the change since that pass |
+
+**Turning one off.** 1.2.0 turns the eight `on` rows on by default; a switch the settings do not name takes its default. Write `false` for one in `.claude/guild/config.json` and commit it through a pull request: `"features": {"delta-review": false}`. The engine reads the default branch's file, so the change counts from the next run after the merge.
 
 ## License
 

@@ -22,6 +22,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py sprint status --repo OWNER/REPO --trac
 python3 -I <<SKILL_DIR>>/engine/engine.py sprint report --repo OWNER/REPO --tracker T --json
 python3 -I <<SKILL_DIR>>/engine/engine.py sprint check --repo OWNER/REPO --tracker T
 python3 -I <<SKILL_DIR>>/engine/engine.py sprint stop --repo OWNER/REPO --tracker T
+python3 -I <<SKILL_DIR>>/engine/engine.py sprint facts --repo OWNER/REPO --tracker T --json
 ```
 
 | Command | What | Exit |
@@ -31,6 +32,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py sprint stop --repo OWNER/REPO --tracke
 | `sprint report` | `--json` (required): per member outcome, block, cause, stop (reason, detail, `cause` engine / issue / label), cost, leader decisions, the paths of its procedure, log and facts files, the kept worktree and its size; counts, total cost, stop causes | 0 · 4 not run here |
 | `sprint check` | the member table, plan hash and order as the engine reads them, and the members `run` would not start (`blocked:` an epic, an open pull request that closes it, `gld/<N>` on the remote without records here, `guild:done` on the open Issue; `note:` a child of an epic); writes nothing | 0 · 4 |
 | `sprint stop` | asks the supervisor to end after the running member (a waiting one ends within a minute) | 0 · 4 none running |
+| `sprint facts` | `--json`: read only (GitHub reads, capped) — members, children, PRs, merge order, human-wait causes, dependency blocks, cycle time, review wait, blocked time (1.2.0 M9 measurement; nothing calls it in a run) | 0 · 4 |
 
 **Outcomes of a member in one run**: `done` (PR exists) · `closed` (closed as decided) · `stopped`
 (waits for a human — `/gld resume N`) · `blocked` · `skipped-locked` (older runs only) ·

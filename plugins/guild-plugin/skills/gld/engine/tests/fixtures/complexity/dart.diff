@@ -1,0 +1,62 @@
+diff --git a/lib/word_list.dart b/lib/word_list.dart
+new file mode 100644
+index 0000000..a179015
+--- /dev/null
++++ b/lib/word_list.dart
+@@ -0,0 +1,34 @@
++import 'package:flutter/material.dart';
++
++class WordList extends StatelessWidget {
++  const WordList({super.key, required this.words});
++
++  final List<String> words;
++
++  int get count => words.length;
++
++  @override
++  Widget build(BuildContext context) {
++    return Scaffold(
++      body: Column(
++        children: [
++          for (final w in words)
++            Padding(
++              padding: const EdgeInsets.all(8),
++              child: Text(w),
++            ),
++        ],
++      ),
++    );
++  }
++
++  Future<void> load({
++    required int page,
++  }) async {
++    if (page < 0) {
++      return;
++    }
++  }
++}
++
++enum Mode { quiz, list }
+diff --git a/test/word_list_test.dart b/test/word_list_test.dart
+new file mode 100644
+index 0000000..357e889
+--- /dev/null
++++ b/test/word_list_test.dart
+@@ -0,0 +1,16 @@
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  testWidgets('shows words', (tester) async {
++    await tester.pumpWidget(const MaterialApp(home: WordList(words: ['a'])));
++    expect(find.text('a'), findsOneWidget);
++    expect(find.byType(Padding), findsOneWidget);
++    expect(find.byType(Column), findsOneWidget);
++  });
++  testWidgets('shows words again', (tester) async {
++    await tester.pumpWidget(const MaterialApp(home: WordList(words: ['a'])));
++    expect(find.text('a'), findsOneWidget);
++    expect(find.byType(Padding), findsOneWidget);
++    expect(find.byType(Column), findsOneWidget);
++  });
++}

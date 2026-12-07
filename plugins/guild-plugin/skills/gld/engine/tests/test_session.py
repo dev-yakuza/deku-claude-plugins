@@ -263,6 +263,16 @@ class Limits(Base):
         r = self.run_role([scn])
         self.assertEqual(r.end, codes.SessionEnd.ERROR.value)
         self.assertEqual(r.quota_reset_at, 1795407000)
+        # 1.2.0: the same reading as a function (the replay tool reads a stream file again with it)
+        with open(scn, encoding="utf-8") as f:
+            events = json.load(f)["events"]
+        self.assertEqual(session.quota_reset_at(events), 1795407000)
+        self.assertEqual(session.quota_reset_at(fakes.read_stream(r.stream_file)), 1795407000)
+        allowed = [dict(e, rate_limit_info=dict(e["rate_limit_info"], status="allowed_warning"))
+                   if e.get("type") == "rate_limit_event" else e for e in events]
+        self.assertIsNone(session.quota_reset_at(allowed))
+        bad = [{"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": True}}, "x", None]
+        self.assertIsNone(session.quota_reset_at(bad))
 
 
 class NoStructured(Base):

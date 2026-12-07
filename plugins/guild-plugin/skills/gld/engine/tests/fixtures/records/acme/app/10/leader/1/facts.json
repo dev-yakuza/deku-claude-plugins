@@ -1,0 +1,10 @@
+{
+ "format": 1,
+ "issue": 10,
+ "kind": "leader",
+ "duration_s": 40,
+ "session": {
+  "cost_usd": 0.2,
+  "num_turns": 2
+ }
+}

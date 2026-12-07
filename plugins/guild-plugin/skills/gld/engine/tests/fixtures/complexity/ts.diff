@@ -1,0 +1,47 @@
+diff --git a/src/search.test.ts b/src/search.test.ts
+new file mode 100644
+index 0000000..f927e07
+--- /dev/null
++++ b/src/search.test.ts
+@@ -0,0 +1,7 @@
++import { search } from './search';
++
++describe('search', () => {
++  it('finds nothing for an empty query', () => {
++    expect(search('')).toEqual([]);
++  });
++});
+diff --git a/src/search.ts b/src/search.ts
+new file mode 100644
+index 0000000..ad53340
+--- /dev/null
++++ b/src/search.ts
+@@ -0,0 +1,28 @@
++import { debounce } from './util';
++
++export interface Hit {
++  id: string;
++}
++
++export function search(query: string): Hit[] {
++  if (!query) {
++    return [];
++  }
++  return [{ id: query }];
++}
++
++export const open = async (id: string) => {
++  await fetch(`/x/${id}`);
++};
++
++export class Modal {
++  private shown = false;
++
++  show(): void {
++    this.shown = true;
++  }
++}
++
++export default defineConfig({
++  a: 1,
++});

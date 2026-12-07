@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "evolve-proposal",
+  "title": "One evolve proposal (1.2.0 E3)",
+  "description": "What /gld evolve proposes for one theme, in a form `engine.py evolve check-proposal` can check (design/guild/24-redesign/v120/plan-e-3.md §1.1: checks first, prose only when nothing can check it, deletion with a basis, never a weaker check). A proposal is on the ladder of data/evolve/ladder.json (lint > test > run-step > prose) or converts, shrinks or deletes an existing prose rule, or is an engine-level finding. `evidence` names E1 signal ids (`engine.py evolve signals`) and E2 rule ids (`engine.py evolve rules`); `targets` the places in the repository it changes (file:line, with the E2 rule id of an existing rule). The kind-specific parts are the `as-<kind>` branches; what a schema cannot say (the script is in the proposal, the message reaches the check's output, nothing weakens a test, gate or check) is check-proposal's.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "kind", "summary", "evidence"],
+  "properties": {
+    "id": {"$ref": "#/$defs/name", "description": "The proposal's name in this evolve run (unique in the file)."},
+    "kind": {"enum": ["lint", "test", "run-step", "prose", "convert", "shrink", "delete", "engine"]},
+    "summary": {"$ref": "#/$defs/text", "description": "What it proposes, in one sentence."},
+    "evidence": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/evidence_id"}
+    },
+    "targets": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/target"}},
+    "check": {"$ref": "#/$defs/check"},
+    "why_not_checkable": {"$ref": "#/$defs/why_not_checkable"},
+    "delete_reason": {"$ref": "#/$defs/delete_reason"},
+    "shrink": {"$ref": "#/$defs/shrink"},
+    "edits": {
+      "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/file"},
+      "description": "prose / shrink / delete (1.2.0 E5c): the exact change at every target file — what `engine.py evolve apply` writes into the run's worktree (an `edit` with `replace` / `append`, an `add` with its whole `content`). Every target's file has one; no other file."
+    }
+  },
+  "oneOf": [
+    {"$ref": "#/$defs/as-lint"}, {"$ref": "#/$defs/as-test"}, {"$ref": "#/$defs/as-run-step"},
+    {"$ref": "#/$defs/as-prose"}, {"$ref": "#/$defs/as-convert"}, {"$ref": "#/$defs/as-shrink"},
+    {"$ref": "#/$defs/as-delete"}, {"$ref": "#/$defs/as-engine"}
+  ],
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64},
+    "text": {"type": "string", "pattern": "\\S", "maxLength": 2000},
+    "relpath": {
+      "type": "string", "maxLength": 300,
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\s:]+$",
+      "description": "A repository-relative POSIX path: no leading `/`, no `.` / `..` / empty segment, no blank or `:`."
+    },
+    "evidence_id": {
+      "type": "string", "maxLength": 200,
+      "pattern": "^(?:(?:gt|gate|digest|rerun|stop|review-fix|review-item|rule):\\S+|git:[0-9a-f]{7,40}|pr:[1-9][0-9]*|ci:\\S+|doc:(?!/)\\S+)$",
+      "description": "An E1 signal id (gt: gate: digest: rerun: stop: review-fix: review-item:), an E2 rule id (rule:), or — 1.2.0 E4 — a durable finding of an evolve scan the engine does not read: git:<commit sha> (a revert, a hotspot commit), pr:<number> (a pull request closed unmerged), ci:<workflow> (a recurring CI failure), doc:<repository path> (a readiness-report gap, a docs/specs fact). `--signals` cannot look those up; the panel checks them."
+    },
+    "rule_id": {"type": "string", "pattern": "^rule:[0-9a-f]+(#[0-9]+)?$", "maxLength": 80},
+    "target": {
+      "type": "object", "additionalProperties": false, "required": ["at"],
+      "properties": {
+        "at": {
+          "type": "string", "maxLength": 320,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\s:]+:[1-9][0-9]*(?:-[1-9][0-9]*)?$",
+          "description": "file:line or file:line-line in the repository."
+        },
+        "rule": {"$ref": "#/$defs/rule_id", "description": "The E2 rule id of the existing rule at that place."}
+      }
+    },
+    "file": {
+      "type": "object", "additionalProperties": false, "required": ["path", "action"],
+      "properties": {
+        "path": {"$ref": "#/$defs/relpath"},
+        "action": {"enum": ["add", "edit", "delete"]},
+        "content": {"type": "string", "description": "add: the whole file (none = the code is a follow-up issue, nothing is written); edit: the lines it adds (read by the weakening check, never written)."},
+        "removes": {"type": "array", "items": {"type": "string"}, "description": "edit: the lines it takes out (read by the weakening check, never written)."},
+        "replace": {
+          "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/replacement"},
+          "description": "edit (1.2.0 E5c): exact replacements, in order — each `old` occurs exactly once in the file as the ones before it left it. What `engine.py evolve apply` writes."
+        },
+        "append": {"type": "string", "pattern": "\\S", "description": "edit (1.2.0 E5c): text added at the end of the file (after a newline when the file does not end with one)."}
+      }
+    },
+    "replacement": {
+      "type": "object", "additionalProperties": false, "required": ["old", "new"],
+      "properties": {
+        "old": {"type": "string", "pattern": "\\S", "description": "The exact text now in the file, whole lines or a part of one — found exactly once."},
+        "new": {"type": "string", "description": "What it becomes (\"\" = taken out)."}
+      }
+    },
+    "procedure_line": {
+      "type": "object", "additionalProperties": false, "required": ["file", "id", "run"],
+      "properties": {
+        "file": {"$ref": "#/$defs/relpath", "description": "The procedure template (.claude/guild/procedures/<template>.yaml)."},
+        "id": {"$ref": "#/$defs/name", "description": "The new step's id."},
+        "run": {"$ref": "#/$defs/name", "description": "The config.json `commands` name it runs — check.name."},
+        "after": {"$ref": "#/$defs/name", "description": "The step it goes after."}
+      }
+    },
+    "message": {
+      "type": "object", "additionalProperties": false, "required": ["why", "instead"],
+      "description": "What the check says when it fails: why this is not allowed, and what to write instead.",
+      "properties": {"why": {"$ref": "#/$defs/text"}, "instead": {"$ref": "#/$defs/text"}}
+    },
+    "check": {
+      "type": "object", "additionalProperties": false, "required": ["files", "command", "message"],
+      "properties": {
+        "rung": {"enum": ["lint", "test", "run-step"], "description": "convert only: the rung the rule becomes."},
+        "name": {"$ref": "#/$defs/name", "description": "run-step: the config.json `commands.<name>`."},
+        "files": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/file"}},
+        "command": {"$ref": "#/$defs/text", "description": "How the check runs (run-step: `commands.<name>.cmd`)."},
+        "procedures": {"type": "array", "items": {"$ref": "#/$defs/procedure_line"}},
+        "message": {"$ref": "#/$defs/message"}
+      }
+    },
+    "run-step-parts": {
+      "required": ["name", "procedures"],
+      "properties": {"procedures": {"minItems": 1}}
+    },
+    "why_not_checkable": {
+      "type": "object", "additionalProperties": false, "required": ["lint", "test", "run-step"],
+      "description": "prose only: why each rung above prose (data/evolve/ladder.json `order`) cannot hold the rule.",
+      "properties": {"lint": {"$ref": "#/$defs/text"}, "test": {"$ref": "#/$defs/text"}, "run-step": {"$ref": "#/$defs/text"}}
+    },
+    "delete_reason": {
+      "type": "object", "additionalProperties": false, "required": ["basis", "detail", "refs"],
+      "properties": {
+        "basis": {"enum": ["single-evidence", "counterexample", "conflict", "enforced", "stale"]},
+        "detail": {"$ref": "#/$defs/text"},
+        "refs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"},
+                 "description": "The issue / PR of the one case, the counterexample, the other rule's id, the check, the fact now."}
+      }
+    },
+    "shrink": {
+      "type": "object", "additionalProperties": false, "required": ["enforced_by", "green_command"],
+      "properties": {
+        "enforced_by": {"$ref": "#/$defs/text", "description": "The check that enforces the rule now."},
+        "green_command": {"$ref": "#/$defs/text", "description": "The command that shows the check green on main."},
+        "replace_with": {"type": ["string", "null"], "description": "The one line left (\"검사 X 가 강제함\"); null = the sentence goes."}
+      }
+    },
+    "with-rule-targets": {
+      "required": ["targets"],
+      "properties": {"targets": {"minItems": 1, "items": {"required": ["at", "rule"]}}}
+    },
+    "as-lint": {
+      "required": ["check"],
+      "properties": {
+        "kind": {"const": "lint"}, "check": {"properties": {"rung": {"const": "lint"}}},
+        "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
+      }
+    },
+    "as-test": {
+      "required": ["check"],
+      "properties": {
+        "kind": {"const": "test"}, "check": {"properties": {"rung": {"const": "test"}}},
+        "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
+      }
+    },
+    "as-run-step": {
+      "required": ["check"],
+      "properties": {
+        "kind": {"const": "run-step"},
+        "check": {"allOf": [{"properties": {"rung": {"const": "run-step"}}}, {"$ref": "#/$defs/run-step-parts"}]},
+        "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
+      }
+    },
+    "as-prose": {
+      "required": ["why_not_checkable", "targets"],
+      "properties": {
+        "kind": {"const": "prose"}, "targets": {"minItems": 1},
+        "check": false, "delete_reason": false, "shrink": false
+      }
+    },
+    "as-convert": {
+      "allOf": [{"$ref": "#/$defs/with-rule-targets"}],
+      "required": ["check"],
+      "properties": {
+        "kind": {"const": "convert"},
+        "check": {
+          "required": ["rung"],
+          "oneOf": [
+            {"properties": {"rung": {"const": "lint"}}},
+            {"properties": {"rung": {"const": "test"}}},
+            {"allOf": [{"properties": {"rung": {"const": "run-step"}}}, {"$ref": "#/$defs/run-step-parts"}]}
+          ]
+        },
+        "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
+      }
+    },
+    "as-shrink": {
+      "allOf": [{"$ref": "#/$defs/with-rule-targets"}],
+      "required": ["shrink"],
+      "properties": {"kind": {"const": "shrink"}, "check": false, "why_not_checkable": false, "delete_reason": false}
+    },
+    "as-delete": {
+      "allOf": [{"$ref": "#/$defs/with-rule-targets"}],
+      "required": ["delete_reason"],
+      "properties": {"kind": {"const": "delete"}, "check": false, "why_not_checkable": false, "shrink": false}
+    },
+    "as-engine": {
+      "properties": {
+        "kind": {"const": "engine"},
+        "targets": false, "check": false, "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
+      }
+    }
+  }
+}

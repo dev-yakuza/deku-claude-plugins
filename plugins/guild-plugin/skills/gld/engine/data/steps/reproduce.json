@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "id": "reproduce",
+  "generated_from": [
+    "data/templates/bug.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "developer",
+  "tools": [
+    "Bash",
+    "Read",
+    "Edit",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/reproduce.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "docs/specs/{issue}/diagnosis.md"
+    },
+    {
+      "path": "docs/specs/{issue}/test-cases.md"
+    },
+    {
+      "path": "in:failure-summary.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [
+    {
+      "path": "{path:test-code}"
+    }
+  ],
+  "on_fail": {
+    "back_to": "reproduce",
+    "max": 2
+  },
+  "templates": {
+    "bug": {
+      "at": 4,
+      "from_stage": 3
+    }
+  }
+}

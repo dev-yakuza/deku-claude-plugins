@@ -119,13 +119,21 @@ class InFile(_Str):
     REPO_FACTS = "repo-facts.md"                       # 1.1.10: raw read-only git output for qa / the done gate
     CODE_SEARCH = "code-search.md"                     # 1.1.11: git grep facts for the reading roles
     GITHUB_FACTS = "github-facts.md"                   # 1.1.11: related Issues, open PRs and their files
+    OPEN_FINDINGS = "open-findings.md"                 # 1.2.0 L8: the done gate's open review findings O1..On
+    NOTES = "notes.md"                                 # 1.2.0 R5: earlier attempts' checked work notes (work-notes)
+    METHODS = "methods.md"                             # 1.2.0 R8b: the methods to pick from / the ones picked
+    REVIEW_INTERDIFF = "review.interdiff"              # 1.2.0 L9: a delta review — the diff since its last pass
+    PREVIOUS_RESULT = "previous-result.json"           # 1.2.0 L9: … that pass's result
+    CHANGED_SINCE = "changed-since.md"                 # 1.2.0 L9: … the paths, steps and answers since it
 
 
 IN_PREFIX = "in:"
 
 STAGE3_IN_FILES = frozenset({InFile.REPRO_EVIDENCE.value, InFile.BLOCKING_DISCOVERIES.value, InFile.PR_REVIEW.value,
                              InFile.GIT_HISTORY.value, InFile.REPO_FACTS.value, InFile.CODE_SEARCH.value,
-                             InFile.GITHUB_FACTS.value})
+                             InFile.GITHUB_FACTS.value, InFile.OPEN_FINDINGS.value, InFile.NOTES.value,
+                             InFile.METHODS.value,
+                             InFile.REVIEW_INTERDIFF.value, InFile.PREVIOUS_RESULT.value, InFile.CHANGED_SINCE.value})
 """`in:` names a procedure may use from stage 3 only (procedure.py refuses them before)."""
 
 
@@ -183,11 +191,18 @@ class CheckFailedReason(_Str):
     REPRO_NOT_RED = "repro-not-red"          # the overlay tree was not red twice
     REPRO_NOT_GREEN = "repro-not-green"      # 1.0.4 (B4): the `test` step ran the repro-red files alone after the
                                              # fix and they were not green (run.repro_check)
+    EVIDENCE_NOT_COLLECTED = "evidence-not-collected"   # 1.2.0 DC6 (jli #230): the repository `test` command did not
+                                             # collect the evidence files (its runner's exclude setting, or a file
+                                             # of another runner) — a targeted run of zero tests, or a runner that
+                                             # runs none of them. No verdict on the bug / the net
     REPRO_SCOPE = "repro-scope"              # the reproduce step's own changes leave {path:test-code}
     NET_SCOPE = "net-scope"                  # … leave {path:safety-net}, or a net file existed on base
     NET_RED_ON_BASE = "net-red-on-base"      # the overlay tree (base + net files) is not green
     VERIFICATION_CHANGED = "verification-changed"
     PRODUCTION_CHANGED = "production-changed"
+    UNDECLARED_EXCEPTION = "undeclared-exception"   # 1.2.0 A2 (R): a done work step whose branch carries an undeclared
+                                                    # item of a switched kind — back to itself once
+                                                    # (statemachine.return_undeclared; never on_fail)
 
 
 class OutputFormatReason(_Str):
@@ -239,6 +254,7 @@ class StopReason(_Str):
     STEP_ADD_LIMIT = "step-add-limit"               # E15
     STEP_REMOVAL_REQUEST = "step-removal-request"   # E13
     PR_REVIEW = "pr-review"                         # E31
+    LIMIT_REACHED = "limit-reached"                 # 1.2.0 L2: features.leader-limits — a count cap's last judgment
     # mechanical stops (always needs_human)
     CONTROL_FILE = "control-file"
     JUDGE_WROTE_OUTSIDE = "judge-wrote-outside-outputs"
@@ -278,7 +294,17 @@ LEADER_SITUATIONS = frozenset(r.value for r in (
 """The stage-2 set (unchanged by stage 3 — use leader_situations(stage))."""
 
 STAGE3_LEADER_SITUATIONS = LEADER_SITUATIONS | {
-    StopReason.STEP_ADD_LIMIT.value, StopReason.STEP_REMOVAL_REQUEST.value, StopReason.PR_REVIEW.value}
+    StopReason.STEP_ADD_LIMIT.value, StopReason.STEP_REMOVAL_REQUEST.value, StopReason.PR_REVIEW.value,
+    StopReason.LIMIT_REACHED.value}                 # 1.2.0 L2: made only with features.leader-limits on
+
+LIMIT_REACHED_FROM = {
+    StopReason.ON_FAIL_EXCEEDED.value: "on-fail-rerun",
+    StopReason.STEP_ADD_LIMIT.value: "catalog-adds",
+}
+"""1.2.0 L2 (plan-4-5 §3.2): the stops a limit-reached call takes the place of, once per cap and round, with the cap
+(data/policy/limits.json) whose use made them — on-fail-exceeded after the leader's rerun of the step was used in the
+counter round, step-add-limit (the catalog adds). A human never answers limit-reached: escalate (or no leader call)
+hands the stop back as the situation it came from (statemachine.to_human)."""
 
 
 def leader_situations(stage):
@@ -298,6 +324,8 @@ class LeaderAnswer(_Str):
     CONTINUE = "continue"
     APPROVE = "approve"
     SKIP = "skip"        # stage 3 (E13): step-removal-request only, with skip_step (review-q0 D7)
+    ONCE_MORE = "once-more"   # 1.2.0 L2: limit-reached — one more use past the cap, the reason in `note`
+    SPLIT = "split"           # 1.2.0 L2: limit-reached — what the cap holds back becomes a follow-up Issue
 
 
 ALLOWED_ANSWERS = {
@@ -343,6 +371,8 @@ STAGE3_ALLOWED_ANSWERS = dict(STAGE2_ALLOWED_ANSWERS, **{
     StopReason.NOT_REPRODUCED.value: ("rerun", "close-as-decided", "escalate"),
     # 1.0.4 (D4): a human's row — rerun once the Issue is open again (the check runs again at the step), or escalate
     StopReason.ISSUE_CLOSED.value: ("rerun", "escalate"),
+    # 1.2.0 L2: the leader's last judgment at a cap (features.leader-limits); a human gets the stop it came from
+    StopReason.LIMIT_REACHED.value: ("once-more", "split", "escalate"),
 })
 """Stage-3 §6.3 table (E35), BOTH seats before narrowing. The stage-2 rows are unchanged but blocked
 (K8-3 close-as-decided; done-gate has no replan — E34). irreversible-change is a mechanical stop: the row is the human's only
@@ -371,8 +401,9 @@ LEADER_CALL_COUNTED = frozenset(r.value for r in (
     StopReason.BLOCKED, StopReason.OUTPUT_FORMAT_TWICE, StopReason.SESSION_LIMIT,
     StopReason.ON_FAIL_EXCEEDED, StopReason.SOFT_BUDGET,
     StopReason.STEP_ADD_LIMIT, StopReason.STEP_REMOVAL_REQUEST,      # stage 3 (E35)
+    StopReason.LIMIT_REACHED,                                         # 1.2.0 L2
 ))
-"""D14: the situations counted against defaults.LEADER_CALLS_MAX. plan-gate, done-gate,
+"""D14: the situations counted against the `leader-calls` cap (data/policy/limits.json). plan-gate, done-gate,
 new-collaborator-comment and pr-review (stage 3) are not counted (§5.1 — planned, or called by a
 human's input); format retries are the same call."""
 
@@ -393,9 +424,9 @@ class NarrowReason(_Str):
     PREREQUISITE_OPEN = "prerequisite-open"
     RISK_HIGH = "risk-high"                     # D4 conservative (coordinator memo, pending A2)
     UNATTENDED_NO_DECISION = "unattended-no-decision-marker"   # D18
-    PLAN_RERUN_USED = "plan-rerun-used"         # D3: defaults.PLAN_GATE_RERUN_MAX
+    PLAN_RERUN_USED = "plan-rerun-used"         # D3: the `plan-gate-rerun` cap
     # done-gate
-    DONE_RERUN_USED = "done-rerun-used"         # D7: defaults.DONE_GATE_RERUN_MAX
+    DONE_RERUN_USED = "done-rerun-used"         # D7: the `done-gate-rerun` cap
     # needs_leader
     ON_FAIL_RERUN_USED = "on-fail-rerun-used"   # §6.3: one on-fail-exceeded rerun per Issue
     SOFT_BUDGET_RERUN_USED = "soft-budget-rerun-used"
@@ -404,9 +435,9 @@ class NarrowReason(_Str):
     # stage 3
     NO_TEMPLATE_FOR_TYPE = "no-template-for-type"   # E2: TYPE_TEMPLATES has no row (replaces type-not-feature)
     TEMPLATE_UNUSABLE = "template-unusable"         # E2: every template of the row fails procedure.check
-    DEFER_USED = "defer-used"                       # E30: defaults.DEFER_MAX — the `defer` field is not rendered
+    DEFER_USED = "defer-used"                       # E30: the `defer` cap — the `defer` field is not rendered
     NO_SKIPPABLE_STEP = "no-skippable-step"         # E13: {skippable_steps} came out empty
-    FOLLOWUP_CAP = "followup-cap"                   # E19: state.followups is at FOLLOWUPS_MAX already
+    FOLLOWUP_CAP = "followup-cap"                   # E19: state.followups is at the `followups` cap already
     DEVELOPER_STARTED = "developer-started"         # K8-3: a developer step has run (or it is not known)
     CLOSE_RISK = "close-risk"                       # K8-3: blocked — the committed analysis says risk high (or no risk)
     # readiness E4 (#1910): a bug Issue (label / analysis record) may not be planned on a template without repro-red
@@ -414,6 +445,9 @@ class NarrowReason(_Str):
     # 1.2.0 C1 (#2018, B2-O1): `changes: tests-only` and every template of the row freezes the base tests — stage 3
     # only; from stage 4 (1.1.5, jli #283) the leader plans such a template with allow_test_changes
     TESTS_ONLY_FROZEN = "tests-only-frozen"
+    # 1.2.0 L2: limit-reached — only the catalog-adds cap holds back work a follow-up Issue can carry (a failing check
+    # is not split off), and only while the follow-ups cap of the round is not reached
+    NO_SPLIT = "no-split"
 
 
 NARROWING = {
@@ -440,6 +474,7 @@ NARROWING = {
     NarrowReason.CLOSE_RISK.value: ("close-as-decided",),    # A2 / RISK_HIGH for blocked: closing it is a human's
     NarrowReason.BUG_WITHOUT_REPRO.value: ("plan",),
     NarrowReason.TESTS_ONLY_FROZEN.value: ("plan",),
+    NarrowReason.NO_SPLIT.value: ("split",),
 }
 """NarrowReason → answers it removes from the leader's enum (the order of the table row is kept)."""
 
@@ -476,6 +511,7 @@ NARROWING_SITUATIONS = {
     NarrowReason.CLOSE_RISK.value: (StopReason.BLOCKED.value,),
     NarrowReason.BUG_WITHOUT_REPRO.value: (StopReason.PLAN_GATE.value,),
     NarrowReason.TESTS_ONLY_FROZEN.value: (StopReason.PLAN_GATE.value,),
+    NarrowReason.NO_SPLIT.value: (StopReason.LIMIT_REACHED.value,),
 }
 """Where each NarrowReason may apply (leader.allowed_answers refuses any other use)."""
 
@@ -507,6 +543,7 @@ STAGE3_LEADER_ANSWER_SCHEMAS = {
     StopReason.STEP_ADD_LIMIT.value: "leader-answer-s3",
     StopReason.STEP_REMOVAL_REQUEST.value: "leader-answer-step-removal",
     StopReason.PR_REVIEW.value: "leader-answer-pr-review",
+    StopReason.LIMIT_REACHED.value: "leader-answer-s3",                 # 1.2.0 L2
 }
 """Stage-3 situation → answer-schema template. The stage-2 files stay as they are (stage 2 renders
 them with the stage-2 tokens); the `-s3` files are the same envelope + the stage-3 fields."""
@@ -542,6 +579,8 @@ LEADER_SCHEMA_TOKENS = (
     "{review_ids}",           # pr-review: "<PrReviewKind>:<GitHub id>"
     "{close_reasons}",        # leader-answer-s3 close.reason: CloseReason where close-as-decided is offered (blocked, K8-3), else []
     "{test_change_bases}",    # 1.1.3 allow_test_changes[].basis: TestChangeBasis in TEST_CHANGE_SITUATIONS from stage 4, else [] (dropped)
+    "{finding_ids}",          # 1.2.0 L8 done-gate: the open review findings O1..On (may be empty → `findings` dropped)
+    "{droppable_steps}",      # 1.2.0 L6 plan-gate plan.drop: leader-droppable steps (stage-select; else [] → dropped)
 )
 
 RESULT_SCHEMA_TOKENS = ("{catalog_steps}", "{outside_checks}")
@@ -586,7 +625,7 @@ class LeaderFormatReason(_Str):
     CONTINUE_WITH_EFFECT = "continue-with-effect"
     ADDS_REQUIREMENT_NOT_ANALYZE = "adds-requirement-not-analyze"
     # stage 3
-    ADJUST_INVALID = "adjust-invalid"                     # plan-gate (E12): a step twice / over CATALOG_ADDS_MAX
+    ADJUST_INVALID = "adjust-invalid"                     # plan-gate (E12): a step twice / over the `catalog-adds` cap
     MODELS_INVALID = "models-invalid"                     # plan-gate models (E12), rerun session (E28)
     FIXES_NOT_COVERING = "fixes-not-covering"             # done-gate (E18): every F id exactly once
     APPROVE_WITH_OUT_OF_SCOPE = "approve-with-out-of-scope"
@@ -601,6 +640,9 @@ class LeaderFormatReason(_Str):
     MANUAL_REASON_MISMATCH = "manual-reason-mismatch"     # done-gate (E5): manual ⇔ why_not_automated non-blank
     SUMMARY_INVALID = "summary-invalid"                   # done-gate: ≤ SUMMARY_LINES_MAX non-blank lines, approve ≥ 1
     TEST_CHANGES_INVALID = "test-changes-invalid"         # 1.1.3: allow_test_changes (answer, path once, ac ⇔ issue-requires, reason)
+    FINDINGS_NOT_COVERING = "findings-not-covering"       # 1.2.0 L8 done-gate: every open finding O id exactly once
+    FINDING_DISPOSITION_MISMATCH = "finding-disposition-mismatch"   # fixed ⇔ fixed_at (a changed path), accept ⇔ reason, followup ⇔ title
+    APPROVE_WITH_OPEN_FINDING = "approve-with-open-finding"         # approve with an open finding to include
     # A lone surrogate in an answer (review-q0 D9) is ANSWER_SCHEMA (schema.surrogate_errors).
 
 
@@ -610,7 +652,9 @@ STAGE3_LEADER_FORMAT_REASONS = frozenset(r.value for r in (
     LeaderFormatReason.DUPLICATE_MISMATCH, LeaderFormatReason.FOLLOWUP_OVER_CAP, LeaderFormatReason.DEFER_INVALID,
     LeaderFormatReason.REVIEWS_NOT_COVERING, LeaderFormatReason.CONTINUE_WITH_CHANGE_REQUEST,
     LeaderFormatReason.SKIP_STEP_MISMATCH, LeaderFormatReason.MANUAL_REASON_MISMATCH,
-    LeaderFormatReason.SUMMARY_INVALID, LeaderFormatReason.SAME_AS_INVALID, LeaderFormatReason.TEST_CHANGES_INVALID))
+    LeaderFormatReason.SUMMARY_INVALID, LeaderFormatReason.SAME_AS_INVALID, LeaderFormatReason.TEST_CHANGES_INVALID,
+    LeaderFormatReason.FINDINGS_NOT_COVERING, LeaderFormatReason.FINDING_DISPOSITION_MISMATCH,
+    LeaderFormatReason.APPROVE_WITH_OPEN_FINDING))
 """The reasons only a stage ≥ 3 answer can have."""
 
 
@@ -645,6 +689,14 @@ class DiscoveryDisposition(_Str):
     IGNORE = "ignore"
     INCLUDE = "include"
     DUPLICATE = "duplicate"      # stage 3: offered only with a candidate issue
+
+
+class FindingDisposition(_Str):
+    """1.2.0 L8 done-gate `findings[].disposition`: what happens to an open review finding (#2055)."""
+    FIXED = "fixed"              # the diff fixes it: fixed_at names where
+    ACCEPT = "accept"            # it stays, for a reason a human reads in the pull request
+    FOLLOWUP = "followup"        # create-followups opens an Issue (the discoveries' path and cap)
+    INCLUDE = "include"          # it belongs in this pull request: a rerun, never approve
 
 
 STAGE2_DISPOSITIONS = (DiscoveryDisposition.FOLLOWUP.value, DiscoveryDisposition.IGNORE.value,
@@ -723,15 +775,32 @@ class LeaderReason(_Str):
     ASSUMPTION_CORRECTED = "assumption-corrected"   # a collaborator corrected an assumption
     COMMENT_NO_EFFECT = "comment-no-effect"         # continue after a new comment
     REAL_DEFECT = "real-defect"                     # the work is wrong → same step / developer again
+    SIMPLIFY = "simplify"                           # the work is right, a simpler change does the same → developer
+                                                    # again (1.2.0 R6a: the done gate's simplification rerun)
     UPSTREAM_GAP = "upstream-gap"                   # an earlier step's output is weak → that step again
     TRANSIENT = "transient"                         # format / passing cause — once more
     ENV_PROBLEM = "env-problem"                     # environment / base / infra — a human
     NEEDS_HUMAN_DECISION = "needs-human-decision"   # value / scope / authority / information — a human
     ALREADY_DECIDED = "already-decided"             # close-as-decided
     ACCEPTANCE_MET = "acceptance-met"               # approve
-    HIGH_COMPLEXITY = "high-complexity"             # §7.9 example — kept for stage 3 model raises
+    STEP_TOO_LARGE = "step-too-large"               # the step is too large for one session → a raise or another plan
     REPEATED_FAILURE = "repeated-failure"           # §7.9 example — kept for stage 3 model raises
     OTHER = "other"
+
+
+LEADER_REASON_ALIASES = {"high-complexity": LeaderReason.STEP_TOO_LARGE.value}
+"""1.2.0 R6a: old reason names records still carry → today's name. `high-complexity` read like the code complexity
+the done gate measures (D5 `complexity`); it was always "the step is too large for one session". The leader and a
+human answer with today's names only; a record (state, log line, leader input built from state) keeps validating."""
+
+RECORD_LEADER_REASONS = tuple(LeaderReason.values()) + tuple(LEADER_REASON_ALIASES)
+"""The reason values a record may hold: today's codes and the old names (state / log-line / leader-input schemas)."""
+
+
+def leader_reason(value):
+    """Today's name of a recorded leader reason (an old name → its LEADER_REASON_ALIASES value; else unchanged) —
+    for the readers that count or replay reasons (measure, digest, evalrun)."""
+    return LEADER_REASON_ALIASES.get(value, value)
 
 
 # --- role results (§6.2, §7.5) ----------------------------------------------------
@@ -743,9 +812,13 @@ class ResultStatus(_Str):
 
 class BlockedKind(_Str):
     MISSING_INPUT = "missing-input"
+    MISSING_INPUT_FILE = "missing-input-file"       # 1.2.0 R9: the kinds `other` held (word_app: 12 stops, 6 Issues)
     AMBIGUOUS = "ambiguous"
+    RULE_CONFLICT = "rule-conflict"
+    TOOL_MISSING = "tool-missing"
+    OUT_OF_SCOPE = "out-of-scope"
     ENV = "env"
-    OTHER = "other"
+    OTHER = "other"                                 # with `category` (role-text-v2)
 
 
 class RequestOp(_Str):
@@ -827,6 +900,9 @@ CATALOG_DEVELOPER_TOKEN = "@developer"
 
 LEADER_SKIP_REASON = "leader-skip"
 """`state.steps[].reason` of a step skipped by the `skip` answer (E13)."""
+STAGE_SELECT_SKIP_REASON = "stage-select"
+"""1.2.0 L6: the skip reason of a step features.stage-select left out at the plan (policy.stages.select or the plan-gate
+leader's `plan.drop`); put back to pending when the change makes it necessary (driver._stage_select_put_back)."""
 
 
 class ReturnCause(_Str):
@@ -853,17 +929,10 @@ class RequiredCheck(_Str):
 # --- roles, sessions, settings ----------------------------------------------------
 
 class RoleClass(_Str):
-    """I4 — developer is the only work role; every other role (incl. leader) judges."""
+    """I4 — developer is the only work role; every other role (incl. leader) judges. 1.2.0 R2: a role's class is its
+    profile's (roles.role_class)."""
     WORK = "work"
     JUDGE = "judge"
-
-
-WORK_ROLES = frozenset({"developer"})
-
-
-def role_class(role):
-    """Return the RoleClass value of a role name (I4)."""
-    return RoleClass.WORK.value if role in WORK_ROLES else RoleClass.JUDGE.value
 
 
 class AnalysisType(_Str):
@@ -890,6 +959,18 @@ class Changes(_Str):
     PRODUCTION = "production"
     TESTS_ONLY = "tests-only"
     MIXED = "mixed"
+    NONE = "none"
+    DOCS_ONLY = "docs-only"          # 1.2.0 L5: read only with features.stage-select (acparse STAGE_SELECT_CHANGES)
+    CONFIG_ONLY = "config-only"
+
+
+class Surface(_Str):
+    """1.2.0 L5: the optional `analysis.md` machine field `surfaces` (stage 3, with features.stage-select) — what the
+    Issue changes that a person or another system meets; `none` stands alone."""
+    UI = "ui"
+    FLOW = "flow"
+    API = "api"
+    DATA = "data"
     NONE = "none"
 
 
@@ -1102,6 +1183,8 @@ class LogEvent(_Str):
     BASE_MERGED = "base-merged"                       # a human's rerun of analyze: the latest base branch merged in (#1620)
     # 1.1.0
     REVIEW_REUSED = "review-reused"                   # cost lever 1: a pending review kept its previous pass (reviewreuse)
+    # 1.2.0
+    STALE_SHADOW = "stale-shadow"                     # S4: a rerun / reuse / reset the input fingerprints judge otherwise
 
 
 class FileChange(_Str):

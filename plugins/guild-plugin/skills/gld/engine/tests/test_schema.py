@@ -140,6 +140,15 @@ class ApiTests(unittest.TestCase):
         self.assertIn("state", S.schema_names())
         self.assertFalse(S.is_valid({}, "state"))
 
+    def test_brief_plugin_role_file_of_either_edition(self):
+        """1.2.0 W0 / L5: the brief names the plugin role body it gave — data/roles/<role>.md, or with role-text-v2
+        its v2 file (an engine error before: the first v2 body a session got, requirements-engineer's, was refused)."""
+        prop = S.load_schema("brief")["properties"]["system_prompt"]["properties"]["plugin_role_file"]["anyOf"][1]
+        for path, ok in (("data/roles/auditor.md", True), ("data/roles/v2/requirements-engineer.md", True),
+                         ("data/roles/v3/auditor.md", False), ("data/roles/v2/../x.md", False), ("roles/auditor.md", False)):
+            with self.subTest(path=path):
+                self.assertEqual(S._errors({"path": path, "sha256": "0" * 64}, prop, prop, "$") == [], ok)
+
 
 class FillEnumsTests(unittest.TestCase):
     """schema.fill_enums — the enum templates of the stage-2 leader answers (V1)."""

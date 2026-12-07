@@ -34,9 +34,9 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **설정** — `init [lang]`(일회성 온보딩, 하네스 구축 + 준비도 감사) · `onboard [area]`(사람 유지보수자를 위한 가이드 코드베이스 투어) · `config`(다이얼·오프스위치) · `update [--check]`(중앙 개선 채택, 로컬 진화 보존)
 
-**개발** (척추: analyze → design → execute → test → qa — `execute` 는 PR 이 열리기 전 개발자 diff 에 대해 읽기 전용 **외부 감사자**를 상시 실행합니다. `BLOCKER` 는 루프백되어 수정이 `test`/`qa` 로 재검증되고, `review` 는 같은 감사자를 흐름 **바깥**에서 다시 돌려 안쪽 감사자가 실제로 작동하는지를 재는 독립 계측기 역할을 합니다) — `plan <doc|epic-issue> [--create]`(에픽/설계 문서를 의존성 순서의 이슈 백로그로 분해) · `dev <issue>`(전체 흐름, execute 변종 자동 선택) · `analyze` · `design` · `implement`(기능) · `debug`(버그: 재현→근본원인→수정) · `refactor`(동작 보존) · `test` · `qa` · `review <issue|PR>`(가이드 페어리뷰 + 적대적 프리스캔, 이슈 번호뿐 아니라 PR 번호도 직접 지원) · `resume` · `status` · `batch [issues]`(무인, 리셋이 4시간 이내인 rate limit 은 기다려 재개)
+**개발** (척추: analyze → design → execute → test → qa — `execute` 는 PR 이 열리기 전 개발자 diff 에 대해 읽기 전용 **외부 감사자**를 상시 실행합니다. `BLOCKER` 는 루프백되어 수정이 `test`/`qa` 로 재검증되고, `review` 는 같은 감사자를 흐름 **바깥**에서 다시 돌려 안쪽 감사자가 실제로 작동하는지를 재는 독립 계측기 역할을 합니다) — `plan <doc|epic-issue> [--create]`(에픽/설계 문서를 의존성 순서의 이슈 백로그로 분해) · `dev <issue>`(전체 흐름, execute 변종 자동 선택) · `review <issue|PR>`(가이드 페어리뷰 + 적대적 프리스캔, 이슈 번호뿐 아니라 PR 번호도 직접 지원) · `resume` · `status`
 
-**진단·성장** — `audit`(read-only, evolve/refactor로 라우팅) · `evolve [--dry-run|--apply]`(스캔 → 적대적 패널 → 항목별 승인 → 백업/롤백/provenance/ledger로 적용) · `contribute`(흐름 개선 업스트림)
+**진단·성장** — `audit`(read-only, evolve/refactor로 라우팅) · `evolve [--dry-run]`(스캔 → 적대적 패널 → 자기 워크트리에서 백업/롤백/provenance/ledger로 적용 → 저장소 훅을 거친 PR 하나 — 머지가 승인; `--dry-run` 은 제안만) · `contribute`(흐름 개선 업스트림)
 
 **온디맨드·관찰** — `rollback <target>`(비파괴 되돌림) · `ask <question>`(standards+⑥ 기반 인용 Q&A) · `monitoring [--html]`(상태 스냅샷)
 
@@ -44,11 +44,43 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **Guild 0.98.7 이 계획한 스프린트 이어가기.** 엔진은 그 추적 Issue 를 읽지만(멤버 표·plan 해시 형식이 같음) 0.98.7 이 한 일을 이어받지는 않습니다. 멤버 완료는 이 기계의 엔진 기록이나 '완료'로 닫힌 Issue 로만 인정하고, 0.98.7 라벨·브랜치·PR 은 읽지 않습니다. `sprint run` **전에** 0.98.7 멤버 PR 을 리뷰해 머지하거나 닫으세요. 열린 PR 이 이미 닫는 멤버는 엔진이 거부하고(`open-closing-pr`) 두 번째로 개발하지 않습니다. 스택 머지로 열려 남은 Issue 는 직접 닫고, 다시 개발할 멤버는 `guild:done` 을 떼고, 0.98.7 감독이 돌고 있지 않은지 확인하고, 시간 창은 `--window` 로 주세요 — `sprint run` 이 이 체크리스트를 보여 줍니다. 엔진이 그 트래커를 돌린 뒤에는 `sprint daily`·`sprint retro` 가 0.98.7 의 `.sprint-logs/<tracker>/failures.jsonl` 을 읽지 않습니다(엔진 이전 기록).
 
+## 1.2.0 에서 바뀐 것
+
+1.2.0 은 짧은 절대 선만 남기고 나머지는 역할과 리더가 정하게 한 뒤, 결과를 확인해 PR 에 보여 준다. 아래 변화는 거의 모두 [기능 스위치](#기능-스위치) 뒤에 있고, 그중 8개는 기본으로 켜져 있다(표의 `on`) — 스위치가 꺼져 있으면 그 부분은 1.1.x 와 같이 돈다.
+
+| 영역 | 1.1.x | 1.2.0 | 스위치 |
+|---|---|---|---|
+| 누가 정하나 | 누가 무엇에 답하는지가 코드 여러 곳에 흩어져 있음 | 판단 등급 표 하나: 엔진(기계적 점검)·리더(판단)·사람(데이터 이전, 외부 공개, 보안 약화, 공개 API 파괴) | —(답은 같고 표가 하나) |
+| 절대 선 | — | 어떤 스위치도 리더도 풀지 못함: 비밀값 커밋, 엔진 제어 파일 수정, `.only` 같은 테스트 일부 실행, 안전망 단계의 운영 코드 수정, 절대 비용 상한, 위의 사람 몫 | — |
+| 허용 후 확인 | 규칙 밖에서 바뀐 테스트·CI/설정/골든·다른 단계 파일은 거부 | 개발자가 바꾸고 이유를 신고. 엔진이 신고와 브랜치를 대조, 신고 없는 변경은 한 번 돌려보내고 그다음은 done 게이트의 리더에게. PR 에 신고한 것·안 한 것이 나옴 | `disclosure` + `allow-test-change` / `allow-config-change` / `allow-foreign-file` |
+| 위험 | 쪼개기·선행 작업을 요청한 분석은 리더의 답을 좁혔고, 재현되지 않은 버그는 사람에게 멈춤 | 그런 것은 리더가 모든 답으로 판단. 사람 몫과 되돌릴 수 없는 변경은 여전히 사람에게 멈춤 | `risk-to-leader` |
+| 단계 | 템플릿 단계가 모두 돌았고, 리더는 카탈로그 단계를 더할 수 있었음 | `review-design` 은 중·대 작업이나 구조 결정이 있을 때, `qa` 는 UI·사용자 흐름이 있을 때. 리더가 plan 게이트에서 `design`·`review-design`·`qa` 를 뺄 수 있고, 변경에 필요해지면 다시 들어감. 작업 일지에 고른 것이 나옴 | `stage-select` |
+| 문서·설정만 | 전체 절차 | 문서만·설정만 바꾸는 이슈는 테스트 케이스·design/diagnose·review-design 단계와 `qa` 를 건너뜀(테스트가 안 바뀌었으면 테스트 리뷰도). 변경이 코드에 닿으면 다시 들어감 | `stage-select` |
+| 상한 도달 | 상한에 닿으면 리더가 더 rerun 할 수 없어 사람에게 감 | 상한·회차마다 리더가 한 번 더 판단 — 한 번 더(`once-more`) 또는 나머지를 후속 이슈로(`split`). 그다음에야 사람 | `leader-limits` |
+| 소프트 예산 | 실행 모드별 금액 하나 | 템플릿·크기별(옛 금액을 넘지 않음). 멈춤은 여전히 리더가, 절대 예산은 여전히 사람이 | `leader-limits` |
+| 역할 지시문 | 체크리스트 | 목표·완료 조건·맥락·금지 + 역할 뒤 엔진 점검. 설계 리뷰는 단순성·일관성을 봄(설계보다 나은 차이는 지적 아님) | `role-text-v2` |
+| 설계 문서 | 자유 형식 | 정해진 개요(명세·방향·결정·파일과 경계·구조 적합)를 엔진이 점검, 설계를 두 번까지 돌려보냄 | `role-text-v2` + `stage-select` |
+| 코드 질의 | 판정 역할은 받은 것만 읽음 | 판정 역할이 엔진 게이트(`gldq`)를 거쳐 코드를 읽기 전용으로 질의 | `code-mode` |
+| 작업 노트 | 세션마다 입력에서 새로 시작 | 세션이 `path:line` 근거와 함께 남긴 사실을 HEAD 에서 확인해 다음 세션에 넘김 | `work-notes` |
+| 방법론 | — | 분석이 작업 종류별 방법을 고르고, 리더가 plan 게이트에서 확인, 작업 일지에 이유 | `methods` |
+| 재리뷰 | 다시 도는 리뷰가 브랜치 전체를 다시 읽음 | 마지막 통과 이후의 변경만 읽음(done 게이트는 여전히 전체 diff) | `delta-review` |
+| 리뷰 diff | 리뷰 역할의 diff 에 이슈 작업 문서가 들어 있었음 | 빼고 맨 위에 목록(입력으로는 그대로 받음) | `slim-review-diff` |
+| PR 본문·작업 일지 | 짧은 PR 본문 + PR 첫 댓글의 작업 일지(1.1.6) | 작업 일지에 세션별 모델·effort 와 이유. `disclosure` 를 켜면 신고, 큰 복잡도 증가, 리더의 큰 결정이 한 줄씩 | 모델·effort: — · 나머지: `disclosure` |
+| `evolve` | 제안을 하나씩 승인하고 체크아웃된 브랜치에 적용 | 자기 worktree 에서 적용, 저장소 훅을 거쳐 커밋, PR 하나로 엶 — 머지가 승인 | — |
+| `rollback` | 엔진 이슈·커밋·머지된 PR | 같음. `evolve` PR 은 닫거나(열림) 그 회차를 되돌림(머지됨) | — |
+
+## 1.1.x 에서 올리기
+
+1. 마켓플레이스에서 `guild-plugin` 을 갱신한다(`/plugin`).
+2. 저장소마다 `/gld update` 를 돌린다. 하네스(게이트 스크립트·훅·설정·역할 페르소나의 중앙 부분)를 작업 트리 변경으로 갱신한다 — 검토하고 PR 로 머지한다. 1.1.x 엔진 설정(`.claude/guild/config.json`)·엔진 기록(`~/.gld/records`)·역할 프로필 없는 저장소는 그대로 읽힌다 — 옮길 것 없음.
+3. 스위치: 1.2.0 의 모든 스위치와 기본값은 [기능 스위치](#기능-스위치) 에 있다. 이미 `"features"` 를 적은 저장소는 적은 대로 간다. 하나를 끈 채 두려면 엔진 설정(`.claude/guild/config.json`)에 `false` 를 적어 PR 로 머지한다.
+4. 1.1.x 에서 멈춘 이슈는 전처럼 `/gld resume <N>` 으로 답한다. 멈춤은 원래 답을 그대로 갖는다. 모든 답과 쓰는 곳: [`commands/engine/resume.md`](skills/gld/commands/engine/resume.md#answers).
+
 ## 안전 (불변식)
 
 Guild는 자기수정 시스템이므로 안전은 권고가 아니라 결정적입니다:
 
-- **INV1 — 적용은 항상 사람 승인.** 트리거는 자동, 변경은 무인 적용 안 됨(evolve 적용·HR·모든 게이트는 항목별 사람 게이트).
+- **INV1 — 적용은 항상 사람 승인.** 트리거는 자동, 변경은 무인 적용 안 됨(evolve 변경은 사람이 머지하는 PR 하나로 오고, HR·모든 게이트는 사람 게이트).
 - **INV2 — 검증을 약화시키지 않음.** 테스트/게이트를 삭제·약화하는 변경은 하드 차단(커밋 게이트 + evolve 검증).
 - **INV3 — 모든 것은 가역**(git · `/gld rollback` · evolve 검증 실패 시 자동 롤백).
 - **INV4 — additive, 로컬 진화를 덮지 않음**(에이전트·지식·standards·overlay).
@@ -83,7 +115,7 @@ developer가 기준 이미지로 만들고, test 단계가 `commands.vrt`를 실
 이 절은 `SKILL.md`에서 옮겨왔습니다 — 런타임에는 로드되지 않는 참고 자료입니다.
 
 ### Guild란
-Guild는 대상 레포에 **하니스**를 설치하고, 코드베이스를 개발하는 역할 에이전트 조직 — **Guild** — 을 레포마다 길러냅니다. 코드베이스(**결과물**)와 Guild(**개발자**)는 함께 진화합니다. 하니스는 **권고** 층(표준·지식·에이전트 로스터)과 **결정적 강제층**을 결합합니다. `init`은 커밋 게이트를 설치하는데, 정본은 `.git/hooks/pre-commit`이고 여기에 `PreToolUse` 조기 경고 패스가 더해집니다 — 시크릿과 검증 약화에 대해서는 첫날부터 confirmed = 차단입니다(그 밖의 스택별 규칙은 사람이 확인하기 전까지 `status: draft` = WARN 전용으로 시작합니다 — INV6 draft→confirm→enforce). 여섯 개 불변조건은 한 곳에 정의돼 있습니다: `<<SKILL_DIR>>/commands/atoms/_invariants.md` — 이 파일은 게이트의 정직한 한계도 함께 밝힙니다(`--no-verify`가 우회하며, `.git/hooks/`는 클론에 남지 않습니다). `evolve` 성장 루프는 트레이스를 읽고 Guild가 어떻게 자라야 하는지 제안하며, 사람이 항목별로 검토해 적용합니다 — 자동 적용은 없습니다(INV1). 완전 무인 자율 실행(`sprint`)은 구현돼 있고 **준비도 게이트를 걸지 않습니다**(위 주의 참조): `run`의 프리플라이트는 흐름 자체를 무의미하게 만드는 것 — 테스트를 *실행할* 방법이 없는 레포 — 에서만 차단하고 나머지는 경고합니다. PR의 검토와 머지는 여전히 전부 사람의 몫입니다(INV1).
+Guild는 대상 레포에 **하니스**를 설치하고, 코드베이스를 개발하는 역할 에이전트 조직 — **Guild** — 을 레포마다 길러냅니다. 코드베이스(**결과물**)와 Guild(**개발자**)는 함께 진화합니다. 하니스는 **권고** 층(표준·지식·에이전트 로스터)과 **결정적 강제층**을 결합합니다. `init`은 커밋 게이트를 설치하는데, 정본은 `.git/hooks/pre-commit`이고 여기에 `PreToolUse` 조기 경고 패스가 더해집니다 — 시크릿과 검증 약화에 대해서는 첫날부터 confirmed = 차단입니다(그 밖의 스택별 규칙은 사람이 확인하기 전까지 `status: draft` = WARN 전용으로 시작합니다 — INV6 draft→confirm→enforce). 여섯 개 불변조건은 한 곳에 정의돼 있습니다: `<<SKILL_DIR>>/commands/atoms/_invariants.md` — 이 파일은 게이트의 정직한 한계도 함께 밝힙니다(`--no-verify`가 우회하며, `.git/hooks/`는 클론에 남지 않습니다). `evolve` 성장 루프는 트레이스를 읽고 Guild가 어떻게 자라야 하는지 제안하며, 변경은 사람이 검토하고 머지하는 PR 하나로 올라옵니다 — 자동 적용은 없습니다(INV1). 완전 무인 자율 실행(`sprint`)은 구현돼 있고 **준비도 게이트를 걸지 않습니다**(위 주의 참조): `run`의 프리플라이트는 흐름 자체를 무의미하게 만드는 것 — 테스트를 *실행할* 방법이 없는 레포 — 에서만 차단하고 나머지는 경고합니다. PR의 검토와 머지는 여전히 전부 사람의 몫입니다(INV1).
 
 ### Guild(레포별 에이전트 조직)
 - **리더**는 따로 스폰되는 서브에이전트가 아닙니다 — 메인 세션이 리더 역할을 **체현**합니다(`.claude/agents/leader.md`에서 로드). 과제에 맞춰 팀을 구성하고, 역할에 위임하고, 조정하고, 완료를 판정합니다.
@@ -98,7 +130,7 @@ analyze → design → execute → test → qa
 - **execute** 스테이지는 PR을 열기 전에 항상 developer의 diff에 대해 페르소나 없는 **외부 감사자**를 돌립니다(`commands/atoms/_execute_spine.md` Step 3.5a). 읽기 전용에 심각도 태그가 붙은 지적이며, `BLOCKER`는 차단하고 되돌려 보내므로 수정분도 `test`/`qa`의 검증을 다시 받습니다. `/gld review`는 같은 감사자를 `dev` *바깥*에서 한 번 더 돌립니다 — 의도적인 중복이며, 스파인 안의 감사자가 실제로 작동하는지를 재는 독립 척도입니다.
 - 조건부 참여자와, 리더가 위험도에 맞춰 진행 전에 끼워 넣는 **게이트 리뷰**: designer(UI → 디자인 + UI/UX 리뷰 게이트), security(→ 보안 리뷰 게이트), infra(CI/CD·배포·env·IaC → execute 리뷰 게이트, **리뷰 전용 — 자기 diff를 절대 작성하지 않습니다**). *트리거로* 스테이지를 막을 수 있는 것은 이 세 게이트 역할이며, 여기에 항상 켜져 있는 위 외부 감사자의 `BLOCKER`가 같은 방식으로 더해집니다. 나머지 전문가들은 게이트 없이 참여합니다. 전체 로스터와 트리거: `commands/atoms/_handoff.md` Section G.
 - 작업 유형은 이슈의 `type:` 라벨에서 오고, `analyze`가 재분류할 수 있습니다. execute 변형은 그에 따라 고릅니다 — `implement`(기능) / `debug`(버그) / `refactor`(리팩터). 위 스파인 도식을 보십시오.
-- `/gld dev <issue>`는 스파인 전체를 돌리며 execute 변형을 자동 선택합니다. 개별 스테이지도 따로 호출할 수 있습니다(`/gld analyze`, `design`, `implement`, `test`).
+- `/gld dev <issue>`는 스파인 전체를 돌리며 execute 변형을 자동 선택합니다. 1.2.0 에는 스테이지별 명령이 없습니다(0.98.7 의 `analyze`·`design`·`implement`·`debug`·`refactor`·`test`·`qa` 와 `batch` 는 삭제됨, 여러 이슈는 `sprint run`).
 
 ### Guild가 관리하는 레포 레이아웃
 ```
@@ -131,7 +163,27 @@ docs/adr/ , docs/specs/
 
 ### 기능 스위치
 
-큰 새 기능은 꺼진 채로 나온다. 저장소가 엔진 설정(`.claude/guild/config.json`, 커밋)에서 켠다: `"features": {"epics": true}`. 확인이 끝나면 이후 판이 기본값을 켬으로 바꾼다. 설치된 판에 없는 기능의 스위치는 아무것도 바꾸지 않고, 모르는 이름은 무시한다. `engine.py init doctor` 와 `status` 가 스위치를 보여 준다. 이 판: `epics`(1.1.0 — `/gld dev <에픽>` 이 자식을 순서대로 돌리고 머지를 기다린 뒤 통합 점검으로 부모를 닫음. 꺼짐이면 에픽은 거부, 자식을 하나씩 개발).
+큰 새 기능은 꺼진 채로 나온다. 저장소가 엔진 설정(`.claude/guild/config.json`, 커밋 — 엔진은 기준 커밋의 파일을 읽음)에서 켠다: `"features": {"epics": true}`. 확인이 끝나면 이후 판이 기본값을 켬으로 바꾸고, `false` 를 적은 저장소는 꺼진 채로 남는다. *requires* 가 있는 스위치는 그 스위치 중 하나라도 꺼져 있으면 효과가 없다(설정은 거부되지 않고 `status` 가 알려 줌). 판이 모르는 이름은 무시한다. `engine.py init doctor` 와 `status` 가 모든 스위치의 켬/끔과 이유를 보여 준다.
+
+| 스위치 | 기본 | requires | 켜면 |
+|---|---|---|---|
+| `epics` | `off` | — | 1.1.0 — `/gld dev <에픽>` 이 자식을 순서대로 돌리고 머지를 기다린 뒤 통합 점검으로 부모를 닫음. 꺼짐이면 에픽은 거부, 자식을 하나씩 개발 |
+| `triage` | `off` | — | 엔진이 만든 후속 이슈가 triage 회의(`guild:triage`, `engine.py triage`)를 기다리고, 회의가 언제 할지 정함 |
+| `disclosure` | `on` | — | 개발자가 규칙·설계에서 벗어난 점을 신고하고, 엔진이 브랜치와 대조해 PR 에 둘 다 보여 줌 |
+| `slim-review-diff` | `on` | — | 리뷰 역할의 diff 에서 이슈의 작업 문서(`docs/specs/<N>/`)를 뺌(입력으로는 그대로 받음) |
+| `allow-test-change` | `on` | `disclosure` | 이유를 신고한 테스트 변경·삭제·약화·skip 을 거부하지 않고 확인함 |
+| `allow-config-change` | `off` | `disclosure` | 이유를 신고한 CI·설정·골든 변경. 느슨해지는 변경은 리더가 판단 |
+| `allow-foreign-file` | `on` | `disclosure` | 다른 단계 소유 파일을 이유를 신고하고 바꿈. done 게이트에서 리더가 판단 |
+| `risk-to-leader` | `on` | `disclosure` | 사람이 결정할 일이 아닌 위험은 사람 대신 리더에게 감 |
+| `role-text-v2` | `on` | `disclosure` | 역할 지시문 2판(목표·완료 조건·맥락·금지) + 역할 뒤 엔진 점검 + 설계 리뷰의 단순성·일관성 점검 |
+| `code-mode` | `off` | — | 판정 역할이 엔진 게이트(`gldq`)를 거쳐 코드를 읽기 전용으로 질의 |
+| `work-notes` | `off` | — | 세션이 `path:line` 근거와 함께 남긴 사실을 확인해 다음 세션에 넘김 |
+| `methods` | `off` | — | 분석이 작업 종류별 방법을 고르고, 리더가 plan 게이트에서 확인, 작업 일지에 이유 |
+| `leader-limits` | `on` | — | 리뷰 회차별 상한. 상한에 닿으면 리더가 한 번 더 판단(한 번 더 / 후속 이슈로). 소프트 예산을 템플릿·크기별로 |
+| `stage-select` | `off` | `disclosure` + `role-text-v2` | 선택 단계를 분석 결과로 고름(문서만·설정만 변경은 짧은 경로), 리더가 단계를 뺄 수 있음 |
+| `delta-review` | `on` | — | 통과 뒤 다시 도는 리뷰는 그 통과 이후의 변경만 읽음 |
+
+**끄는 법.** 1.2.0 은 표의 `on` 8개를 기본으로 켠다. 설정에 적지 않은 스위치는 기본값을 따른다. `.claude/guild/config.json` 에 `false` 를 적어 PR 로 커밋한다: `"features": {"delta-review": false}`. 엔진은 기본 브랜치의 파일을 읽으므로 머지 뒤 다음 실행부터 적용된다.
 
 ## 라이선스
 

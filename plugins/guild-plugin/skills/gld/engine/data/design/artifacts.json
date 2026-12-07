@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "_about": "1.2.0 R7 (plan-4-5 §3.1 R7, 1.2.0 direction 설계 산출물·구조를 고려한 작업): what a design document holds, read by policy.designdoc. One row per document: the step that writes it (`step`, a data/steps id — a procedure with that step before the design-format run gets the document checked), its file under docs/specs/<issue>/, and its sections. A section is found by its heading — any level, one of `titles` (the first is the one the instructions name; the others are the Korean titles a document in the Issue's language may use), a leading number and a trailing parenthesis or colon allowed, case folded. `when` (absent: always) is a policy.stages condition on the analysis fields: the section is asked for only when it is true (unknown: not asked; written anyway, it is no error). A section with `decision` holds one line `Decision: <value>` with a value of `decision.values`; a value with `reason` needs text after it. The engine checks the headings and that line only — never what is written under them (that is the review's).",
+  "decision": {
+    "key": "Decision",
+    "values": {
+      "as-is": {"why": "(1) build it there as it is — the place fits the change"},
+      "tidy-first": {"why": "(2) clean that part up first in this pull request, as its own commit that changes no behaviour, before the change"},
+      "separate-issue": {"why": "(3) a separate Issue for the clean-up; the change goes in as the code is"},
+      "debt": {"why": "(4) leave the debt, with the reason", "reason": true}
+    }
+  },
+  "documents": [
+    {
+      "id": "skeleton",
+      "step": "design",
+      "file": "skeleton.md",
+      "sections": [
+        {"id": "spec", "titles": ["Specification", "명세"],
+         "why": "what the change does, acceptance criterion by acceptance criterion"},
+        {"id": "direction", "titles": ["Technical direction", "기술 방향"],
+         "why": "the approach and the patterns of the code it follows"},
+        {"id": "decisions", "titles": ["Decisions", "결정"],
+         "why": "each decision with its reason and the alternative dropped"},
+        {"id": "files", "titles": ["Files and boundaries", "파일과 경계", "파일·모듈 구조와 경계"],
+         "why": "which file holds what, which module may import which, the seams the change uses"},
+        {"id": "structure-fit", "titles": ["Structure fit", "구조 적합성"], "decision": true,
+         "why": "where the change goes in today's structure, whether it fits there, what does not, and one decision"},
+        {"id": "components", "titles": ["Components", "컴포넌트 구조"],
+         "when": {"any": [{"field": "size", "at_least": "large"}, {"field": "surfaces", "in": ["ui"]}]},
+         "why": "the parts of the change and how they compose — the analysis says a large Issue or a ui surface"},
+        {"id": "interfaces", "titles": ["Interfaces", "인터페이스"],
+         "when": {"field": "size", "at_least": "medium"},
+         "why": "the signatures one part of the change calls on another — the analysis says a medium or large Issue"},
+        {"id": "ui-ux", "titles": ["UI and UX", "UI/UX"],
+         "when": {"field": "surfaces", "in": ["ui", "flow"]},
+         "why": "the screens, states and steps the user goes through — the analysis names a ui or flow surface"},
+        {"id": "contracts", "titles": ["Data and API contracts", "데이터·API 계약"],
+         "when": {"any": [{"field": "surfaces", "in": ["api", "data"]},
+                          {"field": "risk_kinds", "in": ["data-migration", "public-api-break"]}]},
+         "why": "the stored or exchanged formats and the API others depend on, old and new — the analysis names an api or data surface, or a migration or API break risk"}
+      ]
+    },
+    {
+      "id": "diagnosis",
+      "step": "diagnose",
+      "file": "diagnosis.md",
+      "sections": [
+        {"id": "reproduction", "titles": ["Reproduction", "재현"],
+         "why": "the smallest automated way to make the bug visible"},
+        {"id": "root-cause", "titles": ["Root cause", "근본 원인", "원인"],
+         "why": "which code does what wrong, and why that produces the symptom"},
+        {"id": "blast-radius", "titles": ["Blast radius", "영향 범위"],
+         "why": "what else depends on that code and which tests guard it"},
+        {"id": "structure-fit", "titles": ["Structure fit", "구조 적합성"], "decision": true,
+         "why": "whether the cause is the structure of that code, and one decision"}
+      ]
+    }
+  ]
+}

@@ -122,7 +122,8 @@ class AfterPr(S.Stage3):
         base = st["pr_review"].pop("budget_base")                                # 1.1.1: the round's caps start here
         self.assertEqual(st["pr_review"], {"last_seen_ids": {"review": 5001, "review-comment": None, "comment": 900},
                                            "rounds": 1})
-        self.assertEqual(sorted(base), ["attempts", "cost_usd", "leader_calls", "since"])
+        self.assertEqual(sorted(base), ["attempts", "cost_usd", "counts", "leader_calls", "since"])   # 1.2.0 K1:
+        # leader-limits on by default — the round's counts (L2, driver._round_base)
         self.assertEqual(st["totals"]["leader_calls"], 0)                       # TX4: not counted
         self.assertEqual(self.new_prs(), 0)            # gh calls of this run: no new PR …
         self.assertEqual([c["number"] for c in self.gh.calls if c["fn"] == "update_pr"], [77])

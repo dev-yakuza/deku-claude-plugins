@@ -1,0 +1,36 @@
+{
+ "format": 1,
+ "issue": 11,
+ "repo": "acme/app",
+ "mode": "unattended",
+ "plugin_version": "1.1.0",
+ "procedure": {
+  "path": "docs/specs/11/procedure.yaml"
+ },
+ "created_at": "2026-11-29T00:00:00Z",
+ "updated_at": "2026-11-29T10:00:00Z",
+ "totals": {
+  "attempts": 3,
+  "cost_usd": 3.0
+ },
+ "leader_calls": [
+  {
+   "cost_usd": 0.4
+  },
+  {
+   "cost_usd": 0.6
+  }
+ ],
+ "stop": {
+  "status": "needs_human",
+  "reason": "blocked",
+  "step": "implement"
+ },
+ "steps": [
+  {
+   "id": "implement",
+   "status": "needs_human",
+   "on_fail_count": 2
+  }
+ ]
+}

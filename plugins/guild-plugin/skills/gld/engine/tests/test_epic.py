@@ -30,7 +30,7 @@ class Hub:
             raise github.GhError("fake list failed")
         return [dict(v) for _, v in sorted(self.items.items())]
 
-    def upsert_marked(self, gh, number, comment_id, body, marker):
+    def upsert_marked(self, gh, number, comment_id, body, marker, known=None):
         cid = comment_id or 8000 + len(self.comments)
         self.comments[cid] = (number, marker, body)
         return cid

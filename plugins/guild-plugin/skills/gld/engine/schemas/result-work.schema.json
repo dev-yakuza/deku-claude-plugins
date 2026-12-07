@@ -30,8 +30,9 @@
       "required": ["kind", "note"],
       "description": "Required (not null) when status is blocked.",
       "properties": {
-        "kind": {"enum": ["missing-input", "ambiguous", "env", "other"]},
-        "note": {"type": "string"}
+        "kind": {"enum": ["missing-input", "missing-input-file", "ambiguous", "rule-conflict", "tool-missing", "out-of-scope", "env", "other"]},
+        "note": {"type": "string"},
+        "category": {"type": "string", "description": "1.2.0 R9: with kind `other`, a short name of the cause (role-text-v2 asks for it) — kept as the role wrote it for the leader and the stop metrics."}
       }
     },
     "discoveries": {

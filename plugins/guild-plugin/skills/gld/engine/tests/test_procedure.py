@@ -6,6 +6,7 @@ import os
 import unittest
 
 from gxengine import catalog as CAT, codes, procedure as PR
+from gxengine.policy import ownership as OWN        # 1.2.0 C1: owner_of / file_owned_steps moved there
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ENGINE, "tests", "fixtures")
@@ -299,14 +300,15 @@ class Stage3WorkOutputs(unittest.TestCase):
         p["steps"][5]["outputs"] = TEST_GLOBS
         proc = PR.Procedure(p)
         dev = proc.steps[5].id
-        self.assertEqual(proc.file_owned_steps(), [dev])
-        self.assertEqual(proc.owner_of("test/a_test.dart"), dev, "without facts: the globs")
+        self.assertEqual(OWN.file_owned({"procedure": proc}), [dev])
+        self.assertEqual(OWN.owner("test/a_test.dart", {"procedure": proc}), dev, "without facts: the globs")
         owned = {dev: ["test/new_test.dart"]}
-        self.assertEqual(proc.owner_of("test/new_test.dart", owned), dev)
-        self.assertIsNone(proc.owner_of("test/a_test.dart", owned), "another test of the same glob is nobody's (K2)")
-        self.assertIsNone(proc.owner_of("test/a_test.dart", {dev: []}))
-        self.assertEqual(proc.owner_of("docs/specs/42/analysis.md", owned), "analyze")
-        self.assertEqual(PR.Procedure(example()).file_owned_steps(), [])
+        self.assertEqual(OWN.owner("test/new_test.dart", {"procedure": proc, "owned": owned}), dev)
+        self.assertIsNone(OWN.owner("test/a_test.dart", {"procedure": proc, "owned": owned}),
+                          "another test of the same glob is nobody's (K2)")
+        self.assertIsNone(OWN.owner("test/a_test.dart", {"procedure": proc, "owned": {dev: []}}))
+        self.assertEqual(OWN.owner("docs/specs/42/analysis.md", {"procedure": proc, "owned": owned}), "analyze")
+        self.assertEqual(OWN.file_owned({"procedure": PR.Procedure(example())}), [])
 
 
 class Stage3Plan(unittest.TestCase):
@@ -459,9 +461,9 @@ class Model(unittest.TestCase):
             self.proc.index("nope")
 
     def test_owner_of(self):
-        self.assertEqual(self.proc.owner_of("docs/specs/42/analysis.md"), "analyze")
-        self.assertEqual(self.proc.owner_of("docs/specs/42/review-auditor.md"), "review")
-        self.assertIsNone(self.proc.owner_of("src/a.py"))
+        self.assertEqual(OWN.owner("docs/specs/42/analysis.md", {"procedure": self.proc}), "analyze")
+        self.assertEqual(OWN.owner("docs/specs/42/review-auditor.md", {"procedure": self.proc}), "review")
+        self.assertIsNone(OWN.owner("src/a.py", {"procedure": self.proc}))
 
     def test_step_to_json_roundtrip(self):
         for raw in example()["steps"]:
@@ -550,7 +552,7 @@ class OptionalOutputs(unittest.TestCase):
         self.assertEqual(PR.check(proc, None, stage=4), [])
         for sid in ("analyze", "implement"):
             self.assertEqual(proc.step(sid).optional_outputs, [])
-        self.assertEqual(proc.owner_of(QA_REPORT), "qa")
+        self.assertEqual(OWN.owner(QA_REPORT, {"procedure": proc}), "qa")
 
     def test_every_plugin_template_and_a_repository_copy_of_it(self):
         from gxengine import instructions

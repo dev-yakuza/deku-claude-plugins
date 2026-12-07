@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "ac-format",
+  "generated_from": [
+    "data/start.json"
+  ],
+  "kind": "run",
+  "judgment": 0,
+  "command": {
+    "plugin": "ac-format"
+  },
+  "reads": [
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    }
+  ],
+  "on_fail": {
+    "back_to": "analyze",
+    "max": 2
+  },
+  "templates": {
+    "start": {
+      "at": 1
+    }
+  }
+}

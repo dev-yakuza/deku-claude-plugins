@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "id": "analyze",
+  "generated_from": [
+    "data/start.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "requirements-engineer",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/analyze.md",
+      "stages": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/stage4/analyze.md",
+      "stages": [
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "in:issue.md"
+    },
+    {
+      "path": "in:git-history.md",
+      "from_stage": 3
+    },
+    {
+      "path": "in:failure-summary.md",
+      "from_stage": 3
+    },
+    {
+      "path": "in:leader-decision.md"
+    }
+  ],
+  "writes": [
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    }
+  ],
+  "templates": {
+    "start": {
+      "at": 0
+    }
+  }
+}

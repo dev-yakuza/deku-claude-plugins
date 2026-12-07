@@ -662,7 +662,7 @@ their only writer. Do not tell the human to run `/gld config` for them.
 `성장 단계 보류 — 체크아웃 <b>(기본 브랜치 아님). git switch <d> 후 git commit -m "chore(guild): 스프린트 #<t> 회고 결과를 용량 이력에 남긴다" -- .claude/guild/harness.json, 그다음 /gld evolve 를 직접 실행하세요`
 (the switch carries the modified `harness.json` along — a conflict makes git refuse, and the human decides). The retro comment (Phase 6 step 2) and the Return carry this line in the same place as the freshness hold below.
 
-Otherwise read `<<SKILL_DIR>>/commands/evolve.md` and execute it, **passing nothing**.
+Otherwise read `<<SKILL_DIR>>/commands/evolve.md` and execute it, **passing nothing** — with no argument evolve runs on to **one PR** of its own (1.2.0 E5: a worktree on `gld/evolve-<n>`, the repository's hooks on its commit and push); the PR's review and merge are the human's.
 
 **What evolve may look at besides its own sources**: the paths in Phase 2's engine report
 (`members[].paths` — procedure, log, facts). They stay in this conversation as plain paths; evolve
@@ -676,8 +676,8 @@ are **not** evolve's input.
 
 **DRY**: do **not** read or execute evolve at all. Print *"`--dry-run`: evolve는 실행하지
 않습니다 — 실제 회고에서 신호 충분성 게이트가 판정합니다"* and go to Phase 6. ⚠ This phase is the
-one that **applies and commits**, so it is the phase where a dry run that is not dry does real
-damage. Phase 0 step 0 claims every phase from 4 on names DRY explicitly; this is that naming.
+one that **opens a PR** (evolve's branch, commit and push), so it is the phase where a dry run that is not dry
+does real damage. Phase 0 step 0 claims every phase from 4 on names DRY explicitly; this is that naming.
 
 **Pass evolve's own gate through, unchanged:**
 - **Axis 1 `none`** → evolve hard-blocks and stops. Relay that verbatim to the human and continue
@@ -688,8 +688,11 @@ damage. Phase 0 step 0 claims every phase from 4 on names DRY explicitly; this i
   link may be missing and point at `.claude/guild/memory/`.
 - **Axis 1 `shallow`** → evolve downgrades to propose-only. Relay it; nothing applies.
 - **Axis 2 `no-trend`** → evolve skips its trend-dependent outputs. Expected on a first run.
-- Otherwise → evolve's normal per-item approval gate runs. **retro does not approve anything on
-  the human's behalf** and does not re-ask what evolve already asked.
+- Otherwise → evolve runs to its PR (there is no per-item question any more — the PR is the
+  question). **retro does not approve, merge or close that PR on the human's behalf**; the PR line
+  evolve prints (`PR #<p> <url>`) is what this phase records (below).
+  evolve's own question about an earlier evolve PR still open (`evolve.md` Phase 0 step 2c) is the
+  human's to answer, like the freshness question below.
 - **evolve's freshness question** (`evolve.md` Phase 0 step 2b — the local default branch is behind `origin`) is
   the human's to answer; retro does not answer it for them. This retro's own Phase 4 commit (not pushed) is `ahead`,
   not `behind`, so it raises no question by itself. **The human picks ① (update first)** → evolve writes nothing; retro
@@ -705,9 +708,10 @@ Record which of these happened — the return line distinguishes them.
 - evolve returns `FAIL` / errors out → relay it and **continue to Phase 6**. The sprint's own
   measurement (Phase 2–4) is done and the tracker should still be closed; a growth loop that
   failed is not a reason to leave a finished sprint open forever.
-- the human rejects every proposal → that is a normal outcome, not a failure. Say so.
-- ⚠ **evolve is NOT re-run on a retro re-run.** It applies changes and commits (`evolve.md`
-  Phase 6), so a second pass over the same signals can double-apply. If a retro is being re-run
+- the panel keeps every proposal out (a PR with only the run's record), or the human later closes the
+  PR → that is a normal outcome, not a failure. Say so.
+- ⚠ **evolve is NOT re-run on a retro re-run.** It opens a PR (`evolve.md` Phase 6), so a second
+  pass over the same signals can propose the same changes twice. If a retro is being re-run
   (Phase 6 step 2 finds this sprint's retro comment already posted, or `history` already has this
   sprint), **skip Phase 5** and say that growth already ran for this sprint. `evolve`'s own
   ledger records its runs — cite it (`python3 <<SKILL_DIR>>/commands/atoms/ledger.py status`, or `where <n>` and a ranged Read — never the whole file) rather than guessing.

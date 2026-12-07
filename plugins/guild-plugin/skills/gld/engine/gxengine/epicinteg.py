@@ -16,7 +16,7 @@ import os
 import re
 import time
 
-from . import codes, defaults, fsafe, gitops, schema
+from . import codes, defaults, fsafe, gitops, roles, schema
 
 FORMAT = 1
 INPUT_FILE = "integration-input.json"
@@ -277,7 +277,7 @@ class IntegrationSeats:
         user = os.path.realpath(self.environ.get("HOME") or os.path.expanduser("~"))
         ccd = os.path.realpath(self.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(user, ".claude"))
         leader = seat == LEADER
-        model, effort = defaults.MODEL_EFFORT["leader"] if leader else defaults.EPIC_INTEGRATION_MODEL_EFFORT
+        model, effort = roles.plugin(LEADER).model["default"] if leader else defaults.EPIC_INTEGRATION_MODEL_EFFORT
         max_usd = session.session_budget(seat, None, stage=codes.STAGE4)
         text = instruction_fn(os.path.realpath(in_dir), tree=tree)
         main = os.path.realpath(self.ctx.main_checkout)
@@ -287,7 +287,7 @@ class IntegrationSeats:
                  "cache": os.path.realpath(self.p.cache), "plugin_root": self.plugin_root, "issue": self.p.issue,
                  "in_dir": os.path.realpath(in_dir), "other_worktrees": [], "other_repo_roots": []}
         rin = render.RenderInput(
-            kind="role", role=seat, role_class=codes.role_class(seat), step=SESSION_STEP, attempt=n, issue=self.p.issue,
+            kind="role", role=seat, role_class=roles.role_class(seat), step=SESSION_STEP, attempt=n, issue=self.p.issue,
             outputs=[], paths=paths, config=self.config, model=model, effort=effort,
             tools=list(defaults.TOOLS[codes.RoleClass.JUDGE.value]), max_budget_usd=max_usd, json_schema=schema_obj,
             instruction=text, system_prompt=system_prompt_text, resume=None,

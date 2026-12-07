@@ -108,6 +108,71 @@ class HappyPath(Base):
         self.assertEqual(log[-1]["event"], "engine-exit")
 
 
+class SlimReviewDiff(Base):
+    """1.2.0 D6s: with features.slim-review-diff on, a review role's in/review.diff leaves out the documents of
+    docs/specs/<N>/ that are its inputs (D6s2: the analysis — not the procedure the engine committed, which it is not
+    given) with the block on top; off, it is the branch's review diff byte for byte. The documents stay on the branch
+    and in the review's inputs either way."""
+
+    def review_diff_now(self, brief):
+        mb = self.w.wt_git("merge-base", brief["base_sha"], brief["start_head"])
+        return self.w.repo.git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+                               "--ignore-submodules=none", f"{mb}..{brief['start_head']}", cwd=self.w.worktree)
+
+    def go(self, on):
+        if on is not None:
+            self.w = W.World(self._tmp.name + "-sw", cfg=W.config({"features": {"slim-review-diff": on}}))
+            self.addCleanup(__import__("shutil").rmtree, self._tmp.name + "-sw", True)
+        rc = self.w.run(W.units(self.w))
+        self.assertEqual(rc, driver.EXIT_OK, self.w.out.getvalue())
+        b = self.brief("review", 1)
+        return b, self.in_file("review", 1, "review.diff"), self.review_diff_now(b) + "\n"
+
+    def test_off_is_the_branch_diff_byte_for_byte(self):
+        b, got, full = self.go(False)                                    # 1.2.0 K1: off only when the repository says so
+        self.assertEqual(got, full)
+        self.assertIn(f"diff --git a/{SPECS}/analysis.md", got)
+
+    def test_on_by_default(self):
+        """1.2.0 K1: no `features` in the settings — the slim diff, as with the switch written on."""
+        _, got, full = self.go(None)
+        _, on, _ = self.go(True)
+        self.assertNotEqual(got, full)
+        self.assertEqual(got, on)
+
+    def test_on_leaves_out_this_issues_documents(self):
+        from gxengine.policy import reviewdiff
+        b, got, full = self.go(True)
+        self.assertIn(f"diff --git a/{SPECS}/analysis.md", full)
+        self.assertEqual(reviewdiff.given(b["inputs"], W.ISSUE), {f"{SPECS}/analysis.md"})
+        self.assertEqual(got, reviewdiff.leave_out(full, W.ISSUE, {f"{SPECS}/analysis.md"}))
+        self.assertTrue(got.startswith(f"Left out of this diff: this Issue's documents under {SPECS}/ that are your "
+                                       f"inputs — 1 file, +"), got[:200])
+        self.assertIn(f"  {SPECS}/analysis.md: +", got)
+        self.assertNotIn(f"diff --git a/{SPECS}/analysis.md", got)
+        self.assertNotIn(f"  {SPECS}/procedure.yaml: +", got)
+        self.assertIn(f"diff --git a/{SPECS}/procedure.yaml", got, "D6s2: no input of the review — it stays")
+        self.assertIn("x = 2", got)                                     # the product change is whole
+        self.assertIn(f"{SPECS}/analysis.md", b["inputs"])               # the document is still an input
+        self.assertIn("AC #1", self.w.wt_git("show", f"{b['start_head']}:{SPECS}/analysis.md"))
+
+    def test_a_review_with_a_check_outside_the_catalog_keeps_the_whole_diff(self):
+        steps = W.template()["steps"]
+        steps[-2] = dict(steps[-2], checks=["test-quality", "repo-own-check"])
+        self.w = W.World(self._tmp.name + "-own", steps=steps,
+                         cfg=W.config({"features": {"slim-review-diff": True}}))
+        self.addCleanup(__import__("shutil").rmtree, self._tmp.name + "-own", True)
+        b, got, full = self.go(None)
+        self.assertEqual(got, full)
+
+    def test_the_done_gate_leader_diff_is_not_slimmed(self):
+        """The leader's review_diff (_situation_facts) is the branch's diff: the done-gate reads the whole branch."""
+        import inspect
+        src = inspect.getsource(driver._situation_facts)
+        self.assertIn('f["review_diff"] = gitops.review_diff_text(env.ctx, gitops.head(env.ctx))', src)
+        self.assertNotIn("_review_diff(", src)
+
+
 class Refusals(Base):
     def assertRefused(self, rc, reason=None):
         self.assertEqual(rc, driver.EXIT_REFUSED, self.w.out.getvalue())
@@ -351,6 +416,25 @@ class DeveloperToolchain(Base):
 
 
 class Budget(Base):
+    """The budgets of before 1.2.0 L3: the mode's flat soft budget. This world runs stage 1, and leader-limits — on by
+    default since 1.2.0 K1 — is stage 3+ in every part (1.2.0 DC5: its soft budget per template and size too,
+    driver._budget_shape), so these run with the default settings (the shaped soft budget of stage 3+:
+    test_soft_budget_shape)."""
+
+    def test_s4_soft_budget_stage_1_with_the_switch_on(self):
+        """1.2.0 DC5: features.leader-limits written on, stage 1 — the flat soft budget still: the same costs stop at
+        the review (not at the plan gate, as the small template x size soft budget of stage 3+ would)."""
+        self.w = W.World(self._tmp.name + "-on", cfg=W.config({"features": {"leader-limits": True}}))
+        self.addCleanup(__import__("shutil").rmtree, self._tmp.name + "-on", True)
+        sess = W.FakeSession(self.w, {"analyze": [{"write": {f"{SPECS}/analysis.md": W.ANALYSIS}, "cost": 30.0}],
+                                      "implement": [{"write": {"src/app.py": "x = 2\n"}, "commit": "f",
+                                                     "cost": 30.0}],
+                                      "review": [{"cost": 30.0}]})
+        self.assertEqual(self.w.run(W.units(self.w, session=sess)), driver.EXIT_NEEDS_HUMAN)
+        st = self.w.state()
+        self.assertEqual((st["stop"]["reason"], st["stop"]["step"]), ("soft-budget", "review"))
+        self.assertEqual(st["totals"]["cost_usd"], 60.0)
+
     def test_s4_soft_then_absolute(self):
         # 1.1.11 (word_app #2134): the budgets stop only a step that costs — `test` (run), the re-verified
         # ac-format (run) and `pr` (op) run past them; the soft budget stops the review (an LLM step)

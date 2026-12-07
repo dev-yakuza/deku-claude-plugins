@@ -36,8 +36,9 @@ Stage 3:
     `test/**/*_test.dart`): a work role's outputs grant no write access — the control-file denies
     and the control-file comparison stay — so only a glob that names a control file or folder
     by its own segments is refused. A judge's outputs ARE its write scope: the old rule stays;
-  - a work step owns the files it really changed, not its globs (review-q0 D2, K2):
-    `file_owned_steps` and `owner_of(path, owned)`.
+  - a work step owns the files it really changed, not its globs (review-q0 D2, K2). Who owns a
+    path is policy.ownership's answer (`owner`, `file_owned`) — 1.2.0 C1 moved `owner_of` and
+    `file_owned_steps` there; this core module may not import policy.
 
 1.1.8 (word_app #1621 / #1622): optional outputs (defaults.OPTIONAL_OUTPUTS, by role). `Procedure` adds them to
 every step of such a role when it is built — from a plugin template, a repository copy under
@@ -51,7 +52,7 @@ write scope, the judge-writes-outside check, the judge commit and ownership read
 import copy
 import json
 
-from . import catalog as catmod, codes, defaults, globs, schema
+from . import catalog as catmod, codes, defaults, globs, roles, schema
 
 KIND_KEYS = tuple(codes.StepKind.values())          # role, run, check, op
 START_TEMPLATE = "start"                            # the plugin start procedure's name
@@ -159,8 +160,8 @@ class Step:
 
     @property
     def role_class(self):
-        """codes.RoleClass value for role steps, None otherwise (I4)."""
-        return codes.role_class(self.name) if self.kind == codes.StepKind.ROLE.value else None
+        """codes.RoleClass value for role steps (the role's profile, roles.role_class), None otherwise (I4)."""
+        return roles.role_class(self.name) if self.kind == codes.StepKind.ROLE.value else None
 
     @property
     def is_judge(self):
@@ -225,27 +226,6 @@ class Procedure:
             if s.id == step_id:
                 return i
         raise KeyError(f"no step {step_id!r} in the procedure")
-
-    def file_owned_steps(self):
-        """Stage 3 (D2): ids of the steps that own the files they really changed instead of their
-        output globs — the work-role steps with outputs (reproduce, safety-net)."""
-        return [s.id for s in self.steps if s.role_class == codes.RoleClass.WORK.value and s.outputs]
-
-    def owner_of(self, path, owned=None):
-        """The step id whose `outputs` match `path`, or None (§7.6 ownership, I3).
-
-        Stage 3 (K2): `owned` = {step id: the paths that step really owns} (facts.step_files, for
-        `file_owned_steps`); such a step owns exactly those paths, every other step its globs."""
-        owned = owned or {}
-        for s in self.steps:
-            if s.id in owned:
-                if path in owned[s.id]:
-                    return s.id
-                continue
-            for pat in s.outputs:
-                if globs.match(pat, path):
-                    return s.id
-        return None
 
     def to_json(self):
         out = {
@@ -676,7 +656,7 @@ def attach_plan(procedure, template, commands, *, path_globs, catalog, adjust=()
     `adjust` = the answer's [{"op": "add", "step", …}]: same positions and input propagation as a
     role request (E15), `current` = the plan step. An id the template already has is not inserted
     again (not in the returned list). ProcedureError: an unknown or not requestable id, a step
-    twice, more than CATALOG_ADDS_MAX, no position, or a refused `check`.
+    twice, more than the `catalog-adds` cap, no position, or a refused `check`.
     `candidate`: the leader's new_template_candidate; two or more adjusts set it by themselves."""
     template, steps = _planned_steps(procedure, template, path_globs, stage)
     adjust = list(adjust or ())
@@ -687,8 +667,8 @@ def attach_plan(procedure, template, commands, *, path_globs, catalog, adjust=()
     errs = [f"adjust: op {a.get('op')!r} (only add)" for a in adjust if a.get("op") != codes.RequestOp.ADD.value]
     errs += [f"adjust: {i!r} is not a catalog step a plan may add" for i in sorted(set(ids) - ok)]
     errs += [f"adjust: {i!r} is named twice" for i in sorted({i for i in ids if ids.count(i) > 1})]
-    if len(ids) > defaults.CATALOG_ADDS_MAX:
-        errs.append(f"adjust: {len(ids)} steps (at most {defaults.CATALOG_ADDS_MAX})")
+    if len(ids) > defaults.cap("catalog-adds"):
+        errs.append(f"adjust: {len(ids)} steps (at most {defaults.cap('catalog-adds')})")
     if adjust and not plan:
         errs.append("adjust: the procedure has no plan-gate step")
     if errs:

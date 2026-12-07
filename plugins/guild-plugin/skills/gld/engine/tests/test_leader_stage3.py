@@ -20,6 +20,7 @@ from unittest import mock
 from gxengine import acparse, codes, defaults, instructions, leader, lifecycle, procedure as PR, schema, store
 from tests import test_leader as TL
 from tests.helpers import fakes
+from tests.helpers.switches import pinned
 
 SR = codes.StopReason
 F = codes.LeaderFormatReason
@@ -376,13 +377,14 @@ class PlanGate(Stage3Case):
         w.set("plan", "running", attempts=0)
         frozen = [dict(REFACTOR, steps=["transform", "verification-frozen", "done", "pr"]) if t is REFACTOR else t
                   for t in ALL_TEMPLATES]
-        r3 = plan_request(w, templates=copy.deepcopy(frozen))
+        off = dict(TL.CONFIG, features=pinned())     # 1.2.0 K1: allow-test-change is on by default — written off here
+        r3 = plan_request(w, templates=copy.deepcopy(frozen), config=off)
         inp3, al3 = self.build(r3)                                                # stage 3 unchanged
         self.assertNotIn("plan", al3.answers)
         self.assertIn("tests-only-frozen", [n for n, _ in al3.narrowed])
         self.assertEqual(inp3["plan_gate"]["templates"], [])
         self.assertIn("taken out (allowed.narrowed tests-only-frozen)", inp3["plan_gate"]["templates_note"][0])
-        r = plan_request(w, templates=copy.deepcopy(frozen), stage=4)
+        r = plan_request(w, templates=copy.deepcopy(frozen), stage=4, config=off)
         inp, al = self.build(r)
         self.assertIn("plan", al.answers)
         self.assertNotIn("tests-only-frozen", [n for n, _ in al.narrowed])
@@ -404,11 +406,88 @@ class PlanGate(Stage3Case):
                          [F.TEST_CHANGES_INVALID.value], "an AC the analysis does not have")
         self.assertEqual(self.check(r, TL.pg(answer="rerun", reason="analysis-gap", step="analyze", plan=None)), [])
         # not tests-only, or a template that freezes nothing: no allowance needed
-        self.assertEqual(self.check(plan_request(w, templates=copy.deepcopy(ALL_TEMPLATES), stage=4), TL.pg(plan=plan)),
-                         [])
+        self.assertEqual(self.check(plan_request(w, templates=copy.deepcopy(ALL_TEMPLATES), stage=4, config=off),
+                                    TL.pg(plan=plan)), [])
         self.assertEqual(leader._tests_only_plan_rules(plan, {}, {"plan_gate": dict(
             inp["plan_gate"], analysis=dict(inp["plan_gate"]["analysis"], changes="mixed"))}, 4), [])
         self.assertEqual(leader._tests_only_plan_rules(plan, {}, inp, 3), [])
+
+    def test_tests_only_with_allow_test_change_keeps_the_frozen_template(self):  # 1.2.0 A3
+        """features.allow-test-change in effect (with disclosure): stage 3 no longer takes the template out
+        (tests-only-frozen), stage 4 no longer asks for allow_test_changes; the note says the changes are declared.
+        The switch without disclosure is the plan gate of before."""
+        w = World3(self.tmp, procedure=TL.START, analysis=analysis_text(type="refactor").replace(
+            "safety_net: none\n", "safety_net: none\nchanges: tests-only\n"))
+        w.done_upto("ac-format")
+        w.set("plan", "running", attempts=0)
+        frozen = [dict(REFACTOR, steps=["transform", "verification-frozen", "done", "pr"]) if t is REFACTOR else t
+                  for t in ALL_TEMPLATES]
+        plan = {"template": "refactor", "adjust": [], "new_template_candidate": False}
+        on = dict(TL.CONFIG, features={"disclosure": True, "allow-test-change": True})
+        for stage in (3, 4):
+            with self.subTest(stage=stage, settings="default"):              # 1.2.0 K1: both on by default
+                self.assertTrue(leader._test_change_on(plan_request(w, templates=copy.deepcopy(frozen), stage=stage,
+                                                                    config=TL.CONFIG)))
+        for stage in (3, 4):
+            with self.subTest(stage=stage):
+                r = plan_request(w, templates=copy.deepcopy(frozen), stage=stage, config=on)
+                self.assertTrue(leader._test_change_on(r))
+                inp, al = self.build(r)
+                self.assertIn("plan", al.answers)
+                self.assertNotIn("tests-only-frozen", [n for n, _ in al.narrowed])
+                self.assertEqual([t["name"] for t in inp["plan_gate"]["templates"]], ["refactor"])
+                self.assertEqual(inp["plan_gate"]["templates_note"],
+                                 [instructions.TEST_CHANGE_TEMPLATE_NOTE.format(name="refactor")])
+                schema.validate(inp, "leader-input")
+                self.assertEqual(self.check(r, TL.pg(plan=plan), test_change=True), [])
+        alone = dict(TL.CONFIG, features=pinned({"allow-test-change": True}))   # 1.2.0 K1: disclosure written off
+        r = plan_request(w, templates=copy.deepcopy(frozen), stage=3, config=alone)
+        self.assertFalse(leader._test_change_on(r))
+        inp, al = self.build(r)
+        self.assertIn("tests-only-frozen", [n for n, _ in al.narrowed])
+        r = plan_request(w, templates=copy.deepcopy(frozen), stage=4, config=alone)
+        self.assertEqual(self.check(r, TL.pg(plan=plan), test_change=leader._test_change_on(r)),
+                         [F.TEST_CHANGES_INVALID.value])
+
+    def test_replay_variant_allow_test_change_plan(self):                         # 1.2.0 A3
+        """replay_variants `allow-test-change-plan`: a recorded stage-4 plan-gate session of a tests-only analysis
+        (switch off) → the leader-input.json and the instruction leader makes with the switch on, byte for byte; a
+        stage-3 session, another analysis, no frozen template: not applicable."""
+        from gxengine import replay_variants
+        w = World3(self.tmp, procedure=TL.START, analysis=analysis_text(type="refactor").replace(
+            "safety_net: none\n", "safety_net: none\nchanges: tests-only\n"))
+        w.done_upto("ac-format")
+        w.set("plan", "running", attempts=0)
+        frozen = [dict(REFACTOR, steps=["transform", "verification-frozen", "done", "pr"]) if t is REFACTOR else t
+                  for t in ALL_TEMPLATES]
+        on_cfg = dict(TL.CONFIG, features=pinned({"disclosure": True, "allow-test-change": True}))
+        off_cfg = dict(TL.CONFIG, features=pinned())      # 1.2.0 K1: the recording's switches written off
+
+        def made(stage, config):
+            r = plan_request(w, templates=copy.deepcopy(frozen), stage=stage, config=config)
+            inp, al = self.build(r)
+            return inp, leader._instruction(r, al, "/in", list(inp["in_files"]), list(inp["docs"]), 1, 0, ())
+
+        def session(inp, text):
+            d = tempfile.mkdtemp(dir=self.tmp)
+            in_dir = os.path.join(d, "in")
+            os.makedirs(in_dir)
+            with open(os.path.join(in_dir, "leader-input.json"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(inp, ensure_ascii=False, indent=1) + "\n")
+            return {"instruction": text}, in_dir
+
+        off, off_text = made(4, off_cfg)
+        on, on_text = made(4, on_cfg)
+        brief, in_dir = session(off, off_text)
+        got, d = replay_variants.get("allow-test-change-plan")(brief, in_dir)
+        self.assertEqual((got["instruction"], d), (on_text, in_dir))
+        with open(os.path.join(in_dir, "leader-input.json"), encoding="utf-8") as f:
+            self.assertEqual(json.loads(f.read()), on)
+        for inp in (made(3, off_cfg)[0], dict(off, plan_gate=dict(off["plan_gate"], analysis=dict(
+                off["plan_gate"]["analysis"], changes="mixed"))), dict(off, plan_gate=dict(off["plan_gate"],
+                                                                                          templates_note=[]))):
+            with self.subTest(inp=inp["stage"]), self.assertRaises(replay_variants.VariantError):
+                replay_variants.allow_test_change_plan(*session(inp, off_text))
 
     def test_schema(self):                                                        # TM6: allow-list values only
         w = plan_world(self.tmp)
@@ -1008,7 +1087,7 @@ class RerunSession(Stage3Case):
         def chk(answer, **over):
             return self.check(r, self.fit(r, needs(answer, **over)))
         for reason in codes.LeaderReason.values():
-            ok = reason in ("high-complexity", "repeated-failure", "other")
+            ok = reason in ("step-too-large", "repeated-failure", "other")
             with self.subTest(reason=reason):
                 self.assertEqual(chk("rerun", step="implement", reason=reason, session=OPUS),
                                  [] if ok else [F.MODELS_INVALID.value])
@@ -1461,6 +1540,13 @@ class Stage3Table(Stage3Case):
             seen.update(self.check(dg_request(w), dg(**over)))
         w.state["followups"] = made("D3", "D4", "D5", "D6")
         seen.update(self.check(dg_request(w), dg(discoveries=[disc("D1", "followup", "a"), disc("D2", "followup", "b")])))
+        w = dg_world(self.subdir())                                                  # 1.2.0 L8: one open finding O1
+        w.write_role("review", 1, TL.work_result(verdict="pass", reviewed=["lib/a.dart"], checks=[
+            {"id": "diff-review", "result": "pass", "note": ""}], findings=[
+            {"severity": "major", "file": "lib/a.dart", "line": 3, "text": "t"}]))
+        o1 = {"id": "O1", "disposition": "include", "fixed_at": None, "reason": None, "title": None}
+        for found in ([], [o1], [dict(o1, disposition="accept")]):
+            seen.update(self.check(dg_request(w), dg(findings=found)))
         w = request_world(self.subdir())
         seen.update(self.check(removal_request(w), envelope("skip", skip_step=None)))
         w = stopped_world(self.subdir())
@@ -1483,14 +1569,17 @@ class Stage3Table(Stage3Case):
                 stop.request(SR.NEW_COMMENT.value, "leader", "implement", new_comments=new),
                 stopped_request(stop, situation=SR.SOFT_BUDGET.value)]
         reqs += [stopped_request(stop, situation=s) for s in leader._STOPPED_SITUATIONS]
+        reqs.append(stopped_request(stop, situation=SR.LIMIT_REACHED.value, limit_reached={            # 1.2.0 L2
+            "cap": "on-fail-rerun", "from": SR.ON_FAIL_EXCEEDED.value, "used": 1, "max": 1}))
         self.assertEqual({r.situation for r in reqs}, set(codes.STAGE3_LEADER_ANSWER_SCHEMAS))
         for r in reqs:
             with self.subTest(situation=r.situation):
                 inp, al = self.build(r)
                 schema.validate(inp, "leader-input")
                 self.assertFalse(schema.schema_tokens(self.schema_of(r)))
-                self.assertEqual(al.human_answers, [a for a in codes.STAGE3_ALLOWED_ANSWERS[r.situation] if not (
-                    r.situation == SR.BLOCKED.value and a == "close-as-decided")])            # K8-3
+                human = (r.limit_reached or {}).get("from") or r.situation          # 1.2.0 L2: the stop it came from
+                self.assertEqual(al.human_answers, [a for a in codes.STAGE3_ALLOWED_ANSWERS[human] if not (
+                    human == SR.BLOCKED.value and a == "close-as-decided")])                  # K8-3
 
     def test_free_text_never_changes_the_verdict(self):                           # TX1
         w = dg_world(self.tmp)

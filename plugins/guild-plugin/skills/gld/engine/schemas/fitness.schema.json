@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/fitness",
+  "title": "Fitness definition — data/fitness.default.json (plugin) or a repository's .claude/guild/fitness.json (1.2.0 M7)",
+  "description": "What 'better' means for a repository, in one place (1.2.0-direction design principle 'fitness made explicit', pending-for-user 12-01 '적합도 정의 한곳'): the 1.2.0 success criteria (§7), the code health criteria and the goal document's success metrics. Read at the base SHA (a repository without the file: the plugin default; a repository's file replaces the default as a whole). Measurement only: `engine.py metrics fitness` shows each criterion's baseline, current value and direction — no engine judgment reads this file. Each criterion's `metric` is a measure.FITNESS_METRICS id. `baseline` = measured values with their source; `target` = the number to reach, a human decision ('진화 대상 표': 적합도 정의 = 제안만) — null until a person sets it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "success", "code_health", "goals"],
+  "properties": {
+    "format": {"const": 1},
+    "about": {"type": "string"},
+    "success": {
+      "description": "1.2.0-direction §7 success criteria: human questions and rule stops down, cost per Issue 20%+ down, quality kept (replay verdict agreement, PR review fix ratio not up).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/criterion"}
+    },
+    "code_health": {
+      "description": "Code health criteria. A criterion naming a judgment rule file refers to it (`rule`, e.g. data/measure/complexity-rule.json) instead of copying its lines.",
+      "type": "array",
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/criterion"},
+          {"required": ["rule"]}
+        ]
+      }
+    },
+    "goals": {
+      "description": "The goal document's success metrics, free form (a person writes them; nothing measures them yet).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/goal"}
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+    "number": {"type": ["number", "null"]},
+    "criterion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "metric", "direction", "decided", "baseline", "target"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "label": {"type": "string"},
+        "metric": {
+          "enum": ["human-questions", "rule-stops", "cost-per-issue", "replay-agreement", "pr-review-fix",
+                   "complexity-large"]
+        },
+        "direction": {
+          "description": "decrease / increase = better when it goes that way; no-increase / no-decrease = kept (not worse).",
+          "enum": ["decrease", "increase", "no-increase", "no-decrease"]
+        },
+        "decided": {"description": "The decision's own words and where (no number of ours).", "type": "string", "minLength": 1},
+        "rule": {"type": "string", "pattern": "^data/measure/[a-z0-9-]+\\.json$"},
+        "baseline": {"$ref": "#/$defs/baseline"},
+        "target": {
+          "description": "A person's number in the metric's unit; null = not decided.",
+          "$ref": "#/$defs/number"
+        }
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "of", "repos"],
+      "properties": {
+        "source": {"description": "The result file the values come from (and the command that wrote it).", "type": "string", "minLength": 1},
+        "of": {"description": "How the value is read from that file.", "type": "string", "minLength": 1},
+        "repos": {
+          "description": "owner/name (any case) → its value; `*` = every repository together (a repository not listed uses it, else none).",
+          "type": "object",
+          "propertyNames": {"pattern": "^(\\*|[\\w.-]+/[\\w.-]+)$"},
+          "additionalProperties": {"$ref": "#/$defs/value"}
+        }
+      }
+    },
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "n", "group"],
+      "properties": {
+        "value": {"$ref": "#/$defs/number"},
+        "n": {"description": "How many it was measured on (Issues, PRs, sessions).", "type": "integer", "minimum": 0},
+        "group": {"description": "Which part of the source (version range, window, PR group).", "type": "string", "minLength": 1},
+        "raw": {"description": "The counts behind the value (e.g. 10/13).", "type": "string"},
+        "note": {"type": "string"}
+      }
+    },
+    "goal": {
+      "type": "object",
+      "required": ["text"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "text": {"type": "string", "minLength": 1},
+        "source": {"type": "string"},
+        "baseline": {"$ref": "#/$defs/number"},
+        "target": {"$ref": "#/$defs/number"}
+      }
+    }
+  }
+}

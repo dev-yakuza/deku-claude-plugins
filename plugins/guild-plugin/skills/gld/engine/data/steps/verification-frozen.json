@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "id": "verification-frozen",
+  "generated_from": [
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json"
+  ],
+  "kind": "run",
+  "judgment": 0,
+  "command": {
+    "plugin": "verification-frozen"
+  },
+  "on_fail": {
+    "back_to": "transform",
+    "max": 2
+  },
+  "templates": {
+    "refactor": {
+      "at": 5,
+      "from_stage": 3
+    },
+    "refactor-net": {
+      "at": 7,
+      "from_stage": 3
+    }
+  }
+}

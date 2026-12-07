@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "_about": "1.2.0 R8a: how a design is written (the shape of every data/methods/<kind>.json: see test.json).",
+  "applies_if": {"field": "type", "in": ["feature", "refactor"]},
+  "default": "skeleton",
+  "signals": {
+    "state-library": {"dependencies": ["xstate", "@xstate/react", "bloc", "flutter_bloc", "redux", "@reduxjs/toolkit",
+                                       "zustand", "mobx", "transitions", "statesman", "looplab/fsm"]}
+  },
+  "methods": [
+    {"id": "skeleton", "why": "the default: boundaries, seams, files and decisions as checkable items"},
+    {"id": "state-transition", "when": {"any": [
+        {"field": "surfaces", "in": ["flow"]},
+        {"field": "repo.state-library", "in": [true]}
+      ]},
+     "why": "the change is a flow of screens or states (the analysis names a flow surface, or the repository keeps its state in a state library) — a table of states and transitions makes a missing or impossible transition visible before the code"}
+  ]
+}

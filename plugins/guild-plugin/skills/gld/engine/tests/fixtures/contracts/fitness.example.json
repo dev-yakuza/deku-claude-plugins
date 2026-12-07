@@ -1,0 +1,33 @@
+{
+ "format": 1,
+ "about": "acme/app's own fitness definition (replaces the plugin default as a whole).",
+ "success": [
+  {
+   "id": "fewer-human-questions",
+   "label": "사람 질문 (이슈당 needs_human 정지)",
+   "metric": "human-questions",
+   "direction": "decrease",
+   "decided": "사람 질문 감소 (1.2.0-direction §7)",
+   "baseline": {
+    "source": "metrics-2026-12-03.json",
+    "of": "human-questions.stops / issues",
+    "repos": {"acme/app": {"value": 0.5, "n": 4, "group": "전체", "raw": "2/4"}}
+   },
+   "target": 0.3
+  }
+ ],
+ "code_health": [
+  {
+   "id": "engine-prs-not-more-complex",
+   "metric": "complexity-large",
+   "rule": "data/measure/complexity-rule.json",
+   "direction": "no-increase",
+   "decided": "코드 이해 가능성",
+   "baseline": {"source": "complexity.json", "of": "large / engine PRs", "repos": {"*": {"value": null, "n": 0, "group": "엔진 PR"}}},
+   "target": null
+  }
+ ],
+ "goals": [
+  {"id": "weekly-learners", "text": "주간 학습자 수가 줄지 않는다", "source": "docs/goals.md", "baseline": null, "target": null, "owner": "product"}
+ ]
+}

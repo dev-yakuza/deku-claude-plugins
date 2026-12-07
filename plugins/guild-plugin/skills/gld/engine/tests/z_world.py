@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 
-from gxengine import canaryrun, driver, instructions, paths as pathsmod, store
+from gxengine import canaryrun, driver, features, instructions, paths as pathsmod, store
 from tests import c_world as W
 from tests.helpers import fakes
 from tests.test_render import find_srt
@@ -68,12 +68,24 @@ COMMANDS = {
 }
 
 
+# 1.2.0 K1: leader-limits is on by default, and its soft budget per template and size (policy.limits, L3 — a small
+# bug $8.60) is below what this world's sessions cost ($1 each, not a real price): the worlds write it off, the switches
+# a test names in `features` are added to it. The default's soft budget: test_soft_budget_shape (stage 3+; 1.2.0 DC5:
+# stage 1-2 keep the flat one — test_driver.Budget, test_leader_flow.Budget).
+WORLD_FEATURES = {"leader-limits": False}
+
+
+def _world_features(c):
+    c["features"] = dict(WORLD_FEATURES, **(c.get("features") or {}))
+    return c
+
+
 def config(extra=None):
     c = {"format": 1, "commands": json.loads(json.dumps(COMMANDS)),
          "path_rules": [{"kind": "verification", "globs": ["tests/**"]}],
          "registry_hosts": ["registry.npmjs.org"]}
     c.update(extra or {})
-    return c
+    return _world_features(c)
 
 
 def feature_steps(stage=1):
@@ -242,7 +254,7 @@ def config3(extra=None):
                        {"kind": "test-code", "globs": list(TEST_CODE_GLOBS)},
                        {"kind": "safety-net", "globs": list(SAFETY_NET_GLOBS)}]
     c.update(extra or {})
-    return c
+    return _world_features(c)
 
 
 def analysis3(type_="bug", safety_net="none", ac="x is 2 after the fix."):
@@ -394,8 +406,23 @@ class Z3World(ZWorld):
     """ZWorld at stage 3: the feature repository copy in its stage-3 form, the stage-3 gh rules."""
 
     def __init__(self, tmp, cfg=None, extra_files=None, gh=None, private=True):
-        super().__init__(tmp, cfg=cfg or config3(), steps=feature_steps(stage=3), extra_files=extra_files,
+        self.cfg = cfg or config3()
+        super().__init__(tmp, cfg=self.cfg, steps=feature_steps(stage=3), extra_files=extra_files,
                          gh=gh or gh_rules3(private=private))
+
+    def add(self, scn):
+        """ZWorld.add — and a review-design result lists the checks the engine gives the step: with
+        features.role-text-v2 in effect (1.2.0 K1: on by default) the switched checks of the template whose default
+        review-design has the scripted ones (instructions.switched_checks), else the scripted ones."""
+        out = scn.get("structured_output") or {}
+        if (scn.get("description", "").endswith(" review-design") and isinstance(out.get("checks"), list)
+                and features.enabled(self.cfg, instructions.ROLE_TEXT_V2)):
+            ids = [c["id"] for c in out["checks"]]
+            on = instructions.switched_checks("review-design", ids, 3)
+            if on is not None and on != ids:
+                scn = dict(scn, structured_output=dict(out, checks=[{"id": c, "result": "pass", "note": ""}
+                                                                  for c in on]))
+        return super().add(scn)
 
     def run(self, units=None, answer=None, stage=3, mode="attended"):
         return super().run(units=units, answer=answer, stage=stage, mode=mode)

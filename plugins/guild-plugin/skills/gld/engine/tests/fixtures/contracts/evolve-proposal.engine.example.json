@@ -1,0 +1,8 @@
+{
+ "id": "gate-rerun-note",
+ "kind": "engine",
+ "summary": "done-gate 멈춤 109건 — 엔진 제안함으로",
+ "evidence": [
+  "stop:1938:2026-11-20T01:02:03Z:done-gate"
+ ]
+}

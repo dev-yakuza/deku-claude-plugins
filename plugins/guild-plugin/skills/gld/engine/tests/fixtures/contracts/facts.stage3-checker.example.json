@@ -1,0 +1,96 @@
+{
+  "format": 1,
+  "issue": 42,
+  "step": "disclosure-check",
+  "attempt": 1,
+  "kind": "run",
+  "started_at": "2026-11-23T01:02:03Z",
+  "ended_at": "2026-11-23T01:02:03Z",
+  "duration_s": 12.5,
+  "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "merge_base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "start_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "end_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "start_tree": {
+    "clean": true,
+    "dirty_files": []
+  },
+  "end_tree": {
+    "clean": true,
+    "dirty_files": []
+  },
+  "exit_code": 0,
+  "changed_files": [],
+  "commits": [],
+  "outputs": [],
+  "control_files": {
+    "ok": true,
+    "changed": []
+  },
+  "ownership": {
+    "ok": true,
+    "foreign": []
+  },
+  "judge_writes_outside": null,
+  "reentry": null,
+  "session": null,
+  "run": {
+    "name": "disclosure-check",
+    "exit_code": 0,
+    "timed_out": false,
+    "log_file": "run.log",
+    "rerun": null,
+    "base_run": null,
+    "base_rerun": null,
+    "head": null,
+    "head_rerun": null,
+    "evidence": null,
+    "paths_check": null,
+    "checker": {
+      "module": "disclosure_check",
+      "summary": {
+        "reports": [
+          {
+            "step": "implement",
+            "attempt": 2,
+            "status": "ok",
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "files": 4,
+            "items": 2,
+            "counts": {
+              "golden-change": 1,
+              "test-modified": 1
+            },
+            "undeclared": 1,
+            "declared": 1,
+            "not_found": 0,
+            "unknown": 0
+          }
+        ],
+        "branch": {
+          "step": "implement",
+          "attempt": 2,
+          "status": "ok",
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "files": 4,
+          "items": 2,
+          "counts": {
+            "golden-change": 1,
+            "test-modified": 1
+          },
+          "undeclared": 1,
+          "declared": 1,
+          "not_found": 0,
+          "unknown": 0
+        }
+      }
+    }
+  },
+  "outcome": {
+    "status": "done",
+    "code": null,
+    "detail": null,
+    "stop": null
+  },
+  "warnings": []
+}

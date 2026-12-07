@@ -105,6 +105,17 @@ class Marker(Base):
         with self.assertRaises(github.GhError):
             T.write_marker(gh, 700, 7001, sprint())
 
+    def test_a_lost_post_answer_is_looked_for_before_it_is_an_error(self):
+        """1.2.0 H2 (B4): the POST timed out → the tracker's comments are read for the marker that may have landed
+        (github._post_comment; test_github.LostPostAnswer takes the landed one); not there → the POST's own error."""
+        gh = self.gh([{"args": ["api", "-X", "POST", R + "issues/700/comments", "--input", "-"], "exit_code": 1,
+                       "stderr": "timeout"},
+                      {"args": ["api", R + "issues/700/comments", "--paginate"],
+                       "json": [{"id": 7009, "body": "x", "author_association": "OWNER"}]}])
+        with self.assertRaises(github.GhError):
+            T.write_marker(gh, 700, None, sprint())
+        self.assertEqual(self.calls()[-1]["argv"], ["api", R + "issues/700/comments", "--paginate"])
+
     def test_the_red_base_comment(self):
         gh = self.gh()
         T.base_red_comment(gh, 700, SHA, ["test", "lint"], None)

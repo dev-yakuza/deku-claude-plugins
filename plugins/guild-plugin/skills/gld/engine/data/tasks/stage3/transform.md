@@ -2,7 +2,7 @@ Refactor the code on the current branch toward the target structure in `skeleton
 
 - **Behaviour stays.** Same outputs, errors, side effects, public API and user-visible result. A new feature, a fixed bug or a changed message is not a refactor: record it in `discoveries`, do not do it.
 - **Never touch an existing verification file.** Do not edit, delete or loosen a test, a golden, a snapshot or a comparison setting — not even a test that "only checks implementation details". If the target structure cannot be reached without changing one, return `status: blocked` with `blocked_by.kind: other` and a note naming the file and why; a human decides that, not this step.
-- **Safety-net files are frozen.** When the procedure has a `safety-net` step, the files it wrote may not change at all, not even their import lines. If the transform would have to move a public entry point those tests import, return `status: blocked` with `blocked_by.kind: other` and say which.
+- {{allowance:work.safety-net-files}}
 - **Show it.** Run the tests of the code you moved and of its callers before and after, and put the raw summary line(s) in `note`.
 
 Work in small commits that each keep the tests green. When this step was returned (see "Returned" and "Re-entry" below), find the cause of the listed failure, fix it, and keep the unrelated work. When `blocking-discoveries.md` lists items (`F1`, …), fix them too, each in its own small commit with the item id in its message.

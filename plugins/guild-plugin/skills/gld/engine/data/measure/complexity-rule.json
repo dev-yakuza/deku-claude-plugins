@@ -1,0 +1,26 @@
+{
+ "format": 1,
+ "about": "1.2.0 D5 (1.2.0-direction '코드 이해 가능성': the engine discloses the complexity change, the leader judges a large one, nothing is blocked): when the production code a branch adds is 'much more complex' than the repository's own code. complexity.judge reads it; to move into the M7 fitness file as it is. A metric is over when its value reaches its line (value >= line); the change is large when at least `min_over` metrics are over. `repos` (the GitHub owner/name, any case): the lines of a repository measured by `engine.py metrics complexity` (1.2.0 M6) — each the 90th percentile per PR of its PRs outside the engine and the unknown ones (people, conversation sessions and the agent flow before the engine; git cannot tell them apart), floors for the metrics whose percentile is below what is still ordinary code. A repository not listed: `absolute`. Sources: design/guild/24-redesign/v120/baseline/complexity-2026-12-03-since-2026-06-01.json and ops/v120-d5-report.md (the derivation).",
+ "metrics": {
+  "deep_per_100": {"label": "깊은 줄/100줄", "of": "deep_lines x 100 / prod_added of complexity.summary (nesting >= complexity.DEEP_DEPTH)", "needs": {"prod_added": 30, "deep_lines": 10}, "needs_why": "a small change makes the ratio noise: under 30 production lines added or under 10 deep lines it is never over"},
+  "max_depth": {"label": "최대 중첩", "of": "max_depth of complexity.summary (the deepest added production line)"},
+  "function_len_max": {"label": "가장 긴 새 함수(줄)", "of": "function_len_max of complexity.summary (a function that grew is not measured)"},
+  "dup_lines": {"label": "중복 줄", "of": "dup_lines of complexity.summary (repeated 4-line blocks inside the change)"}
+ },
+ "min_over": 2,
+ "min_over_why": "one metric over its 90th percentile is one PR in ten of the repository's own; two at once were 18 of 311 (5.8%) word_app PRs and 3 of 69 (4.3%) poc-service PRs of the baseline groups, and 5 of 38 (13%) word_app engine PRs — conservative: a disclosure the leader may act on (a rerun costs), so it should be rare on ordinary code",
+ "absolute": {
+  "lines": {"deep_per_100": 32, "max_depth": 12, "function_len_max": 50, "dup_lines": 12},
+  "basis": "no baseline for this repository: the 90th percentile of both measured repositories' baseline groups together (380 PRs, 2026-06-01..2026-12-03): deep lines 32.2/100, max nesting 11 (line 12 = above it), new function 44 lines (floor 50 = complexity.LONG_FUNCTION), duplicated lines 8 (floor 12 = three 4-line windows)"
+ },
+ "repos": {
+  "deku-word-app/word_app": {
+   "lines": {"deep_per_100": 32, "max_depth": 12, "function_len_max": 50, "dup_lines": 12},
+   "basis": "word_app 2026-06-01..2026-12-03, 311 PRs outside the engine or unknown, 90th percentile: deep lines 32.0/100 (131 PRs with >= 30 production lines), max nesting 11 (line 12 = above it), new function 41.7 lines (floor 50), duplicated lines 6.4 (floor 12)"
+  },
+  "japanlifeinfo/poc-service": {
+   "lines": {"deep_per_100": 26, "max_depth": 10, "function_len_max": 50, "dup_lines": 13},
+   "basis": "poc-service 2026-06-01..2026-12-03, 69 PRs outside the engine or unknown, 90th percentile: deep lines 25.7/100 (29 PRs with >= 30 production lines), max nesting 9 (line 10 = above it), new function 45.6 lines (floor 50), duplicated lines 13"
+  }
+ }
+}

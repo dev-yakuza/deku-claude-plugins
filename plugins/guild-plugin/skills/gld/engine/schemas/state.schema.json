@@ -88,6 +88,18 @@
             "at": {"$ref": "#/$defs/ts"},
             "detail": {"enum": ["quota", "api", "auth", "op-failed", "fact-collection", "wall-clock", "no-output", null], "description": "Stage 4 (H8): codes.STOP_DETAILS of an infra stop (a role's infra-stop, or a leader call that kept needs_leader). null / absent = not an infra stop, or an earlier engine's. The sprint's automatic rerun reads this code, never `note`."},
             "reset_at": {"type": ["number", "null"], "description": "Stage 4 (H8): epoch seconds of the quota reset (detail quota), else null."},
+            "limit": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cap", "from", "used", "max"],
+              "description": "1.2.0 L2 (features.leader-limits): a limit-reached stop's cap (data/policy/limits.json), the stop it took the place of, and the cap's use and value in the count — statemachine.limit_reached. Kept when a human gets the stop back as `from` (statemachine.to_human).",
+              "properties": {
+                "cap": {"enum": ["on-fail-rerun", "catalog-adds"]},
+                "from": {"enum": ["on-fail-exceeded", "step-add-limit"]},
+                "used": {"type": "integer", "minimum": 0},
+                "max": {"type": "integer", "minimum": 0}
+              }
+            },
             "cap": {"enum": ["attempts", "budget_usd"], "description": "1.1.11: the cap an absolute-limit stop reached (statemachine.LIMIT_KEYS). Absent = another stop, or an earlier engine's (lifecycle.budget_stop_at_costless_step reads the totals then). A budget_usd stop at a costless step (statemachine.costless: a run step, create-pr / create-followups) may be continued."},
             "recommendation": {
               "anyOf": [
@@ -154,7 +166,9 @@
         "plan_rerun": {"type": "integer", "minimum": 0},
         "done_rerun": {"type": "integer", "minimum": 0},
         "plan_rerun_base": {"type": "integer", "minimum": 0},
-        "done_rerun_base": {"type": "integer", "minimum": 0}
+        "done_rerun_base": {"type": "integer", "minimum": 0},
+        "limit_catalog_adds": {"type": "integer", "minimum": 0, "description": "1.2.0 L2: limit-reached calls of the catalog-adds cap (one per counter round, statemachine.counter_used)."},
+        "limit_catalog_adds_base": {"type": "integer", "minimum": 0}
       }
     },
     "closed": {
@@ -190,6 +204,18 @@
           "outcome": {"enum": ["applied", "noop", "declined", "deferred-to-plan", "pending", "skipped"]},
           "reason": {"enum": ["already-present", "role-unavailable", "position", "grammar", "limit", "removal", "refused", null]}
         }
+      }
+    },
+    "stage_select": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["template", "analysis", "dropped", "put_back"],
+      "description": "1.2.0 L6 (features.stage-select, stage 3+): the steps the plan left out — driver._stage_select_plan (policy.stages.select on the analysis, the leader's plan.drop) — and the ones the developer's change put back (driver._stage_select_put_back). Absent: nothing was left out.",
+      "properties": {
+        "template": {"$ref": "#/$defs/name"},
+        "analysis": {"type": ["object", "null"], "description": "The analysis fields the selection read (driver.STAGE_SELECT_FIELDS); null: the analysis could not be read."},
+        "dropped": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["step", "by", "rules", "why"], "properties": {"step": {"$ref": "#/$defs/name"}, "by": {"enum": ["rule", "plan-drop"]}, "rules": {"type": "array", "items": {"type": "string"}}, "why": {"type": "string"}}}},
+        "put_back": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["step", "by", "rules", "why", "after", "attempt", "behind"], "properties": {"step": {"$ref": "#/$defs/name"}, "by": {"enum": ["rule", "plan-drop"]}, "rules": {"type": "array", "items": {"type": "string"}}, "why": {"type": "string"}, "after": {"$ref": "#/$defs/name"}, "attempt": {"type": "integer", "minimum": 1}, "behind": {"type": "boolean", "description": "true: the step lies before the developer step that changed it — it stays skipped, the work log says so."}}}}
       }
     },
     "catalog_adds": {
@@ -235,8 +261,8 @@
         "additionalProperties": false,
         "required": ["key", "kind", "disposition", "number", "comment_id", "dry_run", "private_path", "at"],
         "properties": {
-          "key": {"type": "string", "pattern": "^(D[1-9][0-9]*|deferred):[0-9a-f]{8}$"},
-          "kind": {"enum": ["bug", "debt", "deferred-requirement", "doc", "security", "test-gap"]},
+          "key": {"type": "string", "pattern": "^(D[1-9][0-9]*|O[1-9][0-9]*|deferred|split):[0-9a-f]{8}$", "description": "1.2.0 L8: O<n> = an open review finding the done gate made a follow-up of. 1.2.0 L2: split = the steps a limit-reached `split` held back (state.limit_splits)."},
+          "kind": {"enum": ["bug", "debt", "deferred-requirement", "doc", "limit-split", "review-finding", "security", "test-gap"]},
           "disposition": {"enum": ["followup", "duplicate"]},
           "number": {"type": ["integer", "null"], "description": "The created / commented Issue; null in a dry run or on the private path."},
           "comment_id": {"type": ["integer", "null"]},
@@ -325,6 +351,21 @@
         }
       }
     },
+    "limit_splits": {
+      "type": "array",
+      "description": "1.2.0 L2: the catalog steps a limit-reached `split` held back — create-followups opens one follow-up Issue per entry (key split:<hash>).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cap", "steps", "note", "at"],
+        "properties": {
+          "cap": {"enum": ["catalog-adds"]},
+          "steps": {"type": "array", "items": {"$ref": "#/$defs/name"}},
+          "note": {"type": "string"},
+          "at": {"$ref": "#/$defs/ts"}
+        }
+      }
+    },
     "dismissed": {
       "type": "array",
       "description": "Stage 3 (E32): review verdicts a human dismissed — of that HEAD only.",
@@ -369,7 +410,18 @@
             "cost_usd": {"type": "number", "minimum": 0},
             "attempts": {"type": "integer", "minimum": 0},
             "leader_calls": {"type": "integer", "minimum": 0},
-            "since": {"type": "string"}
+            "since": {"type": "string"},
+            "counts": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["catalog_adds", "deferred_rows", "followups"],
+              "description": "1.2.0 L2: with features.leader-limits on, statemachine.round_counts when this round opened — the catalog-adds, defer and followups caps count from here (statemachine.round_used). Absent: they count the whole Issue.",
+              "properties": {
+                "catalog_adds": {"type": "integer", "minimum": 0},
+                "deferred_rows": {"type": "integer", "minimum": 0},
+                "followups": {"type": "integer", "minimum": 0}
+              }
+            }
           }
         }
       }
@@ -410,8 +462,8 @@
     "abspath": {"type": "string", "pattern": "^/"},
     "ts": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"},
     "status": {"enum": ["pending", "ready", "running", "done", "failed", "skipped", "needs_leader", "needs_human"]},
-    "answer": {"enum": ["plan", "close-as-decided", "escalate", "rerun", "replan", "continue", "approve", "skip"]},
-    "leader_reason": {"enum": ["fits-template", "analysis-gap", "assumption-corrected", "comment-no-effect", "real-defect", "upstream-gap", "transient", "env-problem", "needs-human-decision", "already-decided", "acceptance-met", "high-complexity", "repeated-failure", "other"]},
+    "answer": {"enum": ["plan", "close-as-decided", "escalate", "rerun", "replan", "continue", "approve", "skip", "once-more", "split"]},
+    "leader_reason": {"enum": ["fits-template", "analysis-gap", "assumption-corrected", "comment-no-effect", "real-defect", "simplify", "upstream-gap", "transient", "env-problem", "needs-human-decision", "already-decided", "acceptance-met", "step-too-large", "repeated-failure", "other", "high-complexity"]},
     "stop_reason": {"enum": [
       "plan-gate", "blocked", "output-format-twice", "session-limit", "on-fail-exceeded", "soft-budget",
       "new-collaborator-comment", "done-gate", "rule-unfillable", "base-red",
@@ -419,6 +471,7 @@
       "unsafe-path", "secret-detected", "close-keyword", "remote-diverged", "absolute-limit", "infra-stop",
       "engine-error", "format-mismatch", "stable-label",
       "step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced", "issue-closed",
+      "limit-reached",
       "unsupported-epic", "open-closing-pr", "done-unconfirmed",
       "epic-waiting", "epic-no-children", "epic-unreadable", "integration-gap"
     ]},
@@ -443,6 +496,7 @@
         "detail": {"type": ["string", "null"]},
         "added_checks": {"type": "array", "items": {"$ref": "#/$defs/name"}, "uniqueItems": true, "description": "Check ids the mandatory rules added to this review step (§7)."},
         "returns": {"type": "integer", "minimum": 0, "description": "Stage 3 (E26): times this step was the TARGET of a return (codes.ReturnCause; ladder.count_return)."},
+        "disclosure_returns": {"type": "integer", "minimum": 0, "description": "1.2.0 A2 (R): times this step was sent back to itself because its branch carried undeclared items of a switched kind (policy.disclosure.SWITCH_KINDS; statemachine.return_undeclared) — at most policy.disclosure.RETURNS_MAX; apart from on_fail_count and returns."},
         "return_sources": {
           "type": "array",
           "description": "Stage 3 (review-q0 D8): the attempts whose findings the next attempt's failure-summary.md carries (the last return).",

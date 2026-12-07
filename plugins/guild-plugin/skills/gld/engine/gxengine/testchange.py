@@ -42,7 +42,9 @@ import os
 import subprocess
 import sys
 
-from . import codes, gitops, globs
+from . import codes, gitops
+from .policy import allowance, ownership
+from .policy import paths as policypaths
 
 
 class Refused(ValueError):
@@ -64,15 +66,11 @@ REASON_MAX = 300
 
 
 def _path_problem(path):
-    if not isinstance(path, str) or not path:
-        return "--allow-test-change: an empty path"
-    if globs.is_glob(path):
-        return f"--allow-test-change {path!r}: one exact file, not a glob or a folder"
-    if "\\" in path or any(ord(c) < 32 or ord(c) == 127 for c in path):
-        return f"--allow-test-change {path!r}: not a plain path"
-    if path.startswith("/") or any(seg in ("", ".", "..") for seg in path.split("/")):
-        return f"--allow-test-change {path!r}: must be a plain path relative to the repository root"
-    return None
+    """policy.paths.plain with the --allow-test-change label (1.2.0 B1: plain is the one definition)."""
+    problem = policypaths.plain(path)
+    if problem is None:
+        return None
+    return f"--allow-test-change: {problem}" if problem == "an empty path" else f"--allow-test-change {problem}"
 
 
 def args_problem(answer, step, paths, note):
@@ -169,7 +167,7 @@ def _leader_basis_problem(grant, removals, acs):
 
 
 def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answer=codes.LeaderAnswer.RERUN.value,
-          who=codes.Actor.HUMAN.value, grants=None, removals=None, acs=None):
+          who=codes.Actor.HUMAN.value, grants=None, removals=None, acs=None, switches=()):
     """Add `paths` to state["allowed_test_changes"] and return [log (event, fields)]; Refused otherwise.
 
     Conditions (all): the stop waits for a human and is one `answer` answers (ANSWERS: rerun — `blocked`,
@@ -187,7 +185,8 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
     (verification category `test`, or a file the gate's --test-removals lists); `issue-requires` — 1.1.6 (F3) any
     verification file of the base (golden, runner, CI, comparison config too) or a file the gate lists; and the basis
     must hold: `removals` = test_removals(ctx, plugin_root) for `moved`, `acs` = the analysis' AC ids for
-    `issue-requires`."""
+    `issue-requires`. 1.2.0 C1: `switches` = the ③ rule switches in effect — with allow-foreign-file a file a step owns
+    is no refusal (E10 lifted: the developer may change it, disclosed as other-role-file)."""
     leader = who == codes.Actor.LEADER.value
     if leader:
         problem = leader_problem(answer, grants)
@@ -231,15 +230,16 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
                           "delete it (deleting a base test file has no allowance before 1.2.0: keep the file with what "
                           "remains, or escalate)")
         listed = p in (removals or {})
+        kind = policypaths.classify(p, config)                       # 1.2.0 B1: the one path definition
         if leader and by_path[p]["basis"] == codes.TestChangeBasis.MOVED.value:
-            if config.verification_category(p) != codes.VerificationCategory.TEST.value and not listed:
+            if not kind.base_test and not listed:
                 raise Refused(f"{p}: not a test of the base (no verification rule of category test, and the commit "
                               "gate lists no assertion it lost) — `moved` is for test files")
-        elif not config.matches(codes.PathRuleKind.VERIFICATION.value, p) and not listed:
+        elif not kind.verification and not listed:
             raise Refused(f"{p}: under no verification rule of the repository settings, and the commit gate lists no "
                           "assertion it lost — nothing freezes it")
-        owner = procedure.owner_of(p, owned)
-        if owner is not None:
+        owner = ownership.owner(p, {"procedure": procedure, "owned": owned})
+        if owner is not None and ownership.FOREIGN_FILE not in switches:                      # 1.2.0 C1
             raise Refused(f"{p}: owned by step {owner!r} — such a file (a safety net) can never be allowed (E10)")
     for g in grants or () if leader else ():
         problem = _leader_basis_problem(g, removals, acs)
@@ -267,27 +267,22 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
 
 def allowed(state):
     """The allowed paths (sorted) of a state — runner.run_step `allowed_test_changes`, prbody stage4, and (1.1.3)
-    the role sessions' GLD_ALLOWED_TEST_CHANGES (driver.render_paths)."""
-    return sorted({x["path"] for x in state.get("allowed_test_changes") or []})
+    the role sessions' GLD_ALLOWED_TEST_CHANGES (driver.render_paths). 1.2.0 A1: policy.allowance answers it."""
+    return allowance.allowed(allowance.grants(state))
 
 
 def leader_grants(state):
-    """1.1.3: the entries the leader gave ({path, basis, ac, reason}) — prbody stage4 `test_change_grants`."""
-    return [{"path": x["path"], "basis": x.get("basis"), "ac": x.get("ac"), "reason": x.get("reason") or ""}
-            for x in state.get("allowed_test_changes") or () if x.get("by") == codes.Actor.LEADER.value]
+    """1.1.3: the entries the leader gave ({path, basis, ac, reason}) — prbody stage4 `test_change_grants`. 1.2.0 A1:
+    policy.allowance answers it."""
+    return allowance.leader_grants(allowance.grants(state))
 
 
 def allowances(state):
     """1.1.5 (jli #283): every applied allowance of the Issue as the judge / review sessions see it (brief
     `test_change_allowances`, instructions.allowances_section) — [{path, by, basis, ac, reason}] in state order; a
-    human's entry has by human and basis / ac / reason null (its note is in leader-decision.md)."""
-    out = []
-    for x in state.get("allowed_test_changes") or ():
-        leader = x.get("by") == codes.Actor.LEADER.value
-        out.append({"path": x["path"], "by": codes.Actor.LEADER.value if leader else codes.Actor.HUMAN.value,
-                    "basis": x.get("basis") if leader else None, "ac": x.get("ac") if leader else None,
-                    "reason": (x.get("reason") or None) if leader else None})
-    return out
+    human's entry has by human and basis / ac / reason null (its note is in leader-decision.md). 1.2.0 A1:
+    policy.allowance answers it."""
+    return allowance.allowances(allowance.grants(state))
 
 
 def removal_allowances(state, removals):
@@ -296,14 +291,5 @@ def removal_allowances(state, removals):
     `issue-requires`: always; `moved`: only while it is still a move — `removals` = test_removals at the HEAD the check
     judges ({} = the gate gave no verdict = none of them). 1.1.6 (F4): a human's allowance always (a human decision
     covers what a leader's covers). The check itself still asks gitops.removed_only (a removal — import lines aside —
-    nothing added) for each path."""
-    out = {x["path"] for x in state.get("allowed_test_changes") or () if x.get("by") != codes.Actor.LEADER.value}
-    for g in leader_grants(state):
-        if g["basis"] == codes.TestChangeBasis.MOVED.value:
-            r = (removals or {}).get(g["path"])
-            if not r or not r.get("removed") or r.get("unmoved"):
-                continue
-        elif g["basis"] != codes.TestChangeBasis.ISSUE_REQUIRES.value:
-            continue
-        out.add(g["path"])
-    return sorted(out)
+    nothing added) for each path. 1.2.0 A1: policy.allowance.held answers it (the table's `held` per seat / basis)."""
+    return allowance.held(allowance.grants(state), removals)

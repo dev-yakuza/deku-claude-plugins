@@ -94,6 +94,7 @@ def _session_part(session_result, warnings):
         raise FactMissing("session.stream_file")
     cost = getattr(s, "cost", None) or {}
     out = {
+        "provider": defaults.SESSION_PROVIDER,          # 1.2.0 M3
         "session_id": getattr(s, "session_id", None),
         "cli_version": getattr(s, "cli_version", None),
         "end": end,

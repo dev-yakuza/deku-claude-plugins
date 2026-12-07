@@ -51,7 +51,7 @@
       "high",
       "xhigh"
     ],
-    "{test_change_bases}": []
+    "{test_change_bases}": [], "{droppable_steps}": []
   },
   "answer": {
     "answer": "plan",

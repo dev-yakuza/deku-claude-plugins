@@ -46,8 +46,9 @@ STABLE_RULE = r"^(\d+)\.(\d+)\.(\d+)$"
 PROVENANCE = re.compile(r"promoted from: \S+ (\d+\.\d+\.\d+)-(?:dev|exp)\.\d+")
 PLUGIN_JSON = ".claude-plugin/plugin.json"
 GENERATED = ("PROMOTED.md",)                         # written by build, never copied, not compared
-# development records of other repositories (readiness R4-6 D): never released, not compared
-EXCLUDE_DIRS = ("skills/gld/engine/tools/out/", "skills/gld/engine/tools/decisions/")
+# development records of other repositories (readiness R4-6 D): never released, not compared. tools/evalset/ (1.2.0
+# M10): the evaluation set — frozen Issue snapshots of the (private) repositories the engine ran on
+EXCLUDE_DIRS = ("skills/gld/engine/tools/out/", "skills/gld/engine/tools/decisions/", "skills/gld/engine/tools/evalset/")
 JUNK = ("__pycache__", ".DS_Store", ".pytest_cache")
 # old-channel: the retired development channel's names (until the first promotion: /gldx, guild-exp,
 # old-channel: .claude/guild-exp, gx: labels, gx/N branches, ~/.gldx, .gldx- worktrees, GX_* engine variables).

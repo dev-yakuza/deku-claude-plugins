@@ -1120,6 +1120,41 @@ kept="$(printf '%s\n' "$stub" | grep -c '^overseer:')"
 more="$(printf '%s\n' "$stub" | sed -n 's/^… \([0-9]*\) more$/\1/p')"
 eq "kept plus counted must-keep lines add up to all 20" "$((kept + ${more:-0}))" 20
 
+echo "== 1.2.0 E5: an evolve branch holds its run number until its PR merges"
+newrepo e5branch
+rm -rf "$R/.git"
+G() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$R" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+G init -q
+gen omc 1 2 3
+G commit -q --allow-empty -m init
+G branch gld/evolve-5
+G update-ref refs/remotes/origin/gld/evolve-6 HEAD
+G branch gld/evolve-old
+G branch gld/9
+G branch gld/evolve-07
+st="$(GIT_CONFIG_GLOBAL=/dev/null L status)"
+has "an evolve branch raises next past the ledger" "$st" "runs=3 next=7"
+has "a local evolve branch is in flight" "$st" "in-flight: evolve #5 — refs/heads/gld/evolve-5"
+has "a remote-tracking evolve branch is in flight" "$st" "in-flight: evolve #6 — refs/remotes/origin/gld/evolve-6"
+lacks "a branch with no run number is not a run" "$st" "evolve-old"
+lacks "an Issue branch is not a run" "$st" "gld/9"
+lacks "a zero-padded branch is not a run" "$st" "evolve-07"
+has "context carries the in-flight lines" "$(GIT_CONFIG_GLOBAL=/dev/null L context)" "in-flight: evolve #6"
+printf '\n## Run — evolve #5 (2026-12-04)\n\n- base: abc · branch: gld/evolve-5\n' >> "$A"
+st="$(GIT_CONFIG_GLOBAL=/dev/null L status)"
+lacks "a merged run is no longer in flight" "$st" "in-flight: evolve #5"
+has "the unmerged one still is" "$st" "in-flight: evolve #6"
+has "next still counts the branch" "$st" "runs=4 next=7"
+GIT_CONFIG_GLOBAL=/dev/null L where 6 >/dev/null; eq "where finds no entry for a branch-only run" "$?" "1"
+G update-ref -d refs/remotes/origin/gld/evolve-6
+G branch -q -D gld/evolve-5
+has "with the branches gone next is the ledger's again" "$(GIT_CONFIG_GLOBAL=/dev/null L status)" "runs=4 next=6"
+newrepo e5nogit
+gen omc 1 2
+st="$(L status)"
+has "a fake .git (not a checkout) reads the ledger alone" "$st" "runs=2 next=3"
+lacks "no in-flight line without git" "$st" "in-flight"
+
 PYC="$(find "$HERE/../skills" -name 'ledger*.pyc' 2>/dev/null)"
 [ -z "$PYC" ] && ok "no ledger .pyc written beside the plugin's scripts" || bad "pycache" "$PYC"
 
@@ -1127,7 +1162,7 @@ echo
 echo "ledger: $PASS passed, $FAIL failed"
 # ⚠ Keep equal to the measured PASS count; raise it only when checks are added on purpose. A
 #   quote that swallows the rest of the file runs fewer checks and still ends green otherwise.
-LEDGER_MIN_CHECKS=261
+LEDGER_MIN_CHECKS=275
 if [ "$((PASS + FAIL))" -lt "$LEDGER_MIN_CHECKS" ]; then
   echo "FAIL  실행된 검사가 $((PASS + FAIL))건뿐입니다 (최소 ${LEDGER_MIN_CHECKS}건)."
   exit 1

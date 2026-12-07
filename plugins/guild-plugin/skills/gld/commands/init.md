@@ -15,7 +15,7 @@ These govern every file init writes — role agents, standards, CLAUDE.md, confi
 1. **Language = config `language` (`$1`).** Every human-readable string — prose, headings, frontmatter `description`, list items, table cells — MUST be in the target language. The templates are written in **Korean as the reference**:
    - `ko` → use the template's language as-is (just fill placeholders).
    - `ja` / `en` → **translate all human-readable text** (headings, prose, frontmatter `description`) into that language.
-   - Keep **unchanged** regardless of language: frontmatter keys (`name`, `model`), YAML/JSON structure, markers (`<!-- guild:* -->`, `<!-- guild:start -->`/`<!-- guild:end -->`, and the persona pair `<!-- guild:persona:start -->`/`<!-- guild:persona:end -->` plus `<!-- guild:persona:habits -->`), file paths, and commands/code.
+   - Keep **unchanged** regardless of language: frontmatter keys (`name`; a role template has no `model` — the engine's model is the role profile's, P2 step 2), YAML/JSON structure, markers (`<!-- guild:* -->`, `<!-- guild:start -->`/`<!-- guild:end -->`, and the persona pair `<!-- guild:persona:start -->`/`<!-- guild:persona:end -->` plus `<!-- guild:persona:habits -->`), file paths, and commands/code.
    - **CLAUDE.md is included in this rule** — it must be in the config language, never English-by-default.
 2. **No raw placeholders.** Never leave a literal `{{TOKEN}}` in a generated file. Fill it from scans/interview; if genuinely unknown, replace with an explicit localized note — e.g. `(미정 — 추후 확정)` (ko) / `(TBD)` (en). **Before writing each file, scan the rendered text for `{{` / `}}` and resolve any remaining.**
 3. **Strip authoring hints.** Remove all template instruction scaffolding from the final file: guidance HTML comments (`<!-- init: … -->`, `<!-- 이 프로젝트가 … -->`) and `←`-style inline notes. Keep only real content markers (`guild:*`, `guild:start`/`end`, `guild:persona:start`/`end`/`habits`).
@@ -200,6 +200,15 @@ For **each role the answer's `write` names — and no other**:
   - **Not-applicable specialists** (e.g. `dba`/`i18n`/`designer` for a headless library) are still **installed**, with a localized "(해당 없음 — 이 레포에 <해당 영역> 없음)" specialization. Do NOT skip creating the file.
 - Write the result to `.claude/agents/<role>.md` — only a role `write` names. **A role file that exists is never written over, edited or merged** (`existing`): show its `differences` in P4 (one line per file that has any — "kept; `/gld update` refreshes the persona region"), never act on them here.
 - Then put the answer's `roles` into `harness.json` `roles`.
+- Then the **role profiles** (1.2.0 R3) — its own Bash call, after the role files are written:
+  ```bash
+  python3 -I <<SKILL_DIR>>/engine/engine.py init profiles --repo <owner>/<repo> --apply
+  ```
+  The engine writes `.claude/guild/roles/<role>.md` for each role file that exists and has a plugin profile: what the
+  engine runs a session of the role with (class, tools, model, budget, writes, judgment) and
+  `"instructions": ".claude/agents/<role>.md"` — the role's text stays in the role file, the profile only points to it.
+  leader, auditor and requirements-engineer get none (P2.9 writes `roles/leader.md`, their text). A file it names
+  `kept` is never touched. Do not edit a profile here; show its lines in P4.
 
 Static copy + specialization only — no HR (hire/retire/promote). Growing/pruning the roster is `evolve`.
 
@@ -342,6 +351,7 @@ Hold the literal `OWNER/REPO` (P0 step 4) and the repository root (`git rev-pars
    - a canary failed → show its note and end P2.9. Never retry a failed canary: a human looks at it.
 4. **Write**: `init write --repo OWNER/REPO --checkout REPO_ROOT --json` — writes `config.json`, `procedures/*.yaml` and `roles/leader.md` under `.claude/guild/`, exactly what the check passed, and refuses when any of them exists. Then tell the human to read `report.md` and **commit** them: the engine reads its settings only from a commit. Do not edit the written files: a change by hand needs a new check.
 5. **Checks a person runs outside the engine** (optional, never asked; default none): after the write, tell the human once that the engine never passes an acceptance criterion without evidence — one that only a check the sandbox cannot run proves (a debug APK size, an e2e browser, an external network call) stops the Issue for a person. If the human wants such criteria to go on and be listed in the pull request for a person instead, they add the kinds of check themselves to `.claude/guild/config.json` and commit: `"outside_checks": [{"name": "apk-size", "what": "<what it measures>", "cmd": "<what a person runs>"}]` (`name` kebab-case, unique; `note` optional). You never add one yourself; a kind that is not listed is as before.
+6. **Feature switches** (never asked): `init write` writes no `features` — every switch stays at this version's default (the draft's `features:` line shows each one; README "Feature switches" says what each changes and its default). Tell the human once that a switch is turned on or kept off in the engine settings (`.claude/guild/config.json` `"features"`, committed — `/gld config` says how), never by init.
 
 ---
 
@@ -387,10 +397,12 @@ real run. Hold `<owner>/<repo>` (P0 step 4 — run it now if it has not run).
 4. **Then**, skipping P1, P1.5 and the rest of P2 (every file they would write exists and is kept):
    - P2 step 2 with `init roles` — only to report the role files (a missing one is written only where the channel
      writes role files; existing ones are never touched);
+   - then `init profiles --apply` (P2 step 2's last item) — the role profiles of the role files that exist (a
+     missing one is written, an existing one's plugin keys refreshed; a carried role text there is kept);
    - P2 step 7 (labels — `--force` keeps the existing ones and refreshes their color
      and description);
    - Ask the human to **commit** the migration (harness.json, the changed config.json / .gitignore / gate script, a
-     changed hook-manager config) — P2.9's draft is of the commit at HEAD;
+     changed hook-manager config, the role profiles) — P2.9's draft is of the commit at HEAD;
    - with `inherit_from` set: ask the human to commit the changed **and deleted** files too, then only `init doctor`
      (its `no-settings` line says the settings exist — expected) and, if the human wants, `init propose --compare`
      (nothing is written); **no** P2.9 — skip the next item;
@@ -517,7 +529,7 @@ Report what was installed:
 
 ## Partial-failure repair (not a hard dead-end)
 
-`init` is additive and idempotent per-file. If it is interrupted, re-running detects `.claude/guild/harness.json` at P0 and reports "already initialized." To repair a partial install, the completeness set is everything P2 creates: `harness.json` + (P2.9) `config.json`, `procedures/*.yaml`, `roles/leader.md` + 5 standards + `docs/adr/0000-template.md` + `docs/specs/.gitkeep` + CLAUDE.md guild block + settings.json allowlist **+ both PreToolUse gate hooks + an executable `.git/hooks/pre-commit`** + the `guild:*` labels created by P2 §7 (currently 11) + `knowledge/` baseline (index.md + facts/ — only where the channel writes knowledge) + `gates/` (gate_precommit.py + rules + dismissed.md + findings.json) + `evolution-log.md` + `overlay/.gitkeep` + `.claude/guild/.gitignore` + `memory/.gitkeep`. Re-running does not auto-repair in M1 (P0 stops early) — instead, report any missing pieces from the completeness set in P4 so the user can address them, or delete `.claude/guild/harness.json` to force a clean re-init. P2.9 alone can be repeated at any time while `config.json` does not exist (`/gld init` resumes its draft and answers).
+`init` is additive and idempotent per-file. If it is interrupted, re-running detects `.claude/guild/harness.json` at P0 and reports "already initialized." To repair a partial install, the completeness set is everything P2 creates: `harness.json` + (P2.9) `config.json`, `procedures/*.yaml`, `roles/leader.md` + the role profiles `init profiles` names (`roles/<role>.md`) + 5 standards + `docs/adr/0000-template.md` + `docs/specs/.gitkeep` + CLAUDE.md guild block + settings.json allowlist **+ both PreToolUse gate hooks + an executable `.git/hooks/pre-commit`** + the `guild:*` labels created by P2 §7 (currently 11) + `knowledge/` baseline (index.md + facts/ — only where the channel writes knowledge) + `gates/` (gate_precommit.py + rules + dismissed.md + findings.json) + `evolution-log.md` + `overlay/.gitkeep` + `.claude/guild/.gitignore` + `memory/.gitkeep`. Re-running does not auto-repair in M1 (P0 stops early) — instead, report any missing pieces from the completeness set in P4 so the user can address them, or delete `.claude/guild/harness.json` to force a clean re-init. P2.9 alone can be repeated at any time while `config.json` does not exist (`/gld init` resumes its draft and answers).
 
 ## Hard rules (safety)
 - **Additive only** (INV4): existing files are merged/preserved, never clobbered — `init` writes only the missing role files `init roles` names (none where the channel does not write role files), never rewrites one it did not create, and never overwrites engine settings. CLAUDE.md via markers; settings.json via key union; existing `docs/standards/*` are not overwritten.

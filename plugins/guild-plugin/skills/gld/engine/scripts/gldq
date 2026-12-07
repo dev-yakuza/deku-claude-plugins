@@ -1,0 +1,15 @@
+#!/usr/bin/env -S python3 -I
+"""gldq — read-only code queries for a judge or writer session (1.2.0 R4a). The rules: gxengine/codequery.py.
+
+    gldq grep|files|log|show|blame|defs …    (≤ 40 lines; exit 0 answer, 1 git failed, 2 refused)
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from gxengine import codequery  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(codequery.main(sys.argv[1:], dict(os.environ), os.getcwd(), sys.stdout, sys.stderr))

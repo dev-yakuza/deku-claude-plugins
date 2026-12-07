@@ -552,6 +552,30 @@ class ReviewRules(unittest.TestCase):
         # a near name is not the file
         self.assertIsNone(own(self.proc, "test", ["docs/specs/42/design.md.bak: bad\n"], changed))
 
+    def test_review_rules_is_what_judge_role_decides(self):
+        """1.2.0: the review rules alone (replay / evalset compare with them) — code, detail and errors are
+        judge_role's for every rule; None where judge_role says done."""
+        checks = ["diff-review", "design-conformance"]
+        fail = a_layout.review_result()
+        fail["checks"][1]["result"] = "fail"
+        na = a_layout.review_result()
+        na["checks"][1]["result"] = "n/a"
+        cases = [(a_layout.review_result(), ("src/a.py",), ()),
+                 (a_layout.review_result(verdict="block", findings=[
+                     {"severity": "major", "file": "src/a.py", "line": 1, "text": "bug"}]), ("src/a.py",), ()),
+                 (a_layout.review_result(findings=[{"severity": "blocker", "file": "x", "line": None, "text": "t"}]),
+                  ("src/a.py",), ()),
+                 (a_layout.review_result(reviewed=[]), ("src/a.py",), ()),
+                 (a_layout.review_result(), ("src/a.py", "src/b.py"), ()),
+                 (fail, ("src/a.py",), ()), (na, ("src/a.py",), ()), (na, ("src/a.py",), ["design-conformance"])]
+        for result, changed, rule in cases:
+            out = self.judge(result, changed=changed, rule_checks=rule)
+            got = R.review_rules(42, checks, rule, result, _facts(changed))
+            if out.status == "done":
+                self.assertIsNone(got)
+            else:
+                self.assertEqual(got, (out.code, out.detail, list(out.errors)))
+
     def test_result_schema(self):
         out = self.judge({"status": "done"})
         self.assertEqual(out.detail, OF.RESULT_SCHEMA.value)

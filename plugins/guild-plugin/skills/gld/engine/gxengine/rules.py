@@ -38,7 +38,7 @@ Stage 3 (`evaluate(…, stage=3)`, E5 · E14 · E15 · E25 — stages 1–2 keep
     has been started (`Supplement.insert_at`); its developer step is catalog.developer_step (E5,
     D4: catalog-added steps left out);
   - apply records the gate in `state.catalog_adds` (source mandatory-rule): it counts against
-    CATALOG_ADDS_MAX but is never blocked by it;
+    the `catalog-adds` cap but is never blocked by it;
   - a gate that is already there because a role or the leader added it becomes a mandatory one
     (`Supplement.pin` → its catalog_adds source), and a skipped one goes back to pending: no
     `skip` answer lifts a mandatory rule (E13, §7);

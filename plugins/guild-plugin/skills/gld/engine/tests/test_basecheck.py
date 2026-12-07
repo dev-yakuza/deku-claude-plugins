@@ -131,6 +131,27 @@ class Green(Base):
         raw["secret_paths"] = ["*.pem", "**/*.pem"]
         res = basecheck.check(self.request(raw))
         self.assertTrue(res.ok, self.out.getvalue())
+        self.assertNotIn("prepare_missing", self.rec(res))
+        self.assertNotIn("worktree_prepare", self.out.getvalue())
+
+    def test_a_prepare_glob_with_no_file_is_a_warning_and_recorded(self):
+        """1.2.0 DC4 (v120-ev2 D1): a glob that finds no file where the copies come from is never a silent 0 copies;
+        the check goes on (a command that needs the file is what turns red)."""
+        self.repo.write("gen/a.ignored", "x\n")
+        raw = self.config()
+        raw["worktree_prepare"] = [{"copy": "gen/**"}, {"copy": "lib/env/**"}]
+        res = self.check(raw)
+        self.assertTrue(res.ok, self.out.getvalue())
+        self.assertEqual(self.rec(res)["prepare_missing"], ["lib/env/**"])
+        self.assertIn(f"warning: worktree_prepare: 1 of 2 glob(s) found no file from {self.repo.path} — no file for "
+                      "lib/env/**", self.out.getvalue())
+        empty = os.path.join(self.root, "empty")                 # --prepare-from a folder with none of them
+        os.makedirs(empty)
+        res = basecheck.check(self.request(raw, force=True), prepare_from=empty)
+        self.assertNoTrace()
+        self.assertEqual(self.rec(res)["prepare_missing"], ["gen/**", "lib/env/**"])
+        self.assertIn(f"warning: worktree_prepare copied nothing from {empty} — no file for gen/**, lib/env/**",
+                      self.out.getvalue())
 
     def test_the_commands_take_the_heavy_run_lock(self):
         seen, real = [], runner.run_named

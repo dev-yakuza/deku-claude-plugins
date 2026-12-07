@@ -1,0 +1,463 @@
+"""1.2.0 P-d: policy.judgment — who decides a situation, and which answers each seat has (design target-design §4.2
+`judgment.*`, migration-plan ③-d, plan-e-3 §2.2 ③-d).
+
+Same-behaviour stage. The judgment level is decided today in four places; this module answers the same questions **as
+they are answered now**, from one table (data/policy/judgment.json) — it adds no rule and settles no disagreement
+between them. 1.2.0 D1 made the steps / apps places callers (leader.allowed_answers, driver._leader_turn and
+_detect_*); the core ones (lifecycle, statemachine) and repoconfig sit below the policy layer and keep their code,
+pinned equal by tests/test_policy_judgment. The judges it repeats:
+
+  function                  the question                         today's judges it repeats
+  answers(situation, facts) the answers a seat may give          seat "leader": leader.allowed_answers(…).answers
+                                                                 (codes.*ALLOWED_ANSWERS, LEADER_REMOVED_ANSWERS,
+                                                                 NARROWING / NARROWING_SITUATIONS / NARROWING_FIELDS);
+                                                                 seat "human": lifecycle.allowed_answers
+  narrowed(situation,       the narrowing rules that apply to    leader.allowed_answers(…).narrowed
+           facts)           the leader seat, with what each
+                            removes
+  to_human(situation,       a stop a human answers with no      (1.2.0 D1) the part of level() driver._leader_turn
+           facts)           leader call, and why                 asks before the leader's facts exist
+  level(situation, facts)   0 engine / 2 leader / 3 human        a stop: statemachine.stop_status (needs_human),
+                                                                 driver._leader_turn's human-direct ways
+                                                                 (_is_not_reproduced, escalate_only, D9);
+                                                                 "risk": the plan-gate risk rule (acparse
+                                                                 plan_rule_reasons risk-high, leader.
+                                                                 risk_after_merge_only / risk_is_leaders,
+                                                                 codes.HUMAN_RISK_KINDS);
+                                                                 "irreversible": one detected change — is a human
+                                                                 asked (repoconfig.irreversible_level, driver._detect,
+                                                                 lifecycle.unapproved_irreversible)
+  kind_level(kind, stage)   the level of one risk kind or one    codes.HUMAN_RISK_KINDS, codes.
+                            irreversible code — the two          IRREVERSIBLE_CODE_CATEGORY + defaults.
+                            classifications in one table         IRREVERSIBLE_DEFAULT_LEVEL
+  grade(category, rule,     an irreversible category's level     repoconfig.RepoConfig.irreversible_level
+        levels)             (level, default, lowered)
+
+`facts` (a dict; what a key does not say is read fail-closed, as today):
+
+  stage               the engine stage (int ≥ 1) — required
+  seat                answers(): "leader" or "human"
+  mode                the run mode (leader seat: required; not-reproduced)
+  analysis            plan-gate / "risk": acparse.parse_analysis (type, split, prerequisite_open, risk, risk_kinds,
+                      risk_scope)
+  irreversible        state["irreversible"] ({"detected", "approved"}) — the risk after-merge rule, "irreversible"
+  decision_marker     the unattended decision marker (D18)
+  close_allowed       statemachine.close_allowed(state) (K8-3) — absent = no
+  committed_analysis  blocked: the analysis committed at HEAD — None (no analysis.md), "unreadable", or the parsed one
+                      (leader._close_risk)
+  bug_without_repro   plan-gate: leader.bug_blocks_plan(…) (readiness E4 rule 1)
+  plan_done           the plan step is done (D8) — absent = no
+  soft_answered       the soft-budget rerun of this round is used
+  holds               the other narrowing rules whose condition holds — counts, templates, rerun targets, defer,
+                      skippable steps, follow-ups (table rows with cond "given"): the caller's, not a judgment.
+                      Human seat (1.2.0 H1): a given rule with human_too (no-skippable-step) removes its answers
+                      when it is listed here — lifecycle.allowed_answers computes it itself (skippable_steps)
+  costless_budget_stop  human seat, absolute-limit: lifecycle.budget_stop_at_costless_step
+  repro_not_red       on-fail-exceeded: the stopped step is the repro-red run, its last failure repro-not-red
+  switches            1.2.0 D1: the ③ rule switches in effect (names; features.enabled) — RISK_TO_LEADER from its row's
+                      from_stage: the table's switched.risk-to-leader values (risk kinds from stage 3, no split /
+                      prerequisite / bug-without-repro narrowing, not-reproduced to the leader). Absent = today's
+  "irreversible" only: category, code (None = a path rule), path, rule (the path rule), levels (repo-config
+                      irreversible_levels), item (a role code's {"where", "by"}), deleted_in_repo (driver.
+                      _in_repo_deletion's count)
+
+1.2.0 L10 (direction 4-E, output only): `large(situation, answer)` — the kind of a leader decision of large effect
+(table `large`: a step skipped, requested steps declined, a step run once more past its limit, a split, the soft
+budget passed, a risk below level 3 accepted, an open major finding accepted) or None; `large_shown_by(kind)` — the
+PR line that already names that kind (None: the decision gets a line of its own); `large_when(kind)` — the fact a kind
+needs. The PR body (prbody) reads it with features.disclosure on; nothing decides with it.
+
+Not here: the leader-call caps and the budget (`limits`, plan-e-3 ⑤), the rerun targets, models / efforts.
+Pure module: no git, no files but the table, no state written. The table is read once.
+"""
+
+import json
+import os
+import re
+
+from .. import codes
+
+TABLE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data",
+                          "policy", "judgment.json")
+FORMAT = 1
+LEADER, HUMAN = "leader", "human"
+SEATS = (LEADER, HUMAN)
+RISK, IRREVERSIBLE = "risk", "irreversible"
+GIVEN = "given"
+RISK_TO_LEADER = "risk-to-leader"
+"""1.2.0 D1: the ③-d rule switch (features.KNOWN) — the name a caller puts in facts["switches"] when it is in effect
+(features.enabled: with features.disclosure on). Its values are the table's switched.risk-to-leader row."""
+ESCALATE = codes.LeaderAnswer.ESCALATE.value
+
+_TABLE = []
+
+
+def table():
+    """data/policy/judgment.json (read once)."""
+    if not _TABLE:
+        with open(TABLE_FILE, encoding="utf-8") as fh:
+            got = json.load(fh)
+        if got.get("format") != FORMAT:
+            raise ValueError(f"{TABLE_FILE}: format {got.get('format')!r}, expected {FORMAT}")
+        _TABLE.append(got)
+    return _TABLE[0]
+
+
+def _stage(facts):
+    stage = facts.get("stage")
+    if isinstance(stage, bool) or not isinstance(stage, int) or stage < 1:
+        raise ValueError(f"bad stage {stage!r}")
+    return stage
+
+
+def _key(stage):
+    return str(min(stage, 3))
+
+
+def _rows(stage):
+    """The §6.3 answer table of a stage (codes.allowed_answers_table)."""
+    return table()["answers"][_key(stage)]
+
+
+def _leader_static(situation, stage):
+    """statemachine.leader_static_answers: the stage ≥ 2 row less the answers the leader seat never has."""
+    row = table()["answers"][_key(max(stage, 2))].get(situation, ())
+    gone = table()["leader_removed"].get(situation, ())
+    return [a for a in row if a not in gone]
+
+
+def _level(name):
+    return table()["levels"][name]
+
+
+def _switched(facts, stage, name=RISK_TO_LEADER):
+    """1.2.0 D1: the table's switched.<name> row when the caller says the switch is in effect (facts["switches"])
+    and the stage is the row's from_stage or later, else None (the values of before)."""
+    row = table().get("switched", {}).get(name)
+    if row is None or name not in (facts.get("switches") or ()) or stage < row["from_stage"]:
+        return None
+    return row
+
+
+# --- the two classifications: risk kinds and irreversible codes --------------------------------------------------
+
+def grade(category, rule=None, levels=None):
+    """(level, default level, lowered) of an irreversible category — the path rule's own `level`, else the
+    repository's `irreversible_levels`, else the plugin default; lowered = weaker than the default."""
+    irr = table()["irreversible"]
+    value = getattr(category, "value", category)
+    if value not in irr["categories"]:
+        raise ValueError(f"unknown irreversible category {category!r}")
+    if rule is not None and (rule.get("kind") != codes.PathRuleKind.IRREVERSIBLE.value
+                             or rule.get("category") != value):
+        raise ValueError(f"not an irreversible path rule of category {value!r}: {rule!r}")
+    default = irr["categories"][value]
+    level = (rule or {}).get("level") or (levels or {}).get(value) or default
+    order = irr["order"]
+    return level, default, order.index(level) < order.index(default)
+
+
+def kind_level(kind, stage):
+    """The level one kind of the one table names in this stage, with no repository setting: a risk kind — 3, or 2 when
+    the leader plans it (from `leader_kinds_from_stage`); an irreversible code — its category's default grade (0 below
+    the stage that detects them). A kind the table does not name is not a human's (risk_is_leaders: only a named
+    human kind keeps the risk a human's) — None."""
+    row = table()["kinds"].get(kind)
+    if row is None:
+        return None
+    if row["family"] == RISK:
+        if row["level"] < _level(HUMAN) and stage < table()["risk"]["leader_kinds_from_stage"]:
+            return _level(HUMAN)
+        return row["level"]
+    if stage < table()["irreversible"]["from_stage"]:
+        return _level("engine")
+    return table()["irreversible"]["grades"][table()["irreversible"]["categories"][row["category"]]]
+
+
+def _risk_kinds_human(kinds):
+    for k in kinds:
+        row = table()["kinds"].get(k)
+        if row is not None and row["family"] == RISK and row["level"] >= _level(HUMAN):
+            return True
+    return False
+
+
+def _after_merge_only(analysis, facts):
+    """leader.risk_after_merge_only: high only because of work a person does by hand after the merge."""
+    am = table()["risk"]["after_merge"]
+    if analysis.get("risk_scope") != am["risk_scope"] or analysis.get("prerequisite_open"):
+        return False
+    irr = facts.get("irreversible")
+    detected = irr.get("detected") if isinstance(irr, dict) else None
+    if not isinstance(detected, list) or not detected:
+        return False
+    return all(isinstance(d, dict) and d.get("source") == am["source"] and d.get("by") == am["by"] for d in detected)
+
+
+def _risk_level(analysis, facts, stage):
+    """0: no high risk; 2: high, the leader plans it; 3: high, a human decides (RISK_HIGH stays)."""
+    if not isinstance(analysis, dict) or analysis.get("risk") != codes.Risk.HIGH.value:
+        return _level("engine")
+    r = table()["risk"]
+    if stage >= r["after_merge"]["from_stage"] and _after_merge_only(analysis, facts):
+        return r["after_merge"]["level"]
+    sw = _switched(facts, stage)
+    if stage >= (sw["risk"]["leader_kinds_from_stage"] if sw else r["leader_kinds_from_stage"]):
+        kinds = analysis.get("risk_kinds")
+        if not isinstance(kinds, list) or not kinds:
+            return r["no_kinds_level"]
+        return _level(HUMAN) if _risk_kinds_human(kinds) else _level(LEADER)
+    return _level(HUMAN)
+
+
+def _close_risk(facts):
+    """leader._close_risk: closing a blocked Issue is a human's when the committed analysis says risk high or cannot be
+    read; no committed analysis → no."""
+    an = facts.get("committed_analysis")
+    if an is None:
+        return False
+    if not isinstance(an, dict):
+        return True
+    return an.get("risk") != table()["risk"]["close_unless"]
+
+
+# --- answers -----------------------------------------------------------------------------------------------------
+
+def _analysis(facts):
+    an = facts.get("analysis")
+    if not isinstance(an, dict):
+        raise ValueError("plan-gate narrowing needs the parsed analysis (acparse.parse_analysis)")
+    return an
+
+
+_CONDS = {
+    "type-not-feature": lambda f, s: _analysis(f)["type"] != codes.AnalysisType.FEATURE.value,
+    "split": lambda f, s: bool(_analysis(f)["split"]),
+    "prerequisite-open": lambda f, s: bool(_analysis(f)["prerequisite_open"]),
+    "risk": lambda f, s: _analysis(f)["risk"] == codes.Risk.HIGH.value and
+    _risk_level(_analysis(f), f, s) >= _level(HUMAN),
+    "no-decision-marker": lambda f, s: f.get("mode") == codes.RunMode.UNATTENDED.value and not f.get("decision_marker"),
+    "soft-answered": lambda f, s: bool(f.get("soft_answered")),
+    "plan-not-done": lambda f, s: not f.get("plan_done"),
+    "developer-started": lambda f, s: f.get("close_allowed") is not True,
+    "close-risk": lambda f, s: _close_risk(f),
+    "bug-without-repro": lambda f, s: bool(f.get("bug_without_repro")),
+}
+
+
+def _when(row, situation, stage):
+    """Does a judged rule (cond ≠ given) look at this situation in this stage?"""
+    if situation not in row["situations"]:
+        return False
+    span = (row.get("when") or {s: [2, None] for s in row["situations"]}).get(situation)
+    if span is None:
+        return False
+    lo, hi = span
+    return stage >= lo and (hi is None or stage <= hi)
+
+
+def narrowed(situation, facts):
+    """The leader seat's narrowing: [(reason, (removed answers…))] in table order — a rule that removes nothing of
+    the row is not listed, a field rule is (while the answer that carries the field is left). ValueError as
+    leader.allowed_answers: stage < 2, no leader call for the situation, an unknown mode, a rule that holds where it
+    does not apply."""
+    return _leader(situation, facts)[1]
+
+
+def _leader(situation, facts):
+    stage = _stage(facts)
+    if stage < 2:
+        raise ValueError(f"leader answers exist from stage 2 (got stage {stage!r})")
+    if situation not in table()["leader_schemas"][_key(stage)]:
+        raise ValueError(f"no leader call for situation {situation!r}")
+    if facts.get("mode") not in codes.RunMode.values():
+        raise ValueError(f"unknown run mode {facts.get('mode')!r}")
+    rules = table()["narrowing"]
+    given = set(facts.get("holds") or ())
+    unknown = given - set(rules)
+    if unknown:
+        raise ValueError(f"unknown narrowing codes {sorted(unknown)}")
+    judged = {r for r in given if rules[r]["cond"] != GIVEN}
+    if judged:
+        raise ValueError(f"judged here, not given: {sorted(judged)}")
+    applies = set(given)
+    sw = _switched(facts, stage)
+    off = set(sw["narrowing_off"]) if sw else set()
+    for reason, row in rules.items():
+        if row["cond"] != GIVEN and reason not in off and _when(row, situation, stage) and \
+                _CONDS[row["cond"]](facts, stage):
+            applies.add(reason)
+    leader_row = _leader_static(situation, stage)
+    out, drop = [], set()
+    for reason, row in rules.items():
+        if reason not in applies:
+            continue
+        if situation not in row["situations"]:
+            raise ValueError(f"narrowing {reason!r} does not apply to {situation!r}")
+        gone = [a for a in leader_row if a in row["removes"]]
+        if gone or "field" in row:
+            out.append((reason, tuple(gone)))
+            drop.update(gone)
+    answers = [a for a in leader_row if a not in drop]
+    out = [(r, g) for r, g in out if rules[r].get("field_needs") in (None, *answers)]
+    return answers, out
+
+
+def _human(situation, facts):
+    stage = _stage(facts)
+    if situation not in codes.StopReason.values():
+        raise ValueError(f"unknown stop reason {situation!r}")
+    h = table()["human"]
+    if situation in h["escalate_only"]:
+        return list(h["costless_budget_stop"]) if facts.get("costless_budget_stop") else [ESCALATE]
+    rows = _rows(stage)
+    out = list(rows[situation]) if situation in rows else list(h["mechanical"])
+    if stage < 2:
+        out = [a for a in out if a not in h["stage2_answers"]]
+    given = set(facts.get("holds") or ())
+    for reason, row in table()["narrowing"].items():
+        if row["human_too"] and situation in row["situations"] and (
+                reason in given if row["cond"] == GIVEN else _CONDS[row["cond"]](facts, stage)):
+            out = [a for a in out if a not in row["removes"]]
+    return out
+
+
+def answers(situation, facts):
+    """The answers facts["seat"] may give at this stop, in the §6.3 row order."""
+    seat = facts.get("seat")
+    if seat == LEADER:
+        return _leader(situation, facts)[0]
+    if seat == HUMAN:
+        return _human(situation, facts)
+    raise ValueError(f"unknown seat {seat!r} (one of {', '.join(SEATS)})")
+
+
+# --- level -------------------------------------------------------------------------------------------------------
+
+def _not_reproduced(situation, facts, stage):
+    nr = table()["not_reproduced"]
+    sw = _switched(facts, stage)
+    if sw is not None and sw["not_reproduced"] is False:
+        return False                    # 1.2.0 D1: the leader judges it (risk-to-leader)
+    return stage >= nr["from_stage"] and situation == nr["situation"] and facts.get("mode") in nr["modes"] and \
+        bool(facts.get("repro_not_red"))
+
+
+def _target_key(where):
+    """driver._target_key: a role's `where`, compared loosely (case, spacing, parenthesised details)."""
+    text = re.sub(r"\([^()]*\)", " ", str(where or "")).lower()
+    return " ".join(text.split())
+
+
+def _same_target(irr, category, where):
+    """driver._same_target: a human answered continue to a role code of this category with the same target."""
+    key = _target_key(where)
+    if not key:
+        return False
+    humans = {(a["category"], a["code"]) for a in irr.get("approved") or () if a.get("who") == HUMAN}
+    return any(d.get("source") == table()["risk"]["after_merge"]["source"] and d["category"] == category
+               and (d["category"], d["code"]) in humans and _target_key(d.get("where")) == key
+               for d in irr.get("detected") or ())
+
+
+def _not_asked(facts, irr, category, code):
+    """driver._detect's `why`: a human-decision role code the engine approves without asking, or None."""
+    na = table()["irreversible"]["not_asked"]
+    item = facts.get("item") or {}
+    by = item.get("by") if item.get("by") in ("engine", na["by"]) else "engine"
+    if by == na["by"]:
+        return na["by"]
+    if code == na["in_repo_deletion_code"] and facts.get("deleted_in_repo"):
+        return "in-repo-deletion"
+    if na["same_target"] and _same_target(irr, category, str(item.get("where") or "")[:500]):
+        return "same-target"
+    return None
+
+
+def _irreversible_level(facts, stage):
+    """driver._detect read through lifecycle.unapproved_irreversible: is a human asked about this change? An earlier
+    record of the same (category, code, path) stays as it was (its own level) unless only the engine approved it."""
+    irr_t = table()["irreversible"]
+    if stage < irr_t["from_stage"]:
+        return _level("engine")
+    category, code, path = facts["category"], facts.get("code"), facts.get("path")
+    value = grade(category, facts.get("rule"), facts.get("levels"))[0]
+    asks = irr_t["grades"][value] >= _level(HUMAN)
+    irr = facts.get("irreversible") or {}
+    key = (category, code, path)
+    mine = [a for a in irr.get("approved") or () if (a.get("category"), a.get("code"), a.get("path")) == key]
+    why = _not_asked(facts, irr, category, code) if code is not None and asks and facts.get("item") is not None \
+        else None
+    prior = next((d for d in irr.get("detected") or () if (d.get("category"), d.get("code"), d.get("path")) == key),
+                 None)
+    if prior is not None and (why is not None or not mine or any(a.get("who") != "engine" for a in mine)):
+        asks = irr_t["grades"].get(prior.get("level"), 0) >= _level(HUMAN) and not mine     # kept as it was
+    elif prior is None:
+        asks = asks and why is None and not mine
+    return _level(HUMAN) if asks else _level("engine")
+
+
+NO_CALL = "no-leader-call"
+
+
+def to_human(situation, facts):
+    """1.2.0 D1: why a stop goes to a human before the leader's facts are read (driver._leader_turn) — NO_CALL (below
+    stage 2, outside the stage's leader situations or answer schemas, a row of escalate only — D9), the table's
+    not_reproduced `becomes` (readiness E4 rule 2: facts stage, mode, repro_not_red), or None: the leader's narrowing
+    decides (level)."""
+    stage = _stage(facts)
+    if situation not in codes.StopReason.values():
+        raise ValueError(f"unknown stop reason {situation!r}")
+    if stage < 2 or situation not in table()["leader_situations"][_key(stage)]:
+        return NO_CALL
+    if _leader_static(situation, stage) == [ESCALATE]:
+        return NO_CALL
+    if _not_reproduced(situation, facts, stage):
+        return table()["not_reproduced"]["becomes"]
+    if situation not in table()["leader_schemas"][_key(stage)]:
+        return NO_CALL
+    return None
+
+
+def level(situation, facts):
+    """Who decides: 0 the engine, 2 the leader, 3 a human — today's answer.
+
+    A stop reason: 3 below stage 2, outside the stage's leader situations, where the leader seat could only escalate
+    (static, or after narrowing — D9), and at a not-reproduced on-fail-exceeded (readiness E4); else 2. The caps and
+    the budget are not judged here. "risk": the plan-gate's risk-high analysis (0 when the risk is not high).
+    "irreversible": one detected change — 3 when a human is asked."""
+    stage = _stage(facts)
+    if situation == RISK:
+        return _risk_level(facts.get("analysis"), facts, stage)
+    if situation == IRREVERSIBLE:
+        return _irreversible_level(facts, stage)
+    if to_human(situation, facts) is not None:
+        return _level(HUMAN)
+    if _leader(situation, facts)[0] == [ESCALATE]:
+        return _level(HUMAN)
+    return _level(LEADER)
+
+
+def large(situation, answer):
+    """1.2.0 L10: the kind of large decision a leader answer is (table `large.answers`), or None. A kind with a
+    `large_when` fact is large only when it holds — the caller's (prbody: the deferred rows, the analysis risk, the
+    finding's disposition)."""
+    return table()["large"]["answers"].get(situation, {}).get(answer)
+
+
+def large_kinds():
+    """Every kind of large decision, in table order (each once)."""
+    out = []
+    for row in table()["large"]["answers"].values():
+        out += [k for k in row.values() if k not in out]
+    return out
+
+
+def large_shown_by(kind):
+    """1.2.0 L10: the PR line kind (prbody Disclosure: leader-skip, deferred-row, risk-high, major-accepted — a major-finding line re-kinded) that already names a large decision of `kind`, or None."""
+    return table()["large"]["shown_by"].get(kind)
+
+
+def large_when(kind):
+    """1.2.0 L10: the fact a large `kind` needs (table `large.when`), or None (every such answer is large)."""
+    return table()["large"]["when"].get(kind)

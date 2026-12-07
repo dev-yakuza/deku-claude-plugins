@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "id": "safety-net-proof",
+  "generated_from": [
+    "data/templates/refactor-net.json",
+    "data/templates/safety-net.json"
+  ],
+  "kind": "run",
+  "judgment": 0,
+  "command": {
+    "plugin": "safety-net-proof"
+  },
+  "on_fail": {
+    "back_to": "safety-net",
+    "max": 2
+  },
+  "templates": {
+    "refactor-net": {
+      "at": 5,
+      "from_stage": 3
+    },
+    "safety-net": {
+      "at": 4,
+      "from_stage": 3
+    }
+  }
+}

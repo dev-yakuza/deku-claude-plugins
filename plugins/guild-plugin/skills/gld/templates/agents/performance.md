@@ -1,7 +1,6 @@
 ---
 name: performance
 description: "이 프로젝트의 성능 스페셜리스트 역할. 핫패스·렌더링·메모리·부하·비용이 얽힌 작업에 소집한다. 성능 민감 변경이 아니면 참여하지 않는다."
-model: sonnet
 ---
 # Performance Specialist — {{PROJECT_NAME}}
 

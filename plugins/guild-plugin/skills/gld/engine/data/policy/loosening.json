@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "_about": "1.2.0 B2 (plan-e-3 §2.2 ③-b): which changed lines of a CI, runner or comparison-config file make a check weaker — policy.disclosure's `config-loosening` (with features.allow-config-change in effect: Context.loosening). Read by policy.disclosure.loosening(added, removed) over the patch lines of one file, comment lines (COMMENT_LINE_RE) left out. Mechanical only (ideas/2026-12-03-all-code-is-slop #7): what a line says, never what it means — the done-gate leader judges each item's basis. Patterns are Python regular expressions, case-sensitive unless a rule says `fold`; `categories` = the verification categories whose files are read (a golden is an image: no lines).",
+  "categories": ["ci", "runner", "comparison-config"],
+  "removed": {
+    "_about": "A command line the change takes away: more removed lines match than added ones do (a changed command — the same count on both sides — is no loss; the samples are removed lines with no identical added line).",
+    "command-removed": {
+      "pattern": "^\\s*(?:-\\s*)?[\"']?(?:run|script|scripts|command|commands|cmd|entry|exec|before_script|after_script|(?:pre|post)?(?:test|tests|lint|check|checks|verify|ci|coverage|e2e|typecheck|analy[sz]e|format|build)(?:[:._-][\\w:.-]*)?)[\"']?\\s*:|^\\s*(?:-\\s+)?(?:flutter|dart|fvm|melos|npm|npx|pnpm|yarn|bun|node|deno|pytest|python3?|tox|go|cargo|make|gradle|\\./gradlew|mvn|bundle|rake|jest|vitest|playwright|cypress|eslint|tsc|swift|xcodebuild|bash|sh|\\./[\\w./-]+)(?:\\s|$)",
+      "fold": true
+    }
+  },
+  "added": {
+    "_about": "An added line that switches a check off or lets it fail — not when the same line (stripped) was removed too (a moved or re-indented line).",
+    "skip": {"pattern": "(?<![\\w-])(?:--)?(?:[Ss]kip(?:s|ped|[-_](?:tests?|ci|checks?))?|SKIP(?:_TESTS?|_CI)?|xfail)(?![\\w-])|\\[skip ci\\]"},
+    "exclude": {"pattern": "[Ee]xclu(?:de|des|ded|sions?)(?![a-z])"},
+    "ignore": {"pattern": "[Ii]gnor(?:e|es|ed|ing)(?![a-z])"},
+    "continue-on-error": {"pattern": "continue-on-error[\"']?\\s*:\\s*(?!false\\b)\\S", "fold": true},
+    "allow-failure": {"pattern": "allow[_-]?failures?[\"']?\\s*[:=]\\s*(?!false\\b)\\S", "fold": true},
+    "check-off": {"pattern": "^\\s*(?:-\\s*)?(?:if\\s*:\\s*(?:\\$\\{\\{\\s*)?false\\b|when\\s*:\\s*(?:never|manual)\\b)", "fold": true},
+    "failure-swallowed": {"pattern": "\\|\\|\\s*(?:true|:|exit\\s+0)(?![\\w-])|;\\s*exit\\s+0\\b|\\bset\\s+\\+e\\b|--pass-?[Ww]ith-?[Nn]o-?[Tt]ests|fail[_-]?on[_-]?\\w*[\"']?\\s*[:=]\\s*false\\b", "fold": true}
+  },
+  "numbers": {
+    "_about": "A number setting the change moves the loose way: the same key (folded) on a removed and an added line, the first value of each compared. `looser` = the direction that weakens the check: lower (a minimum: coverage, score), higher (a tolerance, a retry, an allowed count), any (a bare threshold — coverage or pixel difference, the line cannot tell).",
+    "minimum-lowered": {"key": "fail[_-]?under|min[_-]?(?:coverage|score|lines|branches|functions|statements)|minimum[_-]?coverage|coverage[_-]?(?:min(?:imum)?|threshold)|lines|branches|functions|statements", "looser": "lower"},
+    "tolerance-raised": {"key": "tolerance|[\\w-]*[_-]tolerance|max[_-]?diff[\\w-]*|maxDiff\\w*|diff[_-]?(?:threshold|ratio)|retries|retry|max[_-]?(?:warnings|failures|retries|fail(?:ures)?)", "looser": "higher"},
+    "threshold-moved": {"key": "thresholds?", "looser": "any"}
+  }
+}

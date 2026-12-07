@@ -160,7 +160,8 @@
                 "prerequisite_open": {"type": "boolean"},
                 "safety_net": {"enum": ["none", "with-refactor", "only"], "description": "Stage 3 (E3)."},
                 "risk_scope": {"enum": [null, "human-after-merge"], "description": "Stage 3, 1.0.4 (audit C): the optional analysis field; with risk high it reaches the leader only when every irreversible item is a person's work after the merge (leader.risk_after_merge_only)."},
-                "changes": {"enum": ["production", "tests-only", "mixed", "none"], "description": "1.2.0 C1: stage 3, only when the analysis has it (tests-only narrows the frozen templates out in stage 3; from stage 4 they stay and a plan of one needs allow_test_changes — 1.1.5)."},
+                "changes": {"enum": ["production", "tests-only", "mixed", "none", "docs-only", "config-only"], "description": "1.2.0 C1: stage 3, only when the analysis has it (tests-only narrows the frozen templates out in stage 3; from stage 4 they stay and a plan of one needs allow_test_changes — 1.1.5). 1.2.0 L5: docs-only / config-only only with features.stage-select."},
+                "surfaces": {"type": "array", "minItems": 1, "items": {"enum": ["ui", "flow", "api", "data", "none"]}, "description": "1.2.0 L5: stage 3, with features.stage-select, only when the analysis has it — what the Issue changes that a person or another system meets (none alone); the engine checks it against the change at the end (policy.stages.reconcile)."},
                 "risk_kinds": {"type": "array", "minItems": 1, "items": {"enum": ["data-migration", "external-publish", "security-weakening", "public-api-break", "touches-security", "personal-data", "prerequisite-open", "other"]}, "description": "1.1.6 (F1): stage 3, only when the analysis has it — why the risk is high. From stage 4 a high risk with none of the four human kinds (data-migration, external-publish, security-weakening, public-api-break) is the leader's to plan (RISK_HIGH does not apply); name the risk in the PR body (note)."}
               }
             },
@@ -214,6 +215,45 @@
             },
             "current_template": {"anyOf": [{"$ref": "#/$defs/name"}, {"type": "null"}], "description": "1.0.4 (stage 3): the template this Issue already runs (a plan gate after a rerun analyze / replan); null before the first plan. A plan naming another offered template replaces it (L22 relaxed)."},
             "templates_note": {"type": "array", "items": {"type": "string"}, "description": "1.0.4 (stage 3): why the offered templates are what they are — a type without a template, a template of the type that cannot run here (with its reasons), the running template kept or replaced. Empty when the type's template is simply offered."},
+            "stage_select": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["templates"],
+              "description": "1.2.0 L6: stage 3, only with features.stage-select on — per offered template, the optional steps the engine leaves out on this analysis (policy.stages.select; the change is not known yet — a step goes back when it makes the step necessary) and the ones `plan.drop` may name (data/policy/stage-select.json leader_drop).",
+              "properties": {
+                "templates": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "dropped", "droppable"],
+                    "properties": {
+                      "name": {"$ref": "#/$defs/name"},
+                      "dropped": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["step", "rules", "why"], "properties": {"step": {"$ref": "#/$defs/name"}, "rules": {"type": "array", "items": {"type": "string"}}, "why": {"type": "string"}}}},
+                      "droppable": {"type": "array", "items": {"$ref": "#/$defs/name"}}
+                    }
+                  }
+                }
+              }
+            },
+            "methods": {
+              "type": "array",
+              "description": "1.2.0 R8b: stage 3, only with features.methods on — leader.method_rows: one row per kind of work policy.methods says applies (and one per pick of a kind that does not). status default (no pick) | picked (an offered one, used) | not-offered (the default is used) | kind-not-applying (used null). The plan-gate task text's methods section says how to confirm them.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "default", "offered", "picked", "why", "used", "status"],
+                "properties": {
+                  "kind": {"$ref": "#/$defs/name"},
+                  "default": {"anyOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]},
+                  "offered": {"type": "array", "items": {"$ref": "#/$defs/name"}},
+                  "picked": {"anyOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]},
+                  "why": {"type": ["string", "null"]},
+                  "used": {"anyOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]},
+                  "status": {"enum": ["default", "picked", "not-offered", "kind-not-applying"]}
+                }
+              }
+            },
             "templates_unusable": {
               "type": "array",
               "description": "Stage 3 (E2): templates procedure.check refused at Issue start, with the reasons.",
@@ -272,6 +312,24 @@
             },
             "not_checked_locally": {"type": "array", "items": {"type": "string"}},
             "outside_checks": {"type": "array", "description": "1.0.4 (D1): present (stage 3+) when roles reported acceptance criteria only a registered check a person runs outside the engine proves (state.outside_checks). Such an AC may be `manual` without a checklist item: the pull request lists the check with its command.", "items": {"type": "object", "additionalProperties": false, "required": ["check", "what", "cmd", "acs", "note", "step"], "properties": {"check": {"$ref": "#/$defs/name"}, "what": {"type": "string"}, "cmd": {"type": "string"}, "acs": {"$ref": "#/$defs/ac_ids"}, "note": {"type": "string"}, "step": {"$ref": "#/$defs/name"}}}},
+            "open_findings": {"type": "array", "minItems": 1, "description": "1.2.0 L8 (#2055): present (stage 3+) when a review step before the gate has an open finding — every blocker / major of its latest attempt, and every blocker / major of an earlier attempt the engine accepted with verdict pass that no later attempt of the step reports again (same file within defaults.OPEN_FINDING_LINE_WINDOW lines) and no human dismissed (`superseded`). Numbered O1..On, stable within the Issue; in/open-findings.md shows the same list. The answer disposes of each one (`findings`).", "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "step", "role", "attempt", "severity", "file", "line", "text", "superseded"],
+              "properties": {
+                "id": {"type": "string", "pattern": "^O[1-9][0-9]*$"},
+                "step": {"$ref": "#/$defs/name"},
+                "role": {"$ref": "#/$defs/name"},
+                "attempt": {"type": "integer", "minimum": 1},
+                "severity": {"enum": ["blocker", "major"]},
+                "file": {"type": "string"},
+                "line": {"type": ["integer", "null"]},
+                "text": {"type": "string"},
+                "superseded": {"type": "boolean", "description": "An earlier attempt's finding that the latest attempt does not report again — nobody fixed it on its word, it was not repeated either."},
+                "reused_from": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "As reviews[].reused_from: the latest attempt's pass was kept from that HEAD."}
+              }
+            }},
+            "changed_paths": {"type": "array", "items": {"type": "string"}, "description": "1.2.0 L8: present with open_findings — the paths the branch changes (renames: both), the files a `fixed_at` may name."},
             "reviews": {
               "type": "array",
               "items": {
@@ -425,7 +483,68 @@
               "description": "Stage 3 (E30): requirement rows a replan deferred (their ACs are not in `acs`).",
               "items": {"$ref": "#/$defs/deferred_row"}
             },
-            "verification_paths_changed": {"type": "array", "items": {"type": "string"}},
+            "verification_paths_changed": {"type": "array", "items": {"type": "string"}, "description": "Changed paths under a verification rule. 1.2.0 D4: with `disclosure` present, the paths its items name are left out (shown there once)."},
+            "disclosure": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "step", "attempt"],
+              "description": "1.2.0 D4 (stage 3+, features.disclosure on — absent otherwise): policy.disclosure.summary of the branch's disclosure report (the last developer step's latest attempt): what the developer declared (`declared`) against what the engine computed from the branch's change (`items`, undeclared first). status failed / missing / unreadable = no comparison (`error` says why).",
+              "properties": {
+                "status": {"enum": ["ok", "failed", "missing", "unreadable"]},
+                "step": {"type": ["string", "null"]},
+                "attempt": {"type": ["integer", "null"], "minimum": 1},
+                "error": {"type": ["string", "null"]},
+                "head": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+                "files": {"type": "integer", "minimum": 0},
+                "counts": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["items", "declared", "undeclared", "not_found"],
+                  "properties": {"items": {"type": "integer", "minimum": 0}, "declared": {"type": "integer", "minimum": 0}, "undeclared": {"type": "integer", "minimum": 0}, "not_found": {"type": "integer", "minimum": 0}, "exempt": {"type": "integer", "minimum": 1, "description": "Items of a kind nothing needs to declare (test-extended: an existing test file the change only adds lines to); absent when none."}, "not_computed": {"type": "integer", "minimum": 1, "description": "DC1: declarations no engine rule of their kind bears out or refutes (`not_computed`); absent when none."}}
+                },
+                "kinds": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "items", "declared", "undeclared"],
+                    "properties": {"kind": {"type": "string"}, "items": {"type": "integer", "minimum": 1}, "declared": {"type": "integer", "minimum": 0}, "undeclared": {"type": "integer", "minimum": 0}}
+                  }
+                },
+                "items": {
+                  "type": "array",
+                  "maxItems": 50,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "path", "status", "in_attempt"],
+                    "properties": {"kind": {"type": "string"}, "path": {"type": ["string", "null"]}, "from": {"type": "string"}, "status": {"enum": ["declared", "undeclared", "exempt"]}, "in_attempt": {"type": ["boolean", "null"]}}
+                  }
+                },
+                "declared": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "what", "why", "evidence", "paths"],
+                    "properties": {"kind": {"type": "string"}, "what": {"type": "string"}, "why": {"type": "string"}, "evidence": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}}
+                  }
+                },
+                "not_found": {
+                  "type": "array",
+                  "items": {"type": "object", "additionalProperties": false, "required": ["kind", "path"], "properties": {"kind": {"type": "string"}, "path": {"type": "string"}}}
+                },
+                "not_computed": {
+                  "type": "array",
+                  "minItems": 1,
+                  "description": "DC1 (absent when none): a declared path the change has but no item of that kind names, or an Issue-level kind (fix-without-repro, soft-cost-cap; path null) declared with no item of it — the declaration stands as written, nothing bears it out. DC1b `reason`: no-rule = the engine did not compare it (no rule of the kind covers the path, or it could not judge the kind); not-found-by-engine = the engine computed the kind there and found no such change (absent in a DC1 report: no-rule).",
+                  "items": {"type": "object", "additionalProperties": false, "required": ["kind", "path"], "properties": {"kind": {"type": "string"}, "path": {"type": ["string", "null"]}, "reason": {"enum": ["no-rule", "not-found-by-engine"]}, "basis": {"type": "object", "additionalProperties": false, "required": ["rule"], "description": "DC2: why the engine has no item of that kind there — the rule and the numbers it compared (net-assertions: the base test file's removed / added assertion lines and the removed ones a copy added to another test file covers, `moved`; the assertion-decrease rule is removed − moved > added). Absent in a report written before DC2.", "properties": {"rule": {"enum": ["net-assertions", "new-file", "deleted-file", "not-deleted", "no-skip-line", "no-marker", "no-loosening-line", "not-bugfix", "reproduced", "under-soft-cap", "no-item", "no-path-rule", "settings-unknown", "no-owner", "owners-unknown", "not-test-file", "lines-unread", "not-code", "loosening-off", "not-loosening-file", "path-unknown", "fact-unknown"]}, "removed": {"type": "integer", "minimum": 0}, "added": {"type": "integer", "minimum": 0}, "moved": {"type": "integer", "minimum": 0}, "change": {"type": "string"}, "spent": {"type": "number"}, "soft": {"type": "number"}}}}}
+                },
+                "unknown": {"type": "array", "items": {"type": "string"}},
+                "truncated": {"type": "boolean"},
+                "complexity": {"description": "1.2.0 D5 (features.disclosure on — absent otherwise): complexity.row — the production code the branch adds measured (gxengine/complexity.py) and judged against data/measure/complexity-rule.json: the repository's baseline lines (`basis` baseline) or the absolute ones; `over` = the metrics at or above their line, `large` = at least `min_over` of them. Disclosed, never blocking. status failed = the measurement failed (error).", "oneOf": [{"type": "object", "additionalProperties": false, "required": ["kind", "status", "basis", "source", "metrics", "lines", "over", "min_over", "large", "prod_added"], "properties": {"kind": {"const": "complexity-increase"}, "status": {"const": "ok"}, "basis": {"enum": ["baseline", "absolute"]}, "source": {"type": "string", "minLength": 1}, "metrics": {"type": "object", "additionalProperties": false, "required": ["deep_per_100", "max_depth", "function_len_max", "dup_lines"], "properties": {"deep_per_100": {"type": ["number", "null"], "minimum": 0}, "max_depth": {"type": ["integer", "null"], "minimum": 0}, "function_len_max": {"type": ["integer", "null"], "minimum": 0}, "dup_lines": {"type": "integer", "minimum": 0}}}, "lines": {"type": "object", "additionalProperties": false, "required": ["deep_per_100", "max_depth", "function_len_max", "dup_lines"], "properties": {"deep_per_100": {"type": "number", "minimum": 1}, "max_depth": {"type": "number", "minimum": 1}, "function_len_max": {"type": "number", "minimum": 1}, "dup_lines": {"type": "number", "minimum": 1}}}, "over": {"type": "array", "uniqueItems": true, "items": {"enum": ["deep_per_100", "max_depth", "function_len_max", "dup_lines"]}}, "min_over": {"type": "integer", "minimum": 1, "maximum": 4}, "large": {"type": "boolean"}, "prod_added": {"type": "integer", "minimum": 0}, "reach": {"description": "1.2.0 D5 extension (absent unless the caller looked the names up — complexity.row(hits=)): where the functions and classes the branch adds to its production code (Dart, TS/JS, Python — the function table languages) are used in the branch's tree, by word (codequery.word_hits). single = one production reference, test_only = none in production and some in tests; unknown = production files of other languages the branch adds lines to (counted, not disclosed). Approximate; disclosed, never blocking. status failed = the lookup failed (error).", "oneOf": [{"type": "object", "additionalProperties": false, "required": ["status", "langs", "names", "skipped", "unknown", "truncated", "single_count", "test_only_count", "single", "test_only"], "properties": {"status": {"const": "ok"}, "langs": {"type": "array", "items": {"type": "string"}}, "names": {"type": "integer", "minimum": 0}, "skipped": {"type": "integer", "minimum": 0}, "unknown": {"type": "integer", "minimum": 0}, "truncated": {"type": "boolean"}, "single_count": {"type": "integer", "minimum": 0}, "test_only_count": {"type": "integer", "minimum": 0}, "single": {"type": "array", "maxItems": 20, "items": {"type": "object", "additionalProperties": false, "required": ["name", "kind", "path", "line", "prod", "test"], "properties": {"name": {"type": "string", "minLength": 1}, "kind": {"enum": ["function", "class"]}, "path": {"type": "string", "minLength": 1}, "line": {"type": "integer", "minimum": 1}, "prod": {"type": "integer", "minimum": 0}, "test": {"type": "integer", "minimum": 0}}}}, "test_only": {"type": "array", "maxItems": 20, "items": {"type": "object", "additionalProperties": false, "required": ["name", "kind", "path", "line", "prod", "test"], "properties": {"name": {"type": "string", "minLength": 1}, "kind": {"enum": ["function", "class"]}, "path": {"type": "string", "minLength": 1}, "line": {"type": "integer", "minimum": 1}, "prod": {"type": "integer", "minimum": 0}, "test": {"type": "integer", "minimum": 0}}}}}}, {"type": "object", "additionalProperties": false, "required": ["status", "error"], "properties": {"status": {"const": "failed"}, "error": {"type": "string", "minLength": 1, "maxLength": 300}}}]}}}, {"type": "object", "additionalProperties": false, "required": ["kind", "status", "error"], "properties": {"kind": {"const": "complexity-increase"}, "status": {"const": "failed"}, "error": {"type": "string", "minLength": 1, "maxLength": 300}}}]}
+              }
+            },
             "refused_writes": {"type": "array", "items": {"type": "string"}, "description": "Permission denials recorded in the facts of this Issue's attempts."},
             "comment_decisions": {
               "type": "array",
@@ -467,7 +586,7 @@
                   "type": "object",
                   "additionalProperties": false,
                   "required": ["kind", "note"],
-                  "properties": {"kind": {"enum": ["missing-input", "ambiguous", "env", "other"]}, "note": {"type": "string"}}
+                  "properties": {"kind": {"enum": ["missing-input", "missing-input-file", "ambiguous", "rule-conflict", "tool-missing", "out-of-scope", "env", "other"]}, "note": {"type": "string"}, "category": {"type": "string", "description": "1.2.0 R9: the role's category of an `other` blocker, when it gave one."}}
                 }
               ]
             },
@@ -540,7 +659,43 @@
               }
             },
             "remaining_steps": {"type": "array", "items": {"$ref": "#/$defs/name"}},
-            "next_step": {"$ref": "#/$defs/name"}
+            "next_step": {"$ref": "#/$defs/name"},
+            "forecast": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["shape", "soft_usd", "absolute_usd", "spent_usd", "rows", "remaining_estimate_usd"],
+              "description": "1.2.0 L3: with features.leader-limits on only — the remaining steps' estimated cost beside the spending. shape = the Issue's template x size the soft budget is read for (policy.limits); spent_usd = this round's cost (cost.issue_usd); rows = one per remaining step: what it spent in this Issue so far over `attempts` attempts and an estimate of its next cost (basis this-issue: the mean of its attempts here; session-cap: its session's budget — an upper bound, the step has not run; no-session: a step that starts no session); remaining_estimate_usd = their sum.",
+              "properties": {
+                "shape": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["template", "size"],
+                  "properties": {
+                    "template": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/name"}]},
+                    "size": {"anyOf": [{"type": "null"}, {"enum": ["small", "medium", "large"]}]}
+                  }
+                },
+                "soft_usd": {"type": "number", "minimum": 0},
+                "absolute_usd": {"type": "number", "minimum": 0},
+                "spent_usd": {"type": "number", "minimum": 0},
+                "rows": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["step", "spent_usd", "attempts", "estimate_usd", "basis"],
+                    "properties": {
+                      "step": {"$ref": "#/$defs/name"},
+                      "spent_usd": {"type": "number", "minimum": 0},
+                      "attempts": {"type": "integer", "minimum": 0},
+                      "estimate_usd": {"type": "number", "minimum": 0},
+                      "basis": {"enum": ["this-issue", "session-cap", "no-session"]}
+                    }
+                  }
+                },
+                "remaining_estimate_usd": {"type": "number", "minimum": 0}
+              }
+            }
           }
         }
       ]
@@ -619,6 +774,19 @@
           }
         }
       ]
+    },
+    "limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cap", "from", "used", "max", "text"],
+      "description": "1.2.0 L2 (features.leader-limits). Present exactly when situation = limit-reached: the cap (data/policy/limits.json), the stop this call takes the place of, the cap's use and value in its count, and the sentence policy.limits.explain writes for it.",
+      "properties": {
+        "cap": {"enum": ["on-fail-rerun", "catalog-adds"]},
+        "from": {"enum": ["on-fail-exceeded", "step-add-limit"]},
+        "used": {"type": "integer", "minimum": 0},
+        "max": {"type": "integer", "minimum": 0},
+        "text": {"type": "string"}
+      }
     },
     "add_limit": {
       "anyOf": [
@@ -701,11 +869,11 @@
     "name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64},
     "relpath": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\s\\\\]+$"},
     "status": {"enum": ["pending", "ready", "running", "done", "failed", "skipped", "needs_leader", "needs_human"]},
-    "answer": {"enum": ["plan", "close-as-decided", "escalate", "rerun", "replan", "continue", "approve", "skip"]},
-    "situation": {"enum": ["plan-gate", "blocked", "output-format-twice", "session-limit", "on-fail-exceeded", "soft-budget", "new-collaborator-comment", "done-gate", "step-add-limit", "step-removal-request", "pr-review"]},
-    "narrow_reason": {"enum": ["type-not-feature", "split-proposed", "prerequisite-open", "risk-high", "unattended-no-decision-marker", "plan-rerun-used", "done-rerun-used", "on-fail-rerun-used", "soft-budget-rerun-used", "plan-not-done", "no-rerun-target", "no-template-for-type", "template-unusable", "defer-used", "no-skippable-step", "followup-cap", "developer-started", "close-risk", "bug-without-repro-red", "tests-only-frozen"]},
-    "leader_reason": {"enum": ["fits-template", "analysis-gap", "assumption-corrected", "comment-no-effect", "real-defect", "upstream-gap", "transient", "env-problem", "needs-human-decision", "already-decided", "acceptance-met", "high-complexity", "repeated-failure", "other"]},
-    "in_file": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md", "repo-facts.md", "code-search.md", "github-facts.md"]},
+    "answer": {"enum": ["plan", "close-as-decided", "escalate", "rerun", "replan", "continue", "approve", "skip", "once-more", "split"]},
+    "situation": {"enum": ["plan-gate", "blocked", "output-format-twice", "session-limit", "on-fail-exceeded", "soft-budget", "new-collaborator-comment", "done-gate", "step-add-limit", "step-removal-request", "pr-review", "limit-reached"]},
+    "narrow_reason": {"enum": ["type-not-feature", "split-proposed", "prerequisite-open", "risk-high", "unattended-no-decision-marker", "plan-rerun-used", "done-rerun-used", "on-fail-rerun-used", "soft-budget-rerun-used", "plan-not-done", "no-rerun-target", "no-template-for-type", "template-unusable", "defer-used", "no-skippable-step", "followup-cap", "developer-started", "close-risk", "bug-without-repro-red", "tests-only-frozen", "no-split"]},
+    "leader_reason": {"enum": ["fits-template", "analysis-gap", "assumption-corrected", "comment-no-effect", "real-defect", "simplify", "upstream-gap", "transient", "env-problem", "needs-human-decision", "already-decided", "acceptance-met", "step-too-large", "repeated-failure", "other", "high-complexity"]},
+    "in_file": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md", "repo-facts.md", "code-search.md", "github-facts.md", "open-findings.md", "notes.md", "methods.md", "review.interdiff", "previous-result.json", "changed-since.md"]},
     "ac_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
     "trigger": {"enum": ["ui-change", "new-dependency", "schema-change", "security-surface", "no-user-facing-text", "user-facing-text", "performance-risk", "infra-change", "blocking-discovery", "scope-question", "other"]},

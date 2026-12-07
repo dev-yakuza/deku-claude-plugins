@@ -1,0 +1,95 @@
+{
+  "format": 1,
+  "id": "review-tests",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "tester",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/review-tests.md",
+      "stages": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/stage3/review-tests.md",
+      "stages": [
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/stage4/review-tests.md",
+      "stages": [
+        4
+      ]
+    }
+  ],
+  "writes": [],
+  "templates": {
+    "bug": {
+      "at": 13,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:repro-evidence.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "checks": [
+        "test-quality",
+        "regression-proof"
+      ],
+      "on_fail": {
+        "back_to": "fix",
+        "max": 2
+      }
+    },
+    "feature": {
+      "at": 11,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/test-cases.md"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "checks": [
+        "test-quality"
+      ],
+      "on_fail": {
+        "back_to": "implement",
+        "max": 2
+      }
+    }
+  }
+}

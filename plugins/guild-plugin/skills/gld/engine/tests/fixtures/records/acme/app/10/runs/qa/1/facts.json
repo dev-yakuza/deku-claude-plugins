@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "issue": 10,
+ "step": "qa",
+ "attempt": 1,
+ "kind": "role",
+ "started_at": "2026-12-02T02:00:00Z",
+ "ended_at": "2026-12-02T02:10:00Z",
+ "duration_s": 600,
+ "session": {
+  "cost_usd": 0.1,
+  "num_turns": 8
+ }
+}

@@ -18,7 +18,7 @@ In this version (<PLUGIN_VERSION>)
   Memory       ⑥ knowledge · ④ working memory (evolve consolidates) · agent↔agent
                capture · ② standards lifecycle (drift sync + draft→confirmed)
   Enforcement  commit gate (below) · rule lifecycle: gate firing-log → evolve rule
-               scorecard → demote/retire (core secret/verification gates exempt)
+               scorecard → a report line (evolve never demotes or retires a check)
   For you      ③ human-growth engine (onboard + WHY-teaching in review/evolve/dev)
                · qa Manual Test Checklist in the PR body (automation-impossible only)
   Guards       adversarial review — always-on external auditor at execute, and
@@ -41,24 +41,18 @@ Commit gate (deterministic enforcement layer)
 Setup
   /gld init [lang]        Analyze & onboard → harness + Guild (agents) + standards + readiness audit (gaps → guild:harness issues) (one-time)
   /gld config [flags]     Show / adjust Guild settings — --language=<code> | --evolve-nudge=<on|off> (the review-stage "run evolve" reminder)
+  Feature switches        1.2.0's new behaviour is per repository, in the engine settings (.claude/guild/config.json "features", merged
+                          through a PR) — the README's "Feature switches" table lists each with its default; /gld config says how to see them
   /gld update [--check|--migrate-personas]
                           Adopt newer central Guild improvements, preserving local evolution (also reinstalls the git hook after a fresh clone)
 
-Develop (spine: analyze → design → execute → test → qa)
+Develop (spine: analyze → design → execute → test → qa — the engine runs every stage; 1.2.0 has no command per stage)
   /gld dev <epic>         1.1.0, features.epics on: the epic engine runs its children in order (stacks, waits for merges), then an integration check closes the parent; `engine.py epic check` shows what it would start
   /gld plan <doc|issue>   Intake (upstream of the spine): decompose a design-doc FILE or an epic ISSUE into a dependency-ordered dev-unit backlog. Default dry-run; --create to make the issues (file → flat + area labels; issue → children under it for /gld dev orchestration)
   /gld dev <issue>        Run the full flow on a GitHub Issue (auto-selects execute variant; leader convenes specialists by risk)
-  /gld analyze <issue>    Stage 1: requirements (What/Why)
-  /gld design <issue>     Stage 2: design (How) — tech-lead skeleton, tester drafts test cases
-  /gld implement <issue>  Stage 3 execute variant (feature): TDD red→green→refactor
-  /gld debug <issue>      Stage 3 execute variant (bug): reproduce → root-cause → fix + regression test
-  /gld refactor <issue>   Stage 3 execute variant (refactor): behavior-preserving transform (existing tests stay green)
-  /gld test <issue>       Stage 4: automated correctness (verify gate)
-  /gld qa <issue>         Stage 5: holistic quality (exploratory/E2E/user-flow, risk-based)
   /gld review <issue|pr>  Guided pair-programming walkthrough of the PR (pass the issue number — auto-resolves its PR — or a PR number directly) (+ adversarial pre-scan: fresh external auditor on Standards/Spec axes — the same auditor execute already ran, re-run here as the independent measure of whether dev is improving) — one change-unit at a time, explains why, pauses to discuss
   /gld resume <issue>     Auto-detect stage and continue
   /gld status <issue>     Show current progress
-  /gld batch [issues]     Refused in this edition — use /gld sprint run (batch ran its sessions with the permission prompts switched off)
   /gld sprint plan        One goal, filled to capacity: goal picks, then other ready work; attended, one-answer decision questions turn waiting issues into ready ones. Orders by dependency (goal first on ties), opens the tracking Issue, commits + pushes the PO/tech-lead verdicts (dry-run; --create to create; --no-ask to skip the questions)
   /gld sprint run         Develop the members unattended to PRs — dependency-ordered, PR-stacked, one git worktree per issue. A rate limit whose reset is within 4h is waited out; a longer one blocks that member and the re-run picks it up. No args = resume the active sprint. --readiness shows the preflight
   /gld sprint daily       Status: what to merge and in what order, what's waiting on you, what broke, the engine's follow-ups waiting for a triage meeting and the command that holds one (read-only; also where a bare `/gld sprint` goes)
@@ -68,7 +62,7 @@ Develop (spine: analyze → design → execute → test → qa)
 
 Diagnose & grow (Outer Loop)
   /gld audit [dim]        Read-only health check — grades harness+team+codebase, routes to evolve (dev weakness) / refactor (codebase). Makes no changes. dim = harness | team | knowledge | standards | evolution | codebase (empty = all)
-  /gld evolve [--dry-run|--apply]  Grow the Guild: scan traces → rank → adversarial panel → per-item approval → apply (backup·auto-rollback·provenance·ledger). --dry-run = propose only (no changes)
+  /gld evolve [--dry-run|--apply]  Grow the Guild: scan traces → rank → adversarial panel → apply in its own worktree (backup·auto-rollback·provenance·ledger) → one PR through the repo's hooks; you approve by merging. --dry-run = propose only (no changes)
   /gld contribute         Upstream a proven flow improvement to the central plugin (sanitize · dedup · human review before send)
 
 On-demand & observe

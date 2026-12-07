@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/work-notes",
+  "title": "Work notes — runs/<step>/<attempt>/notes.json (1.2.0 R5, gxengine/worknotes.py)",
+  "description": "The notes a role attempt returned in its result's `notes` (features.work-notes), checked by the engine when the session ended: an evidence `path:line` / `path:start-end` whose file is a regular blob at `head` with those lines is kept (with the blob id), any other is dropped with why. worknotes.notes_md gives the kept notes of the earlier attempts to a later role session as in/notes.md. Record only: nothing else decides with it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "issue",
+    "step",
+    "attempt",
+    "head",
+    "created_at",
+    "kept",
+    "dropped"
+  ],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "step": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+      "description": "The branch's HEAD the evidence was checked at (after the engine's commit of a judge's outputs)."
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kept": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fact",
+          "cue",
+          "evidence",
+          "path",
+          "start",
+          "end",
+          "blob"
+        ],
+        "properties": {
+          "fact": {
+            "type": "string"
+          },
+          "cue": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "blob": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+            "description": "The file's blob id at `head`."
+          }
+        }
+      }
+    },
+    "dropped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fact",
+          "cue",
+          "evidence",
+          "why"
+        ],
+        "properties": {
+          "fact": {
+            "type": "string"
+          },
+          "cue": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

@@ -4,10 +4,13 @@ Also pins the formats the role files and task texts prescribe to the parser that
 (`acparse`): what the requirements-engineer is told to write must parse, what the tester is
 told to write must be counted."""
 
+import json
+import os
 import re
 import unittest
+from unittest import mock
 
-from gxengine import acparse, codes, defaults, instructions
+from gxengine import acparse, codes, defaults, instructions, roles
 
 
 def fenced_blocks(text):
@@ -322,7 +325,7 @@ class LeaderFiles(unittest.TestCase):
     def test_the_leader_is_a_plugin_role_read_from_guild_exp_roles(self):
         self.assertIn("leader", instructions.PLUGIN_ROLES)
         self.assertEqual(instructions.role_file_path("leader"), ".claude/guild/roles/leader.md")
-        self.assertEqual(codes.role_class("leader"), "judge")           # D10: the judge canary key and tools
+        self.assertEqual(roles.role_class("leader"), "judge")           # D10: the judge canary key and tools
 
     def test_role_file_shape(self):
         text = instructions.default_role_file("leader")
@@ -516,7 +519,7 @@ class LeaderFiles(unittest.TestCase):
     def test_stage3_rerun_session(self):
         """E28 (V11): layer 5 — `session` with rerun, its reason codes, the allowed lists."""
         text = instructions.leader_task_text("on-fail-exceeded", stage=3)
-        for must in ("`session`", "allowed.models", "allowed.efforts", "`high-complexity`", "`repeated-failure`", "`other`"):
+        for must in ("`session`", "allowed.models", "allowed.efforts", "`step-too-large`", "`repeated-failure`", "`other`"):
             self.assertIn(must, text)
         self.assertNotIn("`session`", instructions.leader_task_text("on-fail-exceeded", stage=2))
 
@@ -752,6 +755,36 @@ class Instruction(unittest.TestCase):
         self.assertNotIn("Cost is not a reason to stop", dg2)
         self.assertIn("or the remaining work is as large as what was spent", soft2)
 
+    def test_no_template_for_the_kind_of_work_is_no_reason_to_escalate(self):
+        """1.1.14 (jli #263): an Issue that changed only docs/specs/185/ux.md, its AC forbidding code and test
+        changes, was analysed as `type: feature`; the plan-gate leader escalated needs-human-decision because docs has
+        no template ("a bypass the leader cannot decide alone") while recommending plan itself. From stage 3 the plan
+        gate says: plan the closest template, the exception and the AC to keep in `note`, escalate only for the
+        human's list; "the work type has no template" is no escalate reason. Stage 4 analyze asks for the reason in
+        the assumptions. Stage 2 texts unchanged."""
+        for stage in (3, 4):
+            pg = instructions.leader_task_text(codes.StopReason.PLAN_GATE.value, stage=stage)
+            self.assertIn("**No template for the kind of work is not a reason to stop** (1.1.14, jli #263). When no "
+                          "template matches the Issue's kind of work — for example an Issue that changes only "
+                          "documents or configuration — plan the closest offered template (`feature` for those", pg)
+            self.assertIn("Write in `note` the exception and the acceptance criteria the steps must keep", pg)
+            self.assertIn("A template that does not fit is not by itself a reason to `escalate`: escalate only when "
+                          "the answer needs what only a human may decide — leaving out a requirement without a "
+                          "follow-up Issue; a product decision the Issue does not make; something hard to reverse; "
+                          "weakening security or breaking a public API; deleting a test without a basis.", pg)
+            self.assertIn("— a template that does not fit the kind of work is not one (plan the closest, above)", pg)
+            self.assertIn("For a type without a template, `rerun analyze` naming the closest type that has one", pg)
+            self.assertNotIn("the work type has no template", pg)
+            self.assertNotIn("the answer is `rerun analyze`, `close-as-decided` or `escalate`", pg)
+        an4 = instructions.task_text("analyze", stage=4)
+        self.assertIn("When no type's template matches the kind of work (an Issue that changes only documents or "
+                      "configuration), choose the closest type — `feature` — and say why in `## Assumptions`", an4)
+        for stage in (2, 3):
+            self.assertNotIn("closest type", instructions.task_text("analyze", stage=stage))
+        pg2 = instructions.leader_task_text(codes.StopReason.PLAN_GATE.value, stage=2)
+        self.assertNotIn("closest", pg2)
+        self.assertNotIn("No template for the kind of work", pg2)
+
     def test_test_change_allowances_reach_the_judges_of_stage_4(self):
         """1.1.5 (jli #283): the Issue's applied allowances are listed in a stage-4 judge / review instruction with
         the rule they carry, and the weakening checks' lines point at them; none → no section; never before stage 4
@@ -903,13 +936,49 @@ class DataLoaders(unittest.TestCase):
         for rc in codes.RequiredCheck.values():
             self.assertIn(rc, instructions.CHECK_CATALOG)
 
+    def test_slim_review_diff_by_checks(self):
+        """1.2.0 D6s: decided by the checks alone (no step id) — catalog checks without `slim_diff: False`; an
+        unknown check, or none, keeps the whole diff."""
+        S = instructions.slim_review_diff
+        self.assertTrue(S(["design-conformance"]))
+        self.assertTrue(S(["test-quality", "test-change-review"]))
+        self.assertFalse(S([]))
+        self.assertFalse(S(None))
+        self.assertFalse(S(["design-conformance", "repo-own-check"]))
+        with mock.patch.dict(instructions.CHECK_CATALOG,
+                             {"test-quality": dict(instructions.CHECK_CATALOG["test-quality"], slim_diff=False)}):
+            self.assertFalse(S(["design-conformance", "test-quality"]))
+        self.assertEqual({c for c, m in instructions.CHECK_CATALOG.items() if m.get("slim_diff", True) is False},
+                         set(), "no catalog check judges a change to the Issue's own documents today")
+
+    def test_slim_review_diff_of_every_step_that_reads_the_review_diff(self):
+        """1.2.0 D6s, the table of the report: every step contract (data/steps) and catalog step whose reads have
+        in:review.diff, per template, with what slim_review_diff says of its checks. The done-gate is the leader's
+        check step — its review diff (driver._done_gate_request) is not a role's and is never slimmed."""
+        got = {}
+        for name in sorted(os.listdir(os.path.join(instructions.DATA_DIR, "steps"))):
+            with open(os.path.join(instructions.DATA_DIR, "steps", name), encoding="utf-8") as f:
+                c = json.load(f)
+            if c.get("kind") != codes.StepKind.ROLE.value:
+                continue
+            forms = [("-", c)] + sorted((c.get("templates") or {}).items())
+            for tpl, form in forms:
+                reads = [r["path"] for r in form.get("reads") or ()]
+                if "in:review.diff" in reads:
+                    checks = list(form.get("checks") or c.get("checks") or ())
+                    got[f"{c['id']}/{tpl}"] = (sorted(checks), instructions.slim_review_diff(checks))
+        self.assertEqual({k: v[1] for k, v in got.items()}, {k: True for k in got}, got)
+        self.assertEqual(sorted({k.split("/")[0] for k in got}),
+                         ["data-review", "i18n-review", "infra-review", "performance-review", "qa", "review-audit",
+                          "review-design", "review-tests", "security-review", "ux-review"])
+
     def test_every_template_role_has_model_and_effort_defaults(self):
         steps = instructions.load_start_procedure()["steps"] + instructions.load_default_template("feature")["steps"]
         for s in steps:
             role = s.get("role")
             if role:
                 with self.subTest(role=role):
-                    self.assertTrue(role in defaults.MODEL_EFFORT or any(k.startswith(role + "/") for k in defaults.MODEL_EFFORT))
+                    self.assertTrue(role in roles.model_effort_table(1) or any(k.startswith(role + "/") for k in roles.model_effort_table(1)))
 
 
 if __name__ == "__main__":

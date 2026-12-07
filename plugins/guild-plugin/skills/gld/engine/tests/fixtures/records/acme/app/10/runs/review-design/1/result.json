@@ -1,0 +1,24 @@
+{
+ "status": "done",
+ "verdict": "pass",
+ "findings": [
+  {
+   "severity": "major",
+   "file": "lib/a.dart",
+   "line": 3,
+   "text": "x"
+  },
+  {
+   "severity": "minor",
+   "file": "./lib/b.dart",
+   "line": null,
+   "text": "y"
+  },
+  {
+   "severity": "minor",
+   "file": "",
+   "line": null,
+   "text": "z"
+  }
+ ]
+}

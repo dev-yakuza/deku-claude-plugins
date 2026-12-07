@@ -48,6 +48,26 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
    keeps its red reproduction") says — the engine never concludes "already fixed"; the human does. Exit 4 → the answer was refused (nothing changed): show the line and ask
    again. Exit 3 → locked. Exit 0 → continue with `commands/engine/dev.md` section 2 (wait).
 
+## Answers
+
+Every answer a human may give. The stop's own `answers:` line (status, the stop comment) is the list for THAT stop —
+offer only those; this table says what each one does (details: `commands/engine/dev.md` section 3). It is held equal
+to the engine's human answers by `tests/test_docs_sync.py`.
+
+| Answer | At | What it does |
+|---|---|---|
+| `rerun` | most stops — `blocked`, `on-fail-exceeded`, `done-gate`, `plan-gate` (analyze again), a mechanical stop once its cause is fixed (`engine-error`, `infra-stop`, `secret-detected`, …), `issue-closed` once the Issue is open again | runs the stopped step again, or the earlier step `--step` names; a human's rerun is a new decision — the failure counts start again |
+| `replan` | `blocked`, `on-fail-exceeded`, `soft-budget`, `session-limit`, `output-format-twice`, `new-collaborator-comment` | back to the plan gate (only once the plan step is done) |
+| `plan` | `plan-gate` | goes on with the plan — the analysis type's template or `--template NAME`, `--add STEP` for a catalog step |
+| `approve` | `done-gate` | goes on to the pull request |
+| `continue` | `new-collaborator-comment`, `pr-review`, `irreversible-change` (approves exactly the changes shown), `step-add-limit` / `step-removal-request` (declines the waiting requests), `absolute-limit` of the budget at a step with no LLM session | goes on from the same step |
+| `skip` | `step-removal-request`, only while a step may be skipped | skips the step `--step` names (a catalog step not yet run, never a mandatory gate or a template step) |
+| `close-as-decided` | `plan-gate`, `blocked` before any developer step ran, `not-reproduced`, an epic's `integration-gap` | closes the Issue — `--close-reason completed\|not-planned`, the note is the closing comment; no pull request |
+| `escalate` | every stop | leaves the Issue stopped; the human takes over outside the engine |
+
+1.2.0: `once-more` and `split` are the leader's answers at a limit it reached (`features.leader-limits`); a human never
+gets that stop — when the leader does not settle it, the human gets the stop it came from, with that stop's answers.
+
 `--allow-test-change` (stage 4, with `--answer rerun --step STEP` — or with `--answer plan` / `--answer replan`
 and no `--step` — and `--note-file`; one per file) is a
 human's permission to change a base test file — `commands/engine/dev.md` section 3 says when. With

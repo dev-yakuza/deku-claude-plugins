@@ -1,0 +1,26 @@
+{
+ "format": 1,
+ "issue": 10,
+ "step": "implement",
+ "attempt": 2,
+ "kind": "role",
+ "started_at": "2026-12-02T01:10:00Z",
+ "ended_at": "2026-12-02T01:40:00Z",
+ "duration_s": 1800,
+ "session": {
+  "cost_usd": 0.1,
+  "num_turns": 10
+ },
+ "attempt_files": [
+  {
+   "path": "lib/a.dart",
+   "old_blob": null,
+   "new_blob": "0000000000000000000000000000000000000000"
+  },
+  {
+   "path": "test/a_test.dart",
+   "old_blob": null,
+   "new_blob": "0000000000000000000000000000000000000000"
+  }
+ ]
+}

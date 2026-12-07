@@ -13,7 +13,7 @@ SESSION_NO_OUTPUT_S → the engine kills the whole group → infra (I13). At the
 whole group is killed either way (§6.2).
 
 Resume: only when developer comes back (on_fail / infra resume), at most
-defaults.DEVELOPER_RESUME_MAX times; a model change means a new session (§6.2, §7.9).
+`developer-resume` times (data/policy/limits.json); a model change means a new session (§6.2, §7.9).
 The CLI is found as `claude` on PATH (tests put tests/fakes/bin first).
 
 U6 decisions (fail-closed; see the P3-A report):
@@ -23,9 +23,10 @@ U6 decisions (fail-closed; see the P3-A report):
       - the input is a role render; `docs/specs/<N>/` exists in the worktree as a real
         directory (srt cannot create the parent of a write-denied FILE path, so the
         driver must have made it — P2 session 2);
-      - `--max-budget-usd` is exactly defaults.SESSION_MAX_BUDGET_USD[<role kind>] (the role
-        name without "/phase"; `budget_key=FORMAT_REPAIR_BUDGET_KEY` for a format repair). A
-        role missing there gets no session;
+      - `--max-budget-usd` is exactly roles.session_budget_table(stage)[<role kind>] (the role
+        name without "/phase"; `budget_key=FORMAT_REPAIR_BUDGET_KEY` for a format repair), or the
+        role's repository profile cap the driver passes (`budget`, 1.2.0 R3). A role missing
+        there gets no session;
       - the CLI's config dir exists (the CLI logs in with it).
     Stage 3 (E17, E27): the budget table and the resume rule are picked by `stage` /
     ladder.may_resume; stages 1–2 keep theirs.
@@ -58,7 +59,7 @@ import subprocess
 import threading
 import time
 
-from . import codes, defaults, fsafe, ladder, render, streamjson
+from . import codes, defaults, fsafe, ladder, render, roles, streamjson
 
 PROVISIONAL_WALL_CLOCK_S = {codes.RoleClass.WORK.value: 4 * 3600, codes.RoleClass.JUDGE.value: 2 * 3600}
 """I13 wall clock until defaults.SESSION_WALL_CLOCK_S is derived from data (provisional)."""
@@ -136,12 +137,12 @@ def role_kind(role):
 
 
 def session_budget(role, budget_key=None, stage=2):
-    """`--max-budget-usd` of a session: defaults.session_budget_table(stage)[<role kind>] or
+    """`--max-budget-usd` of a session: roles.session_budget_table(stage)[<role kind>] or
     [budget_key] (FORMAT_REPAIR_BUDGET_KEY). A missing key → SessionError (no default budget)."""
     key = budget_key if budget_key is not None else role_kind(role)
-    v = defaults.session_budget_table(stage).get(key)
+    v = roles.session_budget_table(stage).get(key)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not v > 0:
-        raise SessionError(f"no session budget for {key!r} (defaults.SESSION_MAX_BUDGET_USD) — no session")
+        raise SessionError(f"no session budget for {key!r} (no role profile) — no session")
     return float(v)
 
 
@@ -170,7 +171,7 @@ def session_limits(inp, limits=None):
 
 def choose_resume(role, step_state, model, previous_model, effort=None, previous_effort=None):
     """The session id a returning developer resumes, or None (§6.2: developer only, at most
-    defaults.DEVELOPER_RESUME_MAX times, a model change → a new session). `step_state` is the
+    the `developer-resume` cap of times, a model change → a new session). `step_state` is the
     state.json step dict (session_id, resume_count). The caller counts the use.
 
     Stage 3 (E27): give `effort` and `previous_effort` (both) — ladder.may_resume then decides an
@@ -178,7 +179,7 @@ def choose_resume(role, step_state, model, previous_model, effort=None, previous
     if role != "developer" or not isinstance(step_state, dict):
         return None
     sid = step_state.get("session_id")
-    if not sid or step_state.get("resume_count", 0) >= defaults.DEVELOPER_RESUME_MAX:
+    if not sid or step_state.get("resume_count", 0) >= defaults.cap("developer-resume"):
         return None
     if previous_model is None or model != previous_model:
         return None
@@ -215,6 +216,21 @@ def cli_version(claude_bin="claude", env=None):
     if p.returncode != 0 or m is None:
         raise SessionError(f"`{path} --version` gave rc={p.returncode} {out.strip()[:200]!r}")
     return m.group(1)
+
+
+def quota_reset_at(events):
+    """Epoch seconds of the account's usage-limit reset when the stream has a rejected `rate_limit_event` (its
+    `resetsAt`, the last one), else None — what SessionResult.quota_reset_at holds; results._session_end /
+    leader turn it into the infra quota wait (§5.1) when the session did not complete. 1.2.0: one function, also
+    for the replay tool and a stream file read again."""
+    quota = None
+    for e in events:
+        if isinstance(e, dict) and e.get("type") == "rate_limit_event":
+            info = e.get("rate_limit_info") if isinstance(e.get("rate_limit_info"), dict) else {}
+            ra = info.get("resetsAt")
+            if info.get("status") == "rejected" and isinstance(ra, (int, float)) and not isinstance(ra, bool):
+                quota = ra
+    return quota
 
 
 def kill_group(proc):
@@ -318,21 +334,25 @@ def _open_new(path, root):
 
 
 def run_session(inp, attempt_dir, base_env, claude_bin="claude", limits=None, version=None, budget_key=None,
-                stage=2):
+                stage=2, budget=None):
     """Render, launch, watch, kill the group, and return a SessionResult (§6.2).
 
     `version`: the CLI version if the caller already has it (else `claude --version`) — recorded
     (facts `session.cli_version`), never compared with a list of known versions.
     `budget_key`: FORMAT_REPAIR_BUDGET_KEY for a format repair session, else None (the role kind).
     `stage`: which budget table the cap must come from (E17).
+    `budget` (1.2.0 R3): the cap of the role's repository profile (`session_budget_usd`, > 0) when the driver read
+    one — it replaces the table's value; None = the table.
     Raises SessionError (nothing spawned) or render.RenderError for a bad input.
     """
     if not isinstance(inp, render.RenderInput) or inp.kind != "role":
         raise SessionError("run_session needs a role RenderInput")
-    want = session_budget(inp.role, budget_key, stage)
+    if budget is not None and (isinstance(budget, bool) or not isinstance(budget, (int, float)) or not budget > 0):
+        raise SessionError(f"bad repository profile budget {budget!r} — no session")
+    want = float(budget) if budget is not None else session_budget(inp.role, budget_key, stage)
     if float(inp.max_budget_usd) != want:
         raise SessionError(f"--max-budget-usd {inp.max_budget_usd!r} != the {role_kind(inp.role)!r} budget "
-                           f"{want} (defaults.SESSION_MAX_BUDGET_USD)")
+                           f"{want} (its role profile)")
     _check_specs_dir(inp)
     if not os.path.isdir(inp.paths["claude_config_dir"]):
         raise SessionError(f"the CLI config dir {inp.paths['claude_config_dir']!r} does not exist")
@@ -437,13 +457,7 @@ def run_session(inp, attempt_dir, base_env, claude_bin="claude", limits=None, ve
         if isinstance(src, dict) and isinstance(src.get("session_id"), str):
             session_id = src["session_id"]
             break
-    quota = None
-    for e in events:
-        if isinstance(e, dict) and e.get("type") == "rate_limit_event":
-            info = e.get("rate_limit_info") if isinstance(e.get("rate_limit_info"), dict) else {}
-            ra = info.get("resetsAt")
-            if info.get("status") == "rejected" and isinstance(ra, (int, float)) and not isinstance(ra, bool):
-                quota = ra
+    quota = quota_reset_at(events)
     warns = streamjson.warnings(events)
     if reader_error:
         warns.append(f"stream reader failed: {reader_error}")

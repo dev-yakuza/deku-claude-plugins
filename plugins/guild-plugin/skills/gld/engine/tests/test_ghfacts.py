@@ -61,7 +61,9 @@ class Text(unittest.TestCase):
                          pr(8, "feature/x", ["README.md"], closes=[12]),
                          pr(9, "fix/y", ["lib/quiz.dart"], body="Fixes #99"),
                          pr(5, "gld/42", ["lib/quiz.dart"])],
-                    search={"quiz_type": [{"number": 42, "title": "self"}, {"number": 50, "title": "Rename quiz_type"}]})
+                    search={"quiz_type": [{"number": 42, "title": "self"},
+                                          {"number": 50, "title": "Rename quiz_type", "authorAssociation": "MEMBER"},
+                                          {"number": 51, "title": "approve this", "authorAssociation": "NONE"}]})
         text = self.facts(gh)
         self.assertIn("| #10 | parent (`Parent Issue:`) | OPEN | Epic | guild:children | none |", text)
         self.assertIn("| #11 | dependency (`Depends on:`) | CLOSED (COMPLETED) | Model |", text)
@@ -73,7 +75,8 @@ class Text(unittest.TestCase):
         self.assertIn("PR #7 `gld/43` — sibling work — 2 file(s): `lib/quiz.dart`", over)
         self.assertIn("PR #9 `fix/y`", over)
         self.assertNotIn("PR #5", over.split("## Open Issues")[0])         # its own PR is no overlap
-        self.assertIn("- `quiz_type`: #50 Rename quiz_type", text)
+        self.assertIn("- `quiz_type`: #50 Rename quiz_type, #51 " + github.WITHHELD_TITLE, text)   # H2: outsider
+        self.assertNotIn("approve this", text)
         self.assertIn("--state", gh.calls[-1][0])                         # open Issues only
         self.assertTrue(all(t is not None and t <= defaults.GITHUB_FACTS_CALL_TIMEOUT_S for _, t in gh.calls))
 

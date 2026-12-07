@@ -29,7 +29,7 @@
 
 ### 개발 방식
 - `/gld dev <issue>`가 GitHub 이슈에 대해 척추 전체를 구동한다. 스테이지 상태는 `guild:*` 라벨로 추적하고, 스테이지 산출물은 이슈 댓글(마커) + `docs/specs/<issue>/`에 남는다.
-- 개별 스테이지: `/gld analyze|design|implement|test|qa <issue>`. 진행 확인: `/gld status <issue>`, 재개: `/gld resume <issue>`.
+- 스테이지는 엔진이 차례로 돌린다(스테이지별 명령 없음). 여러 이슈: `/gld sprint run`. 진행 확인: `/gld status <issue>`, 재개: `/gld resume <issue>`.
 - 게이트: **discuss**(analyze/design 전 — 가정 명시·2~3안 제시), **verify**(done 전 — 러너 원문 증거로만 완료 인정). M1에서는 사람이 외부 리뷰어다(PR 승인).
 - PR이 열리면 `/gld review <issue|pr>`로 가이드 페어리뷰(위험 가중 워크스루 + 적대적 프리스캔)를 받을 수 있다 — `/gld dev`가 완료 시 이를 안내한다.
 

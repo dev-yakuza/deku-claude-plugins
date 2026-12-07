@@ -154,7 +154,8 @@ class RealEngine(unittest.TestCase):
 
 
 class Documents(unittest.TestCase):
-    """evolve · _signals · _data_sufficiency · review · monitoring quote the script's call and its field names."""
+    """_signals · _data_sufficiency · review · monitoring quote the script's call and its field names; evolve reads it
+    through `engine.py evolve signals` (1.2.0 E4)."""
 
     def read(self, *rel):
         with open(os.path.join(SKILL, "commands", *rel), encoding="utf-8") as f:
@@ -162,8 +163,12 @@ class Documents(unittest.TestCase):
 
     def test_the_call_and_the_fields(self):
         call = "python3 <<SKILL_DIR>>/commands/atoms/scan_engine.py --repo <owner>/<repo>"
-        for rel in (("evolve.md",), ("atoms", "_signals.md"), ("review.md",)):
+        for rel in (("atoms", "_signals.md"), ("review.md",)):
             self.assertIn(call, self.read(*rel), rel)
+        # 1.2.0 E4: evolve reads the same table through `engine.py evolve signals` (its digest source)
+        evolve = self.read("evolve.md")
+        self.assertNotIn(call, evolve)
+        self.assertIn("python3 -I <<SKILL_DIR>>/engine/engine.py evolve signals --repo <owner>/<repo>", evolve)
         sig = self.read("atoms", "_signals.md")
         for word in ("`correction`", "`escalation`", "`loopback`", "`friction`", "`tiering`", "`excluded`",
                      "`counts`", "(issue, stage, kind)"):

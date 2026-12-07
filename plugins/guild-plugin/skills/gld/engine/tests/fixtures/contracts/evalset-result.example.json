@@ -1,0 +1,19 @@
+{
+ "format": 1,
+ "case": "app-42",
+ "engine_version": "1.2.0-dev.1",
+ "run_id": "eval-2026-12-04",
+ "repeat": 1,
+ "status": "ran",
+ "outcome": "done",
+ "stop_step": null,
+ "changed_paths": ["docs/specs/42/analysis.md", "src/greet.py", "tests/test_greet.py"],
+ "runs": [{"step": "test", "exit_code": 0}, {"step": "lint", "exit_code": 0}],
+ "done_gate": {"answer": "approve", "step": null,
+               "ac_verdicts": [{"ac": 1, "status": "met"}, {"ac": 2, "status": "met"}]},
+ "writer_outputs": {"docs/specs/42/design.md": "Change src/greet.py and tests/test_greet.py."},
+ "human_answers": 0,
+ "cost_usd": 3.9,
+ "turns": 190,
+ "duration_s": 2100.0
+}

@@ -124,6 +124,14 @@
       ],
       "description": "A fact that could not be collected — refused exactly like red."
     },
+    "prepare_missing": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "1.2.0 DC4: the worktree_prepare globs that found no file where the copies come from (base-check --prepare-from, else the main checkout) — a warning, also on the output; the check goes on (a command that needs the file is then red). Absent when every glob found a file."
+    },
     "plugin_version": {
       "type": "string",
       "minLength": 1

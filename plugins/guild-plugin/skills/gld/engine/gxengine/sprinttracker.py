@@ -89,16 +89,18 @@ def write_marker(gh, tracker, comment_id, sprint):
     text = github._outgoing(gh, "```json\n" + json.dumps(obj, sort_keys=True) + "\n```\n",
                             head=defaults.SPRINT_RUN_MARKER + "\n", tail=defaults.SPRINT_RUN_MARKER_END + "\n")
     if comment_id is None:
-        return github._comment_id(gh.api("POST", gh.path("issues", tracker, "comments"), {"body": text}))
+        return github._post_comment(gh, tracker, text)
     return github._comment_id(gh.api("PATCH", gh.path("issues", "comments", comment_id), {"body": text}), comment_id)
 
 
 def base_red_comment(gh, tracker, sha, red, problem):
-    """§2.7: a red base check stops the sprint; the failing command NAMES (codes) go to the tracking Issue."""
+    """§2.7: a red base check stops the sprint; the failing command NAMES (codes) go to the tracking Issue. 1.2.0
+    H2-R2: a collaborator's comment with exactly this text (the same base, the same red commands) already there — a
+    POST that landed before the run died, or the same fact from an earlier start — is taken instead of a second one."""
     body = ("**Guild (gld) — the sprint did not start: the base is red**\n\n"
             f"- base: `{sha}`\n- red commands: {', '.join(f'`{n}`' for n in red) or '—'}\n"
             + (f"- not checked: `{problem}`\n" if problem else ""))
-    return github.post_comment(gh, tracker, body, marker="sprint-base-red")
+    return github.post_comment(gh, tracker, body, marker="sprint-base-red", known=())  # 1.2.0 H2-R2: same fact → kept
 
 
 def default_branch(gh):
@@ -144,11 +146,33 @@ def _pr(row, branch):
     return {"number": n, "state": state, "head_sha": head["sha"], "base": base["ref"]}
 
 
-def _prs_of(gh, branch):
+def _pull_rows(gh, branch):
     rows = gh.api("GET", gh.path("pulls?head=" + github._q(gh.owner + ":" + branch) + "&state=all"))
     if not isinstance(rows, list):
         raise github.GhError("pulls list: not a list")
-    return [_pr(r, branch) for r in rows]
+    return rows
+
+
+def _prs_of(gh, branch):
+    return [_pr(r, branch) for r in _pull_rows(gh, branch)]
+
+
+def _time(row, key):
+    v = row.get(key)
+    return v if isinstance(v, str) and v else None
+
+
+def member_pr_times(gh, number):
+    """1.2.0 M9 (sprint facts, read only): member_prs' rows of `gld/<number>` (the same one read) with the pull
+    request's times — draft, created_at, merged_at, closed_at (GitHub's ISO text or None). GhError as member_prs."""
+    branch = BRANCH_PREFIX + str(github._number(number))
+    out = []
+    for r in _pull_rows(gh, branch):
+        pr = _pr(r, branch)
+        pr.update(draft=bool(r.get("draft")), created_at=_time(r, "created_at"), merged_at=_time(r, "merged_at"),
+                  closed_at=_time(r, "closed_at"))
+        out.append(pr)
+    return out
 
 
 def dep_facts(gh, dep, local, outcome=None):

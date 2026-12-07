@@ -1,0 +1,153 @@
+{
+  "_about": "1.2.0 S1 ratchet: tests/test_architecture_baseline.py fails when a count grows above this file and prints a note when one goes down (lower it by hand then). Counted 2026-12-03 at feat/gld-1.2.0 4bf708b8. Design records (coupling-measurements, measured at 1.1.x before M1): step_names 108 / 17 modules, same_layer declared 51. 1.2.0 M2 raised same_layer.declared 52 -> 54: (cli, replay) registers engine.py replay as (cli, measure) does, (replay, canaryrun) reads the judge canary record as (triage, canaryrun) does. 1.2.0 S5 raised target_layers.same_layer 4 -> 5: (testchange, policy) — testchange's target layer is policy (target-design §1.1: it becomes policy.allowance, migration-plan ③-a) and it now asks policy.paths beside its own verification / moved judgment (shadow, logged only); the edge is inside the policy layer and stays when testchange moves into gxengine/policy/. 1.2.0 M9 raised same_layer.declared 54 -> 57: (cli, sprintfacts) registers engine.py sprint facts as (cli, measure) does, (sprintfacts, measure) bounds its gh reads with M5's GhBudget / BoundedGh, (sprintfacts, memberrun) takes the supervisor's local_facts for the dependency rule. 1.2.0 M10a raised same_layer.declared 57 -> 59: (cli, evalset) registers engine.py evalset as (cli, replay) does, (evalset, replay) scores the done-gate and writer outputs with M2's comparer (replay.compare_session, path_refs, jaccard) instead of a copy — both apps -> apps, which target-design allows; then 59 -> 60: (evalset, measure) — `evalset propose` picks the finished Issues with measure.scan / issue_facts (template, size, outcome, reruns, cost) instead of reading the records a second way. 1.2.0 E1 raised same_layer.declared 65 -> 67: (cli, evolvesig) registers engine.py evolve signals as (cli, measure) does, (evolvesig, measure) classifies the stops (measure.classify / scan) and reads the engine PRs the M5 way (read_github, pr_quality, GhBudget) instead of a copy — both apps -> apps. 1.2.0 E2 raised same_layer.declared 67 -> 68: (cli, evolverules) registers engine.py evolve rules as (cli, evolvesig) does (apps -> apps). 1.2.0 E5 raised same_layer.declared 68 -> 71: (cli, evolvepr) registers engine.py evolve worktree|commit|pr as (cli, evolvesig) does, (evolvepr, evolvesig) checks the run's proposals with check_proposals and writes the consumed.jsonl evolve signals reads, (evolvepr, basecheck) asks basecheck.read_green whether the run's commit has a green base-check record instead of reading the record a second way — all apps -> apps. 1.2.0 L4 raised same_layer.declared 71 -> 73: (cli, stagesim) registers engine.py stages simulate as (cli, evolvesig) does, (stagesim, measure) reads the records with measure.scan / issue_facts and counts findings -> change with M1's review effect instead of a copy — both apps -> apps. 1.2.0 R2 raised same_layer.declared 73 -> 76: (procedure, roles), (catalog, roles), (ladder, roles) — a role's class and its layer-1 model are its profile's (codes.WORK_ROLES and defaults.MODEL_EFFORT are gone); roles is infra, procedure core and catalog / ladder infra, which target-design allows (target_layers unchanged).",
+  "step_names": {
+    "cli": 1,
+    "codes": 2,
+    "defaults": 25,
+    "digest": 4,
+    "driver": 21,
+    "features": 1,
+    "incidents": 1,
+    "instructions": 3,
+    "leader": 10,
+    "measure": 5,
+    "memberrun": 1,
+    "prbody": 5,
+    "procedure": 8,
+    "render": 2,
+    "rules": 2,
+    "runner": 19,
+    "session": 1,
+    "triage": 5
+  },
+  "step_names_same_kind": {
+    "canaryrun": 1,
+    "catalog": 1,
+    "cli": 8,
+    "defaults": 8,
+    "digest": 1,
+    "driver": 8,
+    "epicinteg": 1,
+    "initconfig": 1,
+    "initharness": 2,
+    "instructions": 5,
+    "leader": 2,
+    "measure": 5,
+    "mutation": 1,
+    "prbody": 6,
+    "procedure": 8,
+    "runner": 3,
+    "sprint": 1,
+    "statemachine": 2,
+    "triage": 5
+  },
+  "same_layer": {
+    "declared": 76,
+    "unused": 3
+  },
+  "target_layers": {
+    "upward": 1,
+    "same_layer": 5
+  },
+  "rule_markers": {
+    "markers": {
+      "allowance": [
+        "GLD_ALLOWED_TEST_CHANGES",
+        "allow-test-change",
+        "test-change allowance",
+        "net-scope",
+        "never weaken verification",
+        "weakening verification",
+        "never delete",
+        "never touch an existing verification",
+        "never change an existing",
+        "net-remov",
+        "skip/focus",
+        "verification-frozen",
+        "no-production-change"
+      ]
+    },
+    "files": {
+      "frames/review.md": {
+        "weakening verification": 1,
+        "net-remov": 1,
+        "skip/focus": 1
+      },
+      "frames/stage4-work.md": {
+        "GLD_ALLOWED_TEST_CHANGES": 1,
+        "allow-test-change": 1,
+        "never weaken verification": 1,
+        "never delete": 1,
+        "never change an existing": 1
+      },
+      "frames/work.md": {
+        "never weaken verification": 1,
+        "skip/focus": 1
+      },
+      "roles/auditor.md": {
+        "test-change allowance": 1,
+        "weakening verification": 1,
+        "net-remov": 1,
+        "skip/focus": 1
+      },
+      "tasks/leader-stage3/needs-leader.md": {
+        "allow-test-change": 1,
+        "net-scope": 2,
+        "verification-frozen": 3,
+        "no-production-change": 1
+      },
+      "tasks/leader-stage3/plan-gate.md": {
+        "allow-test-change": 1,
+        "verification-frozen": 1
+      },
+      "tasks/leader-stage4/done-gate.md": {
+        "net-scope": 2,
+        "verification-frozen": 1,
+        "no-production-change": 1
+      },
+      "tasks/leader-stage4/plan-gate.md": {
+        "net-scope": 2,
+        "verification-frozen": 2,
+        "no-production-change": 1
+      },
+      "tasks/review-tests.md": {
+        "net-remov": 1,
+        "skip/focus": 1
+      },
+      "tasks/stage3/safety-net.md": {
+        "net-scope": 1,
+        "never change an existing": 1
+      },
+      "tasks/stage3/transform.md": {
+        "never touch an existing verification": 1,
+        "verification-frozen": 1
+      },
+      "tasks/stage4/analyze.md": {
+        "verification-frozen": 1
+      },
+      "tasks/stage4/qa.md": {
+        "test-change allowance": 2
+      },
+      "tasks/stage4/review-audit.md": {
+        "allow-test-change": 1,
+        "test-change allowance": 2
+      },
+      "tasks/stage4/review-tests.md": {
+        "allow-test-change": 1,
+        "test-change allowance": 2
+      },
+      "tasks/stage4/safety-net.md": {
+        "GLD_ALLOWED_TEST_CHANGES": 1,
+        "net-scope": 1,
+        "never delete": 1,
+        "never change an existing": 1
+      },
+      "tasks/stage4/transform.md": {
+        "GLD_ALLOWED_TEST_CHANGES": 1,
+        "allow-test-change": 1,
+        "never touch an existing verification": 1,
+        "verification-frozen": 1
+      }
+    }
+  }
+}

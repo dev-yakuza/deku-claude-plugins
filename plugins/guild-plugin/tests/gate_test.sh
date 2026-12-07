@@ -200,6 +200,92 @@ expect_commit "id_rsa 차단" block \
   "printf 'x\n' > id_rsa && git add id_rsa && git commit -m x"
 
 note ""
+note "== C2. .npmrc — 자격 증명 없는 내용만 허용 (1.1.14, jli #240 사람 결정 12-04) =="
+# 이름만으로 막던 .npmrc 가 `engine-strict=true` 한 줄짜리 루트 설정까지 막아 #240 이 사람에게 넘어갔다.
+# 커밋될 내용(인덱스; -a·add 복합이면 작업 트리도)에 npm 인증 설정·토큰 형태가 없을 때만 허용한다.
+NPMRC_OK='engine-strict=true\n; comment\n# another\n@myorg:registry=https://npm.pkg.github.com/\nregistry=${REGISTRY_URL}\nsave-exact = true\n'
+fresh_repo
+expect_commit "C2-1 비밀 없는 루트 .npmrc → 허용 (git 훅)" allow \
+  "printf '$NPMRC_OK' > .npmrc && git add .npmrc && git commit -m x"
+fresh_repo
+printf "$NPMRC_OK" > .npmrc
+expect_pre "C2-2 비밀 없는 루트 .npmrc, add 복합 → 허용 (PreToolUse, 작업 트리 읽음)" allow "git add .npmrc && git commit -m x"
+fresh_repo
+mkdir -p apps/web
+expect_commit "C2-3 비밀 없는 하위 폴더 .npmrc → 허용" allow \
+  "printf 'engine-strict=true\n' > apps/web/.npmrc && git add apps/web/.npmrc && git commit -m x"
+for c in '_authToken=abc123' '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' '_auth=dXNlcjpwYXNz' \
+         'username=me\n_password=cGFzcw==\nemail=me@example.com' '//npm.pkg.github.com/:always-auth=true' \
+         '@myorg:_authToken=${T}' '_password=cGFzcw==' 'registry=https://me:pw@registry.example.com/' \
+         'certfile=/x/c.pem' '${KEYNAME}=v' '[section]\nengine-strict=true' \
+         '# npm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' '"_authToken" = abc'; do
+  fresh_repo
+  expect_commit "C2-4 .npmrc 차단: $(printf '%s' "$c" | head -c 48)" block \
+    "printf 'engine-strict=true\n$c\n' > .npmrc && git add .npmrc && git commit -m x"
+done
+fresh_repo
+mkdir -p apps/web
+expect_commit "C2-5 하위 폴더 .npmrc 의 _authToken → 차단" block \
+  "printf '//registry.npmjs.org/:_authToken=\${NPM_TOKEN}\n' > apps/web/.npmrc && git add apps/web/.npmrc && git commit -m x"
+fresh_repo
+expect_commit "C2-6 대소문자 다른 이름(.NPMRC)도 같은 규칙 → 토큰 있으면 차단" block \
+  "printf '_authToken=abc\n' > .NPMRC && git add .NPMRC && git commit -m x"
+fresh_repo
+expect_commit "C2-7 UTF-8 이 아닌 .npmrc → 차단 (판단 불가)" block \
+  "printf 'engine-strict=true\n# caf\xe9\n' > .npmrc && git add .npmrc && git commit -m x"
+fresh_repo
+printf '_authToken=abc\n' > .npmrc; git add .npmrc; git -c core.hooksPath=/dev/null commit -qm leak >/dev/null 2>&1
+expect_commit "C2-8 토큰 든 .npmrc 삭제 → 허용 (정리는 위반 아님)" allow "git rm -q .npmrc && git commit -m x"
+fresh_repo
+printf 'engine-strict=true\n' > .npmrc; git add .npmrc; git -c core.hooksPath=/dev/null commit -qm base2 >/dev/null 2>&1
+printf '//registry.npmjs.org/:_authToken=abc\n' >> .npmrc
+expect_pre "C2-9 commit -a 가 작업 트리의 토큰을 실어 감 → 거부 (PreToolUse)" deny "git commit -am x"
+expect_commit "C2-10 commit -a 토큰 → 차단 (git 훅)" block "git commit -am x"
+fresh_repo
+printf 'engine-strict=true\n' > .npmrc; git add .npmrc
+printf '_authToken=abc\n' > .npmrc
+expect_pre "C2-11 인덱스는 깨끗하고 작업 트리만 토큰 · 일반 commit → 허용 (커밋 범위 밖)" allow "git commit -m x"
+fresh_repo
+printf 'engine-strict=true\n' > .npmrc; chmod 000 .npmrc
+if [ -r .npmrc ]; then
+  ok "C2-12 읽기 실패 fail-closed (SKIP: 이 사용자는 chmod 000 파일도 읽음)"
+else
+  expect_pre "C2-12 읽을 수 없는 .npmrc, add 복합 → 거부 (fail-closed)" deny "git add .npmrc && git commit -m x"
+fi
+chmod 600 .npmrc
+OUT="$(python3 - <<'PY'
+import sys
+sys.path.insert(0, ".claude/guild/gates/scripts")
+import gate_precommit as g
+r = []
+r.append(bool(g.npmrc_commit_findings(".", "nope/.npmrc", False)))   # 인덱스에 없음 + 작업 트리 안 읽음
+r.append(bool(g.npmrc_commit_findings(".", "nope/.npmrc", True)))    # 작업 트리에도 없음
+r.append(bool(g.npmrc_credentials(None)))
+r.append(bool(g.npmrc_credentials(b"engine-strict=true\0\n")))
+r.append(g.npmrc_credentials(b"\xef\xbb\xbfengine-strict=true\r\n") == [])   # BOM·CRLF 는 그대로 허용
+print("OK" if r == [True, True, True, True, True] else "FAIL:" + repr(r))
+PY
+)"
+[ "$OUT" = OK ] && ok "C2-13 읽기 실패·NUL·None → 판단 불가 = 차단 (유닛)" || bad "C2-13 fail-closed 유닛" "OK" "$OUT"
+fresh_repo
+printf '//registry.npmjs.org/:_authToken=s3cr3tVALUE\n' > .npmrc; git add .npmrc
+OUT="$(python3 .claude/guild/gates/scripts/gate_precommit.py --git-hook 2>&1)"
+case "$OUT" in
+  *s3cr3tVALUE*) bad "C2-14 차단 메시지" "값 미표시" "값 노출" ;;
+  *"자격 증명 없는 .npmrc 는 허용"*"인증 줄(1행)"*) ok "C2-14 차단 메시지가 허용 조건과 걸린 줄을 말하고 값은 숨김" ;;
+  *) bad "C2-14 차단 메시지" "허용 조건 + 걸린 줄" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-160)" ;;
+esac
+fresh_repo
+expect_commit "C2-15 .netrc 는 그대로 이름만으로 차단" block \
+  "printf 'machine x\n' > .netrc && git add .netrc && git commit -m x"
+fresh_repo
+printf 'engine-strict=true\n' > .npmrc; mkdir -p a; printf '_authToken=abc\n' > a/.npmrc
+git add -A; git -c core.hooksPath=/dev/null commit -qm t >/dev/null 2>&1
+OUT="$(python3 .claude/guild/gates/scripts/gate_precommit.py --scan-paths 2>/dev/null)"; RC=$?
+[ "$RC" = 1 ] && [ "$OUT" = "SECRET-PATH a/.npmrc" ] && ok "C2-16 --scan-paths 도 같은 규칙 (깨끗한 .npmrc 미보고, 토큰 든 것만 보고)" \
+  || bad "C2-16 --scan-paths .npmrc" "1 / SECRET-PATH a/.npmrc" "$RC / $OUT"
+
+note ""
 note "== D. PreToolUse 모드 (조기 경고) =="
 fresh_repo
 printf 'SECRET=abc\n' > .env
@@ -1455,7 +1541,7 @@ cd /; rm -rf "$WORK"
 # ⚠ 검사 개수 바닥. 이 파일도 긴 목록이고, 검사 하나가 조용히 사라져도 `FAIL=0` 이면
 #   그린이다 — 설계가 기록한 "190 통과가 옛 바닥선 184를 넘어 4건 소실이 묻혔다" 와 같은
 #   모양이다. 실측 PASS 와 같게 유지하고, 의도적으로 늘릴 때만 올린다.
-GATE_MIN_CHECKS=256
+GATE_MIN_CHECKS=284
 if [ "$((PASS + FAIL))" -lt "$GATE_MIN_CHECKS" ]; then
   echo "FAIL  실행된 검사가 $((PASS + FAIL))건뿐입니다 (최소 ${GATE_MIN_CHECKS}건)."
   exit 1

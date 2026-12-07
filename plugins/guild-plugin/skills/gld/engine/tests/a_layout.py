@@ -15,7 +15,7 @@ env passes tests.helpers.fakes.assert_fakes_first).
 import json
 import os
 
-from gxengine import codes, defaults, gitops, paths as P, procedure as PR, render, session
+from gxengine import codes, defaults, gitops, paths as P, procedure as PR, render, roles, session
 from tests.helpers import fakes, gitrepo
 
 ISSUE = 42
@@ -140,9 +140,9 @@ class Layout:
 
     def role_input(self, step, role, attempt=1, outputs=(), checks=False, resume=None, budget=None,
                    model=None, effort=None, instruction="Do the step."):
-        rc = codes.role_class(role)
-        key = role if role in defaults.MODEL_EFFORT else f"{role}/{'review' if checks else step}"
-        m, e = defaults.MODEL_EFFORT.get(key, ("sonnet", "medium"))
+        rc = roles.role_class(role)
+        key = role if role in roles.model_effort_table(1) else f"{role}/{'review' if checks else step}"
+        m, e = roles.model_effort_table(1).get(key, ("sonnet", "medium"))
         return render.RenderInput(
             kind="role", role=role, role_class=rc, step=step, attempt=attempt, issue=self.issue,
             outputs=list(outputs), paths=self.render_paths(step, attempt), config=self.config,

@@ -19,7 +19,7 @@ import json
 import os
 import re
 
-from . import codes, defaults, features as featuresmod, globs, schema
+from . import codes, defaults, features as featuresmod, fsafe, globs, schema
 
 CONFIG_PATH = ".claude/guild/config.json"
 TEMPLATES_DIR = ".claude/guild/procedures"
@@ -311,6 +311,15 @@ class RepoConfig:
         """[{"copy": glob, "note": str | None}] — files copied main checkout → Issue worktree."""
         return [{"copy": e["copy"], "note": e.get("note")} for e in self.raw.get("worktree_prepare", [])]
 
+    def worktree_prepare_missing(self, found):
+        """1.2.0 DC4: the worktree_prepare globs that match none of `found` — the paths a source tree holds that the
+        copy would take (regular files, no control file, no secret path). Every place that copies them (an Issue's
+        start and refresh, base-check, evolve's worktree, the evaluation runner) warns with prepare_missing_note
+        instead of copying nothing in silence (v120-ev2 D1: a fresh clone holds none of the ignored generated files,
+        so lint was red on the base)."""
+        found = list(found)
+        return [e["copy"] for e in self.worktree_prepare() if not any(globs.match(e["copy"], r) for r in found)]
+
     def sandbox_exceptions(self):
         """The approved exceptions ({} when none): allow_write, allow_hosts, allow_local_binding, weaker_network_isolation."""
         return copy.deepcopy(self.raw.get("sandbox_exceptions") or {})
@@ -332,3 +341,45 @@ class RepoConfig:
 
     def allowed_efforts(self):
         return list(self.raw.get("allowed_efforts") or defaults.ALLOWED_EFFORTS)
+
+
+def prepare_missing_note(missing, total, source):
+    """1.2.0 DC4: the one warning text of worktree_prepare globs that found no file in `source`."""
+    head = "worktree_prepare copied nothing" if len(missing) == total else \
+        f"worktree_prepare: {len(missing)} of {total} glob(s) found no file"
+    return (f"{head} from {source} — no file for {', '.join(missing[:10])}"
+            + (f" (+{len(missing) - 10})" if len(missing) > 10 else "")
+            + " (generated files git ignores: create them in that checkout)")[:800]
+
+
+def prepare_copy(source, dest, cfg, issue, keep=None):
+    """worktree_prepare (§7.3) from the tree `source` into the tree `dest` — basecheck.prepare_tree's copy, moved
+    here in 1.2.0 DC4 so the evaluation runner copies with the same function (no app imports another): regular
+    files only, never a control file of `issue`, a secret path or an existing file, never through a link; `keep(rel)`
+    (optional) is asked after each copy — False removes it again. Only `source` is read.
+    → (copied paths, the globs no file of `source` answers — RepoConfig.worktree_prepare_missing)."""
+    entries = cfg.worktree_prepare()
+    copied, found = [], []
+    if not entries:
+        return copied, []
+    secrets = cfg.secret_paths()
+    for dirpath, dirnames, filenames in os.walk(source):
+        dirnames[:] = [d for d in dirnames if d != ".git" and not os.path.islink(os.path.join(dirpath, d))]
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, source)
+            if not any(globs.match(e["copy"], rel) for e in entries) or os.path.islink(full) or not os.path.isfile(full):
+                continue
+            if globs.is_control_file(rel, issue) or globs.match_any(secrets, rel) is not None:
+                continue
+            found.append(rel)
+            dst = os.path.join(dest, rel)
+            if os.path.lexists(dst):
+                continue
+            fsafe.make_dirs(os.path.dirname(dst), root=dest, mode=0o755)
+            fsafe.copy_file(full, dst, root=dest, src_root=source)
+            if keep is not None and not keep(rel):
+                os.unlink(dst)
+                continue
+            copied.append(rel)
+    return sorted(copied), cfg.worktree_prepare_missing(found)

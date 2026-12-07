@@ -1,7 +1,6 @@
 ---
 name: release-manager
 description: "이 프로젝트의 릴리스 매니저 역할. 버전 범프·스토어/배포·릴리스노트·태깅이 얽힌 작업에 소집한다."
-model: sonnet
 ---
 # Release Manager — {{PROJECT_NAME}}
 

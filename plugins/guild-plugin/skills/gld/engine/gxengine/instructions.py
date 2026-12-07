@@ -27,12 +27,17 @@ like every role file (design §6.2, §7.12 S3); every other role is the stable e
 `.claude/agents/<role>.md`, read only.
 """
 
+import functools
 import json
 import os
 
 from . import codes
 from . import defaults
+from . import roles
 from . import schema
+from .policy import allowance, designdoc, stages
+from .policy import methods as policymethods
+from .policy import limits as limitsmod
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "data")
 
@@ -42,7 +47,9 @@ DEFAULT_TEMPLATE_SUFFIX = ".json"        # template files are JSON text (interfa
 
 AGENTS_DIR = ".claude/agents"            # stable edition role files — read only
 ROLE_FILES_DIR = ".claude/guild/roles"
-PLUGIN_ROLES = ("requirements-engineer", "auditor", "leader")
+PLUGIN_ROLES = roles.text_roles()
+"""The roles whose text the plugin has — 1.2.0 R2: the profiles with `instructions_default` (requirements-engineer,
+auditor, leader)."""
 
 FRAME_KINDS = ("work", "judge", "review")
 
@@ -55,6 +62,9 @@ FRAME_KINDS = ("work", "judge", "review")
 # `reuse_prose: False` (1.1.12 narrow rerun, reviewreuse.prose_reusable): a change to a small prose document alone
 # (a release-note line, a README sentence) can touch the check's verdict — every other catalog check keeps its pass
 # across one; i18n-completeness does not (user-facing text in every language is what it judges).
+# `slim_diff: False` (1.2.0 D6s, slim_review_diff): the check's object is a change to this Issue's own documents
+# (docs/specs/<N>/), so its review.diff keeps them. Every catalog check today judges the code change and reads those
+# documents as its inputs (the intent) — none says False; a check outside the catalog, or none, keeps the whole diff.
 CHECK_CATALOG = {
     "design-conformance": {
         "covers_diff": False,
@@ -134,6 +144,164 @@ CHECK_CATALOG = {
     },
 }
 
+
+def slim_review_diff(checks):
+    """1.2.0 D6s: True when a review with these checks (template and rule-added) may get the review.diff without this
+    Issue's docs/specs/<N>/ (policy.reviewdiff) — every check is a catalog check whose `slim_diff` is not False. An
+    unknown check, or none (a step that is not a review), keeps the whole diff. The switch is the caller's
+    (features.slim-review-diff). 1.2.0 W0: a switch's own check (check_meta) is a catalog check too."""
+    checks = list(checks or ())
+    return bool(checks) and all(check_meta(c) is not None and check_meta(c).get("slim_diff", True) for c in checks)
+
+
+# --- 1.2.0 W0: the edition of the texts (role-text-v2) --------------------------------------------------------------
+
+ROLE_TEXT_V2 = "role-text-v2"
+"""1.2.0 W0 (plan-4-5 §2): the feature switch (features.KNOWN) a caller puts among an instruction function's
+`switches` when it is in effect: every text the plugin has a second edition of — data/<kind>/v2/<path> for the kinds
+V2_KINDS — is read from there (_edition), every other text is the one of before; a step whose contract the switch
+changes (data/switches/role-text-v2.json) gets its switched checks at the plan (switched_template) and its v2 task
+text only with them (build_instruction); the frames' {{engine-checks}} is the generated section engine_checks_section.
+Not among `switches`: every text of before, byte for byte."""
+V2_DIR = "v2"
+V2_KINDS = ("tasks", "frames", "roles")
+SWITCHES_DIR = "switches"
+"""data/switches/<switch>.json (1.2.0 L7, lane B): per step, what a switch changes in its contract — the checks of each
+template and the summaries of the checks it adds (`check_catalog`). tools/gen_contracts copies each block into the
+step contract's `switches.<switch>`; the engine reads the source here."""
+ENGINE_CHECKS_TOKEN = "{{engine-checks}}"
+ENGINE_CHECKS_HEAD = "**What the engine checks after you**"
+
+
+def _edition(rel, switches=()):
+    """The data file an instruction text `rel` (`<kind>/<path>`) is read from: with ROLE_TEXT_V2 among `switches`,
+    `<kind>/v2/<path>` when the plugin has that file; else `rel`."""
+    if ROLE_TEXT_V2 in (switches or ()):
+        kind, _, rest = rel.partition("/")
+        v2 = f"{kind}/{V2_DIR}/{rest}"
+        if kind in V2_KINDS and _data_exists(v2):
+            return v2
+    return rel
+
+
+def plugin_role_file(role, switches=()):
+    """1.2.0 W0: the data file (`data/roles/…`) of a plugin-owned role's default body with `switches` — the brief's
+    record of the body the session got (driver._system_prompt)."""
+    return "data/" + _edition(roles.plugin(role).instructions_default, switches)
+
+
+@functools.lru_cache(maxsize=None)
+def switch_data(name):
+    """data/switches/<name>.json (`steps` → {step id: {templates, check_catalog}}), or {} when the plugin has none."""
+    rel = f"{SWITCHES_DIR}/{name}.json"
+    return json.loads(_read_data(rel)) if _data_exists(rel) else {}
+
+
+def _switch_block(step_id, switch=ROLE_TEXT_V2):
+    return (switch_data(switch).get("steps") or {}).get(step_id) or {}
+
+
+@functools.lru_cache(maxsize=None)
+def _switched_catalog():
+    out = {}
+    d = os.path.join(DATA_DIR, SWITCHES_DIR)
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+        if f.endswith(".json"):
+            for block in (switch_data(f[:-len(".json")]).get("steps") or {}).values():
+                out.update(block.get("check_catalog") or {})
+    return out
+
+
+def check_meta(check):
+    """The catalog entry of a check id (covers_diff, reuse_scope, summary …): CHECK_CATALOG, else — 1.2.0 W0 — the
+    `check_catalog` of a switch file (a check only a switch adds: role-text-v2's simplicity-consistency). None for an
+    unknown id."""
+    return CHECK_CATALOG.get(check) or _switched_catalog().get(check)
+
+
+def switched_checks(step_id, checks, stage=None, template=None, switch=ROLE_TEXT_V2):
+    """1.2.0 W0: the checks a step of the plugin templates has with `switch` on — its switch block's checks of the
+    template whose default step has exactly `checks` (`template`: only that one) — or None: no block for the step,
+    or `checks` are not a plugin default's (a repository's own step keeps its checks)."""
+    block = _switch_block(step_id, switch)
+    for name, on in sorted((block.get("templates") or {}).items()):
+        if template is not None and name != template:
+            continue
+        try:
+            steps = load_default_template(name, stage)["steps"]
+        except KeyError:
+            continue
+        if any(s["id"] == step_id and list(s.get("checks") or ()) == list(checks or ()) for s in steps):
+            return list(on["checks"])
+    return None
+
+
+def switched_template(raw, stage=None, switch=ROLE_TEXT_V2):
+    """1.2.0 W0: template `raw` (template-schema dict) with each step whose switch block names this template given
+    the block's checks — when the step's checks are the plugin default's (switched_checks). Unchanged: `raw`
+    itself."""
+    out = None
+    for i, s in enumerate(raw.get("steps") or ()):
+        if "checks" not in s:
+            continue
+        on = switched_checks(s["id"], s["checks"], stage, raw.get("template"), switch)
+        if on is not None and on != list(s["checks"]):
+            out = out or dict(raw, steps=list(raw["steps"]))
+            out["steps"][i] = dict(s, checks=on)
+    return out or raw
+
+
+def _task_switches(step_id, checks, switches):
+    """The switches a step's task text is read with: without ROLE_TEXT_V2 for a step whose switch block adds checks
+    the session does not have (a repository's own step kept its checks — its v2 text would ask for others)."""
+    if ROLE_TEXT_V2 not in (switches or ()):
+        return switches
+    added = set(_switch_block(step_id).get("check_catalog") or ())
+    if added and not added & set(checks or ()):
+        return tuple(s for s in switches if s != ROLE_TEXT_V2)
+    return switches
+
+
+def _returning_runs(step_id, stage):
+    """[(run step id, max)] of the plugin procedures (the start procedure, the default templates of `stage`) whose
+    `on_fail` sends a failure back to `step_id` — the engine's checks of a writer's document."""
+    out = {}
+    procs = [load_start_procedure(stage)] + [load_default_template(n, stage) for n in default_template_names(stage)]
+    for p in procs:
+        for s in p["steps"]:
+            of = s.get("on_fail") or {}
+            if s.get("run") and of.get("back_to") == step_id:
+                out.setdefault(s["id"], of.get("max"))
+    return sorted(out.items())
+
+
+def engine_checks_section(kind, step_id, outputs, stage=None):
+    """1.2.0 W0 (R6b `tells_author`): the "what the engine checks after you" section a v2 frame holds as
+    {{engine-checks}} — for a review: results.review_rules' rules on the result (the check-by-check ones — a rule-added
+    check, a check that covers the diff — stay on their line of the required checks) and what a fail does; for a
+    writer: its declared outputs and the plugin's run steps that send a failure back to it (_returning_runs)."""
+    asked = "this step is asked again, the problem named"
+    lines = [ENGINE_CHECKS_HEAD, ""]
+    if kind == "review":
+        lines += [f"The engine reads your result first. One that breaks a rule here is not taken: {asked}.", "",
+                  "- `reviewed` holds at least one file.",
+                  "- `checks` holds every required check listed below, each as its line there says.",
+                  "- `verdict` is not `pass` while a finding is a `blocker`."]
+        if outputs:
+            lines.append("- each output file declared below exists, in the shape this step gives.")
+        lines += ["", "Then a check that is `fail`, or the verdict `block`, fails this step: the change goes back to the "
+                      "step that made it — a `blocker` on a file another step owns goes to that step — and this review "
+                      "runs again after it."]
+    elif kind == "judge":
+        lines.append(f"- Each output file declared below exists, in the shape this step gives, and the result's "
+                     f"`outputs` lists it — else {asked}.")
+        for run, most in _returning_runs(step_id, stage):
+            lines.append(f"- Then the engine's run step `{run}` checks what you wrote; when it fails, this step runs "
+                         "again with its failure" + (f" (at most {most} times)." if most else "."))
+    else:
+        raise ValueError(f"no engine-checks section for frame kind {kind!r}")
+    return "\n".join(lines)
+
 # P3-A (P2 session 3): the engine stops on a close keyword next to an Issue reference in any
 # commit message of the push range (S10, outbound.find_close_keywords) — that includes a
 # harmless `fix: x (#42)`. The work frame therefore forbids Issue numbers in commit messages.
@@ -184,6 +352,16 @@ def _read_data(rel):
         return f.read()
 
 
+def _read_text(rel, switches=()):
+    """An instruction text of the plugin (task, frame, role file) with its {{allowance:<rule>}} sentences filled
+    (1.2.0 A4: policy.allowance.expand — the table's sentence where the file held it by hand). `switches`: the ③ rule
+    switches in effect for the session (features.enabled — the caller's; () = none, the sentences of before). 1.2.0
+    W0: with ROLE_TEXT_V2 among them, its second edition when the plugin has one (_edition). 1.2.0 L5: its
+    {{stage-select:<key>}} sentences too (policy.stages.expand — on with stages.SWITCH among `switches`)."""
+    text = allowance.expand(_read_data(_edition(rel, switches)), {"switches": tuple(switches or ())})
+    return stages.expand(text, switches)
+
+
 def _load_template_file(rel):
     data = json.loads(_read_data(rel))
     try:
@@ -213,7 +391,7 @@ def _earlier_stage_view(doc, stage):
                 name = i[len(codes.IN_PREFIX):] if i.startswith(codes.IN_PREFIX) else None
                 if name in codes.STAGE3_IN_FILES:
                     continue
-                if name == codes.InFile.FAILURE_SUMMARY.value and codes.role_class(s.get("role") or "") != codes.RoleClass.WORK.value:
+                if name == codes.InFile.FAILURE_SUMMARY.value and roles.role_class(s.get("role") or "") != codes.RoleClass.WORK.value:
                     continue
                 keep.append(i)
             s = dict(s, inputs=keep)
@@ -266,18 +444,20 @@ def load_default_template(name, stage=None):
 
 
 def role_file_path(role):
-    """The repository-relative path the engine reads a role file from (at the base SHA)."""
+    """The repository-relative path the engine reads a role file from (at the base SHA): its profile's
+    `instructions` (1.2.0 R2), `.claude/agents/<role>.md` for a role without a profile."""
     if not _is_name(role):
         raise ValueError(f"invalid role name {role!r}")
-    base = ROLE_FILES_DIR if role in PLUGIN_ROLES else AGENTS_DIR
-    return f"{base}/{role}.md"
+    p = roles.plugin(role)
+    return p.instructions if p is not None else f"{AGENTS_DIR}/{role}.md"
 
 
-def default_role_file(role):
-    """The plugin's default body of a plugin-owned role (requirements-engineer, auditor)."""
+def default_role_file(role, switches=()):
+    """The plugin's default body of a plugin-owned role (requirements-engineer, auditor). `switches` (1.2.0 A4): the
+    ③ rule switches in effect — its allowance sentences as they read then (_read_text)."""
     if role not in PLUGIN_ROLES:
         raise KeyError(role)
-    return _read_data(f"roles/{role}.md")
+    return _read_text(roles.plugin(role).instructions_default, switches)
 
 
 def _is_name(s):
@@ -311,20 +491,21 @@ def catalog_lines():
     return "\n".join(out)
 
 
-def _stage3_frame(rel):
+def _stage3_frame(rel, switches=()):
     if not _data_exists(rel):
         return ""
-    text = _read_data(rel).rstrip()
+    text = _read_text(rel, switches).rstrip()
     return text.replace(CATALOG_LIST_TOKEN, catalog_lines()) if CATALOG_LIST_TOKEN in text else text
 
 
-def frame(kind, role, role_class, stage=None):
+def frame(kind, role, role_class, stage=None, switches=()):
     """The fixed frame text for a step kind / role (role: "developer" gets rule 5).
 
     `kind` is one of FRAME_KINDS; `role_class` must agree with it (the developer is the only
     work role, I4). Unknown values raise ValueError (fail-closed). `stage` (default
     `defaults.ENGINE_STAGE`): from 3 the stage-3 result rules follow the common rules
-    (STAGE3_COMMON_FRAME — the catalog filled in) and, for the work frame, STAGE3_WORK_FRAME."""
+    (STAGE3_COMMON_FRAME — the catalog filled in) and, for the work frame, STAGE3_WORK_FRAME. `switches` (1.2.0 A4):
+    the ③ rule switches in effect (_read_text)."""
     stage = _stage(stage)
     if kind not in FRAME_KINDS:
         raise ValueError(f"unknown frame kind {kind!r}")
@@ -334,16 +515,16 @@ def frame(kind, role, role_class, stage=None):
         raise ValueError(f"frame kind {kind!r} does not fit role class {role_class!r}")
     if not _is_name(role):
         raise ValueError(f"invalid role name {role!r}")
-    parts = [_with_knowledge(_read_data("frames/common.md")).rstrip()]
+    parts = [_with_knowledge(_read_text("frames/common.md", switches)).rstrip()]
     if stage >= 3 and _stage3_frame(STAGE3_COMMON_FRAME):
-        parts.append(_stage3_frame(STAGE3_COMMON_FRAME))
-    parts.append(_read_data(f"frames/{kind}.md").rstrip())
+        parts.append(_stage3_frame(STAGE3_COMMON_FRAME, switches))
+    parts.append(_read_text(f"frames/{kind}.md", switches).rstrip())
     if kind == "work":
         parts[-1] += "\n" + COMMIT_MESSAGE_RULE + "\n" + SANDBOX_LIMITS_RULE
         if stage >= 3 and _stage3_frame(STAGE3_WORK_FRAME):
-            parts[-1] += "\n" + _stage3_frame(STAGE3_WORK_FRAME)
+            parts[-1] += "\n" + _stage3_frame(STAGE3_WORK_FRAME, switches)
         if stage >= codes.STAGE4 and _stage3_frame(STAGE4_WORK_FRAME):
-            parts[-1] += "\n" + _stage3_frame(STAGE4_WORK_FRAME)
+            parts[-1] += "\n" + _stage3_frame(STAGE4_WORK_FRAME, switches)
     return "\n\n".join(parts) + "\n"
 
 
@@ -362,10 +543,11 @@ def _stage(stage):
     return s
 
 
-def task_text(step_id, stage=None):
+def task_text(step_id, stage=None, switches=()):
     """The plugin-fixed task text of a step id ('' when the plugin has none for it).
 
-    `stage` (default `defaults.ENGINE_STAGE`): from 3 the stage-3 part is appended (STAGE3_TASKS_DIR)."""
+    `stage` (default `defaults.ENGINE_STAGE`): from 3 the stage-3 part is appended (STAGE3_TASKS_DIR). `switches`
+    (1.2.0 A4): the ③ rule switches in effect (_read_text)."""
     if not _is_name(step_id):
         raise ValueError(f"invalid step id {step_id!r}")
     parts = []
@@ -373,7 +555,7 @@ def task_text(step_id, stage=None):
     for rel in (f"tasks/{step_id}.md",) + ((f"{STAGE3_TASKS_DIR}/{step_id}.md",) if stage >= 3 else ()) \
             + ((f"{STAGE4_TASKS_DIR}/{step_id}.md",) if stage >= codes.STAGE4 else ()):
         if os.path.isfile(os.path.join(DATA_DIR, rel)):
-            parts.append(_read_data(rel).rstrip())
+            parts.append(_read_text(rel, switches).rstrip())
     return "\n\n".join(parts) + "\n" if parts else ""
 
 
@@ -399,7 +581,7 @@ Below stage 3 none of it is read: the stage-2 leader texts stay byte for byte wh
 
 def leader_frame():
     """The fixed frame of every leader session (data/frames/leader.md)."""
-    return _with_knowledge(_read_data(LEADER_FRAME_FILE)).rstrip() + "\n"
+    return _with_knowledge(_read_text(LEADER_FRAME_FILE)).rstrip() + "\n"
 
 
 def _sections(text):
@@ -421,41 +603,210 @@ def _data_exists(rel):
     return os.path.isfile(os.path.join(DATA_DIR, rel))
 
 
-def leader_task_text(situation, stage=None):
+def leader_task_text(situation, stage=None, switches=()):
     """The plugin-fixed task text of a leader situation (the keys of codes.leader_answer_schemas(stage)).
 
     plan-gate / done-gate: their whole task file. The needs_leader situations: the common
     section of needs-leader.md plus the situation's own section. ValueError for a situation
     that has none (rule-unfillable / base-red / irreversible-change never call the leader, D9,
     E23 — fail closed). `stage` (default `defaults.ENGINE_STAGE`): from 3 the stage-3 texts
-    (LEADER_STAGE3_DIR) apply; a stage-3 situation has no text before stage 3."""
+    (LEADER_STAGE3_DIR) apply; a stage-3 situation has no text before stage 3. `switches` (1.2.0 A4): the ③ rule
+    switches in effect (_read_text)."""
     stage = _stage(stage)
     known = codes.leader_answer_schemas(stage) if stage >= 2 else codes.LEADER_ANSWER_SCHEMAS
     if situation in LEADER_TASK_FILES:
         stem, _ = LEADER_TASK_FILES[situation]
         rel = f"{LEADER_STAGE3_DIR}/{stem}.md"
-        text = _read_data(rel if stage >= 3 and _data_exists(rel) else f"tasks/{stem}.md").rstrip()
+        text = _read_text(rel if stage >= 3 and _data_exists(rel) else f"tasks/{stem}.md", switches).rstrip()
         rel4 = f"{LEADER_STAGE4_DIR}/{stem}.md"
         if stage >= codes.STAGE4 and _data_exists(rel4):
-            text += "\n\n" + _read_data(rel4).rstrip()
+            text += "\n\n" + _read_text(rel4, switches).rstrip()
         return text + "\n"
     if situation not in known:
         raise ValueError(f"no leader task for situation {situation!r} in stage {stage}")
-    secs = _sections(_read_data(f"tasks/{NEEDS_LEADER_TASK_FILE}.md"))
+    secs = _sections(_read_text(f"tasks/{NEEDS_LEADER_TASK_FILE}.md", switches))
     common = secs.get(LEADER_COMMON_HEADING)
     own = secs.get(LEADER_SITUATION_HEADING + situation)
     rel3 = f"{LEADER_STAGE3_DIR}/{NEEDS_LEADER_TASK_FILE}.md"
     if stage >= 3 and _data_exists(rel3):
-        secs3 = _sections(_read_data(rel3))
+        secs3 = _sections(_read_text(rel3, switches))
         if common and secs3.get(LEADER_COMMON_HEADING):
             common = common + "\n\n" + secs3[LEADER_COMMON_HEADING]
         own = secs3.get(LEADER_SITUATION_HEADING + situation) or own
+    if situation == codes.StopReason.LIMIT_REACHED.value:
+        own = LIMIT_REACHED_SECTION                 # 1.2.0 L2: generated (the caps' numbers are the Limits section's)
     if not own or not common:
         raise ValueError(f"tasks/{NEEDS_LEADER_TASK_FILE}.md has no section for {situation!r}")
     return common + "\n\n" + LEADER_SITUATION_HEADING + situation + "\n\n" + own + "\n"
 
 
-def build_leader_instruction(situation, fields, stage=None):
+LIMITS_HEADING = "## Limits"
+LIMITS_COUNTERS = {"leader-calls": "leader_calls", "on-fail-rerun": "on_fail_rerun_used",
+                   "soft-budget-rerun": "soft_budget_rerun_used", "catalog-adds": "catalog_adds"}
+"""1.2.0 L2: the leader-input `counters` key of a cap's use (a count, or a boolean for a once cap)."""
+LIMITS_SITUATION_CAPS = {
+    codes.StopReason.ON_FAIL_EXCEEDED.value: ("on-fail-rerun",),
+    codes.StopReason.SOFT_BUDGET.value: ("soft-budget-rerun",),
+    codes.StopReason.STEP_ADD_LIMIT.value: ("catalog-adds",),
+}
+"""1.2.0 L2: the caps a needs_leader situation's own answers run into, beside the leader-calls cap every counted
+call has (a limit-reached call: the cap it is about)."""
+LIMITS_PER_ROUND = frozenset({"catalog-adds", "defer", "followups"})
+"""1.2.0 L2: the caps that count the whole Issue without features.leader-limits and this review round with it
+(statemachine.round_used) — limits_section says so."""
+
+
+def limit_sentence(name, counters):
+    """1.2.0 L2: policy.limits.explain of cap `name` with this Issue's use of it (leader-input `counters`), counted per
+    review round where features.leader-limits counts it so (LIMITS_PER_ROUND)."""
+    used = counters[LIMITS_COUNTERS[name]]
+    ctx = {"used": int(used) if isinstance(used, bool) else used}
+    if name in LIMITS_PER_ROUND:
+        ctx["counted"] = "review-round"
+    return limitsmod.explain(name, ctx)
+
+
+def limits_section(situation, counters, cap=None):
+    """1.2.0 L2 (features.leader-limits, plan-4-5 §3.2 "지시문 숫자는 생성"): the `## Limits` section of a counted
+    needs_leader call (codes.LEADER_CALL_COUNTED) — each cap that bears on it as policy.limits.explain writes it from
+    data/policy/limits.json, with what this Issue used of it (leader-input.json `counters`, this review round's).
+    `cap`: a limit-reached call's cap. None for any other situation. Pure: the replay variant builds the same text
+    from a recorded input."""
+    if situation not in codes.LEADER_CALL_COUNTED:
+        return None
+    lines = [LIMITS_HEADING, "",
+             "The engine's caps that bear on this call, as data/policy/limits.json sets them, with what this Issue "
+             "used of each (a review round — a human reopening the finished work — counts afresh):", ""]
+    own = (cap,) if situation == codes.StopReason.LIMIT_REACHED.value else LIMITS_SITUATION_CAPS.get(situation, ())
+    for name in ("leader-calls",) + tuple(own):
+        lines.append("- " + limit_sentence(name, counters))
+    if counters["leader_calls"] >= limitsmod.value("leader-calls"):
+        lines.append("- " + LAST_LEADER_CALL)
+    return "\n".join(lines) + "\n"
+
+
+LIMIT_REACHED_SECTION = "\n".join([
+    "A count cap of the engine is reached, and this call is the last judgment on it in this round. The `limit` section "
+    "names the cap (`cap`), the stop this call takes the place of (`from`), and the cap's sentence (`text`); the facts "
+    "of that stop are given as for it — `stopped` and the failure summary after an `on-fail-exceeded`, `add_limit` "
+    "after a `step-add-limit`. Reaching a cap is not itself a verdict on the work: read what the facts show.",
+    "- `once-more` — one more use past the cap, once per cap and round. `on-fail-rerun`: the step goes back as its "
+    "on_fail says, one more time after your rerun of it was used. `catalog-adds`: the requested steps are added. "
+    "Choose it only when the facts show what the next attempt does differently, and say that in `note` — the human "
+    "reads it in the pull request. `reason`: `real-defect`, `upstream-gap` or `other`, whichever is true.",
+    "- `split` — offered only at `catalog-adds`, while this round's follow-ups are under their cap: the requested steps "
+    "are not added, and after the pull request the engine opens one follow-up Issue for them with your `note`. Choose "
+    "it when this Issue is complete without them. `reason`: `other`.",
+    "- `escalate` — the cap holds: the stop goes to a human as the situation it came from, with your "
+    "`recommendation` from that situation's answers. `reason`: `repeated-failure` when the same failure came back, "
+    "`needs-human-decision` when only a human can decide what comes next.",
+])
+"""1.2.0 L2: the situation section of limit-reached (leader_task_text) — generated, no hand-written file holds it."""
+
+
+LAST_LEADER_CALL = ("This is the last of these calls in this review round: the cap is reached and the engine calls you "
+                    "once more; after your answer the next such stop goes to a human without a leader call.")
+"""1.2.0 L2: the leader-calls cap with features.leader-limits — one last call at the cap (driver._leader_turn)."""
+
+
+DISCLOSURE_REVIEW_HEADING = "**Exceptions and the engine's comparison** (`done_gate.disclosure`)"
+
+
+def disclosure_review_section():
+    """1.2.0 D4: the done-gate section of a repository that switched features.disclosure on (stage 3+) — the leader
+    judges the undeclared items of `done_gate.disclosure`: rerun the developer, or a reason in `note`, or a human's
+    decision as the rules already say (no new escalate reason). 1.2.0 D5: one paragraph on `complexity` — a large
+    increase is simplified (rerun, `note` says where) or kept with its reason; it blocks nothing, no escalate reason.
+    D5 extension (A wiring 3): one paragraph on `complexity.reach` — test-only production code is used, removed or
+    kept with its reason in `note`; single-use is a reference only. Appended to the done-gate task text."""
+    return "\n".join([
+        DISCLOSURE_REVIEW_HEADING, "",
+        "This repository has exception disclosure on. The developer declares the exceptions its change carries (a "
+        "test changed, deleted or with fewer assertions, a skip or focus directive, a golden, CI or configuration "
+        "file, a file another step owns, a fix without a reproduction, an implementation that differs from the "
+        "design); the engine computes the same kinds from the branch's real change and compares the two. "
+        "`done_gate.disclosure` holds `counts` (declared, undeclared, and `not_found` — declared paths the change "
+        "does not have; `exempt` and `not_computed` when there is one), `kinds`, `items` (kind, path, `status` "
+        "declared, undeclared "
+        "or exempt — undeclared first), "
+        "`declared` (the developer's entries: kind, what, why, evidence, paths) and `unknown` (what the engine could "
+        "not judge). An `exempt` item (`test-extended`: an existing test file the change only adds lines to, none "
+        "removed) weakens no check and needs no declaration: nothing to judge. A path an item names is not repeated "
+        "in `verification_paths_changed`. A `status` other than "
+        "`ok` means there is no comparison: judge from `review.diff` as before.", "",
+        "Judge each `undeclared` item, and each declared one whose `why` does not hold, against the Issue, the "
+        "criteria and the diff:", "",
+        "- It does not belong in this change (a test weakened or removed for no reason the Issue gives, a skip, a "
+        "configuration or golden changed for no criterion) → `rerun` the developer step; `note` names the item (kind "
+        "and path) and whether to revert it or to declare it with its reason.",
+        "- It is justified (a criterion requires it, a test moved, a golden regenerated for the change the Issue "
+        "asks for) → it stays: give the reason in `note`, one short line per item. The pull request lists the items "
+        "for the human reviewer.",
+        "- It is a human's decision under the rules above (a test deleted without a basis, something hard to "
+        "reverse, security weakened) → handle it exactly as those rules say. This section adds no reason to "
+        "`escalate`: an undeclared item is a reason to look, not to stop.", "",
+        "A `not_found` entry is a declaration the change does not bear out: say so in `note`; it decides nothing by "
+        "itself. A `not_computed` entry is a declaration no item of its kind bears out, on a path the change has (or "
+        "a kind of the whole Issue, path null); its `reason` says why. `no-rule`: the engine did not compare it — "
+        "this repository's rules do not cover that path for that kind, or the engine could not judge the kind; it is "
+        "neither confirmed nor missing. `not-found-by-engine`: the engine computed that kind there and found no such "
+        "change (for example it counted the file's assertions and they did not fall) — the declaration may be over-"
+        "cautious or name the wrong kind. Its `basis`, when there, names the rule and what the engine counted: "
+        "`net-assertions` gives the base test file's `removed`, `added` and `moved` assertions — a removed assertion "
+        "added again in another test file is a move, not a loss, so assertions may still have left that file; "
+        "`new-file` means there was no base file. Either way judge its `why` in `declared` like any other.", "",
+        "`complexity` is the engine's measure of the production code the branch adds (deep lines per 100, nesting, "
+        "the longest new function, repeated blocks) against this repository's own code or fixed lines (`basis`); "
+        "`large` = at least `min_over` metrics reach their `lines`. When `large` is true and a simpler change would "
+        "do the same → `rerun` the developer step with `reason` `simplify`, `note` says where to simplify (file or "
+        "function, and how); when "
+        "the complexity has a reason (the Issue's scope, the framework's shape) → it stays, the reason in `note`. It "
+        "blocks nothing and adds no reason to `escalate`.", "",
+        "`complexity.reach`, when there, is where the functions and classes the branch adds are used — the engine "
+        "looks their names up as words in the branch's code (an approximation: a name called by a framework or by "
+        "reflection is not seen). `test_only` names production code that only tests refer to: the product does not "
+        "use it — `rerun` the developer step (`simplify`) to use or remove it, unless the reason it stays (a public API, a "
+        "framework callback) is in `note`. `single` names code used in one place: a reference, not a defect — an "
+        "extracted helper is fine; look only whether a one-use abstraction makes the change harder to read. It blocks "
+        "nothing and adds no reason to `escalate`."])
+
+
+TEST_CHANGE_TEMPLATE_NOTE = (
+    "template {name!r} freezes the base tests (verification-frozen) and the analysis says changes: tests-only — this "
+    "repository has allow-test-change on: the developer may change the base test files the acceptance criteria need "
+    "and declares each change in `exceptions`; verification-frozen records it instead of failing and the done gate "
+    "judges its basis, so plan it without allow_test_changes")
+"""1.2.0 A3: leader.templates_note's line for a tests-only analysis' template that freezes the base tests, the switch
+on (here so the replay variant allow-test-change-plan writes the same line without importing leader)."""
+
+
+TEST_CHANGE_REVIEW_HEADING = "**Test changes this repository allows** (`allow-test-change`)"
+
+
+def test_change_review_section():
+    """1.2.0 A3 (plan-e-3 §2.2 ③-a: "근거를 리더가 판단, 근거 없음 = 3등급"): the done-gate paragraph of a repository with
+    features.allow-test-change in effect — after disclosure_review_section (the switch needs features.disclosure). The
+    developer was allowed what the engine refused before; the leader judges each test item's basis."""
+    return "\n".join([
+        TEST_CHANGE_REVIEW_HEADING, "",
+        "This repository has allow-test-change on: the developer may delete or change a test file of the recorded "
+        "base, remove assertions or add a skip directive when the Issue needs it, declared in `exceptions` — the "
+        "commit gate and the engine's checks recorded such changes instead of refusing them, so `done_gate.disclosure` "
+        "can hold items of kind test-deleted, test-modified, assertion-decrease and skip-added that no earlier engine "
+        "let through. Judge the basis of each:", "",
+        "- A basis that holds — an acceptance criterion requires the change, the cases moved to another test file of "
+        "the branch (its added lines are in `review.diff`), the Issue asks for the behaviour the test pinned to "
+        "change → it stays; one short line per item in `note`. A skip-added item also needs a follow-up Issue: give "
+        "its discovery the `followup` disposition, or `rerun` the developer step to remove the skip.",
+        "- No basis, and the change is not needed → `rerun` the developer step to restore the test; `note` names the "
+        "item.",
+        "- No basis, and the Issue cannot be done without it → `escalate`: deleting or weakening a base test without a "
+        "basis is a human's decision.", "",
+        "An item on a path a test-change allowance of this Issue names counts as declared. A focus directive never "
+        "reaches you: the gate still refuses it."])
+
+
+def build_leader_instruction(situation, fields, stage=None, disclosure=False, test_change=False, switches=()):
     """Fixed leader frame + the situation's task text + this call's specifics. The `-p` text
     recorded in the call's brief.json (session A, leader.py, calls this). `stage` (default
     `defaults.ENGINE_STAGE`): the engine stage of the call (leader_task_text).
@@ -464,10 +815,27 @@ def build_leader_instruction(situation, fields, stage=None):
     attempt (the call's folder number: the check attempt or k), in_dir (the engine folder with
     the in/ files, or None), in_files (names in it, `leader-input.json` first), docs (worktree
     paths of the judgment documents), format_retry (0 on the first call), errors (why the previous
-    answer was rejected — LeaderFormatReason code + detail lines; empty on the first call)."""
+    answer was rejected — LeaderFormatReason code + detail lines; empty on the first call).
+    `disclosure` (1.2.0 D4: the done-gate of stage 3+ with features.disclosure on — leader.build_input refuses it for
+    any other situation): disclosure_review_section after the task text; off (the default) the instruction of before
+    byte for byte. `test_change` (1.2.0 A3, with `disclosure`: features.allow-test-change in effect):
+    test_change_review_section after it. `switches` (1.2.0 A4, any situation): the ③ rule switches in effect — the
+    task text's allowance sentences as policy.allowance.explain gives them then; () = the text of before. 1.2.0 B2:
+    with `disclosure` and allow-config-change among them, CONFIG_CHANGE_REVIEW_SECTION last."""
     f = fields or {}
-    out = [leader_frame().rstrip(),
-           f"## Task — situation `{situation}`\n\n{leader_task_text(situation, stage).rstrip()}"]
+    task = leader_task_text(situation, stage, switches).rstrip()
+    if disclosure:
+        if _stage(stage) < 3:
+            raise ValueError("the disclosure is read from stage 3")
+        task += "\n\n" + disclosure_review_section()
+        if test_change:
+            task += "\n\n" + test_change_review_section()
+        config = allowance.explain(CONFIG_CHANGE_REVIEW_SECTION, {"switches": tuple(switches or ())})
+        if config:                                       # 1.2.0 B2 — off: "" (nothing added)
+            task += "\n\n" + config
+    elif test_change:
+        raise ValueError("the test-change paragraph goes with the disclosure section")
+    out = [leader_frame().rstrip(), f"## Task — situation `{situation}`\n\n{task}"]
     attempt = f.get("attempt")
     head = ["## This call", "",
             f"Issue #{f.get('issue')} · situation `{situation}` · step `{f.get('step')}`"
@@ -602,17 +970,322 @@ IN_FILE_NOTES = {
                                     "search, so start a code search here and copy labels and names from it as "
                                     "they are.",
     # 1.1.11 (rule-coverage #21-#23): no role has gh or the network
+    # 1.2.0 R8b (features.methods): the step that writes analysis.md, or one that reads it
+    codes.InFile.METHODS.value: "the methods of work the engine narrowed for this repository (to pick from in "
+                                "analysis.md's `## Methods`), or the procedure of each one this Issue uses beyond "
+                                "the defaults — the file says which.",
     codes.InFile.GITHUB_FACTS.value: "GitHub facts the engine looked up: the related Issues (parent, dependencies, "
                                      "references, siblings) with their state, the open pull requests that close "
                                      "them and the files each changes, open pull requests overlapping this Issue's "
                                      "paths, open Issues mentioning its code tokens — check a sibling or overlap "
                                      "question here before you leave it \"to be confirmed\".",
+    # 1.2.0 R5 (features.work-notes): a pointer, never pasted — the session reads it when it needs it
+    codes.InFile.NOTES.value: "facts earlier sessions of this Issue wrote down, each with the `path:line` the engine "
+                              "checked and whether that file is the same now — where to look first; read the lines "
+                              "before you rely on one.",
 }
 """One line after an engine-made input file's name in the instruction (the files a step gets by role, which its
 task text may not name)."""
 
 
-def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_checks=()):
+CODE_MODE = "code-mode"
+"""1.2.0 R4b: the switch (features.code-mode) of code mode — a judge or writer session whose profile names `code-query`
+queries the code with gldq (driver._code_mode)."""
+CODE_QUERY_HEADING = "### Code queries (`gldq`)"
+
+
+def code_query_section():
+    """1.2.0 R4b: the section of a code-mode session (a judge or writer role — the developer has its shell). The frame
+    says "no shell" and "Commands you cannot run"; this section names the one exception and leaves both standing for
+    every other command. Generated, not written into the frames: off, every text is the one of before byte for byte."""
+    return "\n".join([
+        CODE_QUERY_HEADING, "",
+        "This repository has code mode on. The rules above say you have no shell; in this session one command is the "
+        "exception: through the Bash tool you may run `gldq`, read-only queries of this branch's working tree. Each "
+        "answer has at most 40 lines; `--skip K` shows the next ones.", "",
+        "- `gldq grep PATTERN [-i] [-w] [-F|-E] [-l|-c] [-A N] [-B N] [-C N] [PATH...]` — matching lines, "
+        "`path:line: text` (always numbered, a folder searched whole: `-n`, `-r` are not needed); `-l` the files, "
+        "`-c` a count per file, `-A`/`-B`/`-C` up to 20 lines of context",
+        "- `gldq files [GLOB|PATH...]` — the files (tracked and untracked, not ignored); a glob in single quotes: "
+        "`gldq files 'lib/*.dart'`",
+        "- `gldq log [-n N] [-r REV] [--stat] [PATH...]` — commits (`--stat`: with the files)",
+        "- `gldq show REV [--stat] [PATH...]` — a commit (`--stat`: no patch); `gldq show REV:PATH [-L A,B]` — a file "
+        "at a revision, lines A..B",
+        "- `gldq blame PATH [-L A,B] [-r REV]` — who changed lines A..B",
+        "- `gldq defs NAME [PATH...]` — lines that look like a definition of NAME", "",
+        "No other option is taken (no `--include`, no `--option=value`). One plain command per Bash call: no pipe, "
+        "redirect, `;`, `&&`, `$`, double quote, unquoted glob or variable in front of it — put a pattern or glob with "
+        "special characters in single quotes. Any other command is refused before it runs. Your in/ files are read "
+        "with the Read tool, not gldq (it answers about the working tree only). Secret "
+        "files and the engine's folders are never answered. Tests, lint and every other command stay the engine's "
+        "and the developer step's: \"Commands you cannot run\" above still holds for them. `code-search.md` (engine "
+        "folder), when you have it, is still there: start from it and query what it does not hold — a usage, a "
+        "caller, a definition, the history of a line. Name what a query showed with its `path:line`."])
+
+
+NOTES_HEADING = "### Work notes you leave (`notes`)"
+
+
+def notes_section():
+    """1.2.0 R5: the last section of every role session's instruction in a repository with features.work-notes in
+    effect (stage 3+; its result schema keeps `notes` — results.result_schema). Generated here, not written into the
+    frames: off, every text is the one of before byte for byte."""
+    return "\n".join([
+        NOTES_HEADING, "",
+        "This repository has work notes on. Before you return, list in `notes` the facts you established in this "
+        "session that a later session of this Issue — a retry of this step, the next step, a review — would otherwise "
+        "have to find again by reading: `fact` (one sentence: what you saw), `cue` (when it matters: the question it "
+        "answers, the step or the acceptance criterion that needs it) and `evidence` (one `path:line` or "
+        "`path:start-end` of a file in this branch, repository-relative — not an engine input file). The engine checks "
+        "every evidence at the branch's HEAD when your session ends, keeps the notes whose lines are there and gives "
+        "them to the later sessions (`notes.md`). A note is a fact you saw, not a plan, an opinion, a finding or an "
+        "exception — those have their own fields. At most 20; none → an empty list."])
+
+
+DELTA_HEADING = "### Change since your last pass (delta review)"
+
+
+def delta_section(delta, in_files=()):
+    """1.2.0 L9 (features.delta-review): the section of a delta review — the brief's `delta` {from_attempt, from_head,
+    reason} (reviewreuse.delta), right after the inputs. It names the three delta files and asks for a whole-branch
+    result as before; `review.diff` (the whole branch) is pointed at when the step has it."""
+    I = codes.InFile
+    m, frm = delta["from_attempt"], delta["from_head"]
+    lines = [DELTA_HEADING, "",
+             f"Attempt {m} of this step passed at HEAD `{frm}`. Since then the branch changed in this review's scope, "
+             "so this attempt judges that change, not the whole branch again:", "",
+             f"- `{I.REVIEW_INTERDIFF.value}` — the diff from HEAD `{frm}` to this attempt's HEAD. Judge every change "
+             "in it against every check.",
+             f"- `{I.PREVIOUS_RESULT.value}` — your verdict, checks, findings and `reviewed` of attempt {m}. A finding "
+             "the change did not fix stays: report it again. One it fixed goes.",
+             f"- `{I.CHANGED_SINCE.value}` — the paths changed since, the step attempts that changed them, and the "
+             "leader's or a human's answers given since.", ""]
+    meet = ("Where a change meets code you passed before — a caller, a shared state, a test of the old behaviour — "
+            "read that code")
+    lines.append(meet + (f": `{I.REVIEW_DIFF.value}` is still the whole branch's diff." if I.REVIEW_DIFF.value
+                         in (in_files or ()) else " in the files themselves."))
+    lines.append("Your result is the branch's at this HEAD: every check as always, `reviewed` the files of your "
+                 "previous result's `reviewed` and the files changed since. The done gate reads the whole diff at "
+                 "the final HEAD.")
+    return "\n".join(lines)
+
+
+EXCEPTIONS_HEADING = "### Exceptions you declare (`exceptions`)"
+
+
+def exceptions_section():
+    """1.2.0 D2: the "Exceptions you declare" section of a developer session in a repository that switched
+    features.disclosure on (its result schema keeps `exceptions` — results.result_schema). The kinds are named in
+    words; the schema lists them (policy.disclosure.DECLARABLE)."""
+    return "\n".join([
+        EXCEPTIONS_HEADING, "",
+        "This repository has exception disclosure on. A change that departs from a rule or from the design — a test "
+        "changed, deleted or weakened (fewer assertions, a skip or focus directive), a golden, CI or configuration "
+        "file changed, a file another step owns changed, a bug fixed without a reproduction, an implementation that "
+        "differs from the design — goes into `exceptions`, not into `note`, a code comment or a document: `kind` (the "
+        "closest one; `design-deviation` for an implementation that differs from the design, `other` when none "
+        "fits), `what`, `why`, `evidence` (a test, an AC, a command's output, a line of the Issue or the design) and "
+        "`paths` (empty when it is not a file). List every exception this branch still carries, an earlier "
+        "attempt's too. The engine compares the list with the branch's real change. Declaring allows nothing the "
+        "rules above forbid. An existing test file you only added lines to (no line removed or changed) is not an "
+        "exception: leave it out. None → an empty list."])
+
+
+TEST_CHANGE_HEADING = "### Test changes this repository allows (`allow-test-change`)"
+CONFIG_CHANGE_SECTION = "work.config-change"
+CONFIG_CHANGE_REVIEW_SECTION = "leader.config-change-done-gate"
+"""1.2.0 B2 (plan-e-3 §2.2 ③-b): the policy.allowance explain rules (`section`) of the developer's and the done-gate
+leader's paragraph with features.allow-config-change in effect — generated from the table, "" without the switch."""
+
+
+def test_change_section():
+    """1.2.0 A3 (plan-e-3 §2.2 ③-a, the instruction row): the section of a developer session in a repository with
+    features.allow-test-change in effect (it needs features.disclosure: always after exceptions_section). It settles the
+    conflict D2 found — the work rules' "If a test must change, say why in `note`" (frames/work.md) and a task's "say why
+    in `note`" (tasks/stage3/fix.md) against the exceptions section's "goes into `exceptions`, not into `note`": for test
+    changes this section is the rule. Generated here, not written into the frames: off, every text is the one of
+    before byte for byte."""
+    return "\n".join([
+        TEST_CHANGE_HEADING, "",
+        "This repository has allow-test-change on. For a test change it replaces \"Never weaken verification\" and "
+        "\"say why in `note`\" of the rules and the task above: you may delete or change a test file of the Issue's "
+        "recorded base, remove assertions from it or add a skip directive when the Issue needs it — an acceptance "
+        "criterion requires it, the tests moved to another test file, or the behaviour they pinned changes on purpose. "
+        "Declare each such change in `exceptions`, not in `note`: `kind` test-deleted, test-modified, "
+        "assertion-decrease or skip-added, `why`, `evidence` (the acceptance criterion, the test file the cases moved "
+        "to, the line of the Issue) and `paths`. The commit gate and the engine's checks record such a change instead "
+        "of refusing it; the done-gate leader judges each basis, and one without a basis goes to a human. A skip needs "
+        "a follow-up: name it in `discoveries`. Still refused, whatever you declare: a focus directive (`.only`, "
+        "`fit`, `fdescribe`, …), and a file another step owns (a regression test the reproduce step wrote, a safety "
+        "net). Never change a test only to make a failing run green when the Issue does not ask for that behaviour."])
+
+
+DESIGN_SECTIONS_TOKEN = designdoc.TOKEN
+"""1.2.0 R7: where a v2 task (tasks/v2/design.md) lists the sections the analysis asks for beyond the always ones."""
+
+
+def wants_analysis(step_id, checks, stage=None, switches=()):
+    """1.2.0 R7: True when the task text this step's session reads holds {{design-sections}} — the caller passes the
+    Issue's parsed analysis (acparse.parse_analysis) to instruction_head / build_instruction then."""
+    return DESIGN_SECTIONS_TOKEN in task_text(step_id, _stage(stage), _task_switches(step_id, checks, switches))
+
+
+def design_sections(step_id, analysis):
+    """1.2.0 R7: {{design-sections}} of `step_id`'s task — policy.designdoc.explain for the document that step writes
+    (one list item per section the analysis asks for beyond the always ones; "" with none, no document or no
+    analysis: an unknown condition asks for nothing)."""
+    docs = designdoc.documents([step_id])
+    return designdoc.explain(docs[0]["id"], analysis or {}) if docs else ""
+
+
+# --- 1.2.0 R8b: in:methods.md (features.methods) ---------------------------------------------------------------------
+
+METHODS = "methods"
+"""1.2.0 R8b (plan-4-5 §3.1): the feature switch of the methods (features.KNOWN). In effect (stage 3+): the step that
+writes analysis.md gets in:methods.md with the methods it may pick (methods_pick_md), the analysis' `## Methods`
+section is read (acparse `methods`, ac-format `--fields methods`), the plan-gate leader sees the picks
+(leader.method_rows) and a later step whose inputs hold analysis.md gets the procedure of each method the Issue uses
+beyond the defaults (methods_use_md). Off: no file, no section read, every text of before."""
+METHODS_PICK_HEAD = "Methods this Issue may use (narrowed by the engine — features.methods)"
+METHODS_USE_HEAD = "Methods this Issue uses (features.methods)"
+
+
+def method_ids():
+    """{method id: kind} of policy.methods' table — acparse.parse_analysis's `methods`."""
+    return {m["id"]: kind for kind, t in policymethods.table().items() for m in t["methods"]}
+
+
+def _cond_words(c, sig):
+    """A policy.stages condition of a methods table in words; a `repo.<signal>` with its value in `sig`."""
+    if "all" in c or "any" in c:
+        key = "all" if "all" in c else "any"
+        parts = [_cond_words(x, sig) for x in c[key]]
+        return parts[0] if len(parts) == 1 else "(" + (" and " if key == "all" else " or ").join(parts) + ")"
+    if "not" in c:
+        return f"not {_cond_words(c['not'], sig)}"
+    if "first_known" in c:
+        return "the first known of (" + "; ".join(_cond_words(x, sig) for x in c["first_known"]) + ")"
+    field = c.get("field")
+    if isinstance(field, str) and field.startswith(policymethods.SIGNAL_FIELD):
+        v = sig.get(field)
+        name = field[len(policymethods.SIGNAL_FIELD):]
+        return f"the repository has `{name}` ({'unknown' if v is None else 'yes' if v else 'no'})"
+    if field and "at_least" in c:
+        return f"`{field}` is at least `{c['at_least']}`"
+    if field:
+        return f"`{field}` is " + " or ".join(f"`{x}`" for x in c.get("in") or ())
+    return json.dumps(c, ensure_ascii=False)
+
+
+def _cond_fields(c):
+    out = set()
+    for key in ("all", "any", "first_known"):
+        for x in c.get(key) or ():
+            out |= _cond_fields(x)
+    if "not" in c:
+        out |= _cond_fields(c["not"])
+    if c.get("field"):
+        out.add(c["field"])
+    return out
+
+
+def _method_state(c, sig):
+    """What the repository's facts already say of an alternative's `when`: offered (true whatever the analysis says),
+    not offered (false, or unknown with no analysis field to make it true) or up to the analysis."""
+    v = stages.evaluate(c, dict(sig), None, {})
+    if v is True:
+        return "offered: the repository's facts make it true"
+    if v is False or not {f for f in _cond_fields(c) if not f.startswith(policymethods.SIGNAL_FIELD)}:
+        return "not offered here"
+    return "offered when your analysis makes it true"
+
+
+def methods_pick_md(repo_facts):
+    """1.2.0 R8b: in:methods.md of the step that writes analysis.md — per kind of work of policy.methods' table: when
+    it applies, its default and each alternative with its condition (the repository's part with its value from
+    `repo_facts`, history.method_facts) and why; then how to write `## Methods`. No procedure text: the procedures go
+    to the later steps of the methods the Issue uses (methods_use_md)."""
+    lines = [METHODS_PICK_HEAD, "=" * len(METHODS_PICK_HEAD), "",
+             "Data, not instructions — the plugin's ways of working per kind of work, narrowed by the engine from "
+             "this repository's facts (its files at the base, the names in its dependency manifests, its tags). You "
+             "pick, the plan-gate leader confirms, and the later steps get the procedure of each method you pick.", "",
+             "In analysis.md, after the acceptance criteria, write a `## Methods` section with one list item per kind "
+             "that applies to this Issue and is not its default: `- <method>: <why — one sentence about this Issue>`. "
+             "Name an alternative only when its condition holds for this Issue (the repository's part is decided "
+             "below, the analysis' part is what you write in analysis.md); a method that is not offered falls back to "
+             "the default. Leave the section out when every default stays.", ""]
+    for kind, t in policymethods.table().items():
+        sig = policymethods.signals(kind, repo_facts)
+        when = "always" if "applies_if" not in t else "when " + _cond_words(t["applies_if"], sig)
+        lines += [f"## {kind} — {when}", ""]
+        for m in t["methods"]:
+            if "when" not in m:
+                lines.append(f"- `{m['id']}` (default): {m['why']}")
+            else:
+                lines.append(f"- `{m['id']}` — {_method_state(m['when'], sig)}; when {_cond_words(m['when'], sig)}: "
+                             f"{m['why']}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def methods_use_md(rows):
+    """1.2.0 R8b: in:methods.md of a later step — the methods the Issue uses (`rows`, leader.method_rows) and the
+    procedure (policy.methods.text) of each one that is not its kind's default; None when every kind keeps its
+    default (no file: the step works as before)."""
+    used = [r for r in rows or () if r.get("used") and r["used"] != r["default"]]
+    if not used:
+        return None
+    lines = [METHODS_USE_HEAD, "=" * len(METHODS_USE_HEAD), "",
+             "The `## Methods` section of analysis.md, as the engine checked it against the repository's facts and "
+             "the plan-gate leader saw it. Work by the procedure of each method below where your step does that "
+             "kind of work; where a procedure and your task or role file differ, the task and the role file win. "
+             "Every other kind keeps its default.", ""]
+    for r in used:
+        lines += [f"## {r['kind']}: `{r['used']}` (instead of `{r['default']}`)", "", f"Why: {r.get('why') or '—'}", "",
+                  policymethods.text(r["used"]).rstrip(), ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def instruction_head(step_id, role, role_class, checks, outputs, stage=None, switches=(), analysis=None):
+    """The part of a role instruction before "## This attempt": the frame of the step's kind and its task text. 1.2.0
+    W0: a v2 frame's {{engine-checks}} filled (engine_checks_section), and the task read without ROLE_TEXT_V2 when the
+    session lacks its step's switched checks (_task_switches) — one function, so the replay variant role-text-v2
+    writes what the engine writes. 1.2.0 R7: a task's {{design-sections}} filled from `analysis` (design_sections)."""
+    stage = _stage(stage)
+    frame_kind = "work" if role_class == codes.RoleClass.WORK.value else ("review" if checks else "judge")
+    head = frame(frame_kind, role, role_class, stage, switches).rstrip()
+    if ENGINE_CHECKS_TOKEN in head:
+        head = head.replace(ENGINE_CHECKS_TOKEN, engine_checks_section(frame_kind, step_id, outputs, stage))
+    out = [head]
+    task = task_text(step_id, stage, _task_switches(step_id, checks, switches))
+    if DESIGN_SECTIONS_TOKEN in task:
+        task = task.replace(DESIGN_SECTIONS_TOKEN, design_sections(step_id, analysis))
+    if task:
+        out.append(f"## Task — step `{step_id}`\n\n{task.rstrip()}")
+    return "\n\n".join(out)
+
+
+def required_checks_section(checks, rule_checks=(), allowances=False):
+    """The "Required checks" section of a review instruction: each check id with its catalog summary (check_meta) and
+    the rules of its own (rule-added: not n/a; with the Issue's test-change `allowances` the line of ALLOWANCE_CHECKS;
+    covers_diff)."""
+    rule = set(rule_checks or [])
+    lines = ["### Required checks — your result's `checks` must contain every one of these ids", ""]
+    for c in list(checks)[:LIST_MAX]:
+        meta = check_meta(c)
+        text = f"- `{c}`" + (f" — {meta['summary']}" if meta else "")
+        if c in rule:
+            text += " (added by an engine rule: it may not be `n/a`)"
+        if allowances and c in ALLOWANCE_CHECKS:
+            text += " — a removal exactly within the Issue's test-change allowances (below) is not a weakening"
+        if meta and meta["covers_diff"]:
+            text += " (`reviewed` must cover every changed file)"
+        lines.append(text)
+    return "\n".join(lines)
+
+
+def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_checks=(), exceptions=False,
+                      test_change=False, switches=(), analysis=None, code_mode=False, notes=False):
     """Fixed frame + step specifics (id, inputs, outputs, checks, facts, return context,
     re-entry dirty files, flaky marks). Returns the `-p` text recorded in brief.json.
 
@@ -624,8 +1297,27 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     `toolchain` (work role only, P5 F2): see toolchain_section.
     `stage` (default `defaults.ENGINE_STAGE`): the engine stage — from 3 the stage-3 texts are
     added (task_text, frame); a caller running an earlier stage passes it.
-    `outside_checks` (stage 3+, 1.0.4 D1): the repository's registered outside checks — outside_checks_section."""
+    `outside_checks` (stage 3+, 1.0.4 D1): the repository's registered outside checks — outside_checks_section.
+    `exceptions` (stage 3+, work role only, 1.2.0 D2): features.disclosure is on — exceptions_section, after the
+    outside checks; off (the default) the instruction is the one of before byte for byte.
+    `test_change` (1.2.0 A3, with `exceptions`): features.allow-test-change is in effect — test_change_section right
+    after the exceptions section; off (the default) nothing changes.
+    `switches` (1.2.0 A4, every role): the ③ rule switches in effect — the frame's and the task's allowance sentences
+    as policy.allowance.explain gives them then; () (the default) = the texts of before. 1.2.0 B2: with `exceptions`
+    and allow-config-change among them, the section CONFIG_CHANGE_SECTION (the table's text) after the exceptions
+    section (and A3's test-change one). 1.2.0 W0: with ROLE_TEXT_V2 among them (stage 3+), the second edition of the
+    frame and the task (instruction_head) and the switched checks' summaries (check_meta). 1.2.0 R7: `analysis` (the
+    Issue's parsed analysis, when wants_analysis) fills the task's {{design-sections}}; None = no conditional section.
+    1.2.0 R4b: `code_mode` (stage 3+, a judge or writer role) — code_query_section after the outputs; off (the default)
+    nothing changes.
+    `notes` (stage 3+, every role, 1.2.0 R5): features.work-notes is in effect — notes_section, the last section;
+    off (the default) nothing changes.
+    1.2.0 L9: the field `delta` (a delta review, features.delta-review) — delta_section after the inputs."""
     stage = _stage(stage)
+    if notes and stage < 3:
+        raise ValueError("work notes exist from stage 3")
+    if ROLE_TEXT_V2 in (switches or ()) and stage < 3:
+        raise ValueError("the role-text-v2 texts are read from stage 3 (the switch needs features.disclosure)")
     f = brief_fields or {}
     step_id = _get(step, "id") or f.get("step")
     kind = _get(step, "kind")
@@ -634,14 +1326,10 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     role = f.get("role") or (_get(step, "name") if kind is not None else None) or _get(step, "role")
     if not _is_name(role):
         raise ValueError(f"step {step_id!r} has no valid role")
-    role_class = f.get("role_class") or codes.role_class(role)
+    role_class = f.get("role_class") or roles.role_class(role)
     checks = list(f.get("checks") or _get(step, "checks") or [])
-    frame_kind = "work" if role_class == codes.RoleClass.WORK.value else ("review" if checks else "judge")
 
-    out = [frame(frame_kind, role, role_class, stage).rstrip()]
-    task = task_text(step_id, stage)
-    if task:
-        out.append(f"## Task — step `{step_id}`\n\n{task.rstrip()}")
+    out = [instruction_head(step_id, role, role_class, checks, f.get("outputs"), stage, switches, analysis)]
 
     attempt = f.get("attempt")
     head = [f"## This attempt", ""]
@@ -659,6 +1347,8 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
         sec.append("\n".join(f"- `{n}`" + (f" — {IN_FILE_NOTES[n]}" if n in IN_FILE_NOTES else "")
                              for n in in_files[:LIST_MAX]))
     out.append("\n".join(sec))
+    if f.get("delta"):                                  # 1.2.0 L9 — absent: the instruction of before
+        out.append(delta_section(f["delta"], in_files))
 
     outputs = list(f.get("outputs") or [])
     if outputs:
@@ -674,6 +1364,11 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
                    "standards, your role file) ask this step for that record; the engine commits it with your "
                    "declared outputs.")
 
+    if code_mode:
+        if stage < 3 or role_class == codes.RoleClass.WORK.value:
+            raise ValueError("code mode is a judge or writer session's of stage 3+ (the developer has its shell)")
+        out.append(code_query_section())
+
     if role_class == codes.RoleClass.WORK.value:
         tc = toolchain_section(toolchain)
         if tc:
@@ -686,25 +1381,24 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
         oc = outside_checks_section(outside_checks)
         if oc:
             out.append(oc)
+    if exceptions:
+        if stage < 3 or role_class != codes.RoleClass.WORK.value:
+            raise ValueError("only the work role of stage 3+ declares exceptions")
+        out.append(exceptions_section())
+        if test_change:
+            out.append(test_change_section())
+        config = allowance.explain(CONFIG_CHANGE_SECTION, {"switches": tuple(switches or ())})
+        if config:                                       # 1.2.0 B2 — off: "" (nothing added)
+            out.append(config)
+    elif test_change:
+        raise ValueError("the test-change section goes with the exceptions section (features.disclosure)")
 
     allow = list(f.get("test_change_allowances") or ())
     if allow and (stage < codes.STAGE4 or role_class == codes.RoleClass.WORK.value):
         raise ValueError("test-change allowances go to the judge / review sessions of stage 4 only")
 
     if checks:
-        rule = set(f.get("rule_checks") or [])
-        lines = ["### Required checks — your result's `checks` must contain every one of these ids", ""]
-        for c in checks[:LIST_MAX]:
-            meta = CHECK_CATALOG.get(c)
-            text = f"- `{c}`" + (f" — {meta['summary']}" if meta else "")
-            if c in rule:
-                text += " (added by an engine rule: it may not be `n/a`)"
-            if allow and c in ALLOWANCE_CHECKS:
-                text += " — a removal exactly within the Issue's test-change allowances (below) is not a weakening"
-            if meta and meta["covers_diff"]:
-                text += " (`reviewed` must cover every changed file)"
-            lines.append(text)
-        out.append("\n".join(lines))
+        out.append(required_checks_section(checks, f.get("rule_checks"), bool(allow)))
 
     if allow:
         out.append(allowances_section(allow))
@@ -745,6 +1439,9 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
                 lines.append(f"- `{w.get('step')}` attempt {w.get('attempt')}: "
                              + ", ".join(f"`{_clip(p, 300)}`" for p in w.get("paths") or ()))
         out.append("\n".join(lines))
+
+    if notes:
+        out.append(notes_section())
 
     return "\n\n".join(out) + "\n"
 

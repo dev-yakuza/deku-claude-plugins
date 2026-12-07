@@ -49,6 +49,9 @@ U8 decisions (fail-closed; see the P3-A report):
     resets everything after it). No owner → the step's on_fail.
   * Stage 3 (review-q0 D2, K2): with `owned` (owned_files) a work step owns the files its
     attempts really changed, for the ownership check and for I3; its globs only bound them.
+  * 1.2.0 C1: who owns a path is policy.ownership's answer — owner_step (`owner`), owned_files'
+    steps (`file_owned`), the ownership check's candidates (`claimants`) and the judge write scope
+    (`may_write`). What stays here is the git side: the trees, the blobs, the human ranges.
   * A run: control files first (C7), then the runner's outcome as is (P3-Z decision 1:
     base red → stop base-red, I8 · dirty tree / moved HEAD → run-dirty-tree · timeout →
     run-timeout · rc ≠ 0 → run-nonzero); no exit code and no timeout → infra op-failed.
@@ -63,6 +66,7 @@ import re
 import stat
 
 from . import codes, defaults, facts as F, gitops, globs, instructions, schema, statemachine, store
+from .policy import disclosure, ownership
 
 Outcome = statemachine.Outcome
 _NAME_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
@@ -71,24 +75,51 @@ _LINK_MODE = "120000"
 
 # --- result JSON ----------------------------------------------------------------------
 
-def result_schema(result_kind, stage=2, catalog_steps=(), outside_checks=()):
+EXCEPTIONS_PROPERTY = "exceptions"
+NOTES_PROPERTY = "notes"                 # 1.2.0 R5 (worknotes.PROPERTY)
+
+
+def result_schema(result_kind, stage=2, catalog_steps=(), outside_checks=(), exceptions=False, notes=False):
     """The `--json-schema` value of a role session (render.RenderInput.json_schema).
 
     Stages 1–2: the schema name. From stage 3 (E16): the enum template filled with
     `catalog_steps` (catalog.requestable_ids) — a name outside the catalog or a command string
     cannot be a valid request. No catalog step at all → the `requests` property is left out
     (schema.fill_enums; the engine reads a missing array as []). 1.0.4 (D1): `outside_checks` = the registered
-    outside check names (repoconfig.outside_checks) — none → the result has no `outside_checks` property."""
+    outside check names (repoconfig.outside_checks) — none → the result has no `outside_checks` property.
+    1.2.0 D2: `exceptions` = the repository switched features.disclosure on — a work result keeps its optional
+    `exceptions` property (policy.disclosure.DECLARABLE kinds); off (the default), the property is removed and the
+    schema is the one of before byte for byte. Only a work result of stage 3+ has it (ValueError otherwise).
+    1.2.0 B2: `exceptions` may also be the ③ rule switches in effect (a non-empty tuple of names — the driver's
+    _rule_switches): a kind of policy.disclosure.SWITCH_DECLARABLE stays in the kind enum only when its switch is one
+    of them; True (or a tuple without it) leaves it out — the schema of before.
+    1.2.0 R5: `notes` = features.work-notes is in effect — every result of stage 3+ keeps its optional `notes` property
+    (worknotes); off (the default), the property is removed (ValueError before stage 3)."""
     if result_kind not in codes.ResultKind.values():
         raise ValueError(f"bad result kind {result_kind!r}")
-    name = codes.result_schemas(stage)[str(getattr(result_kind, "value", result_kind))]
+    kind = str(getattr(result_kind, "value", result_kind))
+    if exceptions and (stage < 3 or kind != codes.ResultKind.WORK.value):
+        raise ValueError("only a work result of stage 3+ declares exceptions")
+    if notes and stage < 3:
+        raise ValueError("work notes exist from stage 3")
+    name = codes.result_schemas(stage)[kind]
     if stage < 3:
         return name
-    return schema.fill_enums(schema.load_schema(name), {"{catalog_steps}": list(catalog_steps),
-                                                        "{outside_checks}": list(outside_checks)})
+    out = schema.fill_enums(schema.load_schema(name), {"{catalog_steps}": list(catalog_steps),
+                                                       "{outside_checks}": list(outside_checks)})
+    if not notes:
+        out["properties"].pop(NOTES_PROPERTY, None)
+    if not exceptions:
+        out["properties"].pop(EXCEPTIONS_PROPERTY, None)
+    elif EXCEPTIONS_PROPERTY in out["properties"]:
+        on = set(exceptions) if isinstance(exceptions, (tuple, list, frozenset, set)) else set()
+        drop = {k for sw, kinds in disclosure.SWITCH_DECLARABLE.items() if sw not in on for k in kinds}
+        enum = out["properties"][EXCEPTIONS_PROPERTY]["items"]["properties"]["kind"]["enum"]
+        enum[:] = [k for k in enum if k not in drop]
+    return out
 
 
-def validate_result(result, result_kind, stage=2, catalog_steps=(), outside_checks=()):
+def validate_result(result, result_kind, stage=2, catalog_steps=(), outside_checks=(), exceptions=False, notes=False):
     """List of schema errors of a role result against the result schema of the stage.
 
     A lone surrogate is refused first, at every stage (review-q0 D9): such a string cannot be
@@ -100,7 +131,7 @@ def validate_result(result, result_kind, stage=2, catalog_steps=(), outside_chec
     errs = schema.surrogate_errors(result)
     if errs:
         return errs
-    sch = result_schema(result_kind, stage, catalog_steps, outside_checks)
+    sch = result_schema(result_kind, stage, catalog_steps, outside_checks, exceptions, notes=notes)
     errs = list(schema.errors(result, schema.load_schema(sch) if isinstance(sch, str) else sch))
     if errs:
         return errs
@@ -117,6 +148,33 @@ def _request_errors(result):
         s = r.get("step")
         if not isinstance(s, str) or len(s) > 64 or not _NAME_RE.match(s):
             out.append(f"requests[{i}].step {s!r} is not a step name (never a command string)")
+    return out
+
+
+EXCEPTIONS_MAX = 50
+EXCEPTION_TEXT_MAX = 1000
+EXCEPTION_PATHS_MAX = 50
+EXCEPTION_PATH_MAX = 500
+
+
+def exceptions(result):
+    """1.2.0 D2: what a work result declared in `exceptions` (features.disclosure on) — [{kind, what, why, evidence,
+    paths}], at most EXCEPTIONS_MAX, texts clipped to EXCEPTION_TEXT_MAX, paths to EXCEPTION_PATHS_MAX. Read for the
+    record (disclosure.report `declared`), never judged: an entry the schema refuses (a kind outside
+    policy.disclosure.DECLARABLE, a field that is not a string …) is skipped — the schema check already failed such a
+    result (output-format). [] when the result has none or is not an object."""
+    raw = result.get("exceptions") if isinstance(result, dict) else None
+    out = []
+    for e in raw if isinstance(raw, list) else ():
+        if not (isinstance(e, dict) and e.get("kind") in disclosure.DECLARABLE
+                and all(isinstance(e.get(k), str) for k in ("what", "why", "evidence"))
+                and isinstance(e.get("paths"), list) and all(isinstance(p, str) for p in e["paths"])):
+            continue
+        out.append({"kind": e["kind"], "what": e["what"][:EXCEPTION_TEXT_MAX], "why": e["why"][:EXCEPTION_TEXT_MAX],
+                    "evidence": e["evidence"][:EXCEPTION_TEXT_MAX],
+                    "paths": [p[:EXCEPTION_PATH_MAX] for p in e["paths"][:EXCEPTION_PATHS_MAX] if p]})
+        if len(out) == EXCEPTIONS_MAX:
+            break
     return out
 
 
@@ -263,27 +321,23 @@ def owner_facts(paths, state):
 
 def owned_files(paths, procedure):
     """Stage 3 (review-q0 D2, K2): {work step id: {path: blob after its last attempt, None = gone}}
-    of every work-role step with outputs — the files it REALLY owns (facts.step_files `owned`),
-    not everything its globs match. Pass it as `owned=` to add_boundary_facts and judge_role;
-    facts.FactMissing when an attempt was recorded without `attempt_files`."""
+    of every work-role step with outputs (policy.ownership.file_owned) — the files it REALLY owns
+    (facts.step_files `owned`), not everything its globs match. Pass it as `owned=` to
+    add_boundary_facts and judge_role; facts.FactMissing when an attempt was recorded without
+    `attempt_files`."""
     out = {}
-    for p in procedure.steps:
-        if p.role_class == codes.RoleClass.WORK.value and p.outputs:
-            sf = F.step_files(paths, p.id, p.outputs)
-            out[p.id] = {x: sf["net"][x][1] for x in sf["owned"]}
+    for sid in ownership.file_owned({"procedure": procedure}):
+        p = procedure.step(sid)
+        sf = F.step_files(paths, p.id, p.outputs)
+        out[p.id] = {x: sf["net"][x][1] for x in sf["owned"]}
     return out
 
 
 def owner_step(procedure, path, owned=None):
-    """The step id that owns `path` (I3), or None. With `owned` (owned_files) a work step owns only
-    its own files; every other step — and every step without `owned` — owns by its globs."""
-    for p in procedure.steps:
-        if owned is not None and p.id in owned:
-            if path in owned[p.id]:
-                return p.id
-        elif p.outputs and globs.match_any(p.outputs, path) is not None:
-            return p.id
-    return None
+    """The step id that owns `path` (I3), or None — policy.ownership.owner. With `owned`
+    (owned_files) a work step owns only its own files; every other step — and every step without
+    `owned` — owns by its globs."""
+    return ownership.owner(path, {"procedure": procedure, "owned": owned})
 
 
 def check_ownership(ctx, procedure, state, step, owner_facts=None, head_sha=None, owned=None):
@@ -293,7 +347,10 @@ def check_ownership(ctx, procedure, state, step, owner_facts=None, head_sha=None
     of a file a person changed from it is what the person left (facts.HumanBlobs).
     `owner_facts` = {step id: facts of its latest done attempt} (results.owner_facts);
     `head_sha` defaults to the worktree HEAD. Paths are matched case-folded. `owned`
-    (owned_files, stage 3): the steps in it own exactly those files, at exactly those blobs."""
+    (owned_files, stage 3): the steps in it own exactly those files, at exactly those blobs. 1.2.0 C1: a step that is
+    no work role also takes, for a path, the blob another step's latest done attempt kept and disclosed (facts
+    `ownership.disclosed`, allow-foreign-file) — the developer's disclosed change of another step's file is not charged
+    to the reviews and the QA after it; a work step is always charged (it discloses the item again)."""
     return _git_fact("ownership", _ownership, ctx, procedure, state, step, owner_facts or {}, head_sha, owned)
 
 
@@ -307,40 +364,49 @@ def _ownership(ctx, procedure, state, step, owner_facts, head_sha, owned=None):
     universe = set(base) | set(head) | set(disk)
     ranges = F.human_ranges(state)
     human = F.HumanBlobs(ctx, ranges) if ranges else None     # 1.0.4 P2: a person's push moves the reference
-    foreign = {}
+    recorded = {}                    # {step id: {path: the blob it left}} — its own files (D2), else its last outputs
     for other in procedure.steps:
-        if other.id == cur.id or not other.outputs:
-            continue
-        recorded = {}
         if owned is not None and other.id in owned:
-            recorded = dict(owned[other.id])         # its own files only (D2); None = must stay gone
-            cands = set(recorded)
+            recorded[other.id] = dict(owned[other.id])           # None = must stay gone
         else:
-            for o in (owner_facts.get(other.id) or {}).get("outputs") or []:
-                if o.get("exists") and o.get("blob"):
-                    recorded[o["path"]] = o["blob"]
-            cands = {p for p in universe if globs.match_any(other.outputs, p, fold=True)}
-            cands |= {p for p in recorded}
-        for p in sorted(cands):
-            if cur.outputs and globs.match_any(cur.outputs, p, fold=True):
-                continue
-            if p in recorded:
-                want = recorded[p]
-            else:
-                b = base.get(p)
-                want = b[1] if b else None
+            recorded[other.id] = {o["path"]: o["blob"] for o in (owner_facts.get(other.id) or {}).get("outputs") or []
+                                  if o.get("exists") and o.get("blob")}
+    pctx = {"procedure": procedure, "owned": owned, "recorded": {k: set(v) for k, v in recorded.items()}}
+    kept = {}                        # 1.2.0 C1: {path: blobs a done work attempt kept and disclosed} — not for a work step
+    if cur.role_class != codes.RoleClass.WORK.value:
+        for sid, fx in owner_facts.items():
+            if sid != cur.id:
+                for k in ((fx.get("ownership") or {}).get("disclosed") or ()):
+                    kept.setdefault(k["path"], set()).add(k["blob"])
+    foreign = {}
+    for p in sorted(universe.union(*recorded.values())):
+        for oid in ownership.claimants(cur, p, pctx):      # 1.2.0 C1: the candidates are policy.ownership's
+            if p not in universe and p not in recorded[oid]:
+                continue                                   # a glob claims only the paths git or the disk has
+            want = recorded[oid][p] if p in recorded[oid] else (base[p][1] if p in base else None)
             if human is not None:
                 want = human.after(p, want)
             h = head.get(p)
             d = _disk_entry(ctx, p, algo)
             if (h[1] if h else None) != want or (d[1] if d else None) != want or \
                     (d is not None and d[0] in ("other", _LINK_MODE)) or (h is not None and h[0] == _LINK_MODE):
-                foreign.setdefault(p, (other.id, want))
+                if not (p in kept and _kept(h, d, kept[p])):
+                    foreign[p] = (oid, want)
+                break
     items = [{"path": p, "owner_step": o, "blob": b} for p, (o, b) in sorted(foreign.items())]
     return {"ok": not items, "foreign": items}
 
 
-def _foreign_error(f):
+def _kept(h, d, blobs):
+    """1.2.0 C1: HEAD and the disk hold one of the blobs a done work attempt kept and disclosed (both gone for None),
+    no link, nothing but a file."""
+    hb, db = (h[1] if h else None), (d[1] if d else None)
+    if hb != db or hb not in blobs:
+        return False
+    return not (d is not None and d[0] in ("other", _LINK_MODE)) and not (h is not None and h[0] == _LINK_MODE)
+
+
+def foreign_error(f):
     """The check-failed line of one foreign output — with the way back (word_app #2037: told only "belongs to
     step reproduce", the fix role restored the file from the wrong commit and was returned twice more)."""
     path, owner, blob = f["path"], f["owner_step"], f.get("blob")
@@ -349,18 +415,31 @@ def _foreign_error(f):
             f"a file of your own — a new file, or say in your note that {owner} has to change it")
 
 
+def foreign_kept(procedure, step, foreign, switches=()):
+    """1.2.0 C1: the ownership items (facts `ownership.foreign`) that still fail the step — all of them, but with a ③
+    rule switch in effect those policy.ownership.foreign_output rules `disclose` (allow-foreign-file, a work step)."""
+    if not switches:
+        return list(foreign)
+    ctx = {"procedure": procedure, "switches": tuple(switches)}
+    return [f for f in foreign
+            if ownership.foreign_output(step, f["path"], f["owner_step"], ctx).verdict != ownership.DISCLOSE]
+
+
 def judge_writes_outside(procedure, step, changed):
-    """Changed paths a judge role wrote outside its outputs (→ security-boundary stop)."""
+    """Changed paths a judge role wrote outside its outputs (→ security-boundary stop): the paths
+    policy.ownership.may_write refuses as ownership.judge-outside. A path the glob dialect cannot
+    express is outside."""
     p = procedure.step(step) if isinstance(step, str) else step
     if not p.is_judge:
         return None
+    ctx = {"procedure": procedure}
     out = []
     for path in sorted(set(changed)):
         try:
-            inside = globs.match_any(p.outputs, path) is not None if p.outputs else False
+            outside = ownership.may_write(p, path, ctx).rule == ownership.RULE_PREFIX + ownership.JUDGE_OUTSIDE
         except ValueError:
-            inside = False
-        if not inside:
+            outside = True
+        if outside:
             out.append(path)
     return out
 
@@ -449,14 +528,20 @@ def _check_results(result):
 
 
 def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage=2, catalog_steps=(),
-               owned=None, outside_checks=()):
+               owned=None, outside_checks=(), exceptions=False, switches=(), notes=False):
     """Apply the table above to a role attempt. Returns statemachine.Outcome.
 
     `result`: the structured output (dict) or None. `quota_reset_at`: the session's
     rejected-rate-limit reset time (session.SessionResult.quota_reset_at). `catalog_steps`
     (stage 3): the ids the session's result schema was filled with (result_schema). `owned`
     (stage 3): owned_files — a blocking finding goes back to the step that owns its file (K2). `outside_checks`
-    (1.0.4 D1): the registered outside check names the result schema was filled with."""
+    (1.0.4 D1): the registered outside check names the result schema was filled with. `exceptions` (1.2.0 D2): the
+    result schema kept its `exceptions` property (features.disclosure on) — off, a result carrying it is not
+    schema-valid (output-format), like any other unknown field. `switches` (1.2.0 C1): the ③ rule switches in effect —
+    with allow-foreign-file, an ownership item of a work step that policy.ownership.foreign_output rules `disclose` is
+    no failure (the driver shows it in the disclosure report; R and the done-gate leader judge it). `notes` (1.2.0
+    R5): the result schema kept its `notes` property (features.work-notes) — off, a result carrying it is not
+    schema-valid, like `exceptions`."""
     p = procedure.step(step) if isinstance(step, str) else step
     if p.kind != codes.StepKind.ROLE.value:
         raise ValueError(f"judge_role is for role steps, {p.id!r} is {p.kind}")
@@ -479,7 +564,7 @@ def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage
                                                else codes.ResultKind.WORK.value)
     if result is None:
         return _fmt(O.NO_STRUCTURED_OUTPUT.value, ["the session returned no structured output"])
-    errs = validate_result(result, kind, stage, catalog_steps, outside_checks)
+    errs = validate_result(result, kind, stage, catalog_steps, outside_checks, exceptions, notes=notes)
     if errs:
         return _fmt(O.RESULT_SCHEMA.value, errs)
     rerrs = _request_errors(result)
@@ -514,9 +599,9 @@ def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage
             return out
     # 7. ownership, dirty tree
     own = facts["ownership"]
-    if not own["ok"]:
-        return _cf(codes.CheckFailedReason.FOREIGN_OUTPUT.value,
-                   errors=[_foreign_error(f) for f in own["foreign"]])
+    kept = foreign_kept(procedure, p, own["foreign"], switches) if not own["ok"] else []
+    if kept:
+        return _cf(codes.CheckFailedReason.FOREIGN_OUTPUT.value, errors=[foreign_error(f) for f in kept])
     if p.role_class == codes.RoleClass.WORK.value:
         tree = facts.get("end_tree")
         if not isinstance(tree, dict) or "clean" not in tree:
@@ -527,40 +612,54 @@ def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage
     return Outcome("done")
 
 
-def _judge_review(procedure, p, brief, result, facts, owned=None):
+def review_rules(issue, required, rule_checks, result, facts):
+    """Rules 5–6 of a schema-valid review result: (failure code, detail, errors) — output-format (the session is
+    asked again) or check-failed (required-check-fail / verdict-block: the engine's block) — or None (the engine's
+    pass). `required`: the brief's checks; `rule_checks`: the ones an engine rule added; `facts`: the attempt's
+    facts (changed_files, for a check that covers the diff). The engine's own judgment (judge_role) and the replay /
+    evalset comparers (1.2.0) both read it, so they cannot disagree on what a review result means."""
     O = codes.OutputFormatReason
-    required = list(brief.get("checks") or p.checks)
-    rule = set(brief.get("rule_checks") or [])
+    fmt, cf = codes.FailureCode.OUTPUT_FORMAT.value, codes.FailureCode.CHECK_FAILED.value
+    required = list(required)
+    rule = set(rule_checks or [])
     reviewed = list(result.get("reviewed") or [])
     if not reviewed:
-        return _fmt(O.EMPTY_REVIEWED.value, ["`reviewed` is empty: list every file you reviewed"])
+        return fmt, O.EMPTY_REVIEWED.value, ["`reviewed` is empty: list every file you reviewed"]
     got = _check_results(result)
     missing = [c for c in required if c not in got]
     if missing:
-        return _fmt(O.MISSING_CHECK.value, [f"check {c!r} is missing from `checks`" for c in missing])
-    if any((instructions.CHECK_CATALOG.get(c) or {}).get("covers_diff") for c in required):
-        specs = defaults.SPECS_DIR.replace("{issue}", str(procedure.issue)) + "/"
+        return fmt, O.MISSING_CHECK.value, [f"check {c!r} is missing from `checks`" for c in missing]
+    if any((instructions.check_meta(c) or {}).get("covers_diff") for c in required):
+        specs = defaults.SPECS_DIR.replace("{issue}", str(issue)) + "/"
         need = [x for x in F.changed_paths(facts) if not x.startswith(specs)]
         uncovered = sorted(set(need) - set(reviewed))
         if uncovered:
-            return _fmt(O.REVIEWED_NOT_COVERING.value,
-                        [f"changed file {x!r} is not in `reviewed`" for x in uncovered])
+            return fmt, O.REVIEWED_NOT_COVERING.value, [f"changed file {x!r} is not in `reviewed`" for x in uncovered]
     findings = result.get("findings") or []
     blockers = [f for f in findings if f.get("severity") == codes.Severity.BLOCKER.value]
     if result["verdict"] == codes.Verdict.PASS.value and blockers:
-        return _fmt(O.PASS_WITH_BLOCKER.value, ["verdict is pass but a finding is a blocker — use block"])
+        return fmt, O.PASS_WITH_BLOCKER.value, ["verdict is pass but a finding is a blocker — use block"]
     na = [c for c in required if c in rule and got.get(c) == codes.CheckResult.NA.value]
     if na:
-        return _fmt(O.REQUIRED_CHECK_NA.value, [f"check {c!r} was added by an engine rule and may not be n/a"
-                                                for c in na])
+        return fmt, O.REQUIRED_CHECK_NA.value, [f"check {c!r} was added by an engine rule and may not be n/a"
+                                                for c in na]
     failed = [c for c in required if got.get(c) == codes.CheckResult.FAIL.value]
     if failed:
-        return _cf(codes.CheckFailedReason.REQUIRED_CHECK_FAIL.value, back_to=block_target(procedure, p, findings, owned),
-                   errors=[f"check {c!r} failed" for c in failed])
+        return cf, codes.CheckFailedReason.REQUIRED_CHECK_FAIL.value, [f"check {c!r} failed" for c in failed]
     if result["verdict"] == codes.Verdict.BLOCK.value:
-        return _cf(codes.CheckFailedReason.VERDICT_BLOCK.value, back_to=block_target(procedure, p, findings, owned),
-                   errors=[f"{f.get('severity')}: {f.get('file')}: {f.get('text')}"[:500] for f in findings])
+        return cf, codes.CheckFailedReason.VERDICT_BLOCK.value, \
+            [f"{f.get('severity')}: {f.get('file')}: {f.get('text')}"[:500] for f in findings]
     return None
+
+
+def _judge_review(procedure, p, brief, result, facts, owned=None):
+    got = review_rules(procedure.issue, brief.get("checks") or p.checks, brief.get("rule_checks"), result, facts)
+    if got is None:
+        return None
+    code, detail, errors = got
+    if code == codes.FailureCode.OUTPUT_FORMAT.value:
+        return _fmt(detail, errors)
+    return _cf(detail, back_to=block_target(procedure, p, result.get("findings") or [], owned), errors=errors)
 
 
 def _from_run_outcome(oc, tree):
@@ -666,14 +765,16 @@ def named_files(texts, changed):
     return sorted(hit)
 
 
-def run_failure_owner(procedure, step, texts, changed, owned=None, start_steps=()):
+def run_failure_owner(procedure, step, texts, changed, owned=None, start_steps=(), repaired=()):
     """1.0.4 (word_app #1946: lint red on a remark warning in design's docs/specs/<N>/skeleton.md went back to
     transform 13 times — transform may not change design's file): the earlier step a red run goes back to when its
     output names files this branch changed and each of them has an owner (owner_step, `owned` as in block_target).
     `texts` = the red run logs, `changed` = the branch's changed (not deleted) paths. The earliest owner, like I3;
     None (the step's on_fail, as before) when no changed file is named, when a named file has no owner, is the run
     step's own, belongs to a later step or to a start step (analyze, plan: a run does not send an Issue back to
-    its analysis), or when the earliest owner is the on_fail target anyway."""
+    its analysis), or when the earliest owner is the on_fail target anyway. 1.2.0 C1 (F12): `repaired` = owners whose
+    files the on_fail target repairs itself (allow-foreign-file in effect and the target writes code.change: the
+    regression test, the safety net) — such a file counts as the on_fail target's."""
     p = procedure.step(step) if isinstance(step, str) else step
     if not p.on_fail:
         return None
@@ -687,6 +788,8 @@ def run_failure_owner(procedure, step, texts, changed, owned=None, start_steps=(
             owner = owner_step(procedure, path, owned)
         except ValueError:
             return None
+        if owner in repaired:
+            owner = p.on_fail["back_to"]
         if owner is None or owner == p.id or owner in start_steps or procedure.index(owner) > here:
             return None
         if best is None or procedure.index(owner) < procedure.index(best):

@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "id": "disclosure-check",
+  "kind": "run",
+  "judgment": 0,
+  "checker": "disclosure_check",
+  "when": {
+    "feature": "disclosure",
+    "from_stage": 3,
+    "at": "before-first-review"
+  }
+}

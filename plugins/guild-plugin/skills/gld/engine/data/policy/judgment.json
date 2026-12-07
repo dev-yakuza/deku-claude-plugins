@@ -1,0 +1,118 @@
+{
+  "format": 1,
+  "levels": {
+    "engine": 0,
+    "leader": 2,
+    "human": 3
+  },
+  "answers": {
+    "1": {"plan-gate": ["plan", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"]},
+    "2": {"plan-gate": ["plan", "rerun", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"], "rule-unfillable": ["escalate"], "base-red": ["rerun", "escalate"]},
+    "3": {"plan-gate": ["plan", "rerun", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "close-as-decided", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"], "rule-unfillable": ["escalate"], "base-red": ["rerun", "escalate"], "step-add-limit": ["continue", "escalate"], "step-removal-request": ["skip", "continue", "escalate"], "pr-review": ["continue", "rerun", "escalate"], "irreversible-change": ["continue", "rerun"], "not-reproduced": ["rerun", "close-as-decided", "escalate"], "issue-closed": ["rerun", "escalate"], "limit-reached": ["once-more", "split", "escalate"]}
+  },
+  "leader_situations": {
+    "2": ["base-red", "blocked", "done-gate", "new-collaborator-comment", "on-fail-exceeded", "output-format-twice", "plan-gate", "rule-unfillable", "session-limit", "soft-budget"],
+    "3": ["base-red", "blocked", "done-gate", "limit-reached", "new-collaborator-comment", "on-fail-exceeded", "output-format-twice", "plan-gate", "pr-review", "rule-unfillable", "session-limit", "soft-budget", "step-add-limit", "step-removal-request"]
+  },
+  "leader_schemas": {
+    "2": ["blocked", "done-gate", "new-collaborator-comment", "on-fail-exceeded", "output-format-twice", "plan-gate", "session-limit", "soft-budget"],
+    "3": ["blocked", "done-gate", "limit-reached", "new-collaborator-comment", "on-fail-exceeded", "output-format-twice", "plan-gate", "pr-review", "session-limit", "soft-budget", "step-add-limit", "step-removal-request"]
+  },
+  "leader_removed": {
+    "base-red": ["rerun"]
+  },
+  "human": {
+    "escalate_only": ["absolute-limit", "done-unconfirmed", "format-mismatch", "open-closing-pr", "rule-unfillable", "stable-label", "unsupported-epic"],
+    "mechanical": ["rerun", "escalate"],
+    "stage2_answers": ["approve", "close-as-decided", "replan"],
+    "costless_budget_stop": ["continue", "escalate"]
+  },
+  "narrowing": {
+    "type-not-feature": {"removes": ["plan"], "situations": ["plan-gate"], "cond": "type-not-feature", "when": {"plan-gate": [2, 2]}, "human_too": false},
+    "split-proposed": {"removes": ["plan"], "situations": ["plan-gate"], "cond": "split", "when": {"plan-gate": [2, null]}, "human_too": false},
+    "prerequisite-open": {"removes": ["plan"], "situations": ["plan-gate"], "cond": "prerequisite-open", "when": {"plan-gate": [2, null]}, "human_too": false},
+    "risk-high": {"removes": ["plan", "rerun", "close-as-decided"], "situations": ["plan-gate"], "cond": "risk", "when": {"plan-gate": [2, null]}, "human_too": false},
+    "unattended-no-decision-marker": {"removes": ["close-as-decided"], "situations": ["plan-gate", "blocked"], "cond": "no-decision-marker", "when": {"plan-gate": [2, null], "blocked": [3, null]}, "human_too": false},
+    "plan-rerun-used": {"removes": ["rerun"], "situations": ["plan-gate"], "cond": "given", "human_too": false},
+    "done-rerun-used": {"removes": ["rerun"], "situations": ["done-gate"], "cond": "given", "human_too": false},
+    "on-fail-rerun-used": {"removes": ["rerun"], "situations": ["on-fail-exceeded"], "cond": "given", "human_too": false},
+    "soft-budget-rerun-used": {"removes": ["rerun"], "situations": ["soft-budget"], "cond": "soft-answered", "when": {"soft-budget": [2, null]}, "human_too": true},
+    "plan-not-done": {"removes": ["replan"], "situations": ["blocked", "new-collaborator-comment", "on-fail-exceeded", "output-format-twice", "session-limit", "soft-budget"], "cond": "plan-not-done", "human_too": true},
+    "no-rerun-target": {"removes": ["rerun"], "situations": ["base-red", "blocked", "done-gate", "new-collaborator-comment", "on-fail-exceeded", "output-format-twice", "plan-gate", "pr-review", "session-limit", "soft-budget"], "cond": "given", "human_too": false},
+    "no-template-for-type": {"removes": ["plan"], "situations": ["plan-gate"], "cond": "given", "human_too": false},
+    "template-unusable": {"removes": ["plan"], "situations": ["plan-gate"], "cond": "given", "human_too": false},
+    "defer-used": {"removes": [], "situations": ["blocked", "on-fail-exceeded", "output-format-twice", "session-limit", "soft-budget"], "field": "defer", "field_needs": "replan", "cond": "given", "human_too": false},
+    "no-skippable-step": {"removes": ["skip"], "situations": ["step-removal-request"], "cond": "given", "human_too": true},
+    "followup-cap": {"removes": [], "situations": ["done-gate"], "field": "followup", "cond": "given", "human_too": false},
+    "developer-started": {"removes": ["close-as-decided"], "situations": ["blocked"], "cond": "developer-started", "when": {"blocked": [3, null]}, "human_too": true},
+    "close-risk": {"removes": ["close-as-decided"], "situations": ["blocked"], "cond": "close-risk", "when": {"blocked": [3, null]}, "human_too": false},
+    "bug-without-repro-red": {"removes": ["plan"], "situations": ["plan-gate"], "cond": "bug-without-repro", "when": {"plan-gate": [3, null]}, "human_too": false},
+    "tests-only-frozen": {"removes": ["plan"], "situations": ["plan-gate"], "cond": "given", "human_too": false},
+    "no-split": {"removes": ["split"], "situations": ["limit-reached"], "cond": "given", "human_too": false}
+  },
+  "kinds": {
+    "data-migration": {"family": "risk", "level": 3},
+    "external-publish": {"family": "risk", "level": 3},
+    "security-weakening": {"family": "risk", "level": 3},
+    "public-api-break": {"family": "risk", "level": 3},
+    "touches-security": {"family": "risk", "level": 2},
+    "personal-data": {"family": "risk", "level": 2},
+    "prerequisite-open": {"family": "risk", "level": 2},
+    "other": {"family": "risk", "level": 2},
+    "deploy-or-release": {"family": "irreversible", "category": "external-side-effect"},
+    "external-api-effect": {"family": "irreversible", "category": "external-side-effect"},
+    "shared-db-execution": {"family": "irreversible", "category": "external-side-effect"},
+    "iac-apply": {"family": "irreversible", "category": "external-side-effect"},
+    "resource-deletion": {"family": "irreversible", "category": "external-side-effect"},
+    "destructive-migration": {"family": "irreversible", "category": "hard-to-revert"},
+    "data-transform": {"family": "irreversible", "category": "hard-to-revert"},
+    "breaking-api": {"family": "irreversible", "category": "hard-to-revert"},
+    "storage-format-change": {"family": "irreversible", "category": "hard-to-revert"},
+    "major-dependency-upgrade": {"family": "irreversible", "category": "hard-to-revert"},
+    "migration-file": {"family": "irreversible", "category": "human-executed"}
+  },
+  "risk": {
+    "leader_kinds_from_stage": 4,
+    "no_kinds_level": 3,
+    "after_merge": {"from_stage": 3, "risk_scope": "human-after-merge", "source": "role-code", "by": "human-after-merge", "level": 2},
+    "close_unless": "low"
+  },
+  "irreversible": {
+    "from_stage": 3,
+    "order": ["proceed", "notify", "human-decision"],
+    "grades": {"proceed": 0, "notify": 0, "human-decision": 3},
+    "categories": {"external-side-effect": "human-decision", "hard-to-revert": "notify", "human-executed": "notify"},
+    "not_asked": {"by": "human-after-merge", "in_repo_deletion_code": "resource-deletion", "same_target": true}
+  },
+  "not_reproduced": {
+    "situation": "on-fail-exceeded",
+    "from_stage": 3,
+    "modes": ["attended", "unattended"],
+    "becomes": "not-reproduced"
+  },
+  "switched": {
+    "risk-to-leader": {
+      "_about": "1.2.0 D1 (plan-e-3 §2.2 ③-d): with the switch in effect (facts switches, from from_stage) the level-2 stops go to the leader. risk: a risk-high analysis whose risk_kinds names no level-3 kind is the leader's from this stage (no risk_kinds stays a human's). narrowing_off: these rules remove nothing (split / prerequisite / bug without repro — the leader decides, fix-without-repro is disclosed). not_reproduced: false — the on-fail-exceeded stop of a repro-red run that was not red goes to the leader (it is offered no close). The level-3 kinds and irreversible stay a human's.",
+      "from_stage": 3,
+      "risk": {"leader_kinds_from_stage": 3},
+      "narrowing_off": ["split-proposed", "prerequisite-open", "bug-without-repro-red"],
+      "not_reproduced": false
+    }
+  },
+  "large": {
+    "_about": "1.2.0 L10 (direction 4-E): the leader decisions of large effect — the PR body's 「리뷰어가 볼 것」 names them (rank 2), every decision stays in the work log's 「리더 결정」. answers: situation → answer → the kind of decision. when: a kind that is large only when the fact holds (deferred-rows: the replan deferred requirements; risk-high: the analysis says risk high; finding-accepted: the done gate accepted an open review finding as it is). shown_by: the PR line that already names a kind (prbody's Disclosure kind); a kind without one gets a line of its own from state.leader_calls.",
+    "answers": {
+      "step-removal-request": {"skip": "step-skipped"},
+      "step-add-limit": {"continue": "steps-declined"}, "limit-reached": {"once-more": "past-limit", "split": "steps-declined"},
+      "on-fail-exceeded": {"rerun": "past-limit", "replan": "split"},
+      "session-limit": {"rerun": "past-limit", "replan": "split"},
+      "output-format-twice": {"rerun": "past-limit", "replan": "split"},
+      "blocked": {"replan": "split"},
+      "soft-budget": {"rerun": "soft-budget-continue", "replan": "split"},
+      "plan-gate": {"plan": "risk-accepted"},
+      "done-gate": {"approve": "major-accepted"}
+    },
+    "when": {"split": "deferred-rows", "risk-accepted": "risk-high", "major-accepted": "finding-accepted"},
+    "shown_by": {"step-skipped": "leader-skip", "split": "deferred-row", "risk-accepted": "risk-high", "major-accepted": "major-accepted"}
+  }
+}

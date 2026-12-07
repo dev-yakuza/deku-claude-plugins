@@ -207,6 +207,10 @@ class FakeClaude(unittest.TestCase):
                     # in repositories that register none (test_results, test_stage3_ownership), whose result schema
                     # has no `outside_checks` property at all (the empty fill drops it)
                     fill["{outside_checks}"] = []
+                if "{finding_ids}" in fill:
+                    # 1.2.0 L8: the contract example has open findings O1, O2; these scenarios replay in done-gate
+                    # worlds without one, whose answer schema has no `findings` property (the empty fill drops it)
+                    fill["{finding_ids}"] = []
                 S.validate(body["structured_output"], S.fill_enums(S.load_schema(meta["example"]), fill))
                 seen.add(meta["example"])
         self.assertEqual(seen, {"result-work-s3", "result-review-s3"} | (

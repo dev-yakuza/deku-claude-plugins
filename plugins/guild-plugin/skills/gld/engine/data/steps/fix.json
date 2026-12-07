@@ -1,0 +1,66 @@
+{
+  "format": 1,
+  "id": "fix",
+  "generated_from": [
+    "data/templates/bug.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "developer",
+  "tools": [
+    "Bash",
+    "Read",
+    "Edit",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/stage3/fix.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path": "docs/specs/{issue}/analysis.md"
+    },
+    {
+      "path": "docs/specs/{issue}/diagnosis.md"
+    },
+    {
+      "path": "docs/specs/{issue}/test-cases.md"
+    },
+    {
+      "path": "in:repro-evidence.md"
+    },
+    {
+      "path": "in:failure-summary.md"
+    },
+    {
+      "path": "in:leader-decision.md"
+    },
+    {
+      "path": "in:pr-review.md"
+    },
+    {
+      "path": "in:blocking-discoveries.md"
+    }
+  ],
+  "writes": [
+    {
+      "artifact": "code.change"
+    }
+  ],
+  "on_fail": {
+    "back_to": "fix",
+    "max": 2
+  },
+  "templates": {
+    "bug": {
+      "at": 6,
+      "from_stage": 3
+    }
+  }
+}

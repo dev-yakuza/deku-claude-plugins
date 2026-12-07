@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "about": "Example: three artifacts of the bug template (1.2.0 S3).",
+  "artifacts": [
+    {
+      "id": "evidence.repro",
+      "kind": "engine-input",
+      "where": {"in": "repro-evidence.md"},
+      "from_stage": 3,
+      "made_by": {"engine": ["driver._repro_evidence"]},
+      "read_by": {"steps": ["done-gate", "fix", "review-design", "review-tests"], "leader": ["done-gate"]},
+      "fingerprint": "text-sha256"
+    },
+    {
+      "id": "spec.diagnosis",
+      "kind": "doc",
+      "where": {"specs": "diagnosis.md"},
+      "made_by": {"steps": ["diagnose"]},
+      "read_by": {"steps": ["fix", "reproduce"], "leader": ["done-gate", "pr-review"], "engine": ["history.CODE_SEARCH_DOCS"]},
+      "fingerprint": "blob"
+    },
+    {
+      "id": "tests.repro",
+      "kind": "path-group",
+      "where": {"path_kind": "test-code"},
+      "made_by": {"steps": ["reproduce"]},
+      "read_by": {"runs": ["repro-red"]},
+      "fingerprint": "path-set",
+      "note": "The test-code files reproduce changed (runner.evidence_author finds the step by position)."
+    }
+  ]
+}

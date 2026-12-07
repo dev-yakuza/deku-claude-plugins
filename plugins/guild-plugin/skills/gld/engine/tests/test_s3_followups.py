@@ -190,10 +190,10 @@ class Followups(S.Stage3):
         self.assertEqual((self.state()["stop"]["reason"], self.state()["stop"]["step"]), ("infra-stop", "followups"))
 
     def test_the_issue_cap_holds_over_pr_reentry(self):
-        # follow-ups an earlier round made count against FOLLOWUPS_MAX of this Issue
+        # follow-ups an earlier round made count against the `followups` cap of this Issue
         made = [{"key": "D%d:%08x" % (i, i), "kind": "debt", "disposition": "followup", "number": 800 + i,
                  "comment_id": None, "dry_run": False, "private_path": False, "at": "2026-11-24T00:00:00Z"}
-                for i in range(11, 10 + defaults.FOLLOWUPS_MAX)]
+                for i in range(11, 10 + defaults.cap("followups"))]
         orig = driver._followup_work
 
         def with_made(env, step, attempt):

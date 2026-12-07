@@ -1,7 +1,6 @@
 ---
 name: support-triage
 description: "이 프로젝트의 지원/피드백 트리아지 역할. 사용자 피드백·리뷰·버그 제보를 실행 가능한 코드 이슈로 정제·분류할 때 소집한다."
-model: sonnet
 ---
 # Support / Feedback Triage — {{PROJECT_NAME}}
 

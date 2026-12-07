@@ -1,0 +1,33 @@
+{
+ "format": 1,
+ "id": "app-42",
+ "repo": "acme/app",
+ "base_sha": "1111111111111111111111111111111111111111",
+ "issue": {"number": 42, "title": "Add a greeting", "labels": ["type:feature"], "snapshot_file": "app-42.issue.md",
+           "snapshot_sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+ "template": "feature",
+ "size": "small",
+ "expected": {
+  "outcome": "done",
+  "stop_step": null,
+  "must_change": ["src/greet.py", "tests/test_greet.py"],
+  "must_not_change": [".github/**"],
+  "must_pass": [{"step": "test", "cmd": "python3 -m unittest"}, {"step": "lint", "cmd": null}]
+ },
+ "acs": [{"id": 1, "text": "greet() returns 'hello'", "verdict": "met"},
+         {"id": 2, "text": "the CLI prints it", "verdict": "met"}],
+ "done_gate": {"answer": "approve", "step": null,
+               "ac_verdicts": [{"ac": 1, "status": "met"}, {"ac": 2, "status": "met"}]},
+ "writers": [{"step": "analyze", "path": "docs/specs/42/analysis.md", "ac_ids": [1, 2], "paths": []},
+             {"step": "design", "path": "docs/specs/42/design.md", "ac_ids": null,
+              "paths": ["src/greet.py", "tests/test_greet.py"]}],
+ "human_answers": [{"step": "plan", "code": "plan-gate", "answer": "plan", "target": null, "reason": "other",
+                    "note": "the CLI part is wanted"}],
+ "tags": ["rerun", "human-answer"],
+ "source": {"records": "acme/app/42", "plugin_version": "1.1.13", "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-01T01:00:00Z", "mode": "unattended",
+            "last_head": "2222222222222222222222222222222222222222", "pr": 77, "reachable": true},
+ "baseline": {"cost_usd": 4.2, "cost_role_usd": 3.5, "cost_leader_usd": 0.7, "turns": 210, "attempts": 18,
+              "duration_s": 2400.0},
+ "review": {"status": "reviewed", "by": "coordinator", "note": "must_change kept to the two essential files"}
+}

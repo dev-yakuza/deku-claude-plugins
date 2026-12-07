@@ -1,0 +1,181 @@
+{
+  "format": 1,
+  "id": "review-design",
+  "generated_from": [
+    "data/templates/bug.json",
+    "data/templates/feature.json",
+    "data/templates/refactor.json",
+    "data/templates/refactor-net.json",
+    "data/switches/role-text-v2.json"
+  ],
+  "kind": "role",
+  "judgment": 1,
+  "role": "tech-lead",
+  "tools": [
+    "Read",
+    "Write"
+  ],
+  "task": [
+    {
+      "file": "tasks/review-design.md",
+      "stages": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "file": "tasks/stage3/review-design.md",
+      "stages": [
+        3,
+        4
+      ]
+    }
+  ],
+  "writes": [],
+  "templates": {
+    "bug": {
+      "at": 12,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/diagnosis.md"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:repro-evidence.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "checks": [
+        "root-cause-addressed"
+      ],
+      "on_fail": {
+        "back_to": "fix",
+        "max": 2
+      }
+    },
+    "feature": {
+      "at": 10,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "checks": [
+        "design-conformance"
+      ],
+      "on_fail": {
+        "back_to": "implement",
+        "max": 2
+      }
+    },
+    "refactor": {
+      "at": 11,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "checks": [
+        "structure-improved",
+        "behavior-preserved"
+      ],
+      "on_fail": {
+        "back_to": "transform",
+        "max": 2
+      }
+    },
+    "refactor-net": {
+      "at": 13,
+      "from_stage": 3,
+      "reads": [
+        {
+          "path": "in:review.diff"
+        },
+        {
+          "path": "docs/specs/{issue}/skeleton.md"
+        },
+        {
+          "path": "docs/specs/{issue}/analysis.md"
+        },
+        {
+          "path": "in:leader-decision.md"
+        }
+      ],
+      "checks": [
+        "structure-improved",
+        "behavior-preserved"
+      ],
+      "on_fail": {
+        "back_to": "transform",
+        "max": 2
+      }
+    }
+  },
+  "switches": {
+    "role-text-v2": {
+      "templates": {
+        "bug": {
+          "checks": [
+            "root-cause-addressed",
+            "simplicity-consistency"
+          ]
+        },
+        "feature": {
+          "checks": [
+            "simplicity-consistency"
+          ]
+        },
+        "refactor": {
+          "checks": [
+            "structure-improved",
+            "behavior-preserved",
+            "simplicity-consistency"
+          ]
+        },
+        "refactor-net": {
+          "checks": [
+            "structure-improved",
+            "behavior-preserved",
+            "simplicity-consistency"
+          ]
+        }
+      },
+      "check_catalog": {
+        "simplicity-consistency": {
+          "covers_diff": false,
+          "reuse_scope": "code",
+          "summary": "the simplest change that meets the Issue, in the patterns the code already uses: no special case, duplication, extra argument or new pattern laid on top; a departure from the design only when it is better"
+        }
+      }
+    }
+  }
+}

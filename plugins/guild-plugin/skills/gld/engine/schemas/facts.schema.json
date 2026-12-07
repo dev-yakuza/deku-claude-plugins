@@ -92,6 +92,17 @@
                 "properties": {"path": {"type": "string"}, "owner_step": {"$ref": "#/$defs/name"},
                                "blob": {"type": ["string", "null"]}}
               }
+            },
+            "disclosed": {
+              "type": "array",
+              "description": "1.2.0 C1: with features.allow-foreign-file in effect, the foreign outputs a done work attempt kept, disclosed as other-role-file — each path's blob at its end_head (null = gone). A later step that is no work role takes that blob as the path's reference too (results._ownership). Absent otherwise.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "owner_step", "blob"],
+                "properties": {"path": {"type": "string"}, "owner_step": {"$ref": "#/$defs/name"},
+                               "blob": {"type": ["string", "null"]}}
+              }
             }
           }
         }
@@ -118,6 +129,7 @@
           "required": ["end", "structured_output", "stream_file"],
           "description": "Role steps only (null otherwise). Parsed from the stream-json the engine recorded.",
           "properties": {
+            "provider": {"type": "string", "minLength": 1, "description": "1.2.0 M3: who served the session (defaults.SESSION_PROVIDER — \"anthropic\", the claude CLI, for every session today; the connection point for a local LLM). Absent in records of earlier engines = anthropic."},
             "session_id": {"type": ["string", "null"]},
             "cli_version": {"type": ["string", "null"]},
             "init": {
@@ -145,7 +157,7 @@
                       "type": "object",
                       "additionalProperties": false,
                       "required": ["model", "effort", "layer"],
-                      "properties": {"model": {"type": "string"}, "effort": {"type": "string"}, "layer": {"enum": ["plugin-default", "plan", "leader"]}}
+                      "properties": {"model": {"type": "string"}, "effort": {"type": "string"}, "layer": {"enum": ["plugin-default", "plan", "leader"]}, "reason": {"type": "string", "minLength": 1, "description": "1.2.0 M8 (B7): layer plan / leader only — the reason of the override (state.model_overrides[step].reason) this session was chosen by. Absent = layer plugin-default, or a record of an earlier engine."}}
                     },
                     "returns": {"type": "integer", "minimum": 0},
                     "raised": {
@@ -202,8 +214,19 @@
             "head_flaky": {"type": "boolean", "description": "1.1.6 (F6): a repository command run that was red, then green on the same tree (rerun) — passed, listed in the PR. Evidence runs (VW4 O1): safety-net-proof was not green, then green on the same overlay tree, and passed. Shown to the done-gate leader (runs[].flaky), in the log (warning, attempt-end data.flaky) and in the PR body. Always false for repro-red; absent in facts of an older engine (= false)."},
             "evidence": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/evidence"}]},
             "paths_check": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/paths_check"}]},
+            "collect_check": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/repro_check"}], "description": "1.2.0 DC6, safety-net-proof: after a green `test` on a clean overlay tree, the net files alone (targeted_test's command) once more on that tree — only whether it collected a test decides (not_collected → check-failed evidence-not-collected). Absent / null = not run (not green, a dirty tree, or single files cannot be run)."},
             "repro_check": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/repro_check"}], "description": "1.0.4 (B4): the repository `test` step of a procedure whose last passed repro-red ran single files (evidence.targeted): that command once more on the Issue worktree after the fix, after a green `test` on a clean tree. Not green → check-failed repro-not-green. Absent / null = not run."},
-            "queue_wait_s": {"type": ["number", "null"], "minimum": 0, "description": "Stage 4 (H22, MEASUREMENT): seconds this step's repository commands waited for the machine-wide run lock (not part of any time limit). null / absent = no waiting measured."}
+            "queue_wait_s": {"type": ["number", "null"], "minimum": 0, "description": "Stage 4 (H22, MEASUREMENT): seconds this step's repository commands waited for the machine-wide run lock (not part of any time limit). null / absent = no waiting measured."},
+            "checker": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["module", "summary"],
+              "description": "1.2.0 D3: a run judged by an engine module (its hand-written step contract's `checker`, contracts.run_checker) instead of a command — exit_code 0 = steps.Result passed, 1 = not; log_file = the module's lines. Absent for every other run.",
+              "properties": {
+                "module": {"type": "string", "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)*$", "description": "gxengine/steps/<module>.py"},
+                "summary": {"type": "object", "description": "The module's summary (its docstring gives the shape; disclosure_check: reports, branch)."}
+              }
+            }
           }
         }
       ]
@@ -237,6 +260,23 @@
           "new_blob": {"anyOf": [{"$ref": "#/$defs/sha"}, {"type": "null"}]},
           "reason": {"enum": ["intended-change", "bug-fix", "new-case", "moved", "needs-regeneration", null]}
         }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifacts", "complete", "not_fingerprinted", "tree"],
+      "description": "1.2.0 S4 (record only — nothing decides with it yet): what this attempt was given, by the artifact registry (data/artifacts.json, gxengine/artifacts.py) — facts.inputs_facts. Absent in records of earlier engines and when the engine could not take it (it never stops for it); leader sessions (check steps, leader/<k>) carry none. The stale-shadow log line compares it with a later attempt or with now.",
+      "properties": {
+        "artifacts": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z][a-z0-9-]*(\\.[a-z0-9-]+)*$"},
+          "additionalProperties": {"type": "string", "pattern": "^(absent|sha256:[0-9a-f]{64}|blob:[0-9a-f]{40}([0-9a-f]{24})?|paths:[0-9a-f]{64})$"},
+          "description": "artifact id → fingerprint (artifacts.py: in/ files text-sha256, documents the git blob at start_head)."
+        },
+        "complete": {"type": "boolean", "description": "true = the fingerprints are all this attempt read (nothing not_fingerprinted, no tree)."},
+        "not_fingerprinted": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "references it was given without a fingerprint: not in the registry, a document dirty at the start, a path group."},
+        "tree": {"type": "boolean", "description": "it also reads the working tree beyond its inputs: a run / op / check step or a work (developer) session."}
       }
     },
     "outcome": {
@@ -335,7 +375,7 @@
         "command": {"type": "string", "minLength": 1, "description": "The shell text run instead of the `test` command (its time limit)."},
         "files": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "The reproduce files it runs (repository-relative)."},
         "source": {"type": "string", "pattern": "^(config|auto:[a-z+]+)$", "description": "config = commands.test.files_cmd; auto:<runner> = read from the `test` command."},
-        "no_tests_exit": {"type": "array", "items": {"type": "integer"}, "description": "The runner's own exit codes for \"no test ran\" — never red."}
+        "no_tests_exit": {"type": "array", "items": {"type": "integer"}, "description": "The runner's own exit codes for \"no test ran\" — never red. 1.2.0 DC6: such a run, or one whose output says the runner found no test, is check-failed evidence-not-collected."}
       }
     },
     "repro_check": {
@@ -347,7 +387,8 @@
         "timed_out": {"type": "boolean"},
         "log_file": {"type": "string"},
         "command": {"type": "string", "minLength": 1},
-        "files": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        "files": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "not_collected": {"type": "boolean", "description": "1.2.0 DC6: true = the run collected no test (the runner's \"no test ran\" exit code, or its output says it found no test) → check-failed evidence-not-collected. Absent otherwise."}
       }
     },
     "paths_check": {

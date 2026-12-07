@@ -423,8 +423,9 @@ class FakeResults:
     def named_files(self, texts, changed):
         return results.named_files(texts, changed)
 
-    def run_failure_owner(self, procedure, step, texts, changed, owned=None, start_steps=()):
-        return results.run_failure_owner(procedure, step, texts, changed, owned=owned, start_steps=start_steps)
+    def run_failure_owner(self, procedure, step, texts, changed, owned=None, start_steps=(), repaired=()):
+        return results.run_failure_owner(procedure, step, texts, changed, owned=owned, start_steps=start_steps,
+                                         repaired=repaired)
 
     def commit_judge_outputs(self, ctx, procedure, step, issue, facts=None):
         present = [o for o in step.outputs if os.path.isfile(os.path.join(ctx.work_tree, o))]

@@ -325,6 +325,128 @@ class GateMoves(_GateRepo):
         self.assertEqual(ask("HEAD").returncode, 64)
 
 
+def load_gate(name="gx_gate_for_gate_base_test"):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, GATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class SkipFocusSplit(unittest.TestCase):
+    """1.2.0 A3: SKIP_RE (B3) is SKIP_ONLY_PATTERN | FOCUS_PATTERN — the pattern of before, character for character —
+    and the two parts tell a skip from a focus directive (the engine's test-change disclosure records a skip and still
+    refuses a focus directive)."""
+
+    BEFORE = (r"\b(xit|xdescribe|xtest|xcontext|pytest\.mark\.skip|todo!\()"
+              r"|\.skip\(\s*(?:\)|['\"])"
+              r"|(?<![\w.])@(Skip|Ignore|Disabled)\b"
+              r"|\bskip\s*[:=]\s*(true|True)\b"
+              r"|^\s*#\[ignore\]"
+              r"|\b(it|describe|test|context)\.only\s*\(|\b(fit|fdescribe|ftest)\s*\(")
+
+    def test_the_union_is_the_pattern_of_before(self):
+        import re
+        g = load_gate()
+        self.assertEqual((g.SKIP_RE.pattern, g.SKIP_RE.flags), (self.BEFORE, re.compile("", re.IGNORECASE).flags))
+
+    def test_each_line_is_a_skip_or_a_focus(self):
+        g = load_gate()
+        for line, skip, focus in (("xit('a', () {});", True, False), ("test('s', () {}, skip: true);", True, False),
+                                  ("  #[ignore]", True, False), ("@Disabled", True, False),
+                                  ("it.skip('r')", True, False), ("pytest.mark.skip", True, False),
+                                  ("fit('f', () {});", False, True), ("describe.only('x', () {", False, True),
+                                  ("test.ONLY(", False, True), ("fdescribe(", False, True),
+                                  ("fit('f', () {}, skip: true);", True, True), ("list.skip(2)", False, False),
+                                  ("expect(a, b);", False, False)):
+            with self.subTest(line=line):
+                self.assertEqual((bool(g.SKIP_ONLY_RE.search(line)), bool(g.FOCUS_RE.search(line))), (skip, focus))
+                self.assertEqual(bool(g.SKIP_RE.search(line)), skip or focus)
+
+
+class GateDisclosure(_GateRepo):
+    """1.2.0 A3: GLD_DISCLOSE_TEST_CHANGES=1 — the gld engine's own session with allow-test-change in effect — records
+    B1 / B2 / a skip as info lines and still blocks a focus directive; absent (a person's commit) or any other value,
+    the gate of before. The full equivalence with policy.allowance is test_policy_allowance.GateSwitched."""
+
+    def env(self, value):
+        env = dict(self.repo.env, CLAUDE_PROJECT_DIR=self.repo.path)
+        for name in ("GLD_ALLOWED_TEST_CHANGES", "GLD_DISCLOSE_TEST_CHANGES"):
+            env.pop(name, None)
+        if value is not None:
+            env["GLD_DISCLOSE_TEST_CHANGES"] = value
+        return env
+
+    def hook_env(self, value):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}})
+        return subprocess.run(["python3", "-I", GATE, "--no-records", "--base", self.base], input=payload,
+                              cwd=self.repo.path, env=self.env(value), capture_output=True, text=True, timeout=120)
+
+    def test_a_base_test_deleted_is_recorded_in_the_engine_s_session_only(self):
+        self.repo.git("rm", "-q", "test/old_test.dart")
+        r = self.hook_env("1")
+        self.assert_allowed(r)
+        self.assertIn("테스트 파일 삭제: test/old_test.dart", r.stderr)
+        self.assertIn("test-deleted 로 신고", r.stderr)
+        self.assert_blocked(self.hook_env(None), "테스트 파일 삭제: test/old_test.dart")
+
+    def test_a_net_drop_and_a_skip_are_recorded(self):
+        self.repo.write("test/old_test.dart", "void main() {\n  test('old one', () {}, skip: true);\n}\n")
+        self.repo.git("add", "-A")
+        r = self.hook_env("1")
+        self.assert_allowed(r)
+        self.assertIn("assertion 순감소 (~3줄", r.stderr)
+        self.assertIn("skip 지시자 추가 1건: test/old_test.dart", r.stderr)
+        self.assertIn("assertion-decrease 로 신고", r.stderr)
+        self.assert_blocked(self.hook_env(None), "skip/focus")
+
+    def test_a_focus_directive_is_still_refused(self):
+        for line in ("  fit('f', () {});\n", "  test.only('f', () {});\n", "  fit('f', () {}, skip: true);\n"):
+            with self.subTest(line=line):
+                self.repo.git("reset", "-q", "--hard")
+                self.repo.write("test/old_test.dart", OLD_CASES[:-2] + line + "}\n")
+                self.repo.git("add", "-A")
+                r = self.hook_env("1")
+                self.assert_blocked(r, "테스트 focus 지시자 추가 1건: test/old_test.dart")
+                self.assertNotIn("skip 지시자 추가", r.stderr)
+
+    def test_any_other_value_is_the_gate_of_before(self):
+        self.repo.git("rm", "-q", "test/old_test.dart")
+        for value in ("true", "0", "yes", " 1"):
+            with self.subTest(value=value):
+                r = self.hook_env(value)
+                self.assert_blocked(r, "테스트 파일 삭제: test/old_test.dart")
+                self.assertIn("값이 1 이 아니어서", r.stderr)
+        self.assert_blocked(self.hook_env(""), "테스트 파일 삭제")
+
+    def test_an_installed_copy_through_the_real_hook(self):
+        """The repository's copy run by git's own pre-commit hook (gates/pre-commit.sh): an engine session's commit
+        (the variable inherited by git and the hook) goes through, a person's (no variable) is refused."""
+        scripts = os.path.join(self.repo.path, ".claude", "guild", "gates", "scripts")
+        os.makedirs(scripts)
+        shutil.copy(GATE, os.path.join(scripts, "gate_precommit.py"))
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-q", "-m", "install the gate")
+        hooks = os.path.join(self.repo.path, ".git", "hooks")
+        os.makedirs(hooks, exist_ok=True)
+        shutil.copy(os.path.join(os.path.dirname(GATE), "pre-commit.sh"), os.path.join(hooks, "pre-commit"))
+        os.chmod(os.path.join(hooks, "pre-commit"), 0o755)
+        self.repo.git("config", "core.hooksPath", hooks)
+        self.repo.git("rm", "-q", "test/old_test.dart")
+
+        def commit(value):
+            env = self.env(value)
+            env.pop("CLAUDE_PROJECT_DIR")
+            return subprocess.run(["git", "commit", "-q", "-m", "drop a base test"], cwd=self.repo.path, env=env,
+                                  capture_output=True, text=True, timeout=120)
+        r = commit(None)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("테스트 파일 삭제", r.stderr)
+        r = commit("1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("거부하지 않고 기록", r.stderr)
+
+
 # The engine side (the role session's hook renders `--base <Issue base>`; `none` when absent; a bad
 # value refused): tests/test_render.py test_s9_hook_and_aux_denies, test_gate_hook_base_is_the_issue_base_or_none.
 

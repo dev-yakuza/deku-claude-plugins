@@ -8,7 +8,7 @@ checker itself is run too once it exists (these tests skip that part while it is
 import re
 import unittest
 
-from gxengine import codes, instructions, procedure
+from gxengine import codes, instructions, procedure, roles
 
 # The named commands a repository's settings must define for the plugin default template:
 # the repository's own (setup … e2e) plus the plugin commands (codes.PluginCommand).
@@ -132,8 +132,8 @@ class Grammar(Both):
         for s in self.all:
             if s.get("role") == "developer":
                 self.assertEqual(s["outputs"], [])
-                self.assertEqual(codes.role_class("developer"), "work")
-        self.assertEqual({r for r in KNOWN_ROLES if codes.role_class(r) == "work"}, {"developer"})
+                self.assertEqual(roles.role_class("developer"), "work")
+        self.assertEqual({r for r in KNOWN_ROLES if roles.role_class(r) == "work"}, {"developer"})
 
     def test_failure_summary_goes_to_the_developer_only(self):
         for s in self.all:
@@ -312,7 +312,7 @@ SPECS = "docs/specs/{issue}/"
 def developer_index(steps):
     """E5 (+ D4 — a template has no catalog step): the last work-role step before the first review step."""
     first_review = next((i for i, s in enumerate(steps) if s.get("role") and s.get("checks")), len(steps))
-    work = [i for i, s in enumerate(steps[:first_review]) if s.get("role") and codes.role_class(s["role"]) == "work"]
+    work = [i for i, s in enumerate(steps[:first_review]) if s.get("role") and roles.role_class(s["role"]) == "work"]
     return work[-1] if work else None
 
 
@@ -354,7 +354,7 @@ def pending_b1(error, doc):
         return True
     expanded_globs = {g for gs in SAMPLE_PATH_GLOBS.values() for g in gs}
     return any(error == f"step {s['id']!r}: output {g!r} is a control file (§7.6)"
-               for s in steps(doc) if codes.role_class(s.get("role") or "") == "work" for g in expanded_globs)
+               for s in steps(doc) if roles.role_class(s.get("role") or "") == "work" for g in expanded_globs)
 
 
 class Stage3Templates(unittest.TestCase):
@@ -415,8 +415,7 @@ class Stage3Templates(unittest.TestCase):
             self.assertEqual([s["op"] for s in own if "op" in s], ["create-pr", "create-followups"])
 
     def test_role_steps(self):
-        from gxengine import defaults
-        me, budget = defaults.model_effort_table(3), defaults.session_budget_table(3)
+        me, budget = roles.model_effort_table(3), roles.session_budget_table(3)
         allowed_in = {"in:" + v for v in codes.InFile.values()}
         for name, own, everything in self.each():
             dev = developer_index(own)
@@ -438,7 +437,7 @@ class Stage3Templates(unittest.TestCase):
                     self.assertEqual(s["outputs"] == [], s["id"] != "qa")
                 else:   # a writing step: a return or a rerun can target it (Q8 carry-over ①)
                     self.assertIn("in:failure-summary.md", s["inputs"], s["id"])
-                if codes.role_class(s["role"]) == "work":
+                if roles.role_class(s["role"]) == "work":
                     self.assertTrue(all(o.startswith("{path:") for o in s["outputs"]), s["id"])
                 else:
                     self.assertTrue(all(o.startswith(SPECS) for o in s["outputs"]), s["id"])
@@ -593,10 +592,10 @@ class Catalog(unittest.TestCase):
                     self.assertIn("in:review.diff", e["inputs"])
                 else:
                     self.assertEqual(e["class"], "fix")
-                    self.assertEqual(codes.role_class(e["role"]), "work")
+                    self.assertEqual(roles.role_class(e["role"]), "work")
                     self.assertEqual((e["outputs"], e["checks"], e["on_fail"]), ([], [], None))
                 if e["role"] != "developer":
-                    self.assertEqual(codes.role_class(e["role"]), "judge")       # E17: every specialist judges
+                    self.assertEqual(roles.role_class(e["role"]), "judge")       # E17: every specialist judges
 
     def test_fix_discovery_reads_the_blocking_discoveries(self):
         e = self.by_id["fix-discovery"]
@@ -656,8 +655,7 @@ class Catalog(unittest.TestCase):
                     self.assertIn(f"`{c}`", text)
 
     def test_every_role_has_layer1_defaults_and_a_budget_in_stage3(self):
-        from gxengine import defaults
-        me, budget = defaults.model_effort_table(3), defaults.session_budget_table(3)
+        me, budget = roles.model_effort_table(3), roles.session_budget_table(3)
         for e in self.entries:
             with self.subTest(entry=e["id"]):
                 key = f"{e['role']}/review" if e["checks"] else f"{e['role']}/{e['id']}"
