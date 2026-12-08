@@ -1,0 +1,184 @@
+{
+  "repo": "acme/app",
+  "issue": 4,
+  "records": "<tmp>/gld/records/acme/app/4",
+  "engine_log": "<tmp>/gld/records/acme/app/4/engine.log",
+  "running": false,
+  "lock": null,
+  "rc": null,
+  "state": {
+    "revision": 2,
+    "last_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "branch": "gld/4",
+    "worktree": "<tmp>/gld/../.gld-app-4",
+    "updated_at": "2026-12-08T13:30:00Z"
+  },
+  "stop": null,
+  "question": null,
+  "steps": [
+    {
+      "id": "analyze",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "plan",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "implement",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "test",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "review-design",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "done-gate",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "pr",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    }
+  ],
+  "totals": {
+    "attempts": 7,
+    "cost_usd": 3.25,
+    "cost_role_usd": 2.5,
+    "cost_leader_usd": 0.75,
+    "leader_calls": 2,
+    "warnings": 0
+  },
+  "pr": {
+    "number": 41,
+    "url": "https://github.com/acme/app/pull/41"
+  },
+  "last_events": [
+    {
+      "format": 1,
+      "ts": "2026-12-08T12:58:00Z",
+      "issue": 4,
+      "who": "engine",
+      "event": "pr-created",
+      "step": "pr",
+      "attempt": 1
+    },
+    {
+      "format": 1,
+      "ts": "2026-12-08T13:00:00Z",
+      "issue": 4,
+      "who": "engine",
+      "event": "engine-exit",
+      "data": {
+        "rc": 0
+      }
+    }
+  ],
+  "leader_calls": [
+    {
+      "kind": "check",
+      "k": 1,
+      "sessions": [
+        1
+      ],
+      "situation": "plan-gate",
+      "step": null,
+      "answer": "plan",
+      "reason": "fits-template",
+      "cost_usd": 0.25,
+      "counted": false,
+      "failed": null
+    },
+    {
+      "kind": "check",
+      "k": 1,
+      "sessions": [
+        1
+      ],
+      "situation": "done-gate",
+      "step": null,
+      "answer": "approve",
+      "reason": "acceptance-met",
+      "cost_usd": 0.5,
+      "counted": false,
+      "failed": null
+    }
+  ],
+  "closed": null,
+  "requests": [
+    {
+      "from_step": "analyze",
+      "from_attempt": 1,
+      "op": "add",
+      "step": "review-design",
+      "trigger": "ui-change",
+      "note": "REQ NOTE sk-feedtest-0123456789abcdefghijklmnopqrstu",
+      "outcome": "noop",
+      "reason": "already-present"
+    }
+  ],
+  "irreversible": null,
+  "raised": [],
+  "included_fixes": [
+    {
+      "id": "F1",
+      "from_step": "review-design",
+      "from_attempt": 1,
+      "role": "tech-lead",
+      "kind": "bug",
+      "where": "src/a.ts:3",
+      "note": "FIX NOTE sk-feedtest-0123456789abcdefghijklmnopqrstu",
+      "handled_by": "implement",
+      "verdict": "keep"
+    }
+  ],
+  "followups": [
+    {
+      "key": "D1:0123abcd",
+      "kind": "doc",
+      "disposition": "followup",
+      "number": 50,
+      "comment_id": 9100,
+      "dry_run": false,
+      "private_path": false,
+      "at": "2026-12-08T12:59:00Z"
+    }
+  ],
+  "security_findings": null,
+  "notices": [],
+  "exists": true,
+  "features": null,
+  "epic": null
+}

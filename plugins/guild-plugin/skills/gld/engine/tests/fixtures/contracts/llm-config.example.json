@@ -1,0 +1,19 @@
+{
+ "format": 1,
+ "enabled": true,
+ "base_url": "http://127.0.0.1:11434",
+ "model": "qwen4:35b-a3b-q4_K_M",
+ "model_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+ "ollama_version": "0.40.21",
+ "num_ctx": 16384,
+ "call_timeout_s": 120.0,
+ "batch_max_s": 90.0,
+ "batch_max_calls": 6,
+ "mode": "idle",
+ "since_days": 14,
+ "tasks": {
+  "issue-story": true,
+  "run-failure-kind": true
+ },
+ "set_at": "2026-12-08T12:00:00Z"
+}

@@ -158,13 +158,17 @@ class RepoConfig:
             if any(fnmatch.fnmatchcase(env_name, p) for p in defaults.ENV_SCRUB_PATTERNS):
                 raise ConfigError(f"run_env.{env_name}: the engine scrubs this name (§6.2)")
         for name, entry in raw["commands"].items():
+            if "collects" in entry and name != "e2e":
+                raise ConfigError(f"commands.{name}.collects: only the `e2e` command names the files it collects "
+                                  "(1.3.0 E1)")
             fc = entry.get("files_cmd")
             if fc is None:
                 continue
-            if name != "test":
-                raise ConfigError(f"commands.{name}.files_cmd: only the `test` command runs single files (B4)")
+            if name not in ("test", "e2e"):
+                raise ConfigError(f"commands.{name}.files_cmd: only the `test` and `e2e` commands run single files "
+                                  "(B4, 1.3.0 E1)")
             if fc.count("{files}") != 1:
-                raise ConfigError("commands.test.files_cmd must contain {files} exactly once")
+                raise ConfigError(f"commands.{name}.files_cmd must contain {{files}} exactly once")
         pattern = (raw.get("pr_title") or {}).get("pattern")
         if pattern is not None:
             try:
@@ -176,6 +180,10 @@ class RepoConfig:
             if e["name"] in seen:
                 raise ConfigError(f"outside_checks: the name {e['name']!r} is used twice")
             seen.add(e["name"])
+            if "files_cmd" in e and not e.get("collects"):
+                raise ConfigError(f"outside_checks.{e['name']}.files_cmd: goes with `collects` (1.3.0 E2)")
+            if "files_cmd" in e and e["files_cmd"].count("{files}") != 1:
+                raise ConfigError(f"outside_checks.{e['name']}.files_cmd must contain {{files}} exactly once")
         names, dests = set(), []
         for e in raw.get("toolchain_prepare") or []:
             if e["name"] in names:
@@ -200,10 +208,14 @@ class RepoConfig:
         return list(self.raw["commands"])
 
     def command(self, name):
-        """{"cmd": str | None, "plugin": str | None, "timeout_s": int}. KeyError if unknown."""
+        """{"cmd": str | None, "plugin": str | None, "timeout_s": int} — 1.3.0 E1: and "collects" (a list) for an `e2e`
+        command that names them. KeyError if unknown."""
         entry = self.raw["commands"][name]
         minutes = entry.get("timeout_min") or self.raw.get("run_timeout_min") or defaults.RUN_TIMEOUT_MIN
-        return {"cmd": entry.get("cmd"), "plugin": entry.get("plugin"), "timeout_s": int(minutes) * 60}
+        out = {"cmd": entry.get("cmd"), "plugin": entry.get("plugin"), "timeout_s": int(minutes) * 60}
+        if entry.get("collects"):
+            out["collects"] = list(entry["collects"])
+        return out
 
     def path_rules(self, kind):
         """The rules of one codes.PathRuleKind value."""
@@ -333,7 +345,8 @@ class RepoConfig:
 
     def outside_checks(self):
         """1.0.4 (D1): [{"name", "what", "cmd", "note"?}] — the check kinds a human registered that a PERSON runs
-        outside the engine. [] when absent (the default): every acceptance criterion needs the engine's evidence."""
+        outside the engine. [] when absent (the default): every acceptance criterion needs the engine's evidence.
+        1.3.0 E2: and "collects" / "files_cmd" when the entry has them (the human evidence run)."""
         return [dict(e) for e in self.raw.get("outside_checks") or []]
 
     def allowed_models(self):

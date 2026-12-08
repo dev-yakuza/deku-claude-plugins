@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "kind": "gld-human-evidence",
+  "request": "he-230-repro-red-3",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "repo": "acme/app",
+  "issue": 230,
+  "step": "repro-red",
+  "expect": "red",
+  "base_sha": "1111111111111111111111111111111111111111",
+  "head_sha": "2222222222222222222222222222222222222222",
+  "tree": "3333333333333333333333333333333333333333",
+  "files": [
+    {
+      "path": "apps/visa-home/e2e/header-large-font.spec.ts",
+      "blob": "4444444444444444444444444444444444444444"
+    }
+  ],
+  "setup": "pnpm install --frozen-lockfile",
+  "command": "pnpm build:e2e && (cd apps/visa-home && CI=1 pnpm exec playwright test --reporter=line --retries=0 e2e/header-large-font.spec.ts)",
+  "runs": [
+    {
+      "name": "run-1",
+      "ran": "test",
+      "started_at": "2026-12-09T01:10:02Z",
+      "finished_at": "2026-12-09T01:11:40Z",
+      "exit_code": 1,
+      "timed_out": false,
+      "tree_clean": true,
+      "log": "run-1.log",
+      "log_sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    },
+    {
+      "name": "run-2",
+      "ran": "test",
+      "started_at": "2026-12-09T01:11:41Z",
+      "finished_at": "2026-12-09T01:12:19Z",
+      "exit_code": 1,
+      "timed_out": false,
+      "tree_clean": true,
+      "log": "run-2.log",
+      "log_sha256": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35"
+    }
+  ],
+  "end_clean": true,
+  "machine": {
+    "os": "Darwin arm64",
+    "outside_sandbox": true
+  },
+  "helper": {
+    "engine_version": "1.3.0",
+    "tty": true
+  },
+  "mac": "5555555555555555555555555555555555555555555555555555555555555555"
+}

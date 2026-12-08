@@ -1,0 +1,12 @@
+Issue #4: Dark mode toggle
+template: feature exp-1
+steps:
+- analyze: done, attempts 1 — analysis written
+- implement: done, attempts 3, sent back 2 — toggle in the settings page second line
+- review-design: done, attempts 2, sent back 1, verdict pass — cost was 37.468716 of the budget, see #50
+- pr: done, attempts 1
+leader decisions:
+- plan-gate: plan (fits-template)
+- done-gate: approve (acceptance-met)
+follow-ups:
+- doc followup #50

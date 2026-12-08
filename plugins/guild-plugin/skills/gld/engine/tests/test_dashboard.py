@@ -1,0 +1,158 @@
+"""1.3.0 D1: the dashboard pages (gxengine/dashboard.py) drawn from the golden feed outputs (tests/golden/feed/) against
+tests/golden/dashboard/ — line breaks and runs of spaces normalised. GLD_FEED_GOLDEN_UPDATE=1 writes them instead."""
+
+import io
+import json
+import os
+import re
+import tempfile
+import unittest
+
+from gxengine import cli, dashboard as D, feed
+from tests import feed_world as W
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FEED = os.path.join(HERE, "golden", "feed")
+GOLDEN = os.path.join(HERE, "golden", "dashboard")
+UPDATE = os.environ.get("GLD_FEED_GOLDEN_UPDATE") == "1"
+
+
+def golden_feed(name):
+    with open(os.path.join(FEED, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def pages():
+    issues = {(W.REPO, n): golden_feed(f"issue-{n}.json") for n in (1, 2, 3, 4, 5)}
+    reviews = {(W.REPO, n): golden_feed(f"review-{n}.json") for n in (2, 4)}
+    return D.render(golden_feed("snapshot.json"), issues, reviews, {(W.REPO, 9): golden_feed("sprint-9.json")}, offset=0)
+
+
+def norm(text):
+    return re.sub(r"[ \t]+", " ", re.sub(r"\s*\n\s*", "\n", text)).strip() + "\n"
+
+
+class Golden(unittest.TestCase):
+    maxDiff = None
+
+    def test_pages_from_the_golden_feed(self):
+        got = pages()
+        self.assertEqual(sorted(got), sorted([
+            "index.html", "active.html", "engine.html", "sprints.html", "acme/app/1.html", "acme/app/2.html",
+            "acme/app/3.html", "acme/app/4.html", "acme/app/5.html", "acme/app/2-review.html",
+            "acme/app/4-review.html", "acme/app/sprint-9.html"]))
+        for rel, html in sorted(got.items()):
+            path = os.path.join(GOLDEN, rel.replace("/", "__"))
+            with self.subTest(page=rel):
+                if UPDATE:
+                    os.makedirs(GOLDEN, exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(norm(html))
+                    continue
+                with open(path, encoding="utf-8") as f:
+                    self.assertEqual(norm(html), f.read())
+
+
+class Safety(unittest.TestCase):
+    def test_nothing_loads_or_runs(self):
+        for rel, html in pages().items():
+            with self.subTest(page=rel):
+                self.assertIn(f'<meta http-equiv="Content-Security-Policy" content="{D.CSP}">', html)
+                self.assertNotIn("<script", html.lower())
+                self.assertNotRegex(html, r"(?i)<(img|link|iframe|object|embed|form|base)\b")
+                self.assertNotRegex(html, r"(?i)\s(src|srcset|action)=")
+                for m in re.finditer(r"https?://", html):
+                    before = html[:m.start()]
+                    self.assertGreater(before.rfind("<a "), before.rfind("</a>"), (rel, html[m.start() - 40:m.end() + 20]))
+
+    def test_a_note_with_markup_is_escaped(self):
+        html = pages()["acme/app/2.html"]
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+
+    def test_only_the_live_pages_refresh(self):
+        got = pages()
+        refresh = f'<meta http-equiv="refresh" content="{D.REFRESH_S}">'
+        for rel in ("index.html", "active.html", "acme/app/1.html"):
+            self.assertIn(refresh, got[rel], rel)
+        for rel in ("engine.html", "sprints.html", "acme/app/2.html", "acme/app/4.html", "acme/app/4-review.html",
+                    "acme/app/sprint-9.html"):
+            self.assertNotIn(refresh, got[rel], rel)
+
+    def test_a_link_only_for_http_urls(self):
+        self.assertEqual(D.link("javascript:alert(1)", "x"), "x")
+        self.assertEqual(D.text('see https://e.x/a?b="c" <b>'),
+                         'see <a href="https://e.x/a?b=">https://e.x/a?b=</a>&quot;c&quot; &lt;b&gt;')
+
+
+class Build(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.home = os.path.join(os.path.realpath(self.root), "gld")
+        W.build(self.home)
+
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        rc = cli.main(["dashboard", *argv], environ=W.env(self.home), out=out)
+        return rc, out.getvalue()
+
+    def test_build_writes_the_pages_private(self):
+        rc, out = self.run_cli("build", "--now", W.NOW)
+        self.assertEqual(rc, 0, out)
+        folder = os.path.join(self.home, "dashboard")
+        self.assertEqual(out, f"dashboard: {folder}/index.html (16 files written)\n")
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+        for d, _, fs in os.walk(folder):
+            for f in fs:
+                self.assertEqual(os.stat(os.path.join(d, f)).st_mode & 0o777, 0o600, f)
+        with open(os.path.join(folder, "feed.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["kind"], "snapshot")
+        self.assertEqual(sorted(os.listdir(os.path.join(folder, "acme", "app"))), sorted(
+            [f"{n}.html" for n in (1, 2, 3, 4, 5)] + [f"{n}-review.html" for n in (1, 2, 3, 4, 5)] + ["sprint-9.html"]))
+
+    def test_path(self):
+        folder = os.path.join(self.home, "dashboard")
+        self.assertEqual(self.run_cli("path"), (0, f"dashboard: {folder}/index.html (not built yet — engine.py "
+                                                  "dashboard build)\nwatcher: not running\n"))
+        self.run_cli("build")
+        self.assertEqual(self.run_cli("path"), (0, f"dashboard: {folder}/index.html\nwatcher: not running\n"))
+
+    def test_out_elsewhere_and_never_in_the_records(self):
+        other = os.path.join(os.path.realpath(self.root), "elsewhere")
+        rc, out = self.run_cli("build", "--out", other, "--repo", W.REPO)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(other, "index.html")))
+        rc, out = self.run_cli("build", "--out", os.path.join(self.home, "records", "x"))
+        self.assertEqual(rc, feed.EXIT_REFUSED, out)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "records", "x")))
+
+    def test_a_second_build_of_the_same_builder_writes_nothing(self):
+        b = D.Builder(self.home, D.default_out(self.home), W.env(self.home), None, None, offset=0)
+        _, first = b.build(W.NOW_EPOCH)
+        _, again = b.build(W.NOW_EPOCH)
+        self.assertEqual(len(first), 16)
+        self.assertEqual(sorted(again), [])
+
+
+class Documents(unittest.TestCase):
+    """Every engine call the feed / dashboard documents show parses with exactly those arguments (as VA6 for sprint)."""
+
+    FILES = ("commands/dashboard.md", "commands/engine/dashboard.md", "commands/engine/feed.md")
+
+    def test_every_documented_call_parses(self):
+        skill = os.path.dirname(os.path.dirname(HERE))
+        seen = set()
+        for rel in self.FILES:
+            with open(os.path.join(skill, rel), encoding="utf-8") as f:
+                for line in f:
+                    m = re.match(r"\s*python3 -I <<SKILL_DIR>>/engine/engine\.py (.+)$", line)
+                    if m:
+                        argv = [{"OWNER/REPO": "o/n", "N": "7", "T": "700"}.get(a, a) for a in m.group(1).split()]
+                        with self.subTest(rel=rel, argv=argv):
+                            args = cli.build_parser().parse_args(argv)
+                            seen.add((args.command, args.action))
+        self.assertEqual(seen, {("feed", a) for a in ("snapshot", "issue", "review", "sprint", "watch")}
+                         | {("dashboard", a) for a in ("build", "watch", "path")})
+
+
+if __name__ == "__main__":
+    unittest.main()

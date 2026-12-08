@@ -23,6 +23,12 @@ each with an `id` and the links to its evidence — and three kinds evolve never
     |               |                                                   |   review_fix) · review-item (NEW: each   |
     |               |                                                   |   github.pr_review_items body)           |
 
+1.3.0 V13 — with features.evolve-aftermath on in the repository's settings (its default line; off by default) one
+more source, listed only then: `aftermath` — aftermath.scan of the repository (engine.py metrics aftermath): a
+`post-merge-fix` signal per follow-up fix linked to an engine PR (id aftermath:fix:<pr>:<fix sha>) and a
+`post-merge-revert` per revert (aftermath:revert:<pr>:<sha>), with the PR, the fix PR and the Issue as links. Off,
+the report is as before.
+
 Processed signals: an id in <engine home>/evolve/<o>/<r>/consumed.jsonl (one JSON object per line, {"id", …} —
 written by the evolve that applied it, 1.2.0 E5) is `consumed`; a ground-truth entry that an earlier evolve moved to
 consolidated.jsonl is `consolidated`. Both are counted and listed apart, never in `signals`. The repository's memory
@@ -63,7 +69,9 @@ import sys
 import tempfile
 import time
 
-from . import codes, defaults, digest as digestmod, github, globs, measure, paths as pathsmod, schema
+from . import aftermath as aftermathmod, codes, defaults, digest as digestmod, features as featuresmod, github, globs, \
+    measure, paths as pathsmod, repoconfig, schema
+from . import knowledge as knowledgemod                    # 1.3.0 K1-9: knowledge-repeat
 
 FORMAT = 1
 NONE = measure.NONE
@@ -81,6 +89,12 @@ BODY_MAX = 1000
 MAX_FILE_BYTES = 64 * 1024 * 1024
 
 SOURCES = ("ground-truth", "consolidated", "gate-firings", "digest", "records", "github")
+AFTERMATH = "aftermath"
+"""1.3.0 V13: the source behind features.evolve-aftermath (off by default) — listed only when the switch is on."""
+SWITCH = "evolve-aftermath"
+KNOWLEDGE_SOURCE = "knowledge"
+"""1.3.0 K1-9: a source only when the repository's settings turn features.knowledge on (off: the report of before)."""
+KNOWLEDGE_REPEAT, REPEAT_MIN = "knowledge-repeat", 3
 READ, MISSING, FAILED, SKIPPED = "read", "missing", "failed", "skipped"
 CONSUMED, CONSOLIDATED_MARK = "consumed", "consolidated"
 RERUN_CODES = {codes.StopReason.PR_REVIEW.value: "pr-review-rerun", codes.StopReason.NEW_COMMENT.value: "comment-rerun"}
@@ -310,6 +324,39 @@ def digest_signals(home, repo, since=None):
                  "excluded_incident_lines": (excluded or {}).get("incident_lines", 0)}
 
 
+# --- the knowledge store (1.3.0 K1-9) ----------------------------------------------------------------------------
+
+def knowledge_on(repo_dir, environ):
+    """features.knowledge of the repository's settings on its default line, as features.evolve-aftermath
+    (switch_on) — never the working folder's file (1.3.0 merge 4: the engine reads the default branch's file)."""
+    return switch_on(repo_dir, environ, KNOWLEDGE_SOURCE)
+
+
+def knowledge_signals(home, repo, since=None):
+    """`knowledge-repeat`: a live item the engine collected (trust engine or role — never ⑥) seen in REPEAT_MIN Issues or
+    more — a candidate for ⑥, a lint or a test (evolve's ladder; the store never writes ⑥). Id
+    `knowledge:<item id>:<last Issue>` (a new Issue makes a new signal)."""
+    try:
+        st = knowledgemod.load(home, repo)
+    except (OSError, ValueError, knowledgemod.KnowledgeError) as e:
+        return [], {"status": FAILED, "why": f"{type(e).__name__}: {str(e)[:200]}"}
+    if not st.items:
+        return [], {"status": MISSING, "why": "no knowledge store (engine.py knowledge ingest)"}
+    out = []
+    for i in sorted(st.items):
+        it = st.items[i]
+        issues = it["seen"]["issues"]
+        if it["state"] != "live" or it["trust"] == "curated" or len(issues) < REPEAT_MIN:
+            continue
+        if not _in_since(it["seen"]["last"], since):
+            continue
+        out.append(_signal(f"knowledge:{i}:{issues[-1]}", KNOWLEDGE_REPEAT, KNOWLEDGE_SOURCE, ts=it["seen"]["last"],
+                           issue=issues[-1], summary=it["title"], links=[issue_url(repo, n) for n in issues],
+                           item=i, item_kind=it["kind"], trust=it["trust"], count=len(issues), issues=list(issues),
+                           anchors=[a["path"] for a in it["anchors"]]))
+    return out, {"status": READ, "why": None, "items": len(st.items)}
+
+
 # --- the engine records ------------------------------------------------------------------------------------------
 
 def _issue_dir(records, repo, folder):
@@ -391,6 +438,57 @@ def github_signals(scanned, repo, make_gh, budget, since=None):
                  "unanswered": unanswered}
 
 
+# --- 1.3.0 V13: after the merge (features.evolve-aftermath) ------------------------------------------------------
+
+def switch_on(repo_dir, environ, name=SWITCH):
+    """features.<name> (default evolve-aftermath; knowledge_on: knowledge) of the repository's settings committed on
+    its default line (measure._resolve: origin/HEAD, origin/main, …) — False when they cannot be read. The working
+    folder's file never counts: a switch changes from the next run after its merge (README)."""
+    rp = measure._Repo(repo_dir, environ)
+    try:
+        ref, sha = measure._resolve(rp, None)
+        text = measure._git_text(rp, "show", f"{sha}:{repoconfig.CONFIG_PATH}")
+        raw = json.loads(text)
+    except (measure.MeasureError, ValueError, OSError, Exception):          # noqa: BLE001 — no settings: off
+        return False
+    return isinstance(raw, dict) and featuresmod.enabled(raw, name)
+
+
+def aftermath_signals(repo, repo_dir, records, environ, since=None, make_gh=None, use_github=False):
+    """(signals, source) — the engine's merged PRs that a follow-up fix was linked to or that were reverted
+    (aftermath.scan over the repository's default line; --since by merge day)."""
+    try:
+        rep = aftermathmod.scan(repo_dir, repo=repo, records=records, since=since, environ=environ,
+                                engine_home=pathsmod.engine_home(environ),
+                                gh=(make_gh or (lambda r: github.Gh(r, env=environ)))(repo) if use_github else None)
+    except (measure.MeasureError, OSError, ValueError) as e:
+        return [], {"status": FAILED, "why": f"{type(e).__name__}: {str(e)[:200]}"}
+    out = []
+    for p in rep["prs"]:
+        if p["who"] != measure.ENGINE:
+            continue
+        for f in p["fixes"]:
+            out.append(_signal(f"aftermath:fix:{p['pr']}:{f['by'][:12]}", "post-merge-fix", AFTERMATH, ts=f["date"],
+                               issue=p["issue"], summary=f"engine PR #{p['pr']} — a fix (PR #{f['pr']}, {f['date']}) "
+                               f"changed lines it made, within {rep['window_days']} days of its merge ({p['date']})",
+                               links=_links(pr_url(repo, p["pr"]), pr_url(repo, f["pr"]), issue_url(repo, p["issue"])),
+                               pr=p["pr"], fix_pr=f["pr"], fix_sha=f["by"]))
+        for r in p["reverted"]:
+            out.append(_signal(f"aftermath:revert:{p['pr']}:{(r['by'] or 'digest')[:12]}", "post-merge-revert",
+                               AFTERMATH, ts=r["date"], issue=p["issue"],
+                               summary=f"engine PR #{p['pr']} was reverted ({r['how']})",
+                               links=_links(pr_url(repo, p["pr"]), issue_url(repo, p["issue"])), pr=p["pr"],
+                               revert_sha=r["by"]))
+    return out, {"status": READ, "why": None, "engine_prs": rep["groups"][measure.ENGINE]["prs"],
+                 "window_days": rep["window_days"]}
+
+
+def source_names(rep):
+    """SOURCES, and the switched ones the report holds (1.3.0 V13: aftermath, K1-9: knowledge — each when its switch
+    is on)."""
+    return SOURCES + tuple(k for k in rep["sources"] if k not in SOURCES)
+
+
 # --- the whole report --------------------------------------------------------------------------------------------
 
 def collect(repo, repo_dir, environ, *, since=None, use_github=True, make_gh=None, records=None, budget=None,
@@ -430,11 +528,18 @@ def collect(repo, repo_dir, environ, *, since=None, use_github=True, make_gh=Non
         sigs += got
         gh_use = {"calls": budget.used, "calls_max": budget.calls_max, "time_s": budget.seconds,
                   "skipped": list(budget.skipped)}
+    if switch_on(repo_dir, environ):                                       # 1.3.0 V13: features.evolve-aftermath
+        got, sources[AFTERMATH] = aftermath_signals(repo, repo_dir, records, environ, since=since, make_gh=make_gh,
+                                                    use_github=use_github)
+        sigs += got
+    if knowledge_on(repo_dir, environ):                         # 1.3.0 K1-9 — off: no source, the report of before
+        got, sources[KNOWLEDGE_SOURCE] = knowledge_signals(home, repo, since)
+        sigs += got
     for s in sigs:
         if s["id"] in consumed:
             s["processed"] = CONSUMED
         s.setdefault("processed", None)
-    for name in SOURCES:
+    for name in SOURCES + tuple(k for k in sources if k not in SOURCES):   # the switched ones (V13, K1-9)
         sources.setdefault(name, {"status": SKIPPED, "why": None})
         sources[name]["signals"] = sum(1 for s in sigs if s["source"] == name)
     counts = {}
@@ -479,7 +584,7 @@ def to_markdown(rep):
            + (f", 깨진 줄 {rep['consumed']['broken']}" if rep['consumed']['broken'] else "") + ") · "
            "consolidated.jsonl (이전 evolve 가 옮긴 것)", ""]
     out += ["## 출처", "", "| 출처 | 상태 | 신호 |", "|---|---|---|"]
-    for name in SOURCES:
+    for name in source_names(rep):
         src = rep["sources"][name]
         out.append(f"| {name} | {_source_cell(src)} | {src.get('signals', 0)} |")
     gh = rep.get("github")
@@ -498,7 +603,7 @@ def to_markdown(rep):
         out.append(f"| {kind} | {c['open']} | {c['processed']} | {c['open'] + c['processed']} |")
     out.append(f"| **합** | **{tot[0]}** | **{tot[1]}** | **{tot[0] + tot[1]}** |")
     out += ["", "## 출처 × 종류", "", "| 출처 | 종류 | 미처리 | 처리 |", "|---|---|---:|---:|"]
-    for src in SOURCES:
+    for src in source_names(rep):
         for kind, c in sorted((rep["counts_by_source"].get(src) or {}).items()):
             out.append(f"| {src} | {kind} | {c['open']} | {c['processed']} |")
     if rep["gate_rules"]:
@@ -517,7 +622,7 @@ def to_text(rep):
         lines.append(f"  {kind}: open {c['open']} · processed {c['processed']}")
     lines.append("  sources: " + " · ".join(
         f"{n} {rep['sources'][n]['status']}" + (f" ({rep['sources'][n]['why']})" if rep["sources"][n].get("why")
-                                                else "") for n in SOURCES))
+                                                else "") for n in source_names(rep)))
     return "\n".join(lines) + "\n"
 
 
@@ -571,6 +676,7 @@ def run_cli(args, environ, out, make_gh=None):
                     raise SignalsError(f"{p} is inside {root} (this command only reads there)")
     rep = collect(args.repo, repo_dir, environ, since=args.since, use_github=not args.no_github, make_gh=make_gh,
                   records=records)
+    review_kinds(rep, environ)
     text = json.dumps(rep, ensure_ascii=False, indent=1) + "\n"
     if args.json == "-":
         out.write(text)
@@ -581,6 +687,36 @@ def run_cli(args, environ, out, make_gh=None):
     if args.json != "-":
         out.write(to_text(rep))
     return 0
+
+
+def review_kinds(rep, environ, now=None):
+    """1.3.0 L8 (C3): with the machine's local model and the repository's features.local-llm on, each open
+    review-item signal gets `llm_kind` — {status ok, kind, quote} (the local model's checked kind of the person's
+    item, a clue as evolverules' `clue`: evolve's Claude still decides), {status fallback, code} or {status requested}
+    (asked for; the worker answers it later — this command never waits). Off: no field (the output as before)."""
+    from . import incidents, llmtasks, llmwork           # the local model's work: loaded only for this
+    try:
+        home = pathsmod.engine_home(environ)
+    except ValueError:
+        return
+    if llmwork.machine(home, environ)[0] is None:
+        return
+    now = time.time() if now is None else now
+    items = [s for s in rep["signals"] if s["kind"] == "review-item"]
+    if not items:
+        return
+    on = llmwork.repo_switches(home, environ, now).get(rep["repo"], False)
+    inputs = [{"repo": rep["repo"], "issue": s.get("issue"), "input": llmtasks.review_item_input(
+        s.get("path"), llmtasks.mask_paths(incidents.redact_text(s.get("body") or "", environ)[0],
+                                           ((home, "$GLD"), ((environ or {}).get("HOME"), "~"))))} for s in items]
+    got = llmwork.hints(home, environ, "review-item-kind", inputs, lambda repo: on, now)
+    for s, h in zip(items, got or ()):
+        if h is None:
+            continue
+        if h["status"] == "ok":
+            s["llm_kind"] = {"status": "ok", "kind": h["output"].get("kind"), "quote": h["output"].get("quote")}
+        else:
+            s["llm_kind"] = h
 
 
 # --- proposals (1.2.0 E3) ----------------------------------------------------------------------------------------

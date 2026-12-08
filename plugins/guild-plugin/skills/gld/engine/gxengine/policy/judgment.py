@@ -32,6 +32,9 @@ pinned equal by tests/test_policy_judgment. The judges it repeats:
                             classifications in one table         IRREVERSIBLE_DEFAULT_LEVEL
   grade(category, rule,     an irreversible category's level     repoconfig.RepoConfig.irreversible_level
         levels)             (level, default, lowered)
+  test_file_exempt(rule,    1.3.0 C2: a test file a path rule     (new, behind features.test-files-not-irreversible —
+        path, is_test,      covers is not its irreversible        table switched.test-files-not-irreversible)
+        switches)           change
 
 `facts` (a dict; what a key does not say is read fail-closed, as today):
 
@@ -75,7 +78,8 @@ import json
 import os
 import re
 
-from .. import codes
+from .. import codes, globs
+from . import paths as policypaths
 
 TABLE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data",
                           "policy", "judgment.json")
@@ -88,6 +92,7 @@ RISK_TO_LEADER = "risk-to-leader"
 """1.2.0 D1: the ③-d rule switch (features.KNOWN) — the name a caller puts in facts["switches"] when it is in effect
 (features.enabled: with features.disclosure on). Its values are the table's switched.risk-to-leader row."""
 ESCALATE = codes.LeaderAnswer.ESCALATE.value
+REPLAN = codes.LeaderAnswer.REPLAN.value
 
 _TABLE = []
 
@@ -155,6 +160,40 @@ def grade(category, rule=None, levels=None):
     level = (rule or {}).get("level") or (levels or {}).get(value) or default
     order = irr["order"]
     return level, default, order.index(level) < order.index(default)
+
+
+TEST_FILES_NOT_IRREVERSIBLE = "test-files-not-irreversible"
+"""1.3.0 C2 (jli #278): the switch (features.KNOWN) — the name a caller puts in `switches` when it is in effect. Its
+values are the table's switched.test-files-not-irreversible row."""
+
+
+def test_file_exempt(rule, path, is_test, switches=()):
+    """1.3.0 C2 (jli #240 / #256 / #257 / #278: `infra/gas/src/**` human-executed caught the GAS package's *.test.ts —
+    vitest files the bundle never takes, the leader kept every one as "a test that only reads"): True when the
+    `irreversible` path rule `rule` that covers `path` does not make it an irreversible change because the path is a test
+    file. All of: the switch in `switches`; `is_test` — the caller's test-file judgment of the path (policy.disclosure.
+    is_test: the gate's or the issue_test answer, no other verification category — a golden, a runner or CI file is
+    not one); the rule's category in the table row's `categories` (hard-to-revert, human-executed: what a test file
+    changes is not shipped, run by a person or migrated after the merge — external-side-effect stays: a test under a
+    deploy / IaC rule may be run by that tooling against the real thing, `terraform test` applies); and no glob of the
+    rule that matches the path names a test file itself — an exact path, or a glob the test-name judgment
+    (policy.paths.classify gate_test / name_test) takes for a test path: the repository meant those tests, its rule
+    wins. False otherwise — the rule's own `level` and `irreversible_levels` grade what is left as before. `is_test` may
+be a function of the path, called last (only when the rest holds)."""
+    if TEST_FILES_NOT_IRREVERSIBLE not in (switches or ()):
+        return False
+    row = table()["switched"][TEST_FILES_NOT_IRREVERSIBLE]
+    if rule.get("kind") != codes.PathRuleKind.IRREVERSIBLE.value or rule.get("category") not in row["categories"]:
+        return False
+    for g in rule.get("globs") or ():
+        if globs.match(g, path) and (not globs.is_glob(g) or _names_tests(g)):
+            return False
+    return bool(is_test(path) if callable(is_test) else is_test)
+
+
+def _names_tests(glob):
+    c = policypaths.classify(glob)
+    return c.gate_test or c.name_test
 
 
 def kind_level(kind, stage):
@@ -319,6 +358,11 @@ def _human(situation, facts):
         if row["human_too"] and situation in row["situations"] and (
                 reason in given if row["cond"] == GIVEN else _CONDS[row["cond"]](facts, stage)):
             out = [a for a in out if a not in row["removes"]]
+    if REPLAN in out and not facts.get("plan_done") and situation not in table()["leader_situations"].get(
+            _key(max(stage, 2)), ()):
+        # lifecycle.allowed_answers (D8): a human's replan needs a done plan at every stop — the plan-not-done row
+        # above says it for the leader situations; 1.3.0 E2's human-evidence row (no leader seat) has replan too
+        out.remove(REPLAN)
     return out
 
 

@@ -38,7 +38,7 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **진단·성장** — `audit`(read-only, evolve/refactor로 라우팅) · `evolve [--dry-run]`(스캔 → 적대적 패널 → 자기 워크트리에서 백업/롤백/provenance/ledger로 적용 → 저장소 훅을 거친 PR 하나 — 머지가 승인; `--dry-run` 은 제안만) · `contribute`(흐름 개선 업스트림)
 
-**온디맨드·관찰** — `rollback <target>`(비파괴 되돌림) · `ask <question>`(standards+⑥ 기반 인용 Q&A) · `monitoring [--html]`(상태 스냅샷)
+**온디맨드·관찰** — `rollback <target>`(비파괴 되돌림) · `ask <question>`(standards+⑥ 기반 인용 Q&A) · `monitoring [--html]`(상태 스냅샷) · `dashboard [once]`(엔진 페이지를 브라우저로: 보드·실행 중 엔진·리뷰 대기함 — 읽기 전용)
 
 **반복 구간** — `sprint plan`(목표 하나를 정하고 용량까지 채운다 — 목표 이슈 먼저, 남는 자리는 목표 외 착수 가능 이슈로; 사람이 있으면 답 하나로 풀리는 결정 질문을 던져 대기 중인 이슈를 착수 가능하게 만든다(`--no-ask` 로 끔); 지난 스프린트 실적으로 용량을 줄이지 않는다 — 이번 스프린트에 담을 이슈 선별 + 의존성 순서 + 추적 이슈 생성 — 스프린트가 건드릴 코드의 리팩토링 한 자리를 근거와 함께 예약하고 — 그 코드에 테스트가 부족하면 특성화 테스트(VRT 가 돌면 시각 케이스도)를 먼저, 바뀌기 전 코드에서 green 으로 깔며, 리팩토링감이 없으면 테스트가 부족한 핫스팟의 안전망만 까는 자리로 쓰고 — 마땅한 것이 없으면 이유를 남기고 비운다. 린트 룰은 `evolve` 가 맡는다) · `sprint run`(의존성 순서대로 무인 개발 → **PR 스택**, 이슈별 git 워크트리 격리, rate limit 은 리셋이 4시간 이내면 기다려 재개하고, 더 멀면 그 멤버만 차단해 재실행이 이어받는다 — 사장님은 그 사이에 리뷰·머지) · `sprint daily`(무엇을 어떤 순서로 머지할지 · 사람 대기 · 실패) · `sprint sync`(squash 전용 레포에서 하단 PR을 머지한 뒤: 그 위에 쌓인 PR에 기본 브랜치를 머지·검증·push하고 ready로 바꾼다 — 리뷰로 바뀐 의존은 사람이 따라잡는다) · `sprint board`(스프린트를 GitHub Projects 칸반에 비춘다 — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — 처음 한 번만 설정하면 이후 `plan`·`run` 이 자동으로 갱신) · `sprint retro`(지표 → 용량 보정 → evolve → 스프린트 종료)
 
@@ -182,8 +182,57 @@ docs/adr/ , docs/specs/
 | `leader-limits` | `on` | — | 리뷰 회차별 상한. 상한에 닿으면 리더가 한 번 더 판단(한 번 더 / 후속 이슈로). 소프트 예산을 템플릿·크기별로 |
 | `stage-select` | `off` | `disclosure` + `role-text-v2` | 선택 단계를 분석 결과로 고름(문서만·설정만 변경은 짧은 경로), 리더가 단계를 뺄 수 있음 |
 | `delta-review` | `on` | — | 통과 뒤 다시 도는 리뷰는 그 통과 이후의 변경만 읽음 |
+| `code-comments` | `on` | `disclosure` + `role-text-v2` | 1.3.0 — 주석은 코드로 말할 수 없는 것에만: developer 지시문의 규칙, 설계 리뷰의 `code-comments` 체크, 엔진이 센 주석 사실(추적 정보·주석 처리된 코드)을 리뷰·리더·PR 에 보여 줌. 아무것도 막지 않음 |
+| `test-files-not-irreversible` | `on` | — | 1.3.0 — hard-to-revert·human-executed 종류의 되돌리기 어려운 경로 규칙에 걸린 테스트 파일은 되돌리기 어려운 변경으로 보지 않음(`guild:irreversible` 라벨 없음, 기록은 남김). 규칙이 그 테스트를 직접 가리키면 예외 |
+| `dashboard` | `off` | — | 1.3.0 — `dev`·`resume`·`sprint run` 이 시작할 때 대시보드 watcher 가 없으면 띄우고 페이지 위치를 알림(`engine.py dashboard`) |
+| `review-feed` | `off` | — | 1.3.0 — `/gld review` 가 워크스루 전에 엔진이 검증한 것(증거 실행·뮤테이션·리뷰 판정·done 게이트 — `engine.py feed review`)을 먼저 보여 줌 |
+| `evidence-facts` | `on` | — | 1.3.0 — 이 기계에서 증거가 도는 곳(test 러너, `e2e` 명령이 여기서 도는지·로컬 미확인인지)을 plan-gate 리더·diagnose·reproduce 에 알림. 아무것도 막지 않음 |
+| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — `commands.e2e.collects` 안의 재현을 `e2e` 명령(Playwright, Cypress, flutter integration_test)으로 돌림. 기본 꺼짐: macOS 에서는 샌드박스 안에서 브라우저가 뜨지 않음 |
+| `evolve-aftermath` | `off` | — | 1.3.0 — `/gld evolve` 의 신호에 엔진 PR 이 머지된 뒤 일(그 줄을 고친 후속 fix, 되돌림 — `engine.py metrics aftermath`)도 넣음 |
+| `local-llm` | `off` | — | 1.3.0 — 이 기계의 로컬 모델(Ollama, 루프백만. 기계 쪽도 `engine.py llm setup` 으로 켜야 함)이 이 저장소 기록의 글을 대시보드용으로 요약·분류 — 이슈 경위, 빨간 실행의 실패 종류. 판정·GitHub 쓰기·역할 지시문에는 쓰지 않음(`commands/engine/llm.md`) |
+| `knowledge` | `off` | — | 1.3.0 — 작성 단계와 리더의 plan 게이트가 `in/knowledge.md` 를 받음: 앞선 이슈의 결정·발견과 큐레이션 지식을 엔진이 토큰 예산 안에서 맞춰 줌(`engine.py knowledge`; 수집은 스위치 없이 로컬에서) |
+| `human-evidence` | `off` | `evidence-facts` | 1.3.0 — `outside_checks[].collects` 안의 재현을 사람이 엔진의 증거 도우미로 샌드박스 밖에서 돌림(터미널에서 `engine.py evidence run`: 고치기 전 빨강, 고친 뒤 초록), 판정은 엔진이 로그로 함. 기본 꺼짐: 실제 이슈에서 아직 돌려 보지 않음 |
 
-**끄는 법.** 1.2.0 은 표의 `on` 8개를 기본으로 켠다. 설정에 적지 않은 스위치는 기본값을 따른다. `.claude/guild/config.json` 에 `false` 를 적어 PR 로 커밋한다: `"features": {"delta-review": false}`. 엔진은 기본 브랜치의 파일을 읽으므로 머지 뒤 다음 실행부터 적용된다.
+**끄는 법.** 1.2.0 은 표에서 `code-comments` 위의 `on` 8개를, 1.3.0 은 `code-comments`·`test-files-not-irreversible`·`evidence-facts` 도 기본으로 켠다. 설정에 적지 않은 스위치는 기본값을 따른다. `.claude/guild/config.json` 에 `false` 를 적어 PR 로 커밋한다: `"features": {"delta-review": false}`. 엔진은 기본 브랜치의 파일을 읽으므로 머지 뒤 다음 실행부터 적용된다.
+
+### Feed v1(도구용)와 대시보드
+
+`engine.py feed snapshot | issue | review | sprint | watch` 는 엔진 기록을 약속된 한 가지 모양 **feed v1**
+(`skills/gld/engine/data/feed/v1-fields.json`, `schemas/feed-v1-*.schema.json`)의 JSON 으로 출력합니다. 읽기 전용,
+네트워크·세션 없음. `engine.py dashboard build | watch | path` 는 그것으로 `~/.gld/dashboard/` 에 정적 HTML 을
+그립니다(서버·JavaScript 없음) — `/gld dashboard` 가 열어 줍니다. `status --json` 은 약속 **밖**입니다. 바깥 도구는
+feed 를 읽습니다(`commands/engine/feed.md`).
+
+- **약속**(1.3.0 공개부터. 1.3.0-dev 동안은 필드가 바뀔 수 있음): 봉투(`schema` "gld-feed", `version`, `minor`,
+  `kind`, `generated_at`, `engine`, `cursor`, `text`, `problems`, `data`), 모든 필드의 이름과 형, 닫힌 값 목록(`kind`,
+  보드 `column`, 시도 `state`, 리뷰 대기함 `why`), 명령·인자 이름, 종료 코드(0 · 2 인자 오류 · 4 거부). 필드·kind
+  추가는 `minor` 만 올립니다 — 모르는 필드는 무시하고, 열린 값 목록(단계 id·reason 코드·역할·사건·템플릿)의 모르는
+  값은 그대로 보여 주세요. 깨지는 변경은 `version` 을 올리고, 한 minor 동안 `--schema 1` 로 옛 모양도 냅니다.
+  약속 밖: 글 필드의 내용, `problems[].detail` 문장, 배열 순서(이슈는 최신순·단계는 state 순서만 약속).
+- **기록 밖으로 나가지 않는 것:** 절대경로(`$GLD`·`$RECORDS`·`~` 로 바꿈), remote URL, 세션·댓글 id, 역할 지시문,
+  settings·샌드박스 파일, stop·리더 노트, 사람 답 본문, 보안 발견 본문(개수만). 글은 가리고 길이를 자릅니다.
+- **private 저장소:** feed 가 표시하지만(`repos[].private`) 제목·노트는 글 필드에 남습니다. **feed 출력이 이 기계를
+  떠날 때는 항상 `--no-text`**(글 필드 전부 null), 대시보드 폴더는 공유하지 마세요.
+- **폴링:** `feed snapshot --changed-since <cursor>` 는 그 출력 이후 바뀐 것만, `feed watch` 는 JSON 줄(스냅숏, 그다음
+  변경분)을 냅니다.
+
+### 로컬 모델 (선택, 1.3.0)
+
+이 기계의 로컬 모델(Ollama, 루프백만 — 기본 `qwen4:35b-a3b-q4_K_M`. 플러그인은 둘 다 설치하지 않으니 `ollama pull …`
+은 직접)이 **엔진 기록의 글 필드**를 사람용으로 압축·분류합니다: 대시보드 이슈 페이지의 경위, 빨간 실행의 실패 종류
+(`lint`, `doc-lint` … — 규칙이 먼저, 모델은 규칙이 `unknown` 인 것만), `metrics` 미분류 멈춤의 분류 힌트, `evolve signals`
+사람 리뷰 지적의 종류, 스프린트 경위. 판정·라우팅·GitHub 쓰기·역할 지시문에는 **절대** 쓰지 않습니다: 엔진 실행은
+모델을 기다리지도 부르지도 읽지도 않고, 모델이 꺼져 있거나 틀려도 엔진 동작은 바이트 그대로입니다.
+
+- **스위치 둘 다 켜야:** 저장소의 `features.local-llm`(기본 꺼짐)과 이 기계의 `~/.gld/llm.json`(`engine.py llm setup`
+  이 모델을 확인한 뒤 씀. 파일 없음 = 꺼짐). `GLD_LLM=off` 는 한 번에 모두 끕니다. 꺼지면 모든 화면·출력이 예전 그대로.
+- **검사 통과한 것만 보임:** 답은 닫힌 값이거나 검사를 통과한 짧은 글(숫자·`#N` 은 입력에 있는 것만, 결말 낱말 금지 —
+  상태는 기록의 머리줄이 말함, 인용 줄은 글자 그대로). 실패는 대체 경로(머리줄, 규칙 종류, 힌트 없음) — 곧바로 재시도도,
+  Claude 대체도 없음.
+- **무거운 작업:** 한 번에 한 묶음, 엔진·스프린트가 안 돌 때만(mode `idle`), 다른 모델이 올라와 있으면 안 함, 무거운 작업
+  잠금은 한 번만 시도하고 최대 90초·6회 쥐고, 끝나면 모델을 내림. `engine.py llm worker` 가 이어서 처리(대시보드 watcher
+  가 띄움). 답은 `~/.gld/llm/`(0600)에만, 기록에는 쓰지 않음.
+- `engine.py llm status | setup | run | worker | eval | eval-set` — `skills/gld/commands/engine/llm.md`.
 
 ## 라이선스
 

@@ -97,10 +97,11 @@ import time
 import traceback
 
 from . import (acparse, artifacts, budget, canary, canaryrun, catalog as catalogmod, codequery, codes,
-               complexity as complexitymod, contracts, defaults,
+               comments as commentsmod, complexity as complexitymod, contracts, defaults,
                digest as digestmod, epic as epicmod, epicgraph, epicinteg as epicintegmod, facts as factsmod,
                features as featuresmod, fsafe, ghfacts,
-               github, gitops, globs, history, incidents as incidentsmod, instructions, ladder as laddermod,
+               github, gitops, globs, history, humanevidence, incidents as incidentsmod, instructions,
+               ladder as laddermod,
                leader as leadermod, lifecycle,
                mutation as mutationmod, outbound, paths as pathsmod, prbody as prbodymod, procedure as procmod,
                render, repoconfig, results as resultsmod, reviewreuse, roles, rules, runner as runnermod,
@@ -111,6 +112,8 @@ from .policy import limits as policylimits
 from .policy import limits as limitsmod
 from .policy import stages as stagesmod
 from . import worknotes                                  # 1.2.0 R5
+from . import knowingest, knowledge as knowledgemod, knowsearch     # 1.3.0 K1: the knowledge store
+from .policy import knowledge as policyknowledge
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -501,8 +504,9 @@ def _assemble_templates(env, ctx, base_sha):
     for name in codes.STAGE3_TEMPLATES:
         try:
             raw = _load_template(ctx, base_sha, env.stage, name, env.units.procedure)
-            if _role_text_v2(env):                                       # 1.2.0 W0: review-design's switched checks
-                raw = instructions.switched_template(raw, env.stage)
+            switch = _template_switch(env)                               # 1.2.0 W0: review-design's switched checks
+            if switch:                                                   # 1.3.0 C1: code-comments' list, if on
+                raw = instructions.switched_template(raw, env.stage, switch)
             reasons = [f"the file names template {raw.get('template')!r}"] if raw.get("template") != name else \
                 list(env.units.procedure.template_problems(start, raw, env.issue, env.commands,
                                                            _path_globs(env.config), stage=env.stage))
@@ -1542,7 +1546,10 @@ def _stopped(env):
     posted = any(l.get("event") == codes.LogEvent.COMMENT.value
                  and (l.get("data") or {}).get("stop_at") == stop.get("at") for l in store.read_log(env.paths))
     if env.gh is not None and not posted:
-        body = lifecycle.stop_comment(env.issue, stop, q)       # 1.2.0 H1: the answers line = q's allowed answers
+        body = lifecycle.stop_comment(env.issue, stop, q,       # 1.2.0 H1: the answers line = q's allowed answers
+                                      **({"request": env.state["human_evidence"]}          # 1.3.0 E2: a run request
+                                         if stop["reason"] == SR.HUMAN_EVIDENCE.value and env.state.get("human_evidence")
+                                         else {}))
         try:
             cid = github.post_comment(env.gh, env.issue, body, marker="needs-human", known=_known_comments(env))
             _engine_comment(env, cid)
@@ -1581,10 +1588,72 @@ def _record_digest(env, rc):
     if rc not in (EXIT_OK, EXIT_NEEDS_HUMAN, EXIT_NEEDS_LEADER) or env is None or not env.state:
         return
     try:
-        digestmod.record_issue(env.paths, env.state, incident=getattr(env, "incident_slug", None))
+        kn = _knowledge_uses(env)                     # 1.3.0 K1: None (off) — the line of before
+        digestmod.record_issue(env.paths, env.state, incident=getattr(env, "incident_slug", None),
+                               **({"knowledge": kn} if kn is not None else {}))
     except Exception as e:  # noqa: BLE001 — the ledger must never become a second failure
         try:
             env.out.write(f"digest line not recorded: {type(e).__name__}: {e}\n"[:1000])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _record_knowledge(env, rc):
+    """1.3.0 K1 (design §3.1, decision K-2: no switch — local files only, as the digest): a run that finished or
+    stopped (exit 0 / 10 / 11) collects its Issue into records/<o>/<r>/knowledge/ (knowingest.ingest_issue — the
+    analysis at the branch's last head when it reads; the same Issue state again collects nothing). Never changes the
+    result: a failure is one line in engine.log."""
+    if rc not in (EXIT_OK, EXIT_NEEDS_HUMAN, EXIT_NEEDS_LEADER) or env is None or not env.state:
+        return
+    try:
+        analysis = None
+        head = env.state.get("last_head")
+        if env.ctx is not None and head:
+            got = gitops.blob(env.ctx, head, f"{_specs(env.issue)}/analysis.md")
+            if got and got[2] is not None and gitops.is_regular_mode(got[0]):
+                analysis = got[2].decode("utf-8", errors="replace")
+        home, repo = env.paths.engine_home, env.paths.repo
+        sync = knowledgemod.read_sync(home, repo)
+        knowingest.ingest_issue(home, repo, env.issue, sync=sync, analysis=analysis)
+        if _knowledge_on(env):                         # 1.3.0 K1-8: what the sessions were given and opened
+            knowingest.count_uses(home, repo, knowingest.issue_uses(env.paths, env.state)[1], sync)
+        with knowledgemod.locked(home, repo):
+            fresh = knowledgemod.read_sync(home, repo)
+            fresh.setdefault("issues", {})[str(env.issue)] = sync["issues"].get(str(env.issue))
+            fresh.setdefault("specs", {}).update(sync.get("specs") or {})
+            fresh["uses"] = sorted(set(fresh.get("uses") or ()) | set(sync.get("uses") or ()))
+            knowledgemod.write_sync(home, repo, fresh)
+    except Exception as e:  # noqa: BLE001 — knowledge must never become a second failure
+        try:
+            env.out.write(f"knowledge not recorded: {type(e).__name__}: {e}\n"[:1000])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _knowledge_uses(env):
+    """1.3.0 K1: the digest line's `knowledge` (knowingest.issue_uses) with features.knowledge in effect, else None. A
+    failure reads as None — the line goes without it."""
+    if not _knowledge_on(env):
+        return None
+    try:
+        return knowingest.issue_uses(env.paths, env.state)[0]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _sync_knowledge(env):
+    """1.3.0 K1 (design §3.1): at the engine's start, once the Issue's git context is known, the repository's knowledge
+    store (when there is one) is held against the base line — knowingest.sync: merged Issues, gone anchors,
+    supersedes, resolves, ⑥ again when it changed. Reading git only, outside every lock but the store's; a failure is
+    one line in engine.log and nothing else."""
+    try:
+        home, repo = env.paths.engine_home, env.paths.repo
+        if env.ctx is None or not knowledgemod.exists(home, repo):
+            return
+        knowingest.sync(home, repo, env.ctx.main_checkout)
+    except Exception as e:  # noqa: BLE001 — knowledge must never stop an engine
+        try:
+            env.out.write(f"knowledge not synced: {type(e).__name__}: {e}\n"[:1000])
         except Exception:  # noqa: BLE001
             pass
 
@@ -2052,25 +2121,61 @@ def _detect_codes(env, step, attempt, items):
 
 def _detect_paths(env, step_id):
     """E22-1: the `irreversible` path rules on the cumulative changed files (the strictest level of the
-    rules of one category); a path that is no longer changed is no longer detected."""
+    rules of one category); a path that is no longer changed is no longer detected.
+    1.3.0 C2 (jli #278, features.test-files-not-irreversible): a rule does not hit a test file it covers when
+    policy.judgment.test_file_exempt says so (a hard-to-revert / human-executed rule whose matching globs do not name
+    the test) — not detected, so no label and no PR line; logged once per (category, path) as irreversible-exempt
+    (_log_exempt) unless another rule of the same category still hits the path."""
     if env.stage < 3:
         return
     _, changed = _changed_now(env)
     order = defaults.IRREVERSIBLE_LEVEL_ORDER
-    hits = {}
+    sw = _irreversible_switches(env)
+    ctx = disclosure.Context(settings=env.config, issue=env.issue)
+    tests = {}
+    hits, exempt = {}, {}
     for rule in env.config.path_rules(codes.PathRuleKind.IRREVERSIBLE.value):
         level = _grade(env, rule["category"], rule)
         for p in changed:
             key = (rule["category"], p)
-            if globs.match_any(rule["globs"], p) is not None and \
-                    (key not in hits or order.index(level[0]) > order.index(hits[key][0])):
+            if globs.match_any(rule["globs"], p) is None:
+                continue
+            if sw:
+                if p not in tests:
+                    tests[p] = disclosure.is_test(p, ctx)
+                if judgment.test_file_exempt(rule, p, tests[p], sw):
+                    exempt.setdefault(key, []).extend(g for g in rule["globs"] if globs.match(g, p))
+                    continue
+            if key not in hits or order.index(level[0]) > order.index(hits[key][0]):
                 hits[key] = level
     irr = env.state.get("irreversible")
     if irr:
         irr["detected"] = [d for d in irr["detected"] if d["path"] is None or (d["category"], d["path"]) in hits]
     attempt = _sstate(env, step_id).get("latest_attempt")
+    _log_exempt(env, step_id, attempt, {k: v for k, v in exempt.items() if k not in hits})
     for (category, path), level in sorted(hits.items()):
         _detect(env, category, level, None, path, step_id, attempt)
+
+
+def _irreversible_switches(env):
+    """1.3.0 C2: the switches policy.judgment.test_file_exempt reads — features.test-files-not-irreversible when it is
+    enabled for this repository (the base commit's settings), else () (every covered path a hit, as before)."""
+    name = judgment.TEST_FILES_NOT_IRREVERSIBLE
+    return (name,) if featuresmod.enabled(env.config, name) else ()
+
+
+def _log_exempt(env, step_id, attempt, exempt):
+    """1.3.0 C2: one irreversible-exempt log line per (category, path) of `exempt` ({key: the rule globs that match
+    the path}) not logged before for this Issue — what the rule would have flagged stays traceable."""
+    if not exempt:
+        return
+    E = codes.LogEvent.IRREVERSIBLE_EXEMPT.value
+    seen = {((l.get("data") or {}).get("category"), (l.get("data") or {}).get("path"))
+            for l in store.read_log(env.paths) if l.get("event") == E}
+    for (category, path), gl in sorted(exempt.items()):
+        if (category, path) not in seen:
+            env.log(E, step=step_id, attempt=attempt,
+                    data={"category": category, "path": path, "globs": sorted(set(gl)), "why": "test-file"})
 
 
 def _label_irreversible(env):
@@ -2619,12 +2724,95 @@ def _methods_text(env, step, head):
     return None
 
 
+def _knowledge_on(env):
+    """1.3.0 K1: features.knowledge is in effect (stage 3+, the base commit's settings) — policy.knowledge."""
+    return featuresmod.enabled(env.config, policyknowledge.SWITCH) and env.stage >= 3
+
+
+KNOWLEDGE_PATHS_MAX = 30
+KNOWLEDGE_LEADER_RECORD = "knowledge-leader.json"
+"""<records>/<N>/knowledge-leader.json: the search result of the leader's latest call that got in/knowledge.md."""
+KNOWLEDGE_RECORD = "knowledge.json"
+"""runs/<step>/<attempt>/knowledge.json (or the leader call's folder): the search result in/knowledge.md was made from
+(gld-knowledge v1) — what was given, for the digest's `knowledge` and the uses (1.3.0 K1-8)."""
+
+
+def _spec_text(env, head, name):
+    rel = f"{_specs(env.issue)}/{name}.md"
+    try:
+        got = gitops.blob(env.ctx, head, rel)
+    except (gitops.GitError, gitops.UnsafePath, ValueError):
+        return None
+    if not got or got[2] is None or not gitops.is_regular_mode(got[0]):
+        return None
+    return got[2].decode("utf-8", errors="replace")
+
+
+def _knowledge_search(env, row, head):
+    """The search result of a brief row (policy.knowledge): the query from the Issue's title and body and the named
+    docs/specs/<N>/ documents at `head`, the paths those documents name that are files at `head`; None without a store."""
+    home, repo = env.paths.engine_home, env.paths.repo
+    if not knowledgemod.exists(home, repo):
+        return None
+    words = []
+    for q in row["query"]:
+        if q == "issue":
+            data = env.issue_data or {}
+            words += [data.get("title") or "", data.get("body") or ""]
+        else:
+            words.append(_spec_text(env, head, q) or "")
+    named = []
+    for d in row["paths"]:
+        named += knowingest.paths_in_text(_spec_text(env, head, d) or "")
+    paths = []
+    if named:
+        tree = knowingest.repo_blobs(env.ctx.work_tree, head, ".")
+        paths = sorted({p for p in named if p in tree})[:KNOWLEDGE_PATHS_MAX]
+    st = knowledgemod.load(home, repo)
+    return knowingest.index_of(st).search("\n".join(w for w in words if w), paths=paths, budget=row["budget"],
+                                          kinds=row["kinds"], trust=row["trust"], hops=1, current_issue=env.issue)
+
+
+def _knowledge_md(env, row, head, record_path, work):
+    """in/knowledge.md of one session and its record, or None (nothing to give, or a failure: one engine.log line —
+    knowledge never stops a step)."""
+    try:
+        res = _knowledge_search(env, row, head)
+        if res is None:
+            return None
+        fsafe.write_json(record_path, res, root=env.paths.engine_home)
+        hint = f"engine.py knowledge show <id> --repo {env.paths.repo}" if work else None
+        return knowsearch.brief_md(res, show_hint=hint)
+    except Exception as e:  # noqa: BLE001
+        try:
+            env.out.write(f"knowledge not given: {type(e).__name__}: {e}\n"[:1000])
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _knowledge_text(env, step, attempt, head):
+    """1.3.0 K1 (design §3.3): in/knowledge.md of a role attempt — with features.knowledge in effect, a step that is not
+    a review (review-*, qa, the done gate get nothing: decision K-4) whose role has a brief row in
+    data/policy/knowledge.json, when the repository has a knowledge store; else None (no file, the inputs of before)."""
+    if step.kind != ROLE or step.is_review or not _knowledge_on(env):
+        return None
+    row = policyknowledge.role_brief(step.name)
+    if row is None:
+        return None
+    return _knowledge_md(env, row, head, env.paths.attempt_file(step.id, attempt, KNOWLEDGE_RECORD),
+                         step.role_class == codes.RoleClass.WORK.value)
+
+
 def _write_in_files(env, step, attempt, head):
     names = []
     # 1.1.10 / 1.1.11: + the role's engine inputs (defaults.role_engine_inputs — never written into procedure.yaml)
     extra = [n for n in defaults.role_engine_inputs(step.name) if n not in step.engine_inputs()]
     if _work_notes(env) and codes.InFile.NOTES.value not in step.engine_inputs():
         extra.append(codes.InFile.NOTES.value)         # 1.2.0 R5: only when an earlier attempt kept a note
+    knowledge_text = _knowledge_text(env, step, attempt, head)   # 1.3.0 K1: None (off, a review, no store) — no file
+    if knowledge_text is not None and codes.InFile.KNOWLEDGE.value not in step.engine_inputs() + extra:
+        extra.append(codes.InFile.KNOWLEDGE.value)
     methods_text = _methods_text(env, step, head)          # 1.2.0 R8b: None (off) — no file, the inputs of before
     if methods_text is not None and codes.InFile.METHODS.value not in step.engine_inputs() + extra:
         extra.append(codes.InFile.METHODS.value)
@@ -2661,6 +2849,10 @@ def _write_in_files(env, step, attempt, head):
                 continue
         elif name == codes.InFile.METHODS.value:
             text = methods_text if methods_text is not None else NO_METHODS_TEXT
+        elif name == codes.InFile.KNOWLEDGE.value:
+            if knowledge_text is None:
+                continue
+            text = knowledge_text
         else:
             raise ValueError(f"unknown engine input {name!r}")
         store.write_in_file(env.paths, step.id, attempt, name, text)
@@ -2924,7 +3116,8 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
     fields = {"issue": env.issue, "attempt": attempt, "role": step.name, "role_class": step.role_class,
               "inputs": _resolved_inputs(env, step, attempt), "in_dir": in_dir, "in_files": in_files,
               "outputs": step.declared_outputs, "checks": checks, "rule_checks": rule_checks,
-              "facts": _evidence_facts(env, step), "returned": returned, "reentry": brief_reentry}
+              "facts": {**_evidence_facts(env, step), **_comment_facts(env, checks)},       # 1.3.0 C1: comments
+              "returned": returned, "reentry": brief_reentry}
     if delta:
         fields["delta"] = delta["brief"]
     if step.optional_outputs:          # 1.1.8: the instruction says when to write them; the write scope has them
@@ -3148,6 +3341,22 @@ def _role_text_v2(env):
     return env.stage >= 3 and featuresmod.enabled(env.config, instructions.ROLE_TEXT_V2)
 
 
+def _code_comments(env):
+    """1.3.0 C1: features.code-comments is in effect (stage 3+; enabled only with features.disclosure and
+    role-text-v2 on — the base commit's settings): the work frame carries the comment rule and review-design the
+    `code-comments` check (its switched checks at the plan, its v2 task's check text), _text_switches. Off: as
+    before (the comment facts are recorded with features.disclosure alone, _disclosure_report)."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, instructions.CODE_COMMENTS)
+
+
+def _template_switch(env):
+    """1.3.0 C1: the switch whose block the plan gives the plugin templates — code-comments when it is in effect
+    (_code_comments: its checks are role-text-v2's plus its own), else role-text-v2 (_role_text_v2), else None
+    (instructions.template_switch of the switches in effect)."""
+    return instructions.template_switch(((instructions.CODE_COMMENTS,) if _code_comments(env) else ())
+                                        + ((instructions.ROLE_TEXT_V2,) if _role_text_v2(env) else ()))
+
+
 def _code_mode(env, step):
     """1.2.0 R4b: the session of `step` runs in code mode — features.code-mode is in effect (stage 3+, the base
     commit's settings) and the step's role is a judge or writer whose plugin profile names `code-query`
@@ -3161,9 +3370,11 @@ def _code_mode(env, step):
 def _text_switches(env):
     """1.2.0 W0: the switches an instruction text of this Issue's role sessions is read with — the ③ rule switches
     (_rule_switches) and, when it is in effect, role-text-v2 (_role_text_v2). Only the texts read it: every other
-    caller of _rule_switches is unchanged. 1.2.0 L5: then stage-select when it is in effect (_stage_select)."""
+    caller of _rule_switches is unchanged. 1.2.0 L5: then stage-select when it is in effect (_stage_select). 1.3.0
+    C1: then code-comments when it is in effect (_code_comments — the {{code-comments:…}} sentences)."""
     return (_rule_switches(env) + ((instructions.ROLE_TEXT_V2,) if _role_text_v2(env) else ())
-            + ((stagesmod.SWITCH,) if _stage_select(env) else ()))
+            + ((stagesmod.SWITCH,) if _stage_select(env) else ())
+            + ((instructions.CODE_COMMENTS,) if _code_comments(env) else ()))
 
 
 def _stage_select(env):
@@ -3360,6 +3571,11 @@ def _run_kw(env, step, entry):
         except runnermod.RunnerError:
             author = None                         # run_step refuses an evidence run without step_files
         kw["step_files"] = env.units.facts.step_files(env.paths, author.id, list(author.outputs)) if author else None
+        if entry.get("plugin") == codes.PluginCommand.REPRO_RED.value:
+            if _e2e_evidence_on(env):
+                kw["e2e_evidence"] = True                 # 1.3.0 E1: a reproduction inside commands.e2e.collects
+            if _human_check(env) is not None:
+                kw["human_check"] = _human_check(env)     # 1.3.0 E2: a reproduction a person runs
         replaced = factsmod.replaced_step_files(env.paths, env.proc) if kw["step_files"] else {}
         if replaced:                                                    # 1.0.5: a replaced procedure's files
             kw["step_files"] = factsmod.release_replaced(env.ctx, kw["step_files"], replaced)
@@ -3369,6 +3585,9 @@ def _run_kw(env, step, entry):
             kw["replaced_paths"] = {p: v[0] for p, v in sorted(replaced.items())}     # 1.0.5: named in the log
     if entry.get("cmd") and step.name == runnermod.TEST_COMMAND:
         spec = _repro_targeted(env, step)
+        if spec is not None and spec.get("outside_check") and not _human_evidence_on(env):
+            # 1.3.0 E2: a person's reproduction and the switch off now — the engine runs it here (fail-closed)
+            spec = {k: v for k, v in spec.items() if k != "outside_check"}
         if spec is not None:
             kw["repro_check"] = spec                              # B4: the repro files alone, after the fix
     if entry.get("plugin") == codes.PluginCommand.AC_FORMAT.value:
@@ -3420,13 +3639,236 @@ def _test_removal_allowances(env):
     return tuple(allowance.held(grants, removals))
 
 
+def _evidence_facts_on(env):
+    """1.3.0 E1: features.evidence-facts is in effect (stage 3+)."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, "evidence-facts")
+
+
+def _e2e_evidence_on(env):
+    """1.3.0 E1: features.e2e-evidence is in effect (stage 3+; it needs evidence-facts)."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, "e2e-evidence")
+
+
+def _human_evidence_on(env):
+    """1.3.0 E2: features.human-evidence is in effect (stage 3+; it needs evidence-facts)."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, humanevidence.SWITCH)
+
+
+def _human_check(env):
+    """1.3.0 E2: the first registered outside check with `collects` (the files a person's check collects) while
+    features.human-evidence is in effect, else None — the reproductions inside it are a person's runs."""
+    if not _human_evidence_on(env):
+        return None
+    return next((dict(e) for e in _outside_checks(env) if e.get("collects")), None)
+
+
+def _human_request(env, step, attempt, facts, expect=humanevidence.EXPECT_RED):
+    """1.3.0 E2: state.human_evidence for the human-evidence stop of this run attempt (design §4.1 step 3) — from
+    the run's evidence (red: the overlay files with their head mode, the outside check, the base command) or its repro
+    check (green: the run files at HEAD). The not_checked_locally note of the check's kind is its `why`."""
+    run = (facts or {}).get("run") or {}
+    if expect == humanevidence.EXPECT_RED:
+        ev = run.get("evidence") or {}
+        spec, human, ov = ev.get("targeted") or {}, ev.get("human") or {}, ev.get("overlay") or {}
+        base_sha, head_sha = ov.get("base_sha"), ov.get("head_sha")
+        files = []
+        for f in ov.get("files") or ():
+            got = gitops.blob(env.ctx, head_sha, f["path"]) if f.get("blob") else None
+            files.append(dict(f, mode=got[0] if got else None))
+        check, base_command, base_files = human.get("check"), human.get("base_command"), human.get("base_files") or []
+    else:
+        rc = run.get("repro_check") or {}
+        spec = dict(_repro_targeted(env, step) or {k: v for k, v in rc.items() if k in ("command", "files",
+                                                                                        "outside_check")})
+        base_sha, head_sha = env.ctx.base_sha, facts.get("start_head") or gitops.head(env.ctx)
+        files = []
+        for p in rc.get("files") or ():
+            got = gitops.blob(env.ctx, head_sha, p)
+            files.append({"path": p, "blob": got[1] if got else None})
+        check, base_command, base_files = rc.get("outside_check"), None, []
+    names = env.config.command_names()
+    setup = env.config.command(runnermod.SETUP_COMMAND)["cmd"] if runnermod.SETUP_COMMAND in names else None
+    req = humanevidence.new_request(
+        issue=env.issue, step_id=step.id, attempt=attempt, expect=expect, base_sha=base_sha, head_sha=head_sha,
+        files=files, setup=setup, spec=spec, check=check, timeout_s=env.config.command(runnermod.TEST_COMMAND)["timeout_s"],
+        base_command=base_command, base_files=base_files, now=env.units.now())
+    note = next((e.get("note") for e in env.config.not_checked_locally()
+                 if check and (check in str(e.get("name") or "") or str(e.get("name") or "") in check)), None)
+    if note:
+        req["why"] = str(note)[:1000]
+    env.state["human_evidence"] = req
+    env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
+            note=f"human evidence requested: {req['request']} (expect {expect}) — a person runs the evidence helper",
+            data={"kind": "human-evidence-request", "request": req["request"], "expect": expect})
+    return req
+
+
+def attach_evidence(env, given):
+    """1.3.0 E2 (`resume --evidence`, design §1.2, §4.1 step 7): the waiting request's envelope → humanevidence.verify
+    (V1-V8; Refused — the state unchanged); then the stop is lifted and the stopped step is pending again, and its next
+    attempt is the person's (env.human_run → _run_run → _human_attempt, judged by the engine: V9)."""
+    req = env.state.get("human_evidence")
+    stop = env.state.get("stop") or {}
+    if stop.get("reason") != SR.HUMAN_EVIDENCE.value or not isinstance(req, dict):
+        raise Refused("--evidence answers a human-evidence stop, and none waits")
+    try:
+        got = humanevidence.verify(env.paths, env.ctx, req, given, env.repo, env.issue, now=env.units.now())
+    except humanevidence.Refused as e:
+        raise Refused(f"evidence refused: {e}") from None
+    except (fsafe.UnsafePath, gitops.GitError) as e:
+        raise Refused(f"evidence refused: {e}") from None
+    s = _sstate(env, req["step"])
+    env.state["stop"] = None
+    frm, s["status"] = s["status"], codes.StepStatus.PENDING.value
+    env.log(codes.LogEvent.STATUS.value, step=req["step"], attempt=s.get("latest_attempt"), **{"from": frm},
+            to=s["status"], note="human evidence attached (resume --evidence)")
+    env.log(codes.LogEvent.WARNING.value, step=req["step"], attempt=s.get("latest_attempt"),
+            note=f"human evidence {req['request']} attached: envelope sha256 {got['sha256']}",
+            data={"kind": "human-evidence-attached", "request": req["request"], "envelope_sha256": got["sha256"]})
+    env.human_run = {"step": req["step"], "request": req, "verified": got}
+    env.save()
+
+
+def _human_attempt(env, step, attempt):
+    """1.3.0 E2: the person's attempt of `step` — the envelope's logs copied into the attempt folder (human-*.log,
+    human-envelope.json), the engine's verdict (humanevidence.judge: the evidence table, never `expect`), the facts
+    `run` with source human, run.log with the verdict line. An environment that did not start on the person's machine
+    keeps the human-evidence stop with that line (a new request of this attempt); anything else ends the request."""
+    hr, env.human_run = env.human_run, None
+    req, got = hr["request"], hr["verified"]
+    u = env.units
+    start = u.facts.start_facts(env.ctx, step.id, attempt, env.issue, RUN)
+    verdict = humanevidence.judge(req, got["runs"], got["envelope"]["end_clean"])
+    adir, root = env.paths.attempt_dir(step.id, attempt), store._root(env.paths)
+    fsafe.make_dirs(adir, root=root)
+    for e, _ in got["runs"]:
+        fsafe.copy_file(os.path.join(got["folder"], e["log"]), os.path.join(adir, humanevidence.LOG_PREFIX + e["log"]),
+                        root=root, src_root=env.paths.issue_dir)
+    fsafe.copy_file(os.path.join(got["folder"], humanevidence.ENVELOPE),
+                    os.path.join(adir, humanevidence.LOG_PREFIX + humanevidence.ENVELOPE), root=root,
+                    src_root=env.paths.issue_dir)
+    try:
+        prev = store.read_facts(env.paths, step.id, req["attempt"]).get("run") or {}
+    except (FileNotFoundError, store.CorruptFile, store.FormatMismatch):
+        prev = {}
+    if req["expect"] == humanevidence.EXPECT_GREEN:          # the `test` step: its sandbox run + the person's check
+        run = humanevidence.green_run_facts(req, got, verdict, prev)
+    else:
+        run = humanevidence.red_run_facts(req, got, verdict, step.name, prev.get("evidence"), env.paths.engine_home)
+    fsafe.write_text(os.path.join(adir, runnermod.LOG_MAIN), humanevidence.log_text(req, got, verdict, step.name),
+                     root=root, mode=0o600)
+    facts = u.facts.finish_facts(env.ctx, start, env.proc, step, run=run, **_facts_kw(env))
+    pcommit = env.state["procedure"]["commit"]
+    u.results.add_boundary_facts(env.ctx, env.proc, env.state, step, facts, pcommit,
+                                 u.results.owner_facts(env.paths, env.state), **_owned_kw(env))
+    oc = {"status": "done", "code": None, "detail": None, "stop": None}
+    if verdict["stop"]:
+        oc = {"status": "needs_human", "code": None, "detail": None, "stop": verdict["stop"]}
+    elif verdict["detail"]:
+        oc = {"status": "failed", "code": codes.FailureCode.CHECK_FAILED.value, "detail": verdict["detail"], "stop": None}
+    outcome = u.results.judge_run(step, facts, oc)
+    env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
+            note=f"human evidence {req['request']} judged: {verdict['stop'] or verdict['detail'] or 'ok'}"[:1000],
+            data={"kind": "human-evidence-run", "request": req["request"], "expect": req["expect"],
+                  "verdict": verdict["stop"] or verdict["detail"] or "ok"})
+    if outcome.status == "stop" and outcome.stop == SR.HUMAN_EVIDENCE.value:
+        _human_request(env, step, attempt, facts, req["expect"])        # the person runs it again, after a fix there
+        env.plan_note = f"the person's run did not start its environment: {verdict['env_line'] or '?'}"[:900]
+    else:
+        env.state.pop("human_evidence", None)
+    return outcome, facts
+
+
+def _evidence_of(env):
+    """1.3.0 E1: runner.evidence_facts at the recorded base — None when the tree cannot be read (no section then)."""
+    try:
+        return runnermod.evidence_facts(env.ctx, env.config, env.ctx.base_sha, _e2e_evidence_on(env),
+                                        _human_evidence_on(env))           # 1.3.0 E2: the e2e state `human`
+    except gitops.UnsafePath:
+        raise
+    except (gitops.GitError, runnermod.RunnerError):
+        return None
+
+
+EVIDENCE_HERE_FACT = instructions.EVIDENCE_HERE_FACT
+"""1.3.0 E1: the brief fact (features.evidence-facts) — runner.evidence_facts' line."""
+E2E_DIRECT = (" The engine's evidence run runs `e2e` for a reproduction inside {collects}; when you run it yourself, run "
+              "that command as written and do not change its server's port.")
+"""1.3.0 E1 (design §2.2): the reproduce brief's sentence with features.e2e-evidence and a runnable `e2e` command."""
+
+
 def _evidence_facts(env, step):
     """1.2.0 DC6 (jli #230): the brief facts of a work step that writes the files of a later evidence run
     (runner.evidence_author) — per run, the command its files run with: the repository `test` command's text and its
     `files_cmd` when set. Only command strings: the engine does not read the runner's include / exclude settings (how
-    each run uses the command is the task text's). {} for every other step and before stage 3."""
-    if env.stage < 3 or step.role_class != codes.RoleClass.WORK.value or step.id not in env.proc.step_ids:
+    each run uses the command is the task text's). {} for every other step and before stage 3.
+    1.3.0 E1 (features.evidence-facts): such a step, and every role step after the plan gate and before it (the bug
+    template's test-cases and diagnose, which name the reproduction's runner and place), also get EVIDENCE_HERE_FACT —
+    runner.evidence_facts' line (the runners the `test` command runs, the `e2e` state) — and with features.e2e-evidence
+    and a runnable `e2e` command with `collects` the evidence author gets E2E_DIRECT."""
+    if env.stage < 3 or step.id not in env.proc.step_ids:
         return {}
+    out = _evidence_run_facts(env, step) if step.role_class == codes.RoleClass.WORK.value else {}
+    if _evidence_facts_on(env) and (out or _before_evidence_author(env, step)):
+        ev = _evidence_of(env)
+        if ev is not None:
+            out[EVIDENCE_HERE_FACT] = ev["line"] + (
+                E2E_DIRECT.format(collects=", ".join(ev["e2e"]["collects"]))
+                if out and _e2e_evidence_on(env) and ev["e2e"]["state"] == runnermod.E2E_RUNNABLE
+                and ev["e2e"]["collects"] else "")
+            notice = runnermod.plan_evidence_notice(_plan_note(env), ev, _e2e_evidence_on(env))
+            if notice:
+                out[PLAN_EVIDENCE_FACT] = notice
+    return out
+
+
+PLAN_EVIDENCE_FACT = "plan and evidence"
+"""1.3.0 E1 (design §3.2): the brief fact runner.plan_evidence_notice gives (features.evidence-facts)."""
+_PLAN_BLOCK = re.compile(r"^\*\*[^\n]* answer `plan`\*\*[^\n]*\n", re.M)
+
+
+def _plan_note(env):
+    """The note of the last `plan` answer in leader-decision.md (leader or human), or ""."""
+    text = lifecycle.read_leader_decision(env.paths)
+    found = list(_PLAN_BLOCK.finditer(text))
+    if not found:
+        return ""
+    rest = text[found[-1].end():]
+    nxt = re.search(r"^\*\*[^\n]* answer `", rest, re.M)
+    return (rest[:nxt.start()] if nxt else rest).strip()
+
+
+def _log_plan_evidence_notice(env):
+    """1.3.0 E1: after a plan answer (stage 3+, features.evidence-facts, a procedure with an evidence run) — the notice
+    as a `warning` log line (data.kind plan-evidence-notice). The engine does not ask again (D5)."""
+    if env.stage < 3 or not _evidence_facts_on(env) or not any(
+            s.kind == RUN and _evidence_entry(_command(env, s.name)) for s in env.proc.steps):
+        return
+    notice = runnermod.plan_evidence_notice(_plan_note(env), _evidence_of(env), _e2e_evidence_on(env))
+    if notice:
+        env.log(codes.LogEvent.WARNING.value, note=notice[:800], data={"kind": "plan-evidence-notice"})
+
+
+def _before_evidence_author(env, step):
+    """1.3.0 E1: `step` is a role step after a check step (the plan gate) and before the author of a later evidence
+    run."""
+    i = env.proc.index(step.id)
+    if step.kind != codes.StepKind.ROLE.value or not any(s.kind == codes.StepKind.CHECK.value
+                                                         for s in env.proc.steps[:i]):
+        return False
+    for s in env.proc.steps[i + 1:]:
+        if s.kind != RUN or not _evidence_entry(_command(env, s.name)):
+            continue
+        try:
+            if env.proc.index(env.units.runner.evidence_author(env.proc, s.id)) > i:
+                return True
+        except runnermod.RunnerError:
+            continue
+    return False
+
+
+def _evidence_run_facts(env, step):
+    """1.2.0 DC6: {"evidence run `<id>`": the command its files run with} of a work step that writes them."""
     test = env.config.raw.get("commands", {}).get(runnermod.TEST_COMMAND) or {}
     cmd, files_cmd = test.get("cmd"), test.get(runnermod.TEST_FILES_CMD)
     if not cmd:
@@ -3447,6 +3889,20 @@ def _evidence_facts(env, step):
             f"runner) runs no test there — check-failed {codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value}, no "
             "evidence")
     return out
+
+
+COMMENT_FACT = instructions.COMMENT_FACT
+
+
+def _comment_facts(env, checks):
+    """1.3.0 C1: {COMMENT_FACT: comments.fact_text} of the branch's disclosure report for a session whose required
+    checks hold `code-comments` (features.code-comments in effect) — the numbers and the path:line of the lines to look
+    at. {} for every other session, and when the report has no ok comments row (no developer attempt yet, disclosure
+    off, a failed measurement)."""
+    if not _code_comments(env) or instructions.CODE_COMMENTS not in (checks or ()):
+        return {}
+    text = commentsmod.fact_text(_disclosure_summary(env).get("comments"))
+    return {COMMENT_FACT: text} if text else {}
 
 
 def _repro_targeted(env, step):
@@ -3547,6 +4003,8 @@ def _run_run(env, step, attempt, head):
              "run": {"name": step.name, "cmd": entry.get("cmd"), "plugin": entry.get("plugin"),
                      "timeout_s": entry["timeout_s"]}}
     store.write_brief(env.paths, step.id, attempt, brief)
+    if (getattr(env, "human_run", None) or {}).get("step") == step.id:
+        return _human_attempt(env, step, attempt)                      # 1.3.0 E2: resume --evidence
     srt = u.srt_bin(env.paths, env.environ)
     if srt is None:
         env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt, note="srt is not installed")
@@ -3583,6 +4041,10 @@ def _run_run(env, step, attempt, head):
         facts["control_files"] = pre
         return statemachine.Outcome("stop", stop=SR.CONTROL_FILE.value), facts
     outcome = u.results.judge_run(step, facts, sr.outcome)
+    if outcome.status == "stop" and outcome.stop == SR.HUMAN_EVIDENCE.value:     # 1.3.0 E2: a person's run is requested
+        green = ((facts or {}).get("run") or {}).get("repro_check") or {}
+        _human_request(env, step, attempt, facts,
+                       humanevidence.EXPECT_GREEN if green.get("requested") else humanevidence.EXPECT_RED)
     if env.stage >= 3 and outcome.code == codes.FailureCode.CHECK_FAILED.value \
             and outcome.detail == codes.CheckFailedReason.RUN_NONZERO.value and outcome.back_to is None:
         owner = _run_failure_owner(env, step, attempt, facts)
@@ -4231,7 +4693,9 @@ def _disclosure_shown(env):
 def _disclosure_summary(env):
     """1.2.0 D4: policy.disclosure.summary of the branch's disclosure report — the latest attempt of the last
     developer (work role) step that has one, in procedure order (a report covers merge-base..end_head: the branch so
-    far). No such attempt or no report → missing; a report the engine cannot read → unreadable (never raises)."""
+    far). No such attempt or no report → missing; a report the engine cannot read → unreadable (never raises).
+    1.3.0 C1: with features.code-comments in effect the summary carries the report's `comments` (the PR's line, the
+    done-gate leader's `done_gate.disclosure.comments`, review-design's fact); off, the summary of before."""
     last = None
     for s in env.proc.steps:
         if s.role_class == codes.RoleClass.WORK.value and _sstate(env, s.id).get("latest_attempt"):
@@ -4247,7 +4711,7 @@ def _disclosure_summary(env):
                                   error=f"{type(e).__name__}: {e}")
     if rep is None:
         return disclosure.summary(None, step=last.id, attempt=n)
-    return disclosure.summary(rep)
+    return disclosure.summary(rep, comments=_code_comments(env))           # 1.3.0 C1: its comments when on
 
 
 def _disclosure_report(env, step, attempt, facts):
@@ -4258,7 +4722,9 @@ def _disclosure_report(env, step, attempt, facts):
     1.2.0 D5: with it on, also `complexity` = complexity.row of the same patch text (the test judgment of the items,
     the repository's baseline lines or the absolute ones); off, no such key. D5 extension: the row's `reach` — the new
     functions and classes looked up as words in the tree at `head` (codequery.word_hits, one git grep); a lookup that
-    fails is the reach's `failed`, the numbers stand. With it on, a base
+    fails is the reach's `failed`, the numbers stand. 1.3.0 C1: with it on, also `comments` = comments.row of the
+    same patch text (the same test judgment; this repository's Issue / PR URLs) — recorded whatever
+    features.code-comments says (the baseline of a repository that has it off); off, no such key. With it on, a base
     test file the branch only adds lines to is `test-extended` (exempt — Context.extended); off, `test-modified`.
     1.2.0 C1: with allow-foreign-file in effect the owners also hold every item of the attempt's ownership fact (the
     branch's foreign outputs, whichever attempt changed them) — each is an other-role-file item where the change has
@@ -4283,13 +4749,15 @@ def _disclosure_report(env, step, attempt, facts):
     ctx = disclosure.Context(settings=env.config, issue=env.issue, owners=owners,
                              bugfix=bugfix, reproduced=reproduced, cost=_disclosure_cost(env),
                              attempt_paths=attempt_paths, extended=on,
-                             loosening=on and allowance.CONFIG_CHANGE in _rule_switches(env))       # 1.2.0 B2
+                             loosening=on and allowance.CONFIG_CHANGE in _rule_switches(env),       # 1.2.0 B2
+                             test_files_exempt=bool(_irreversible_switches(env)))                    # 1.3.0 C2
     declared = resultsmod.exceptions(_read_result(env, step.id, attempt)) if on else ()
     cx = complexitymod.row(diff, lambda p: disclosure.is_test(p, ctx), env.repo,                    # 1.2.0 D5
                            hits=lambda names: codequery.word_hits(env.ctx.work_tree, head, names, env.environ)) \
         if on else None                                       # D5 extension: where the new names are used (`reach`)
+    cm = commentsmod.row(diff, lambda p: disclosure.is_test(p, ctx), env.repo) if on else None        # 1.3.0 C1
     return disclosure.report(changes, ctx, issue=env.issue, step=step.id, attempt=attempt, base=base, head=head,
-                             declared=declared, complexity=cx)
+                             declared=declared, complexity=cx, comments=cm)
 
 
 def _disclosure_owners(env, step, attempt_paths):
@@ -4796,7 +5264,10 @@ def _stop_failure_summary(env, stop):
                   "````text", tail, "````"]
     lines += _role_findings_lines(env, step_id, n)      # the same block as the developer's (Q7 real run)
     if detail == codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value and step_id in env.proc.step_ids:
-        lines += ["", EVIDENCE_NOT_COLLECTED_LEADER.format(author=_evidence_author_of(env, step_id))]
+        lines += ["", EVIDENCE_NOT_COLLECTED_LEADER.format(author=_evidence_author_of(env, step_id))
+                  + _not_checked_e2e_note(env)]
+    if detail == codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value and step_id in env.proc.step_ids:
+        lines += ["", EVIDENCE_ENV_FAILED_LEADER.format(author=_evidence_author_of(env, step_id))]
     if _not_reproduced_to_leader(env, stop["reason"], step_id):
         md = _not_reproduced_facts(env, step_id)[0]   # 1.2.0 D1: rule 2's facts, for the leader
         lines += ["", NOT_REPRODUCED_LEADER, "", md.rstrip() if md else "(the facts could not be collected)"]
@@ -4813,6 +5284,27 @@ EVIDENCE_NOT_COLLECTED_LEADER = (
     "(`commands.test.files_cmd` of the repository settings — e.g. an e2e runner) or decides the evidence otherwise. "
     "A `rerun` with no new direction ends the same way.")
 """1.2.0 DC6 (jli #230): the paragraph of a needs_leader failure summary whose stopped run is evidence-not-collected."""
+
+EVIDENCE_ENV_FAILED_LEADER = (
+    "Evidence environment failed — " + runnermod.ENV_FAILED_FACT + " (the run output above has the first such line: a "
+    "server that could not bind its port, a browser or a device that did not start). It says nothing about the bug or "
+    "the net: neither red nor green, and not \"not reproduced\". The engine did not send it back to `{author}`: on "
+    "this machine and in this sandbox the same run ends the same way, so a `rerun` with the same instruction gives the "
+    "same result. The ways on: `escalate` (`env-problem`) so a human approves the sandbox exception the run needs "
+    "(`sandbox_exceptions.allow_local_binding` of the repository settings, for a server's port) or installs the "
+    "browser outside the engine, or moves the command to `not_checked_locally` and decides the evidence otherwise; or "
+    "`rerun` `{author}` with a `note` that names a runner and a place that start here (a `test`-runner reproduction, "
+    "when the behaviour can be shown there).")
+"""1.3.0 F11 (E1): the paragraph of a needs_leader failure summary whose stopped run is evidence-env-failed."""
+
+
+def _not_checked_e2e_note(env):
+    """1.3.0 E1 (features.evidence-facts): " This repository lists `<name>` as not checked locally: <note>" — the first
+    not_checked_locally entry whose name holds `e2e` — or ""."""
+    if not _evidence_facts_on(env):
+        return ""
+    e = next((x for x in env.config.not_checked_locally() if "e2e" in str(x.get("name") or "")), None)
+    return f" This repository lists `{e['name']}` as not checked locally: {e.get('note') or ''}" if e else ""
 
 
 def _evidence_author_of(env, step_id):
@@ -5206,6 +5698,7 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
         if human_plan and not adds:
             _say_requests_left_out(env, new_proc or env.proc)
         _after_plan(env, new_proc, who, reason or codes.LeaderReason.OTHER.value, note, plan, added)
+        _log_plan_evidence_notice(env)                       # 1.3.0 E1: a fact only
     return action
 
 
@@ -5623,6 +6116,10 @@ def _situation_facts(env, situation, step_id, stop):
         if situation == SR.BLOCKED.value and env.stage >= 3 and statemachine.close_allowed(env.state):      # K8-3
             f["issue_md"] = env.issue_md
             f["decision_marker"] = github.has_decision_marker(env.issue_data, env.gstate.get("engine_comment_ids") or [])
+    row = policyknowledge.leader_brief(situation) if _knowledge_on(env) else None
+    if row is not None:                                # 1.3.0 K1: plan gate / stopped situations — off: no key
+        f["knowledge"] = _knowledge_md(env, row, gitops.head(env.ctx),
+                                       os.path.join(env.paths.issue_dir, KNOWLEDGE_LEADER_RECORD), False)
     return f
 
 
@@ -5644,6 +6141,8 @@ def leader_request(env, situation, kind, step_id):
         fields["budget_shape"] = shape
     if situation == SR.PLAN_GATE.value and _methods_on(env):     # 1.2.0 R8b — off: the request of before
         fields["methods"] = _method_rows(env, gitops.head(env.ctx)) or []
+    if situation == SR.PLAN_GATE.value and _evidence_facts_on(env):      # 1.3.0 E1 — off: the request of before
+        fields["evidence"] = _evidence_of(env)
     if situation == SR.PLAN_GATE.value and _stage_select(env):   # 1.2.0 L6 — off: the request of before
         fields["stage_select"] = _stage_select_offer(env)
     fields.update(_situation_facts(env, situation, step_id, stop))
@@ -6409,9 +6908,12 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
                     return rc
             elif answer is not None and answer.get("dismiss"):
                 dismiss(env, answer["dismiss"], answer.get("note") or "")
+            elif answer is not None and answer.get("evidence"):
+                attach_evidence(env, answer["evidence"])            # 1.3.0 E2: a person's run, checked
             elif answer is not None:
                 # a plan's allowance is checked against the procedure the plan makes (inside apply_answer)
                 planned = answer["answer"] == codes.LeaderAnswer.PLAN.value
+                was = (env.state.get("stop") or {}).get("reason")
                 events = _allow_test_changes(env, answer) if answer.get("allow_test_change") and not planned else []
                 action = apply_answer(env, answer["answer"], step=answer.get("step"), reason=answer.get("reason"),
                                       note=answer.get("note") or "", close_reason=answer.get("close_reason"),
@@ -6420,6 +6922,9 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
                                       **({"who": lifecycle.SPRINT} if answer.get("sprint") or answer.get("epic")
                                          else {}))
                 env.log_events(events)
+                if was == SR.HUMAN_EVIDENCE.value and env.state.get("stop") is None:
+                    env.state.pop("human_evidence", None)       # 1.3.0 E2: rerun / replan ends the request
+                    env.save()
                 if action == "stopped":
                     rc = _stopped(env)
                     return rc
@@ -6427,6 +6932,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
                     _supersede_mutation_proof(env)
         if (env.state.get("stop") or {}).get("status") != codes.StepStatus.NEEDS_HUMAN.value:
             _needs_human_label(env, False)
+        _sync_knowledge(env)                       # 1.3.0 K1: never changes the run
         _canary_preflight(env)
         rc = _loop(env)
         return rc
@@ -6458,6 +6964,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         return rc
     finally:
         _record_digest(env, rc)
+        _record_knowledge(env, rc)                 # 1.3.0 K1: never changes the result
         try:
             env.log(codes.LogEvent.ENGINE_EXIT.value, data={"rc": rc})
         except Exception:  # noqa: BLE001

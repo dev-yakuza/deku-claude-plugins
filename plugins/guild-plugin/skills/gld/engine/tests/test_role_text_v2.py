@@ -41,8 +41,8 @@ def _role_steps(stage, switches=()):
     out = [("start", s) for s in instructions.load_start_procedure(stage)["steps"]]
     for name in instructions.default_template_names(stage):
         raw = instructions.load_default_template(name, stage)
-        if ROLE_TEXT_V2 in switches:
-            raw = instructions.switched_template(raw, stage)
+        if ROLE_TEXT_V2 in switches:                       # 1.3.0 C1: the innermost template switch's block
+            raw = instructions.switched_template(raw, stage, instructions.template_switch(switches))
         out += [(name, s) for s in raw["steps"]]
     if stage >= 3:
         out += [("catalog", dict(e, outputs=e.get("outputs") or [], checks=e.get("checks") or []))
@@ -138,8 +138,9 @@ class Edition(unittest.TestCase):
                 self.assertEqual(instructions._edition(rel), rel)
                 self.assertEqual(instructions._edition(rel, ("allow-test-change",)), rel)
                 self.assertEqual(instructions._edition(rel, ON), v2)
-                self.assertEqual(instructions._read_text(rel, ON),
-                                 instructions.allowance.expand(instructions._read_data(v2), {"switches": ON}))
+                self.assertEqual(instructions._read_text(rel, ON),               # 1.3.0 K1: its {{knowledge:…}} off
+                                 instructions.policyknowledge.expand(
+                                     instructions.allowance.expand(instructions._read_data(v2), {"switches": ON}), ON))
         for rel in ("frames/work.md", "tasks/stage3/review-tests.md", "roles/leader.md"):
             with self.subTest(rel=rel):
                 self.assertFalse(_v2(rel))
@@ -285,7 +286,7 @@ class DriverWiring(unittest.TestCase):
             with self.subTest(features=features, stage=stage):
                 env = env_of(features, stage, pin=False)
                 self.assertIs(driver._role_text_v2(env), on)
-                self.assertEqual(driver._text_switches(env)[-1:] == ON, on)
+                self.assertEqual(ROLE_TEXT_V2 in driver._text_switches(env), on)     # 1.3.0: code-comments after it
 
 
 def _sessions_of(features, pin=True):

@@ -1,0 +1,105 @@
+{
+ "schema": "gld-feed",
+ "version": 1,
+ "minor": 1,
+ "kind": "review",
+ "generated_at": "2026-12-08T12:00:00Z",
+ "engine": {
+  "plugin_version": "<version>",
+  "engine_stage": 4
+ },
+ "cursor": null,
+ "text": true,
+ "problems": [],
+ "data": {
+  "repo": "acme/app",
+  "issue": 4,
+  "title": "Dark mode toggle",
+  "pr": {
+   "number": 41,
+   "url": "https://github.com/acme/app/pull/41"
+  },
+  "outcome": "done",
+  "cost": {
+   "total": 3.25,
+   "role": 2.5,
+   "leader": 0.75,
+   "warnings": 0,
+   "partial": false
+  },
+  "evidence": [
+   {
+    "step": "test",
+    "attempt": 1,
+    "command": "test",
+    "cmd": "npm test -- --token=[REDACTED:env:OTHER_API_KEY]",
+    "exit_code": 0,
+    "timed_out": false
+   }
+  ],
+  "mutations": {
+   "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "killed": 2,
+   "survived": 1,
+   "other": 0,
+   "record": "mutations/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/record.json"
+  },
+  "reviews": [
+   {
+    "step": "review-design",
+    "attempt": 1,
+    "role": "tech-lead",
+    "verdict": "pass",
+    "status": "done",
+    "checks": [
+     {
+      "id": "simplicity-consistency",
+      "result": "pass"
+     }
+    ],
+    "note": "the change is small"
+   }
+  ],
+  "done_gate": {
+   "answer": "approve",
+   "reason": "acceptance-met",
+   "note": "every AC has a test"
+  },
+  "irreversible": null,
+  "included_fixes": [
+   {
+    "id": "F1",
+    "from_step": "review-design",
+    "role": "tech-lead",
+    "kind": "bug",
+    "handled_by": "implement",
+    "verdict": "keep"
+   }
+  ],
+  "followups": [
+   {
+    "key": "D1:0123abcd",
+    "kind": "doc",
+    "disposition": "followup",
+    "number": 50,
+    "dry_run": false
+   }
+  ],
+  "tests_changed_allowed": 0,
+  "disclosure": {
+   "declared": 1,
+   "undeclared": 1
+  },
+  "security_findings": null,
+  "changed_files": [
+   {
+    "path": "src/a.ts",
+    "change": "modified"
+   },
+   {
+    "path": "src/b.ts",
+    "change": "modified"
+   }
+  ]
+ }
+}

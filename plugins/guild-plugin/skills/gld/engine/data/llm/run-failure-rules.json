@@ -1,0 +1,13 @@
+{
+ "format": 1,
+ "about": "1.3.0 L2 (v130/l1-local-llm-design.md §1 C1): the deterministic kind of a red run attempt, before the local model. llmtasks.failure_rule reads it: an attempt whose facts outcome detail is one of `targets` and that has a run log gets the first rule whose every condition holds — `timed_out` (facts run.timed_out), `exit_codes` (facts run.exit_code), `names` (the step id or the run command's name is one of them) and `log_any` (a regular expression, case-insensitive, found in the log's cleaned last part); none holds: `unknown`, which the model may classify (run-failure-kind). Other details (foreign-output, dirty-tree …) already have the engine's reason and get no kind. The names here are data, not engine code: a repository's lint step of another name falls to the model.",
+ "kinds": ["compile-error", "test-failure", "lint-error", "doc-lint", "format", "dependency", "timeout", "network-denied", "missing-tool", "env", "other"],
+ "targets": ["run-nonzero", "required-check-fail"],
+ "rules": [
+  {"kind": "timeout", "timed_out": true},
+  {"kind": "missing-tool", "exit_codes": [126, 127]},
+  {"kind": "doc-lint", "names": ["lint", "format"], "log_any": ["remark-lint", "markdownlint", "\\bMD0[0-9]{2}\\b"]},
+  {"kind": "format", "names": ["lint", "format"], "log_any": ["\\bdart format\\b", "would reformat", "Code style issues found", "\\bgofmt\\b", "\\bFormatted [0-9]+ files? \\([1-9][0-9]* changed\\)"]},
+  {"kind": "lint-error", "names": ["lint", "format"], "log_any": ["\\b[1-9][0-9]* issues? found\\b", "\\b[1-9][0-9]* problems? \\(", "^\\s*(error|warning|info) •", "\\beslint\\b.*\\berror\\b"]}
+ ]
+}

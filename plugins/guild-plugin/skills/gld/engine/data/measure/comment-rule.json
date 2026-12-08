@@ -1,0 +1,144 @@
+{
+ "format": 1,
+ "about": "1.3.0 C1 (design/guild/24-redesign/v130/c1-code-comments-design.md §3.3, research v130/code-comments-research.md (c)): what gxengine/comments.py looks for in the comments a branch adds — counted, disclosed, never judged or blocked (the review-design check `code-comments` and the done-gate leader judge). Patterns are Python regular expressions read against the text of one comment line (after its `//`, `#`, `/*`, `*`, `<!--`). `tracking_strong` and `commented_out` are the two counts whose expected value is 0; everything else is recorded only.",
+ "tracking_strong": {
+  "_about": "Task-tracking metadata in a comment: this repository's Issue / PR URL, `#N` (not after a word character, `&`, `/` or `#`; N of `color_digits` digits is a colour, not an Issue), a ticket key (`ticket_not` prefixes are standards and encodings: UTF-8, ISO-8601, SHA-256 …), the engine's working documents (`paths`), test-case and acceptance-criterion ids. URLs are taken out of the line before `issue_hash` and `ticket_key` are read (an upstream link is no tracking). A line with a TODO marker (`todo`) and a link (a URL, `#N`, a ticket key) is a linked TODO — research (d-4): its links are not counted; its other patterns are.",
+  "repo_url": "github\\.com/{repo}/(?:issues|pull)/\\d+",
+  "issue_hash": "(?<![\\w&/#])#(\\d+)\\b",
+  "color_digits": [
+   6,
+   8
+  ],
+  "ticket_key": "\\b([A-Z][A-Z0-9]{1,9})-\\d+\\b",
+  "ticket_not": [
+   "UTF",
+   "ISO",
+   "SHA",
+   "RFC",
+   "CVE",
+   "ES",
+   "HTTP",
+   "HTTPS",
+   "TLS",
+   "SSL",
+   "AES",
+   "RSA",
+   "MD",
+   "CRC",
+   "IEEE",
+   "ECMA",
+   "PEP",
+   "JSR",
+   "WCAG",
+   "GPL",
+   "LGPL",
+   "AGPL",
+   "MPL",
+   "BSD",
+   "CC",
+   "EPL",
+   "IPV",
+   "TCP",
+   "UDP",
+   "BASE",
+   "ARGB",
+   "RGB",
+   "RGBA",
+   "UTC",
+   "GMT",
+   "JIS",
+   "EUC",
+   "KOI",
+   "WIN",
+   "CP",
+   "ASCII",
+   "X509",
+   "PKCS",
+   "HMAC",
+   "ED",
+   "P",
+   "NIST",
+   "FIPS",
+   "OWASP",
+   "CWE",
+   "WAI",
+   "ARIA",
+   "ISBN",
+   "ISSN",
+   "OAUTH"
+  ],
+  "paths": [
+   "docs/specs/",
+   ".guild/",
+   "analysis.md",
+   "skeleton.md",
+   "test-cases.md",
+   "diagnosis.md"
+  ],
+  "patterns": {
+   "test-case-id": "\\bTC-\\d+",
+   "acceptance-criterion": "\\bAC ?#?\\d+\\b"
+  }
+ },
+ "tracking_weak": {
+  "_about": "Change-history and date words — recorded, never a warning: a date, a change word at the head of the comment (research (c)-2 narrowed: `now` and `added` anywhere are too common in English prose), `no longer` / `used to` anywhere.",
+  "date": "\\b20\\d\\d-[01]\\d\\b",
+  "history_head": "^\\s*(?:(?:fixed|changed|added|removed|updated|previously)\\b|(?:수정함|변경함|이전에는|기존에는))",
+  "history_any": "\\b(?:no longer|used to)\\b"
+ },
+ "commented_out": {
+  "_about": "An implementation comment (never a doc comment: a `///` / `/** */` example block is documentation) whose text looks like code: it starts with one of `starts` or ends with one of `ends`, and has one of `contains`. A line with a TODO marker or a URL is never one. Prose is never code (real-record trial: `// await 이전 동기 구간에서 …`, `# and the inline PEM …: a one-time password;`): a word of `starts` must be followed by a code character (`after_start`), and a text whose quoted strings removed hold Hangul, kana or CJK (`prose_scripts`) or `prose_words` plain words in a row is no code (a few real lines are missed — the count errs low).",
+  "starts": [
+   "import ",
+   "export ",
+   "const ",
+   "let ",
+   "var ",
+   "final ",
+   "return ",
+   "await ",
+   "if (",
+   "for (",
+   "def ",
+   "class ",
+   "print(",
+   "console."
+  ],
+  "ends": [
+   ";",
+   "{",
+   "}",
+   "=>",
+   ");"
+  ],
+  "contains": [
+   "(",
+   "=",
+   ";"
+  ],
+  "after_start": "[A-Za-z0-9_$(\\[{'\"`!.@-]",
+  "prose_words": 4,
+  "prose_scripts": "[぀-ヿ㐀-鿿가-힯]"
+ },
+ "suppressions": {
+  "_about": "Lint and type-check suppressions. The reason: ESLint's text after ` -- `, the text after a TypeScript directive, or (any directive) the added line right above is a plain comment.",
+  "patterns": {
+   "eslint": "\\beslint-disable(?:-next-line|-line)?\\b",
+   "ts": "@ts-(?:ignore|expect-error|nocheck)\\b",
+   "dart-ignore": "^\\s*ignore(?:_for_file)?:",
+   "noqa": "\\bnoqa\\b",
+   "type-ignore": "\\btype:\\s*ignore\\b",
+   "pylint": "\\bpylint:\\s*disable\\b"
+  },
+  "eslint_reason": "\\beslint-disable(?:-next-line|-line)?\\b.*?\\s--\\s*\\S",
+  "ts_reason": "@ts-(?:ignore|expect-error|nocheck)\\b[\\s:.,-]*[^\\s:.,*/-]"
+ },
+ "todo": "\\b(?:TODO|FIXME|HACK|XXX)\\b",
+ "todo_linked": "\\b(?:TODO|FIXME|HACK|XXX)\\s*\\([^)\\s]+\\)|https?://|(?<![\\w&/#])#\\d+\\b|\\b[A-Z][A-Z0-9]{1,9}-\\d+\\b",
+ "url": "https?://\\S+",
+ "legal": "\\bCopyright\\b|\\bLicen[sc]ed?\\b|SPDX-License-Identifier",
+ "left_out": [
+  "docs/specs/"
+ ],
+ "_left_out_about": "1.3.0 C1 (real-record trial, ops/v130-c1-impl-report.md): files under these folders are left out — the Issue's working documents and their one-off scripts (docs/specs/<N>/apply_fix.py names its own path in its usage line); policy.disclosure's exception-comment and slim-review-diff leave the same folder out."
+}

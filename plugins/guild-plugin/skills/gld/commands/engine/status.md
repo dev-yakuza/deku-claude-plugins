@@ -32,7 +32,7 @@ folders — and shows whether an engine is running. It never posts or labels.
    every switch on / off and why — README "Feature switches" says what each changes; a switch that `needs … on — no
    effect` is on without the one it requires.
    An epic parent (1.1.0) shows `Epic …` with one line per child and what the epic waits for
-   (`commands/engine/dev.md` section 4). A whole sprint: `commands/engine/sprint.md` (`sprint status`). For a machine-readable view add `--json`. When a stop is shown, point to `/gld resume N`.
+   (`commands/engine/dev.md` section 4). A whole sprint: `commands/engine/sprint.md` (`sprint status`). For a machine-readable view add `--json` — for this conversation only: its shape is not promised (absolute paths, the findings' text); a tool outside the engine reads `engine.py feed issue` (feed v1, `commands/engine/feed.md`), and every Issue at once is `/gld dashboard`. The local model (1.3.0, optional — on this machine, never in the engine's run) has its own status: `engine.py llm status` (`commands/engine/llm.md`). When a stop is shown, point to `/gld resume N`.
 3. **Engine records nobody touched for 90 days** (readiness R1 — the only place they are named; nothing is removed
    silently). Its own Bash call, read-only:
    ```bash

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/knowledge-search-result",
+  "title": "`engine.py knowledge search --json` — gld-knowledge v1 (1.3.0 K1, gxengine/knowsearch.py)",
+  "description": "The items a query found, best first, inside the token budget (estimate: ceil(UTF-8 bytes / 3)); every candidate left out with why. Deterministic: the same store and query give the same bytes (a tie goes by id).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "version", "query", "items", "used_tokens", "budget", "candidates_seen", "omitted", "omitted_more"],
+  "properties": {
+    "schema": {"const": "gld-knowledge"},
+    "version": {"const": 1},
+    "query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "paths", "kinds", "trust", "hops", "issue", "include_stale"],
+      "properties": {
+        "text": {"type": "string"},
+        "paths": {"type": "array", "items": {"type": "string"}},
+        "kinds": {"type": "array", "items": {"type": "string"}},
+        "trust": {"type": "array", "items": {"type": "string"}},
+        "hops": {"enum": [0, 1]},
+        "issue": {"type": ["integer", "null"]},
+        "include_stale": {"type": "boolean"}
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "title", "text", "anchors", "issue", "trust", "state", "score", "tokens"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^k:[0-9a-f]{16}$"},
+          "kind": {"type": "string"},
+          "title": {"type": "string"},
+          "text": {"type": "string"},
+          "anchors": {"type": "array", "items": {"type": "object"}},
+          "issue": {"type": ["integer", "null"]},
+          "trust": {"enum": ["curated", "engine", "role"]},
+          "state": {"type": "string"},
+          "score": {"type": "number", "minimum": 0},
+          "tokens": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "used_tokens": {"type": "integer", "minimum": 0},
+    "budget": {"type": "integer", "minimum": 0},
+    "candidates_seen": {"type": "integer", "minimum": 0},
+    "omitted": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "title", "score", "reason"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^k:[0-9a-f]{16}$"},
+          "kind": {"type": "string"},
+          "title": {"type": "string"},
+          "score": {"type": "number", "minimum": 0},
+          "reason": {"enum": ["budget", "stale", "superseded", "resolved", "kind", "trust", "dup-current-issue"]}
+        }
+      }
+    },
+    "omitted_more": {"type": "integer", "minimum": 0}
+  }
+}

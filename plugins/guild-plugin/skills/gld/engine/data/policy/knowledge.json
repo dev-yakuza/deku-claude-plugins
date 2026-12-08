@@ -1,0 +1,26 @@
+{
+ "format": 1,
+ "_about": "1.3.0 K1 (design/guild/24-redesign/v130/k1-knowledge-design.md §3.3, decision K-5): what features.knowledge gives a session. `texts`: filled by policy.knowledge.expand where a text holds {{knowledge:<key>}} — `on` when the session got in/knowledge.md (the caller puts `knowledge` among its switches), else `off` (the text of before, byte for byte). `frame`: the end of the common frame's rule 2 (frames/common.md, frames/v2/common.md). `call`: the end of the leader frame's rule 5 (frames/leader.md). `briefs`: per writing role (a step whose result is not a review: review-*, qa and the done gate get nothing — v1, decision K-4) and for the leader's calls (`calls`: the situations that get one), the query (`issue`: the Issue's issue.md; a document name: that docs/specs/<N>/ file at the attempt's HEAD), the documents whose repository paths weigh by place (`paths`, with one hop), the token budget, the kinds and trusts searched (empty = every one).",
+ "texts": {
+  "frame": {
+   "on": "The engine matched them: `in/knowledge.md` lists the slices and past decisions for this step; open a slice it names before relying on it.",
+   "off": "The engine matches nothing for you."
+  },
+  "call": {
+   "on": " The engine matched them: `in/knowledge.md` lists the slices and past decisions for this call; open a slice it names before relying on it.",
+   "off": ""
+  }
+ },
+ "briefs": {
+  "roles": {
+   "requirements-engineer": {"query": ["issue"], "paths": [], "budget": 1500, "kinds": ["decision", "ac", "followup", "fact"], "trust": []},
+   "tech-lead": {"query": ["issue", "analysis"], "paths": ["analysis"], "budget": 1500, "kinds": ["fact", "decision", "discovery", "finding"], "trust": []},
+   "tester": {"query": ["analysis"], "paths": ["analysis"], "budget": 800, "kinds": ["discovery", "finding", "fact"], "trust": []},
+   "developer": {"query": [], "paths": ["skeleton", "design", "analysis"], "budget": 1200, "kinds": ["fact", "discovery", "note"], "trust": []}
+  },
+  "calls": {
+   "situations": ["plan-gate", "blocked", "output-format-twice", "session-limit", "on-fail-exceeded"],
+   "query": ["issue"], "paths": ["analysis"], "budget": 800, "kinds": ["decision"], "trust": ["engine", "curated"]
+  }
+ }
+}

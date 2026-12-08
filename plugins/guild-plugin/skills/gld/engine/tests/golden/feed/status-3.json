@@ -1,0 +1,120 @@
+{
+  "repo": "acme/app",
+  "issue": 3,
+  "records": "<tmp>/gld/records/acme/app/3",
+  "engine_log": "<tmp>/gld/records/acme/app/3/engine.log",
+  "running": false,
+  "lock": null,
+  "rc": null,
+  "state": {
+    "revision": 2,
+    "last_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "branch": "gld/3",
+    "worktree": "<tmp>/gld/../.gld-app-3",
+    "updated_at": "2026-12-08T12:30:00Z"
+  },
+  "stop": {
+    "status": "needs_leader",
+    "reason": "on-fail-exceeded",
+    "step": "review-design",
+    "attempt": 2,
+    "at": "2026-12-08T12:00:00Z"
+  },
+  "question": {
+    "reason": "on-fail-exceeded",
+    "status": "needs_leader",
+    "step": "review-design",
+    "attempt": 2,
+    "at": "2026-12-08T12:00:00Z",
+    "note": null,
+    "allowed_answers": [
+      "rerun",
+      "replan",
+      "escalate"
+    ],
+    "crashed": false,
+    "leader_turn": true,
+    "recommendation": null,
+    "leader_failed": null
+  },
+  "steps": [
+    {
+      "id": "analyze",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "plan",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "implement",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "test",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "review-design",
+      "status": "needs_leader",
+      "latest_attempt": 2,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "done-gate",
+      "status": "pending",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "pr",
+      "status": "pending",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    }
+  ],
+  "totals": {
+    "attempts": 6,
+    "cost_usd": 2.0,
+    "cost_role_usd": 2.0,
+    "cost_leader_usd": 0.0,
+    "leader_calls": 0,
+    "warnings": 0
+  },
+  "pr": null,
+  "last_events": [],
+  "leader_calls": [],
+  "closed": null,
+  "requests": [],
+  "irreversible": null,
+  "raised": [],
+  "included_fixes": [],
+  "followups": [],
+  "security_findings": null,
+  "notices": [],
+  "exists": true,
+  "features": null,
+  "epic": null
+}

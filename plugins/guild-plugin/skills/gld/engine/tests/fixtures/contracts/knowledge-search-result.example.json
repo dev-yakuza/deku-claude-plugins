@@ -1,0 +1,46 @@
+{
+ "schema": "gld-knowledge",
+ "version": 1,
+ "query": {
+  "text": "turbo version pin",
+  "paths": [
+   "package.json"
+  ],
+  "kinds": [],
+  "trust": [],
+  "hops": 1,
+  "issue": null,
+  "include_stale": false
+ },
+ "items": [
+  {
+   "id": "k:e7bba0422ba1e19b",
+   "kind": "decision",
+   "title": "feature 템플릿으로 진행한다. 설정만 바꾸는 작업이다.",
+   "text": "feature 템플릿으로 진행한다. 설정만 바꾸는 작업이다.",
+   "anchors": [
+    {
+     "path": "package.json"
+    }
+   ],
+   "issue": 12,
+   "trust": "engine",
+   "state": "live",
+   "score": 4.21,
+   "tokens": 31
+  }
+ ],
+ "used_tokens": 31,
+ "budget": 1200,
+ "candidates_seen": 2,
+ "omitted": [
+  {
+   "id": "k:1111111111111111",
+   "kind": "discovery",
+   "title": "lockfile drift",
+   "score": 0.8,
+   "reason": "stale"
+  }
+ ],
+ "omitted_more": 0
+}

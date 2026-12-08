@@ -532,7 +532,8 @@ class Wording(unittest.TestCase):
                          ["required"])
         self.assertEqual(set(props["disclosure"]["properties"]),
                          set(disclosure.summary(report())) | {"error", "complexity",          # D5: when measured
-                                                              "not_computed"})                 # DC1: when one
+                                                              "not_computed",                  # DC1: when one
+                                                              "comments"})                     # 1.3.0 C1: when on
 
 
 class ReplayVariant(L3.Stage3Case):
@@ -594,7 +595,8 @@ class ReplayVariant(L3.Stage3Case):
         self.assertIn("disclosure-on", replay_variants.names())
         self.assertEqual(replay_variants.NEEDS_SUMMARY, {"disclosure-on", "allow-test-change",   # 1.2.0 A3 / B2: + their own
                                                          "allow-foreign-file",                   # 1.2.0 C1
-                                                         "allow-config-change"})
+                                                         "allow-config-change",
+                                                         "code-comments"})                       # 1.3.0 C1
 
     def test_the_summary_of_a_recorded_branch(self):
         """replay.disclosure_summary: the last developer step with an attempt, its branch computed in the checkout."""

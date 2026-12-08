@@ -334,5 +334,122 @@ class Document(unittest.TestCase):
         self.assertIn(str(evolvesig.GH_TIME_S), text)
 
 
+class Aftermath(unittest.TestCase):
+    """1.3.0 V13: features.evolve-aftermath (off by default) adds the `aftermath` source — the engine's merged PRs a
+    follow-up fix or a revert came to; off, no such source and the report is as before."""
+
+    def world(self, on):
+        from tests.helpers.gitrepo import GitRepo
+        from tests.test_aftermath import commit_at
+        from tests.test_evalset import make_issue
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cfg = {"format": 1, "commands": {"test": {"cmd": "true"}}}
+        if on is not None:
+            cfg["features"] = {"evolve-aftermath": on}
+        r = GitRepo.create(tmp, name="app", files={"README.md": "a\n", ".claude/guild/config.json": json.dumps(cfg)},
+                           with_remote=False)
+        r.write("src/quiz.py", "def quiz():\n    return 1\n")
+        engine = commit_at(r, "feat: quiz (#10)", "2026-10-01")
+        r.write("src/quiz.py", "def quiz():\n    return 2\n")
+        commit_at(r, "fix: quiz (#12)", "2026-10-05")
+        home = os.path.join(tmp, "home")
+        records = os.path.join(home, "records")
+        d = make_issue(records, REPO, 7, r.path, engine, engine, "0" * 40)
+        with open(os.path.join(d, "log.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"format": 1, "ts": "2026-10-01T00:00:00Z", "issue": 7, "who": "engine",
+                                "event": "pr-created", "data": {"number": 10}}) + "\n")
+        env = dict(r.env, **{paths.ENV_ENGINE_HOME: home, "HOME": tmp})
+        return evolvesig.collect(REPO, r.path, env, use_github=False, records=records)
+
+    def test_on_gives_the_fix_signal(self):
+        rep = self.world(True)
+        self.assertEqual(rep["sources"]["aftermath"]["status"], "read")
+        sig = [s for s in rep["signals"] if s["source"] == "aftermath"]
+        self.assertEqual([(s["kind"], s["issue"], s["pr"], s["fix_pr"]) for s in sig], [("post-merge-fix", 7, 10, 12)])
+        self.assertTrue(sig[0]["id"].startswith("aftermath:fix:10:"))
+        self.assertIn("https://github.com/acme/app/pull/12", sig[0]["links"])
+        self.assertIn("| aftermath | 읽음 | 1 |", evolvesig.to_markdown(rep))
+
+    def test_off_or_absent_has_no_such_source(self):
+        for on in (False, None):
+            with self.subTest(on=on):
+                rep = self.world(on)
+                self.assertNotIn("aftermath", rep["sources"])
+                self.assertEqual(sorted(rep["sources"]), sorted(evolvesig.SOURCES))
+                self.assertNotIn("aftermath", evolvesig.to_markdown(rep))
+                self.assertFalse([s for s in rep["signals"] if s["source"] == "aftermath"])
+
+
+class Knowledge(World):
+    """1.3.0 K1-9: `knowledge-repeat` — only with features.knowledge in the repository's settings."""
+
+    def store(self):
+        from gxengine import knowledge as K
+        src = {"type": "discovery", "ref": "1/x", "at": None}
+
+        def mk(text, issue, trust="role", state="live", kind="discovery"):
+            it = K.make_item(kind, text, issue=issue, source=src, anchors=[{"path": "lib/a.dart"}], trust=trust,
+                             at=f"2026-12-0{issue}T00:00:00Z", state=state)
+            return it
+        three = [mk("the same pitfall again", n) for n in (1, 2, 3)]
+        two = [mk("seen twice", n) for n in (1, 2)]
+        stale = [mk("stale three", n, state="stale") for n in (1, 2, 3)]
+        curated = [mk("curated three", n, trust="curated", kind="fact") for n in (1, 2, 3)]
+        for batch in (three, two, stale, curated):
+            for it in batch:
+                K.record(self.home, REPO, [it])
+        return three[0]["id"]
+
+    def write(self, on):
+        p = os.path.join(self.repo, ".claude", "guild", "config.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"features": {"knowledge": on}}, f)
+
+    def switch(self, on):
+        """The settings committed on the repository's line, as features.evolve-aftermath's (merge 4)."""
+        self.write(on)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(git + ["add", ".claude/guild/config.json"], check=True)
+        subprocess.run(git + ["commit", "-q", "--no-verify", "-m", f"knowledge {on}"], check=True)
+
+    def test_off_no_source_and_the_report_of_before(self):
+        self.store()
+        rep = self.collect()
+        self.assertNotIn("knowledge", rep["sources"])
+        self.assertNotIn("knowledge", evolvesig.to_markdown(rep))
+        self.switch(False)
+        self.assertNotIn("knowledge", self.collect()["sources"])
+
+    def test_on_three_issues_live_and_not_curated(self):
+        item = self.store()
+        self.switch(True)
+        rep = self.collect()
+        got = [s for s in rep["signals"] if s["source"] == "knowledge"]
+        self.assertEqual([s["id"] for s in got], [f"knowledge:{item}:3"])
+        self.assertEqual((got[0]["kind"], got[0]["count"], got[0]["issues"]), ("knowledge-repeat", 3, [1, 2, 3]))
+        self.assertEqual(rep["sources"]["knowledge"]["signals"], 1)
+        self.assertIn("| knowledge |", evolvesig.to_markdown(rep))
+        self.assertIn("knowledge read", evolvesig.to_text(rep))
+
+    def test_on_without_a_store(self):
+        self.switch(True)
+        self.assertEqual(self.collect()["sources"]["knowledge"]["status"], evolvesig.MISSING)
+
+    def test_the_working_folder_file_does_not_count(self):
+        """1.3.0 merge 4: the switch is read on the default line, never in the working folder's file — as
+        features.evolve-aftermath (switch_on)."""
+        self.store()
+        self.write(True)                                     # not committed: no commit at all yet
+        self.assertNotIn("knowledge", self.collect()["sources"])
+        self.switch(False)
+        self.write(True)                                     # committed off, the working folder says on
+        self.assertNotIn("knowledge", self.collect()["sources"])
+        self.switch(True)
+        self.write(False)                                    # committed on, the working folder says off
+        self.assertEqual(self.collect()["sources"]["knowledge"]["status"], evolvesig.READ)
+
+
 if __name__ == "__main__":
     unittest.main()

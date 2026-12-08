@@ -1,0 +1,11 @@
+step: lint
+command: lint
+log (last lines):
+Resolving dependencies...
+Got dependencies!
+Analyzing app...
+No issues found! (ran in 9.9s)
+docs/specs/7/skeleton.md
+141:52-141:110 warning Unexpected reference to undefined definition no-undefined-references remark-lint
+
+⚠ 1 warning

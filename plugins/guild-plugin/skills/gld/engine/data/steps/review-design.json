@@ -6,6 +6,7 @@
     "data/templates/feature.json",
     "data/templates/refactor.json",
     "data/templates/refactor-net.json",
+    "data/switches/code-comments.json",
     "data/switches/role-text-v2.json"
   ],
   "kind": "role",
@@ -141,6 +142,46 @@
     }
   },
   "switches": {
+    "code-comments": {
+      "templates": {
+        "bug": {
+          "checks": [
+            "root-cause-addressed",
+            "simplicity-consistency",
+            "code-comments"
+          ]
+        },
+        "feature": {
+          "checks": [
+            "simplicity-consistency",
+            "code-comments"
+          ]
+        },
+        "refactor": {
+          "checks": [
+            "structure-improved",
+            "behavior-preserved",
+            "simplicity-consistency",
+            "code-comments"
+          ]
+        },
+        "refactor-net": {
+          "checks": [
+            "structure-improved",
+            "behavior-preserved",
+            "simplicity-consistency",
+            "code-comments"
+          ]
+        }
+      },
+      "check_catalog": {
+        "code-comments": {
+          "covers_diff": false,
+          "reuse_scope": "code",
+          "summary": "comments say only what the code cannot — why, contract, external constraint; none restates the code, carries task/issue/spec/history, or is commented-out code"
+        }
+      }
+    },
     "role-text-v2": {
       "templates": {
         "bug": {

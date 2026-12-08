@@ -83,6 +83,22 @@ of a sprint that stopped is answered here like any other Issue; then `/gld sprin
 `--pr-review` (after the PR) and `--dismiss` with `--reason-file` (overrule a review's block) are the
 two resumes without an answer — `commands/engine/dev.md` section 3 says when they apply.
 
+**Human evidence (1.3.0, `features.human-evidence`).** A `human-evidence` stop is a request for a PERSON to run a
+reproduction outside the sandbox (a browser test the sandbox cannot start). The person runs the engine's helper in
+their own terminal — never you, never from this conversation (it refuses without a terminal):
+
+    python3 -I <<SKILL_DIR>>/engine/engine.py evidence run --repo OWNER/REPO --issue N
+
+It shows the files and the command, runs them only after the person types the request id, and leaves an envelope in
+the engine records; you never make, edit or read that envelope. The helper attaches it itself (`attach now? [Y/n]`);
+when the person answers no and later gives you the path it printed, pass exactly that path:
+
+    python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --evidence PATH
+
+`--evidence` stands alone (no answer, step or note). The engine checks the envelope (refused → nothing changed: show
+the line) and judges the logs itself. The stop's own answers stay: `rerun` (the stopped step again — a new request
+when the branch moved; `--step` the author step needs a note that says how the evidence is made instead) or `replan`.
+
 The note goes to the next attempts' `leader-decision.md`; `issue.md` is rebuilt from
 GitHub at every resume. The engine applies §4.4-3 on its own: anything changed by hand
 since a review or run step makes that step run again before the PR.

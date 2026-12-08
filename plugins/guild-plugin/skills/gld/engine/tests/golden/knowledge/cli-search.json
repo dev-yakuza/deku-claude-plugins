@@ -1,0 +1,149 @@
+{
+ "schema": "gld-knowledge",
+ "version": 1,
+ "query": {
+  "text": "cache key locale",
+  "paths": [
+   "src/cache.py"
+  ],
+  "kinds": [],
+  "trust": [],
+  "hops": 1,
+  "issue": null,
+  "include_stale": false
+ },
+ "items": [
+  {
+   "id": "k:79094a36bb121d6e",
+   "kind": "fact",
+   "title": "cache keys and their locale part",
+   "text": "cache keys and their locale part (`src/cache.py` · `src/locale/**`)",
+   "anchors": [
+    {
+     "path": "src/cache.py"
+    }
+   ],
+   "issue": null,
+   "trust": "curated",
+   "state": "live",
+   "score": 4.6063,
+   "tokens": 38
+  },
+  {
+   "id": "k:0785fe2dc30c2cef",
+   "kind": "fact",
+   "title": "Keys",
+   "text": "- Keys are built in `src/cache.py` by `make_key`. ``` ## not a heading (code) ```",
+   "anchors": [
+    {
+     "path": "src/cache.py"
+    }
+   ],
+   "issue": null,
+   "trust": "curated",
+   "state": "live",
+   "score": 4.4851,
+   "tokens": 33
+  },
+  {
+   "id": "k:e64f5678b682b28c",
+   "kind": "decision",
+   "title": "plan @ plan-gate — feature template. The cache key must carry the locale: change src/cache.py only, keep the public API…",
+   "text": "feature template. The cache key must carry the locale: change src/cache.py only, keep the public API of src/locale.py. - Out of scope: the UI strings.",
+   "anchors": [
+    {
+     "path": "src/cache.py"
+    },
+    {
+     "path": "src/locale.py"
+    }
+   ],
+   "issue": 11,
+   "trust": "engine",
+   "state": "pending",
+   "score": 4.3512,
+   "tokens": 101
+  },
+  {
+   "id": "k:1fbe62557cfda7d8",
+   "kind": "followup",
+   "title": "Stop copying the cache map on eviction",
+   "text": "#30: Stop copying the cache map on eviction",
+   "anchors": [],
+   "issue": 11,
+   "trust": "engine",
+   "state": "pending",
+   "score": 1.5471,
+   "tokens": 28
+  }
+ ],
+ "used_tokens": 200,
+ "budget": 200,
+ "candidates_seen": 13,
+ "omitted": [
+  {
+   "id": "k:ad3b3bc86ef5fb84",
+   "kind": "finding",
+   "title": "The key drops the region part of the locale (en-GB and en-US collide).",
+   "score": 3.9028,
+   "reason": "budget"
+  },
+  {
+   "id": "k:b37057f3bbd4ceff",
+   "kind": "ac",
+   "title": "AC #1: The cache key carries the locale (en-GB and en-US differ).",
+   "score": 3.3915,
+   "reason": "budget"
+  },
+  {
+   "id": "k:e4e016378b882f92",
+   "kind": "note",
+   "title": "cache keys are built in one helper",
+   "score": 3.2493,
+   "reason": "budget"
+  },
+  {
+   "id": "k:2ce3c81698a3cd6a",
+   "kind": "decision",
+   "title": "approve @ done-gate — All 3 ACs checked against the diff; src/cache.py keys by (locale, id) now.",
+   "score": 3.2344,
+   "reason": "budget"
+  },
+  {
+   "id": "k:2276c85cae1b1d31",
+   "kind": "fact",
+   "title": "Eviction",
+   "score": 2.791,
+   "reason": "budget"
+  },
+  {
+   "id": "k:ee378ebe4daa0c34",
+   "kind": "discovery",
+   "title": "The eviction loop copies the whole map each time; it is out of this Issue's scope.",
+   "score": 2.3321,
+   "reason": "budget"
+  },
+  {
+   "id": "k:17e49b7ce26d88ce",
+   "kind": "ac",
+   "title": "AC #2: A missing locale falls back to the default, as #7 decided.",
+   "score": 1.8446,
+   "reason": "budget"
+  },
+  {
+   "id": "k:140e7298190a0bda",
+   "kind": "decision",
+   "title": "rerun @ on-fail-exceeded — Keep the locale fallback in src/locale.py; do not touch src/ui.py.",
+   "score": 1.521,
+   "reason": "budget"
+  },
+  {
+   "id": "k:8e98169adca026f9",
+   "kind": "discovery",
+   "title": "The debug panel prints the token [REDACTED:gate-7] from ~/.config/widgets/env.",
+   "score": 0.5,
+   "reason": "budget"
+  }
+ ],
+ "omitted_more": 0
+}

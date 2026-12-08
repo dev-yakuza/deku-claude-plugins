@@ -1,0 +1,703 @@
+{
+  "format": 1,
+  "about": "1.3.0 D1 (v130/d1-dashboard-design.md §1.2–§1.5): the fields of `engine.py feed …` (feed v1) — the one source of schemas/feed-v1-*.schema.json (tools/gen_feed_schemas.py writes them; tests/test_feed_schema keeps them equal and keeps every v1 field, its type and the closed value lists of tests/fixtures/feed/v1-frozen.json). A field spec is a type name (str int num bool ts date any, or a type below) or {t, null, of, closed, text, max, const, artifact, src}: t list / map take `of`; `null` = the value may be null; `text` = a text field — redacted, cut to `max` characters and null under --no-text (always nullable); `closed` = one of the closed value lists below (adding a value is a breaking change: version + 1); `artifact` = the data/artifacts.json id the value is read from. Every field is always present (null when absent); an object carries no field outside its list. Open value lists (step ids, reason codes, roles, events, templates) are plain strings: a consumer shows a value it does not know as it is. 1.3.0 L4 (v130/l1-local-llm-design.md §5): minor 1 — the local model's fields, all added: IssueSummary / IssueDetail.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm, and (L9, the same minor — the 1.3.0 dev version) Sprint.head / llm (an answer only with the repository's features.local-llm on and the machine's local model on).",
+  "schema": "gld-feed",
+  "version": 1,
+  "minor": 1,
+  "closed": {
+    "kind": ["snapshot", "snapshot-delta", "issue", "review", "sprint"],
+    "column": ["running", "needs-leader", "needs-human", "crashed", "closed", "rolled-back", "in-review", "done", "stopped", "idle"],
+    "attempt_state": ["running", "done", "failed", "no-facts"],
+    "inbox_why": ["needs-human", "needs-leader", "irreversible-waiting", "pr-open"]
+  },
+  "envelope": "Envelope",
+  "kinds": {
+    "snapshot": "Snapshot",
+    "snapshot-delta": "Snapshot",
+    "issue": "IssueDetail",
+    "review": "Review",
+    "sprint": "Sprint"
+  },
+  "files": {
+    "envelope": ["snapshot", "snapshot-delta", "issue", "review", "sprint"],
+    "snapshot": ["snapshot", "snapshot-delta"],
+    "issue": ["issue"],
+    "review": ["review"],
+    "sprint": ["sprint"]
+  },
+  "types": {
+    "Envelope": {
+      "about": "the top of every feed output (§1.2)",
+      "fields": {
+        "schema": {"t": "str", "const": "gld-feed"},
+        "version": {"t": "int", "const": 1},
+        "minor": "int",
+        "kind": {"t": "str", "closed": "kind"},
+        "generated_at": "ts",
+        "engine": "EngineVersion",
+        "cursor": {"t": "str", "null": true, "src": "the (mtime_ns, size) of the files read, and the engine home — opaque: give it back as --changed-since"},
+        "text": "bool",
+        "problems": {"t": "list", "of": "Problem"},
+        "data": "any"
+      }
+    },
+    "EngineVersion": {
+      "fields": {
+        "plugin_version": {"t": "str", "null": true, "src": "plugin.json"},
+        "engine_stage": "int"
+      }
+    },
+    "Problem": {
+      "about": "a file the feed could not read; the rest of the output stands",
+      "fields": {
+        "where": {"t": "str", "src": "the path below the engine home ($GLD/…)"},
+        "code": "str",
+        "detail": {"t": "str", "null": true}
+      }
+    },
+    "Snapshot": {
+      "about": "feed snapshot (and snapshot-delta: only the Issues and sprints that changed since --changed-since)",
+      "fields": {
+        "since": {"t": "date", "null": true},
+        "repos": {"t": "list", "of": "RepoEntry"},
+        "issues": {"t": "list", "of": "IssueSummary", "src": "sorted by updated_at, newest first"},
+        "active": {"t": "list", "of": "Active"},
+        "review_inbox": {"t": "list", "of": "InboxItem"},
+        "sprints": {"t": "list", "of": "SprintSummary"},
+        "engine": "EngineState",
+        "delta": {"t": "Delta", "null": true}
+      }
+    },
+    "Delta": {
+      "fields": {
+        "full": {"t": "bool", "src": "true when the cursor was not this home's (or unreadable): everything is in this output"},
+        "removed": {"t": "list", "of": "IssueKey"}
+      }
+    },
+    "IssueKey": {
+      "fields": {
+        "repo": "str",
+        "issue": "int",
+        "archived": {"t": "str", "null": true}
+      }
+    },
+    "RepoEntry": {
+      "fields": {
+        "repo": "str",
+        "private": {"t": "bool", "null": true, "src": "state.github.is_private of the latest Issue"},
+        "issues": "int",
+        "active": "int",
+        "features": {"t": "map", "of": "Switch", "null": true, "src": "the switches of the latest Issue's base commit (.claude/guild/config.json)"},
+        "features_unknown": {"t": "list", "of": "str"},
+        "features_from": {"t": "FeaturesFrom", "null": true}
+      }
+    },
+    "FeaturesFrom": {
+      "fields": {
+        "issue": "int",
+        "base_sha": "str"
+      }
+    },
+    "Switch": {
+      "fields": {
+        "on": {"t": "bool", "src": "features.enabled"},
+        "reason": {"t": "str", "src": "repository | default | needs <switch> | not in this version"}
+      }
+    },
+    "Pr": {
+      "fields": {
+        "number": "int",
+        "url": {"t": "str", "null": true}
+      }
+    },
+    "IssueSummary": {
+      "about": "one Issue folder (a rolled-back run's folder too: `archived`)",
+      "fields": {
+        "repo": "str",
+        "issue": "int",
+        "archived": {"t": "str", "null": true, "src": "the folder's N.rolled-back-<this>"},
+        "title": {"t": "str", "text": true, "max": 160, "src": "the first line of the latest runs/*/in/issue.md (`Issue N: …`)"},
+        "column": {"t": "str", "closed": "column"},
+        "running": {"t": "bool", "src": "the Issue lock's holder is alive"},
+        "step": {"t": "str", "null": true, "src": "the first step not done or skipped"},
+        "stop": {"t": "Stop", "null": true, "src": "state.stop without its note"},
+        "question": {"t": "Question", "null": true},
+        "pr": {"t": "Pr", "null": true},
+        "cost": "Cost",
+        "attempts": "int",
+        "mode": {"t": "str", "null": true},
+        "sprint": {"t": "int", "null": true},
+        "epic": {"t": "int", "null": true},
+        "template": {"t": "Template", "null": true},
+        "created_at": {"t": "ts", "null": true},
+        "updated_at": {"t": "ts", "null": true},
+        "plugin_version": {"t": "str", "null": true},
+        "llm_story": {"t": "str", "text": true, "max": 360, "src": "the local model's checked issue-story answer of this Issue's input now (1.3.0 L4) — null with features.local-llm off, the machine's local model off (llm.json, GLD_LLM=off) or no checked answer"}
+      }
+    },
+    "Stop": {
+      "fields": {
+        "status": "str",
+        "reason": "str",
+        "step": {"t": "str", "null": true},
+        "detail": {"t": "str", "null": true}
+      }
+    },
+    "Question": {
+      "fields": {
+        "allowed_answers": {"t": "list", "of": "str"},
+        "leader_turn": "bool",
+        "crashed": "bool"
+      }
+    },
+    "Cost": {
+      "about": "USD as the CLI reports it (an API-price estimate, not a subscription bill)",
+      "fields": {
+        "total": "num",
+        "role": {"t": "num", "null": true},
+        "leader": {"t": "num", "null": true},
+        "warnings": "int",
+        "partial": {"t": "bool", "src": "a running attempt's cost is not in it yet"}
+      }
+    },
+    "Template": {
+      "fields": {
+        "name": {"t": "str", "null": true},
+        "version": {"t": "str", "null": true},
+        "revision": {"t": "int", "null": true}
+      }
+    },
+    "Active": {
+      "fields": {
+        "repo": "str",
+        "issue": "int",
+        "pid": {"t": "int", "null": true},
+        "step": {"t": "str", "null": true},
+        "attempt": {"t": "int", "null": true},
+        "role": {"t": "str", "null": true},
+        "since": {"t": "ts", "null": true},
+        "last_event": {"t": "Event", "null": true}
+      }
+    },
+    "InboxItem": {
+      "fields": {
+        "repo": "str",
+        "issue": "int",
+        "why": {"t": "str", "closed": "inbox_why"},
+        "pr": {"t": "Pr", "null": true}
+      }
+    },
+    "SprintSummary": {
+      "fields": {
+        "repo": "str",
+        "tracker": "int",
+        "run": {"t": "int", "null": true},
+        "state": {"t": "str", "null": true},
+        "halt": {"t": "str", "null": true},
+        "running": "bool",
+        "members": "MemberCounts",
+        "cost_usd": "num",
+        "quota_reset_at": {"t": "ts", "null": true}
+      }
+    },
+    "MemberCounts": {
+      "fields": {
+        "done": "int",
+        "stopped": "int",
+        "blocked": "int",
+        "running": "int",
+        "waiting": "int"
+      }
+    },
+    "EngineState": {
+      "fields": {
+        "digest": {"t": "map", "of": "DigestSummary", "src": "digest.summary of each repository's digest.jsonl since `since`"},
+        "incidents": {"t": "list", "of": "Incident"},
+        "usage": "Usage",
+        "heavy_run": "HeavyRun",
+        "switches_known": {"t": "list", "of": "KnownSwitch"},
+        "local_llm": "LocalLlm"
+      }
+    },
+    "DigestSummary": {
+      "fields": {
+        "issues": "DigestIssues",
+        "triage": "DigestTriage",
+        "rollback": "DigestRollback",
+        "broken": "int"
+      }
+    },
+    "DigestIssues": {
+      "fields": {
+        "count": "int",
+        "lines": "int",
+        "by_outcome": {"t": "map", "of": "int"},
+        "stop_reasons": {"t": "list", "of": {"t": "list", "of": "any"}, "src": "[[reason, n]], the top 5"},
+        "cost": "DigestCost",
+        "automated": "int"
+      }
+    },
+    "DigestCost": {
+      "fields": {
+        "total": "num",
+        "role": "num",
+        "leader": "num"
+      }
+    },
+    "DigestTriage": {
+      "fields": {
+        "meetings": "int",
+        "held": "int",
+        "cost_usd": "num"
+      }
+    },
+    "DigestRollback": {
+      "fields": {
+        "rolled_back": "int",
+        "reverted": "int"
+      }
+    },
+    "Incident": {
+      "fields": {
+        "slug": "str",
+        "signature": "str",
+        "kind": "str",
+        "count": "int",
+        "first_seen": {"t": "ts", "null": true},
+        "last_seen": {"t": "ts", "null": true},
+        "last": "IncidentLast",
+        "fix_status": "str",
+        "fixes": {"t": "list", "of": "str"},
+        "recurred": "bool"
+      }
+    },
+    "IncidentLast": {
+      "fields": {
+        "repo": {"t": "str", "null": true},
+        "issue": {"t": "int", "null": true},
+        "tracker": {"t": "int", "null": true},
+        "step": {"t": "str", "null": true},
+        "at": {"t": "ts", "null": true}
+      }
+    },
+    "Usage": {
+      "fields": {
+        "days": {"t": "map", "of": "DayCost", "src": "the last 30 days (UTC dates): each Issue's digest line adds what it cost since its previous line"},
+        "running_partial": {"t": "num", "src": "state.totals.cost_usd of the running Issues"},
+        "quota": {"t": "Quota", "null": true}
+      }
+    },
+    "DayCost": {
+      "fields": {
+        "total": "num",
+        "role": "num",
+        "leader": "num"
+      }
+    },
+    "Quota": {
+      "fields": {
+        "until": "ts",
+        "source": {"t": "str", "src": "sprint <owner/repo>#<T> | issue <owner/repo>#<N>"}
+      }
+    },
+    "HeavyRun": {
+      "fields": {
+        "held": {"t": "bool", "null": true, "src": "heavy-run.lock is locked (null: could not tell)"},
+        "repo": {"t": "str", "null": true},
+        "issue": {"t": "int", "null": true}
+      }
+    },
+    "KnownSwitch": {
+      "fields": {
+        "name": "str",
+        "default": "bool",
+        "built": "bool"
+      }
+    },
+    "IssueDetail": {
+      "about": "feed issue: IssueSummary and the steps, attempts, leader calls and events",
+      "fields": {
+        "repo": "str",
+        "issue": "int",
+        "archived": {"t": "str", "null": true},
+        "title": {"t": "str", "text": true, "max": 160},
+        "column": {"t": "str", "closed": "column"},
+        "running": "bool",
+        "step": {"t": "str", "null": true},
+        "stop": {"t": "Stop", "null": true},
+        "question": {"t": "Question", "null": true},
+        "pr": {"t": "Pr", "null": true},
+        "cost": "Cost",
+        "attempts": "int",
+        "mode": {"t": "str", "null": true},
+        "sprint": {"t": "int", "null": true},
+        "epic": {"t": "int", "null": true},
+        "template": {"t": "Template", "null": true},
+        "created_at": {"t": "ts", "null": true},
+        "updated_at": {"t": "ts", "null": true},
+        "plugin_version": {"t": "str", "null": true},
+        "procedure": {"t": "Procedure", "null": true},
+        "steps": {"t": "list", "of": "Step", "src": "in state order"},
+        "leader_calls": {"t": "list", "of": "LeaderCall"},
+        "events": {"t": "list", "of": "Event", "src": "the last 30 lines of log.jsonl (no note)"},
+        "irreversible": {"t": "Irreversible", "null": true},
+        "followups": {"t": "list", "of": "Followup"},
+        "included_fixes": {"t": "list", "of": "IncludedFix"},
+        "requests": {"t": "list", "of": "Request"},
+        "security_findings": {"t": "Count", "null": true, "src": "the line count of security-findings.md — never its text"},
+        "features": {"t": "map", "of": "Switch", "null": true},
+        "features_unknown": {"t": "list", "of": "str"},
+        "llm_story": {"t": "str", "text": true, "max": 360, "src": "the local model's checked issue-story answer of this Issue's input now (1.3.0 L4) — null with features.local-llm off, the machine's local model off (llm.json, GLD_LLM=off) or no checked answer"},
+        "head": {"t": "str", "text": true, "max": 200, "src": "llmtasks.issue_head: `#N · column · PR #n · $cost · duration · 되돌아감 n회` — deterministic, no model, always (1.3.0 L4)"},
+        "llm": {"t": "IssueLlm", "null": true, "src": "the local model's answers (1.3.0 L4) — null with features.local-llm off (this Issue's base commit settings) or the machine's local model off"}
+      }
+    },
+    "IssueLlm": {
+      "about": "1.3.0 L4: the local model's answers of one Issue",
+      "fields": {
+        "story": {"t": "LlmText", "null": true, "src": "issue-story — null when there is no answer for this input"}
+      }
+    },
+    "LlmText": {
+      "about": "1.3.0 L4: one local model answer — `text` only when it passed its checks (status ok)",
+      "fields": {
+        "text": {"t": "str", "text": true, "max": 360},
+        "status": {"t": "str", "src": "ok | fallback (an open list)"},
+        "code": {"t": "str", "null": true, "src": "a fallback's reason: a localllm code (timeout, schema …) or check:<problem>"},
+        "model": {"t": "str", "null": true},
+        "at": {"t": "ts", "null": true}
+      }
+    },
+    "Procedure": {
+      "fields": {
+        "path": {"t": "str", "null": true},
+        "commit": {"t": "str", "null": true},
+        "template": {"t": "str", "null": true},
+        "template_version": {"t": "str", "null": true},
+        "revision": {"t": "int", "null": true}
+      }
+    },
+    "Step": {
+      "fields": {
+        "id": "str",
+        "status": "str",
+        "kind": {"t": "str", "null": true},
+        "role": {"t": "str", "null": true},
+        "latest_attempt": {"t": "int", "null": true},
+        "attempts": "int",
+        "on_fail_count": "int",
+        "reason": {"t": "str", "null": true},
+        "latest": {"t": "Attempt", "null": true},
+        "all": {"t": "list", "of": "Attempt", "null": true, "src": "--attempts all (else null)"}
+      }
+    },
+    "Attempt": {
+      "about": "one attempt — the agent in the process",
+      "fields": {
+        "step": "str",
+        "attempt": "int",
+        "kind": {"t": "str", "null": true},
+        "role": {"t": "str", "null": true, "artifact": "record.brief"},
+        "role_class": {"t": "str", "null": true},
+        "model": {"t": "str", "null": true, "artifact": "record.facts"},
+        "effort": {"t": "str", "null": true},
+        "state": {"t": "str", "closed": "attempt_state"},
+        "started_at": {"t": "ts", "null": true},
+        "ended_at": {"t": "ts", "null": true},
+        "duration_s": {"t": "num", "null": true},
+        "cost_usd": {"t": "num", "null": true},
+        "num_turns": {"t": "int", "null": true},
+        "end": {"t": "str", "null": true},
+        "inputs": {"t": "list", "of": "str", "src": "brief.inputs (a records path as $RECORDS/…)"},
+        "in_files": {"t": "list", "of": "str"},
+        "outcome": {"t": "Outcome", "null": true},
+        "result": {"t": "ResultCodes", "null": true, "artifact": "record.result"},
+        "note": {"t": "str", "text": true, "max": 600},
+        "last_line": {"t": "LastLine", "text": true, "artifact": "record.session", "src": "the last whole line in the last 64 KB of stream.jsonl"},
+        "run": {"t": "RunFacts", "null": true},
+        "changed_files": {"t": "int", "null": true},
+        "failure_kind": {"t": "FailureKind", "null": true, "src": "a red run attempt (facts outcome detail run-nonzero / required-check-fail, a run log; 1.3.0 L4): data/llm/run-failure-rules.json, or the local model's checked answer where the rules say unknown"}
+      }
+    },
+    "FailureKind": {
+      "about": "1.3.0 L4: why a red run failed",
+      "fields": {
+        "kind": {"t": "str", "src": "compile-error, test-failure, lint-error, doc-lint, format, dependency, timeout, network-denied, missing-tool, env, other, unknown (an open list)"},
+        "source": {"t": "str", "src": "rule | llm (an open list) — llm is an estimate"}
+      }
+    },
+    "Outcome": {
+      "fields": {
+        "status": {"t": "str", "null": true},
+        "code": {"t": "str", "null": true},
+        "detail": {"t": "str", "text": true, "max": 200}
+      }
+    },
+    "ResultCodes": {
+      "fields": {
+        "status": {"t": "str", "null": true},
+        "verdict": {"t": "str", "null": true},
+        "blocked_by": {"t": "BlockedBy", "null": true},
+        "outputs": {"t": "list", "of": "str"},
+        "checks": {"t": "list", "of": "Check"}
+      }
+    },
+    "BlockedBy": {
+      "fields": {
+        "kind": {"t": "str", "null": true},
+        "category": {"t": "str", "null": true}
+      }
+    },
+    "Check": {
+      "fields": {
+        "id": "str",
+        "result": {"t": "str", "null": true}
+      }
+    },
+    "LastLine": {
+      "fields": {
+        "ts": {"t": "ts", "null": true},
+        "type": {"t": "str", "null": true},
+        "tool": {"t": "str", "null": true},
+        "text": {"t": "str", "null": true, "max": 200},
+        "truncated": {"t": "bool", "src": "the last line is longer than the 64 KB read"}
+      }
+    },
+    "RunFacts": {
+      "fields": {
+        "name": {"t": "str", "null": true},
+        "exit_code": {"t": "int", "null": true},
+        "timed_out": {"t": "bool", "null": true}
+      }
+    },
+    "LeaderCall": {
+      "fields": {
+        "k": {"t": "int", "null": true},
+        "kind": {"t": "str", "null": true},
+        "situation": {"t": "str", "null": true},
+        "answer": {"t": "str", "null": true},
+        "reason": {"t": "str", "null": true},
+        "step": {"t": "str", "null": true},
+        "cost_usd": {"t": "num", "null": true},
+        "failed": {"t": "str", "null": true}
+      }
+    },
+    "Event": {
+      "fields": {
+        "ts": {"t": "ts", "null": true},
+        "event": "str",
+        "who": {"t": "str", "null": true},
+        "step": {"t": "str", "null": true},
+        "attempt": {"t": "int", "null": true},
+        "from": {"t": "str", "null": true},
+        "to": {"t": "str", "null": true},
+        "code": {"t": "str", "null": true}
+      }
+    },
+    "Irreversible": {
+      "fields": {
+        "detected": {"t": "list", "of": "IrreversibleItem"},
+        "waiting": {"t": "list", "of": "IrreversibleItem"}
+      }
+    },
+    "IrreversibleItem": {
+      "fields": {
+        "category": {"t": "str", "null": true},
+        "level": {"t": "str", "null": true},
+        "code": {"t": "str", "null": true},
+        "path": {"t": "str", "null": true},
+        "step": {"t": "str", "null": true}
+      }
+    },
+    "Followup": {
+      "fields": {
+        "key": {"t": "str", "null": true},
+        "kind": {"t": "str", "null": true},
+        "disposition": {"t": "str", "null": true},
+        "number": {"t": "int", "null": true},
+        "dry_run": {"t": "bool", "null": true}
+      }
+    },
+    "IncludedFix": {
+      "fields": {
+        "id": {"t": "str", "null": true},
+        "from_step": {"t": "str", "null": true},
+        "role": {"t": "str", "null": true},
+        "kind": {"t": "str", "null": true},
+        "handled_by": {"t": "str", "null": true},
+        "verdict": {"t": "str", "null": true}
+      }
+    },
+    "Request": {
+      "fields": {
+        "from_step": {"t": "str", "null": true},
+        "op": {"t": "str", "null": true},
+        "step": {"t": "str", "null": true},
+        "trigger": {"t": "str", "null": true},
+        "outcome": {"t": "str", "null": true},
+        "reason": {"t": "str", "null": true}
+      }
+    },
+    "Count": {
+      "fields": {
+        "count": "int"
+      }
+    },
+    "Review": {
+      "about": "feed review: what the engine checked, first (§1.4) — engine records only",
+      "fields": {
+        "repo": "str",
+        "issue": "int",
+        "title": {"t": "str", "text": true, "max": 160},
+        "pr": {"t": "Pr", "null": true},
+        "outcome": {"t": "str", "null": true, "src": "digest.outcome_of(state)"},
+        "cost": "Cost",
+        "evidence": {"t": "list", "of": "Evidence"},
+        "mutations": {"t": "Mutations", "null": true, "artifact": "record.mutation"},
+        "reviews": {"t": "list", "of": "ReviewVerdict"},
+        "done_gate": {"t": "DoneGate", "null": true},
+        "irreversible": {"t": "Irreversible", "null": true},
+        "included_fixes": {"t": "list", "of": "IncludedFix"},
+        "followups": {"t": "list", "of": "Followup"},
+        "tests_changed_allowed": "int",
+        "disclosure": {"t": "Disclosure", "null": true, "artifact": "disclosure.report"},
+        "security_findings": {"t": "Count", "null": true},
+        "changed_files": {"t": "list", "of": "ChangedFile"}
+      }
+    },
+    "Evidence": {
+      "fields": {
+        "step": "str",
+        "attempt": {"t": "int", "null": true},
+        "command": {"t": "str", "null": true, "src": "the run's name"},
+        "cmd": {"t": "str", "text": true, "max": 200, "src": "the command line the settings give it"},
+        "exit_code": {"t": "int", "null": true},
+        "timed_out": {"t": "bool", "null": true}
+      }
+    },
+    "Mutations": {
+      "fields": {
+        "head": "str",
+        "killed": "int",
+        "survived": "int",
+        "other": "int",
+        "record": {"t": "str", "src": "mutations/<head>/record.json below the Issue's records"}
+      }
+    },
+    "ReviewVerdict": {
+      "fields": {
+        "step": "str",
+        "attempt": {"t": "int", "null": true},
+        "role": {"t": "str", "null": true},
+        "verdict": {"t": "str", "null": true},
+        "status": {"t": "str", "null": true},
+        "checks": {"t": "list", "of": "Check"},
+        "note": {"t": "str", "text": true, "max": 600}
+      }
+    },
+    "DoneGate": {
+      "fields": {
+        "answer": {"t": "str", "null": true},
+        "reason": {"t": "str", "null": true},
+        "note": {"t": "str", "text": true, "max": 600}
+      }
+    },
+    "Disclosure": {
+      "fields": {
+        "declared": "int",
+        "undeclared": "int"
+      }
+    },
+    "ChangedFile": {
+      "fields": {
+        "path": "str",
+        "change": {"t": "str", "null": true}
+      }
+    },
+    "Sprint": {
+      "about": "feed sprint: sprint.status_report in the v1 shape",
+      "fields": {
+        "repo": "str",
+        "tracker": "int",
+        "running": "bool",
+        "pid": {"t": "int", "null": true},
+        "rc": {"t": "int", "null": true},
+        "sprint": {"t": "SprintState", "null": true, "src": "sprints/<T>/sprint.json"},
+        "members": {"t": "list", "of": "SprintMember"},
+        "head": {"t": "str", "text": true, "max": 200, "src": "llmtasks.sprint_head: `sprint #T · state · 멤버 n · 끝남 a · 멈춤 b · 막힘 c · $cost` — deterministic, no model, always (1.3.0 L9)"},
+        "llm": {"t": "SprintLlm", "null": true, "src": "the local model's answers (1.3.0 L9) — null with features.local-llm off (the repository row's settings) or the machine's local model off"}
+      }
+    },
+    "SprintLlm": {
+      "about": "1.3.0 L9: the local model's answers of one sprint",
+      "fields": {
+        "story": {"t": "LlmText", "null": true, "src": "sprint-story — null when there is no answer for this input (its members' stories are part of it)"}
+      }
+    },
+    "SprintState": {
+      "fields": {
+        "run": {"t": "int", "null": true},
+        "state": {"t": "str", "null": true},
+        "halt": {"t": "str", "null": true},
+        "plugin_version": {"t": "str", "null": true},
+        "started": {"t": "ts", "null": true},
+        "ended": {"t": "ts", "null": true},
+        "window": {"t": "str", "null": true},
+        "allow_red_base": {"t": "bool", "null": true},
+        "base_check": {"t": "BaseCheck", "null": true},
+        "quota_reset_at": {"t": "ts", "null": true},
+        "order": {"t": "list", "of": "int"}
+      }
+    },
+    "BaseCheck": {
+      "fields": {
+        "sha": {"t": "str", "null": true},
+        "ok": {"t": "bool", "null": true}
+      }
+    },
+    "SprintMember": {
+      "fields": {
+        "issue": "int",
+        "kind": {"t": "str", "null": true},
+        "base_dep": {"t": "int", "null": true},
+        "outcome": {"t": "str", "null": true},
+        "block": {"t": "str", "null": true},
+        "cause": {"t": "int", "null": true},
+        "stop_reason": {"t": "str", "null": true},
+        "stop_detail": {"t": "str", "null": true},
+        "pr": {"t": "int", "null": true},
+        "draft": {"t": "bool", "null": true},
+        "cost_usd": {"t": "num", "null": true},
+        "started": {"t": "ts", "null": true},
+        "ended": {"t": "ts", "null": true},
+        "engine": {"t": "MemberEngine", "null": true}
+      }
+    },
+    "CostSplit": {
+      "fields": {
+        "role": "num",
+        "leader": "num"
+      }
+    },
+    "MemberEngine": {
+      "fields": {
+        "finished": "bool",
+        "closed": "bool",
+        "step": {"t": "str", "null": true},
+        "running": "bool",
+        "stop": {"t": "Stop", "null": true},
+        "cost_split": {"t": "CostSplit", "null": true}
+      }
+    },
+    "LocalLlm": {
+      "about": "1.3.0 L4: this machine's local model (llm.json and calls.jsonl — the server is never asked here)",
+      "fields": {
+        "enabled": {"t": "bool", "src": "llm.json enabled and not GLD_LLM=off"},
+        "model": {"t": "str", "null": true},
+        "calls_today": {"t": "int", "src": "the calls.jsonl lines of today (UTC)"},
+        "fallback_rate": {"t": "num", "null": true, "src": "today's calls that gave no checked answer"},
+        "last_code": {"t": "str", "null": true, "src": "today's last failure code"}
+      }
+    }
+  }
+}

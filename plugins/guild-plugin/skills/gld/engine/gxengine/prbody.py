@@ -77,7 +77,7 @@ Stage 2 (V11) decisions — all fail closed (listed as interpretations in the se
 import re
 import typing
 
-from . import acparse, codes, defaults, github, globs, repoconfig
+from . import acparse, codes, defaults, features, github, globs, repoconfig
 from . import procedure as procedure_mod
 from .policy import disclosure, judgment
 from .policy import limits as limitsmod
@@ -103,6 +103,17 @@ def _as_list(v):
 def _latest(v):
     items = _as_list(v)
     return items[-1] if items else None
+
+
+def _test_file_exempt(cfg):
+    """1.3.0 C2: (rule, path) → the stage-1/2 「머지 뒤 되돌리기 어려운 변경」 line leaves out a test file the rule exempts
+    (policy.judgment.test_file_exempt, policy.disclosure.is_test) — with features.test-files-not-irreversible, as
+    driver._detect_paths does from stage 3. Off: nothing is left out."""
+    sw = (judgment.TEST_FILES_NOT_IRREVERSIBLE,)
+    if not features.enabled(cfg, sw[0]):
+        return lambda rule, path: False
+    ctx = disclosure.Context(settings=cfg)
+    return lambda rule, path: judgment.test_file_exempt(rule, path, lambda p: disclosure.is_test(p, ctx), sw)
 
 
 def _cfg(config):
@@ -526,6 +537,7 @@ def _repro_lines(proc, facts_by_step):
     tgt = ev.get("targeted")
     if isinstance(tgt, dict) and tgt.get("command"):
         rows.append(f"| `test` 대신 재현 파일만 실행 ({_cell(tgt.get('source') or '?')}) | `{_cell(tgt['command'])}` |")
+    rows += _human_rows(run)                    # 1.3.0 E2: a person's run (features.human-evidence) — else nothing
     for t in proc.steps:
         if t.kind == codes.StepKind.RUN.value and t.name == "test":
             tf = _latest(facts_by_step.get(t.id))
@@ -533,7 +545,43 @@ def _repro_lines(proc, facts_by_step):
             rows.append(f"| 최종 `{t.id}` (수정 뒤 HEAD `{head}`) | {_exit((tf or {}).get('run'))} |")
             rc = ((tf or {}).get("run") or {}).get("repro_check")
             if isinstance(rc, dict):
-                rows.append(f"| 최종 `{t.id}` 뒤 재현 파일만 (녹색이어야 함) | {_exit(rc)} |")
+                rows.append(f"| 최종 `{t.id}` 뒤 재현 파일만 (녹색이어야 함) | {_exit(rc)}"
+                            + _human_note((tf or {}).get("run")) + " |")
+                rows += _human_rows((tf or {}).get("run"), envelope_only=True)
+    return rows
+
+
+def _human_when(h):
+    t = str(h.get("finished_at") or "")
+    return f"{t[:10]} {t[11:16]}Z" if len(t) >= 16 else (t or "?")
+
+
+def _human_note(run):
+    """1.3.0 E2: " (사람, <machine>, <time>, 요청 <id>)" of a person's run, else ""."""
+    if not isinstance(run, dict) or run.get("source") != "human" or not isinstance(run.get("human"), dict):
+        return ""
+    h = run["human"]
+    return f" (사람, {_cell(h.get('machine') or '?')}, {_human_when(h)}, 요청 {_cell(h.get('request') or '?')})"
+
+
+def _human_rows(run, envelope_only=False):
+    """1.3.0 E2 (design §4.3): the rows of a person's run — the source (outside the sandbox, the machine, the time,
+    the request; the engine judged the logs again), the failing line that names a run file, and the envelope (its
+    sha256, each run's times and exit). [] for an engine run."""
+    if not isinstance(run, dict) or run.get("source") != "human" or not isinstance(run.get("human"), dict):
+        return []
+    h = run["human"]
+    rows = [] if envelope_only else [
+        f"| 증거 출처 | 사람(샌드박스 밖, {_cell(h.get('machine') or '?')}, {_human_when(h)}, 요청 "
+        f"{_cell(h.get('request') or '?')}) — 엔진이 로그를 다시 판정 |"]
+    if h.get("failing_line") and not envelope_only:
+        rows.append(f"| 파일을 가리킨 실패 줄 | `{_cell(h['failing_line']).replace('`', chr(39))}` |")
+    runs = ", ".join(f"{_cell(r.get('name') or '?')} {str(r.get('started_at') or '')[11:19]}–"
+                     f"{str(r.get('finished_at') or '')[11:19]}Z " + ("시간 초과" if r.get("timed_out")
+                                                                      else f"종료 코드 {r.get('exit_code')}")
+                     for r in h.get("runs") or () if isinstance(r, dict))
+    rows.append(f"| 사람 실행 봉투 ({_cell(h.get('request') or '?')}) | sha256 `{str(h.get('envelope_sha256') or '?')[:16]}…`"
+                + (f" · {runs}" if runs else "") + " |")
     return rows
 
 
@@ -969,6 +1017,7 @@ DISCLOSURE_RANK = {
     "complexity-increase": 2,
     "leader-large": 2, "major-accepted": 2,
     "test-only-code": 2, "single-use": 4,
+    "comment-trace": 2,
 }
 """1.2.0 S6: the rank of each kind — the order 1.1.6 gave 「리뷰어가 볼 것」 (1.2.0 방향 6단계 A), reproduced: 0
 exceptions and allowances, 1 high-risk changes the leader took on, 2 large leader decisions, 3 the analysis's
@@ -1010,7 +1059,12 @@ limit, the soft budget passed — get a `leader-large` line of their own from st
 new production code only the tests refer to (`test-only-code`) 2, as the large complexity increase — nothing else in
 the PR shows that a function exists for its tests; new functions and classes used in one place (`single-use`) 4 —
 common and often right (a helper named for what it does), a line for the reviewer who looks for a needless
-abstraction, not one of the five."""
+abstraction, not one of the five.
+
+1.3.0 C1 (the summary's `comments` — only with features.code-comments in effect, comments.row): comments with
+task-tracking metadata or commented-out code (`comment-trace`, both counts expected 0) 2, as the large complexity
+increase — the review and the done-gate leader have judged them, and a reviewer reading the diff line by line does not
+see that the engine counted them. Off (no `comments` in the summary): no byte moves."""
 
 DISCLOSURE_KIND_KO = {
     "fix-without-repro": "재현 없는 버그 수정", "test-deleted": "테스트 파일 삭제", "assertion-decrease": "단언 감소",
@@ -1058,6 +1112,8 @@ BASIS_KO = {
     "under-soft-cap": "이번 회차 비용 ${spent} < 소프트 상한 ${soft}",
     "no-item": "엔진 계산에 그 종류의 항목 없음",
     "no-path-rule": "이 저장소 설정에 그 경로를 이 종류로 보는 규칙 없음",
+    "test-file-exempt": "되돌리기 어려운 경로 규칙에 걸리지만 그 규칙이 가리키지 않는 테스트 파일이라 보지 않음"
+                        "(test-files-not-irreversible)",
     "settings-unknown": "저장소 설정 없음",
     "no-owner": "다른 단계의 산출물이 아님",
     "owners-unknown": "단계별 소유를 모름",
@@ -1181,7 +1237,36 @@ def _disclosure_items(summ, taken=frozenset()):
                                   f"- {text} {n}개 (엔진 근사): " + ", ".join(_reach_name(r) for r in rows[:REACH_NAMES_SHOWN])
                                   + (f" 외 {n - REACH_NAMES_SHOWN}개" if n > REACH_NAMES_SHOWN else "") + f" — {ask}",
                                   "disclosure:complexity", True, tuple(dict.fromkeys(r["path"] for r in rows))))
+    cm = summ.get("comments")
+    if cm and cm.get("status") == "ok":                                # 1.3.0 C1
+        trace = [e for k in ("tracking_strong", "commented_out") for e in cm["shown"].get(k) or ()]
+        n, m = _comment_count(cm, "tracking"), _comment_count(cm, "commented_out")
+        if n + m:
+            out.append(Disclosure("comment-trace", DISCLOSURE_RANK["comment-trace"],
+                                  f"- 주석에 추적 정보 {n} · 주석 처리된 코드 {m} (엔진 근사): "
+                                  + ", ".join(f"`{_one_line(e['path'])}:{e['line']}`"
+                                              for e in trace[:DISCLOSURE_PATHS_SHOWN])
+                                  + (f" 외 {len(trace) - DISCLOSURE_PATHS_SHOWN}개" if len(trace) > DISCLOSURE_PATHS_SHOWN
+                                     else "") + " — 지워야 할 주석인지 봐 주세요",
+                                  "disclosure:comments", True, tuple(dict.fromkeys(e["path"] for e in trace))))
     return out
+
+
+def _comment_count(cm, key):
+    """1.3.0 C1: production + test count of a comments row — `tracking` (strong) or `commented_out`."""
+    return sum((cm[part]["tracking"]["strong"] if key == "tracking" else cm[part][key]) for part in ("prod", "test"))
+
+
+def _comments_line(cm):
+    """1.3.0 C1: the 「신고·대조」 line of the summary's comments row — the production numbers, the expected-0 counts of
+    production and tests."""
+    if cm.get("status") != "ok":
+        return f"- 주석: 세지 못함 — {_one_line(cm.get('error') or '')}"
+    p = cm["prod"]
+    pct = f"{100 * p['ratio']:.1f}%" if p["ratio"] is not None else "—"
+    return (f"- 주석 (엔진 근사): 제품 코드에 문서 {p['doc']}·구현 {p['impl']}줄 추가(추가한 코드·주석 줄의 {pct}) · 지운 주석 "
+            f"{p['removed_doc'] + p['removed_impl']}줄 · 추적 정보 {_comment_count(cm, 'tracking')} · 주석 처리된 코드 "
+            f"{_comment_count(cm, 'commented_out')}")
 
 
 REACH_NAMES_SHOWN = 3
@@ -1356,8 +1441,9 @@ def _disclosures(proc, state, facts_by_step, results_by_step, cfg, analysis, an,
             add("irreversible-lowered" if line.startswith(LOWERED_PREFIX) else "irreversible", line,
                 "state:irreversible", paths=[path] if path else ())
     else:
+        exempt = _test_file_exempt(cfg)
         for rule in cfg.path_rules(codes.PathRuleKind.IRREVERSIBLE.value):
-            hits = [p for p in changed if globs.match_any(rule["globs"], p) is not None]
+            hits = [p for p in changed if globs.match_any(rule["globs"], p) is not None and not exempt(rule, p)]
             level = rule.get("level") or codes.IrreversibleLevel.NOTIFY.value
             for p in hits:
                 add("irreversible-path-rule", f"- 머지 뒤 되돌리기 어려운 변경 ({rule['category']}, {level}): `{p}`",
@@ -1800,6 +1886,8 @@ def _disclosure_section(summ):
         lines.append(_complexity_line(summ["complexity"]))
         if summ["complexity"].get("reach"):                            # 1.2.0 D5 extension
             lines.append(_reach_line(summ["complexity"]["reach"]))
+    if summ.get("comments"):                                           # 1.3.0 C1
+        lines.append(_comments_line(summ["comments"]))
     if summ.get("truncated"):
         lines.append(f"- 항목이 많아 앞의 {disclosure.SUMMARY_ITEMS_MAX}개만 줄로 보였습니다(건수는 전부).")
     return lines

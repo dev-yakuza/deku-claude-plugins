@@ -1,0 +1,55 @@
+diff --git a/src/api.test.ts b/src/api.test.ts
+new file mode 100644
+index 0000000..416a04a
+--- /dev/null
++++ b/src/api.test.ts
+@@ -0,0 +1,4 @@
++// TC-01: sorted list
++it('sorts', () => {
++  expect(sort([2, 1])).toEqual([1, 2]); /* inline block */
++});
+diff --git a/src/api.ts b/src/api.ts
+index 4182481..5b65692 100644
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -1,8 +1,23 @@
+ /**
+  * Fetches a word list.
+  * Results are cached for one minute.
++ * Throws when the server answers 5xx.
+  */
+ export async function fetchWords(url: string) {
+-  // old comment about retries
+-  return fetch(url);
++  const base = "http://example.com//api"; // see #123
++  const re = /\/\/+/g;
++  const t = `line one
++  // not a comment
++  end`;
++  // const old = fetch(url);
++  // TODO: drop the retry
++  // TODO(#45): remove when the server sends ETag
++  // Server returns UTF-8 and ISO-8859-1; colour #333333 is the header.
++  // Per JIRA-12 and docs/specs/12/analysis.md the list is sorted.
++  // eslint-disable-next-line no-console -- the CLI prints progress
++  console.log(base);
++  // @ts-ignore
++  const n: number = re as any;
++  // Fixed the crash on 2026-11 by sorting first.
++  return fetch(url + n + t);
+ }
+diff --git a/src/long.ts b/src/long.ts
+index ef3e9f1..7d6b043 100644
+--- a/src/long.ts
++++ b/src/long.ts
+@@ -6,8 +6,8 @@
+  * Rule 5 of the cache.
+  * Rule 6 of the cache.
+  * Rule 7 of the cache.
+- * Rule 8 of the cache.
+- * Rule 9 of the cache.
++ * Rule 8 of the cache, see #77.
++
+  * Rule 10 of the cache.
+  * Rule 11 of the cache.
+  */

@@ -13,7 +13,15 @@ takes the default, so init and convert_config never write one).
 1.2.0 K1 (v120/k1-switch-table.md "K1 — 1.2.0 기본값"): on by default — disclosure, slim-review-diff, allow-test-change,
 risk-to-leader, allow-foreign-file, role-text-v2, leader-limits, delta-review (replayed against a control run, the
 evaluation cases clean, no open defect of the switch, every `requires` on by default too). Off by default —
-allow-config-change, work-notes, methods, code-mode, stage-select, epics, triage.
+allow-config-change, work-notes, methods, code-mode, stage-select, epics, triage. 1.3.0 C1: code-comments on by
+default (coordinator decision of 12-08, before its measurement — it blocks nothing). 1.3.0 C2 adds
+test-files-not-irreversible, on by default (a false-positive fix, see its entry). 1.3.0 D1 adds dashboard and
+review-feed, off by default (D-4 / D-5: until two repositories ran with them). 1.3.0 E1: evidence-facts on,
+e2e-evidence off (coordinator decision D1 of 12-08). 1.3.0 V13 adds evolve-aftermath, off by default (V-9).
+1.3.0 L6 adds local-llm, off by default (L-1: and the machine's llm.json too; L-6: on by default only after the §3
+measurement and two weeks).
+1.3.0 K1 adds knowledge, off by default (K-3: until its replay and one repository's real Issues).
+1.3.0 E2 adds human-evidence, off by default (coordinator decision of 12-08).
 
   - `built`: whether THIS version has the capability's code. A switch that is on for a capability this version
     does not have changes nothing (fail-closed): `enabled` is False and the reason says why.
@@ -149,6 +157,104 @@ KNOWN = {
                                  # in its scope (reviewreuse.delta) gets the interdiff, its previous result and
                                  # changed-since.md; the done gate still reads the whole diff
         "what": "a review that runs again after a pass reads the change since that pass (L9)",
+    },
+    # 1.3.0 C1 (v130/c1-code-comments-design.md §4, coordinator decision 1 of 12-08): on by default from the dev
+    # version — the user asked for the rule and nothing of it blocks (a check that fails goes back the review's way, at
+    # most twice). The facts themselves are recorded with `disclosure` alone (comments.row in the disclosure record).
+    "code-comments": {
+        "default": True,
+        "built": True,           # C1: the work frame's comment rule and review-design's `code-comments` check
+                                 # (driver._code_comments, _template_switch, _text_switches)
+        "requires": ("disclosure", "role-text-v2"),
+        "what": "comments only for what the code cannot say: the developer's rule in the work frame, the design "
+                "review's `code-comments` check, and the engine's comment facts shown to the review, the leader and "
+                "the PR (C1)",
+    },
+    # 1.3.0 C2 (jli #240 / #256 / #257 / #278, v130-c2-report.md): on by default — a false-positive fix whose every
+    # recorded case was one (four test files under a human-executed `infra/gas/src/**`, no true positive in the records);
+    # the rule a repository names its tests with still wins (policy.judgment.test_file_exempt). `false` keeps it off.
+    "test-files-not-irreversible": {
+        "default": True,
+        "built": True,           # driver._detect_paths (stage 3+: an irreversible-exempt log line, no detection, no
+                                 # label); policy.disclosure (Context.test_files_exempt: no irreversible item, a
+                                 # declaration on it not_computed test-file-exempt); prbody's stage-1/2 「머지 뒤
+                                 # 되돌리기 어려운 변경」 lines (_test_file_exempt)
+        "what": "a test file under an irreversible path rule of hard-to-revert or human-executed is not an "
+                "irreversible change (logged, no label) unless the rule names the test itself",
+    },
+    # 1.3.0 D1 (v130/d1-dashboard-design.md §2.3, §4): off by default (D-4) until two repositories ran with it
+    "dashboard": {
+        "default": False,
+        "built": True,           # F8: cli._dashboard_after_start — dev, resume and sprint run (detached) make sure a
+                                 # dashboard watcher runs (dashboard.ensure_watcher) and print `dashboard: <index.html>`;
+                                 # the engine run itself never draws (nothing in the driver)
+        "what": "the engine dashboard: dev, resume and sprint run start the dashboard watcher when none runs and "
+                "say where its pages are (engine.py dashboard)",
+    },
+    # 1.3.0 D1 F10 (§4, D-5): off by default — a change of the review command's instruction (commands/review.md Step 1)
+    "review-feed": {
+        "default": False,
+        "built": True,           # F10: commands/review.md Step 1 reads `engine.py feed review` first when the settings
+                                 # turn it on; nothing in the engine reads it (the conversation does)
+        "what": "/gld review opens with what the engine verified — evidence runs, mutations, review verdicts, the done "
+                "gate (engine.py feed review) — before its walkthrough",
+    },
+    # 1.3.0 E1 (v130/e1-e2e-evidence-design.md §5.1, coordinator decision D1 of 12-08): the facts are on by default —
+    # they block nothing; the e2e evidence run is off — it depends on the machine (measured M1: no browser starts in
+    # srt on macOS) and has not given a green yet.
+    "evidence-facts": {
+        "default": True,
+        "built": True,           # E1: the plan gate's `evidence`, the diagnose brief's evidence fact, the not-checked-
+                                 # locally note of evidence-not-collected, the plan note notice (driver / leader)
+        "what": "where evidence runs on this machine: the test runner and the e2e state, told to the plan-gate leader, "
+                "diagnose and reproduce, and in the evidence-not-collected summary (E1)",
+    },
+    "e2e-evidence": {
+        "default": False,
+        "built": True,           # E1: a reproduction inside commands.e2e.collects runs with the `e2e` command
+                                 # (runner.e2e_targeted), before and after the fix
+        "requires": ("evidence-facts",),
+        "what": "browser / device evidence: a reproduction inside commands.e2e.collects runs with the e2e command (E1)",
+    },
+    # 1.3.0 V13 (v130/v1-eval-evolve-design.md §5, §7, coordinator decision V-9): off by default — few signals yet
+    "evolve-aftermath": {
+        "default": False,
+        "built": True,           # V13: evolvesig's `aftermath` source (engine.py metrics aftermath — follow-up fixes and
+                                 # reverts of the engine's merged PRs); nothing in an engine run reads it
+        "what": "/gld evolve's signals also hold what became of the engine's merged PRs — the follow-up fixes and "
+                "reverts (engine.py metrics aftermath)",
+    },
+    # 1.3.0 L6 (v130/l1-local-llm-design.md §4, §6, L-1): off by default — the machine's own settings (<engine
+    # home>/llm.json, engine.py llm setup) must turn the local model on too; an outside dependency (Ollama, a 37 GB model)
+    "local-llm": {
+        "default": False,
+        "built": True,           # L3–L6: engine.py llm run / worker send this repository's record texts (the feed's,
+                                 # redacted) to the machine's local model; feed / dashboard show its checked answers
+                                 # (issue.llm, llm_story, failure_kind source llm); a dashboard watcher keeps a worker;
+                                 # nothing on an engine run's path reads it (test_contracts)
+        "what": "the local model of this machine (Ollama, loopback; <engine home>/llm.json on too) summarises and "
+                "classifies this repository's record texts for the dashboard and as clues — never a judgement "
+                "(engine.py llm)",
+    },
+    # 1.3.0 K1 (v130/k1-knowledge-design.md §7, decision K-3): off by default until the replay (M1) and real Issues of
+    # one repository (M2) show it pays. The collection itself has no switch (K-2): only what a session gets is here.
+    "knowledge": {
+        "default": False,
+        "built": True,           # K1-7: driver._knowledge_text — a writing role's in/knowledge.md (policy.knowledge's
+                                 # rows) and the leader's plan gate / stopped situations, the frames' sentence
+                                 # (instructions._knowledge_switch); never a review, qa or the done gate (K-4)
+        "what": "agent knowledge: the engine matches what earlier Issues decided and found, and the curated knowledge, "
+                "to a writing step and the leader's plan gate within a token budget (in/knowledge.md)",
+    },
+    # 1.3.0 E2 (v130/e2-human-evidence-design.md §5.1, coordinator decision of 12-08): off — never run on a real Issue
+    # yet, it needs a person's hands, and its settings key can be committed only after 1.3.0 is released.
+    "human-evidence": {
+        "default": False,
+        "built": True,           # E2: a reproduction inside outside_checks[].collects stops for a person's run of the
+                                 # evidence helper (engine.py evidence run) — before the fix red, after it green
+        "requires": ("evidence-facts",),
+        "what": "human evidence: a reproduction inside outside_checks[].collects is run by a person with the engine's "
+                "evidence helper outside the sandbox, and the engine judges its logs (E2)",
     },
 }
 

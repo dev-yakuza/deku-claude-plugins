@@ -189,7 +189,7 @@ class Taken(unittest.TestCase):
 
     def test_text(self):
         rc, text = self.taken(settings=settings_file({"format": 1, "features": {"epics": True}}), as_json=False)
-        self.assertIn("features (default branch settings): epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default)\n", text)
+        self.assertIn("features (default branch settings): epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default)\n", text)
         rc, text = self.taken(settings={"exit_code": 1, "stderr": "HTTP 502"}, as_json=False)
         # 1.2.0 DC5: not read → the defaults count (K1: eight on), not "every switch off"
         self.assertIn("features (default branch settings): not read — every switch counts at its default\n", text)

@@ -3,7 +3,9 @@
     python3 -I <plugin>/skills/gld/engine/engine.py dev    --repo owner/name --issue N [--mode attended|unattended] [--checkout DIR] [--foreground]
     python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N [--answer <answer>] [--step S] [--reason R] [--note-file F] [--close-reason completed|not-planned] [--template NAME] [--add STEP ...] [--foreground]
     python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N --pr-review | --dismiss STEP --reason-file F [--foreground]
+    python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N --evidence ENVELOPE [--foreground]   (1.3.0 E2)
     python3 -I <plugin>/skills/gld/engine/engine.py status --repo owner/name --issue N [--json] [--wait SECONDS]
+    python3 -I <plugin>/skills/gld/engine/engine.py evidence run --repo owner/name --issue N   (1.3.0 E2: a person, in a terminal)
     python3 -I <plugin>/skills/gld/engine/engine.py owned  --repo owner/name --issue N [--json]     (readiness T1 P5)
     python3 -I <plugin>/skills/gld/engine/engine.py taken  --repo owner/name [--json]               (readiness T1 P7)
     python3 -I <plugin>/skills/gld/engine/engine.py rollback --repo owner/name --issue N [--apply] [--keep-remote] [--delete-remote] [--close-followups] [--json]   (1.2.0 RB1)
@@ -100,10 +102,15 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
     engine.py metrics complexity --git DIR … [--ref REF] [--since D] [--until D] [--md OUT] [--json OUT]
                                                           1.2.0 M6: engine PRs vs PRs outside the engine (git only)
     engine.py metrics fitness [--repo O/N …] [--records DIR] [--since D] [--until D] [--github] [--replay FILE]
-                              [--git DIR --repo O/N [--ref REF]] [--md OUT] [--json OUT]
+                              [--git DIR --repo O/N [--ref REF]] [--aftermath FILE …] [--md OUT] [--json OUT]
                                                           1.2.0 M7: the fitness definition (the repository's
                                                           .claude/guild/fitness.json at --ref, else the plugin
                                                           default) — baseline · now · direction · target per row
+    engine.py metrics aftermath --git DIR [--repo O/N] [--records DIR] [--since D] [--until D] [--window-days 60]
+                                [--github] [--md OUT] [--json OUT]
+                                                          1.3.0 V11: after the merge — reverts, follow-up fixes
+                                                          (blame of the fix's lines), churn; engine PRs against the
+                                                          PRs outside the engine (git; gh only with --github)
 
 1.2.0 L4 (v120/plan-4-5.md §3.2 L4; read only — commands/engine/stages.md):
 
@@ -131,12 +138,44 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
     engine.py evalset propose --out DIR [--records DIR] [--repo O/N …] [--count 25] [--checkout O/N=PATH …]
                                                           drafts from the records (read only): finished Issues
                                                           stratified by repository × template × size
+    engine.py evalset propose --from-merged --git DIR --repo O/N --out DIR [--cases DIR] [--since D] [--count 25]
+                              [--records DIR] [--no-github]
+                                                          1.3.0 V3: hidden tests from the merged PRs — `hidden`
+                                                          drafts for the cases, drafts of persons' PRs that closed an
+                                                          Issue (commands/engine/eval.md)
     engine.py evalset run [--cases DIR] [--case ID …] [--checkout O/N=PATH …] [--engine DIR] [--max-total-usd USD]
-                          [--yes] [--run-id ID [--resume]]
+                          [--yes] [--run-id ID [--resume]] [--config-patch FILE] [--repeat K]
                                                           1.2.0 M10b: each case end to end with an engine tree on a
                                                           local clone pinned at its base, against a fake GitHub
                                                           (evalgh) — dry run unless --yes and --max-total-usd;
-                                                          results in <engine home>/evalset/runs/<run-id>/results/
+                                                          results in <engine home>/evalset/runs/<run-id>/results/;
+                                                          1.3.0 V7 --config-patch: a JSON object merged into each
+                                                          base's settings as one commit in the clone
+                                                          1.3.0 V8 --repeat K: every case K times
+    engine.py evalset freeze --reason TEXT [--cases DIR]
+                                                          1.3.0 V10: fix the set (cases, snapshots, hidden blobs and
+                                                          commands, the deviation / scoring data) by sha256 — score and
+                                                          compare then judge nothing when it differs (평가 바뀜)
+    engine.py evalset compare CONTROL VARIANT [--cases DIR] [--md OUT] [--json OUT]
+                                                          1.3.0 V8: a variant run against a control run — adopt /
+                                                          adopt-cost / discard / inconclusive by the set's noise
+    engine.py evalset hidden verify [--cases DIR] [--case ID …] [--checkout O/N=PATH …] [--runs 3] [--write]
+                                                          1.3.0 V4: F2P — the hidden behavior tests fail on the base
+                                                          and pass on the merged commit every run (srt; no session);
+                                                          exit 0 all verified, 1 not
+
+1.3.0 V9 (v130/v1-eval-evolve-design.md §3.5 — the engine's experiment ledger, <engine home>/evolve/engine/,
+commands/engine/eval.md):
+
+    engine.py experiment new --hypothesis TEXT --kind instruction|switch|model|threshold --patch FILE
+                             [--evidence ID …] [--base COMMIT] [--json]
+                                                          a new experiment (its change.patch kept); earlier discard /
+                                                          inconclusive ones on the same paths shown first
+    engine.py experiment record ID [--replay RUN] [--control RUN] [--variant RUN] [--compare FILE] [--verdict V]
+                                   [--reason TEXT] [--approver NAME] [--account DIR] [--cost USD] [--commit SHA]
+                                   [--followup TEXT] [--json]
+                                                          what it got; never an email address
+    engine.py experiment list [--json] · engine.py experiment show ID [--json]
 
 1.2.0 E1 (v120/plan-e-3.md §1.2; read only — commands/engine/evolve.md):
 
@@ -190,10 +229,11 @@ import subprocess
 import sys
 import time
 
-from . import (basecheck, canary, canaryrun, channel as channelmod, codes, defaults, digest as digestmod, driver,
-               epic as epicmod, epicgraph,
+from . import (aftermath as aftermathmod, basecheck, canary, canaryrun, channel as channelmod, codes, defaults,
+               digest as digestmod, driver,
+               dashboard as dashboardmod, epic as epicmod, epicgraph, feed as feedmod, knowingest,
                features as featuresmod, fsafe, github, gitops,
-               evalrun as evalrunmod, evalset as evalsetmod, evolvepr, evolverules, evolvesig, incidents, stagesim, initconfig, initharness, lifecycle, measure as measuremod,
+               evalcompare as evalcomparemod, evalrun as evalrunmod, evalset as evalsetmod, experiments as experimentsmod, evidencehelper, evolvepr, humanevidence, evolverules, evolvesig, incidents, stagesim, initconfig, initharness, lifecycle, llmwork, measure as measuremod,
                paths as pathsmod, repoconfig,
                replay as replaymod, retention,
                rollback as rollbackmod, sprint as sprintmod,
@@ -285,10 +325,18 @@ def build_parser():
     r.add_argument("--allow-test-change", action="append", metavar="PATH",
                    help="stage 4: a base verification file this Issue may modify (one path each; needs --note-file) - with "
                         "--answer rerun --step, or --answer plan / replan without --step")
+    r.add_argument("--evidence", metavar="ENVELOPE",
+                   help="1.3.0 E2: a human-evidence stop only - the envelope the evidence helper wrote (its own path in the "
+                        "engine records); the engine checks it and judges the logs. Stands alone (no answer)")
     r.add_argument("--foreground", action="store_true")
     r.add_argument("--note-from-records", action="store_true", help=argparse.SUPPRESS)
     r.add_argument("--sprint", type=_issue_number, help=argparse.SUPPRESS)     # stage 4 (D6): the sprint seat
     r.add_argument("--epic", type=_issue_number, help=argparse.SUPPRESS)       # 1.1.0 E4: the epic supervisor's seat
+
+    ev = sub.add_parser("evidence", help="1.3.0 E2: run the human evidence request of a human-evidence stop outside "
+                                         "the sandbox — a person in a terminal only (refused without a TTY)")
+    ev.add_argument("action", choices=("run",))
+    common(ev)
 
     s = sub.add_parser("status", help="state + log + attempts of an Issue")
     common(s)
@@ -361,9 +409,12 @@ def build_parser():
     mt.add_argument("--github", action="store_true",
                     help="1.2.0 M5: also read the engine PRs from GitHub (gh, read only, bounded) — PR review fix "
                          "ratio, human review items / threads, CHANGES_REQUESTED, time to merge")
-    mt.add_argument("what", nargs="?", choices=("complexity", "fitness"),
+    mt.add_argument("what", nargs="?", choices=("complexity", "fitness", "aftermath"),
                     help="1.2.0 M6: complexity — engine PRs against the PRs outside the engine, from git (--git); "
-                         "1.2.0 M7: fitness — the fitness definition's baselines against the current values")
+                         "1.2.0 M7: fitness — the fitness definition's baselines against the current values; "
+                         "1.3.0 V11: aftermath — reverts, follow-up fixes and churn after the merge (--git)")
+    mt.add_argument("--window-days", type=int, default=None, metavar="DAYS",
+                    help="aftermath: how long after a merge a fix or a rewrite counts (default 60)")
     mt.add_argument("--git", action="append", metavar="DIR",
                     help="complexity: a local repository (one each); fitness: the repository whose "
                          ".claude/guild/fitness.json is read at --ref (else the plugin default) and whose engine PRs "
@@ -371,10 +422,18 @@ def build_parser():
     mt.add_argument("--ref", help="complexity / fitness: the line to read (default: origin/HEAD, origin/main, main, HEAD)")
     mt.add_argument("--replay", metavar="FILE",
                     help="fitness: an `engine.py replay compare --json` file — the replay agreement now")
+    mt.add_argument("--aftermath", action="append", metavar="FILE",
+                    help="1.3.0 V12 fitness: an `engine.py metrics aftermath --json` file (one each) — the "
+                         "post-merge-revert / post-merge-fix values now")
     replaymod.add_parsers(sub, _repo, _Parser)
     evalrunmod.add_parsers(evalsetmod.add_parsers(sub, _repo, _Parser))                 # 1.2.0 M10b: evalset run
     evolvepr.add_parsers(evolverules.add_parsers(evolvesig.add_parsers(sub, _repo, _Parser)), _repo)  # 1.2.0 E1·E2·E5
     stagesim.add_parsers(sub, _repo, _Parser)                                           # 1.2.0 L4: stages simulate
+    feedmod.add_parsers(sub, _repo, _issue_number, _Parser)                             # 1.3.0 D1: feed (read only)
+    dashboardmod.add_parsers(sub, _repo, _Parser)                                       # 1.3.0 D1: dashboard
+    experimentsmod.add_parsers(sub, _Parser)                                            # 1.3.0 V9: experiment ledger
+    llmwork.add_parsers(sub, _repo, _issue_number, _Parser)                             # 1.3.0 L3: the local model
+    knowingest.add_parsers(sub, _repo, _issue_number, _Parser)                          # 1.3.0 K1: knowledge
     return p
 
 
@@ -648,6 +707,13 @@ def _format_status(rep):
             if failed:
                 lines.append(f"- the leader could not answer: {failed['code']}"
                              + (f" / {failed['detail']}" if failed.get("detail") else ""))
+            req = (rep["state"] or {}).get("human_evidence")
+            if st["reason"] == codes.StopReason.HUMAN_EVIDENCE.value and isinstance(req, dict):
+                # 1.3.0 E2: the line a person runs in a terminal (the Issue comment names no engine path)
+                lines += [f"- human evidence: request {req['request']}, expect {req['expect']} — a person runs this in a "
+                          "terminal, not in the Claude conversation (it refuses without one):",
+                          "  " + humanevidence.helper_line(os.path.join(_plugin_root(), "skills", "gld", "engine",
+                                                                        "engine.py"), rep["repo"], rep["issue"])]
         q = rep["question"]
         if q and q.get("leader_turn"):
             lines.append("- waiting for the leader: resume WITHOUT an answer calls the leader again (exit 11)")
@@ -967,9 +1033,16 @@ def _pr_mode(args):
 
 
 def _mode_problem(args, stage):
-    """Stage 3: --pr-review / --dismiss stand alone. None when the arguments fit together."""
+    """Stage 3: --pr-review / --dismiss stand alone. None when the arguments fit together. 1.3.0 E2: --evidence too."""
     if args.reason_file and not args.dismiss:
         return "--reason-file goes with --dismiss only"
+    if args.evidence:
+        if stage < 3:
+            return "--evidence exists from stage 3"
+        if args.pr_review or args.dismiss or args.answer or args.step or args.close_reason or args.template or args.add \
+                or args.note_file or args.reason or args.allow_test_change or args.sprint or args.epic:
+            return "--evidence stands alone (no answer, step, note, reason or other resume)"
+        return None
     if not _pr_mode(args):
         return None
     if stage < 3:
@@ -1037,6 +1110,12 @@ def _check_resume(args, paths, out, stage=None):
             return _check_epic_resume(args, paths, out)
         out.write("refused: there is no engine state for this Issue (run dev first)\n")
         return EXIT_REFUSED
+    if args.evidence:
+        stop = state.get("stop") or {}
+        if stop.get("reason") != codes.StopReason.HUMAN_EVIDENCE.value or not state.get("human_evidence"):
+            out.write("refused: --evidence answers a human-evidence stop, and none waits\n")
+            return EXIT_REFUSED
+        return None
     if _pr_mode(args):
         problem = lifecycle.pr_review_problem(state) if args.pr_review else \
             lifecycle.dismiss_problem(paths, state, args.dismiss)
@@ -1108,6 +1187,8 @@ def _detach(paths, argv_tail, environ, out):
     argv = lifecycle.engine_argv(_plugin_root(), argv_tail + ["--foreground"])
     pid = lifecycle.spawn_detached(argv, paths.engine_log, paths.engine_rc, env=environ, cwd=os.getcwd())
     out.write(f"engine started (pid {pid})\nlog: {paths.engine_log}\nrc: {paths.engine_rc}\n")
+    dashboardmod.after_start(paths.engine_home, environ, out, _plugin_root(), paths=paths,   # 1.3.0 D1 F8
+                             checkout=argv_tail[argv_tail.index("--checkout") + 1] if "--checkout" in argv_tail else None)
     return EXIT_OK
 
 
@@ -1202,6 +1283,8 @@ def _resume(args, environ, out, units=None, stage=None):
             tail += ["--pr-review"]
         if args.dismiss:
             tail += ["--dismiss", args.dismiss]
+        if args.evidence:
+            tail += ["--evidence", os.path.realpath(os.path.abspath(args.evidence))]
         if note or args.dismiss:
             root = store._root(paths)
             fsafe.make_dirs(paths.issue_dir, root=root)
@@ -1224,6 +1307,8 @@ def _resume(args, environ, out, units=None, stage=None):
         answer = {"pr_review": True}
     elif args.dismiss:
         answer = {"dismiss": args.dismiss, "note": note}
+    elif args.evidence:
+        answer = {"evidence": os.path.realpath(os.path.abspath(args.evidence))}      # 1.3.0 E2
     rc = driver.run_issue(args.repo, args.issue, codes.RunMode.ATTENDED.value, _plugin_root(), environ,
                           units=units, out=out, answer=answer, stage=defaults.ENGINE_STAGE if stage is None else stage)
     if args.note_from_records:
@@ -1366,6 +1451,7 @@ def _sprint_detach(args, sp, checkout, environ, out):
     pid = lifecycle.spawn_detached(argv, sp.supervisor_log, sp.supervisor_rc, env=environ, cwd=checkout)
     out.write(f"sprint supervisor started (pid {pid})" + (f", window {window}" if window else "")
               + f"\nlog: {sp.supervisor_log}\nrc: {sp.supervisor_rc}\n")
+    dashboardmod.after_start(sp.engine_home, environ, out, _plugin_root(), checkout=checkout)   # 1.3.0 D1 F8
     return EXIT_OK
 
 
@@ -1621,16 +1707,39 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
             return _resume(args, environ, out, units, stage)
         if args.command == "canary":
             return _canary(args, environ, out)
+        if args.command == "evidence":                                  # 1.3.0 E2: the human evidence helper
+            def attach(path):
+                ns = build_parser().parse_args(["resume", "--repo", args.repo, "--issue", str(args.issue),
+                                                "--evidence", path])
+                return _resume(ns, environ, out, units, stage)
+            return evidencehelper.run(args.repo, args.issue, environ, out, attach=attach,
+                                      engine_version=driver._plugin_version(_plugin_root()))
         if args.command in ("sprint", "init", "base-check"):
             return _stage4(args, environ, out, defaults.ENGINE_STAGE if stage is None else stage, units)
         if args.command == "metrics":
+            if args.what == "aftermath":                                         # 1.3.0 V11
+                return aftermathmod.run_cli(args, environ, out)
             return measuremod.run(args, environ, out)
         if args.command == "replay":
             return replaymod.run_cli(args, environ, out, _plugin_root())
         if args.command == "evalset":
+            if args.action == "hidden":                                      # 1.3.0 V4: evalset hidden verify
+                return evalrunmod.verify_cli(args, environ, out)
+            if args.action == "compare":                                     # 1.3.0 V8: evalset compare
+                return evalcomparemod.run_cli(args, environ, out)
             return (evalrunmod.run_cli if args.action == "run" else evalsetmod.run_cli)(args, environ, out)
         if args.command == "stages":
             return stagesim.run_cli(args, environ, out)
+        if args.command == "experiment":                                         # 1.3.0 V9
+            return experimentsmod.run_cli(args, environ, out)
+        if args.command == "feed":
+            return feedmod.run_cli(args, environ, out, _plugin_root())
+        if args.command == "dashboard":
+            return dashboardmod.run_cli(args, environ, out, _plugin_root())
+        if args.command == "llm":
+            return llmwork.run_cli(args, environ, out, _plugin_root())
+        if args.command == "knowledge":
+            return knowingest.run_cli(args, environ, out)
         if args.command == "evolve":
             if args.action in ("worktree", "apply", "commit", "pr"):                 # 1.2.0 E5 · E5c: the PR path
                 return evolvepr.run_cli(args, environ, out, plugin_root=_plugin_root())

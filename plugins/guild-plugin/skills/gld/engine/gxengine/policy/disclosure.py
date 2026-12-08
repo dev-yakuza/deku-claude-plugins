@@ -36,7 +36,9 @@ and the driver passes them as `declared`; off, nothing is declared and every ite
   exception-comment    an added comment line names an exception, a workaround, a   prose files skipped (by suffix)
                        TODO, an ignore / skip, or a lint suppression anywhere
   high-risk            a `risk` path rule matches and no `irreversible` one        rules
-  irreversible         an `irreversible` path rule matches (level 3 — the human's; listed so nothing is silent)
+  irreversible         an `irreversible` path rule matches (level 3 — the human's; listed so nothing is silent) —
+                       1.3.0 C2: not a test file every matching rule exempts (Context.test_files_exempt,
+                       policy.judgment.test_file_exempt); no high-risk item in its place either
   soft-cost-cap        the Issue's cost this round reached the soft cap            — (ctx.cost)
 
 A change that only adds is exempt for test-extended alone (jli #269). The other kinds, checked the same way — kept,
@@ -89,7 +91,9 @@ counts (declared, undeclared, declared but not found), per kind, the items undec
 path lists). 1.2.0 D5: `report(…, complexity=row)` keeps complexity.row's disclosure row of the same change (the
 caller measures it — this package imports no complexity) as the record's `complexity`, and `summary` passes it on;
 `is_test(path, ctx)` is the test judgment the measurement takes (the one the items use). Absent, nothing of either
-changes. 1.2.0 A2: `SWITCH_KINDS` — the kinds each ③ rule switch is about; `undeclared_of(report, kinds)` — the
+changes. 1.3.0 C1: `report(…, comments=row)` keeps comments.row of the same change (the caller's, as complexity)
+as the record's `comments`; `summary(report, comments=True)` passes it on — only then (features.code-comments: off,
+the summary of before, the record still keeps it). 1.2.0 A2: `SWITCH_KINDS` — the kinds each ③ rule switch is about; `undeclared_of(report, kinds)` — the
 undeclared items of those kinds (the common device R sends the developer step back once for them, RETURNS_MAX);
 `return_errors(items)` — what that step is told. 1.2.0 A3: `undeclared_of(…, granted=paths)` — an item of
 allow-test-change's kinds on a path a test-change allowance of the Issue names counts as declared (plan-e-3 §2.2 ③-a:
@@ -111,6 +115,7 @@ import re
 from collections import Counter, namedtuple
 
 from .. import codes
+from . import judgment
 from . import paths as policypaths
 
 FORMAT = 1
@@ -164,15 +169,17 @@ There, a declared change of the kind with no item is NOT_FOUND_BY_ENGINE; elsewh
 BASIS_RULES = {
     NOT_FOUND_BY_ENGINE: ("net-assertions", "new-file", "deleted-file", "not-deleted", "no-skip-line", "no-marker",
                           "no-loosening-line", "not-bugfix", "reproduced", "under-soft-cap", "no-item"),
-    NO_RULE: ("no-path-rule", "settings-unknown", "no-owner", "owners-unknown", "not-test-file", "lines-unread",
-              "not-code", "loosening-off", "not-loosening-file", "path-unknown", "fact-unknown", "no-item"),
+    NO_RULE: ("no-path-rule", "test-file-exempt", "settings-unknown", "no-owner", "owners-unknown", "not-test-file",
+              "lines-unread", "not-code", "loosening-off", "not-loosening-file", "path-unknown", "fact-unknown",
+              "no-item"),
 }
 """DC2: the `basis.rule` of a `not_computed` entry (not_computed_basis) by its reason — what the engine computed and
 found nothing in (net-assertions: a base test file's removed / added / moved assertion counts, the
 assertion-decrease rule being removed − moved > added; new-file: no base file, so nothing was deleted, modified or
 lost; not-deleted; no-skip-line / no-marker / no-loosening-line: no added line of that kind; not-bugfix / reproduced;
 under-soft-cap: spent < soft) or why it did not compare (no-path-rule: no rule of this repository's settings puts the
-path in that kind; no-owner: no other step owns it; not-test-file; lines-unread; not-code: prose, a rule document or
+path in that kind; test-file-exempt (1.3.0 C2): an irreversible rule covers the path, but it is a test file the
+rule exempts, Context.test_files_exempt; no-owner: no other step owns it; not-test-file; lines-unread; not-code: prose, a rule document or
 the Issue's specs; loosening-off / not-loosening-file; settings-, owners-, path-, fact-unknown). schemas/disclosure and
 leader-input keep the same values."""
 RULE_KINDS = (GOLDEN_CHANGE, CI_CHANGE, CONFIG_CHANGE, VERIFICATION_CHANGE, OTHER_ROLE_FILE, RULE_DOC, HIGH_RISK,
@@ -274,8 +281,9 @@ FileChange = namedtuple("FileChange", "path change from_path added removed")
 `from_path` = the source of a rename / copy, `added` / `removed` = the patch lines (without the sign), None when the
 patch does not show the file (binary, unparsed)."""
 
-Context = namedtuple("Context", "settings issue owners bugfix reproduced cost attempt_paths extended loosening")
-Context.__new__.__defaults__ = (None,) * 9
+Context = namedtuple("Context", "settings issue owners bugfix reproduced cost attempt_paths extended loosening "
+                                "test_files_exempt")
+Context.__new__.__defaults__ = (None,) * 10
 Context.__doc__ = """What sensitive() needs beside the change. settings = repoconfig.RepoConfig or None; issue = the
 Issue number; owners = {path: the step whose output it is} for paths owned by ANOTHER step than the one judged
 (None = unknown);
@@ -283,7 +291,9 @@ bugfix = True / False / None (unknown); reproduced = True / False / None; cost =
 attempt_paths = the paths THIS attempt changed (items get `in_attempt`) or None; extended = True (features.disclosure
 on): a base test file the change only adds lines to is `test-extended`, not `test-modified` — falsy, the items of
 before; loosening = True (1.2.0 B2, features.allow-config-change in effect): a CI / runner / comparison-config file whose
-lines loosen a check is `config-loosening` — falsy, never computed."""
+lines loosen a check is `config-loosening` — falsy, never computed; test_files_exempt = True (1.3.0 C2,
+features.test-files-not-irreversible in effect): a test file every matching `irreversible` rule exempts
+(policy.judgment.test_file_exempt) gets no irreversible item — falsy, the items of before."""
 
 
 # --- parsing ----------------------------------------------------------------------------------------------------
@@ -414,6 +424,26 @@ def is_test(path, ctx=None):
     """1.2.0 D5: True for a test file of `ctx`'s settings and Issue (the items' judgment: gate_test or issue_test, no
     other verification category) — complexity.measure's `is_test`. A path policy.paths refuses is not a test."""
     return _is_test(_classify(path, ctx or Context()))
+
+
+def _exempt_side(path, c, ctx):
+    """1.3.0 C2: every `irreversible` rule that covers `path` (class `c`) exempts it as a test file."""
+    sw = (judgment.TEST_FILES_NOT_IRREVERSIBLE,)
+    irrev = codes.PathRuleKind.IRREVERSIBLE.value
+    rules = ctx.settings.matches(irrev, path)
+    return bool(rules) and all(judgment.test_file_exempt(r, path, _is_test(c), sw) for r in rules)
+
+
+def _irreversible_exempt(fc, c, co, ctx):
+    """1.3.0 C2 (jli #278 — the done-gate leader judged an undeclared `irreversible` item on a read-only test file):
+    with Context.test_files_exempt, a changed path whose irreversible rules all exempt it as a test file, on each
+    side a rule covers (a rename from a non-test file under the rule keeps the item). The risk rule it shadowed stays
+    shadowed — no high-risk item takes its place (the items of before for every other path)."""
+    if not ctx.test_files_exempt or ctx.settings is None:
+        return False
+    irrev = codes.PathRuleKind.IRREVERSIBLE.value
+    sides = [(fc.path, c)] + ([(fc.from_path, co)] if co is not None else [])
+    return all(_exempt_side(p, k, ctx) for p, k in sides if k.has(irrev))
 
 
 def _test_basis(c):
@@ -626,7 +656,8 @@ def _scan(changes, ctx=None):
                 add(EXCEPTION_COMMENT, fc.path, ["marker"], {"lines": len(marked), "samples": _samples(marked)}, src)
         # risk
         if c.has(irrev) or (co is not None and co.has(irrev)):
-            add(IRREVERSIBLE, fc.path, ["rule:" + irrev], {"change": fc.change}, src)
+            if not _irreversible_exempt(fc, c, co, ctx):
+                add(IRREVERSIBLE, fc.path, ["rule:" + irrev], {"change": fc.change}, src)
         elif c.has(risk) or (co is not None and co.has(risk)):
             add(HIGH_RISK, fc.path, ["rule:" + risk], {"change": fc.change}, src)
 
@@ -707,6 +738,10 @@ def not_computed_basis(kind, path, judged, ctx=None, unknown=(), facts=None):
         return {"rule": "under-soft-cap", "spent": round(cost["spent"], 4), "soft": cost["soft"]}
     if kind == OTHER_ROLE_FILE:
         return {"rule": "owners-unknown" if "owners" in unknown else "no-owner"}
+    if kind == IRREVERSIBLE and path and ctx.test_files_exempt and ctx.settings is not None:
+        c = _classify(path, ctx)
+        if c is not None and c.has(codes.PathRuleKind.IRREVERSIBLE.value) and _exempt_side(path, c, ctx):
+            return {"rule": "test-file-exempt"}
     if kind in RULE_KINDS:
         return {"rule": "settings-unknown" if "settings" in unknown else "no-path-rule"}
     fact = (facts or {}).get(path) if path else None
@@ -811,13 +846,13 @@ def cross_check(declared, items, changed=None, judged=None):
     return out, sorted(not_found, key=key), sorted(not_computed, key=key)
 
 
-def report(changes, ctx, *, issue, step, attempt, base, head, declared=(), complexity=None):
+def report(changes, ctx, *, issue, step, attempt, base, head, declared=(), complexity=None, comments=None):
     """The disclosure.report record (schemas/disclosure) of `changes` — status ok; each item with `in_attempt` and
     `paths` (item_paths); DC1: `not_found` against the change's paths (changed_paths) and `not_computed` (cross_check)
     only when there is one, each with its `reason` (DC1b: engine_judged with `ctx` and the items' `unknown`). 1.2.0
     D5: `complexity` (the complexity.row of the same change, or None) is kept as the record's `complexity` (None: no
     such key). DC2: each `not_computed` entry has its `basis` (not_computed_basis — the rule and the numbers it
-    compared)."""
+    compared). 1.3.0 C1: `comments` (the comments.row of the same change, or None) likewise, as `comments`."""
     items, unknown, facts = _scan(changes, ctx)
     rows, not_found, not_computed = cross_check(declared, items, changed_paths(changes),
                                                 lambda k, p: engine_judged(k, p, ctx, unknown))
@@ -836,7 +871,8 @@ def report(changes, ctx, *, issue, step, attempt, base, head, declared=(), compl
             "undeclared": sum(1 for r in rows if r["status"] == UNDECLARED),
             "declared": list(declared or ()), "not_found": not_found, "unknown": unknown,
             **({"not_computed": not_computed} if not_computed else {}),
-            **({"complexity": complexity} if complexity is not None else {})}
+            **({"complexity": complexity} if complexity is not None else {}),
+            **({"comments": comments} if comments is not None else {})}
 
 
 def failed(*, issue, step, attempt, error):
@@ -851,7 +887,7 @@ def _clip(text, n=SUMMARY_TEXT_MAX):
     return text if len(text) <= n else text[:n] + "…"
 
 
-def summary(report, *, step=None, attempt=None, status=MISSING, error=None):
+def summary(report, *, step=None, attempt=None, status=MISSING, error=None, comments=False):
     """1.2.0 D4: the disclosure summary of the branch's report (schemas/disclosure record) — what the work log, the PR
     and the done-gate leader read. `report` None → {status (MISSING / UNREADABLE), step, attempt, error}; a failed
     report → {status failed, step, attempt, error}; ok → also head, files, counts {items, declared, undeclared,
@@ -860,7 +896,9 @@ def summary(report, *, step=None, attempt=None, status=MISSING, error=None):
     in_attempt}] (undeclared first, exempt last, then KINDS order; at most SUMMARY_ITEMS_MAX), declared (the role's
     entries, texts clipped), not_found, unknown, truncated (items left out here or by the report); 1.2.0 D5: the
     report's `complexity` as it is, when it has one; DC1: the report's `not_computed` and its count
-    (counts.not_computed) only when there is one — a report without them gives the summary of before. Pure."""
+    (counts.not_computed) only when there is one — a report without them gives the summary of before. 1.3.0 C1:
+    with `comments` (features.code-comments in effect — the caller's) the report's `comments` as it is, when it has
+    one; without, never (the summary of before). Pure."""
     if report is None:
         return {"status": status, "step": step, "attempt": attempt,
                 "error": _clip(error, ERROR_CHARS) if error else None}
@@ -899,7 +937,8 @@ def summary(report, *, step=None, attempt=None, status=MISSING, error=None):
                 kinds=kinds, items=items, declared=declared, not_found=list(report["not_found"]),
                 **({"not_computed": nc} if nc else {}),
                 unknown=list(report["unknown"]), truncated=bool(report["truncated"]) or len(rows) > SUMMARY_ITEMS_MAX,
-                **({"complexity": report["complexity"]} if "complexity" in report else {}))
+                **({"complexity": report["complexity"]} if "complexity" in report else {}),
+                **({"comments": report["comments"]} if comments and "comments" in report else {}))
 
 
 def covered(summ):

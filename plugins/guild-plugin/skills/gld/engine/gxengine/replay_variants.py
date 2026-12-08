@@ -181,8 +181,25 @@ instructions.delta_section after the inputs), the bytes the engine writes. Its c
 Not applicable (VariantError): no review role session, recorded with the switch, or where the engine runs the whole
 review (delta_of's skip: another rerun reason, the interdiff not small).
 
-Layer: L3 by its imports (instructions for the section, policy.disclosure for the paths); engine modules never import
+1.3.0 C1: `code-comments` — features.code-comments on (with role-text-v2 and disclosure). replay.Runner writes the
+summary beside in/ with the comments row (COMMENTS_SUMMARY: replay.disclosure_summary comments=True — computed today
+over the session's branch, a role session too). A recorded review role session the switch gives the check (the plugin
+review-design): role-text-v2's transform with both text switches and code-comments' checks (its v2 task's check text,
+the required-checks line), and the brief fact `code comments` (comments.fact_text) in the facts section, as
+the engine writes it. A done-gate leader session of stage 3+: disclosure-on (or, recorded with the disclosure on, its
+own input with today's comments row added) and the disclosure section's comments paragraph. On the rebuilt instruction
+(REBUILT); control `rebuilt`. Not applicable (VariantError): no ok comments row (nothing to show), another session, a
+role session without the check.
+
+Layer: L3 by its imports (instructions for the section, policy.disclosure for the paths; 1.3.0 C1 comments for the
+fact text); engine modules never import
 it (replay does).
+
+1.3.0 E1: `evidence-facts` — features.evidence-facts on: a recorded plan-gate leader session of stage 3+ gets
+`plan_gate.evidence` (EVIDENCE_FILE, replay.evidence_of at the record's base) and instructions.evidence_section before
+"## Your answer"; a recorded evidence author (its facts hold an `evidence run` fact) gets the fact "where evidence
+runs". e2e-evidence has no variant: it changes the engine's evidence runs, not a session (its session-visible part —
+the e2e line and E2E_DIRECT — needs a `commands.e2e.collects` no recorded repository has).
 """
 
 import copy
@@ -190,8 +207,9 @@ import json
 import os
 import re
 
-from . import codes, instructions, roles, schema
+from . import codes, comments as commentsmod, instructions, knowsearch, roles, schema
 from .policy import allowance, disclosure, judgment, reviewdiff, stages
+from .policy import knowledge as policyknowledge
 
 NONE = "none"
 
@@ -226,7 +244,8 @@ ALLOW_TEST_CHANGE = "allow-test-change"
 ALLOW_TEST_CHANGE_PLAN = "allow-test-change-plan"
 ALLOW_FOREIGN_FILE = "allow-foreign-file"
 ALLOW_CONFIG_CHANGE = "allow-config-change"
-NEEDS_SUMMARY = frozenset({DISCLOSURE_ON, ALLOW_TEST_CHANGE, ALLOW_FOREIGN_FILE, ALLOW_CONFIG_CHANGE})
+NEEDS_SUMMARY = frozenset({DISCLOSURE_ON, ALLOW_TEST_CHANGE, ALLOW_FOREIGN_FILE, ALLOW_CONFIG_CHANGE,
+                           instructions.CODE_COMMENTS})
 LOOSENING_SUMMARY = frozenset({ALLOW_CONFIG_CHANGE})
 """1.2.0 B2: the variants whose summary replay.Runner computes with Context.loosening (the switch on)."""
 OPEN_FINDINGS = "open-findings"
@@ -695,7 +714,20 @@ STAGE_SELECT = stages.SWITCH
 SWITCHES = {STAGE_SELECT: (ROLE_TEXT_V2, STAGE_SELECT)}
 """1.2.0 L5: the text switches of a variant that is not one switch alone (replay.Runner reads the role body with them;
 every other variant: its own name)."""
-NEEDS_ROLE_FILE = frozenset({ROLE_TEXT_V2, STAGE_SELECT})
+CODE_COMMENTS = instructions.CODE_COMMENTS
+SWITCHES[CODE_COMMENTS] = (ROLE_TEXT_V2, CODE_COMMENTS)
+KNOWLEDGE = instructions.KNOWLEDGE
+KNOWLEDGE_FILE = "knowledge-result.json"
+NEEDS_KNOWLEDGE = frozenset({KNOWLEDGE})
+"""1.3.0 K1-10: the variants replay.Runner writes KNOWLEDGE_FILE beside in/ for — the search result the engine with
+features.knowledge would have given the session (knowingest.replay_result: the store as of the session's start,
+never a later Issue or its own)."""
+_LEADER_KNOWLEDGE_AT = ("open only the `facts/<area>.md` slices whose key matches what the judgment touches; treat "
+                        "facts as advisory and verify them against the code.")
+COMMENTS_SUMMARY = frozenset({CODE_COMMENTS})
+"""1.3.0 C1: the variants whose summary replay.Runner computes with the comments row (replay.disclosure_summary
+comments=True — for a role session too)."""
+NEEDS_ROLE_FILE = frozenset({ROLE_TEXT_V2, STAGE_SELECT, CODE_COMMENTS})
 STAGE_SELECT_PLAN = "stage-select-plan"
 NEEDS_DROP = frozenset({STAGE_SELECT_PLAN})
 """1.2.0 L6: the variants whose answer schema gets `plan.drop` (with_drop over the transformed input's offer)."""
@@ -704,7 +736,8 @@ METHODS = instructions.METHODS
 REBUILT = frozenset({REBUILT_CONTROL, ROLE_TEXT_V2, STAGE_SELECT, DISCLOSURE_ON, ALLOW_TEST_CHANGE,
                      ALLOW_TEST_CHANGE_PLAN, ALLOW_TEST_CHANGE_TEXT, OPEN_FINDINGS, ALLOW_FOREIGN_FILE, RISK_TO_LEADER,
                      ALLOW_CONFIG_CHANGE, WORK_NOTES, METHODS, instructions.CODE_MODE,
-                     LEADER_LIMITS, DELTA_REVIEW, STAGE_SELECT_PLAN})
+                     LEADER_LIMITS, DELTA_REVIEW, STAGE_SELECT_PLAN, CODE_COMMENTS, "evidence-facts",   # 1.3.0 E1 (EVIDENCE_FACTS, below)
+                     KNOWLEDGE})                                                                     # 1.3.0 K1-10
 """1.2.0 RV1: the variants whose session gets the instruction this engine writes again from the record's inputs
 (replay.rebuilt_instruction) before the transform; their control is REBUILT_CONTROL. Every variant that edits the
 instruction text: each finds today's text in it (role-text-v2 / stage-select the whole frame and task, explain_on the
@@ -712,6 +745,39 @@ allowance sentences, open-findings the done-gate task, the others "## This call"
 — on a recorded text of an older engine it refused it or, worse, changed only the part still worded as today
 (explain_on silently turned fewer sentences: 123 of 180 recorded leader sessions lack allow-test-change's, 41
 risk-to-leader's). Not here: slim-review-diff (an in/ file only) and model: / effort: (session fields)."""
+
+
+def knowledge(brief, in_dir):
+    """1.3.0 K1-10: a recorded writing role session (analyze, design, test-cases — the replay leaves the developer out)
+    or plan-gate / stopped leader session of stage 3+ as the engine calls it with features.knowledge on: in/knowledge.md
+    from the result beside in/ (knowsearch.brief_md), `knowledge.md` among the brief's in_files, and the frame's sentence
+    turned on (a role's common frame: the off sentence once; the leader frame: its rule 5 sentence once, then the on
+    sentence). The instruction's list of engine files is not rewritten — the frame's sentence names the file. Not
+    applicable (VariantError): no result (a review, qa, the done gate, a role without a row, no store) or a text without
+    the sentence once."""
+    try:
+        with open(os.path.join(os.path.dirname(in_dir), KNOWLEDGE_FILE), encoding="utf-8") as f:
+            res = json.load(f)
+    except (OSError, ValueError):
+        res = None
+    if not isinstance(res, dict):
+        raise VariantError("knowledge: no knowledge for this session (a review, the done gate, no row, no store)")
+    text = brief.get("instruction") or ""
+    if os.path.isfile(os.path.join(in_dir, LEADER_INPUT)):          # a leader call (its input is in in/)
+        at = _LEADER_KNOWLEDGE_AT
+        if text.count(at) != 1:
+            raise VariantError("knowledge: the leader frame's rule 5 sentence is not in the instruction once")
+        text = text.replace(at, at + policyknowledge.text(policyknowledge.CALL_TEXT, True), 1)
+    else:
+        off = policyknowledge.text("frame", False)
+        if text.count(off) != 1:
+            raise VariantError("knowledge: the common frame's sentence is not in the instruction once")
+        text = text.replace(off, policyknowledge.text("frame", True), 1)
+    with open(os.path.join(in_dir, codes.InFile.KNOWLEDGE.value), "w", encoding="utf-8") as f:
+        f.write(knowsearch.brief_md(res))
+    brief["instruction"] = text
+    brief["in_files"] = list(brief.get("in_files") or []) + [codes.InFile.KNOWLEDGE.value]
+    return brief, in_dir
 
 
 def _plan_drop_text(side):
@@ -833,6 +899,60 @@ def stage_select(brief, in_dir):
     return brief, in_dir
 
 
+def code_comments(brief, in_dir):
+    """1.3.0 C1: features.code-comments on (with role-text-v2 and disclosure) — see the module docstring."""
+    try:
+        with open(os.path.join(os.path.dirname(in_dir), SUMMARY_FILE), encoding="utf-8") as f:
+            summ = json.load(f)
+    except (OSError, ValueError) as e:
+        raise VariantError(f"{CODE_COMMENTS}: no {SUMMARY_FILE} beside in/ ({type(e).__name__})") from None
+    row = summ.get("comments") if isinstance(summ, dict) else None
+    if not isinstance(row, dict) or row.get("status") != "ok":
+        raise VariantError(f"{CODE_COMMENTS}: the branch has no comments row to show")
+    if brief.get("kind") == codes.StepKind.ROLE.value:
+        brief, in_dir = _v2_head(brief, in_dir, CODE_COMMENTS, SWITCHES[CODE_COMMENTS])
+        if CODE_COMMENTS not in (brief.get("checks") or ()):
+            raise VariantError(f"{CODE_COMMENTS}: a session the switch gives no `code-comments` check")
+        text = commentsmod.fact_text(row)
+        old = dict(brief.get("facts") or {})
+        new = dict(old, **{instructions.COMMENT_FACT: text})
+        inst = brief["instruction"]
+        if old:
+            before = instructions.facts_section(old)
+            if inst.count(before) != 1:
+                raise VariantError(f"{CODE_COMMENTS}: the instruction has no single facts section")
+            inst = inst.replace(before, instructions.facts_section(new), 1)
+        else:
+            checks = instructions.required_checks_section(brief["checks"], brief.get("rule_checks") or (),
+                                                          bool(brief.get("test_change_allowances")))
+            after = checks + ("\n\n" + instructions.allowances_section(brief["test_change_allowances"])
+                              if brief.get("test_change_allowances") else "")
+            if inst.count(after) != 1:
+                raise VariantError(f"{CODE_COMMENTS}: the instruction has no single required-checks section")
+            inst = inst.replace(after, after + "\n\n" + instructions.facts_section(new), 1)
+        brief["facts"], brief["instruction"] = new, inst
+        return brief, in_dir
+    section = instructions.disclosure_review_section()
+    if _recorded_with_disclosure(brief, in_dir):            # the record's own summary, today's comments row added
+        path = os.path.join(in_dir, LEADER_INPUT)
+        with open(path, encoding="utf-8") as f:
+            inp = json.load(f)
+        inp["done_gate"]["disclosure"] = dict(inp["done_gate"]["disclosure"], comments=row)
+        try:
+            schema.validate(inp, "leader-input")
+        except schema.ValidationError as e:
+            raise VariantError(f"{CODE_COMMENTS}: the changed input does not fit leader-input: {e}") from None
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(inp, ensure_ascii=False, indent=1) + "\n")
+    else:
+        brief, in_dir = disclosure_on(brief, in_dir)
+    text = brief.get("instruction") or ""
+    if text.count(section) != 1:
+        raise VariantError(f"{CODE_COMMENTS}: the instruction has no single disclosure section of today")
+    brief["instruction"] = text.replace(section, instructions.disclosure_review_section(True), 1)
+    return brief, in_dir
+
+
 def _v2_head(brief, in_dir, name, switches):
     """The v2 frame and task of a recorded role session of stage 3+, read with the text `switches` (W0, L5)."""
     if brief.get("kind") != codes.StepKind.ROLE.value or brief.get("role_class") == codes.RoleClass.WORK.value:
@@ -849,7 +969,8 @@ def _v2_head(brief, in_dir, name, switches):
     else:
         raise VariantError(f"{name}: the recorded frame and task are not today's texts of stage 3 or 4 without a switch")
     base = [c for c in checks if c not in rule]
-    on = instructions.switched_checks(step, base, stage)
+    on = instructions.switched_checks(step, base, stage, switch=instructions.template_switch(switches)
+                                      or ROLE_TEXT_V2)                     # 1.3.0 C1: code-comments' list
     on = checks if on is None else on + [c for c in rule if c not in on]
     analysis = _analysis_beside(in_dir)                    # 1.2.0 R7: {{design-sections}} as the engine fills it
     new = instructions.instruction_head(step, role, rc, on, outputs, stage, switches, analysis) + text[len(old):]
@@ -1015,7 +1136,63 @@ NAMED = {NONE: none, DISCLOSURE_ON: disclosure_on, SLIM_REVIEW_DIFF: slim_review
          ALLOW_FOREIGN_FILE: allow_foreign_file, RISK_TO_LEADER: risk_to_leader,
          ALLOW_CONFIG_CHANGE: allow_config_change, ROLE_TEXT_V2: role_text_v2, STAGE_SELECT: stage_select,
          REBUILT_CONTROL: rebuilt, WORK_NOTES: work_notes, METHODS: methods, CODE_MODE: code_mode,
-         LEADER_LIMITS: leader_limits, DELTA_REVIEW: delta_review, STAGE_SELECT_PLAN: stage_select_plan}
+         LEADER_LIMITS: leader_limits, DELTA_REVIEW: delta_review, STAGE_SELECT_PLAN: stage_select_plan,
+         CODE_COMMENTS: code_comments, KNOWLEDGE: knowledge}
+EVIDENCE_FACTS = "evidence-facts"
+EVIDENCE_FILE = "evidence-facts.json"
+"""1.3.0 E1: beside the replayed session's in/ — runner.evidence_facts_at of the record's base (replay.evidence_of),
+written by replay.Runner for the variant evidence-facts (NEEDS_EVIDENCE)."""
+NEEDS_EVIDENCE = frozenset({EVIDENCE_FACTS})
+
+
+def evidence_facts(brief, in_dir):
+    """1.3.0 E1: features.evidence-facts on. A recorded plan-gate leader session of stage 3+: `plan_gate.evidence` =
+    EVIDENCE_FILE's facts and instructions.evidence_section before "## Your answer" (where leader._instruction puts it,
+    after a methods section). A recorded role session whose facts hold an `evidence run` fact (the evidence author):
+    the fact instructions.EVIDENCE_HERE_FACT = the facts' line, in the facts section. Not applicable (VariantError):
+    any other session, one recorded with the facts already, no facts file. The plan note notice and the role steps
+    between the plan gate and the author (test-cases, diagnose — the record has no procedure position at hand) are left
+    out: the replay measures the plan gate's and the author's change."""
+    try:
+        with open(os.path.join(os.path.dirname(in_dir), EVIDENCE_FILE), encoding="utf-8") as f:
+            facts = json.load(f)
+    except (OSError, ValueError) as e:
+        raise VariantError(f"{EVIDENCE_FACTS}: no {EVIDENCE_FILE} beside in/ ({type(e).__name__})") from None
+    path = os.path.join(in_dir, LEADER_INPUT)
+    if brief.get("kind") == codes.StepKind.ROLE.value:
+        old = dict(brief.get("facts") or {})
+        if not any(k.startswith("evidence run `") for k in old) or instructions.EVIDENCE_HERE_FACT in old:
+            raise VariantError(f"{EVIDENCE_FACTS}: a role session that writes an evidence run's files only")
+        new = dict(old, **{instructions.EVIDENCE_HERE_FACT: facts["line"]})
+        before = instructions.facts_section(old)
+        if brief.get("instruction", "").count(before) != 1:
+            raise VariantError(f"{EVIDENCE_FACTS}: the instruction has no single facts section")
+        brief["instruction"] = brief["instruction"].replace(before, instructions.facts_section(new), 1)
+        brief["facts"] = new
+        return brief, in_dir
+    try:
+        with open(path, encoding="utf-8") as f:
+            inp = json.load(f)
+    except (OSError, ValueError):
+        raise VariantError(f"{EVIDENCE_FACTS}: a plan-gate leader session or an evidence author only") from None
+    gate = inp.get("plan_gate")
+    if inp.get("situation") != codes.StopReason.PLAN_GATE.value or not isinstance(gate, dict) \
+            or (inp.get("stage") or 0) < 3:
+        raise VariantError(f"{EVIDENCE_FACTS}: a plan-gate leader session of stage 3+ only")
+    if "evidence" in gate:
+        raise VariantError(f"{EVIDENCE_FACTS}: the session had plan_gate.evidence already")
+    text = brief.get("instruction") or ""
+    if text.count(YOUR_ANSWER) != 1:
+        raise VariantError(f"{EVIDENCE_FACTS}: the instruction has no single \"## Your answer\"")
+    gate["evidence"] = facts
+    schema.validate(inp, "leader-input")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(json.dumps(inp, ensure_ascii=False) + "\n")
+    brief["instruction"] = text.replace(YOUR_ANSWER, "\n\n" + instructions.evidence_section() + YOUR_ANSWER, 1)
+    return brief, in_dir
+
+
+NAMED[EVIDENCE_FACTS] = evidence_facts
 PARAMETRIC = {
     "model": _session_value("model"),
     "effort": _session_value("effort"),

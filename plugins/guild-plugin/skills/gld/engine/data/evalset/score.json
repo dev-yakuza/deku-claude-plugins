@@ -1,0 +1,6 @@
+{
+ "format": 1,
+ "about": "1.3.0 V6: what `engine.py evalset run` records beside the outcome and `evalset score` shows (v130/v1-eval-evolve-design.md §2.1). merge_ready_checks: the repository commands whose last exit is merge-ready (a): the engine's run step of that name, else the command run once after the run (setup first) when the repository's settings name it. fit_numbers: the complexity numbers (gxengine/complexity.py summary) kept of the run's change and the merged PR's — codebase-fit, reported and compared with a control, never a score.",
+ "merge_ready_checks": ["lint", "typecheck", "build"],
+ "fit_numbers": ["files", "files_new", "prod_added", "prod_removed", "functions", "classes", "long_functions", "max_depth", "deep_lines", "dup_lines", "test_added"]
+}

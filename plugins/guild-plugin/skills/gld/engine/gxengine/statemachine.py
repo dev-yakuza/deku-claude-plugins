@@ -433,9 +433,17 @@ NOT_RETRIED = {
         "writes the same file and collects nothing again. Ways on: `{target}` writes the test where that command "
         "collects it, with its runner (a rerun with that direction), or a human sets the evidence command "
         "(commands.test.files_cmd of the repository settings) or decides the evidence otherwise"),
+    codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value: (
+        "check-failed {detail}: the environment of the evidence run did not start (a server that could not bind its "
+        "port, a browser or a device that is not there) — not sent back to `{target}` (on_fail): on this machine and "
+        "in this sandbox the same run ends the same way. Ways on: a human approves the sandbox exception the run "
+        "needs (sandbox_exceptions.allow_local_binding of the repository settings) or installs the browser outside "
+        "the engine; or `{target}` writes the evidence for a runner that starts here (a rerun with that direction); "
+        "or a human decides the evidence otherwise"),
 }
 """1.2.0 DC6 (jli #230): check-failed details on_fail does not send back — the step stops on-fail-exceeded at once
-with this note (needs_leader from stage 2: the leader gets the same ways in its failure summary)."""
+with this note (needs_leader from stage 2: the leader gets the same ways in its failure summary). 1.3.0 F11 (E1):
+evidence-env-failed too."""
 
 
 def engine_error(state, step_id=None, stage=1, now=None, note=None):

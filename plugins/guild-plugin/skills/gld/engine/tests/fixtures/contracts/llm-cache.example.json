@@ -1,0 +1,31 @@
+{
+ "format": 1,
+ "task": "run-failure-kind",
+ "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "repo": "acme/app",
+ "issue": 3,
+ "step": "test",
+ "attempt": 2,
+ "model": "qwen4:35b-a3b-q4_K_M",
+ "model_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+ "prompt_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+ "schema_sha": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+ "at": "2026-12-08T12:00:00Z",
+ "status": "ok",
+ "code": null,
+ "problems": [],
+ "output": {
+  "kind": "other",
+  "evidence_line": "exit status 1"
+ },
+ "timings": {
+  "load_ms": 12900,
+  "prompt_ms": 1100,
+  "eval_ms": 700,
+  "total_ms": 14700,
+  "prompt_tokens": 447,
+  "eval_tokens": 28
+ },
+ "wall_ms": 14712,
+ "tries": 0
+}

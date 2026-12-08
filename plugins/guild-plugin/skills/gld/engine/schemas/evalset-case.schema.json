@@ -117,6 +117,39 @@
         "duration_s": {"$ref": "#/$defs/number"}
       }
     },
+    "hidden": {
+      "description": "1.3.0 V1 (optional): the hidden tests — the tests the merged PR that closed the Issue added or changed (v130/v1-eval-evolve-design.md §1). They are not in the repository while the engine runs (the base); after the run the runner writes them over the run's branch and runs `cmd` (Solved = the behavior files' command exits 0). The test text is never copied here: each file is a blob sha read from the user's checkout with git cat-file. A case without `hidden` is scored as before.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["merged_sha", "pr", "files", "cmd"],
+      "properties": {
+        "merged_sha": {"description": "the commit of the merged PR on the default branch (a squash commit, or the merge commit) — the tests pass there", "$ref": "#/$defs/sha"},
+        "pr": {"type": ["integer", "null"], "minimum": 1},
+        "files": {
+          "description": "the PR's test files: path, blob at merged_sha, kind — behavior: imports only paths that are at the base (Solved counts it); api: imports a file the PR created (another name would fail it falsely — reported only); human_touched: changed after the PR at a person's request (preferred among equals)",
+          "type": "array", "minItems": 1,
+          "items": {"type": "object", "additionalProperties": false, "required": ["path", "blob", "kind"],
+                    "properties": {"path": {"$ref": "#/$defs/path"}, "blob": {"$ref": "#/$defs/sha"},
+                                   "kind": {"enum": ["behavior", "api"]}, "human_touched": {"type": "boolean"}}}
+        },
+        "support": {"description": "other files the tests need (fixtures the PR added), read at merged_sha and written with them",
+                    "type": "array", "items": {"$ref": "#/$defs/path"}},
+        "cmd": {"description": "the command, run from `cwd` (repository-relative; null: the root): {files} = the test paths relative to cwd, space-separated and quoted. propose fills it from the repository kind; a person checks it",
+                "type": "string", "minLength": 1, "pattern": "\\{files\\}"},
+        "cwd": {"type": ["string", "null"]},
+        "verified": {
+          "description": "`engine.py evalset hidden verify` (F2P): the behavior tests fail on the base with them written over it, and pass on merged_sha every time; null: not verified (a case is not scored on Solved until it is)",
+          "oneOf": [
+            {"type": "null"},
+            {"type": "object", "additionalProperties": false,
+             "required": ["at", "base_fail", "merge_pass", "engine"],
+             "properties": {"at": {"type": "string"}, "base_fail": {"type": "boolean"},
+                            "merge_pass": {"type": "integer", "minimum": 0}, "merge_runs": {"type": "integer", "minimum": 1},
+                            "flaky": {"type": "boolean"}, "engine": {"type": "string"}}}
+          ]
+        }
+      }
+    },
     "review": {
       "type": "object",
       "additionalProperties": false,
@@ -133,6 +166,7 @@
     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "step": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
     "glob": {"type": "string", "minLength": 1, "pattern": "^[^/]"},
+    "path": {"type": "string", "minLength": 1, "pattern": "^[^/]"},
     "number": {"type": ["number", "null"]},
     "outcome": {"enum": ["done", "stopped", "needs_human", "closed-as-decided"]}
   }

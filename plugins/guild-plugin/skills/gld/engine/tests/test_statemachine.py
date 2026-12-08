@@ -196,7 +196,24 @@ class OnFail(Base):
                                         "collect the evidence file"), note)
         self.assertIn("not sent back to `developer` (on_fail)", note)
         self.assertIn("commands.test.files_cmd", note)
-        self.assertEqual(set(SM.NOT_RETRIED), {codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value})
+        self.assertEqual(set(SM.NOT_RETRIED), {codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value,
+                                               codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value})
+
+    def test_f11_an_environment_that_did_not_start_stops_at_once(self):
+        """1.3.0 F11 (E1): evidence-env-failed is not sent back either — on this machine the same run ends the same
+        way (jli #230 rc.2's second attempt did)."""
+        self.run_until("test")
+        self.start("test")
+        d = self.finish("test", Outcome("failed", code="check-failed",
+                                        detail=codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value))
+        self.assertEqual(d.stop, ("needs_human", "on-fail-exceeded"))
+        self.assertEqual(self.st("test")["on_fail_count"], 1)
+        self.assertEqual(self.st("developer")["status"], "done", "nothing was sent back")
+        note = self.state["stop"]["note"]
+        self.assertTrue(note.startswith("check-failed evidence-env-failed: the environment of the evidence run did not "
+                                        "start"), note)
+        self.assertIn("not sent back to `developer` (on_fail)", note)
+        self.assertIn("sandbox_exceptions.allow_local_binding", note)
 
     def test_failed_without_on_fail_stops(self):
         self.run_until("design")

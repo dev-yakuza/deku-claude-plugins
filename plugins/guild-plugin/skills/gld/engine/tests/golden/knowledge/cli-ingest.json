@@ -1,0 +1,40 @@
+{
+ "facts": {
+  "added": 3,
+  "changed": true,
+  "files": 2,
+  "stale": 0
+ },
+ "issues": [
+  {
+   "added": 8,
+   "edges": 20,
+   "issue": 11,
+   "seen": 0,
+   "skipped": null,
+   "unchanged": 0
+  },
+  {
+   "added": 2,
+   "edges": 8,
+   "issue": 12,
+   "seen": 0,
+   "skipped": null,
+   "unchanged": 0
+  },
+  {
+   "added": 0,
+   "edges": 0,
+   "issue": 13,
+   "seen": 0,
+   "skipped": "no state.json",
+   "unchanged": 0
+  }
+ ],
+ "specs": {
+  "folders": 2,
+  "without_records": [
+   5
+  ]
+ }
+}

@@ -87,6 +87,81 @@ class CaseFiles(unittest.TestCase):
             evalset.load_cases(self.tmp)
 
 
+class HiddenFields(unittest.TestCase):
+    """1.3.0 V1: the optional `hidden` of a case and `hidden` / `merge_ready` / `fit` of a result; 1.3.0 V6: they add
+    their own columns and change none of the 1.2.0 ones."""
+
+    def test_optional_blocks_are_valid_and_change_no_1_2_score(self):
+        case = _example("evalset-case.hidden")
+        case["issue"]["snapshot_sha256"] = evalset.sha256_text(SNAPSHOT)
+        evalset.check_case(case, "x")
+        res = _example("evalset-result.hidden")
+        evalset.check_result(res, "y")
+        plain_case, plain_res = dict(case), dict(res)
+        del plain_case["hidden"]
+        for k in ("hidden", "merge_ready", "fit"):
+            del plain_res[k]
+        got, plain = evalset.score_case(case, res), evalset.score_case(plain_case, plain_res)
+        self.assertEqual({k: v for k, v in got.items() if k not in ("hidden", "merge_ready", "fit")}, plain)
+        self.assertEqual(sorted(set(got) - set(plain)), ["fit", "hidden", "merge_ready"])
+
+    def test_bad_blocks_are_refused(self):
+        case = _example("evalset-case.hidden")
+        for path, value in ((("hidden", "cmd"), "pytest"), (("hidden", "files"), []),
+                            (("hidden", "merged_sha"), "abc")):
+            bad = copy.deepcopy(case)
+            bad[path[0]][path[1]] = value
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(evalset.EvalsetError, "not an evaluation case"):
+                    evalset.check_case(bad, "x")
+        bad = copy.deepcopy(case)
+        bad["hidden"]["files"][0]["kind"] = "other"
+        with self.assertRaisesRegex(evalset.EvalsetError, "not an evaluation case"):
+            evalset.check_case(bad, "x")
+        res = _example("evalset-result.hidden")
+        res["hidden"]["status"] = "maybe"
+        with self.assertRaisesRegex(evalset.EvalsetError, "not an evaluation result"):
+            evalset.check_result(res, "y")
+
+
+class V130Columns(unittest.TestCase):
+    """1.3.0 V6: Solved (verified hidden tests only), merge-ready, codebase-fit — columns of their own; a report of
+    results without them is byte for byte the 1.2.0 one."""
+
+    def res(self, solved=True, verified=True, checks_ok=True, run_id="r", **kw):
+        r = _example("evalset-result.hidden")
+        r["run_id"] = run_id
+        r["hidden"]["solved"], r["hidden"]["verified"] = solved, verified
+        r["merge_ready"]["checks_ok"] = checks_ok
+        for k, v in kw.items():
+            r[k] = v
+        return r
+
+    def test_rows_and_aggregate(self):
+        rows = [self.res(), self.res(solved=False, run_id="b", repeat=2), self.res(verified=False, run_id="c", repeat=3,
+                                                                                checks_ok=False)]
+        rep = evalset.score({"app-42": make_case()}, rows)
+        a = rep["versions"]["1.2.0-dev.1"]["aggregate"]
+        self.assertEqual((a["solved"], a["hidden_unverified"]), ([1, 2], 1))
+        self.assertEqual(a["merge_ready"], {"checks_ok": [2, 3], "review_pass": [3, 3], "done_gate_approve": [3, 3]})
+        self.assertEqual(a["fit"], {"added_ratio_median": 1.2, "outside": 0, "new_files": 3, "tests_removed": 0,
+                                    "comments": 0})
+        md = evalset.to_markdown(rep)
+        self.assertIn("## 숨긴 테스트 · merge-ready · 적합 (1.3.0)", md)
+        self.assertIn("| 1.2.0-dev.1 | 1/2 (50%) | 1 | 2/3 | 3/3 | 3/3 | 1.2 | 0 | 3 | 0 | 0 |", md)
+        self.assertIn("| app-42 #1 | 예 | 1 | 1 | 예 | 예 | 예 | 1.2 | 0 | 1 | 0 | 0 |", md)
+        self.assertIn("| app-42 #3 | 검증 안 됨 | 1 | 1 | 아니오 |", md)
+
+    def test_a_report_without_them_is_the_1_2_one(self):
+        plain = make_result()
+        rep = evalset.score({"app-42": make_case()}, [plain])
+        self.assertNotIn("solved", rep["versions"]["1.2.0-dev.1"]["aggregate"])
+        self.assertNotIn("1.3.0", evalset.to_markdown(rep))
+        golden = os.path.join(HERE, "golden", "evalset", "score-1.2.md")
+        with open(golden, encoding="utf-8") as f:
+            self.assertEqual(evalset.to_markdown(rep), f.read())
+
+
 class ScoreCase(unittest.TestCase):
     def test_everything_as_expected(self):
         row = evalset.score_case(make_case(), make_result())
@@ -545,6 +620,283 @@ class Propose(unittest.TestCase):
                          (3, "T", []))
         self.assertIsNone(evalset.parse_snapshot("Issue 3:\n"))
         self.assertIsNone(evalset.parse_snapshot("hello"))
+
+
+# --- 1.3.0 V3: propose --from-merged ---------------------------------------------------------------------------------
+
+class StubGh:
+    """github.Gh's shape for read_issue / build_issue_md / pr view — answers from dicts, records the calls."""
+
+    def __init__(self, repo, issues, closing=None):
+        self.repo, self.issues, self.closing, self.calls = repo, issues, closing or {}, []
+
+    def path(self, *parts):
+        return "repos/" + self.repo + "/" + "/".join(str(p) for p in parts)
+
+    def call(self, *args, input=None, timeout=None):
+        self.calls.append(args)
+        if args[:2] == ("issue", "view"):
+            it = self.issues[int(args[2])]
+            return json.dumps({k: it[k] for k in ("number", "title", "body", "labels", "state")})
+        if args[:2] == ("pr", "view"):
+            return json.dumps({"closingIssuesReferences": [{"number": n} for n in self.closing.get(int(args[2]), ())]})
+        raise AssertionError(f"unexpected gh {args}")
+
+    def api(self, method, path, fields=None, paginate=False):
+        self.calls.append(("api", path))
+        n = int(path.split("/")[4])
+        if path.endswith("/comments"):
+            return self.issues[n]["comments"]
+        from gxengine import github
+        raise github.GhError("not found", returncode=1, stderr="HTTP 404")
+
+
+class FromMerged(unittest.TestCase):
+    """A synthetic repository: a person's PR closing Issue 5 with a test (a draft), a person's PR with no test and one
+    with a test but no Issue (skipped), an engine PR of a case (its `hidden` is attached)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.helpers.gitrepo import GitRepo
+        cls.tmp = tempfile.mkdtemp()
+        r = cls.repo = GitRepo.create(cls.tmp, name="app", files={"README.md": "app\n", "src/app.py": "x = 1\n",
+                                                                   "tests/test_app.py": "import src.app\n"})
+        cls.env = r.env
+        cls.base5 = r.head()
+        r.write("src/greet.py", "def greet():\n    return 'hi'\n")
+        r.write("tests/test_greet.py", "from src.greet import greet\n")
+        r.write("tests/fixtures/names.json", "[]\n")
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "feat: greeting (#10)\n\nCloses #5")
+        cls.merged5 = r.head()
+        r.write("src/app.py", "x = 2\n")
+        r.commit("fix: typo (#11)")
+        r.write("tests/test_y.py", "import src.app\n")
+        r.commit("chore: thing (#12)")
+        cls.base7 = r.head()
+        r.write("src/seven.py", "SEVEN = 7\n")
+        r.write("tests/test_seven.py", "import src.app\n")
+        r.write("docs/specs/7/procedure.yaml", "{}\n")
+        r.commit("feat: seven (#20)")
+        cls.merged7 = r.head()
+        r.push("main")                                  # the line read is origin/HEAD, origin/main, … (measure._resolve)
+        cls.gh = StubGh("acme/app", {5: {
+            "number": 5, "title": "Greet people", "body": "Say hi.", "labels": [{"name": "type:feature"}],
+            "state": "CLOSED", "comments": [
+                {"id": 1, "user": {"login": "o"}, "author_association": "OWNER", "body": "before the PR",
+                 "created_at": "2000-01-01T00:00:00Z"},
+                {"id": 2, "user": {"login": "o"}, "author_association": "OWNER", "body": "after the PR: the answer",
+                 "created_at": "2999-01-01T00:00:00Z"}]}})
+
+    @classmethod
+    def tearDownClass(cls):
+        __import__("shutil").rmtree(cls.tmp, True)
+
+    def case7(self):
+        c = make_case(id="app-7")
+        c["issue"] = dict(c["issue"], number=7)
+        c["base_sha"] = self.base7
+        c["source"] = dict(c["source"], pr=20, records="acme/app/7")
+        return c
+
+    def test_drafts_and_attached(self):
+        p = evalset.propose_merged("acme/app", self.repo.path, {"app-7": self.case7()}, gh=self.gh, environ=self.env)
+        self.assertEqual(p["line"], {"prs": 4, "outside": 3, "with_tests": 2})
+        (case, snap), = p["drafts"]
+        self.assertEqual((case["id"], case["base_sha"], case["template"], case["size"]),
+                         ("app-5", self.base5, "feature", "small"))
+        h = case["hidden"]
+        self.assertEqual((h["merged_sha"], h["pr"], h["cmd"], h["support"]),
+                         (self.merged5, 10, "python3 -m pytest {files}", ["tests/fixtures/names.json"]))
+        self.assertEqual([(f["path"], f["kind"], f["human_touched"]) for f in h["files"]],
+                         [("tests/test_greet.py", "api", True)])
+        self.assertEqual(case["expected"]["must_change"], ["src/greet.py"])
+        self.assertEqual((case["source"]["records"], case["source"]["pr"], case["review"]["status"]), ("", 10, "draft"))
+        self.assertIn("before the PR", snap)
+        self.assertNotIn("the answer", snap, "a comment after the PR base is cut")
+        self.assertIn("- state: OPEN", snap)
+        self.assertEqual(evalset.sha256_text(snap), case["issue"]["snapshot_sha256"])
+        self.assertEqual({(s["pr"], s["why"].split(" (")[0]) for s in p["skipped"]},
+                         {(11, "the merged PR changed no test file"), (12, "no Issue closed by the PR")})
+        (att, notes), = p["attached"]
+        self.assertEqual(att["hidden"]["merged_sha"], self.merged7)
+        self.assertEqual([f["path"] for f in att["hidden"]["files"]], ["tests/test_seven.py"])
+        self.assertEqual(att["review"]["status"], "draft")
+        self.assertTrue(att["review"]["note"].startswith("hidden added from the merged PR"))
+
+    def test_no_github_gives_no_draft_of_a_person(self):
+        p = evalset.propose_merged("acme/app", self.repo.path, {}, gh=None, environ=self.env)
+        self.assertEqual(p["drafts"], [])
+        self.assertIn({"pr": 10, "sha": self.merged5[:12], "why": "the Issue needs GitHub (--no-github)"}, p["skipped"])
+
+    def test_cli_writes_the_drafts_never_over_a_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = os.path.join(tmp, "cases")
+            os.mkdir(cases)
+            write_cases(cases, self.case7())
+            out = os.path.join(tmp, "draft")
+            argv = ["evalset", "propose", "--from-merged", "--git", self.repo.path, "--repo", "acme/app", "--out", out,
+                    "--cases", cases, "--no-github"]
+            buf = io.StringIO()
+            self.assertEqual(cli.main(argv, environ=dict(self.env, HOME=tmp), out=buf), 0, buf.getvalue())
+            self.assertIn("0 draft(s) of 3 persons' merged PR(s), hidden added to 1 case(s)", buf.getvalue())
+            got = evalset.load_cases(out)
+            self.assertEqual(sorted(got), ["app-7"])
+            self.assertEqual(got["app-7"]["hidden"]["merged_sha"], self.merged7)
+            with open(os.path.join(out, "MERGED.md"), encoding="utf-8") as f:
+                self.assertIn("| app-7 | #7 | #20 |", f.read())
+            buf = io.StringIO()
+            self.assertEqual(cli.main(argv, environ=dict(self.env, HOME=tmp), out=buf), cli.EXIT_REFUSED)
+            self.assertIn("already has", buf.getvalue())
+            buf = io.StringIO()
+            self.assertEqual(cli.main(["evalset", "propose", "--from-merged", "--repo", "acme/app", "--out", out + "2"],
+                                      environ=dict(self.env, HOME=tmp), out=buf), cli.EXIT_REFUSED)
+            self.assertIn("give --git DIR", buf.getvalue())
+            buf = io.StringIO()
+            self.assertEqual(cli.main(["evalset", "propose", "--git", self.repo.path, "--out", out + "3"],
+                                      environ=dict(self.env, HOME=tmp), out=buf), cli.EXIT_REFUSED)
+            self.assertIn("belong to `evalset propose --from-merged`", buf.getvalue())
+
+    def test_template_and_closing_words(self):
+        self.assertEqual([evalset.template_of(t) for t in ("fix: a", "refactor(x): b", "test: c", "feat: d", "Bug x")],
+                         ["bug", "refactor", "safety-net", "feature", "bug"])
+        self.assertEqual(evalset.template_of("chore: x", ["bug"]), "bug")
+        self.assertEqual(evalset.CLOSING.findall("Fixes #3, closes: #4 and resolved #5; see #6"), ["3", "4", "5"])
+
+
+class Freeze(unittest.TestCase):
+    """1.3.0 V10: `evalset freeze` fixes the cases, snapshots, hidden blobs / command and the deviation / scoring data;
+    a score or compare over a set that differs says 평가 바뀜 and judges nothing; the cases' lock."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.env = {"HOME": self.tmp, "GLD_ENGINE_HOME": os.path.join(self.tmp, "gld")}
+        self.cases = evalset.default_cases(self.env)
+        os.makedirs(self.cases)
+        c = make_case()
+        c["hidden"] = _example("evalset-case.hidden")["hidden"]
+        write_cases(self.cases, c)
+        self.res = os.path.join(self.tmp, "r.json")
+        with open(self.res, "w", encoding="utf-8") as f:
+            json.dump(make_result(), f)
+
+    def cli(self, *argv):
+        buf = io.StringIO()
+        return cli.main(list(argv), environ=self.env, out=buf), buf.getvalue()
+
+    def test_freeze_then_change(self):
+        rc, out = self.cli("evalset", "freeze", "--reason", "core set of 12-08")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("frozen: 1 case(s)", out)
+        with open(evalset.freeze_path(self.env), encoding="utf-8") as f:
+            fz = json.load(f)
+        self.assertEqual((fz["reason"], sorted(fz["rule"]), fz["cases"]["app-42"]["cmd"]),
+                         ("core set of 12-08", ["deviation.json", "score.json"], "python3 -m pytest {files}"))
+        cases = evalset.load_cases(self.cases)
+        self.assertEqual(evalset.frozen_changes(self.cases, cases, self.env), [])
+        rc, out = self.cli("evalset", "score", self.res, "--control", "1.2.0-dev.1")
+        self.assertNotIn("평가 바뀜", out)
+        # a case file changed (its hidden command): 평가 바뀜, nothing judged
+        path = os.path.join(self.cases, "app-42.json")
+        with open(path, encoding="utf-8") as f:
+            c = json.load(f)
+        c["hidden"]["cmd"] = "python3 -m pytest -x {files}"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(c, f)
+        cases = evalset.load_cases(self.cases)
+        self.assertEqual(evalset.frozen_changes(self.cases, cases, self.env), ["app-42 case", "app-42 cmd"])
+        rc, out = self.cli("evalset", "score", self.res)
+        self.assertIn("**평가 바뀜** — 사례·기준이 고정(freeze)과 다르다", out)
+        rep = evalset.score(cases, [make_result()], eval_changed=["x"])
+        self.assertIsNone(rep["versions"]["1.2.0-dev.1"]["aggregate"]["ac_pass"])
+        # another cases folder is not covered by this freeze
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        write_cases(other, make_case())
+        self.assertIsNone(evalset.frozen_changes(other, evalset.load_cases(other), self.env))
+        rc, out = self.cli("evalset", "freeze")
+        self.assertNotEqual(rc, 0)
+
+    def test_compare_has_no_verdict_when_the_set_changed(self):
+        from tests.test_evalcompare import result
+        for rid in ("A", "V"):
+            d = os.path.join(self.tmp, "gld", "evalset", "runs", rid, "results")
+            os.makedirs(d)
+            for k in (1, 2):
+                with open(os.path.join(d, f"app-42.r{k}.json"), "w", encoding="utf-8") as f:
+                    json.dump(result("app-42", k, rid), f)
+        self.cli("evalset", "freeze", "--reason", "x")
+        rc, out = self.cli("evalset", "compare", "A", "V", "--json", os.path.join(self.tmp, "c.json"))
+        self.assertIn("A vs V: inconclusive", out)
+        with open(os.path.join(evalset.DATA_DIR, "deviation.json"), encoding="utf-8") as f:
+            dev = f.read()
+        old = evalset.DATA_DIR
+        alt = os.path.join(self.tmp, "data")
+        os.makedirs(alt)
+        for name in evalset.RULE_FILES:
+            with open(os.path.join(old, name), encoding="utf-8") as f, \
+                    open(os.path.join(alt, name), "w", encoding="utf-8") as g:
+                g.write(f.read() + ("\n" if name == "deviation.json" else ""))
+        evalset.DATA_DIR = alt
+        self.addCleanup(setattr, evalset, "DATA_DIR", old)
+        rc, out = self.cli("evalset", "compare", "A", "V")
+        self.assertIn("**평가 바뀜**", out)
+        self.assertIn("기준 deviation.json", out)
+        self.assertIn("- 판정: **—**", out)
+        self.assertTrue(dev)
+
+    def test_the_lock_and_a_lock_a_dead_run_left(self):
+        mode = evalset.lock_cases(self.cases)
+        with self.assertRaises(PermissionError):
+            os.listdir(self.cases)
+        with open(self.cases + evalset.LOCK_SUFFIX, "w", encoding="utf-8") as f:
+            json.dump({"pid": 999999, "mode": mode}, f)                 # a process that is gone
+        self.assertEqual(sorted(evalset.load_cases(self.cases)), ["app-42"], "unlocked by the next command")
+        self.assertFalse(os.path.exists(self.cases + evalset.LOCK_SUFFIX))
+        evalset.lock_cases(self.cases)
+        with open(self.cases + evalset.LOCK_SUFFIX, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getppid(), "mode": mode}, f)           # a live process holds it
+        self.addCleanup(evalset.unlock_cases, self.cases, mode)
+        with self.assertRaisesRegex(evalset.EvalsetError, "an evaluation run holds it"):
+            evalset.load_cases(self.cases)
+
+
+class EvalDoc(unittest.TestCase):
+    """commands/engine/eval.md (1.3.0 V3 on): every documented call parses, and every option of the documented
+    commands is named there."""
+
+    DOC = os.path.join(os.path.dirname(os.path.dirname(HERE)), "commands", "engine", "eval.md")
+    COMMANDS = (("evalset", "propose"), ("evalset", "hidden", "verify"), ("evalset", "run"), ("evalset", "compare"),
+                ("evalset", "freeze"),
+                ("experiment", "new"), ("experiment", "record"), ("experiment", "list"), ("experiment", "show"))
+    FILL = {"OWNER/REPO": "o/n", "REPO_ROOT": "/x", "DRAFT_DIR": "/d", "CASE_ID": "app-1",
+            "OWNER/REPO=REPO_ROOT": "o/n=/x", "PATCH_FILE": "/p.json", "CONTROL_ID": "a", "VARIANT_ID": "b",
+            "COMPARE_MD": "/c.md", "HYPOTHESIS": "h", "PATCH_FILE": "/p.diff", "EVIDENCE_ID": "e",
+            "EXPERIMENT_ID": "exp-20261208-1", "COMPARE_JSON": "/c.json", "NAME": "n", "REASON": "r"}
+
+    def text(self):
+        with open(self.DOC, encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_documented_call_parses(self):
+        import re
+        calls = [m.group(1).split() for m in re.finditer(r"python3 -I <<SKILL_DIR>>/engine/engine\.py (.+)", self.text())]
+        self.assertTrue(calls)
+        for argv in calls:
+            with self.subTest(argv=argv):
+                cli.build_parser().parse_args([self.FILL.get(a, a) for a in argv])
+
+    def test_every_option_is_named(self):
+        text = self.text()
+        for path in self.COMMANDS:
+            parser = cli.build_parser()
+            for name in path:
+                parser = parser._subparsers._group_actions[0].choices[name]
+            for a in parser._actions:
+                for o in a.option_strings:
+                    if o.startswith("--") and o != "--help" and a.help != "==SUPPRESS==":
+                        self.assertIn(o, text, (path, o))
 
 
 if __name__ == "__main__":

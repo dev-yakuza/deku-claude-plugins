@@ -1,0 +1,7 @@
+{
+ "format": 1,
+ "about": "1.3.0 V11: `engine.py metrics aftermath` — what makes a merged commit a follow-up fix. fix_subject: a regular expression its subject starts with (the two repositories' PR title rule: fix / hotfix / bugfix); label_word (--github only): a word one of its PR's labels contains (case left out). window_days: how long after a merge a fix or a rewrite counts.",
+ "fix_subject": "\\A\\s*(?:fix|hotfix|bugfix)(?:\\b|[(:!])",
+ "label_word": "bug",
+ "window_days": 60
+}

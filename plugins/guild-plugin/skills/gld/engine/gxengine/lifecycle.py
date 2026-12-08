@@ -549,11 +549,15 @@ def pending_question(state, stage=1, soft_answered=False, procedure=None):
     return None
 
 
-def stop_comment(issue, stop, q):
+def stop_comment(issue, stop, q, request=None):
     """1.2.0 H1: the comment the engine posts on Issue `issue` when it stops (driver._stopped, marker needs-human) —
     the stop, the leader's recommendation (D15) or failure (D12), and the answers a human may give: `q` =
     pending_question of this stop, so the `answers:` line is the list `resume --answer` accepts (one source, no copy
-    of the row). A needs_leader stop lists no answer: resume calls the leader again (D24)."""
+    of the row). A needs_leader stop lists no answer: resume calls the leader again (D24).
+    1.3.0 E2: a human-evidence stop with its `request` (state.human_evidence) is a run request, not a question —
+    human_evidence_comment."""
+    if request is not None and stop.get("reason") == R.HUMAN_EVIDENCE.value:
+        return human_evidence_comment(issue, request, q)
     rec = stop.get("recommendation")
     failed = stop.get("leader_failed")
     leader_turn = stop["status"] == codes.StepStatus.NEEDS_LEADER.value
@@ -568,6 +572,38 @@ def stop_comment(issue, stop, q):
             + (f"- answers: {', '.join(q['allowed_answers']) if q else '—'}\n\n" if not leader_turn else
                "- waiting for the leader: resume calls the leader again (no answer needed)\n\n")
             + f"Continue with `/gld resume {issue}` in the repository's conversation.\n")
+
+
+def human_evidence_comment(issue, request, q):
+    """1.3.0 E2 (design §4.2): the stop comment of a person's run request — the step and the colour it expects, why
+    (the not_checked_locally note, 200 characters), the request, its base and files, the command, that the file was
+    written by a role and runs outside the sandbox, where to run the helper (a terminal; `/gld status` prints the line —
+    no engine path in the Issue) and the answers (the helper's evidence, or the stop's own answers)."""
+    red = request["expect"] == "red"
+    files = [f["path"] for f in request.get("files") or () if f.get("blob")]
+    if red:
+        expect = ("expect red (twice on the same tree; " + (
+            "then the files that exist on the recorded base, there)" if request.get("base_command") else
+            "the file is new, so the recorded base is not run)" if len(files) == 1 else
+            "the files are new, so the recorded base is not run)"))
+    else:
+        expect = "expect green (once, on the Issue branch after the fix — the whole branch runs)"
+    lines = ["**Guild (gld) needs a run — human-evidence**", "",
+             f"- step: `{request['step']}` — {expect}"]
+    if request.get("why"):
+        lines.append(f"- why: {request['check']} is not checked locally here: {request['why'][:200]}")
+    lines += [f"- request: `{request['request']}` · base `{request['base_sha'][:12]}` · "
+              + ("files " if len(files) > 1 else "file ") + ", ".join(f"`{p}`" for p in files),
+              f"- command: `{request['command'].replace('`', chr(39))}`",
+              ("- this file was written by a role and runs OUTSIDE the sandbox on your machine — read it first" if red
+               else "- the Issue branch was written by roles and runs OUTSIDE the sandbox on your machine — read it first"),
+              f"- run it from a terminal, not from the Claude conversation: `/gld status {issue}` prints the helper line; "
+              "the helper attaches the result",
+              "- answers: evidence (the helper)" + "".join(
+                  {"rerun": ", rerun (the author step, with a note)", "replan": ", replan"}.get(a, f", {a}")
+                  for a in (q or {}).get("allowed_answers") or ()),
+              "", f"Continue with `/gld resume {issue}` in the repository's conversation."]
+    return "\n".join(lines) + "\n"
 
 
 def recover_crashed(state):
@@ -778,6 +814,11 @@ def validate_answer(state, answer, step=None, reason=None, note="", procedure=No
         raise AnswerRefused("note must be text")
     if procedure is None and answer != A.ESCALATE.value:
         raise ValueError("apply_answer needs the procedure for this answer")
+    if q["reason"] == R.HUMAN_EVIDENCE.value and answer == A.RERUN.value and step not in (None, q["step"]) \
+            and not note.strip():
+        # 1.3.0 E2: back to the author step is another way to the evidence — the note says which (e.g. a test runner)
+        raise AnswerRefused("a rerun of the author step at a human-evidence stop needs a note (--note-file) that says "
+                            "how the evidence is made instead (e.g. a test-runner reproduction)")
     stop_step = q["step"]
     if answer == A.CLOSE_AS_DECIDED.value and q["reason"] in _CLOSE_AT_STEP:
         if stop_step is None or step not in (None, stop_step):        # the row above says when it is allowed at all

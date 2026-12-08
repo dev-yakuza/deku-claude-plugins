@@ -915,7 +915,9 @@ class AcFormatArgs(Base):
 # default `test` command): the whole `test` command never runs such a reproduction.
 DEFAULT_SUITE = ("for f in test/*_test.sh; do [ -e \"$f\" ] || continue; case \"$f\" in *_load_test.sh) continue;; "
                  "esac; sh \"$f\" || exit 1; done")
-FILES_CMD = "for f in {files}; do sh \"$f\" || exit 1; done"
+# a runner names the file that failed (K8-2; 1.3.0 F11: a targeted red counts only when its output names a run file)
+FILES_CMD = "for f in {files}; do sh \"$f\" || { echo \"FAILED: $f\"; exit 1; }; done"
+UNNAMED_FILES_CMD = "for f in {files}; do sh \"$f\" || exit 1; done"
 
 
 class TargetedRepro(Base):
@@ -942,11 +944,27 @@ class TargetedRepro(Base):
         r = self.run_s3("repro-red", ["test/a_load_test.sh"], config=self.targeted_config())
         self.assertDone(r)
         tgt = r.run["evidence"]["targeted"]
-        self.assertEqual(tgt, {"command": "for f in test/a_load_test.sh; do sh \"$f\" || exit 1; done",
+        self.assertEqual(tgt, {"command": "for f in test/a_load_test.sh; do sh \"$f\" || { echo \"FAILED: $f\"; exit 1; }; done",
                                "files": ["test/a_load_test.sh"], "source": "config", "no_tests_exit": []})
         self.assertEqual((r.run["head"]["exit_code"], r.run["head_rerun"]["exit_code"]), (1, 1))
         self.assertIsNone(r.run["base_run"], "a new file has nothing to run on the base")
         self.assertIn("none of the run files exists there", self.log("repro-red"))
+        self.assertNothingLeft()
+
+    def test_a_targeted_red_whose_output_names_none_of_the_files_is_not_the_reproduction(self):
+        """1.3.0 F11: a non-zero exit of the files run alone was red by itself — two of them passed the reproduction
+        though nothing showed the bug (a server or browser that did not start exits 1 too). K8-2's name rule now holds
+        for targeted runs as well."""
+        self.put_files({"test/a_load_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", ["test/a_load_test.sh"], config=self.targeted_config(files_cmd=UNNAMED_FILES_CMD))
+        self.assertFailed(r, CF.REPRO_NOT_RED)
+        self.assertEqual((r.run["head"]["exit_code"], r.run["head_rerun"]["exit_code"]), (1, 1))
+        self.assertIs(r.run["unnamed_red"], True)
+        self.assertIsNone(r.run["base_run"])
+        log = self.log("repro-red")
+        self.assertIn("the reproduce files alone: the first and second red run's output names none of `reproduce`'s "
+                      "files — the failure names none of the files, so it is not the reproduction (K8-2, 1.3.0 F11)", log)
+        self.assertIn("  - test/a_load_test.sh", log)
         self.assertNothingLeft()
 
     def test_without_a_way_to_run_single_files_the_whole_command_runs_as_before(self):
@@ -979,7 +997,8 @@ class TargetedRepro(Base):
         self.assertDone(r)
         self.assertEqual(r.run["base_run"]["exit_code"], 0)
         self.assertIn("for f in test/b_test.sh; do", self.log("repro-red"))
-        self.assertNotIn("for f in test/b_test.sh test/c_test.sh; do sh \"$f\" || exit 1; done\n  ", self.log("repro-red"))
+        self.assertNotIn("for f in test/b_test.sh test/c_test.sh; do sh \"$f\" || { echo \"FAILED: $f\"; exit 1; }; done\n  ",
+                         self.log("repro-red"))
 
     def test_a_red_base_version_of_a_changed_test_is_base_red(self):
         self.repo.write("test/b_test.sh", "exit 4\n")
@@ -1027,7 +1046,7 @@ class TargetedRepro(Base):
 
 
 FAKE_PYTEST_NONE = "#!/bin/sh\nexit 5\n"                         # pytest: no test was collected
-FAKE_PYTEST = "#!/bin/sh\nfor f in \"$@\"; do sh \"$f\" || exit 1; done\n"
+FAKE_PYTEST = "#!/bin/sh\nfor f in \"$@\"; do sh \"$f\" || { echo \"FAILED $f\"; exit 1; }; done\n"
 
 
 class TargetedAuto(Base):
@@ -1209,7 +1228,8 @@ class NotCollectedLines(TR.Base):
                      " No test files found, exiting with code 1\n",
                      "No tests found, exiting with code 0\nRun with `--passWithNoTests` to exit with code 0\n",
                      "============================ no tests ran in 0.01s =============================\n",
-                     "00:00 +0: No tests ran.\n"):
+                     "00:00 +0: No tests ran.\n", evidence_output("pw-m2-no-tests.txt"),
+                     "Can't run because no spec files were found.\n"):
             with self.subTest(text=text):
                 self.assertTrue(self.said(text))
         for text in ("Test Files  1 passed (1)\n", "  Expected: \"No tests found\"\n",
@@ -1224,6 +1244,339 @@ class NotCollectedLines(TR.Base):
         self.assertFalse(runner._not_collected(r, {"no_tests_exit": []}))
         self.assertFalse(runner._not_collected(r, None))
         self.assertFalse(runner._not_collected(runner.RunResult(79, True, r.log_file, 0.1), {"no_tests_exit": [79]}))
+
+
+EVIDENCE_FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "evidence")
+
+
+def evidence_output(name):
+    """A recorded runner output (tests/fixtures/evidence): jli #230 rc.2's Playwright run as the reproduce session saw
+    it (the worktree path replaced by /tree), and E1 M1 / M2's Playwright 1.59.1 runs (macOS, srt 0.0.83)."""
+    with open(os.path.join(EVIDENCE_FIXTURES, name), encoding="utf-8") as f:
+        return f.read()
+
+
+# a fake Playwright: prints a recorded output with the measured spec's path replaced by the run file, then exits
+FAKE_PW = "#!/bin/sh\nsed \"s#e2e/launch.spec.ts#$1#g; s#e2e/red.spec.ts#$1#g\" tools/out.txt\nexit $(cat tools/rc)\n"
+ENV_OUTPUTS = (("jli230-rc2-webserver-eperm.txt", "[WebServer] Error: Failed to serve: Error: listen EPERM: operation "
+                                                   "not permitted 0.0.0.0:3000"),
+               ("pw-m2-webserver-eperm-srt.txt", "[WebServer] Error: listen EPERM: operation not permitted 0.0.0.0:3000"),
+               ("pw-m1-chromium-bootstrap.txt", "Error: browserType.launch: Target page, context or browser has been "
+                                                "closed"),
+               ("pw-m1-firefox-newpage.txt", "TypeError: browserContext.newPage: Cannot read properties of undefined "
+                                             "(reading '_page')"),
+               ("pw-m1-webkit-launch-timeout.txt", "TimeoutError: browserType.launch: Timeout 180000ms exceeded."),
+               ("pw-m2-no-browser.txt", "Error: browserType.launch: Executable doesn't exist at /no-browsers/"),
+               ("pw-m2-port-in-use.txt", "Error: http://localhost:3000 is already used, make sure that nothing is "
+                                         "running on the port/url or set reuseExistingServer:true in config.webServer."))
+
+
+class TargetedEnvFailed(TargetedNotCollected):
+    """1.3.0 F11 (E1): a targeted evidence run whose environment did not start — a server that could not bind its port,
+    a browser that did not launch — is check-failed evidence-env-failed: never red, never green, no second run. Before,
+    repro-red took its exit 1 for red, twice: a passed reproduction with no test run (the browser outputs even name the
+    spec, so K8-2's name rule alone does not catch them)."""
+
+    test_vitest_exit_0_no_test_files_found = test_jest_exit_1_no_tests_found_is_not_red = None
+    test_a_red_run_that_collected_its_test_is_red = test_the_repro_check_after_the_fix_collects_nothing = None
+    FILE = "test/header_large_font_test.sh"
+
+    def with_output(self, name, rc=1):
+        self.repo.write("tools/out.txt", evidence_output(name))
+        self.repo.write("tools/rc", f"{rc}\n")
+        return self.with_tool("pw", FAKE_PW, "tools/pw {files}")
+
+    def test_every_recorded_environment_failure_is_evidence_env_failed(self):
+        for k, (name, first) in enumerate(ENV_OUTPUTS, 1):
+            with self.subTest(name):
+                cfg = self.with_output(name)
+                self.put_files({self.FILE: f"{REGRESSION}# {name}\n"})
+                r = self.run_s3("repro-red", [self.FILE], attempt=k, config=cfg)
+                self.assertFailed(r, CF.EVIDENCE_ENV_FAILED)
+                self.assertEqual(r.run["head"]["exit_code"], 1)
+                self.assertIsNone(r.run["head_rerun"], "the same environment fails the same way: no second run")
+                self.assertIsNone(r.run["base_run"])
+                self.assertNotIn("unnamed_red", r.run)
+                log = self.log("repro-red", attempt=k)
+                self.assertIn("[gld engine] repro-red: evidence-env-failed", log)
+                self.assertIn("the run's environment did not start (a server, a browser or a device), so its tests "
+                              f"never ran as written: tools/pw {self.FILE} (config; exit 1; first such line: {first}",
+                              log)
+                self.assertNothingLeft()
+
+    def test_playwright_no_tests_found_is_evidence_not_collected(self):
+        """1.3.0 F11: Playwright's "Error: No tests found." exits 1 — red twice before F11, unnamed red after its name
+        rule; it is the runner saying it collected nothing (DC6)."""
+        cfg = self.with_output("pw-m2-no-tests.txt")
+        self.put_files({self.FILE: REGRESSION})
+        r = self.run_s3("repro-red", [self.FILE], config=cfg)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
+        self.assertIsNone(r.run["head_rerun"])
+        self.assertIn("(config; exit 1, its output says no test was found)", self.log("repro-red"))
+
+    def test_the_recorded_red_names_its_file_and_is_red(self):
+        cfg = self.with_output("pw-m2-red.txt")
+        self.put_files({self.FILE: REGRESSION})
+        r = self.run_s3("repro-red", [self.FILE], config=cfg)
+        self.assertDone(r)
+        self.assertEqual((r.run["head"]["exit_code"], r.run["head_rerun"]["exit_code"]), (1, 1))
+
+    def test_the_repro_check_after_the_fix(self):
+        spec = {"command": "tools/pw test/a_test.sh", "files": ["test/a_test.sh"], "source": "config",
+                "no_tests_exit": []}
+        self.with_output("jli230-rc2-webserver-eperm.txt")
+        r = self.run_s3("test", repro_check=spec)
+        self.assertEqual((r.outcome["code"], r.outcome["detail"]), ("check-failed", "evidence-env-failed"))
+        self.assertEqual(r.run["exit_code"], 0)
+        self.assertIs(r.run["repro_check"]["env_failed"], True)
+        self.assertNotIn("not_collected", r.run["repro_check"])
+        log = self.log("test")
+        self.assertIn("[gld engine] test: evidence-env-failed — `test` was green, but the reproduce files that were red "
+                      "before the fix ran alone and the run's environment did not start", log)
+        self.assertIn("Error: Process from config.webServer was not able to start. Exit code: 1", log)   # the tail
+
+    def test_a_green_run_is_green_whatever_it_printed(self):
+        """A passing test of an error path may print such a line: only a run that was not green is judged by it."""
+        spec = {"command": "tools/pw test/a_test.sh", "files": ["test/a_test.sh"], "source": "config",
+                "no_tests_exit": []}
+        self.with_output("pw-m2-port-in-use.txt", rc=0)
+        r = self.run_s3("test", repro_check=spec)
+        self.assertDone(r)
+        self.assertNotIn("env_failed", r.run["repro_check"])
+
+    def test_the_safety_net_collection_check(self):
+        """The whole command was green, the net files alone could not start: whether they are collected is unknown."""
+        net = "test/a_net_test.sh"
+        cfg = self.with_output("pw-m1-chromium-bootstrap.txt")
+        self.put_files({net: "grep -q bug src/a.txt\n"})
+        r = self.run_s3("safety-net-proof", [net], config=cfg)
+        self.assertFailed(r, CF.EVIDENCE_ENV_FAILED)
+        self.assertEqual(r.run["head"]["exit_code"], 0)
+        self.assertIs(r.run["collect_check"]["env_failed"], True)
+        self.assertIn("first such line: Error: browserType.launch", self.log("safety-net-proof"))
+
+
+class TargetedE2e(TargetedEnvFailed):
+    """1.3.0 E1 (features.e2e-evidence → run_step e2e_evidence): reproduce files all inside commands.e2e.collects run
+    with the `e2e` command (its files_cmd here) under the `e2e` time limit, judged as every targeted run (F11: named red,
+    environment failed, collected nothing); files of both runners are evidence-not-collected; off → the `test`
+    command's single-file run, as before."""
+
+    test_the_repro_check_after_the_fix = test_a_green_run_is_green_whatever_it_printed = None
+    test_the_safety_net_collection_check = test_playwright_no_tests_found_is_evidence_not_collected = None
+    test_every_recorded_environment_failure_is_evidence_env_failed = None
+    FILE = "test/e2e/header_large_font_test.sh"
+
+    def with_output(self, name, rc=1):
+        cfg = super().with_output(name, rc)
+        raw = copy.deepcopy(cfg.raw)
+        raw["commands"]["test"] = {"cmd": RUN_TESTS, "files_cmd": "echo the test runner {files}; exit 0"}
+        raw["commands"]["e2e"] = {"cmd": "true", "files_cmd": "tools/pw {files}", "collects": ["test/e2e/**"],
+                                  "timeout_min": 7}
+        return repoconfig.RepoConfig(raw)
+
+    def test_the_recorded_red_names_its_file_and_is_red(self):
+        cfg = self.with_output("pw-m2-red.txt")
+        self.put_files({self.FILE: REGRESSION})
+        r = self.run_s3("repro-red", [self.FILE], config=cfg, e2e_evidence=True)
+        self.assertDone(r)
+        self.assertEqual(r.run["evidence"]["targeted"], {"command": f"tools/pw {self.FILE}", "files": [self.FILE],
+                                                          "source": "config", "no_tests_exit": [],
+                                                          "command_name": "e2e"})
+        self.assertEqual((r.run["head"]["exit_code"], r.run["head_rerun"]["exit_code"]), (1, 1))
+        self.assertIn(f"only the reproduce files run, with the `e2e` command (config): tools/pw {self.FILE}",
+                      self.log("repro-red"))
+
+    def test_the_rc2_output_is_evidence_env_failed(self):
+        cfg = self.with_output("jli230-rc2-webserver-eperm.txt")
+        self.put_files({self.FILE: REGRESSION})
+        r = self.run_s3("repro-red", [self.FILE], config=cfg, e2e_evidence=True)
+        self.assertFailed(r, CF.EVIDENCE_ENV_FAILED)
+        self.assertIsNone(r.run["head_rerun"])
+
+    def test_the_e2e_time_limit(self):
+        cfg = self.with_output("pw-m2-red.txt")
+        seen = []
+        real = runner._tree_command
+
+        def spy(cfg_, raw, step_id, attempt, issue, tpaths, name, *a, **kw):
+            seen.append(name)
+            return real(cfg_, raw, step_id, attempt, issue, tpaths, name, *a, **kw)
+        self.put_files({self.FILE: REGRESSION})
+        with mock.patch.object(runner, "_tree_command", spy):
+            self.assertDone(self.run_s3("repro-red", [self.FILE], config=cfg, e2e_evidence=True))
+        self.assertEqual(seen, ["setup", "e2e", "e2e"])
+
+    def test_after_the_fix_the_check_runs_the_e2e_spec_under_its_time_limit(self):
+        """design §5.2 commit 8: the `test` step's repro_check runs the last repro-red's spec — an e2e one under the
+        `e2e` command's time limit, judged as every targeted run (here rc.2's output: evidence-env-failed)."""
+        cfg = self.with_output("jli230-rc2-webserver-eperm.txt")
+        spec = {"command": f"tools/pw {self.FILE}", "files": [self.FILE], "source": "config", "no_tests_exit": [],
+                "command_name": "e2e"}
+        seen = []
+        real = runner.run_named
+
+        def spy(inp, attempt_dir, base_env, srt_bin, timeout_s, **kw):
+            seen.append((kw.get("label"), timeout_s))
+            return real(inp, attempt_dir, base_env, srt_bin, timeout_s, **kw)
+        with mock.patch.object(runner, "run_named", spy):
+            r = self.run_s3("test", config=cfg, repro_check=spec)
+        self.assertEqual((r.outcome["code"], r.outcome["detail"]), ("check-failed", "evidence-env-failed"))
+        self.assertIn(("repro", 7 * 60), seen)
+        test_spec = dict(spec)
+        del test_spec["command_name"]
+        seen.clear()
+        with mock.patch.object(runner, "run_named", spy):
+            self.run_s3("test", attempt=2, config=cfg, repro_check=test_spec)
+        self.assertNotIn(("repro", 7 * 60), seen)
+
+    def test_files_of_both_runners(self):
+        cfg = self.with_output("pw-m2-red.txt")
+        self.put_files({self.FILE: REGRESSION, "test/a_test.sh": REGRESSION})
+        r = self.run_s3("repro-red", [self.FILE, "test/a_test.sh"], config=cfg, e2e_evidence=True)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
+        self.assertIsNone(r.run["head"])
+        self.assertIn("the reproduce files belong to two runners — inside commands.e2e.collects: "
+                      f"{self.FILE}; outside: test/a_test.sh", self.log("repro-red"))
+
+    def test_off_the_test_command_runs_them(self):
+        cfg = self.with_output("pw-m2-red.txt")
+        self.put_files({self.FILE: REGRESSION})
+        r = self.run_s3("repro-red", [self.FILE], config=cfg)
+        self.assertEqual(r.run["evidence"]["targeted"]["command"], f"echo the test runner {self.FILE}; exit 0")
+        self.assertFailed(r, CF.REPRO_NOT_RED)
+
+
+class HumanEvidenceWayA(Base):
+    """1.3.0 E2 (features.human-evidence → run_step human_check): reproduce files all inside an outside check's
+    `collects` run nowhere here — the outside check's single-file command is evidence.targeted (outside_check), the
+    command of the files that exist on the base is evidence.human, the outcome the human-evidence stop; files of both
+    sides and a command that cannot run them alone are evidence-not-collected; without human_check, as before."""
+
+    FILE = "test/e2e/header_large_font_test.sh"
+    CHECK = {"name": "e2e", "what": "browser e2e", "cmd": "pnpm test:e2e", "files_cmd": "tools/pw {files}",
+             "collects": ["test/e2e/**"]}
+
+    def run_h(self, owned, check=CHECK, **kw):
+        return self.run_s3("repro-red", owned, human_check=dict(check), **kw)
+
+    def test_a_new_file_stops_for_a_persons_run_without_running(self):
+        self.put_files({self.FILE: REGRESSION})
+        r = self.run_h([self.FILE])
+        self.assertEqual(r.outcome, {"status": "needs_human", "code": None, "detail": None, "stop": "human-evidence"})
+        self.assertIsNone(r.run["head"])
+        self.assertIsNone(r.run["exit_code"])
+        self.assertEqual(r.run["evidence"]["targeted"], {"command": f"tools/pw {self.FILE}", "files": [self.FILE],
+                                                          "source": "config", "no_tests_exit": [],
+                                                          "outside_check": "e2e"})
+        self.assertEqual(r.run["evidence"]["human"], {"check": "e2e", "base_command": None, "base_files": []})
+        log = self.log("repro-red")
+        self.assertIn("[gld engine] repro-red: human-evidence", log)
+        self.assertIn("the files are new, so the recorded base is not run", log)
+        self.assertNothingLeft()
+
+    def test_a_file_that_exists_on_the_base_gets_its_base_command(self):
+        self.repo.write(self.FILE, "true\n")
+        self.base = self.repo.commit("base file")
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.ctx.base_sha = self.base
+        self.put_files({self.FILE: REGRESSION})
+        r = self.run_h([self.FILE])
+        self.assertEqual(r.run["evidence"]["human"], {"check": "e2e", "base_command": f"tools/pw {self.FILE}",
+                                                       "base_files": [self.FILE]})
+
+    def test_files_of_both_sides_and_a_command_that_cannot_run_them(self):
+        self.put_files({self.FILE: REGRESSION, "test/a_test.sh": REGRESSION})
+        r = self.run_h([self.FILE, "test/a_test.sh"])
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
+        self.assertIn("the reproduce files belong to two runners — inside outside_checks.e2e.collects (a person's run): "
+                      f"{self.FILE}; outside: test/a_test.sh", self.log("repro-red"))
+        check = {k: v for k, v in self.CHECK.items() if k != "files_cmd"}
+        check["cmd"] = "make e2e"
+        r = self.run_h([self.FILE], check=check, attempt=2)
+        self.assertFailed(r, CF.EVIDENCE_NOT_COLLECTED)
+
+    def test_outside_the_collects_or_without_the_check_it_runs_as_before(self):
+        self.put_files({"test/a_test.sh": REGRESSION})
+        r = self.run_h(["test/a_test.sh"])
+        self.assertNotEqual(r.outcome.get("stop"), "human-evidence")
+        self.assertIsNotNone(r.run["head"])
+        self.assertNotIn("human", r.run["evidence"])
+
+
+class HumanEvidenceAfterFix(Base):
+    """1.3.0 E2: the `test` step's repro check of a person's reproduction (spec with outside_check) — the whole `test`
+    command runs here as always; the check after the fix runs nowhere and is requested (stop human-evidence,
+    run.repro_check.requested); a red `test` never asks; without outside_check, as before."""
+
+    SPEC = {"command": "tools/pw test/e2e/a_test.sh", "files": ["test/e2e/a_test.sh"], "source": "config",
+            "no_tests_exit": [], "outside_check": "e2e"}
+
+    def setUp(self):
+        super().setUp()
+        steps = copy.deepcopy(STEPS) + [{"id": "test", "run": "test", "on_fail": {"back_to": "fix", "max": 2}}]
+        self.procedure = procedure.Procedure({"format": 1, "issue": ISSUE, "revision": 1,
+                                              "origin": {"template": "bug", "version": "1", "start": "1"},
+                                              "steps": steps})
+
+    def test_green_test_requests_the_check(self):
+        seen = []
+        real = runner.run_named
+
+        def spy(inp, attempt_dir, base_env, srt_bin, timeout_s, **kw):
+            seen.append(kw.get("label"))
+            return real(inp, attempt_dir, base_env, srt_bin, timeout_s, **kw)
+        with mock.patch.object(runner, "run_named", spy):
+            r = self.run_s3("test", repro_check=dict(self.SPEC))
+        self.assertEqual(r.outcome, {"status": "needs_human", "code": None, "detail": None, "stop": "human-evidence"})
+        self.assertNotIn("repro", seen)
+        self.assertEqual(r.run["repro_check"], {"exit_code": None, "timed_out": False, "log_file": "run.log",
+                                                 "command": self.SPEC["command"], "files": self.SPEC["files"],
+                                                 "outside_check": "e2e", "requested": True})
+        self.assertIn("the check after the fix is requested (expect green)", self.log("test"))
+
+    def test_a_red_test_does_not_ask(self):
+        self.put_files({"test/b_test.sh": "exit 1\n"})
+        r = self.run_s3("test", repro_check=dict(self.SPEC))
+        self.assertNotEqual(r.outcome.get("stop"), "human-evidence")
+        self.assertNotIn("repro_check", r.run)
+
+
+class EnvFailedLines(TR.Base):
+    """1.3.0 F11: runner.ENV_FAILED_LINES on the recorded outputs, colours stripped; a run that was green, timed out or
+    is not targeted is never judged by them."""
+
+    def result(self, text, rc=1, timed_out=False):
+        path = os.path.join(self.eng, "x.log")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return runner.RunResult(rc, timed_out, path, 0.1)
+
+    def test_the_recorded_outputs(self):
+        for name, first in ENV_OUTPUTS:
+            with self.subTest(name):
+                self.assertTrue(runner._env_failed(self.result(evidence_output(name)), {}).startswith(first))
+        for name in ("pw-m2-red.txt", "pw-m2-green.txt", "pw-m2-no-tests.txt"):
+            with self.subTest(name):
+                self.assertIsNone(runner._env_failed(self.result(evidence_output(name)), {}))
+
+    def test_other_runners_lines(self):
+        for text in ("Cypress failed to start.\n", "No version of Cypress is installed in: /x\n",
+                     "No supported devices connected.\n", "No devices found.\n",
+                     "Error waiting for a debug connection: The log reader stopped unexpectedly.\n",
+                     "Error: listen EADDRINUSE: address already in use :::8080\n"):
+            with self.subTest(text=text):
+                self.assertIsNotNone(runner._env_failed(self.result(text), {}))
+        for text in ("FAILED: test/a_test.sh\n", "Expected no devices found\n", "bootstrap_check_in ok\n", ""):
+            with self.subTest(text=text):
+                self.assertIsNone(runner._env_failed(self.result(text), {}))
+
+    def test_only_a_targeted_run_that_was_not_green(self):
+        text = evidence_output("jli230-rc2-webserver-eperm.txt")
+        self.assertIsNone(runner._env_failed(self.result(text, rc=0), {}))
+        self.assertIsNone(runner._env_failed(self.result(text, timed_out=True, rc=None), {}))
+        self.assertIsNone(runner._env_failed(self.result(text), None))
+        self.assertIsNone(runner._env_failed(runner.RunResult(1, False, os.path.join(self.eng, "missing.log"), 0.1), {}))
 
 
 class TargetedCommandText(TR.Base):

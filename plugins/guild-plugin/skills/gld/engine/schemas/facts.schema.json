@@ -209,7 +209,9 @@
             "head": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/rerun"}], "description": "Stage 3 evidence runs (codes.EVIDENCE_COMMANDS): the repository's `test` command on the OVERLAY tree (review-q0 D1). null = not run (the scope failed first)."},
             "head_rerun": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/rerun"}], "description": "The second run on the same overlay tree. repro-red (review-q0 D10): after a red `test` — both must be red; a timeout is never red. safety-net-proof (VW4 O1, K8-2): after any run that was not green (red, timed out, or a red `setup`) on a clean tree — green the second time passes (head_flaky), else the first path decides. null = not run again (green, a dirty tree, or a repro timeout)."},
             "failed_files": {"type": "array", "items": {"type": "string"}, "description": "1.0.4 (word_app #1946): a red run step (lint, typecheck, …) whose output named these files this branch changed, all owned by one earlier step — the run went back to that owner instead of its on_fail target (results.run_failure_owner). Absent otherwise."},
-            "unnamed_red": {"type": "boolean", "description": "1.0.4 (K8-2): repro-red ran the whole `test` command and a red overlay run's output named none of the reproduce files — not counted as red (repro-not-red). Absent otherwise."},
+            "source": {"enum": ["engine", "human"], "description": "1.3.0 E2 (features.human-evidence): human = a person ran this attempt's commands with the engine's evidence helper outside the sandbox; the engine checked the envelope (humanevidence.verify) and judged the logs (copied as human-*.log). Absent = the engine ran it."},
+            "human": {"type": "object", "additionalProperties": false, "required": ["request", "envelope_sha256", "machine", "started_at", "finished_at"], "properties": {"request": {"type": "string"}, "envelope_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "machine": {"type": "string"}, "started_at": {"type": "string"}, "finished_at": {"type": "string"}, "runs": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["name", "started_at", "finished_at", "exit_code", "timed_out"], "properties": {"name": {"type": "string"}, "started_at": {"type": "string"}, "finished_at": {"type": "string"}, "exit_code": {"type": ["integer", "null"]}, "timed_out": {"type": "boolean"}}}, "description": "1.3.0 E2: each run of the envelope (the work log)."}, "failing_line": {"type": "string", "maxLength": 200, "description": "1.3.0 E2: a red request's first failing line naming a run file — redacted, paths as <tree> / ~ (the PR shows it)."}}, "description": "1.3.0 E2: with source human — the request, the envelope's sha256, the machine (OS and architecture), the first start and the last end."},
+            "unnamed_red": {"type": "boolean", "description": "1.0.4 (K8-2): repro-red ran the whole `test` command and a red overlay run's output named none of the reproduce files — not counted as red (repro-not-red). 1.3.0 F11: the same when it ran the reproduce files alone (evidence.targeted). Absent otherwise."},
             "flaky_issue_tests": {"type": "array", "items": {"type": "string"}, "description": "1.1.6: a repository command run red, then green on the same tree whose red log names these test files the Issue added or changed (base..HEAD) — it stays red. Empty: the branch could not be read (fail-closed)."},
             "head_flaky": {"type": "boolean", "description": "1.1.6 (F6): a repository command run that was red, then green on the same tree (rerun) — passed, listed in the PR. Evidence runs (VW4 O1): safety-net-proof was not green, then green on the same overlay tree, and passed. Shown to the done-gate leader (runs[].flaky), in the log (warning, attempt-end data.flaky) and in the PR body. Always false for repro-red; absent in facts of an older engine (= false)."},
             "evidence": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/evidence"}]},
@@ -364,7 +366,8 @@
           }
         },
         "end_tree": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/tree"}], "description": "The overlay tree after its last run, the overlay files themselves not counted (null = not run)."},
-        "targeted": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/targeted"}], "description": "1.0.4 (B4), repro-red: how only the reproduce files were run (head, head_rerun and — for the files that exist there — base_run). null = the whole `test` command ran (the log says why single files could not be run); absent = not reached or an older engine."}
+        "targeted": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/targeted"}], "description": "1.0.4 (B4), repro-red: how only the reproduce files were run (head, head_rerun and — for the files that exist there — base_run). null = the whole `test` command ran (the log says why single files could not be run); absent = not reached or an older engine."},
+        "human": {"type": "object", "additionalProperties": false, "required": ["check", "base_command", "base_files"], "properties": {"check": {"type": "string", "minLength": 1}, "base_command": {"type": ["string", "null"]}, "base_files": {"type": "array", "items": {"type": "string", "minLength": 1}}}, "description": "1.3.0 E2 (features.human-evidence), repro-red: the reproduce files are a person's run — nothing ran here; the outside check and the command of the files that exist on the recorded base (null: all new, no base run). The driver turns it into state.human_evidence. Absent = an engine run."}
       }
     },
     "targeted": {
@@ -374,7 +377,9 @@
       "properties": {
         "command": {"type": "string", "minLength": 1, "description": "The shell text run instead of the `test` command (its time limit)."},
         "files": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "The reproduce files it runs (repository-relative)."},
-        "source": {"type": "string", "pattern": "^(config|auto:[a-z+]+)$", "description": "config = commands.test.files_cmd; auto:<runner> = read from the `test` command."},
+        "source": {"type": "string", "pattern": "^(config|auto:[a-z+-]+)$", "description": "config = commands.test.files_cmd; auto:<runner> = read from the `test` command. 1.3.0 E1: with command_name e2e, commands.e2e.files_cmd / read from the `e2e` command (auto:playwright, auto:cypress, auto:flutter-integration)."},
+        "command_name": {"enum": ["e2e"], "description": "1.3.0 E1 (features.e2e-evidence): the spec runs the `e2e` command's files (commands.e2e.collects) — its time limit. Absent = the `test` command."},
+        "outside_check": {"type": "string", "minLength": 1, "description": "1.3.0 E2 (features.human-evidence): the spec is the single-file command of this outside check (outside_checks[].collects) — a person runs it with the evidence helper outside the sandbox; the engine never does. Absent = an engine run."},
         "no_tests_exit": {"type": "array", "items": {"type": "integer"}, "description": "The runner's own exit codes for \"no test ran\" — never red. 1.2.0 DC6: such a run, or one whose output says the runner found no test, is check-failed evidence-not-collected."}
       }
     },
@@ -388,7 +393,10 @@
         "log_file": {"type": "string"},
         "command": {"type": "string", "minLength": 1},
         "files": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "not_collected": {"type": "boolean", "description": "1.2.0 DC6: true = the run collected no test (the runner's \"no test ran\" exit code, or its output says it found no test) → check-failed evidence-not-collected. Absent otherwise."}
+        "not_collected": {"type": "boolean", "description": "1.2.0 DC6: true = the run collected no test (the runner's \"no test ran\" exit code, or its output says it found no test) → check-failed evidence-not-collected. Absent otherwise."},
+        "env_failed": {"type": "boolean", "description": "1.3.0 F11 (E1): true = the run was not green and its output says its environment did not start (runner.ENV_FAILED_LINES: a server that could not bind its port, a browser or a device that is not there) → check-failed evidence-env-failed. Absent otherwise."},
+        "outside_check": {"type": "string", "minLength": 1, "description": "1.3.0 E2 (features.human-evidence): the reproduce files are a person's run of this outside check — after the fix too."},
+        "requested": {"type": "boolean", "description": "1.3.0 E2: true = nothing ran here; the check after the fix is requested from a person (the human-evidence stop, expect green). The person's attempt holds its result instead (source human)."}
       }
     },
     "paths_check": {

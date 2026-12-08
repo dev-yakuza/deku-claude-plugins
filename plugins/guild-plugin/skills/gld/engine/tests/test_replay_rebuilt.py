@@ -131,7 +131,10 @@ class Records(unittest.TestCase):
                 V.STAGE_SELECT, V.WORK_NOTES,
                 V.METHODS, V.LEADER_LIMITS, V.DELTA_REVIEW,                      # 1.2.0 R8b: the input list line
                 V.CODE_MODE,                                                     # 1.2.0 R4b: the code-query section
-                V.STAGE_SELECT_PLAN}               # 1.2.0 L6: the plan-gate drop sentence (L5: and the chained claims)
+                V.STAGE_SELECT_PLAN,               # 1.2.0 L6: the plan-gate drop sentence (L5: and the chained claims)
+                V.CODE_COMMENTS,                   # 1.3.0 C1: review-design's head and facts, the done-gate paragraph
+                V.EVIDENCE_FACTS,                  # 1.3.0 E1: the plan-gate section, the author's facts
+                V.KNOWLEDGE}                       # 1.3.0 K1-10: the frame's knowledge sentence
         self.assertEqual(set(V.REBUILT), text | {V.REBUILT_CONTROL})
         self.assertEqual(set(V.NAMED) - set(V.REBUILT), {V.NONE, V.SLIM_REVIEW_DIFF},
                          "a new named variant says whether it edits the text")

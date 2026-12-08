@@ -1,0 +1,11 @@
+Issue acme/app#5
+- closed as decided (not-planned) — no pull request
+- attempts 2, cost $0.50 (roles $0.25 · leader $0.25), warnings 0
+  analyze          done         attempt 1
+  plan             done         attempt 1
+  implement        skipped      attempt —
+  test             skipped      attempt —
+  review-design    skipped      attempt —
+  done-gate        skipped      attempt —
+  pr               skipped      attempt —
+- records: <tmp>/gld/records/acme/app/5

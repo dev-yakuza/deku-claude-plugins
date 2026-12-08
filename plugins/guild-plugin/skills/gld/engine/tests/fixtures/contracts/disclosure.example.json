@@ -65,5 +65,75 @@
   "not_found": [],
   "unknown": [
     "settings"
-  ]
+  ],
+  "comments": {
+    "kind": "comments",
+    "status": "ok",
+    "format": 1,
+    "files": 1,
+    "unread_files": 0,
+    "langs": {
+      "dart": 1
+    },
+    "prod": {
+      "code": 6,
+      "doc": 4,
+      "impl": 5,
+      "trailing": 0,
+      "legal": 1,
+      "ratio": 0.6,
+      "removed_doc": 0,
+      "removed_impl": 1,
+      "tracking": {
+        "strong": 0,
+        "weak": 0
+      },
+      "commented_out": 1,
+      "suppressions": {
+        "count": 2,
+        "without_reason": 0
+      },
+      "todo": {
+        "count": 0,
+        "unlinked": 0
+      }
+    },
+    "test": {
+      "code": 0,
+      "doc": 0,
+      "impl": 0,
+      "trailing": 0,
+      "legal": 0,
+      "ratio": null,
+      "removed_doc": 0,
+      "removed_impl": 0,
+      "tracking": {
+        "strong": 0,
+        "weak": 0
+      },
+      "commented_out": 0,
+      "suppressions": {
+        "count": 0,
+        "without_reason": 0
+      },
+      "todo": {
+        "count": 0,
+        "unlinked": 0
+      }
+    },
+    "shown": {
+      "tracking_strong": [],
+      "commented_out": [
+        {
+          "path": "lib/store.dart",
+          "line": 23,
+          "rule": "code-shaped",
+          "text": "print(count);"
+        }
+      ],
+      "without_reason": [],
+      "todo_unlinked": [],
+      "tracking_weak": []
+    }
+  }
 }

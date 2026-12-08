@@ -110,7 +110,19 @@
           "properties": {"total": {"$ref": "#/$defs/usd"}, "role": {"$ref": "#/$defs/usd"}, "leader": {"$ref": "#/$defs/usd"}}
         },
         "duration_s": {"type": ["integer", "null"], "minimum": 0},
-        "incident": {"$ref": "#/$defs/code"}
+        "incident": {"$ref": "#/$defs/code"},
+        "knowledge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sessions", "given_items", "given_tokens", "omitted", "cited", "missed"],
+          "description": "1.3.0 K1 (features.knowledge in effect only — off, the line has no such key): the sessions that got in/knowledge.md, the items and estimated tokens given, the candidates left out, the given items a session then opened (its stream's Read / Grep / Glob paths ∩ the items' anchors), and `missed` — another Issue's docs/specs/<M>/ file a session read that no given item came from.",
+          "properties": {
+            "sessions": {"$ref": "#/$defs/count"}, "given_items": {"$ref": "#/$defs/count"},
+            "given_tokens": {"$ref": "#/$defs/count"}, "omitted": {"$ref": "#/$defs/count"},
+            "cited": {"$ref": "#/$defs/count"}, "missed": {"$ref": "#/$defs/count"}
+          }
+        },
+        "human_runs": {"$ref": "#/$defs/count", "description": "1.3.0 E2: the person's evidence runs the engine judged (resume --evidence) — run requests, not human answers. Absent = none."}
       }
     },
     "triage": {

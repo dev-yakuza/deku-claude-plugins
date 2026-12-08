@@ -413,12 +413,15 @@ class Z3World(ZWorld):
     def add(self, scn):
         """ZWorld.add — and a review-design result lists the checks the engine gives the step: with
         features.role-text-v2 in effect (1.2.0 K1: on by default) the switched checks of the template whose default
-        review-design has the scripted ones (instructions.switched_checks), else the scripted ones."""
+        review-design has the scripted ones (instructions.switched_checks; 1.3.0 C1: code-comments' list when it is in
+        effect, on by default too), else the scripted ones."""
         out = scn.get("structured_output") or {}
         if (scn.get("description", "").endswith(" review-design") and isinstance(out.get("checks"), list)
                 and features.enabled(self.cfg, instructions.ROLE_TEXT_V2)):
             ids = [c["id"] for c in out["checks"]]
-            on = instructions.switched_checks("review-design", ids, 3)
+            switch = (instructions.CODE_COMMENTS if features.enabled(self.cfg, instructions.CODE_COMMENTS)
+                      else instructions.ROLE_TEXT_V2)               # 1.3.0 C1: on by default, its list holds v2's
+            on = instructions.switched_checks("review-design", ids, 3, switch=switch)
             if on is not None and on != ids:
                 scn = dict(scn, structured_output=dict(out, checks=[{"id": c, "result": "pass", "note": ""}
                                                                   for c in on]))

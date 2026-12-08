@@ -1,0 +1,19 @@
+
+Running 1 test using 1 worker
+
+[1A[2K[1/1] [webkit] › e2e/launch.spec.ts:2:5 › the browser starts and renders
+[1A[2K  1) [webkit] › e2e/launch.spec.ts:2:5 › the browser starts and renders ────────────────────────────
+
+    TimeoutError: browserType.launch: Timeout 180000ms exceeded.
+    Call log:
+    [2m  - <launching> /home/Library/Caches/ms-playwright/webkit-2272/pw_run.sh --inspector-pipe --headless --no-startup-window[22m
+    [2m  - <launched> pid=34038[22m
+    [2m  - [pid=34038][err] 2026-12-08 12:09:59.286 Playwright[34045:609987398] Error received in message reply handler: Connection invalid[22m
+    [2m  - [pid=34038][err] 2026-12-08 12:09:59.286 Playwright[34045:609987548] Connection Invalid error for service com.apple.hiservices-xpcservice.[22m
+
+
+    Error Context: test-results/launch-the-browser-starts-and-renders-webkit/error-context.md
+
+
+[1A[2K  1 failed
+    [webkit] › e2e/launch.spec.ts:2:5 › the browser starts and renders ─────────────────────────────

@@ -36,6 +36,8 @@ from . import defaults
 from . import roles
 from . import schema
 from .policy import allowance, designdoc, stages
+from .policy import comments as policycomments
+from .policy import knowledge as policyknowledge
 from .policy import methods as policymethods
 from .policy import limits as limitsmod
 
@@ -163,6 +165,14 @@ V2_KINDS — is read from there (_edition), every other text is the one of befor
 changes (data/switches/role-text-v2.json) gets its switched checks at the plan (switched_template) and its v2 task
 text only with them (build_instruction); the frames' {{engine-checks}} is the generated section engine_checks_section.
 Not among `switches`: every text of before, byte for byte."""
+CODE_COMMENTS = policycomments.SWITCH
+"""1.3.0 C1: features.code-comments — data/switches/code-comments.json (review-design's `code-comments` after
+role-text-v2's checks) and the {{code-comments:…}} sentences (policy.comments)."""
+COMMENT_FACT = "code comments"
+"""1.3.0 C1: the brief fact of a session with the check `code-comments` (driver._comment_facts; the v2 review-design
+task's check text names it)."""
+TEMPLATE_SWITCHES = (CODE_COMMENTS, ROLE_TEXT_V2)
+"""1.3.0 C1: the switches with a template block, innermost first (each one's list holds the next one's)."""
 V2_DIR = "v2"
 V2_KINDS = ("tasks", "frames", "roles")
 SWITCHES_DIR = "switches"
@@ -252,14 +262,24 @@ def switched_template(raw, stage=None, switch=ROLE_TEXT_V2):
 
 
 def _task_switches(step_id, checks, switches):
-    """The switches a step's task text is read with: without ROLE_TEXT_V2 for a step whose switch block adds checks
-    the session does not have (a repository's own step kept its checks — its v2 text would ask for others)."""
-    if ROLE_TEXT_V2 not in (switches or ()):
+    """The switches a step's task text is read with: without a switch whose block for the step adds checks the
+    session does not have — ROLE_TEXT_V2 (a repository's own step kept its checks — its v2 text would ask for others);
+    1.3.0 C1: CODE_COMMENTS likewise (no `code-comments` check, no {{code-comments:review-design}} text)."""
+    if not switches:
         return switches
-    added = set(_switch_block(step_id).get("check_catalog") or ())
-    if added and not added & set(checks or ()):
-        return tuple(s for s in switches if s != ROLE_TEXT_V2)
-    return switches
+    drop = set()
+    for name in (ROLE_TEXT_V2, CODE_COMMENTS):
+        if name in switches:
+            added = set(_switch_block(step_id, name).get("check_catalog") or ())
+            if added and not added & set(checks or ()):
+                drop.add(name)
+    return tuple(s for s in switches if s not in drop) if drop else switches
+
+
+def template_switch(switches):
+    """1.3.0 C1: the switch whose block the plan gives the plugin templates (switched_template) — the innermost of
+    TEMPLATE_SWITCHES among `switches` (code-comments' checks are role-text-v2's plus its own), or None."""
+    return next((s for s in TEMPLATE_SWITCHES if s in (switches or ())), None)
 
 
 def _returning_runs(step_id, stage):
@@ -357,9 +377,12 @@ def _read_text(rel, switches=()):
     (1.2.0 A4: policy.allowance.expand — the table's sentence where the file held it by hand). `switches`: the ③ rule
     switches in effect for the session (features.enabled — the caller's; () = none, the sentences of before). 1.2.0
     W0: with ROLE_TEXT_V2 among them, its second edition when the plugin has one (_edition). 1.2.0 L5: its
-    {{stage-select:<key>}} sentences too (policy.stages.expand — on with stages.SWITCH among `switches`)."""
+    {{stage-select:<key>}} sentences too (policy.stages.expand — on with stages.SWITCH among `switches`). 1.3.0 C1:
+    its {{code-comments:<key>}} sentences too (policy.comments.expand — on with its SWITCH among `switches`; off, the
+    tokens are empty: the text of before). 1.3.0 K1: its {{knowledge:<key>}} sentences (policy.knowledge.expand — on
+    when the session got in/knowledge.md, the caller then has `knowledge` among `switches`; off, the text of before)."""
     text = allowance.expand(_read_data(_edition(rel, switches)), {"switches": tuple(switches or ())})
-    return stages.expand(text, switches)
+    return policyknowledge.expand(policycomments.expand(stages.expand(text, switches), switches), switches)
 
 
 def _load_template_file(rel):
@@ -579,9 +602,10 @@ a `## Situation: <code>` section replaces (or, for a stage-3 situation, is) that
 Below stage 3 none of it is read: the stage-2 leader texts stay byte for byte what they were."""
 
 
-def leader_frame():
-    """The fixed frame of every leader session (data/frames/leader.md)."""
-    return _with_knowledge(_read_text(LEADER_FRAME_FILE)).rstrip() + "\n"
+def leader_frame(switches=()):
+    """The fixed frame of every leader session (data/frames/leader.md). 1.3.0 K1: `switches` — (KNOWLEDGE,) when the
+    call got in/knowledge.md (its {{knowledge:call}} sentence); () = the frame of before."""
+    return _with_knowledge(_read_text(LEADER_FRAME_FILE, switches)).rstrip() + "\n"
 
 
 def _sections(text):
@@ -712,13 +736,16 @@ LAST_LEADER_CALL = ("This is the last of these calls in this review round: the c
 DISCLOSURE_REVIEW_HEADING = "**Exceptions and the engine's comparison** (`done_gate.disclosure`)"
 
 
-def disclosure_review_section():
+def disclosure_review_section(comments=False):
     """1.2.0 D4: the done-gate section of a repository that switched features.disclosure on (stage 3+) — the leader
     judges the undeclared items of `done_gate.disclosure`: rerun the developer, or a reason in `note`, or a human's
     decision as the rules already say (no new escalate reason). 1.2.0 D5: one paragraph on `complexity` — a large
     increase is simplified (rerun, `note` says where) or kept with its reason; it blocks nothing, no escalate reason.
     D5 extension (A wiring 3): one paragraph on `complexity.reach` — test-only production code is used, removed or
-    kept with its reason in `note`; single-use is a reference only. Appended to the done-gate task text."""
+    kept with its reason in `note`; single-use is a reference only. Appended to the done-gate task text. 1.3.0 C1:
+    with `comments` (features.code-comments in effect) the paragraph on `comments` last (policy.comments
+    `done-gate`): tracking metadata or commented-out code still in the diff → rerun real-defect, or the reason in
+    `note`; never a block, no escalate reason."""
     return "\n".join([
         DISCLOSURE_REVIEW_HEADING, "",
         "This repository has exception disclosure on. The developer declares the exceptions its change carries (a "
@@ -768,7 +795,8 @@ def disclosure_review_section():
         "use it — `rerun` the developer step (`simplify`) to use or remove it, unless the reason it stays (a public API, a "
         "framework callback) is in `note`. `single` names code used in one place: a reference, not a defect — an "
         "extracted helper is fine; look only whether a one-use abstraction makes the change harder to read. It blocks "
-        "nothing and adds no reason to `escalate`."])
+        "nothing and adds no reason to `escalate`."]
+        + (["", policycomments.text(policycomments.DONE_GATE, True)] if comments else []))
 
 
 TEST_CHANGE_TEMPLATE_NOTE = (
@@ -806,7 +834,30 @@ def test_change_review_section():
         "reaches you: the gate still refuses it."])
 
 
-def build_leader_instruction(situation, fields, stage=None, disclosure=False, test_change=False, switches=()):
+EVIDENCE_HEADING = "### Where evidence runs (`evidence`)"
+
+
+def evidence_section():
+    """1.3.0 E1: the plan gate's generated section with features.evidence-facts on — read `plan_gate.evidence` before
+    naming a reproduction's runner or place (jli #230 rc.2: a plan for Playwright under e2e/, which no evidence run here
+    collects). Facts only: the answers are those of before. leader.evidence_section is this function."""
+    return "\n".join([
+        EVIDENCE_HEADING, "",
+        "Read `plan_gate.evidence` before you name a reproduction runner or location in `note`: `line` says it in one "
+        "sentence. `test` is the command the evidence runs (repro-red, safety-net-proof) use and the runner of each "
+        "place it runs (`runners`; the runners' include / exclude settings are not read), `e2e.state` whether the "
+        "`e2e` command runs on this machine (`runnable`, `not-checked-locally` with the repository's note, `absent`). "
+        "A reproduction no evidence run here collects ends `evidence-not-collected`, one whose browser or server "
+        "cannot start here `evidence-env-failed` — both after the test-cases, diagnose and reproduce sessions were "
+        "paid for. When the bug can be shown only where no evidence run reaches, say so in `note` and `escalate` for "
+        "human evidence, or direct the reproduction to a runner and place `evidence` names."])
+
+
+EVIDENCE_HERE_FACT = "where evidence runs"
+"""1.3.0 E1: the brief fact of features.evidence-facts — runner.evidence_facts' line (driver.EVIDENCE_HERE_FACT)."""
+
+def build_leader_instruction(situation, fields, stage=None, disclosure=False, test_change=False, switches=(),
+                             comments=False):
     """Fixed leader frame + the situation's task text + this call's specifics. The `-p` text
     recorded in the call's brief.json (session A, leader.py, calls this). `stage` (default
     `defaults.ENGINE_STAGE`): the engine stage of the call (leader_task_text).
@@ -821,13 +872,14 @@ def build_leader_instruction(situation, fields, stage=None, disclosure=False, te
     byte for byte. `test_change` (1.2.0 A3, with `disclosure`: features.allow-test-change in effect):
     test_change_review_section after it. `switches` (1.2.0 A4, any situation): the ③ rule switches in effect — the
     task text's allowance sentences as policy.allowance.explain gives them then; () = the text of before. 1.2.0 B2:
-    with `disclosure` and allow-config-change among them, CONFIG_CHANGE_REVIEW_SECTION last."""
+    with `disclosure` and allow-config-change among them, CONFIG_CHANGE_REVIEW_SECTION last. 1.3.0 C1: `comments`
+    (with `disclosure`: features.code-comments in effect) — the disclosure section ends with its comments paragraph."""
     f = fields or {}
     task = leader_task_text(situation, stage, switches).rstrip()
     if disclosure:
         if _stage(stage) < 3:
             raise ValueError("the disclosure is read from stage 3")
-        task += "\n\n" + disclosure_review_section()
+        task += "\n\n" + disclosure_review_section(comments)
         if test_change:
             task += "\n\n" + test_change_review_section()
         config = allowance.explain(CONFIG_CHANGE_REVIEW_SECTION, {"switches": tuple(switches or ())})
@@ -835,7 +887,9 @@ def build_leader_instruction(situation, fields, stage=None, disclosure=False, te
             task += "\n\n" + config
     elif test_change:
         raise ValueError("the test-change paragraph goes with the disclosure section")
-    out = [leader_frame().rstrip(), f"## Task — situation `{situation}`\n\n{task}"]
+    elif comments:
+        raise ValueError("the comments paragraph goes with the disclosure section")
+    out = [leader_frame(_knowledge_switch(f.get("in_files"))).rstrip(), f"## Task — situation `{situation}`\n\n{task}"]
     attempt = f.get("attempt")
     head = ["## This call", "",
             f"Issue #{f.get('issue')} · situation `{situation}` · step `{f.get('step')}`"
@@ -980,12 +1034,25 @@ IN_FILE_NOTES = {
                                      "paths, open Issues mentioning its code tokens — check a sibling or overlap "
                                      "question here before you leave it \"to be confirmed\".",
     # 1.2.0 R5 (features.work-notes): a pointer, never pasted — the session reads it when it needs it
+    # 1.3.0 K1 (features.knowledge): writing roles and the leader's plan gate / stopped situations
+    codes.InFile.KNOWLEDGE.value: "what this repository's earlier Issues decided and found, and its curated knowledge, "
+                                  "matched by the engine for this step within a token budget (the titles it left "
+                                  "out at the end) — open a file it names before you rely on an entry.",
     codes.InFile.NOTES.value: "facts earlier sessions of this Issue wrote down, each with the `path:line` the engine "
                               "checked and whether that file is the same now — where to look first; read the lines "
                               "before you rely on one.",
 }
 """One line after an engine-made input file's name in the instruction (the files a step gets by role, which its
 task text may not name)."""
+
+
+KNOWLEDGE = policyknowledge.SWITCH
+
+
+def _knowledge_switch(in_files):
+    """1.3.0 K1: (KNOWLEDGE,) when the session's in/ files hold knowledge.md (the engine wrote it: features.knowledge in
+    effect and something to give) — the frame's {{knowledge:…}} sentence then says so; () otherwise."""
+    return (KNOWLEDGE,) if codes.InFile.KNOWLEDGE.value in (in_files or ()) else ()
 
 
 CODE_MODE = "code-mode"
@@ -1265,6 +1332,12 @@ def instruction_head(step_id, role, role_class, checks, outputs, stage=None, swi
     return "\n\n".join(out)
 
 
+def facts_section(facts):
+    """The "Facts the engine collected" section of a role instruction: one line per brief fact, by key (1.3.0 C1:
+    one function, so the replay variant code-comments writes what the engine writes)."""
+    return "\n".join(["### Facts the engine collected", ""] + [f"- {k}: {_fact_value(facts[k])}" for k in sorted(facts)])
+
+
 def required_checks_section(checks, rule_checks=(), allowances=False):
     """The "Required checks" section of a review instruction: each check id with its catalog summary (check_meta) and
     the rules of its own (rule-added: not n/a; with the Issue's test-change `allowances` the line of ALLOWANCE_CHECKS;
@@ -1319,6 +1392,7 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     if ROLE_TEXT_V2 in (switches or ()) and stage < 3:
         raise ValueError("the role-text-v2 texts are read from stage 3 (the switch needs features.disclosure)")
     f = brief_fields or {}
+    switches = tuple(switches or ()) + _knowledge_switch(f.get("in_files"))       # 1.3.0 K1 — no file: as before
     step_id = _get(step, "id") or f.get("step")
     kind = _get(step, "kind")
     if kind is not None and str(kind) != codes.StepKind.ROLE.value:
@@ -1405,9 +1479,7 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
 
     facts = f.get("facts") or {}
     if facts:
-        lines = ["### Facts the engine collected", ""]
-        lines += [f"- {k}: {_fact_value(facts[k])}" for k in sorted(facts)]
-        out.append("\n".join(lines))
+        out.append(facts_section(facts))
 
     returned = f.get("returned")
     if returned:

@@ -1,0 +1,12 @@
+Issue acme/app#3
+- stopped: needs_leader — on-fail-exceeded at review-design
+- waiting for the leader: resume WITHOUT an answer calls the leader again (exit 11)
+- attempts 6, cost $2.00 (roles $2.00 · leader $0.00), warnings 0
+  analyze          done         attempt 1
+  plan             done         attempt 1
+  implement        done         attempt 1
+  test             done         attempt 1
+  review-design    needs_leader attempt 2
+  done-gate        pending      attempt —
+  pr               pending      attempt —
+- records: <tmp>/gld/records/acme/app/3

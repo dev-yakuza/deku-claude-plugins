@@ -704,5 +704,67 @@ class Disagreements(unittest.TestCase):
         self.assertEqual(J.level(J.RISK, {"stage": 4, "analysis": an, "irreversible": irr}), 2)
 
 
+class TestFilesNotIrreversible(unittest.TestCase):
+    """1.3.0 C2 (jli #278): test_file_exempt — a test file an irreversible path rule covers, by category, glob shape
+    and switch; the table row's categories are read, not hard-coded."""
+
+    SW = (J.TEST_FILES_NOT_IRREVERSIBLE,)
+    GAS = "infra/gas/src/template-manifest-parity.test.ts"
+
+    @staticmethod
+    def rule(category, *globs_, **kw):
+        return dict({"kind": "irreversible", "category": category, "globs": list(globs_)}, **kw)
+
+    def test_jli_278(self):
+        r = self.rule("human-executed", "infra/gas/src/**", "infra/gas/appsscript.json", "package.json")
+        self.assertTrue(J.test_file_exempt(r, self.GAS, True, self.SW))
+
+    def test_by_category(self):
+        for category, want in (("human-executed", True), ("hard-to-revert", True), ("external-side-effect", False)):
+            with self.subTest(category=category):
+                self.assertEqual(J.test_file_exempt(self.rule(category, "infra/**"), self.GAS, True, self.SW), want)
+
+    def test_off_or_not_a_test(self):
+        r = self.rule("human-executed", "infra/gas/src/**")
+        self.assertFalse(J.test_file_exempt(r, self.GAS, True, ()))
+        self.assertFalse(J.test_file_exempt(r, self.GAS, True, ("risk-to-leader",)))
+        self.assertFalse(J.test_file_exempt(r, "infra/gas/src/handler.ts", False, self.SW))
+
+    def test_a_rule_that_names_the_test_wins(self):
+        for g in (self.GAS, "infra/gas/src/*.test.ts", "db/migrations/tests/**", "**/__tests__/**"):
+            path = {"db/migrations/tests/**": "db/migrations/tests/m_test.sql",
+                    "**/__tests__/**": "infra/gas/src/__tests__/a.ts"}.get(g, self.GAS)
+            with self.subTest(glob=g):
+                r = self.rule("human-executed", "infra/gas/src/**", g)
+                self.assertFalse(J.test_file_exempt(r, path, True, self.SW))
+
+    def test_a_test_named_glob_that_does_not_match_does_not_count(self):
+        r = self.rule("human-executed", "infra/gas/src/**", "db/tests/**")
+        self.assertTrue(J.test_file_exempt(r, self.GAS, True, self.SW))
+
+    def test_not_an_irreversible_rule(self):
+        self.assertFalse(J.test_file_exempt({"kind": "risk", "area": "security", "globs": ["infra/**"]}, self.GAS, True,
+                                            self.SW))
+
+    def test_is_test_may_be_a_function_called_last(self):
+        asked = []
+
+        def is_test(p):
+            asked.append(p)
+            return True
+
+        self.assertTrue(J.test_file_exempt(self.rule("human-executed", "infra/**"), self.GAS, is_test, self.SW))
+        self.assertFalse(J.test_file_exempt(self.rule("external-side-effect", "infra/**"), self.GAS, is_test, self.SW))
+        self.assertFalse(J.test_file_exempt(self.rule("human-executed", "infra/**"), self.GAS, is_test, ()))
+        self.assertEqual(asked, [self.GAS])
+
+    def test_table_is_read(self):
+        t = copy.deepcopy(J.table())
+        t["switched"][J.TEST_FILES_NOT_IRREVERSIBLE]["categories"] = ["hard-to-revert"]
+        with mock.patch.object(J, "_TABLE", [t]):
+            self.assertFalse(J.test_file_exempt(self.rule("human-executed", "infra/**"), self.GAS, True, self.SW))
+            self.assertTrue(J.test_file_exempt(self.rule("hard-to-revert", "infra/**"), self.GAS, True, self.SW))
+
+
 if __name__ == "__main__":
     unittest.main()

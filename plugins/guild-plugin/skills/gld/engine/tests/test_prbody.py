@@ -149,6 +149,17 @@ class Body(unittest.TestCase):
         self.assertEqual(pos, sorted(pos))
         self.assertTrue(b.startswith("**인수 기준 (AC)**"), "the AC list comes first (I1, §7.2-6)")
 
+    def test_a_test_file_under_an_irreversible_rule_is_not_listed(self):
+        """1.3.0 C2 (jli #278), stage 1/2: features.test-files-not-irreversible (on by default) leaves a test file a
+        hard-to-revert / human-executed rule covers out of the 「머지 뒤 되돌리기 어려운 변경」 lines; off, as before."""
+        rule = {"kind": "irreversible", "category": "human-executed", "globs": ["**/*.dart"]}
+        cfg = dict(CONFIG, path_rules=CONFIG["path_rules"] + [rule])
+        line = "머지 뒤 되돌리기 어려운 변경 (human-executed, notify): `test/settings_test.dart`"
+        on = self.body(config=cfg)
+        self.assertNotIn(line, on)
+        self.assertIn("머지 뒤 되돌리기 어려운 변경 (hard-to-revert, notify): `db/migrations/007_quiz.sql`", on)
+        self.assertIn(line, self.body(config=dict(cfg, features={"test-files-not-irreversible": False})))
+
     def test_engine_text_has_no_hash_headings_and_no_closing_line(self):
         b = self.body()
         self.assertFalse([ln for ln in b.splitlines() if ln.lstrip().startswith("#")])

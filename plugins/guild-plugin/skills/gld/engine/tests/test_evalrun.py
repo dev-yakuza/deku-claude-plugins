@@ -150,6 +150,51 @@ class EndToEnd(unittest.TestCase):
                                                     "state.json")))
 
 
+class EndToEndHidden(EndToEnd):
+    """1.3.0 V5: the same real engine run, the case with hidden tests — after the engine ended they are written over
+    the branch head and run through the real srt; the result carries `hidden`."""
+
+    def setUp(self):
+        super().setUp()
+        repo = self.w.repo
+        base = repo.head()
+        repo.git("checkout", "-q", "-b", "merged-pr")
+        repo.write("src/app.py", "x = 2\n")
+        repo.write("tests/app_test.sh", "grep -q 'x = 2' src/app.py\n")
+        repo.write("tests/other_test.sh", "grep -q 'y = 3' src/app.py\n")
+        merged = repo.commit("feat: quiz type (#7)")
+        repo.git("checkout", "-q", "main")
+        blob = lambda p: repo.git("rev-parse", f"{merged}:{p}")
+        case, snap = make_case(base)
+        case["hidden"] = {"merged_sha": merged, "pr": 7, "cmd": "for f in {files}; do sh $f || exit 1; done", "cwd": None,
+                          "support": [], "files": [{"path": "tests/app_test.sh", "blob": blob("tests/app_test.sh"),
+                                                    "kind": "behavior"},
+                                                   {"path": "tests/other_test.sh", "blob": blob("tests/other_test.sh"),
+                                                    "kind": "api"}],
+                          "verified": {"at": "x", "base_fail": True, "merge_pass": 3, "merge_runs": 3, "flaky": False,
+                                       "engine": "x"}}
+        shutil.rmtree(self.cases)
+        write_cases(self.cases, (case, snap))
+
+    def test_one_case_end_to_end_then_scored(self):
+        env = self.w.environ
+        rc, out = run_cli(["evalset", "run", "--cases", self.cases, "--checkout", f"acme/app={self.w.repo.path}",
+                           "--max-total-usd", "10", "--yes", "--run-id", "e2e", "--engine-stage", "1",
+                           "--poll", "0.2"], env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("[1] app-42: hidden tests ran, solved True", out)
+        run_dir = os.path.join(self.w.engine_home, "evalset", "runs", "e2e")
+        with open(os.path.join(run_dir, "results", "app-42.json"), encoding="utf-8") as f:
+            res = evalset.check_result(json.load(f), "result")
+        h = res["hidden"]
+        self.assertEqual((h["status"], h["solved"], h["verified"]), ("ran", True, True))
+        self.assertEqual((h["behavior"]["exit_code"], h["api"]["exit_code"]), (0, 1))
+        self.assertEqual(h["overlaid_branch_file"], [])
+        self.assertTrue(os.path.isfile(os.path.join(run_dir, h["behavior"]["log"])), h["behavior"]["log"])
+        self.assertTrue(h["behavior"]["log"].startswith("cases/1-app-42/hidden/"))
+        self.assertFalse(os.path.lexists(os.path.join(self.w.engine_home, "tmp", "evalset", "e2e")))
+
+
 STUB_ENGINE = r'''
 import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -160,6 +205,8 @@ with open(os.path.join(here, "calls.jsonl"), "a") as f:
                         "env_dart": open(os.path.join(co, "lib/env/env.dart")).read()
                         if co and os.path.isfile(os.path.join(co, "lib/env/env.dart")) else None,
                         "GH_CONFIG_DIR": os.environ.get("GH_CONFIG_DIR"),
+                        "config": open(os.path.join(co, ".claude/guild/config.json")).read()
+                        if co and os.path.isfile(os.path.join(co, ".claude/guild/config.json")) else None,
                         "tokens": sorted(k for k in os.environ if k.startswith(("GH_", "GITHUB_")))}) + "\n")
 mode = open(os.path.join(here, "mode")).read().strip()
 repo, issue = args[args.index("--repo") + 1], args[args.index("--issue") + 1]
@@ -174,6 +221,31 @@ def state(stop=None, cost=1.0):
 def log(line):
     with open(os.path.join(d, "log.jsonl"), "a") as f:
         f.write(json.dumps(line) + "\n")
+if mode == "peek":                     # 1.3.0 V10: may this engine read the cases folder?
+    cases = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(here)))), "cases")
+    try:
+        os.listdir(cases)
+        got = "read"
+    except PermissionError:
+        got = "PermissionError"
+    open(os.path.join(here, "peek.txt"), "w").write(got)
+if mode == "commit":                   # 1.3.0 V5: a branch head in the clone, src/app.py and a test file changed
+    import subprocess
+    run = lambda *a: subprocess.run(["git", *a], cwd=co, check=True, capture_output=True, text=True).stdout.strip()
+    run("checkout", "-q", "-b", "gld/" + issue)
+    with open(os.path.join(co, "src", "app.py"), "w") as f:
+        f.write("x = 2\n")
+    os.makedirs(os.path.join(co, "tests"), exist_ok=True)
+    with open(os.path.join(co, "tests", "app_test.sh"), "w") as f:
+        f.write("true\n")
+    run("add", "-A")
+    run("commit", "-q", "-m", "feat")
+    state()
+    st = json.load(open(os.path.join(d, "state.json")))
+    st["last_head"] = run("rev-parse", "HEAD")
+    st["base_sha"] = run("rev-parse", "HEAD~1")
+    json.dump(st, open(os.path.join(d, "state.json"), "w"))
+    sys.exit(0)
 if mode == "quota":
     state(cost=0.5)
     log({"event": "wait", "step": "implement", "code": "infra", "data": {"wait_s": 3600, "reset_at": 1764900000}})
@@ -557,6 +629,190 @@ class WithAStubEngine(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.result("other-7")["status"], "ran")
 
+    def hidden_case(self, kinds=("behavior",), cid="app-42", number=42):
+        repo = self.repo
+        base = repo.head()
+        repo.git("checkout", "-q", "-b", f"merged-{number}")
+        repo.write("src/app.py", "x = 2\n")
+        repo.write("tests/app_test.sh", "grep -q 'x = 2' src/app.py\n")
+        repo.write("tests/fixtures/f.txt", "f\n")
+        merged = repo.commit("feat (#5)")
+        repo.git("checkout", "-q", "main")
+        case, snap = make_case(base, cid=cid, number=number)
+        case["hidden"] = {"merged_sha": merged, "pr": 5, "cmd": "for f in {files}; do sh $f || exit 1; done",
+                          "cwd": None, "support": ["tests/fixtures/f.txt"], "verified": None,
+                          "files": [{"path": "tests/app_test.sh", "blob": repo.git("rev-parse", f"{merged}:tests/app_test.sh"),
+                                     "kind": k} for k in kinds]}
+        return case, snap
+
+    def runner(self, cases, **kw):
+        from gxengine import evalhidden
+        return evalrun.Runner(self.env, self.cases, cases, 50, engine_dir=self.eng, run_id="r1", poll_s=0.1,
+                              checkouts={"acme/app": self.repo.path}, hidden_run=lambda w, c: evalhidden.ShellRun(
+                                  self.env, log_dir=w), **kw)
+
+    def test_hidden_tests_run_over_the_branch_head(self):
+        """1.3.0 V5: the stub engine commits src/app.py and its own tests/app_test.sh on gld/42; the hidden test is
+        written over it (overlaid_branch_file) and passes; not F2P-verified, so `verified` false."""
+        write_cases(self.cases, self.hidden_case())
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("commit")
+        facts = repo_facts(self.repo.path, self.repo.env)
+        self.runner(list(evalset.load_cases(self.cases).values())).run()
+        h = self.result("app-42")["hidden"]
+        self.assertEqual((h["status"], h["solved"], h["verified"], h["overlaid_branch_file"]),
+                         ("ran", True, False, ["tests/app_test.sh"]))
+        self.assertEqual(h["behavior"]["files"], ["tests/app_test.sh"])
+        self.assertIsNone(h["api"])
+        self.assertEqual(repo_facts(self.repo.path, self.repo.env), facts, "the user's checkout is only read")
+
+    def test_merge_ready_after_the_run_and_fit(self):
+        """1.3.0 V6: the base's settings name lint and typecheck, the run had no such step — both run once after it
+        (setup first) on the branch head: lint green, typecheck red → checks_ok false; fit against the merged PR."""
+        self.repo.write(".claude/guild/config.json", json.dumps({"format": 1, "commands": {
+            "setup": {"cmd": "true"}, "lint": {"cmd": "true"}, "typecheck": {"cmd": "grep -q 'x = 1' src/app.py"},
+            "test": {"cmd": "true"}}}))
+        self.repo.commit("settings")
+        write_cases(self.cases, self.hidden_case())
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("commit")
+        self.runner(list(evalset.load_cases(self.cases).values())).run()
+        r = self.result("app-42")
+        self.assertEqual(r["merge_ready"]["checks"], {"lint": {"exit_code": 0, "from": "after-run"},
+                                                      "typecheck": {"exit_code": 1, "from": "after-run"}})
+        self.assertIs(r["merge_ready"]["checks_ok"], False)
+        f = r["fit"]
+        self.assertEqual((f["new_files"], f["tests_removed"], f["outside"], f["added_ratio"]), (1, [], [], 1.0))
+        self.assertEqual((f["run"]["prod_added"], f["merged"]["prod_added"]), (1, 1))
+        self.assertEqual(f["comments"], {"tracking": 0, "commented_out": 0})
+        self.assertEqual(r["hidden"]["solved"], True)
+
+    def test_merge_ready_from_the_records(self):
+        sess = lambda step, kind, result, fx=None: ("t", f"runs/{step}/1", "/x", fx or {},
+                                                    {"step": step, "result_kind": kind}, result)
+        rejected = {"outcome": {"status": "failed", "code": "output-format"}}
+        got = evalrun.merge_ready_of(
+            [{"step": "lint", "exit_code": 0}, {"step": "test", "exit_code": 1}, {"step": "lint", "exit_code": 2}],
+            [sess("review-design", "review", {"verdict": "block"}), sess("review-design", "review", {"verdict": "pass"}),
+             sess("qa", "review", {"verdict": "block"}, rejected), sess("implement", "work", {"verdict": "x"})],
+            {"answer": "approve", "ac_verdicts": []})
+        self.assertEqual(got, {"checks": {"lint": {"exit_code": 2, "from": "run-step"}}, "checks_ok": False,
+                               "review_pass": True, "reviews": {"review-design": "pass"}, "done_gate_approve": True})
+
+    def test_config_patch_is_one_commit_in_the_clone_only(self):
+        """1.3.0 V7: --config-patch merges a JSON object into the base's settings as one commit in the clone's origin
+        — the engine starts from it, the changed paths do not hold it, the user's checkout gets no ref or object."""
+        self.repo.write(".claude/guild/config.json", json.dumps({"format": 1, "commands": {"test": {"cmd": "true"}},
+                                                                 "features": {"dashboard": False}}))
+        self.repo.commit("settings")
+        write_cases(self.cases, make_case(self.repo.head()))
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("commit")
+        patch = os.path.join(self.tmp, "patch.json")
+        with open(patch, "w", encoding="utf-8") as f:
+            json.dump({"features": {"dashboard": True, "code-mode": True}}, f)
+        facts = repo_facts(self.repo.path, self.repo.env)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--config-patch", patch), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("config patch", out)
+        cfg = json.loads(stub_calls(self.eng)[0]["config"])
+        self.assertEqual(cfg["features"], {"dashboard": True, "code-mode": True})
+        self.assertEqual(cfg["commands"], {"test": {"cmd": "true"}})
+        r = self.result("app-42")
+        import hashlib
+        with open(patch, "rb") as f:
+            self.assertEqual(r["config_patch"]["sha256"], hashlib.sha256(f.read()).hexdigest())
+        self.assertNotIn(".claude/guild/config.json", r["changed_paths"])
+        self.assertIn("src/app.py", r["changed_paths"])
+        self.assertEqual(self.run_json()["config_patch"], {"sha256": r["config_patch"]["sha256"]})
+        self.assertEqual(self.run_json()["rows"][0]["config_patch"]["commit"], r["config_patch"]["commit"])
+        self.assertEqual(repo_facts(self.repo.path, self.repo.env), facts, "no ref, no object in the user's checkout")
+        # the same patch over the same base: the same commit (fixed author and date)
+        from gxengine import evalrun as E
+        tmp = os.path.join(self.tmp, "again")
+        os.makedirs(tmp)
+        got = E.prepare_repository(self.repo.path, self.repo.head(), "app", tmp, self.env,
+                                   patch=E.load_config_patch(patch)[0])
+        self.assertEqual(got[3], r["config_patch"]["commit"])
+        # a patch that breaks the settings is refused; resuming with another file is refused
+        bad = os.path.join(self.tmp, "bad.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            json.dump({"commands": None}, f)
+        os.makedirs(os.path.join(self.tmp, "x"))
+        with self.assertRaisesRegex(E.EvalRunError, "the patched settings are refused"):
+            E.prepare_repository(self.repo.path, self.repo.head(), "app", os.path.join(self.tmp, "x"), self.env,
+                                 patch=E.load_config_patch(bad)[0])
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume", "--config-patch", bad), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("not the same --config-patch", out)
+
+    def test_repeat_runs_every_case_k_times(self):
+        """1.3.0 V8: --repeat 2 runs the cases repeat by repeat (42, 43, 42, 43); the second repeat's results are
+        <id>.r2.json; run.json says repeat, the engine commit (none: the stub tree is no git tree) and no control key;
+        evalset compare reads the run."""
+        write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--repeat", "2"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("4 case(s)", out)
+        self.assertIn("repeat 2 · engine commit none · control key none", out)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.run_dir, "results"))),
+                         ["app-42.json", "app-42.r2.json", "app-43.json", "app-43.r2.json"])
+        self.assertEqual(json.load(open(os.path.join(self.run_dir, "results", "app-43.r2.json")))["repeat"], 2)
+        rep = self.run_json()
+        self.assertEqual((rep["repeat"], rep["engine_commit"], rep["control_key"]), (2, None, None))
+        self.assertEqual([(r["case"], r["repeat"], r["status"]) for r in rep["rows"]],
+                         [("app-42", 1, "ran"), ("app-43", 1, "ran"), ("app-42", 2, "ran"), ("app-43", 2, "ran")])
+        self.assertEqual(len(stub_calls(self.eng)), 4)
+        rc, out = run_cli(["evalset", "compare", "r1", "r1", "--cases", self.cases, "--json",
+                           os.path.join(self.tmp, "c.json")], self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("r1 vs r1: inconclusive", out)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--repeat", "2", "--resume"), self.env)
+        self.assertIn("0 case(s) of 2 (resume)", out)
+
+    def test_engine_commit_of_a_clean_git_tree(self):
+        from tests.helpers.gitrepo import GitRepo
+        g = GitRepo.create(os.path.join(self.tmp, "eng"), name="e", files={"engine.py": "x\n"}, with_remote=False)
+        self.assertEqual(evalrun.engine_commit(g.path, g.env), g.head())
+        g.write("engine.py", "y\n")
+        self.assertIsNone(evalrun.engine_commit(g.path, g.env), "uncommitted changes: no commit, no control key")
+
+    def test_the_cases_are_locked_while_the_engine_runs(self):
+        """1.3.0 V10: the stub engine tries to list the cases folder while it runs — refused; after the run the folder
+        is readable again and no lock marker is left."""
+        write_cases(self.cases, make_case(self.repo.head()))
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("peek")
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(self.eng, "peek.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "PermissionError")
+        self.assertEqual(sorted(evalset.load_cases(self.cases)), ["app-42"])
+        self.assertFalse(os.path.exists(self.cases + evalset.LOCK_SUFFIX))
+
+    def test_a_lock_that_does_not_hold_refuses_the_run(self):
+        write_cases(self.cases, make_case(self.repo.head()))
+        old = evalset.lock_cases
+        self.addCleanup(setattr, evalset, "lock_cases", old)
+        evalset.lock_cases = lambda folder: os.stat(folder).st_mode & 0o7777      # a file system ignoring the mode
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("stays readable while it is locked", out)
+        self.assertEqual(stub_calls(self.eng), [])
+
+    def test_no_branch_head_is_not_run_and_a_plain_case_has_no_hidden(self):
+        case, snap = self.hidden_case()
+        plain, psnap = make_case(self.repo.head(), cid="app-43", number=43)
+        write_cases(self.cases, (case, snap), (plain, psnap))
+        self.runner([evalset.load_cases(self.cases)[c] for c in ("app-42", "app-43")]).run()
+        h = self.result("app-42")["hidden"]
+        self.assertEqual((h["status"], h["reason"], h["solved"]), ("not-run", "the run left no branch head", None))
+        self.assertNotIn("hidden", self.result("app-43"))
+        # 1.3.0 V6: merge_ready beside the 1.2.0 keys (no head: no fit)
+        self.assertEqual(sorted(self.result("app-43")), sorted(_example_result_keys() + ["merge_ready"]))
+        self.assertEqual(self.result("app-43")["merge_ready"], {"checks": {}, "checks_ok": None, "review_pass": None,
+                                                                "reviews": {}, "done_gate_approve": None})
+
     def test_cases_of_a_tree_of_this_plugin_are_refused(self):
         for argv in (["evalset", "run", "--cases", os.path.join(evalset.PLUGIN_ROOT, "x")],
                      ["evalset", "run", "--cases", os.path.join(evalset.PLUGIN_ROOT, "x"), "--yes", "--max-total-usd", "1"]):
@@ -564,6 +820,12 @@ class WithAStubEngine(unittest.TestCase):
             self.assertEqual(rc, cli.EXIT_REFUSED, out)
             self.assertIn("a tree of this plugin", out)
         self.assertFalse(os.path.lexists(os.path.join(self.home, "evalset")))
+
+
+def _example_result_keys():
+    """The keys a 1.2.0 runner result has (the M10b runner's, before 1.3.0)."""
+    return ["format", "case", "engine_version", "run_id", "repeat", "status", "outcome", "stop_step", "changed_paths",
+            "runs", "done_gate", "writer_outputs", "human_answers", "cost_usd", "turns", "duration_s"]
 
 
 if __name__ == "__main__":

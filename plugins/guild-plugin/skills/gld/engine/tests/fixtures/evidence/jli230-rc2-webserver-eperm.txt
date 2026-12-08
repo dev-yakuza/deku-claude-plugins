@@ -1,0 +1,28 @@
+npm warn Unknown env config "store-dir". This will stop working in the next major version of npm.
+[1A[2K[2m[WebServer] [22mnpm warn Unknown env config "store-dir". This will stop working in the next major version of npm.
+
+[1A[2K[2m[WebServer] [22m[43m[1m WARN [22m[49m Checking for updates failed (use `--debug` to see full error)
+
+[1A[2K[2m[WebServer] [22mfile:///tree/node_modules/.pnpm/serve@14.2.6/node_modules/serve/build/main.js:246
+[2m[WebServer] [22m    throw new Error(
+[2m[WebServer] [22m    ^
+[2m[WebServer] [22m
+[2m[WebServer] [22mError: Failed to serve: Error: listen EPERM: operation not permitted 0.0.0.0:3000
+[2m[WebServer] [22m    at Server.setupListenHandle [as _listen2] (node:net:1918:21)
+[2m[WebServer] [22m    at listenInCluster (node:net:1997:12)
+[2m[WebServer] [22m    at Server.listen (node:net:2102:7)
+[2m[WebServer] [22m    at file:///tree/node_modules/.pnpm/serve@14.2.6/node_modules/serve/build/main.js:259:14
+[2m[WebServer] [22m    at new Promise (<anonymous>)
+[2m[WebServer] [22m    at startServer (file:///tree/node_modules/.pnpm/serve@14.2.6/node_modules/serve/build/main.js:257:10)
+[2m[WebServer] [22m    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+[2m[WebServer] [22m    at async file:///tree/node_modules/.pnpm/serve@14.2.6/node_modules/serve/build/main.js:549:40
+[2m[WebServer] [22m    at Server.<anonymous> (file:///tree/node_modules/[4m.pnpm[24m/serve@14.2.6/node_modules/[4mserve[24m/build/main.js:246:11)
+[2m[WebServer] [22m[90m    at Server.emit (node:events:508:28)[39m
+[2m[WebServer] [22m[90m    at emitErrorNT (node:net:1976:8)[39m
+[2m[WebServer] [22m[90m    at process.processTicksAndRejections (node:internal/process/task_queues:89:21)[39m
+[2m[WebServer] [22m
+[2m[WebServer] [22mNode.js v24.13.0
+
+Error: Process from config.webServer was not able to start. Exit code: 1
+
+[1A[2K

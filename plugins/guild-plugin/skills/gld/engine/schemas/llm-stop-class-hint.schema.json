@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-stop-class-hint",
+  "title": "1.3.0 L7: the local model's answer of the stop-class-hint task (data/llm/stop-class-hint.md) — the class is checked against the classes the input offers",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["class", "quote"],
+  "properties": {
+    "class": {"type": "string", "minLength": 1, "maxLength": 60},
+    "quote": {"type": "string", "minLength": 1, "maxLength": 400}
+  }
+}

@@ -1,0 +1,60 @@
+{
+ "schema": "gld-feed",
+ "version": 1,
+ "minor": 1,
+ "kind": "review",
+ "generated_at": "2026-12-08T12:00:00Z",
+ "engine": {
+  "plugin_version": "<version>",
+  "engine_stage": 4
+ },
+ "cursor": null,
+ "text": true,
+ "problems": [],
+ "data": {
+  "repo": "acme/app",
+  "issue": 2,
+  "title": "Payment retries charge twice",
+  "pr": null,
+  "outcome": "needs_human",
+  "cost": {
+   "total": 1.5,
+   "role": 1.0,
+   "leader": 0.5,
+   "warnings": 1,
+   "partial": false
+  },
+  "evidence": [],
+  "mutations": null,
+  "reviews": [],
+  "done_gate": null,
+  "irreversible": {
+   "detected": [
+    {
+     "category": "external-side-effect",
+     "level": "human-decision",
+     "code": "external-api-effect",
+     "path": null,
+     "step": "implement"
+    }
+   ],
+   "waiting": [
+    {
+     "category": "external-side-effect",
+     "level": "human-decision",
+     "code": "external-api-effect",
+     "path": null,
+     "step": "implement"
+    }
+   ]
+  },
+  "included_fixes": [],
+  "followups": [],
+  "tests_changed_allowed": 0,
+  "disclosure": null,
+  "security_findings": {
+   "count": 2
+  },
+  "changed_files": []
+ }
+}

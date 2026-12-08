@@ -291,6 +291,7 @@
               "not-reproduced",
               "issue-closed",
               "limit-reached",
+              "human-evidence",
               "unsupported-epic",
               "open-closing-pr",
               "done-unconfirmed",

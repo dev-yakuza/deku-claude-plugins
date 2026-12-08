@@ -11,7 +11,8 @@ Metrics (definitions: DEFINITIONS; stop classes: data/measure/stop-classes.json)
   human-questions   stop lines to=needs_human (by code, by codes.stop_cause) · answer lines who=human
   rule-stops        needs_human and needs_leader stop lines by class (the classes file; the line first, then the
                     stop's own attempt files — result.json blocked_by, facts.json run; what they cannot tell is
-                    listed as unclassified, never guessed)
+                    listed as unclassified, never guessed; 1.3.0 L7: with features.local-llm and the machine's
+                    local model on, the list shows the local model's class hint beside it — stop_hints)
   cost              state.totals cost_usd / cost_role_usd / cost_leader_usd per Issue (canary runs are outside an
                     Issue's total — summed apart from the `canary` log lines)
   reruns            leader answer rerun by situation · back-to lines · reverify lines · Σ steps[].on_fail_count ·
@@ -32,6 +33,9 @@ Metrics (definitions: DEFINITIONS; stop classes: data/measure/stop-classes.json)
 `engine.py metrics complexity --git DIR …` (1.2.0 M6) reads git repositories instead (read only, no GitHub): every PR
 commit of the first-parent line, whose it is by git alone (WHO_RULE: engine / outside / unknown / bot) and its
 complexity numbers (gxengine/complexity.py) — the baseline of engine PRs against the PRs outside the engine.
+
+1.3.0 V12: `metrics fitness --aftermath FILE …` (`engine.py metrics aftermath --json` files, one per repository) gives
+the post-merge-revert and post-merge-fix rows their current values (the engine group's reverted / fixed over its PRs).
 
 `engine.py metrics fitness` (1.2.0 M7) puts the fitness definition (schemas/fitness.schema.json: a repository's
 .claude/guild/fitness.json read from git at the base line with --git, else data/fitness.default.json) beside the
@@ -911,12 +915,13 @@ def to_markdown(rep, classes=None):
                          f"{len(m['rule-stops']['unclassified'])} | {_v(m['cost']['total']['median'])} | "
                          f"{sum(m['reruns']['leader_rerun'].values())} | {m['reruns']['back_to']} | "
                          f"{_q(m['time']['elapsed_s'], hours=True)} |")
-    lines += ["", "## 미분류 정지 목록", "", "| 저장소 | 폴더 | 시각 | to | code | step | 무엇으로 갈랐나 | 왜 미분류 |",
-              "|---|---|---|---|---|---|---|---|"]
+    hinted = any("hint" in u for r in rep["repos"].values() for u in r["groups"]["전체"]["rule-stops"]["unclassified"])
+    lines += ["", "## 미분류 정지 목록", "", "| 저장소 | 폴더 | 시각 | to | code | step | 무엇으로 갈랐나 | 왜 미분류 |"
+              + (" 추정 |" if hinted else ""), "|---|---|---|---|---|---|---|---|" + ("---|" if hinted else "")]
     for repo, r in rep["repos"].items():
         for u in r["groups"]["전체"]["rule-stops"]["unclassified"]:
             lines.append(f"| {repo} | {u['folder']} | {u['ts']} | {u['to']} | {u['code']} | {u['step']} | "
-                         f"`{u['key']}` | {u['why']} |")
+                         f"`{u['key']}` | {u['why']} |" + (f" {hint_cell(u.get('hint'), names)} |" if hinted else ""))
     lines += ["", "## digest 대조 (정본 = state.json·log.jsonl)", "",
               "| 저장소 | digest 이슈 줄 | 읽지 못한 줄 | 줄 있는 이슈 | 줄 2개 이상 | 줄 없는 이슈 | 비용 다름(마지막 줄 vs state) | "
               "사람 답 수 다름 |", "|---|---|---|---|---|---|---|---|"]
@@ -1690,6 +1695,8 @@ FITNESS_METRICS = {
     "pr-review-fix": ("PR 리뷰 수정 비율 (M5)", "--github"),
     "replay-agreement": ("재생 verdict·answer 일치 비율 (run-vs-original)", "--replay"),
     "complexity-large": ("complexity-rule 로 '크게'인 엔진 PR 비율", "--git"),
+    "post-merge-revert": ("머지 뒤 되돌려진 엔진 PR 비율 (metrics aftermath)", "--aftermath"),       # 1.3.0 V12
+    "post-merge-fix": ("머지 뒤 창 안에 후속 fix 가 연결된 엔진 PR 비율 (metrics aftermath)", "--aftermath"),
 }
 """The metrics a fitness criterion may name (schemas/fitness.schema.json `metric`): what the current value is and
 where it comes from — the records window (scan → report group 전체), `--github` (the M5 cell), `--replay` (an
@@ -1700,9 +1707,10 @@ def _ratio_value(a, b):
     return {"value": round(a / b, 4), "n": b, "raw": f"{a}/{b}"} if b else None
 
 
-def current_of(metric, m=None, replay=None, cx=None):
+def current_of(metric, m=None, replay=None, cx=None, aftermath=None):
     """{value, n, raw} of `metric` now, or None (no Issue, no source given). `m` = a report group (metrics()),
-    `replay` = a replay compare object, `cx` = (large, engine PRs) of the window."""
+    `replay` = a replay compare object, `cx` = (large, engine PRs) of the window, `aftermath` = an `engine.py metrics
+    aftermath --json` object of the repository (1.3.0 V12: its engine group's reverted / fixed over its PRs)."""
     if metric in ("human-questions", "rule-stops", "cost-per-issue", "pr-review-fix") and (not m or not m["issues"]):
         return None
     if metric == "human-questions":
@@ -1720,6 +1728,10 @@ def current_of(metric, m=None, replay=None, cx=None):
         return _ratio_value(*same) if isinstance(same, list) and len(same) == 2 else None
     if metric == "complexity-large":
         return _ratio_value(*cx) if cx else None
+    if metric in ("post-merge-revert", "post-merge-fix"):
+        g = (((aftermath or {}).get("groups") or {}).get(ENGINE)) or {}
+        n = g.get("reverted" if metric == "post-merge-revert" else "fixed")
+        return _ratio_value(n, g["prs"]) if isinstance(n, int) and isinstance(g.get("prs"), int) else None
     raise MeasureError(f"unknown fitness metric {metric!r}")
 
 
@@ -1787,18 +1799,20 @@ def _change(base, cur):
     return round((cur["value"] - base["value"]) / base["value"], 4)
 
 
-def fitness_rows(fit, groups, replay=None, cx=None):
+def fitness_rows(fit, groups, replay=None, cx=None, aftermath=None):
     """One row per criterion × repository: baseline, current, change, direction, target (UNDECIDED when null).
-    `groups` = {repo: report group 전체 of the window}; `cx` = {repo: (large, engine PRs)}."""
+    `groups` = {repo: report group 전체 of the window}; `cx` = {repo: (large, engine PRs)}; `aftermath` = {repo: a
+    metrics aftermath object} (1.3.0 V12)."""
     rows = []
     for repo, m in groups.items():
         for part, part_label in FITNESS_PARTS:
             for c in fit[part]:
                 label, needs = FITNESS_METRICS[c["metric"]]
                 given = {"--github": isinstance((m or {}).get("pr-review-fix"), dict), "--replay": replay is not None,
-                         "--git": repo in (cx or {})}.get(needs, True)
+                         "--git": repo in (cx or {}), "--aftermath": repo in (aftermath or {})}.get(needs, True)
                 base = _baseline_for(c, repo)
-                cur = current_of(c["metric"], m, replay, (cx or {}).get(repo)) if given else None
+                cur = current_of(c["metric"], m, replay, (cx or {}).get(repo), (aftermath or {}).get(repo)) \
+                    if given else None
                 rows.append({"repo": repo, "part": part, "part_label": part_label, "id": c["id"],
                              "label": c.get("label") or label, "metric": c["metric"], "direction": c["direction"],
                              "decided": c["decided"], "rule": c.get("rule"), "baseline": base,
@@ -1868,6 +1882,12 @@ def run_fitness(args, environ, out, make_gh=None):
         replay = _json(os.path.abspath(os.path.expanduser(args.replay)))
         if not isinstance(replay, dict) or REPLAY_GROUP not in (replay.get("groups") or {}):
             raise MeasureError(f"{args.replay}: not a replay compare file (engine.py replay compare --json)")
+    after = {}
+    for f in getattr(args, "aftermath", None) or ():                    # 1.3.0 V12: metrics aftermath --json files
+        got = _json(os.path.abspath(os.path.expanduser(f)))
+        if not isinstance(got, dict) or got.get("kind") != "aftermath" or not got.get("repo"):
+            raise MeasureError(f"{f}: not a `metrics aftermath --json` file of one repository (--repo given)")
+        after[got["repo"]] = got
     table = load_classes()
     scanned = scan(records, repos=args.repo, since=args.since, until=args.until, table=table)
     quality = None
@@ -1878,7 +1898,8 @@ def run_fitness(args, environ, out, make_gh=None):
         if args.git else None
     out_rep = {"format": FORMAT, "kind": "fitness", "generated_at": rep["generated_at"], "fitness_from": origin,
                "records": records, "since": args.since, "until": args.until,
-               "rows": fitness_rows(fit, {repo: r["groups"]["전체"] for repo, r in rep["repos"].items()}, replay, cx),
+               "rows": fitness_rows(fit, {repo: r["groups"]["전체"] for repo, r in rep["repos"].items()}, replay, cx,
+                                    after),
                "goals": fit["goals"]}
     md = fitness_markdown(out_rep)
     for path in (args.json, args.md):
@@ -1896,6 +1917,64 @@ def run_fitness(args, environ, out, make_gh=None):
 
 
 # --- the command -----------------------------------------------------------------------------------------------------
+
+# --- 1.3.0 L7 (C2): the local model's class hint of an unclassified stop ---------------------------------------------
+
+HINT_QUOTE_SHOWN = 80
+
+
+def stop_note(records, repo, folder, ts, code):
+    """The note of the stop line (ts, code) of an Issue folder's log.jsonl, or ''."""
+    owner, name = repo.split("/", 1)
+    lines, _ = _lines(os.path.join(records, owner, name, folder, "log.jsonl"))
+    for l in lines:
+        if l.get("event") == codes.LogEvent.STOP.value and l.get("ts") == ts and l.get("code") == code:
+            return l.get("note") if isinstance(l.get("note"), str) else ""
+    return ""
+
+
+def stop_hints(rep, records, environ, table):
+    """features.local-llm (and the machine's local model) on: each unclassified stop of a repository's whole group
+    gets `hint` — the local model's checked class and the part of the note it rests on, `fallback`, or `requested`
+    (asked for, the worker answers it later — this command never waits). The class itself stays unclassified. Off:
+    nothing is added (the report as before)."""
+    from . import incidents, llmtasks, llmwork             # the local model's work: loaded only for this
+    try:
+        home = pathsmod.engine_home(environ)
+    except ValueError:
+        return
+    if llmwork.machine(home, environ)[0] is None:
+        return
+    now = time.time()
+    switches = llmwork.repo_switches(home, environ, now)
+    classes = table.get("classes") or {}
+    rows, items = [], []
+    for repo, r in rep["repos"].items():
+        for u in r["groups"]["전체"]["rule-stops"]["unclassified"]:
+            note = incidents.redact_text(stop_note(records, repo, u["folder"], u["ts"], u["code"]), environ)[0]
+            note = llmtasks.mask_paths(note, ((os.path.join(home, "records"), "$RECORDS"), (records, "$RECORDS"),
+                                              (home, "$GLD"), ((environ or {}).get("HOME"), "~")))
+            rows.append(u)
+            items.append({"repo": repo, "issue": u["issue"],
+                          "input": llmtasks.stop_hint_input(u["code"], u["to"], u["step"], note, classes)})
+    got = llmwork.hints(home, environ, "stop-class-hint", items, lambda repo: switches.get(repo, False), now)
+    for u, h in zip(rows, got or ()):
+        if h is not None:
+            u["hint"] = h
+
+
+def hint_cell(h, classes):
+    """The 「추정」 cell: `class (label) — "quote"`, 대체(code), 요청함 (the next turn of the worker), or empty."""
+    if not h:
+        return ""
+    if h["status"] == "ok":
+        c, q = h["output"].get("class"), " ".join(str(h["output"].get("quote") or "").split())
+        q = q if len(q) <= HINT_QUOTE_SHOWN else q[: HINT_QUOTE_SHOWN - 1] + "…"
+        return f"{c} ({(classes or {}).get(c, c)}) — “{q.replace('|', '/')}”"
+    if h["status"] == "fallback":
+        return f"대체({h.get('code')})"
+    return "요청함"
+
 
 def default_records(environ=None):
     return os.path.join(pathsmod.engine_home(environ), "records")
@@ -1916,10 +1995,14 @@ def _write(path, text, records):
 def run(args, environ, out, make_gh=None):
     """engine.py metrics: exit 0, 4 refused (cli maps MeasureError / ValueError). `--github` (1.2.0 M5) reads the
     engine PRs from GitHub (read only, bounded) with `make_gh(repo)` (default github.Gh with this environment)."""
+    if getattr(args, "window_days", None) is not None:
+        raise MeasureError("--window-days belongs to `metrics aftermath`")
     if getattr(args, "what", None) == "fitness":
         return run_fitness(args, environ, out, make_gh)
     if getattr(args, "replay", None):
         raise MeasureError("--replay belongs to `metrics fitness`")
+    if getattr(args, "aftermath", None):
+        raise MeasureError("--aftermath belongs to `metrics fitness`")
     if getattr(args, "what", None) == "complexity":
         if getattr(args, "github", False):
             raise MeasureError("--github belongs to `metrics` (the records), not `metrics complexity`")
@@ -1933,6 +2016,7 @@ def run(args, environ, out, make_gh=None):
     if getattr(args, "github", False):
         quality = quality_scan(scanned, make_gh or (lambda repo: github.Gh(repo, env=environ)))
     rep = report(scanned, records=records, since=args.since, until=args.until, quality=quality)
+    stop_hints(rep, records, environ, table)
     md = to_markdown(rep, table)
     if args.json:
         _write(args.json, json.dumps(rep, ensure_ascii=False, indent=1) + "\n", records)

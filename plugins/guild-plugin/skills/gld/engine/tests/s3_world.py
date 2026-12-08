@@ -403,10 +403,11 @@ class FakeRunner(W.FakeRunner):
 
     def run_step(self, ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugin_root, *, issue, attempt,
                  paths, prepare_tree=None, control_check=None, stage=2, step_files=None, path_globs=None,
-                 plugin_args=(), replaced_paths=None):
+                 plugin_args=(), replaced_paths=None, e2e_evidence=False):
         n = sum(1 for c in self.s3 if c["step"] == step.id)
         self.s3.append({"step": step.id, "stage": stage, "step_files": step_files, "path_globs": path_globs,
-                        "plugin_args": list(plugin_args), "replaced_paths": replaced_paths})
+                        "plugin_args": list(plugin_args), "replaced_paths": replaced_paths,
+                        "e2e_evidence": e2e_evidence})                    # 1.3.0 E1
         sr = super().run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugin_root, issue=issue,
                               attempt=attempt, paths=paths, prepare_tree=prepare_tree, control_check=control_check)
         seq = self.runs.get(step.id)

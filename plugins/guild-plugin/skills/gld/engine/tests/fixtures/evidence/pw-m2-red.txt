@@ -1,0 +1,33 @@
+
+Running 1 test using 1 worker
+
+[1A[2K[1/1] [chromium] › e2e/red.spec.ts:2:5 › a red assertion
+[1A[2K  1) [chromium] › e2e/red.spec.ts:2:5 › a red assertion ────────────────────────────────────────────
+
+    Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoHaveText[2m([22m[32mexpected[39m[2m)[22m failed
+
+    Locator:  locator('h1')
+    Expected: [32m"bye"[39m
+    Received: [31m"hello"[39m
+    Timeout:  1000ms
+
+    Call log:
+    [2m  - Expect "toHaveText" with timeout 1000ms[22m
+    [2m  - waiting for locator('h1')[22m
+    [2m    5 × locator resolved to <h1>hello</h1>[22m
+    [2m      - unexpected value "hello"[22m
+
+
+      2 | test('a red assertion', async ({ page }) => {
+      3 |   await page.setContent('<h1>hello</h1>');
+    > 4 |   await expect(page.locator('h1')).toHaveText('bye', { timeout: 1000 });
+        |                                    ^
+      5 | });
+      6 |
+        at /tree/e2e/red.spec.ts:4:36
+
+    Error Context: test-results/red-a-red-assertion-chromium/error-context.md
+
+
+[1A[2K  1 failed
+    [chromium] › e2e/red.spec.ts:2:5 › a red assertion ─────────────────────────────────────────────

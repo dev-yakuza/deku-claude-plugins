@@ -235,6 +235,11 @@ One line per `<!-- guild:needs-human -->` comment — its cause line (`defect:` 
 `env:`, `_handoff.md` Section H), else its first `## ` heading, else `(원인 줄 없음)`; the **last
 line printed** is the latest pause's cause. Step 5 groups by it (measured: #555
 `defect: CI 인프라(결제) …`; #562 → the heading fallback).
+1.3.0 (`features.human-evidence`): an engine comment that starts `**Guild (gld) needs a run — human-evidence**`
+prints `(원인 줄 없음)` here — it is a **사람 실행 요청**, not a question: a person runs the engine's evidence helper
+in a terminal (its `- step:` line says expect red or green). Show it in ▎사람 대기 as `사람 실행 요청 (expect …)` with
+how long it has waited; `engine.py sprint facts` gives the same as the member's `human_run` and the summary row
+「사람 실행 요청」. Only that member waits; the others go on.
 
 **3b. Squash stacks — only when 상한 근거 is `squash-sync` or `human-override`** (`_sprint_dag.md`
 Section G), one more call. It fetches into `refs/remotes/` (and objects) only — no branch, PR or

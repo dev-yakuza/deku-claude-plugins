@@ -77,7 +77,23 @@ class SchemaFiles(unittest.TestCase):
                 # 1.2.0 R1
                 "role-profile",
                 # 1.2.0 R5
-                "work-notes"}
+                "work-notes",
+                # 1.3.0 D1 (tools/gen_feed_schemas.py)
+                "feed-v1-envelope", "feed-v1-snapshot", "feed-v1-issue", "feed-v1-review", "feed-v1-sprint",
+                # 1.3.0 L2: the local model's answers
+                "llm-issue-story", "llm-run-failure-kind",
+                # 1.3.0 L3: the machine settings, a call line, a cache entry
+                "llm-config", "llm-call", "llm-cache",
+                # 1.3.0 L7
+                "llm-stop-class-hint",
+                # 1.3.0 L8
+                "llm-review-item-kind",
+                # 1.3.0 L9
+                "llm-sprint-story",
+                # 1.3.0 K1
+                "knowledge-item", "knowledge-edge", "knowledge-search-result",
+                # 1.3.0 E2
+                "human-evidence"}
 
     def test_every_schema_present_and_keyword_checked(self):
         self.assertEqual(set(S.schema_names()), self.EXPECTED)
@@ -628,7 +644,7 @@ class Stage3Tables(unittest.TestCase):
         self.assertNotIn("close-as-decided", codes.STAGE2_ALLOWED_ANSWERS["blocked"])
         self.assertEqual(set(t) - set(codes.STAGE2_ALLOWED_ANSWERS),
                          {"step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced",
-                          "issue-closed", "limit-reached"})                                     # + 1.2.0 L2
+                          "issue-closed", "limit-reached", "human-evidence"})          # + 1.2.0 L2, 1.3.0 E2
         self.assertNotIn("replan", t["done-gate"])                                            # E34
         self.assertEqual([s for s, r in t.items() if "skip" in r], ["step-removal-request"])   # E13
         self.assertEqual([s for s, r in t.items() if "approve" in r], ["done-gate"], "§6.3")
@@ -843,10 +859,10 @@ class Stage4Tables(unittest.TestCase):
         self.assertIs(codes.leader_answer_schemas(4), codes.STAGE3_LEADER_ANSWER_SCHEMAS)
         self.assertIs(codes.result_schemas(4), codes.STAGE3_RESULT_SCHEMAS)
         self.assertEqual(codes.stage_ops(4), codes.STAGE3_OPS)
-        self.assertEqual(len(codes.StopReason.values()), 37,
+        self.assertEqual(len(codes.StopReason.values()), 38,
                          "no new stop reason but readiness E4's not-reproduced, readiness T1's three, 1.0.4's "
-                         "issue-closed (D4), 1.1.0 E4's four epic stops and 1.2.0 L2's limit-reached; init-mismatch "
-                         "removed (FC decision D)")
+                         "issue-closed (D4), 1.1.0 E4's four epic stops, 1.2.0 L2's limit-reached and 1.3.0 E2's "
+                         "human-evidence; init-mismatch removed (FC decision D)")
         self.assertNotIn("init-mismatch", codes.StopReason.values())
         t1 = ("unsupported-epic", "open-closing-pr", "done-unconfirmed")
         for reason in t1:              # T1: start refusals of stage >= 4 — never a leader situation, never answered
@@ -1293,6 +1309,9 @@ LAYERS = {
     "render": 2, "gitops": 2, "outbound": 2, "github": 2, "canary": 2, "instructions": 2,
     "sprinttracker": 2,                                                         # stage 4 (V1)
     "codequery": 2,                                                             # 1.2.0 R4a: gldq (read-only queries)
+    "localllm": 2,                                                              # 1.3.0 L1: the local model (Ollama, loopback)
+    "knowledge": 2,                                                             # 1.3.0 K1: the knowledge store
+    "knowsearch": 1,                                                            # 1.3.0 K1: knowledge search (pure)
     # L3 step mechanics
     "statemachine": 3, "facts": 3, "session": 3, "runner": 3, "results": 3, "rules": 3, "budget": 3, "prbody": 3,
     "leader": 3,
@@ -1303,6 +1322,8 @@ LAYERS = {
     "reviewreuse": 3,                                                           # 1.1.0 cost lever 1
     "ghfacts": 3,                                                               # 1.1.11 in:github-facts.md
     "worknotes": 3,                                                             # 1.2.0 R5: work notes
+    "llmtasks": 3,                                                              # 1.3.0 L2: the local model's tasks (pure)
+    "knowingest": 3,                                                            # 1.3.0 K1: knowledge collection
     # L4 orchestration
     "lifecycle": 4, "driver": 4, "cli": 4, "canaryrun": 4,
     "sprint": 4, "basecheck": 4, "initconfig": 4,                               # stage 4 (V1)
@@ -1324,15 +1345,26 @@ LAYERS = {
     "evolverules": 4,                                                           # 1.2.0 E2: engine.py evolve rules
     "evolvepr": 4,                                                              # 1.2.0 E5: engine.py evolve worktree|commit|pr
     "stagesim": 4,                                                              # 1.2.0 L4: engine.py stages simulate
+    "feed": 4,                                                                  # 1.3.0 D1: engine.py feed (read only)
+    "dashboard": 4,                                                             # 1.3.0 D1: engine.py dashboard
+    "evalhidden": 4,                                                            # 1.3.0 V2: the hidden tests of a case
+    "evalcompare": 4,                                                           # 1.3.0 V8: engine.py evalset compare
+    "experiments": 4,                                                           # 1.3.0 V9: engine.py experiment
+    "aftermath": 4,                                                             # 1.3.0 V11: engine.py metrics aftermath
+    "llmwork": 4,                                                               # 1.3.0 L3: engine.py llm
+    "humanevidence": 4,                                                         # 1.3.0 E2: the human evidence envelope
+    "evidencehelper": 4,                                                        # 1.3.0 E2: engine.py evidence run
     "replay_variants": 3,       # 1.2.0 M2: the named variants; D4: L3 by its imports (instructions, policy.disclosure)
     "artifacts": 1,                                                             # 1.2.0 S3: the artifact registry
     "roles": 1,                                                                 # 1.2.0 R1: the role profiles
     "policy": 1,                # 1.2.0 S5: the package gxengine/policy/ (codes, defaults, globs only — PolicyLayer)
     "complexity": 1,                                                            # 1.2.0 M6: the numbers of a diff (pure)
+    "comments": 1,                                                              # 1.3.0 C1: the comments of a diff (pure)
     "contracts": 2,             # 1.2.0 D3: the step contracts the engine reads (asks catalog's positions)
     "steps": 3,                 # 1.2.0 D3: the package gxengine/steps/ — checker modules, loaded by contracts only
 }
 SAME_LAYER = {
+    ("comments", "complexity"),                                                 # 1.3.0 C1: its patch parser, kind_of
     ("defaults", "codes"), ("globs", "codes"), ("globs", "defaults"),
     ("store", "paths"),
     ("procedure", "catalog"),                                                   # stage 3 (V1)
@@ -1381,6 +1413,34 @@ SAME_LAYER = {
     ("cli", "stagesim"), ("stagesim", "measure"),                               # 1.2.0 L4: engine.py stages simulate
     ("cli", "replay"), ("replay", "canaryrun"),                                 # 1.2.0 M2: engine.py replay; the judge
                                                                                 # canary record (as triage)
+    ("cli", "feed"), ("feed", "driver"), ("feed", "lifecycle"), ("feed", "cli"),  # 1.3.0 D1: feed issue (as status;
+                                                                                # cli._base_features, imported late)
+    ("feed", "sprint"),                                                         # 1.3.0 D1: feed sprint (status_report)
+    ("cli", "dashboard"), ("dashboard", "feed"), ("dashboard", "lifecycle"),    # 1.3.0 D1: engine.py dashboard
+    ("feed", "dashboard"),                                                      # 1.3.0 D1: feed watch (its loop is there)
+    ("evalhidden", "replay"),                                                   # 1.3.0 V2: replay's git (read only)
+    ("evalset", "evalhidden"),                                                  # 1.3.0 V3: propose --from-merged
+    ("evalrun", "evalhidden"),                                                  # 1.3.0 V4: evalset hidden verify
+    ("cli", "evalcompare"), ("evalcompare", "evalset"), ("evalrun", "evalcompare"),  # 1.3.0 V8: evalset compare;
+                                                                                # the control key in run.json
+    ("cli", "experiments"), ("experiments", "evalcompare"),                     # 1.3.0 V9: engine.py experiment;
+                                                                                # the verdict names
+    ("cli", "aftermath"), ("aftermath", "measure"),                             # 1.3.0 V11: metrics aftermath; the
+                                                                                # PR line, who_of, scan, gh budget
+    ("evolvesig", "aftermath"),                                                 # 1.3.0 V13: features.evolve-aftermath
+    ("cli", "llmwork"), ("llmwork", "feed"),                                    # 1.3.0 L3: engine.py llm; its inputs are
+                                                                                # the feed's (story_source, failure_sources)
+    ("evolvesig", "llmwork"),                                                   # 1.3.0 L8: review items' llm_kind (as
+                                                                                # measure's stop hints, imported late)
+    ("measure", "llmwork"),                                                     # 1.3.0 L7: metrics' stop hints (cache,
+                                                                                # requests — imported late, never a call)
+    ("llmwork", "lifecycle"),                                                   # 1.3.0 L6: llm worker --detach
+                                                                                # (spawn_detached, engine_argv — as dashboard)
+    ("knowingest", "incidents"),                                                # 1.3.0 K1: redact_text on every item text
+    ("cli", "evidencehelper"), ("evidencehelper", "humanevidence"),             # 1.3.0 E2: engine.py evidence run; the
+                                                                                # request, key, plan and envelope
+    ("driver", "humanevidence"), ("cli", "humanevidence"),                      # 1.3.0 E2: the request at the stop;
+                                                                                # the status line's helper line
 }
 
 # 1.2.0 S1: the second table — the target layer of every module (design target-design §1.1). Report only: nothing
@@ -1397,6 +1457,9 @@ TARGET_LAYERS = {
     "acparse": "infra", "catalog": "infra", "ladder": "infra", "sprintdag": "infra", "issuerefs": "infra",  # (S1)
     "roles": "infra",                                            # 1.2.0 R1: the role profiles (read, as repoconfig)
     "codequery": "infra",                                        # 1.2.0 R4a: gldq, read-only git queries
+    "localllm": "infra",                                         # 1.3.0 L1: the local model client (as github)
+    "knowledge": "infra",                                        # 1.3.0 K1: the knowledge store (local records)
+    "knowsearch": "infra",                                       # 1.3.0 K1: knowledge search (pure)
     "epicgraph": "infra", "sprinttracker": "infra", "ghfacts": "infra", "history": "infra",                # (S1)
     # core
     "statemachine": "core", "procedure": "core", "lifecycle": "core", "budget": "core", "reviewreuse": "core",
@@ -1407,11 +1470,13 @@ TARGET_LAYERS = {
     "testchange": "policy", "rules": "policy",
     "policy": "policy",                                          # 1.2.0 S5: the package gxengine/policy/
     "complexity": "policy",                                      # 1.2.0 M6: shared by measure and (D5) disclosure
+    "comments": "policy",                                        # 1.3.0 C1: beside complexity (disclosure)
     # steps
     "runner": "steps", "leader": "steps",
     "results": "steps", "mutation": "steps", "instructions": "steps", "prbody": "steps",                   # (S1)
     "steps": "steps",                                            # 1.2.0 D3: the package gxengine/steps/
     "worknotes": "steps",                                        # 1.2.0 R5: work notes (checked, given on)
+    "knowingest": "apps",                                        # 1.3.0 K1: knowledge collection (records → items)
     # apps
     "cli": "apps", "sprint": "apps", "epic": "apps", "epicinteg": "apps", "memberrun": "apps", "triage": "apps",
     "initconfig": "apps", "initharness": "apps", "canaryrun": "apps", "rollback": "apps", "retention": "apps",
@@ -1426,6 +1491,17 @@ TARGET_LAYERS = {
     "evolverules": "apps",                                       # 1.2.0 E2: engine.py evolve rules (read only)
     "evolvepr": "apps",                                          # 1.2.0 E5: engine.py evolve worktree|commit|pr
     "stagesim": "apps",                                          # 1.2.0 L4: engine.py stages simulate (read only)
+    "feed": "apps",                                              # 1.3.0 D1: engine.py feed (read only)
+    "dashboard": "apps",                                         # 1.3.0 D1: engine.py dashboard (pages of the feed)
+    "evalhidden": "apps",                                        # 1.3.0 V2: the hidden tests of an evaluation case
+    "evalcompare": "apps",                                       # 1.3.0 V8: control against variant (the noise rule)
+    "experiments": "apps",                                       # 1.3.0 V9: the engine's experiment ledger
+    "aftermath": "apps",                                         # 1.3.0 V11: after the merge (read only)
+    "llmtasks": "apps",                                          # 1.3.0 L2: the local model's tasks (a display's)
+    "llmwork": "apps",                                           # 1.3.0 L3: engine.py llm (settings, batch, cache)
+    "humanevidence": "apps",                                     # 1.3.0 E2: request, key, envelope, verify (judges with
+                                                                 # runner's table — above steps)
+    "evidencehelper": "apps",                                    # 1.3.0 E2: engine.py evidence run (a person's terminal)
 }
 
 
@@ -1510,6 +1586,21 @@ class ModuleBoundaries(unittest.TestCase):
         for mod in ("sprint", "basecheck", "initconfig", "sprinttracker", "sprintdag"):
             deps, _ = internal_imports(os.path.join(PKG, mod + ".py"))
             self.assertFalse({"driver", "cli"} & deps, mod)
+
+    def test_an_engine_run_never_reaches_the_local_model(self):
+        """1.3.0 L3 (v130/l1-local-llm-design.md §2.3 R8): the engine's run path imports no local model module — the
+        driver, the sprint supervisor and the member engine never call, wait for or read it; the feed reads the
+        cache through llmtasks only (pure), the dashboard draws the feed."""
+        llm = {"localllm", "llmwork"}
+        for mod in ("driver", "sprint", "memberrun", "epic", "epicinteg", "lifecycle", "runner", "leader", "session",
+                    "statemachine", "results", "facts", "basecheck"):
+            deps = set().union(*(internal_imports(f)[0] for f in package_files(mod)))
+            with self.subTest(mod=mod):
+                self.assertFalse((llm | {"llmtasks"}) & deps)
+        for mod in ("feed", "dashboard"):
+            deps = set().union(*(internal_imports(f)[0] for f in package_files(mod)))
+            with self.subTest(mod=mod):
+                self.assertFalse(llm & deps)
 
     def test_standard_library_only(self):
         files = [os.path.join(PKG, "__init__.py")] + [f for mod in LAYERS for f in package_files(mod)]

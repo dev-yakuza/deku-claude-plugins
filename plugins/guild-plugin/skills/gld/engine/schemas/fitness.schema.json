@@ -42,7 +42,7 @@
         "label": {"type": "string"},
         "metric": {
           "enum": ["human-questions", "rule-stops", "cost-per-issue", "replay-agreement", "pr-review-fix",
-                   "complexity-large"]
+                   "complexity-large", "post-merge-revert", "post-merge-fix"]
         },
         "direction": {
           "description": "decrease / increase = better when it goes that way; no-increase / no-decrease = kept (not worse).",

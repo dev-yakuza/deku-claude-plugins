@@ -14,7 +14,7 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from gxengine import codes, complexity, driver, gitops, paths as pathsmod, repoconfig, schema, store
+from gxengine import codes, comments, complexity, driver, gitops, paths as pathsmod, repoconfig, schema, store
 from gxengine.policy import disclosure as D
 from tests.helpers.switches import pinned
 
@@ -1062,6 +1062,47 @@ class Complexity(unittest.TestCase):
         self.assertIs(D.is_test("test/a_test.dart"), True)
 
 
+class Comments(unittest.TestCase):
+    """1.3.0 C1: the report keeps the caller's comments.row as `comments`; the summary passes it on only when asked
+    (features.code-comments, the caller's); absent, the record and the summary of before."""
+
+    ROW = comments.row("diff --git a/lib/a.dart b/lib/a.dart\n--- a/lib/a.dart\n+++ b/lib/a.dart\n@@ -1,0 +1,2 @@\n"
+                       "+// see #12\n+// final x = f();\n")
+
+    def report(self, row=None):
+        return D.report([fc("lib/a.dart", added=["// see #12"])], ctx(), issue=42, step="implement", attempt=1,
+                        base="a" * 40, head="b" * 40, **({"comments": row} if row is not None else {}))
+
+    def test_absent_is_the_record_of_before(self):
+        r = self.report()
+        self.assertNotIn("comments", r)
+        self.assertNotIn("comments", D.summary(r, comments=True))
+
+    def test_kept_valid_and_passed_on_only_when_asked(self):
+        failed = comments.row("", rule={"format": 1})
+        self.assertEqual((self.ROW["prod"]["tracking"]["strong"], self.ROW["prod"]["commented_out"]), (1, 1))
+        for row in (self.ROW, failed):
+            with self.subTest(status=row["status"]):
+                r = self.report(row)
+                self.assertIs(r["comments"], row)
+                schema.validate(r, "disclosure")
+                self.assertEqual(D.summary(r, comments=True)["comments"], row)
+                self.assertNotIn("comments", D.summary(r))
+                self.assertEqual(D.summary(r), D.summary(self.report()), "off: the summary of before")
+        with self.assertRaises(schema.ValidationError):
+            schema.validate(self.report(dict(self.ROW, kind="complexity-increase")), "disclosure")
+        with self.assertRaises(schema.ValidationError):
+            schema.validate(self.report(dict(self.ROW, prod=dict(self.ROW["prod"], ratio=2))), "disclosure")
+
+    def test_the_schema_holds_the_module_s_row(self):
+        ok = schema.load_schema("disclosure")["$defs"]["comments"]["oneOf"][0]["properties"]
+        self.assertEqual(ok["kind"]["const"], comments.KIND)
+        self.assertEqual(ok["shown"]["required"], list(comments.SHOWN_KINDS))
+        self.assertEqual(ok["shown"]["properties"]["commented_out"]["maxItems"], comments.SHOWN_MAX)
+        self.assertEqual(ok["prod"]["required"], list(comments.measure("")["prod"]))
+        self.assertEqual(sorted(ok["langs"]["properties"]), sorted(set(comments.COMMENT_LANGS.values())))
+
+
 class Driver(unittest.TestCase):
     """driver._record_disclosure — a developer attempt's end writes disclosure.json over merge-base..end_head; any
     other step writes nothing; a failure is written as failed; nothing raises; the state is not touched."""
@@ -1213,6 +1254,30 @@ class Driver(unittest.TestCase):
             self.record()
             self.assertNotIn("complexity", self.written(), (cfg.raw.get("features"), stage))
 
+    def test_switch_on_the_comments_of_the_branch(self):
+        """1.3.0 C1: features.disclosure on — `comments` = comments.row of the same patch, whatever
+        features.code-comments says: lib/a.dart's added `// TODO: drop after #12` is one implementation comment line,
+        a linked TODO (its #12 is no tracking); the test file only lost a line. Off (or stage 2): no key."""
+        for cfg in (CFG, repoconfig.RepoConfig(dict(CFG.raw, features={"code-comments": False}))):
+            self.env.config, self.env.stage = cfg, 4
+            self.record()
+            cm = self.written()["comments"]
+            self.assertEqual((cm["status"], cm["files"], cm["prod"]["impl"], cm["prod"]["code"]), ("ok", 2, 1, 0))
+            self.assertEqual((cm["prod"]["todo"], cm["prod"]["tracking"]), ({"count": 1, "unlinked": 0},
+                                                                             {"strong": 0, "weak": 0}))
+            self.assertEqual((cm["test"]["code"], cm["test"]["impl"]), (0, 0))      # a line removed only
+        with mock.patch.object(driver.commentsmod, "measure", side_effect=RuntimeError("boom")):
+            self.record()
+        r = self.written()
+        self.assertEqual((r["status"], r["comments"]), ("ok", {"kind": "comments", "status": "failed",
+                                                                "error": "RuntimeError: boom"}))
+        self.assertTrue(schema.is_valid(r, schema.load_schema("disclosure")))
+        for cfg, stage in ((OFF, 4), (repoconfig.RepoConfig(dict(CFG.raw, features={"disclosure": False})), 4),
+                           (repoconfig.RepoConfig(dict(CFG.raw, features={"disclosure": True})), 2)):
+            self.env.config, self.env.stage = cfg, stage
+            self.record()
+            self.assertNotIn("comments", self.written(), (cfg.raw.get("features"), stage))
+
     def test_switch_on_without_a_result(self):
         self.env.config = repoconfig.RepoConfig(dict(CFG.raw, features={"disclosure": True}))
         self.record()
@@ -1270,6 +1335,48 @@ class Driver(unittest.TestCase):
         src = inspect.getsource(driver.step_once)
         self.assertLess(src.index("_record_facts(env, step_id, attempt, facts, outcome, status)"),
                         src.index("_record_disclosure(env, step, attempt, facts, report)"))
+
+
+class TestFilesExempt(unittest.TestCase):
+    """1.3.0 C2 (jli #278: the done-gate leader judged an undeclared `irreversible` item on
+    infra/gas/src/template-manifest-parity.test.ts): with Context.test_files_exempt a test file every matching
+    irreversible rule exempts has no item — no high-risk item in its place (the security rule covers it too); a code
+    file, an external-side-effect rule, a rename from a code file and a rule naming the test keep the item."""
+
+    GAS = "infra/gas/src/template-manifest-parity.test.ts"
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(FIX, "jli-config.json"), encoding="utf-8") as f:
+            raw = json.load(f)
+        raw["path_rules"] = raw["path_rules"] + [
+            {"kind": "irreversible", "category": "external-side-effect", "globs": ["deploy/**"]},
+            {"kind": "irreversible", "category": "human-executed", "globs": ["ops/run.test.ts"]}]
+        cls.cfg = repoconfig.RepoConfig(raw)
+
+    def kinds(self, changes, on=True):
+        return kinds(changes, settings=self.cfg, issue=278, test_files_exempt=on)
+
+    def test_jli_278(self):
+        change = [fc(self.GAS, "added", added=["it('reads', () => {})"])]
+        self.assertEqual(self.kinds(change), [])
+        self.assertEqual(self.kinds(change, on=False), [(D.IRREVERSIBLE, self.GAS)])
+        self.assertEqual(self.kinds(change, on=None), [(D.IRREVERSIBLE, self.GAS)])       # a Context of before
+
+    def test_what_keeps_the_item(self):
+        for path, change, src in (("infra/gas/src/handler.ts", "modified", None),
+                                  ("deploy/smoke.test.ts", "added", None),
+                                  ("ops/run.test.ts", "added", None),
+                                  ("infra/gas/src/handler.test.ts", "renamed", "infra/gas/src/handler.ts")):
+            with self.subTest(path=path):
+                self.assertEqual(self.kinds([fc(path, change, added=["x"], src=src)]), [(D.IRREVERSIBLE, path)])
+
+    def test_a_declaration_on_it_says_why_there_is_no_item(self):
+        c = ctx(settings=self.cfg, issue=278, test_files_exempt=True)
+        self.assertEqual(D.not_computed_basis(D.IRREVERSIBLE, self.GAS, False, c), {"rule": "test-file-exempt"})
+        self.assertEqual(D.not_computed_basis(D.IRREVERSIBLE, "src/x.ts", False, c), {"rule": "no-path-rule"})
+        self.assertEqual(D.not_computed_basis(D.IRREVERSIBLE, self.GAS, False, c._replace(test_files_exempt=None)),
+                         {"rule": "no-path-rule"})
 
 
 if __name__ == "__main__":

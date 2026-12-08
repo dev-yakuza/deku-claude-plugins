@@ -400,3 +400,53 @@ class Queries(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class E2eCollects(unittest.TestCase):
+    """1.3.0 E1: `commands.e2e.collects` (the e2e command's test files, globs a human writes) and `files_cmd` of the
+    `e2e` command; settings without them load and read as before."""
+
+    def raw(self, **e2e):
+        raw = example()
+        raw["commands"]["e2e"] = dict({"cmd": "pnpm --filter visa-home test:e2e"}, **e2e)
+        return raw
+
+    def test_accepted_and_read(self):
+        cfg = load(self.raw(collects=["apps/visa-home/e2e/**/*.spec.ts"], files_cmd="pnpm exec playwright test {files}"))
+        self.assertEqual(cfg.command("e2e")["collects"], ["apps/visa-home/e2e/**/*.spec.ts"])
+        self.assertNotIn("collects", load(self.raw()).command("e2e"))
+        self.assertEqual(set(load(example()).command("test")), {"cmd", "plugin", "timeout_s"})
+
+    def test_refused(self):
+        raw = self.raw()
+        raw["commands"]["test"]["collects"] = ["test/**"]
+        for bad, why in ((self.raw(collects=[]), "schema"), (self.raw(collects=[""]), "schema"),
+                         (self.raw(collects="e2e/**"), "schema"), (raw, "only the `e2e` command"),
+                         (self.raw(files_cmd="x"), "exactly once")):
+            with self.subTest(bad=bad["commands"].get("e2e"), why=why), self.assertRaises(ConfigError):
+                load(bad)
+
+
+class OutsideCheckCollects(unittest.TestCase):
+    """1.3.0 E2: `outside_checks[].collects` (the test files a person's check collects) and its `files_cmd`; settings
+    without them load and read as before."""
+
+    def raw(self, **extra):
+        raw = example()
+        raw["outside_checks"] = [dict({"name": "e2e", "what": "browser e2e",
+                                       "cmd": "pnpm build:e2e && pnpm --filter visa-home test:e2e"}, **extra)]
+        return raw
+
+    def test_accepted_and_read(self):
+        cfg = load(self.raw(collects=["apps/visa-home/e2e/**/*.spec.ts"], files_cmd="pnpm exec playwright test {files}"))
+        self.assertEqual(cfg.outside_checks()[0]["collects"], ["apps/visa-home/e2e/**/*.spec.ts"])
+        self.assertEqual(cfg.outside_checks()[0]["files_cmd"], "pnpm exec playwright test {files}")
+        self.assertEqual(set(load(self.raw()).outside_checks()[0]), {"name", "what", "cmd"})
+
+    def test_refused(self):
+        for bad, why in ((self.raw(collects=[]), "schema"), (self.raw(collects=[""]), "schema"),
+                         (self.raw(collects="e2e/**"), "schema"), (self.raw(files_cmd="run {files}"), "needs collects"),
+                         (self.raw(collects=["e2e/**"], files_cmd="run"), "exactly once"),
+                         (self.raw(collects=["e2e/**"], files_cmd=""), "schema")):
+            with self.subTest(why=why), self.assertRaises(ConfigError):
+                load(bad)

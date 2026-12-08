@@ -44,7 +44,8 @@ class DefaultFile(unittest.TestCase):
         fit = _default()
         self.assertEqual([(c["metric"], c["direction"]) for c in fit["success"]],
                          [("human-questions", "decrease"), ("rule-stops", "decrease"), ("cost-per-issue", "decrease"),
-                          ("replay-agreement", "no-decrease"), ("pr-review-fix", "no-increase")])
+                          ("replay-agreement", "no-decrease"), ("pr-review-fix", "no-increase"),
+                          ("post-merge-revert", "decrease"), ("post-merge-fix", "decrease")])     # 1.3.0 V12
         self.assertEqual([c["metric"] for c in fit["code_health"]], ["complexity-large"])
         self.assertEqual(fit["goals"], [])
 
@@ -67,7 +68,7 @@ class DefaultFile(unittest.TestCase):
         for _, c in _criteria(_default()):
             with self.subTest(c=c["id"]):
                 b = c["baseline"]
-                self.assertRegex(b["source"], r"\Adesign/guild/24-redesign/v120/baseline/[\w.-]+\.json \(")
+                self.assertRegex(b["source"], r"\Adesign/guild/24-redesign/v1[23]0/baseline/[\w.-]+\.json \(")
                 self.assertTrue(b["repos"])
                 for v in b["repos"].values():
                     self.assertIsNotNone(v["value"])
@@ -170,7 +171,9 @@ class Rows(unittest.TestCase):
         self.assertEqual(by["engine-prs-not-more-complex"]["needs"], "--git")
         self.assertEqual(by["engine-prs-not-more-complex"]["rule"], "data/measure/complexity-rule.json")
         self.assertEqual({r["target"] for r in rows}, {None})
-        self.assertEqual([r["part"] for r in rows], ["success"] * 5 + ["code_health"])
+        self.assertEqual([r["part"] for r in rows], ["success"] * 7 + ["code_health"])     # 1.3.0 V12: + post-merge
+        self.assertEqual((by["post-merge-fixes-down"]["current"], by["post-merge-fixes-down"]["needs"]),
+                         (None, "--aftermath"))
 
     def test_unknown_repository_has_no_baseline_and_zero_baseline_no_change(self):
         rows = {r["id"]: r for r in measure.fitness_rows(_default(), {REPO: _group()})}
@@ -306,6 +309,28 @@ class Cli(unittest.TestCase):
         self.assertIn("플러그인 기본 (data/fitness.default.json)", out)
         self.assertIn("| acme/app | 성공 기준 | 재생 판정 일치 (verdict·answer 같은 세션 비율) | 비감소 | "
                       "1.00 (24/24) n=24 | 0.92 (22/24) n=24 | -8% | 미정 |", out)
+
+    def test_aftermath_rows(self):
+        """1.3.0 V12: post-merge-revert / post-merge-fix read a `metrics aftermath --json` file of the repository; target
+        null (미정); without the file the row says it needs --aftermath."""
+        after = os.path.join(self.tmp.name, "after.json")
+        with open(after, "w", encoding="utf-8") as f:
+            json.dump({"kind": "aftermath", "repo": REPO, "groups": {"engine": {"prs": 8, "reverted": 1, "fixed": 2},
+                                                                      "outside": {"prs": 20, "reverted": 0, "fixed": 3}}},
+                      f)
+        rc, out = self.run_cli("fitness", "--records", RECORDS, "--repo", REPO, "--aftermath", after)
+        self.assertEqual(rc, cli.EXIT_OK, out)
+        self.assertRegex(out, r"\| acme/app \| 성공 기준 \| [^|]*되돌[^|]* \| 감소 \| [^|]* \| 0.12 \(1/8\) n=8 \| [^|]* \| 미정 \|")
+        self.assertRegex(out, r"\| acme/app \| 성공 기준 \| [^|]*후속 fix[^|]* \| 감소 \| [^|]* \| 0.25 \(2/8\) n=8 \|")
+        rc, out = self.run_cli("fitness", "--records", RECORDS, "--repo", REPO)
+        self.assertIn("없음 (--aftermath 필요)", out)
+        self.assertEqual(measure.current_of("post-merge-fix", aftermath={"groups": {"engine": {"prs": 0, "fixed": 0}}}),
+                         None)
+        bad = os.path.join(self.tmp.name, "bad-after.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            json.dump({"kind": "aftermath", "repo": None}, f)
+        self.assertEqual(self.run_cli("fitness", "--records", RECORDS, "--aftermath", bad)[0], cli.EXIT_REFUSED)
+        self.assertEqual(self.run_cli("--records", RECORDS, "--aftermath", after)[0], cli.EXIT_REFUSED)
 
     def test_refused(self):
         bad = os.path.join(self.tmp.name, "bad.json")

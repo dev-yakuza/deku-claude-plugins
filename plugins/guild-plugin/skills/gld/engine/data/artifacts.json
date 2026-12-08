@@ -494,6 +494,23 @@
       "note": "1.2.0 R5: with features.work-notes in effect, every role step of stage 3+ gets it once an earlier attempt of the Issue kept a note (notes.work) — no template or role table names it (driver._work_notes)."
     },
     {
+      "id": "knowledge.next",
+      "kind": "engine-input",
+      "where": {
+        "in": "knowledge.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "knowsearch.brief_md"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "text-sha256",
+      "note": "1.3.0 K1: with features.knowledge in effect, a writing role step of stage 3+ whose role data/policy/knowledge.json names (never a review, qa or the done gate) and the leader's plan gate / stopped situations get it when the repository has a knowledge store — no template or role table names it (driver._knowledge_text)."
+    },
+    {
       "id": "spec.analysis",
       "kind": "doc",
       "where": {
@@ -1020,7 +1037,7 @@
       },
       "read_by": {},
       "fingerprint": "file-sha256",
-      "note": "1.2.0 D1: what a developer attempt's branch changes that a role must disclose (policy.disclosure), written by the driver when the attempt ends (status failed when it could not be computed). Shadow: nothing reads it yet (D3 / D4 will)."
+      "note": "1.2.0 D1: what a developer attempt's branch changes that a role must disclose (policy.disclosure), written by the driver when the attempt ends (status failed when it could not be computed). Shadow: nothing reads it yet (D3 / D4 will). 1.3.0 C1: with features.disclosure on it also keeps `comments` (comments.row of the same change: the comment lines added and removed, tracking metadata, commented-out code) beside D5's `complexity` — recorded whatever features.code-comments says; shown to the review and the leader only with it."
     },
     {
       "id": "notes.work",

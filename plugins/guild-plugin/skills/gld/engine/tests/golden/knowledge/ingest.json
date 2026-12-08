@@ -1,0 +1,797 @@
+{
+ "11": {
+  "edges": [
+   {
+    "at": "2026-12-01T11:00:05Z",
+    "format": 1,
+    "from": "issue:30",
+    "to": "issue:11",
+    "type": "followup_of"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:e64f5678b682b28c",
+    "to": "issue:11",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:e64f5678b682b28c",
+    "to": "file:src/cache.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:e64f5678b682b28c",
+    "to": "file:src/locale.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:2ce3c81698a3cd6a",
+    "to": "issue:11",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:2ce3c81698a3cd6a",
+    "to": "file:src/cache.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:ee378ebe4daa0c34",
+    "to": "issue:11",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:ee378ebe4daa0c34",
+    "to": "file:src/cache.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:ad3b3bc86ef5fb84",
+    "to": "issue:11",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:ad3b3bc86ef5fb84",
+    "to": "file:src/cache.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:e4e016378b882f92",
+    "to": "issue:11",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:e4e016378b882f92",
+    "to": "file:src/cache.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:1fbe62557cfda7d8",
+    "to": "issue:11",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "issue:11",
+    "to": "file:src/cache.py",
+    "type": "touched"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "issue:11",
+    "to": "file:src/locale.py",
+    "type": "touched"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "pr:41",
+    "to": "issue:11",
+    "type": "pr_of"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "issue:11",
+    "to": "issue:7",
+    "type": "refers"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "issue:11",
+    "to": "issue:9",
+    "type": "refers"
+   }
+  ],
+  "info": {
+   "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+   "branch": "gld/11",
+   "ended_at": "2026-12-01T12:00:00Z",
+   "head": "1111111111111111111111111111111111111111",
+   "key": "1111111111111111111111111111111111111111@2026-12-01T12:00:00Z",
+   "pr": 41,
+   "specs": "docs/specs/11"
+  },
+  "items": [
+   {
+    "anchors": [
+     {
+      "path": "src/cache.py"
+     },
+     {
+      "path": "src/locale.py"
+     }
+    ],
+    "detail": "plan@plan-gate",
+    "format": 1,
+    "id": "k:e64f5678b682b28c",
+    "issue": 11,
+    "kind": "decision",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-01T10:00:00Z",
+     "issues": [
+      11
+     ],
+     "last": "2026-12-01T10:00:00Z"
+    },
+    "situation": "plan-gate",
+    "source": {
+     "at": "2026-12-01T10:00:00Z",
+     "ref": "11/leader-decision.md",
+     "type": "leader-answer"
+    },
+    "state": "pending",
+    "text": "feature template. The cache key must carry the locale: change src/cache.py only, keep the public API of src/locale.py. - Out of scope: the UI strings.",
+    "title": "plan @ plan-gate — feature template. The cache key must carry the locale: change src/cache.py only, keep the public API…",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "path": "src/cache.py"
+     }
+    ],
+    "detail": "approve@done-gate",
+    "format": 1,
+    "id": "k:2ce3c81698a3cd6a",
+    "issue": 11,
+    "kind": "decision",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-01T11:00:00Z",
+     "issues": [
+      11
+     ],
+     "last": "2026-12-01T11:00:00Z"
+    },
+    "situation": "done-gate",
+    "source": {
+     "at": "2026-12-01T11:00:00Z",
+     "ref": "11/leader-decision.md",
+     "type": "leader-answer"
+    },
+    "state": "pending",
+    "text": "All 3 ACs checked against the diff; src/cache.py keys by (locale, id) now.",
+    "title": "approve @ done-gate — All 3 ACs checked against the diff; src/cache.py keys by (locale, id) now.",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "lines": "40-52",
+      "path": "src/cache.py"
+     }
+    ],
+    "detail": "debt/followup#30",
+    "format": 1,
+    "id": "k:ee378ebe4daa0c34",
+    "issue": 11,
+    "kind": "discovery",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-01T12:00:00Z",
+     "issues": [
+      11
+     ],
+     "last": "2026-12-01T12:00:00Z"
+    },
+    "source": {
+     "at": "2026-12-01T12:00:00Z",
+     "ref": "11/runs/analyze/1/result.json",
+     "type": "discovery"
+    },
+    "state": "pending",
+    "text": "The eviction loop copies the whole map each time; it is out of this Issue's scope.",
+    "title": "The eviction loop copies the whole map each time; it is out of this Issue's scope.",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "lines": "44",
+      "path": "src/cache.py"
+     }
+    ],
+    "detail": "major/fixed",
+    "format": 1,
+    "id": "k:ad3b3bc86ef5fb84",
+    "issue": 11,
+    "kind": "finding",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-01T12:00:00Z",
+     "issues": [
+      11
+     ],
+     "last": "2026-12-01T12:00:00Z"
+    },
+    "source": {
+     "at": "2026-12-01T12:00:00Z",
+     "ref": "11/runs/review-design/1/result.json",
+     "type": "finding"
+    },
+    "state": "pending",
+    "text": "The key drops the region part of the locale (en-GB and en-US collide).",
+    "title": "The key drops the region part of the locale (en-GB and en-US collide).",
+    "trust": "role",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "blob": "dddddddddddddddddddddddddddddddddddddddd",
+      "lines": "12-18",
+      "path": "src/cache.py"
+     }
+    ],
+    "format": 1,
+    "id": "k:e4e016378b882f92",
+    "issue": 11,
+    "kind": "note",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-01T10:30:00Z",
+     "issues": [
+      11
+     ],
+     "last": "2026-12-01T10:30:00Z"
+    },
+    "source": {
+     "at": "2026-12-01T10:30:00Z",
+     "ref": "11/runs/implement/1/notes.json",
+     "type": "work-note"
+    },
+    "state": "pending",
+    "text": "cache keys are built in one helper when the key changes",
+    "title": "cache keys are built in one helper",
+    "trust": "role",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [],
+    "detail": "debt",
+    "format": 1,
+    "id": "k:1fbe62557cfda7d8",
+    "issue": 11,
+    "kind": "followup",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-01T11:00:05Z",
+     "issues": [
+      11
+     ],
+     "last": "2026-12-01T11:00:05Z"
+    },
+    "source": {
+     "at": "2026-12-01T11:00:05Z",
+     "ref": "11/state.json",
+     "type": "discovery"
+    },
+    "state": "pending",
+    "text": "#30: Stop copying the cache map on eviction",
+    "title": "Stop copying the cache map on eviction",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   }
+  ]
+ },
+ "12": {
+  "edges": [
+   {
+    "at": "2026-12-02T12:00:00Z",
+    "format": 1,
+    "from": "k:140e7298190a0bda",
+    "to": "issue:12",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-02T12:00:00Z",
+    "format": 1,
+    "from": "k:140e7298190a0bda",
+    "to": "file:src/locale.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-02T12:00:00Z",
+    "format": 1,
+    "from": "k:140e7298190a0bda",
+    "to": "file:src/ui.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-02T12:00:00Z",
+    "format": 1,
+    "from": "k:8e98169adca026f9",
+    "to": "issue:12",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-02T12:00:00Z",
+    "format": 1,
+    "from": "k:8e98169adca026f9",
+    "to": "file:src/ui.py",
+    "type": "about"
+   },
+   {
+    "at": "2026-12-02T12:00:00Z",
+    "format": 1,
+    "from": "issue:12",
+    "to": "file:src/cache.py",
+    "type": "touched"
+   },
+   {
+    "at": "2026-12-02T12:00:00Z",
+    "format": 1,
+    "from": "issue:12",
+    "to": "file:src/locale.py",
+    "type": "touched"
+   },
+   {
+    "at": "2026-12-02T12:00:00Z",
+    "format": 1,
+    "from": "issue:12",
+    "to": "file:src/ui.py",
+    "type": "touched"
+   }
+  ],
+  "info": {
+   "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+   "branch": "gld/12",
+   "ended_at": "2026-12-02T12:00:00Z",
+   "head": "2222222222222222222222222222222222222222",
+   "key": "2222222222222222222222222222222222222222@2026-12-02T12:00:00Z",
+   "pr": null,
+   "specs": "docs/specs/12"
+  },
+  "items": [
+   {
+    "anchors": [
+     {
+      "path": "src/locale.py"
+     },
+     {
+      "path": "src/ui.py"
+     }
+    ],
+    "detail": "rerun@on-fail-exceeded",
+    "format": 1,
+    "id": "k:140e7298190a0bda",
+    "issue": 12,
+    "kind": "decision",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-02T10:00:00Z",
+     "issues": [
+      12
+     ],
+     "last": "2026-12-02T10:00:00Z"
+    },
+    "situation": "human-answer",
+    "source": {
+     "at": "2026-12-02T10:00:00Z",
+     "ref": "12/leader-decision.md",
+     "type": "human-answer"
+    },
+    "state": "pending",
+    "text": "Keep the locale fallback in src/locale.py; do not touch src/ui.py.",
+    "title": "rerun @ on-fail-exceeded — Keep the locale fallback in src/locale.py; do not touch src/ui.py.",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "path": "src/ui.py"
+     }
+    ],
+    "detail": "security",
+    "format": 1,
+    "id": "k:8e98169adca026f9",
+    "issue": 12,
+    "kind": "discovery",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-02T12:00:00Z",
+     "issues": [
+      12
+     ],
+     "last": "2026-12-02T12:00:00Z"
+    },
+    "source": {
+     "at": "2026-12-02T12:00:00Z",
+     "ref": "12/runs/implement/1/result.json",
+     "type": "discovery"
+    },
+    "state": "pending",
+    "text": "The debug panel prints the token [REDACTED:gate-7] from ~/.config/widgets/env.",
+    "title": "The debug panel prints the token [REDACTED:gate-7] from ~/.config/widgets/env.",
+    "trust": "role",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   }
+  ]
+ },
+ "13": {
+  "edges": [],
+  "info": null,
+  "items": []
+ },
+ "facts": {
+  "edges": [
+   {
+    "at": null,
+    "format": 1,
+    "from": "k:0785fe2dc30c2cef",
+    "to": "file:src/cache.py",
+    "type": "about"
+   },
+   {
+    "at": null,
+    "format": 1,
+    "from": "k:2276c85cae1b1d31",
+    "to": "file:src/cache.py",
+    "type": "about"
+   },
+   {
+    "at": null,
+    "format": 1,
+    "from": "k:2276c85cae1b1d31",
+    "to": "file:docs/specs/11/analysis.md",
+    "type": "about"
+   },
+   {
+    "at": null,
+    "format": 1,
+    "from": "k:79094a36bb121d6e",
+    "to": "file:src/cache.py",
+    "type": "about"
+   }
+  ],
+  "items": [
+   {
+    "anchors": [
+     {
+      "path": "src/cache.py"
+     }
+    ],
+    "format": 1,
+    "id": "k:0785fe2dc30c2cef",
+    "issue": null,
+    "kind": "fact",
+    "seen": {
+     "count": 1,
+     "first": null,
+     "issues": [],
+     "last": null
+    },
+    "source": {
+     "at": null,
+     "ref": ".claude/guild/knowledge/facts/cache.md#Keys",
+     "type": "knowledge-md"
+    },
+    "state": "live",
+    "text": "- Keys are built in `src/cache.py` by `make_key`. ``` ## not a heading (code) ```",
+    "title": "Keys",
+    "trust": "curated",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "path": "src/cache.py"
+     },
+     {
+      "path": "docs/specs/11/analysis.md"
+     }
+    ],
+    "format": 1,
+    "id": "k:2276c85cae1b1d31",
+    "issue": null,
+    "kind": "fact",
+    "seen": {
+     "count": 1,
+     "first": null,
+     "issues": [],
+     "last": null
+    },
+    "source": {
+     "at": null,
+     "ref": ".claude/guild/knowledge/facts/cache.md#Eviction",
+     "type": "knowledge-md"
+    },
+    "state": "live",
+    "text": "Copies the map (`src/cache.py`, see `docs/specs/11/analysis.md`).",
+    "title": "Eviction",
+    "trust": "curated",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "path": "src/cache.py"
+     }
+    ],
+    "format": 1,
+    "id": "k:79094a36bb121d6e",
+    "issue": null,
+    "kind": "fact",
+    "seen": {
+     "count": 1,
+     "first": null,
+     "issues": [],
+     "last": null
+    },
+    "source": {
+     "at": null,
+     "ref": ".claude/guild/knowledge/index.md#facts/cache.md",
+     "type": "knowledge-md"
+    },
+    "state": "live",
+    "text": "cache keys and their locale part (`src/cache.py` · `src/locale/**`)",
+    "title": "cache keys and their locale part",
+    "trust": "curated",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   }
+  ]
+ },
+ "specs-11": {
+  "edges": [
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:b37057f3bbd4ceff",
+    "to": "issue:11",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "k:17e49b7ce26d88ce",
+    "to": "issue:11",
+    "type": "from_issue"
+   },
+   {
+    "at": "2026-12-01T12:00:00Z",
+    "format": 1,
+    "from": "issue:11",
+    "to": "issue:7",
+    "type": "refers"
+   }
+  ],
+  "items": [
+   {
+    "anchors": [
+     {
+      "path": "docs/specs/11/analysis.md"
+     }
+    ],
+    "detail": "AC #1",
+    "format": 1,
+    "id": "k:b37057f3bbd4ceff",
+    "issue": 11,
+    "kind": "ac",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-01T12:00:00Z",
+     "issues": [
+      11
+     ],
+     "last": "2026-12-01T12:00:00Z"
+    },
+    "source": {
+     "at": "2026-12-01T12:00:00Z",
+     "ref": "docs/specs/11/analysis.md#acceptance-criteria",
+     "type": "specs"
+    },
+    "state": "pending",
+    "text": "AC #1: The cache key carries the locale (en-GB and en-US differ).",
+    "title": "AC #1: The cache key carries the locale (en-GB and en-US differ).",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "path": "docs/specs/11/analysis.md"
+     }
+    ],
+    "detail": "AC #2",
+    "format": 1,
+    "id": "k:17e49b7ce26d88ce",
+    "issue": 11,
+    "kind": "ac",
+    "seen": {
+     "count": 1,
+     "first": "2026-12-01T12:00:00Z",
+     "issues": [
+      11
+     ],
+     "last": "2026-12-01T12:00:00Z"
+    },
+    "source": {
+     "at": "2026-12-01T12:00:00Z",
+     "ref": "docs/specs/11/analysis.md#acceptance-criteria",
+     "type": "specs"
+    },
+    "state": "pending",
+    "text": "AC #2: A missing locale falls back to the default, as #7 decided.",
+    "title": "AC #2: A missing locale falls back to the default, as #7 decided.",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   }
+  ]
+ },
+ "specs-5": {
+  "edges": [
+   {
+    "at": null,
+    "format": 1,
+    "from": "k:02dffaf18d5ec8fd",
+    "to": "issue:5",
+    "type": "from_issue"
+   },
+   {
+    "at": null,
+    "format": 1,
+    "from": "k:2aa13f85fec7f35a",
+    "to": "issue:5",
+    "type": "from_issue"
+   }
+  ],
+  "items": [
+   {
+    "anchors": [
+     {
+      "path": "docs/specs/5/analysis.md"
+     }
+    ],
+    "detail": "AC #1",
+    "format": 1,
+    "id": "k:02dffaf18d5ec8fd",
+    "issue": 5,
+    "kind": "ac",
+    "seen": {
+     "count": 1,
+     "first": null,
+     "issues": [
+      5
+     ],
+     "last": null
+    },
+    "source": {
+     "at": null,
+     "ref": "docs/specs/5/analysis.md#acceptance-criteria",
+     "type": "specs"
+    },
+    "state": "pending",
+    "text": "AC #1: 로케일이 캐시 키에 들어간다.",
+    "title": "AC #1: 로케일이 캐시 키에 들어간다.",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   },
+   {
+    "anchors": [
+     {
+      "path": "docs/specs/5/analysis.md"
+     }
+    ],
+    "detail": "AC #2",
+    "format": 1,
+    "id": "k:2aa13f85fec7f35a",
+    "issue": 5,
+    "kind": "ac",
+    "seen": {
+     "count": 1,
+     "first": null,
+     "issues": [
+      5
+     ],
+     "last": null
+    },
+    "source": {
+     "at": null,
+     "ref": "docs/specs/5/analysis.md#acceptance-criteria",
+     "type": "specs"
+    },
+    "state": "pending",
+    "text": "AC #2: 기본값으로 돌아간다.",
+    "title": "AC #2: 기본값으로 돌아간다.",
+    "trust": "engine",
+    "uses": {
+     "cited": 0,
+     "given": 0
+    }
+   }
+  ]
+ }
+}

@@ -1,0 +1,491 @@
+{
+ "schema": "gld-feed",
+ "version": 1,
+ "minor": 1,
+ "kind": "issue",
+ "generated_at": "2026-12-08T12:00:00Z",
+ "engine": {
+  "plugin_version": "<version>",
+  "engine_stage": 4
+ },
+ "cursor": null,
+ "text": true,
+ "problems": [],
+ "data": {
+  "repo": "acme/app",
+  "issue": 4,
+  "archived": null,
+  "title": "Dark mode toggle",
+  "column": "in-review",
+  "running": false,
+  "step": null,
+  "stop": null,
+  "question": null,
+  "pr": {
+   "number": 41,
+   "url": "https://github.com/acme/app/pull/41"
+  },
+  "cost": {
+   "total": 3.25,
+   "role": 2.5,
+   "leader": 0.75,
+   "warnings": 0,
+   "partial": false
+  },
+  "attempts": 7,
+  "mode": "unattended",
+  "sprint": null,
+  "epic": null,
+  "template": {
+   "name": "feature",
+   "version": "exp-1",
+   "revision": 2
+  },
+  "created_at": "2026-12-08T09:00:00Z",
+  "updated_at": "2026-12-08T13:30:00Z",
+  "plugin_version": "1.3.0-dev.1",
+  "llm_story": null,
+  "procedure": {
+   "path": "docs/specs/4/procedure.yaml",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "template": "feature",
+   "template_version": "exp-1",
+   "revision": 2
+  },
+  "steps": [
+   {
+    "id": "analyze",
+    "status": "done",
+    "kind": "role",
+    "role": "requirements-engineer",
+    "latest_attempt": 1,
+    "attempts": 1,
+    "on_fail_count": 0,
+    "reason": null,
+    "latest": {
+     "step": "analyze",
+     "attempt": 1,
+     "kind": "role",
+     "role": "requirements-engineer",
+     "role_class": "judge",
+     "model": "claude-sonnet-5-5",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": 0.25,
+     "num_turns": 7,
+     "end": "completed",
+     "inputs": [
+      "docs/specs/4/analysis.md",
+      "$RECORDS/acme/app/4/runs/analyze/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": {
+      "status": "done",
+      "verdict": null,
+      "blocked_by": null,
+      "outputs": [],
+      "checks": []
+     },
+     "note": null,
+     "last_line": null,
+     "run": null,
+     "changed_files": 0,
+     "failure_kind": null
+    },
+    "all": null
+   },
+   {
+    "id": "plan",
+    "status": "done",
+    "kind": "check",
+    "role": null,
+    "latest_attempt": 1,
+    "attempts": 1,
+    "on_fail_count": 0,
+    "reason": null,
+    "latest": {
+     "step": "plan",
+     "attempt": 1,
+     "kind": "check",
+     "role": null,
+     "role_class": null,
+     "model": "claude-sonnet-5-5",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": 0.25,
+     "num_turns": 7,
+     "end": "completed",
+     "inputs": [
+      "docs/specs/4/analysis.md",
+      "$RECORDS/acme/app/4/runs/plan/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": {
+      "status": null,
+      "verdict": null,
+      "blocked_by": null,
+      "outputs": [],
+      "checks": []
+     },
+     "note": null,
+     "last_line": null,
+     "run": null,
+     "changed_files": 0,
+     "failure_kind": null
+    },
+    "all": null
+   },
+   {
+    "id": "implement",
+    "status": "done",
+    "kind": "role",
+    "role": "developer",
+    "latest_attempt": 1,
+    "attempts": 1,
+    "on_fail_count": 0,
+    "reason": null,
+    "latest": {
+     "step": "implement",
+     "attempt": 1,
+     "kind": "role",
+     "role": "developer",
+     "role_class": "work",
+     "model": "claude-sonnet-5-5",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": 1.0,
+     "num_turns": 7,
+     "end": "completed",
+     "inputs": [
+      "docs/specs/4/analysis.md",
+      "$RECORDS/acme/app/4/runs/implement/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": {
+      "status": "done",
+      "verdict": null,
+      "blocked_by": null,
+      "outputs": [],
+      "checks": []
+     },
+     "note": "implemented the toggle",
+     "last_line": null,
+     "run": null,
+     "changed_files": 2,
+     "failure_kind": null
+    },
+    "all": null
+   },
+   {
+    "id": "test",
+    "status": "done",
+    "kind": "run",
+    "role": null,
+    "latest_attempt": 1,
+    "attempts": 1,
+    "on_fail_count": 0,
+    "reason": null,
+    "latest": {
+     "step": "test",
+     "attempt": 1,
+     "kind": "run",
+     "role": null,
+     "role_class": null,
+     "model": "sonnet",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": null,
+     "num_turns": null,
+     "end": null,
+     "inputs": [
+      "docs/specs/4/analysis.md",
+      "$RECORDS/acme/app/4/runs/test/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": null,
+     "note": null,
+     "last_line": null,
+     "run": {
+      "name": "test",
+      "exit_code": 0,
+      "timed_out": false
+     },
+     "changed_files": 0,
+     "failure_kind": null
+    },
+    "all": null
+   },
+   {
+    "id": "review-design",
+    "status": "done",
+    "kind": "role",
+    "role": "tech-lead",
+    "latest_attempt": 1,
+    "attempts": 1,
+    "on_fail_count": 0,
+    "reason": null,
+    "latest": {
+     "step": "review-design",
+     "attempt": 1,
+     "kind": "role",
+     "role": "tech-lead",
+     "role_class": "judge",
+     "model": "claude-sonnet-5-5",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": 0.25,
+     "num_turns": 7,
+     "end": "completed",
+     "inputs": [
+      "docs/specs/4/analysis.md",
+      "$RECORDS/acme/app/4/runs/review-design/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": {
+      "status": "done",
+      "verdict": "pass",
+      "blocked_by": null,
+      "outputs": [],
+      "checks": [
+       {
+        "id": "simplicity-consistency",
+        "result": "pass"
+       }
+      ]
+     },
+     "note": "the change is small",
+     "last_line": null,
+     "run": null,
+     "changed_files": 0,
+     "failure_kind": null
+    },
+    "all": null
+   },
+   {
+    "id": "done-gate",
+    "status": "done",
+    "kind": "check",
+    "role": null,
+    "latest_attempt": 1,
+    "attempts": 1,
+    "on_fail_count": 0,
+    "reason": null,
+    "latest": {
+     "step": "done-gate",
+     "attempt": 1,
+     "kind": "check",
+     "role": null,
+     "role_class": null,
+     "model": "claude-sonnet-5-5",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": 0.25,
+     "num_turns": 7,
+     "end": "completed",
+     "inputs": [
+      "docs/specs/4/analysis.md",
+      "$RECORDS/acme/app/4/runs/done-gate/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": {
+      "status": null,
+      "verdict": null,
+      "blocked_by": null,
+      "outputs": [],
+      "checks": []
+     },
+     "note": "every AC has a test",
+     "last_line": null,
+     "run": null,
+     "changed_files": 0,
+     "failure_kind": null
+    },
+    "all": null
+   },
+   {
+    "id": "pr",
+    "status": "done",
+    "kind": "op",
+    "role": null,
+    "latest_attempt": 1,
+    "attempts": 1,
+    "on_fail_count": 0,
+    "reason": null,
+    "latest": {
+     "step": "pr",
+     "attempt": 1,
+     "kind": "op",
+     "role": null,
+     "role_class": null,
+     "model": "sonnet",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": null,
+     "num_turns": null,
+     "end": null,
+     "inputs": [
+      "docs/specs/4/analysis.md",
+      "$RECORDS/acme/app/4/runs/pr/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": null,
+     "note": null,
+     "last_line": null,
+     "run": null,
+     "changed_files": 0,
+     "failure_kind": null
+    },
+    "all": null
+   }
+  ],
+  "leader_calls": [
+   {
+    "kind": "check",
+    "situation": "plan-gate",
+    "answer": "plan",
+    "reason": "fits-template",
+    "step": null,
+    "failed": null,
+    "k": 1,
+    "cost_usd": 0.25
+   },
+   {
+    "kind": "check",
+    "situation": "done-gate",
+    "answer": "approve",
+    "reason": "acceptance-met",
+    "step": null,
+    "failed": null,
+    "k": 1,
+    "cost_usd": 0.5
+   }
+  ],
+  "events": [
+   {
+    "ts": "2026-12-08T12:58:00Z",
+    "event": "pr-created",
+    "who": "engine",
+    "step": "pr",
+    "attempt": 1,
+    "from": null,
+    "to": null,
+    "code": null
+   },
+   {
+    "ts": "2026-12-08T13:00:00Z",
+    "event": "engine-exit",
+    "who": "engine",
+    "step": null,
+    "attempt": null,
+    "from": null,
+    "to": null,
+    "code": null
+   }
+  ],
+  "irreversible": null,
+  "followups": [
+   {
+    "key": "D1:0123abcd",
+    "kind": "doc",
+    "disposition": "followup",
+    "number": 50,
+    "dry_run": false
+   }
+  ],
+  "included_fixes": [
+   {
+    "id": "F1",
+    "from_step": "review-design",
+    "role": "tech-lead",
+    "kind": "bug",
+    "handled_by": "implement",
+    "verdict": "keep"
+   }
+  ],
+  "requests": [
+   {
+    "from_step": "analyze",
+    "op": "add",
+    "step": "review-design",
+    "trigger": "ui-change",
+    "outcome": "noop",
+    "reason": "already-present"
+   }
+  ],
+  "security_findings": null,
+  "features": null,
+  "features_unknown": [],
+  "head": "#4 · in-review · PR #41 · $3.25 · 4h 30m · 되돌아감 0회",
+  "llm": null
+ }
+}

@@ -125,6 +125,7 @@ class InFile(_Str):
     REVIEW_INTERDIFF = "review.interdiff"              # 1.2.0 L9: a delta review — the diff since its last pass
     PREVIOUS_RESULT = "previous-result.json"           # 1.2.0 L9: … that pass's result
     CHANGED_SINCE = "changed-since.md"                 # 1.2.0 L9: … the paths, steps and answers since it
+    KNOWLEDGE = "knowledge.md"                         # 1.3.0 K1: knowledge the engine matched (features.knowledge)
 
 
 IN_PREFIX = "in:"
@@ -133,7 +134,8 @@ STAGE3_IN_FILES = frozenset({InFile.REPRO_EVIDENCE.value, InFile.BLOCKING_DISCOV
                              InFile.GIT_HISTORY.value, InFile.REPO_FACTS.value, InFile.CODE_SEARCH.value,
                              InFile.GITHUB_FACTS.value, InFile.OPEN_FINDINGS.value, InFile.NOTES.value,
                              InFile.METHODS.value,
-                             InFile.REVIEW_INTERDIFF.value, InFile.PREVIOUS_RESULT.value, InFile.CHANGED_SINCE.value})
+                             InFile.REVIEW_INTERDIFF.value, InFile.PREVIOUS_RESULT.value, InFile.CHANGED_SINCE.value,
+                             InFile.KNOWLEDGE.value})
 """`in:` names a procedure may use from stage 3 only (procedure.py refuses them before)."""
 
 
@@ -195,6 +197,10 @@ class CheckFailedReason(_Str):
                                              # collect the evidence files (its runner's exclude setting, or a file
                                              # of another runner) — a targeted run of zero tests, or a runner that
                                              # runs none of them. No verdict on the bug / the net
+    EVIDENCE_ENV_FAILED = "evidence-env-failed"   # 1.3.0 E1 (F11, jli #230 rc.2): a targeted evidence run whose
+                                             # environment did not start (a server that could not bind its port, a
+                                             # browser or a device that is not there — runner.ENV_FAILED_LINES). No
+                                             # verdict; never red (it passed a reproduction red twice before)
     REPRO_SCOPE = "repro-scope"              # the reproduce step's own changes leave {path:test-code}
     NET_SCOPE = "net-scope"                  # … leave {path:safety-net}, or a net file existed on base
     NET_RED_ON_BASE = "net-red-on-base"      # the overlay tree (base + net files) is not green
@@ -273,6 +279,7 @@ class StopReason(_Str):
     IRREVERSIBLE_CHANGE = "irreversible-change"   # stage 3 (E23): human only, the leader is never called
     NOT_REPRODUCED = "not-reproduced"             # readiness E4: repro-red not red after its retries — a human's
     ISSUE_CLOSED = "issue-closed"                 # 1.0.4 (D4): the Issue was closed on GitHub while the engine ran
+    HUMAN_EVIDENCE = "human-evidence"             # 1.3.0 E2: a person runs the evidence helper outside the sandbox
     # readiness T1 (first promotion guards; start refusals of stage >= 4 — never a state.stop, so no answer)
     UNSUPPORTED_EPIC = "unsupported-epic"     # P3: the Issue is an epic (<prefix>children) — develop its children
     OPEN_CLOSING_PR = "open-closing-pr"       # P2: an open pull request (any branch) already closes the new Issue
@@ -373,6 +380,9 @@ STAGE3_ALLOWED_ANSWERS = dict(STAGE2_ALLOWED_ANSWERS, **{
     StopReason.ISSUE_CLOSED.value: ("rerun", "escalate"),
     # 1.2.0 L2: the leader's last judgment at a cap (features.leader-limits); a human gets the stop it came from
     StopReason.LIMIT_REACHED.value: ("once-more", "split", "escalate"),
+    # 1.3.0 E2 (features.human-evidence): a person's run request, no leader seat — the run itself is attached with
+    # `resume --evidence` (no answer); rerun the author step with a note (another runner), or replan
+    StopReason.HUMAN_EVIDENCE.value: ("rerun", "replan"),
 })
 """Stage-3 §6.3 table (E35), BOTH seats before narrowing. The stage-2 rows are unchanged but blocked
 (K8-3 close-as-decided; done-gate has no replan — E34). irreversible-change is a mechanical stop: the row is the human's only
@@ -1169,6 +1179,7 @@ class LogEvent(_Str):
     FOLLOWUP_COMMENTED = "followup-commented"         # E20
     SECURITY_PRIVATE_PATH = "security-private-path"   # E21
     IRREVERSIBLE_DETECTED = "irreversible-detected"   # E23
+    IRREVERSIBLE_EXEMPT = "irreversible-exempt"       # 1.3.0 C2: a test file a path rule covers, not detected
     MODEL_RAISED = "model-raised"                     # E26
     PR_UPDATED = "pr-updated"                         # E31
     CANARY = "canary"                                 # K8-1: a role canary the engine ran itself (cost outside the Issue)
@@ -1410,6 +1421,7 @@ STOP_CAUSE = {
     StopReason.STABLE_LABEL.value: StopCause.ISSUE.value,
     StopReason.PR_REVIEW.value: StopCause.ISSUE.value,
     StopReason.ISSUE_CLOSED.value: StopCause.ISSUE.value,          # 1.0.4 (D4)
+    StopReason.HUMAN_EVIDENCE.value: StopCause.ISSUE.value,        # 1.3.0 E2: the Issue needs a person's run
     # readiness T1: the Issue's own state on GitHub refuses the start (an epic, someone's open PR, a done label)
     StopReason.UNSUPPORTED_EPIC.value: StopCause.ISSUE.value,
     StopReason.OPEN_CLOSING_PR.value: StopCause.ISSUE.value,

@@ -60,6 +60,19 @@ KEPT_H1 = {
 }
 
 
+AFTER_E2 = {
+    "human": (5624, "f1d855837649abe727e1397816f3012295dc84ae6658941f34469ca4a205097f"),
+    "stops": (286, "b80d39a591461d5a150560b8f7ee7dc50981695319a6065343c966c12621555c"),
+}
+"""1.3.0 E2: the human and stops matrices grew by the new stop reason human-evidence (a human's row rerun / replan, no
+leader seat). Without its rows (_without_human_evidence) they are AFTER_H1 / AFTER_L2 — every answer of before stays."""
+
+
+def _without_human_evidence(rows):
+    """The rows of a matrix less those that name the stop reason human-evidence (1.3.0 E2)."""
+    return [r for r in rows if SR.HUMAN_EVIDENCE.value not in json.dumps(_norm(r[1]), default=repr)]
+
+
 def _without_removal_human(rows):
     """The rows of a matrix less the human seat's step-removal-request answers (1.2.0 H1)."""
     return [r for r in rows if not (r[0] == "answers" and r[1][0] == SR.STEP_REMOVAL_REQUEST.value
@@ -111,6 +124,9 @@ class CallPathAsBefore(unittest.TestCase):
         for name, fn in PJ.MATRICES.items():
             rows = fn()
             with self.subTest(matrix=name):
+                if name in AFTER_E2:
+                    self.assertEqual((len(rows), digest(rows)), AFTER_E2[name])
+                    rows = _without_human_evidence(rows)
                 if name in AFTER_H1:
                     self.assertEqual((len(rows), digest(rows)), AFTER_H1[name])
                     kept = _without_removal_human(rows)

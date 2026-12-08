@@ -1,8 +1,9 @@
 """Stage 3 flow — irreversible changes and their levels (V9, session B2): TI1–TI4, TI6."""
 
+import json
 import unittest
 
-from gxengine import codes, driver, lifecycle
+from gxengine import codes, driver, lifecycle, store
 from tests import s3_world as S
 
 
@@ -59,6 +60,71 @@ class Notify(S.Stage3):
         s.run_session = run_session
         self.ok(self.run3(self.leader(), session=s, results=res))
         self.assertEqual(self.state()["irreversible"]["detected"], [])
+
+
+def disclosure_items(case):
+    """The items of implement attempt 1's disclosure report (driver._record_disclosure)."""
+    with open(case.w.paths().attempt_file("implement", 1, store.DISCLOSURE_FILE), encoding="utf-8") as f:
+        return [(i["kind"], i["path"]) for i in json.load(f)["items"]]
+
+
+TEST_FILE_RULES = [S.TEST_CODE, S.SAFETY_NET, rule("human-executed", "gas/**"), rule("hard-to-revert", "db/**"),
+                   rule("external-side-effect", "deploy/**", level="notify"),
+                   rule("human-executed", "ops/*.test.ts")]
+
+
+class TestFiles(S.Stage3):
+    """1.3.0 C2 (jli #278: `infra/gas/src/**` human-executed caught template-manifest-parity.test.ts → notify, the
+    guild:irreversible label, the leader kept it as a read-only test): with features.test-files-not-irreversible (on
+    by default) a test file a hard-to-revert / human-executed rule covers is not detected — logged as
+    irreversible-exempt once; external-side-effect and a rule naming the test keep it."""
+
+    cfg = S.config(path_rules=TEST_FILE_RULES)
+
+    def exempt(self):
+        return sorted((l["data"]["category"], l["data"]["path"], tuple(l["data"]["globs"]), l["data"]["why"])
+                      for l in self.log("irreversible-exempt"))
+
+    def test_jli_278_a_test_file_alone_gets_no_label(self):
+        s = self.sess(implement=[{"write": {"gas/template-manifest-parity.test.ts": "it('reads', () => {})\n"},
+                                  "commit": "test: parity"}])
+        self.ok(self.run3(self.leader(), session=s))
+        self.assertEqual((self.state().get("irreversible") or {}).get("detected", []), [])
+        self.assertEqual(self.gh.names().count("add_label"), 0)
+        self.assertEqual(self.log("irreversible-detected"), [])
+        self.assertEqual(self.exempt(), [("human-executed", "gas/template-manifest-parity.test.ts", ("gas/**",),
+                                          "test-file")])           # once, though every later step looked again
+        line = self.log("irreversible-exempt")[0]
+        self.assertEqual((line["step"], line["attempt"]), ("implement", 1))
+        self.assertEqual(disclosure_items(self), [])                 # 1.3.0 C2: no undeclared irreversible item
+
+    def test_by_category_and_rule(self):
+        s = self.sess(implement=[{"write": {"gas/a.test.ts": "t\n", "gas/main.ts": "m\n", "db/m_test.py": "t\n",
+                                            "deploy/smoke.test.ts": "t\n", "ops/run.test.ts": "t\n"},
+                                  "commit": "feat: x"}])
+        self.ok(self.run3(self.leader(), session=s))
+        got = {(d["category"], d["path"]) for d in self.state()["irreversible"]["detected"]}
+        self.assertEqual(got, {("human-executed", "gas/main.ts"),                   # not a test
+                               ("external-side-effect", "deploy/smoke.test.ts"),    # the category keeps tests
+                               ("human-executed", "ops/run.test.ts")})             # the rule names the test
+        self.assertEqual(self.exempt(), [("hard-to-revert", "db/m_test.py", ("db/**",), "test-file"),
+                                         ("human-executed", "gas/a.test.ts", ("gas/**",), "test-file")])
+        self.assertEqual(self.gh.names().count("add_label"), 1)                     # gas/main.ts is notify
+
+
+class TestFilesSwitchedOff(S.Stage3):
+    """features.test-files-not-irreversible false: every covered path is detected as before."""
+
+    cfg = S.config(path_rules=TEST_FILE_RULES, features={"test-files-not-irreversible": False})
+
+    def test_detected_as_before(self):
+        s = self.sess(implement=[{"write": {"gas/template-manifest-parity.test.ts": "t\n"}, "commit": "test: x"}])
+        self.ok(self.run3(self.leader(), session=s))
+        self.assertEqual([(d["category"], d["path"], d["level"]) for d in self.state()["irreversible"]["detected"]],
+                         [("human-executed", "gas/template-manifest-parity.test.ts", "notify")])
+        self.assertEqual(self.gh.names().count("add_label"), 1)
+        self.assertEqual(self.log("irreversible-exempt"), [])
+        self.assertEqual(disclosure_items(self), [("irreversible", "gas/template-manifest-parity.test.ts")])
 
 
 class HumanDecision(S.Stage3):

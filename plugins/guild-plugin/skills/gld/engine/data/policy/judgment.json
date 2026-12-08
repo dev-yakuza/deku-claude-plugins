@@ -8,7 +8,7 @@
   "answers": {
     "1": {"plan-gate": ["plan", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"]},
     "2": {"plan-gate": ["plan", "rerun", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"], "rule-unfillable": ["escalate"], "base-red": ["rerun", "escalate"]},
-    "3": {"plan-gate": ["plan", "rerun", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "close-as-decided", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"], "rule-unfillable": ["escalate"], "base-red": ["rerun", "escalate"], "step-add-limit": ["continue", "escalate"], "step-removal-request": ["skip", "continue", "escalate"], "pr-review": ["continue", "rerun", "escalate"], "irreversible-change": ["continue", "rerun"], "not-reproduced": ["rerun", "close-as-decided", "escalate"], "issue-closed": ["rerun", "escalate"], "limit-reached": ["once-more", "split", "escalate"]}
+    "3": {"plan-gate": ["plan", "rerun", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "close-as-decided", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"], "rule-unfillable": ["escalate"], "base-red": ["rerun", "escalate"], "step-add-limit": ["continue", "escalate"], "step-removal-request": ["skip", "continue", "escalate"], "pr-review": ["continue", "rerun", "escalate"], "irreversible-change": ["continue", "rerun"], "not-reproduced": ["rerun", "close-as-decided", "escalate"], "issue-closed": ["rerun", "escalate"], "limit-reached": ["once-more", "split", "escalate"], "human-evidence": ["rerun", "replan"]}
   },
   "leader_situations": {
     "2": ["base-red", "blocked", "done-gate", "new-collaborator-comment", "on-fail-exceeded", "output-format-twice", "plan-gate", "rule-unfillable", "session-limit", "soft-budget"],
@@ -97,6 +97,10 @@
       "risk": {"leader_kinds_from_stage": 3},
       "narrowing_off": ["split-proposed", "prerequisite-open", "bug-without-repro-red"],
       "not_reproduced": false
+    },
+    "test-files-not-irreversible": {
+      "_about": "1.3.0 C2 (jli #240 / #256 / #257 / #278): with the switch in effect, a test file (policy.disclosure.is_test) an irreversible path rule of these categories covers is not that rule's irreversible change — unless a glob of the rule that matches it names the test itself (an exact path, a test-shaped glob). hard-to-revert / human-executed: a test is not shipped, run by a person or migrated after the merge. external-side-effect is not listed: a test under a deploy / IaC rule may be run by that tooling against the real thing (terraform test applies). policy.judgment.test_file_exempt.",
+      "categories": ["hard-to-revert", "human-executed"]
     }
   },
   "large": {

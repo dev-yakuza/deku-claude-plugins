@@ -1,0 +1,17 @@
+{
+ "at": "2026-12-08T12:00:00Z",
+ "task": "issue-story",
+ "repo": "acme/app",
+ "issue": 4,
+ "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "model_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+ "load_ms": 12900,
+ "prompt_ms": 1100,
+ "eval_ms": 700,
+ "total_ms": 14700,
+ "prompt_tokens": 447,
+ "eval_tokens": 28,
+ "wall_ms": 14712,
+ "status": "ok",
+ "code": null
+}

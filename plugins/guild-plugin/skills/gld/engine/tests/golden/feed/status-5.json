@@ -1,0 +1,102 @@
+{
+  "repo": "acme/app",
+  "issue": 5,
+  "records": "<tmp>/gld/records/acme/app/5",
+  "engine_log": "<tmp>/gld/records/acme/app/5/engine.log",
+  "running": false,
+  "lock": null,
+  "rc": null,
+  "state": {
+    "revision": 2,
+    "last_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "branch": "gld/5",
+    "worktree": "<tmp>/gld/../.gld-app-5",
+    "updated_at": "2026-12-08T14:30:00Z"
+  },
+  "stop": null,
+  "question": null,
+  "steps": [
+    {
+      "id": "analyze",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "plan",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "implement",
+      "status": "skipped",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "test",
+      "status": "skipped",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "review-design",
+      "status": "skipped",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "done-gate",
+      "status": "skipped",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "pr",
+      "status": "skipped",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    }
+  ],
+  "totals": {
+    "attempts": 2,
+    "cost_usd": 0.5,
+    "cost_role_usd": 0.25,
+    "cost_leader_usd": 0.25,
+    "leader_calls": 0,
+    "warnings": 0
+  },
+  "pr": null,
+  "last_events": [],
+  "leader_calls": [],
+  "closed": {
+    "reason": "not-planned",
+    "comment_id": 9200,
+    "at": "2026-12-08T13:59:00Z"
+  },
+  "requests": [],
+  "irreversible": null,
+  "raised": [],
+  "included_fixes": [],
+  "followups": [],
+  "security_findings": null,
+  "notices": [],
+  "exists": true,
+  "features": null,
+  "epic": null
+}

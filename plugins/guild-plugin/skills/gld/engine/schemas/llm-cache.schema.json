@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-cache",
+  "title": "1.3.0 L3: <engine home>/llm/cache/<task>/<owner>/<repo>/<key>.json — one local model answer (ok: checked and shown; fallback: never shown)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "task", "key", "repo", "issue", "step", "attempt", "model", "model_digest", "prompt_sha",
+               "schema_sha", "at", "status", "code", "problems", "output", "timings", "wall_ms", "tries"],
+  "properties": {
+    "format": {"const": 1},
+    "task": {"type": "string"},
+    "key": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "repo": {"type": "string"},
+    "issue": {"type": ["integer", "null"]},
+    "step": {"type": ["string", "null"]},
+    "attempt": {"type": ["integer", "null"]},
+    "model": {"type": "string"},
+    "model_digest": {"type": ["string", "null"]},
+    "prompt_sha": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "schema_sha": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "at": {"type": "string"},
+    "status": {"enum": ["ok", "fallback"]},
+    "code": {"type": ["string", "null"]},
+    "problems": {"type": "array", "items": {"type": "string"}},
+    "output": {"type": ["object", "null"]},
+    "timings": {"type": "object"},
+    "wall_ms": {"type": ["integer", "null"]},
+    "tries": {"type": "integer", "minimum": 0}
+  }
+}

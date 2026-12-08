@@ -228,6 +228,23 @@ CANARY_TOTAL_MAX_USD = 5.0          # `engine.py canary` stops before a session 
 SESSION_PROVIDER = "anthropic"
 """1.2.0 M3: facts.session.provider — who served the session. Every session is the `claude` CLI today; the
 field is the connection point for another provider (a local LLM) and lets a replay / the metrics tell them apart."""
+
+# 1.3.0 L1 (v130/l1-local-llm-design.md §2.3, §4): the local model of the step-1 tasks (summaries and closed-value
+# classifications shown beside the records — never a judgement, a GitHub write or a role instruction). The machine
+# settings (<engine home>/llm.json) may change the model, the address (loopback only) and the numbers below; the
+# model name lives here once (step 2 joins it with the role profiles' model field).
+LOCAL_LLM_MODEL = "qwen4:35b-a3b-q4_K_M"
+LOCAL_LLM_BASE_URL = "http://127.0.0.1:11434"          # Ollama; any other host than a loopback one is refused
+LOCAL_LLM_NUM_CTX = 16384                              # R4: the context window asked for
+LOCAL_LLM_NUM_CTX_MAX = 32768                          # … a larger setting is refused (131k swapped a 64 GB machine)
+LOCAL_LLM_CONNECT_TIMEOUT_S = 2.0                      # R7: connecting
+LOCAL_LLM_CALL_TIMEOUT_S = 120.0                       # R7: one call, loading included (measured 15–20 s)
+LOCAL_LLM_BATCH_MAX_S = 90.0                           # R2: the heavy-run lock is held at most this long …
+LOCAL_LLM_BATCH_MAX_CALLS = 6                          # … or for this many calls; the last one unloads the model
+LOCAL_LLM_KEEP_ALIVE = "60s"                           # between the calls of one batch (the last: 0)
+LOCAL_LLM_SEED = 1303                                  # temperature 0 and a fixed seed: a rerun gives the same answer
+LOCAL_LLM_MIN_OLLAMA = "0.9.0"                         # `think` and a JSON-schema `format`; older is `off`
+LOCAL_LLM_ENV = "GLD_LLM"                              # `GLD_LLM=off`: every command, the worker and the feed off
 SESSION_WALL_CLOCK_S = {}          # role key → int
 SESSION_NO_OUTPUT_S = None         # N minutes without a stream-json event, in seconds
 

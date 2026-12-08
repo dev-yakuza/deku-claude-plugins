@@ -93,6 +93,26 @@ class ArchitectureBaseline(unittest.TestCase):
                      self.now["rule_markers"])
 
 
+class PlainRun(unittest.TestCase):
+    """1.3.0 E2 (design §6 commit 6, §8): runner.run_plain runs a command WITHOUT the sandbox. Only the human evidence
+    helper — started by a person in a terminal, who types the request id — may call it; the engine never runs a role's
+    code outside srt by its own decision (E1 §6, F11)."""
+
+    def test_only_the_helper_calls_run_plain(self):
+        import re
+        pkg = os.path.join(A.ENGINE, "gxengine")
+        callers = []
+        for dirpath, _, names in os.walk(pkg):
+            for n in names:
+                if not n.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, n)
+                with open(path, encoding="utf-8") as f:
+                    if re.search(r"\brun_plain\b", f.read()):
+                        callers.append(os.path.relpath(path, pkg))
+        self.assertEqual(sorted(callers), ["evidencehelper.py", "runner.py"])
+
+
 def with_v2(base, now):
     """The baseline with each v2 text (1.2.0 R6: data/<kind>/v2/<path>, which takes its original's place once W0 picks
     it) held to its original's counts — the second edition may keep a marker its original has, never add one (and

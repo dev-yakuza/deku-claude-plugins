@@ -1,0 +1,21 @@
+
+Running 1 test using 1 worker
+
+[1A[2K[1/1] [chromium] › e2e/launch.spec.ts:2:5 › the browser starts and renders
+[1A[2K  1) [chromium] › e2e/launch.spec.ts:2:5 › the browser starts and renders ──────────────────────────
+
+    Error: browserType.launch: Executable doesn't exist at /no-browsers/chromium_headless_shell-1217/chrome-headless-shell-mac-arm64/chrome-headless-shell
+    ╔════════════════════════════════════════════════════════════╗
+    ║ Looks like Playwright was just installed or updated.       ║
+    ║ Please run the following command to download new browsers: ║
+    ║                                                            ║
+    ║     npx playwright install                                 ║
+    ║                                                            ║
+    ║ <3 Playwright Team                                         ║
+    ╚════════════════════════════════════════════════════════════╝
+
+    Error Context: test-results/launch-the-browser-starts-and-renders-chromium/error-context.md
+
+
+[1A[2K  1 failed
+    [chromium] › e2e/launch.spec.ts:2:5 › the browser starts and renders ───────────────────────────

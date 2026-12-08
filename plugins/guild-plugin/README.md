@@ -38,7 +38,7 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **Diagnose & grow** — `audit` (read-only, routes to evolve/refactor) · `evolve [--dry-run]` (scan → adversarial panel → apply in its own worktree with backup/rollback/provenance/ledger → one PR through your repo's hooks — you approve by merging; `--dry-run` = proposals only) · `contribute` (upstream a flow improvement)
 
-**On-demand & observe** — `rollback <target>` (non-destructive undo) · `ask <question>` (cited Q&A over standards + ⑥) · `monitoring [--html]` (state snapshot)
+**On-demand & observe** — `rollback <target>` (non-destructive undo) · `ask <question>` (cited Q&A over standards + ⑥) · `monitoring [--html]` (state snapshot) · `dashboard [once]` (the engine's pages in a browser: boards, running engines, review inbox — read only)
 
 **Iteration** — `sprint plan` (one goal, filled to `capacity` — goal picks first, then other ready work; attended, it asks one-answer decision questions that turn waiting issues into ready ones (`--no-ask` skips them); it never shrinks capacity from past sprints — choose this sprint's issues, order them by dependency (goal work first on ties), open a tracking Issue — reserving one slot for an evidence-backed refactor of the code the sprint touches — with a safety net of characterization tests (and visual cases where VRT runs) added first, green on the unchanged code, where that code is under-tested; or, when no refactor qualifies, a safety-net-only slot for an under-tested hotspot; left empty with a recorded reason when nothing qualifies. Lint rules stay with `evolve`) · `sprint run` (develop them unattended into dependency-ordered **PR stacks**, one git worktree per issue, rate-limit resilient: a reset within 4h is waited out, a longer one blocks that member for the re-run to pick up — you review and merge concurrently) · `sprint daily` (what to merge and in what order, what's waiting on you, what broke) · `sprint sync` (on a squash-only repo, after you merge a lower PR: merges the default branch into the stacked PRs above it, verifies, pushes and readies them — a dependency that changed in review is left to you) · `sprint board` (mirror the sprint onto a GitHub Projects kanban — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — set up once, written by `plan` and `run` thereafter) · `sprint retro` (metrics → capacity calibration → evolve → close the sprint)
 
@@ -182,8 +182,64 @@ A large new capability ships switched off. A repository turns it on in its engin
 | `leader-limits` | `on` | — | limits per review round; at a limit the leader decides once more (one more use, or a follow-up Issue); the soft budget is set per template and size |
 | `stage-select` | `off` | `disclosure` + `role-text-v2` | the optional steps are picked from the analysis (a docs-only or config-only change takes a short path) and the leader may drop one |
 | `delta-review` | `on` | — | a review that runs again after a pass reads only the change since that pass |
+| `code-comments` | `on` | `disclosure` + `role-text-v2` | 1.3.0 — comments only for what the code cannot say: a rule in the developer's instructions, the design review's `code-comments` check, and the engine's comment facts (tracking metadata, commented-out code) shown to the review, the leader and the PR; it blocks nothing |
+| `test-files-not-irreversible` | `on` | — | 1.3.0 — a test file under an irreversible path rule of the hard-to-revert or human-executed kind is not an irreversible change (no `guild:irreversible` label; logged), unless the rule names the test itself |
+| `dashboard` | `off` | — | 1.3.0 — `dev`, `resume` and `sprint run` start the dashboard watcher when none runs and print where its pages are (`engine.py dashboard`) |
+| `review-feed` | `off` | — | 1.3.0 — `/gld review` opens with what the engine verified (evidence runs, mutations, review verdicts, the done gate — `engine.py feed review`) before its walkthrough |
+| `evidence-facts` | `on` | — | 1.3.0 — where evidence runs on this machine (the test runner, and whether the `e2e` command runs here or is not checked locally) told to the plan-gate leader, diagnose and reproduce; it blocks nothing |
+| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — a reproduction inside `commands.e2e.collects` runs with the `e2e` command (Playwright, Cypress, flutter integration_test); off by default: on macOS no browser starts inside the sandbox |
+| `evolve-aftermath` | `off` | — | 1.3.0 — `/gld evolve`'s signals also hold what became of the engine's merged PRs: follow-up fixes that changed their lines, and reverts (`engine.py metrics aftermath`) |
+| `local-llm` | `off` | — | 1.3.0 — this machine's local model (Ollama, loopback only; `engine.py llm setup` must turn it on for the machine too) summarises and classifies this repository's record texts for the dashboard — an Issue's story, why a red run failed — never a judgement, a GitHub write or a role's instruction (`commands/engine/llm.md`) |
+| `knowledge` | `off` | — | 1.3.0 — a writing step and the leader's plan gate get `in/knowledge.md`: what earlier Issues decided and found, and the curated knowledge, matched by the engine within a token budget (`engine.py knowledge`; collected without a switch, locally) |
+| `human-evidence` | `off` | `evidence-facts` | 1.3.0 — a reproduction inside `outside_checks[].collects` is run by a person with the engine's evidence helper outside the sandbox (`engine.py evidence run` in a terminal: before the fix red, after it green), and the engine judges its logs; off by default: never run on a real Issue yet |
 
-**Turning one off.** 1.2.0 turns the eight `on` rows on by default; a switch the settings do not name takes its default. Write `false` for one in `.claude/guild/config.json` and commit it through a pull request: `"features": {"delta-review": false}`. The engine reads the default branch's file, so the change counts from the next run after the merge.
+**Turning one off.** 1.2.0 turns the eight `on` rows above `code-comments` on by default, 1.3.0 `code-comments`, `test-files-not-irreversible` and `evidence-facts` too; a switch the settings do not name takes its default. Write `false` for one in `.claude/guild/config.json` and commit it through a pull request: `"features": {"delta-review": false}`. The engine reads the default branch's file, so the change counts from the next run after the merge.
+
+### Feed v1 (for tools) and the dashboard
+
+`engine.py feed snapshot | issue | review | sprint | watch` prints the engine records as JSON in one promised shape,
+**feed v1** (`skills/gld/engine/data/feed/v1-fields.json`, `schemas/feed-v1-*.schema.json`): read only, no network,
+no session. `engine.py dashboard build | watch | path` draws static HTML pages from it in `~/.gld/dashboard/` (no
+server, no JavaScript) — `/gld dashboard` opens them. `status --json` is **not** part of the promise; an outside tool
+reads the feed (`commands/engine/feed.md`).
+
+- **The promise** (from the 1.3.0 release; during 1.3.0-dev a field may still change): the envelope (`schema`
+  "gld-feed", `version`, `minor`, `kind`, `generated_at`, `engine`, `cursor`, `text`, `problems`, `data`), every
+  field's name and type, the closed value lists (`kind`, board `column`, attempt `state`, review-inbox `why`), the
+  command and argument names and the exit codes (0 · 2 bad arguments · 4 refused). A new field or kind raises `minor`
+  only — ignore what you do not know, and show an unknown value of an open list (step ids, reason codes, roles,
+  events, templates) as it is. A breaking change raises `version`, and for one minor version `--schema 1` still gives
+  the old shape. Not promised: the content of text fields, the wording of `problems[].detail`, array order (but
+  Issues newest first and steps in state order).
+- **What never leaves the records:** absolute paths (`$GLD`, `$RECORDS`, `~` instead), the remote URL, session and
+  comment ids, the roles' instructions, settings / sandbox files, stop and leader notes, a human's answer text, the
+  security findings' text (a count only). Texts are redacted and capped.
+- **A private repository:** the feed marks it (`repos[].private`) but keeps its titles and notes in the text fields.
+  **Whenever a feed output leaves this machine, pass `--no-text`** (every text field null), and do not share the
+  dashboard folder.
+- **Polling:** `feed snapshot --changed-since <cursor>` answers only what changed since that output;
+  `feed watch` streams JSON lines (the snapshot, then the changes).
+
+### Local model (optional, 1.3.0)
+
+A local model on this machine (Ollama, loopback only — `qwen4:35b-a3b-q4_K_M` by default; the plugin installs neither,
+`ollama pull …` it yourself) can compress and classify **text fields of the engine records** for people: an Issue's
+story on its dashboard page, why a red run failed (`lint`, `doc-lint` … — the rules first, the model only where they
+say `unknown`), a class hint for a stop `metrics` leaves unclassified, the kind of a person's review comment in
+`evolve signals`, a sprint's story. **Never** a judgement, a route, a GitHub write or a role's instruction: an engine
+run never waits for it, calls it or reads it, and with the model off or wrong the engine runs byte for byte the same.
+
+- **Two switches, both on:** the repository's `features.local-llm` (off by default) and this machine's
+  `~/.gld/llm.json` (`engine.py llm setup` writes it after checking the model; no file = off). `GLD_LLM=off` turns
+  everything off at once. Off, every page and output is as before.
+- **Checked or not shown:** an answer is a closed value or a short text that passes its checks (numbers and `#N` that
+  are in the input, no word of how it ended — the state comes from the records' head line, a quoted line exactly as
+  it is). A failure is the fallback (the head line, the rule's kind, no hint), never a retry at once and never Claude.
+- **A heavy job:** one batch at a time, only while no engine or sprint runs (mode `idle`), never beside another
+  loaded model, the machine's heavy-run lock tried once and held at most 90 s / 6 calls, the model unloaded after.
+  `engine.py llm worker` keeps it going (a dashboard watcher starts one); answers live in `~/.gld/llm/` (0600), never
+  in the records.
+- `engine.py llm status | setup | run | worker | eval | eval-set` — `skills/gld/commands/engine/llm.md`.
 
 ## License
 

@@ -185,9 +185,14 @@ _REQUEST_FIELDS = (
     # 1.2.0 L6: the plan gate with features.stage-select on — {"templates": [{"name", "dropped": [{"step", "rules",
     # "why"}], "droppable": [ids]}]} (driver._stage_select_offer), else None
     "stage_select",
+    # 1.3.0 E1: the plan gate with features.evidence-facts on — runner.evidence_facts (driver), else None
+    "evidence",
     # 1.2.0 L2: limit-reached — the stop's `limit` record {"cap", "from", "used", "max"} (statemachine.limit_reached);
     # the call collects the facts of the stop it came from (_facts_situation). None for any other situation
     "limit_reached",
+    # 1.3.0 K1: plan-gate and the stopped situations with features.knowledge on and a knowledge store — the text of
+    # in/knowledge.md (driver._situation_facts), else None
+    "knowledge",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -1238,6 +1243,8 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
             obj["plan_gate"].update(_plan_gate_s3(r))
             if getattr(r, "methods", None) is not None:
                 obj["plan_gate"]["methods"] = [dict(x) for x in r.methods]           # 1.2.0 R8b
+            if getattr(r, "evidence", None) is not None:                             # 1.3.0 E1
+                obj["plan_gate"]["evidence"] = json.loads(json.dumps(r.evidence))
             if getattr(r, "stage_select", None) is not None:                         # 1.2.0 L6
                 obj["plan_gate"]["stage_select"] = json.loads(json.dumps(r.stage_select))
             obj["plan_gate"]["current_template"] = r.current_template
@@ -1395,6 +1402,10 @@ def methods_section():
         "`kind-not-applying` row, or a kind left at its default where an offered method plainly fits the acceptance "
         "criteria is an analysis gap: `rerun` with `step: analyze` (`analysis-gap`), naming the kind and why. A "
         "method choice alone is never a reason to escalate."])
+
+
+EVIDENCE_HEADING = instructions.EVIDENCE_HEADING
+evidence_section = instructions.evidence_section          # 1.3.0 E1: in instructions for the replay variant too
 
 
 def _plan_gate_s3(r):
@@ -1645,8 +1656,9 @@ def _in_file_names(r, stopped, open_findings=False):
     I = codes.InFile
     sit = _facts_situation(r)                  # 1.2.0 L2: limit-reached gets the files of its stop
     gh_facts = [I.GITHUB_FACTS.value] if r.github_facts is not None else []    # 1.1.11 (#21-#23)
+    kn = [I.KNOWLEDGE.value] if getattr(r, "knowledge", None) is not None else []    # 1.3.0 K1 — None: as before
     if sit == SR.PLAN_GATE.value:
-        return [I.ISSUE.value, I.LEADER_DECISION.value] + gh_facts
+        return [I.ISSUE.value, I.LEADER_DECISION.value] + gh_facts + kn
     if sit == SR.DONE_GATE.value:
         # 1.1.10: + the engine's raw read-only git output (the same facts qa had) when the driver gives it
         # 1.1.11 (#33): + how the regression test failed before the fix, for a bug (the stage-3 text names it)
@@ -1659,7 +1671,7 @@ def _in_file_names(r, stopped, open_findings=False):
                          and stopped["blocked"]["kind"] == codes.BlockedKind.AMBIGUOUS.value)
         # K8-3: whether the Issue is already settled is read in the Issue and its referenced Issues
         close = r.stage >= 3 and sit == SR.BLOCKED.value and statemachine.close_allowed(r.state)
-        return ([I.ISSUE.value] if ambiguous or close else []) + [I.LEADER_DECISION.value, I.FAILURE_SUMMARY.value]
+        return ([I.ISSUE.value] if ambiguous or close else []) + [I.LEADER_DECISION.value, I.FAILURE_SUMMARY.value] + kn
     if sit == SR.NEW_COMMENT.value:
         return [I.ISSUE.value, I.LEADER_DECISION.value]
     if sit == SR.PR_REVIEW.value:
@@ -1676,7 +1688,7 @@ def _in_texts(r, names, opened=()):
     src = {I.ISSUE.value: r.issue_md, I.REVIEW_DIFF.value: r.review_diff,
            I.FAILURE_SUMMARY.value: r.failure_summary, I.PR_REVIEW.value: r.pr_review_md,
            I.REPO_FACTS.value: r.repo_facts, I.REPRO_EVIDENCE.value: r.repro_evidence,
-           I.GITHUB_FACTS.value: r.github_facts}
+           I.GITHUB_FACTS.value: r.github_facts, I.KNOWLEDGE.value: getattr(r, "knowledge", None)}
     out = []
     for n in names:
         if n == I.LEADER_DECISION.value:
@@ -2631,6 +2643,13 @@ def _text_switches(r):
                                 and getattr(r, "stage_select", None) is not None else ())
 
 
+def _code_comments_on(r):
+    """1.3.0 C1: features.code-comments is in effect for this call (stage 3+, the request's settings — enabled only
+    with disclosure and role-text-v2 on): the done gate's disclosure section ends with the comments paragraph
+    (instructions.disclosure_review_section(comments=True)). Off: the text of before."""
+    return _stage3(r.stage) and features.enabled(r.config, "code-comments")
+
+
 def _test_change_on(r):
     """1.2.0 A3: features.allow-test-change is in effect for this call (stage 3+, the request's settings — enabled only
     with features.disclosure on): a tests-only analysis keeps the templates that freeze the base tests, and their plan
@@ -2798,6 +2817,7 @@ def _instruction(r, allowed, in_dir, in_files, docs, n, retry, errors):
             "errors": [_clip(_error_line(e)) for e in errors[:_ERRORS_MAX]]}, stage=r.stage,
             **({"disclosure": True} if r.disclosure is not None else {}),
             **({"test_change": True} if r.disclosure is not None and _test_change_on(r) else {}),
+            **({"comments": True} if r.disclosure is not None and _code_comments_on(r) else {}),       # 1.3.0 C1
             **({"switches": _text_switches(r)} if _text_switches(r) else {}))        # 1.2.0 A4, B2, C1, D1, L6
     except (ValueError, OSError) as e:
         raise LeaderError(f"leader instruction: {e}") from None
@@ -2805,6 +2825,8 @@ def _instruction(r, allowed, in_dir, in_files, docs, n, retry, errors):
         base = base.rstrip() + "\n\n" + soft_budget_section(r.mode, r.budget_shape, _cost(r)["issue_usd"])
     if r.situation == SR.PLAN_GATE.value and r.stage >= 3 and getattr(r, "methods", None) is not None:  # 1.2.0 R8b
         base = base.rstrip() + "\n\n" + methods_section()
+    if r.situation == SR.PLAN_GATE.value and r.stage >= 3 and getattr(r, "evidence", None) is not None:  # 1.3.0 E1
+        base = base.rstrip() + "\n\n" + evidence_section()
     where = (f"check step `{r.step}` attempt {n}" if r.kind == _CHECK
              else f"leader call {n} (situation attached to step `{r.step}`)")
     ans = ["## Your answer", "", f"This session: {where}.", "",

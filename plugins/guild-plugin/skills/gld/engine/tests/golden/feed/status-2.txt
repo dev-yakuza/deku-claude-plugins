@@ -1,0 +1,19 @@
+Issue acme/app#2
+- stopped: needs_human — blocked at implement (STOP NOTE sk-feedtest-0123456789abcdefghijklmnopqrstu)
+- answers: rerun, replan, escalate
+- leader decisions:
+  blocked                    escalate implement (needs-human-decision) $0.50
+- irreversible changes:
+  external-side-effect   external-api-effect (step implement): WAITING for a human
+- security findings (engine-local - they were never written to GitHub):
+  - SECRET-FINDING-TEXT: token sk-feedtest-0123456789abcdefghijklmnopqrstu in config
+  - second finding
+- attempts 3, cost $1.50 (roles $1.00 · leader $0.50), warnings 1
+  analyze          done         attempt 1
+  plan             done         attempt 1
+  implement        needs_human  attempt 1
+  test             pending      attempt —
+  review-design    pending      attempt —
+  done-gate        pending      attempt —
+  pr               pending      attempt —
+- records: <tmp>/gld/records/acme/app/2

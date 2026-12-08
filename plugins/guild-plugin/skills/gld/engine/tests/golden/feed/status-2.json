@@ -1,0 +1,176 @@
+{
+  "repo": "acme/app",
+  "issue": 2,
+  "records": "<tmp>/gld/records/acme/app/2",
+  "engine_log": "<tmp>/gld/records/acme/app/2/engine.log",
+  "running": false,
+  "lock": null,
+  "rc": null,
+  "state": {
+    "revision": 2,
+    "last_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "branch": "gld/2",
+    "worktree": "<tmp>/gld/../.gld-app-2",
+    "updated_at": "2026-12-08T11:30:00Z"
+  },
+  "stop": {
+    "status": "needs_human",
+    "reason": "blocked",
+    "step": "implement",
+    "attempt": 1,
+    "note": "STOP NOTE sk-feedtest-0123456789abcdefghijklmnopqrstu",
+    "at": "2026-12-08T11:30:00Z"
+  },
+  "question": {
+    "reason": "blocked",
+    "status": "needs_human",
+    "step": "implement",
+    "attempt": 1,
+    "at": "2026-12-08T11:30:00Z",
+    "note": "STOP NOTE sk-feedtest-0123456789abcdefghijklmnopqrstu",
+    "allowed_answers": [
+      "rerun",
+      "replan",
+      "escalate"
+    ],
+    "crashed": false,
+    "leader_turn": false,
+    "recommendation": null,
+    "leader_failed": null
+  },
+  "steps": [
+    {
+      "id": "analyze",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "plan",
+      "status": "done",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "implement",
+      "status": "needs_human",
+      "latest_attempt": 1,
+      "attempts": 1,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "test",
+      "status": "pending",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "review-design",
+      "status": "pending",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "done-gate",
+      "status": "pending",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    },
+    {
+      "id": "pr",
+      "status": "pending",
+      "latest_attempt": null,
+      "attempts": 0,
+      "on_fail_count": 0,
+      "reason": null
+    }
+  ],
+  "totals": {
+    "attempts": 3,
+    "cost_usd": 1.5,
+    "cost_role_usd": 1.0,
+    "cost_leader_usd": 0.5,
+    "leader_calls": 1,
+    "warnings": 1
+  },
+  "pr": null,
+  "last_events": [
+    {
+      "format": 1,
+      "ts": "2026-12-08T11:30:00Z",
+      "issue": 2,
+      "who": "engine",
+      "event": "stop",
+      "step": "implement",
+      "attempt": 1,
+      "code": "blocked",
+      "note": "LOG NOTE sk-feedtest-0123456789abcdefghijklmnopqrstu"
+    }
+  ],
+  "leader_calls": [
+    {
+      "kind": "leader",
+      "k": 1,
+      "sessions": [
+        1
+      ],
+      "situation": "blocked",
+      "step": "implement",
+      "answer": "escalate",
+      "reason": "needs-human-decision",
+      "cost_usd": 0.5,
+      "counted": true,
+      "failed": null
+    }
+  ],
+  "closed": null,
+  "requests": [],
+  "irreversible": {
+    "detected": [
+      {
+        "category": "external-side-effect",
+        "level": "human-decision",
+        "default_level": "human-decision",
+        "lowered": false,
+        "source": "role-code",
+        "code": "external-api-effect",
+        "path": null,
+        "step": "implement",
+        "attempt": 1
+      }
+    ],
+    "approved": [],
+    "waiting": [
+      {
+        "category": "external-side-effect",
+        "level": "human-decision",
+        "default_level": "human-decision",
+        "lowered": false,
+        "source": "role-code",
+        "code": "external-api-effect",
+        "path": null,
+        "step": "implement",
+        "attempt": 1
+      }
+    ]
+  },
+  "raised": [],
+  "included_fixes": [],
+  "followups": [],
+  "security_findings": "- SECRET-FINDING-TEXT: token sk-feedtest-0123456789abcdefghijklmnopqrstu in config\n- second finding\n",
+  "notices": [],
+  "exists": true,
+  "features": null,
+  "epic": null
+}

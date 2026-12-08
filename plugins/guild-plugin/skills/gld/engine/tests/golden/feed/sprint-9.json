@@ -1,0 +1,133 @@
+{
+ "schema": "gld-feed",
+ "version": 1,
+ "minor": 1,
+ "kind": "sprint",
+ "generated_at": "2026-12-08T12:00:00Z",
+ "engine": {
+  "plugin_version": "<version>",
+  "engine_stage": 4
+ },
+ "cursor": null,
+ "text": true,
+ "problems": [],
+ "data": {
+  "repo": "acme/app",
+  "tracker": 9,
+  "running": false,
+  "pid": null,
+  "rc": null,
+  "sprint": {
+   "run": 1,
+   "state": "running",
+   "halt": null,
+   "plugin_version": "1.3.0-dev.1",
+   "started": "2026-12-08T08:00:00Z",
+   "ended": null,
+   "window": null,
+   "allow_red_base": false,
+   "base_check": {
+    "sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "ok": true
+   },
+   "quota_reset_at": null,
+   "order": [
+    4,
+    2,
+    3
+   ]
+  },
+  "members": [
+   {
+    "issue": 4,
+    "base_dep": null,
+    "cause": null,
+    "pr": 41,
+    "kind": "goal",
+    "outcome": "done",
+    "block": null,
+    "stop_reason": null,
+    "stop_detail": null,
+    "draft": false,
+    "cost_usd": 3.25,
+    "started": null,
+    "ended": null,
+    "engine": {
+     "finished": true,
+     "closed": false,
+     "step": null,
+     "running": false,
+     "stop": null,
+     "cost_split": {
+      "role": 2.5,
+      "leader": 0.75
+     }
+    }
+   },
+   {
+    "issue": 2,
+    "base_dep": null,
+    "cause": null,
+    "pr": null,
+    "kind": "goal",
+    "outcome": "stopped",
+    "block": null,
+    "stop_reason": "blocked",
+    "stop_detail": null,
+    "draft": false,
+    "cost_usd": 1.5,
+    "started": null,
+    "ended": null,
+    "engine": {
+     "finished": false,
+     "closed": false,
+     "step": "implement",
+     "running": false,
+     "stop": {
+      "status": "needs_human",
+      "reason": "blocked",
+      "step": "implement",
+      "detail": null
+     },
+     "cost_split": {
+      "role": 1.0,
+      "leader": 0.5
+     }
+    }
+   },
+   {
+    "issue": 3,
+    "base_dep": null,
+    "cause": null,
+    "pr": null,
+    "kind": "goal",
+    "outcome": null,
+    "block": null,
+    "stop_reason": null,
+    "stop_detail": null,
+    "draft": false,
+    "cost_usd": null,
+    "started": null,
+    "ended": null,
+    "engine": {
+     "finished": false,
+     "closed": false,
+     "step": "review-design",
+     "running": false,
+     "stop": {
+      "status": "needs_leader",
+      "reason": "on-fail-exceeded",
+      "step": "review-design",
+      "detail": null
+     },
+     "cost_split": {
+      "role": 2.0,
+      "leader": 0.0
+     }
+    }
+   }
+  ],
+  "head": "sprint #9 · running · 멤버 3 · 끝남 1 · 멈춤 1 · 막힘 0 · $4.75",
+  "llm": null
+ }
+}

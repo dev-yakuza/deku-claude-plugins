@@ -5,9 +5,13 @@
     kept (its tmp goes). An Issue an engine runs on, or whose pull requests could not be read, is not touched.
   - `stale` / `remove_stale` (`/gld status`): Issue records whose last activity (state.json, log.jsonl, engine.rc)
     is older than `days` are listed; only the ones a human picked are removed, each checked again right before.
-Sprint records (sprints/, base-green/), the summary ledger digest.jsonl (1.2.0 EV2), canary/ and init/ are never
-removed here. Nothing is removed without
+Sprint records (sprints/, base-green/), the summary ledger digest.jsonl (1.2.0 EV2), the knowledge store knowledge/
+(1.3.0 K1), canary/ and init/ are never removed here. Nothing is removed without
 `apply`.
+
+1.3.0 K1 (design §3.1): an Issue's records are collected into the knowledge store right before they are removed
+(knowingest.ingest_issue; already collected — nothing to do). When that fails the records are kept, the row says
+`knowledge-ingest-failed`.
 """
 
 import os
@@ -15,7 +19,7 @@ import re
 import stat
 import time
 
-from . import fsafe, incidents, lifecycle, paths as pathsmod, store
+from . import fsafe, incidents, knowingest, knowledge as knowledgemod, lifecycle, paths as pathsmod, store
 
 STALE_DAYS = 90
 ACTIVITY_FILES = ("state.json", "log.jsonl", "engine.rc")
@@ -50,6 +54,24 @@ def _exists_dir(path):
 def _running(paths):
     holder = lifecycle.lock_holder(paths)
     return holder is not None and holder.get("issue") == paths.issue
+
+
+def _collect_first(paths, which):
+    """None when the records may go (collected now, collected before, or only tmp goes); else why they stay."""
+    if "records" not in which:
+        return None
+    try:
+        home, repo = paths.engine_home, paths.repo
+        sync = knowledgemod.read_sync(home, repo)
+        row = knowingest.ingest_issue(home, repo, paths.issue, sync=sync)
+        if row["skipped"] is None:
+            with knowledgemod.locked(home, repo):
+                fresh = knowledgemod.read_sync(home, repo)
+                fresh.setdefault("issues", {})[str(paths.issue)] = sync["issues"].get(str(paths.issue))
+                knowledgemod.write_sync(home, repo, fresh)
+    except Exception as e:  # noqa: BLE001 — a store that cannot take the Issue keeps its records (fail-closed)
+        return f"knowledge-ingest-failed: {type(e).__name__}: {e}"[:300]
+    return None
 
 
 def _remove(paths, which):
@@ -116,6 +138,10 @@ def prune_members(engine_home, repo, tracker, pr_facts, apply=False, only=None):
             continue
         row["action"] = "would-remove"
         if apply:
+            kept = _collect_first(paths, which)
+            if kept:
+                row.update({"action": "kept", "why": "knowledge-ingest-failed", "note": kept})
+                continue
             row["removed"] = _remove(paths, which)
             row["action"] = "removed"
     return rows
@@ -211,6 +237,10 @@ def remove_stale(engine_home, picks, days=STALE_DAYS, now=None):
         ok, why, _last = _judge_stale(paths, keep_refs, days, now)
         if not ok:
             rows.append({"pick": pick, "action": "refused", "why": why or f"active within {days} days", "removed": {}})
+            continue
+        kept = _collect_first(paths, ("records", "tmp"))
+        if kept:
+            rows.append({"pick": pick, "action": "refused", "why": kept, "removed": {}})
             continue
         rows.append({"pick": pick, "action": "removed", "why": None, "removed": _remove(paths, ("records", "tmp"))})
     return rows

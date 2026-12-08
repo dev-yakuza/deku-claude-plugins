@@ -70,6 +70,7 @@ On-demand & observe
   /gld ask <question>     Cited Q&A over standards + ⑥ knowledge (no guessing)
   /gld onboard [area]     Guided, paced tour of the codebase for a human — teaches the WHY/principles from standards + ⑥ knowledge + hotspots, one stop per turn (ramps a new maintainer)
   /gld monitoring [section] [--html]  Terminal snapshot: Guild 조직 · ⑥/④ status · evolution history · gates · active work · the engine (running, waiting on you, 30-day outcomes and cost, incidents). section = org|knowledge|gates|work|evolution|standards|engine; --html also writes a self-contained dashboard file
+  /gld dashboard [once]   1.3.0: the engine's pages in a browser — every repository's board, the running engines and their agents, the review inbox, each Issue's steps and verified results, cost; static files in ~/.gld/dashboard kept fresh by a watcher (read only; features.dashboard on: dev / resume / sprint run start it); with this machine's local model and features.local-llm on, an Issue's story and why a red run failed show there too (engine.py llm — commands/engine/llm.md)
 
   /gld help               This help
 ```

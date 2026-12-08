@@ -263,11 +263,13 @@ def build_contracts():
         uses = [(n, obs[n][sid]) for n in source_names() if sid in obs[n]]
         out[sid] = _contract(sid, uses, cat.get(sid))
     _self_check(out)
-    for name, steps in switch_files():
+    files = switch_files()
+    for name, steps in files:
+        others = {c for n, st in files if n != name for b in st.values() for c in b.get("check_catalog", {})}
         for sid, block in steps.items():
             if sid not in out:
                 raise GenError(f"{SWITCH_FILE.format(name)}: no step {sid!r}")
-            out[sid] = _with_switch(out[sid], name, block)
+            out[sid] = _with_switch(out[sid], name, block, others)
     return out
 
 
@@ -279,7 +281,9 @@ def switch_files():
             for f in sorted(os.listdir(SWITCHES_DIR)) if f.endswith(".json")]
 
 
-def _with_switch(contract, name, block):
+def _with_switch(contract, name, block, others=()):
+    """`contract` with the switch block; a check it names is in CHECK_CATALOG, its own check_catalog or (1.3.0 C1)
+    `others` — another switch file's catalog (code-comments' list is role-text-v2's plus its own check)."""
     where = f"{SWITCH_FILE.format(name)} {contract['id']}"
     own = block.get("check_catalog", {})
     if set(own) & set(instructions.CHECK_CATALOG):
@@ -289,7 +293,7 @@ def _with_switch(contract, name, block):
         if t not in contract.get("templates", {}):
             raise GenError(f"{where}: the step is not in template {t!r}")
         named |= set(entry["checks"])
-    if named - set(instructions.CHECK_CATALOG) - set(own) or set(own) - named:
+    if named - set(instructions.CHECK_CATALOG) - set(own) - set(others) or set(own) - named:
         raise GenError(f"{where}: checks named {sorted(named)}, described here {sorted(own)}")
     c = dict(contract, generated_from=contract["generated_from"] + [SWITCH_FILE.format(name)],
              switches=dict(contract.get("switches", {}), **{name: block}))

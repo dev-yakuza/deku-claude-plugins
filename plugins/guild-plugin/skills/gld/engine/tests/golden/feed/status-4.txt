@@ -1,0 +1,20 @@
+Issue acme/app#4
+- pull request 41 https://github.com/acme/app/pull/41
+- leader decisions:
+  plan-gate                  plan (fits-template) $0.25
+  done-gate                  approve (acceptance-met) $0.50
+- step requests:
+  analyze          add review-design (ui-change): noop (already-present)
+- included fixes (they block an acceptance criterion):
+  F1   bug at src/a.ts:3 - handled by implement, keep
+- follow-ups:
+  D1:0123abcd    doc followup: issue 50
+- attempts 7, cost $3.25 (roles $2.50 · leader $0.75), warnings 0
+  analyze          done         attempt 1
+  plan             done         attempt 1
+  implement        done         attempt 1
+  test             done         attempt 1
+  review-design    done         attempt 1
+  done-gate        done         attempt 1
+  pr               done         attempt 1
+- records: <tmp>/gld/records/acme/app/4

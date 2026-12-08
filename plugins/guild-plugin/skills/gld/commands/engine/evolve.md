@@ -21,16 +21,23 @@ only, no bodies). Without `--json -` it prints the counts per kind and each sour
 | `gate-firings` | the gate's de-duplicating reader (`<<SKILL_DIR>>/gates/gate_precommit.py --firing-log`), never the raw log | `gate-firing` — one per firing row (`rule`, `action`, `file`); `gate_rules` sums the open ones per rule × action |
 | `digest` | the engine ledger, through `commands/atoms/scan_engine.py`'s table | `correction` · `escalation` · `loopback` · `friction` |
 | `records` | the engine's Issue logs | `pr-review-rerun` / `comment-rerun` — the leader sent the Issue back after a person's PR review / Issue comment (the leader's note is the summary) · `stop` — every needs_human / needs_leader stop with its class (`metrics`' stop classes) |
-| `github` | each engine PR (gh, read only, at most 400 calls / 600 s) | `review-fix` — code changed after the PR at a person's request (the `metrics --github` rule) · `review-item` — each person's review, review comment or PR comment, with its body and a link to it |
+| `github` | each engine PR (gh, read only, at most 400 calls / 600 s) | `review-fix` — code changed after the PR at a person's request (the `metrics --github` rule) · `review-item` — each person's review, review comment or PR comment, with its body and a link to it (1.3.0 L8: with the machine's local model and `features.local-llm` on, also `llm_kind` — the local model's checked kind of the item and the words it rests on, a clue like `evolve rules`' `clue`, never a decision; `{status: requested}` until the local model worker answered it — `commands/engine/llm.md`) |
+| `knowledge` | the engine's knowledge store (`engine.py knowledge`, 1.3.0 K1) — **only when the repository's settings on its default line turn `features.knowledge` on** (as `evolve-aftermath`; the working folder's file does not count); off, no such source | `knowledge-repeat` — an item the engine collected (an engine record or a role's report, never ⑥) seen in 3 Issues or more and still live: a candidate for a ⑥ fact, a lint or a test (the ladder as usual — the store never writes ⑥) |
 
 - **Processed** = the id is in `~/.gld/evolve/<owner>/<repo>/consumed.jsonl` (`consumed`), or the memory entry is in
   `consolidated.jsonl` (`consolidated`). Processed signals are counted (`counts.<kind>.processed`) and listed by id in
   `processed`, never in `signals`. Nothing moves the repository's memory.
 - **Ids are stable**: a memory entry's id is a hash of its own fields (the same in both memory files); the others are
   named by what they are (`stop:<issue>:<ts>:<code>`, `rerun:…`, `review-fix:<pr>`, `review-item:<pr>:<kind>:<id>`,
-  `digest:<kind>:<issue>:<step>`, `gate:<hash>`). A repeat gets `#2`.
+  `digest:<kind>:<issue>:<step>`, `gate:<hash>`, `knowledge:<item id>:<last issue>`). A repeat gets `#2`.
 - **A source that could not be read is `없음`** with the reason (`sources.<name>.status` = `missing` / `failed` /
   `skipped`) — never "no signals". GitHub parts that did not answer are listed in `sources.github.unanswered`.
+
+**After the merge (1.3.0 V13, `features.evolve-aftermath`, off by default).** With the switch on in the
+repository's settings (its default line), one more source: `aftermath` — what became of the engine's merged PRs
+(`engine.py metrics aftermath`): a `post-merge-fix` signal for each follow-up fix that changed lines an engine PR made
+within 60 days of its merge (blame of the fix's lines), and a `post-merge-revert` for each revert, with the PR, the
+fix PR and the Issue as links. Off, the report has no such source.
 
 # EVOLVE RULES — the engine's rule lister (`engine.py evolve rules`, 1.2.0 E2)
 

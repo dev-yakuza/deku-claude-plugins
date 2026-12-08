@@ -1,0 +1,113 @@
+{
+ "format": 1,
+ "case": "app-42",
+ "engine_version": "1.2.0-dev.1",
+ "run_id": "eval-2026-12-04",
+ "repeat": 1,
+ "status": "ran",
+ "outcome": "done",
+ "stop_step": null,
+ "changed_paths": [
+  "docs/specs/42/analysis.md",
+  "src/greet.py",
+  "tests/test_greet.py"
+ ],
+ "runs": [
+  {
+   "step": "test",
+   "exit_code": 0
+  },
+  {
+   "step": "lint",
+   "exit_code": 0
+  }
+ ],
+ "done_gate": {
+  "answer": "approve",
+  "step": null,
+  "ac_verdicts": [
+   {
+    "ac": 1,
+    "status": "met"
+   },
+   {
+    "ac": 2,
+    "status": "met"
+   }
+  ]
+ },
+ "writer_outputs": {
+  "docs/specs/42/design.md": "Change src/greet.py and tests/test_greet.py."
+ },
+ "human_answers": 0,
+ "cost_usd": 3.9,
+ "turns": 190,
+ "duration_s": 2100.0,
+ "hidden": {
+  "status": "ran",
+  "reason": null,
+  "solved": true,
+  "verified": true,
+  "behavior": {
+   "files": [
+    "tests/test_greet.py"
+   ],
+   "exit_code": 0,
+   "timed_out": false,
+   "duration_s": 1.5,
+   "log": "hidden/behavior.log"
+  },
+  "api": {
+   "files": [
+    "tests/test_greet_cli.py"
+   ],
+   "exit_code": 1,
+   "timed_out": false,
+   "duration_s": 1.2,
+   "log": "hidden/api.log"
+  },
+  "overlaid_branch_file": [
+   "tests/test_greet.py"
+  ],
+  "head": "6666666666666666666666666666666666666666"
+ },
+ "merge_ready": {
+  "checks": {
+   "lint": {
+    "exit_code": 0,
+    "from": "run-step"
+   },
+   "typecheck": {
+    "exit_code": 0,
+    "from": "after-run"
+   }
+  },
+  "checks_ok": true,
+  "review_pass": true,
+  "reviews": {
+   "review-design": "pass",
+   "qa": "pass"
+  },
+  "done_gate_approve": true
+ },
+ "fit": {
+  "run": {
+   "prod_added": 12,
+   "functions": 1,
+   "deep_lines": 0
+  },
+  "merged": {
+   "prod_added": 10,
+   "functions": 1,
+   "deep_lines": 0
+  },
+  "added_ratio": 1.2,
+  "outside": [],
+  "new_files": 1,
+  "tests_removed": [],
+  "comments": {
+   "tracking": 0,
+   "commented_out": 0
+  }
+ }
+}

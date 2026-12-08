@@ -38,7 +38,7 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **診断・成長** — `audit`（読み取り専用、evolve/refactor へルーティング）· `evolve [--dry-run]`（スキャン → 敵対的パネル → 専用ワークツリーでバックアップ/ロールバック/provenance/台帳付きで適用 → リポジトリのフックを通した PR 1 つ — マージが承認；`--dry-run` は提案のみ）· `contribute`（フロー改善をアップストリーム）
 
-**オンデマンド・観察** — `rollback <target>`（非破壊アンドゥ）· `ask <question>`（standards+⑥ に基づく引用付き Q&A）· `monitoring [--html]`（状態スナップショット）
+**オンデマンド・観察** — `rollback <target>`（非破壊アンドゥ）· `ask <question>`（standards+⑥ に基づく引用付き Q&A）· `monitoring [--html]`（状態スナップショット） · `dashboard [once]`（エンジンのページをブラウザで: ボード・実行中のエンジン・レビュー受信箱 — 読み取り専用）
 
 **イテレーション** — `sprint plan`（目標を 1 つ決めて容量まで埋める — 目標の Issue を先に、残りの枠は目標外の着手可能な Issue で。人がいれば答え 1 つで解ける決定質問を出し、待っている Issue を着手可能にする（`--no-ask` で無効）。過去のスプリント実績で容量を減らさない — 今回のスプリントに入れる Issue の選別 + 依存順序 + 追跡 Issue 作成 — スプリントが触るコードのリファクタリング枠を根拠付きで 1 つ予約し — そのコードのテストが不足していれば特性化テスト（VRT が動くならビジュアルケースも）を先に、変更前のコードで green にして敷き、リファクタリング候補がなければテスト不足のホットスポットに安全網だけを敷く枠として使い — 該当がなければ理由を記録して空ける。lint ルールは `evolve` が担う）· `sprint run`（依存順に無人開発 → **PR スタック**、Issue ごとの git worktree 隔離、レート制限は自動待機・再開 — その間に人間がレビュー・マージ）· `sprint daily`（何をどの順にマージするか · 人間待ち · 失敗）· `sprint sync`（squash 専用リポジトリで下段 PR をマージした後：その上に積まれた PR へデフォルトブランチをマージ・検証・push し ready にする — レビューで変わった依存は人間が追従する）· `sprint board`（スプリントを GitHub Projects のカンバンに映す — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — 設定は最初の一度だけ、以降は `plan`・`run` が自動更新）· `sprint retro`（指標 → キャパシティ較正 → evolve → スプリントのクローズ）
 
@@ -182,8 +182,60 @@ docs/adr/ , docs/specs/
 | `leader-limits` | `on` | — | レビュー回ごとの上限。上限に達するとリーダーがもう一度判断（もう一回 / フォローアップ Issue に）。ソフト予算をテンプレート・サイズごとに |
 | `stage-select` | `off` | `disclosure` + `role-text-v2` | 任意のステップを分析結果から選ぶ（文書のみ・設定のみの変更は短い経路）、リーダーがステップを外せる |
 | `delta-review` | `on` | — | 合格の後にもう一度走るレビューは、その合格以降の変更だけを読む |
+| `code-comments` | `on` | `disclosure` + `role-text-v2` | 1.3.0 — コメントはコードで言えないことだけに: developer の指示のルール、設計レビューの `code-comments` チェック、エンジンが数えたコメントの事実（追跡情報・コメントアウトされたコード）をレビュー・リーダー・PR に示す。何も止めない |
+| `test-files-not-irreversible` | `on` | — | 1.3.0 — hard-to-revert・human-executed の種類の元に戻しにくいパスルールにかかるテストファイルは、元に戻しにくい変更とみなさない（`guild:irreversible` ラベルなし、記録は残す）。ルールがそのテスト自体を指す場合は除く |
+| `dashboard` | `off` | — | 1.3.0 — `dev`・`resume`・`sprint run` の開始時にダッシュボードの watcher がなければ起動し、ページの場所を知らせる（`engine.py dashboard`） |
+| `review-feed` | `off` | — | 1.3.0 — `/gld review` がウォークスルーの前に、エンジンが検証したもの（証拠実行・ミューテーション・レビュー判定・done ゲート — `engine.py feed review`）を先に見せる |
+| `evidence-facts` | `on` | — | 1.3.0 — このマシンで証拠が走る場所（test ランナー、`e2e` コマンドがここで走るかローカル未確認か）を plan-gate リーダー・diagnose・reproduce に伝える。何も止めない |
+| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — `commands.e2e.collects` 内の再現を `e2e` コマンド（Playwright、Cypress、flutter integration_test）で走らせる。既定オフ: macOS ではサンドボックス内でブラウザが起動しない |
+| `evolve-aftermath` | `off` | — | 1.3.0 — `/gld evolve` のシグナルに、エンジンの PR がマージされた後のこと（その行を直した後続の fix、リバート — `engine.py metrics aftermath`）も入れる |
+| `local-llm` | `off` | — | 1.3.0 — このマシンのローカルモデル（Ollama、ループバックのみ。マシン側も `engine.py llm setup` で有効にする）が、このリポジトリの記録のテキストをダッシュボード向けに要約・分類する — Issue の経緯、赤い実行の失敗の種類。判定・GitHub への書き込み・ロールの指示文には使わない（`commands/engine/llm.md`） |
+| `knowledge` | `off` | — | 1.3.0 — 作成ステップとリーダーの plan ゲートが `in/knowledge.md` を受け取る: 以前の Issue の決定・発見とキュレーション知識を、エンジンがトークン予算内で照合して渡す（`engine.py knowledge`。収集はスイッチなしでローカルに） |
+| `human-evidence` | `off` | `evidence-facts` | 1.3.0 — `outside_checks[].collects` 内の再現を人がエンジンの証拠ヘルパーでサンドボックスの外で走らせる（ターミナルで `engine.py evidence run`：修正前は赤、修正後は緑）、判定はエンジンがログで行う。既定オフ: 実際の Issue ではまだ走らせていない |
 
-**オフにするには。** 1.2.0 は表の `on` の 8 つを既定でオンにする。設定に書かないスイッチは既定に従う。`.claude/guild/config.json` に `false` を書いて PR でコミットする: `"features": {"delta-review": false}`。エンジンは既定ブランチのファイルを読むので、マージ後の次の実行から効く。
+**オフにするには。** 1.2.0 は表で `code-comments` より上の `on` の 8 つを、1.3.0 は `code-comments`・`test-files-not-irreversible`・`evidence-facts` も既定でオンにする。設定に書かないスイッチは既定に従う。`.claude/guild/config.json` に `false` を書いて PR でコミットする: `"features": {"delta-review": false}`。エンジンは既定ブランチのファイルを読むので、マージ後の次の実行から効く。
+
+### Feed v1（ツール向け）とダッシュボード
+
+`engine.py feed snapshot | issue | review | sprint | watch` はエンジンの記録を約束された一つの形 **feed v1**
+（`skills/gld/engine/data/feed/v1-fields.json`、`schemas/feed-v1-*.schema.json`）の JSON で出力する。読み取り専用、
+ネットワーク・セッションなし。`engine.py dashboard build | watch | path` はそれから `~/.gld/dashboard/` に静的 HTML を
+描く（サーバー・JavaScript なし）— `/gld dashboard` が開く。`status --json` は約束の**外**。外部ツールは feed を読む
+（`commands/engine/feed.md`）。
+
+- **約束**（1.3.0 の公開から。1.3.0-dev の間はフィールドが変わりうる）: エンベロープ（`schema` "gld-feed"、`version`、
+  `minor`、`kind`、`generated_at`、`engine`、`cursor`、`text`、`problems`、`data`）、全フィールドの名前と型、閉じた値の
+  リスト（`kind`、ボード `column`、試行 `state`、レビュー受信箱 `why`）、コマンド・引数名、終了コード（0 · 2 引数
+  エラー · 4 拒否）。フィールド・kind の追加は `minor` だけを上げる — 知らないフィールドは無視し、開いた値リスト
+  （ステップ id・reason コード・ロール・イベント・テンプレート）の知らない値はそのまま表示する。壊れる変更は
+  `version` を上げ、1 minor の間 `--schema 1` で古い形も出す。約束外: テキストフィールドの内容、`problems[].detail` の
+  文、配列の順序（Issue は新しい順・ステップは state の順のみ約束）。
+- **記録の外に出ないもの:** 絶対パス（`$GLD`・`$RECORDS`・`~` に置換）、remote URL、セッション・コメント id、ロールの
+  指示文、settings・サンドボックスのファイル、stop・リーダーのノート、人の回答本文、セキュリティ発見の本文（件数のみ）。
+  テキストは秘匿化し長さを切る。
+- **private リポジトリ:** feed は印を付ける（`repos[].private`）がタイトル・ノートはテキストフィールドに残る。**feed の
+  出力がこのマシンを離れるときは必ず `--no-text`**（テキストフィールドはすべて null）、ダッシュボードのフォルダは共有しない。
+- **ポーリング:** `feed snapshot --changed-since <cursor>` はその出力以降に変わったものだけ、`feed watch` は JSON 行
+  （スナップショット、次に変更分）を出す。
+
+### ローカルモデル（任意、1.3.0）
+
+このマシンのローカルモデル（Ollama、ループバックのみ — 既定 `qwen4:35b-a3b-q4_K_M`。プラグインはどちらもインストールしない
+ので `ollama pull …` は自分で）が、**エンジン記録のテキストフィールド**を人向けに要約・分類する: ダッシュボードの Issue
+ページの経緯、赤い実行の失敗の種類（`lint`、`doc-lint` … — ルールが先、モデルはルールが `unknown` のものだけ）、`metrics`
+の未分類停止の分類ヒント、`evolve signals` の人のレビュー指摘の種類、スプリントの経緯。判定・ルーティング・GitHub への
+書き込み・ロールの指示文には**決して**使わない: エンジンの実行はモデルを待たず、呼ばず、読まない。モデルが止まっていても
+間違っていても、エンジンの動作はバイト単位で同じ。
+
+- **スイッチは両方オン:** リポジトリの `features.local-llm`（既定オフ）と、このマシンの `~/.gld/llm.json`（`engine.py
+  llm setup` がモデルを確かめてから書く。ファイルなし = オフ）。`GLD_LLM=off` で一度にすべてオフ。オフなら画面も出力も従来どおり。
+- **検査を通ったものだけ表示:** 答えは閉じた値か、検査を通った短い文（数字・`#N` は入力にあるものだけ、結末の語は禁止 —
+  状態は記録のヘッド行が示す、引用行は一字一句そのまま）。失敗は代替経路（ヘッド行、ルールの種類、ヒントなし）— 即時の
+  再試行も Claude による代替もない。
+- **重い作業:** 一度に一束、エンジン・スプリントが動いていないときだけ（mode `idle`）、ほかのモデルが載っていればしない、
+  重い作業のロックは一度だけ試して最大 90 秒・6 回まで保持し、終わればモデルを下ろす。`engine.py llm worker` が続けて処理する
+  （ダッシュボードの watcher が起動）。答えは `~/.gld/llm/`（0600）にだけ置き、記録には書かない。
+- `engine.py llm status | setup | run | worker | eval | eval-set` — `skills/gld/commands/engine/llm.md`。
 
 ## ライセンス
 

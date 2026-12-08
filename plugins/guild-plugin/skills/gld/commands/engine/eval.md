@@ -1,0 +1,183 @@
+# EVAL — the evaluation set's tools (`engine.py evalset`, 1.2.0 M10 · 1.3.0 V1)
+
+The engine's development tools that score an engine version on frozen real Issues (design
+`v130/v1-eval-evolve-design.md`). They change no repository flow and need no feature switch. The cases quote
+private Issues: they live outside every repository (default `<engine home>/evalset/cases`), and every command refuses
+a cases or drafts folder inside a tree of this plugin.
+
+## Drafts from the merged PRs — `evalset propose --from-merged` (1.3.0 V3)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset propose --from-merged --git REPO_ROOT --repo OWNER/REPO --out DRAFT_DIR
+```
+
+Read only over the checkout `--git` (its default line: `origin/HEAD`, `origin/main`, …) and GitHub (unless
+`--no-github`):
+
+- every case of `--repo` in the cases folder (`--cases DIR`, default `<engine home>/evalset/cases` when it is there)
+  whose engine PR is merged on the line gets a **`hidden`** block — the tests that PR added or changed, by blob sha
+  (never the text), each `behavior` (imports only what the base has) or `api` (imports a file the PR created —
+  reported, never scored), the support files (helpers, fixtures), the command by the repository kind (`pnpm … vitest
+  run {files}`, `flutter test {files}`, `python3 -m pytest {files}`) and `human_touched` for the tests changed on the
+  branch after the PR was created (the original's records, `--records DIR`). The copy goes to `--out` as a draft;
+- every person's merged PR (`--since YYYY-MM-DD` on) that closed an Issue and changed a test becomes a new draft: the
+  Issue as it was before the PR's base (comments after it cut, state OPEN; the body is today's), base = the PR's
+  change base, `hidden` from the PR, must_change = its production paths. A PR that closed no Issue gives none (its
+  text alone would give the answer away); so does every person's PR under `--no-github` (the Issue is read from
+  GitHub). Small first, the templates in turn, at most `--count`.
+
+`DRAFT_DIR/MERGED.md` lists the drafts and what was skipped and why. Nothing is written over a file. A person checks
+each block (files, kind, cmd, cwd), verifies it (below) and copies it into the cases folder.
+
+`evalset propose` without `--from-merged` drafts cases from the engine records (`--records DIR`, `--repo OWNER/REPO`,
+`--count N`, `--checkout OWNER/REPO=PATH`), as in 1.2.0.
+
+## Fail to pass — `evalset hidden verify` (1.3.0 V4)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset hidden verify --case CASE_ID --checkout OWNER/REPO=REPO_ROOT --write
+```
+
+A hidden test counts only when it is a fail-to-pass pair: written over the case's base it **fails**, and on the
+merged commit it **passes every one of `--runs` runs** (default 3; a mixed answer is flaky — not verified). For each
+case (`--case ID`, default every case with `hidden` in `--cases DIR`): a clone of the user's checkout pinned at the
+base (the checkout is only read — `--checkout OWNER/REPO=PATH`, else the original's main checkout under
+`--records DIR`), a detached worktree with the repository's worktree_prepare files, the behavior files' command run
+through the run boundary (srt, the heavy-run lock — as an Issue's run step), then the merged commit. The api files
+are run beside it and only reported. No session, no cost. A table; exit 0 when every case is verified, 1 when one is
+not. `--write` puts `hidden.verified` (at, base_fail, merge_pass, merge_runs, flaky, engine) into each case file —
+nothing else of it changes.
+
+## Running with hidden tests — `evalset run` (1.3.0 V5)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --checkout OWNER/REPO=REPO_ROOT --max-total-usd 60 --yes
+```
+
+`evalset run` (1.2.0 M10b: each case — `--case ID`, default every case of `--cases DIR` — end to end with an engine
+tree, `--engine DIR`, on a clone pinned at its base, the user's checkout `--checkout OWNER/REPO=PATH` only read, else
+the original's main checkout under `--records DIR`; a fake GitHub; a dry run unless `--yes` and `--max-total-usd`;
+`--run-id ID --resume` goes on with a stopped run) runs a case's hidden tests **after the engine ended** — the clone never holds them while the
+engine runs: a worktree at the run's branch head with the prepare files, the hidden files written over it (a path the
+branch changed too is listed in `overlaid_branch_file`), the behavior files' command (Solved = exit 0) and the api
+files' (reported) through the run boundary. The result's `hidden` says ran / not-run (with the reason), solved,
+whether the case's tests are F2P-verified (only then does Solved count), each run's exit and log
+(`<run dir>/cases/<n>-<id>/hidden/`). A case without `hidden` gives the same result as before.
+
+## Scoring — Solved, merge-ready, codebase-fit (1.3.0 V6)
+
+`evalset run` also records, for every case it ran, **merge-ready** — (a) the last exit of the repository's `lint`,
+`typecheck` and `build` commands (the engine's run step of that name; a command the settings name that the run did
+not run is run once after it, `setup` first) and (b) the run's own review judgment (the last verdict of every review
+step, the last done-gate answer; no new session) — and **codebase-fit**, reported only: the complexity numbers of the
+run's change, its new files, the base test files it deleted, the comment facts, and with hidden tests the merged PR's
+numbers, the ratio of production lines added and the paths the run changed that the PR did not. The names and
+numbers are `data/evalset/score.json`.
+
+`evalset score` adds a table of its own for them — Solved counts only F2P-verified cases; merge-ready (a) is absolute,
+(b) and fit are for a comparison with a control. A report of results without them is the 1.2.0 report byte for byte.
+
+## Trying a switch — `evalset run --config-patch FILE` (1.3.0 V7)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --config-patch PATCH_FILE --max-total-usd 60 --yes
+```
+
+`PATCH_FILE` is a JSON object (for a switch: `{"features": {"dashboard": true}}`) merged into each case's
+`.claude/guild/config.json` at its base (a JSON merge patch: an object merges key by key, `null` deletes). The clone's
+default branch is pinned at **one commit over the base** whose only change is that file — the run starts from it, the
+changed paths are counted from it, and the user's checkout gets no ref and no object. Patched settings the engine
+would refuse are refused before anything runs. run.json and every result carry the file's sha256 (and the commit), so
+a control and a variant are told apart; `--resume` with another file is refused.
+
+## Control and variant — `evalset run --repeat 2`, `evalset compare` (1.3.0 V8)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --repeat 2 --run-id CONTROL_ID --max-total-usd 300 --yes
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset compare CONTROL_ID VARIANT_ID --md COMPARE_MD
+```
+
+A change is adopted only when it moves the set by more than the set's own noise (design §2.2). Run the unchanged
+engine twice (`--repeat 2`: the cases repeat by repeat; the second repeat's results are `<id>.r2.json`) — the
+control — and the changed engine (`--engine DIR`, or `--config-patch FILE`) twice — the variant. `evalset compare
+CONTROL VARIANT` (run ids or run folders; `--cases DIR`, `--md OUT`, `--json OUT`) pairs them by case:
+
+- **f** = the control's cases whose Solved flipped between its repeats; **c** = the control's median cost spread
+  (at least 10%);
+- **adopt** when Σ Solved of the variant ≥ the control's + f + 1 with no merge-ready (a) failure and no
+  must_not_change path changed; **discard** when ≤ the control's − f − 1, or when the variant deleted a base test
+  file or changed a must_not_change path (an absolute line); **adopt-cost** when it is not worse and its median cost
+  is lower by more than c; otherwise **inconclusive** — the normal answer for a small change (run a third repeat of
+  each only when the expected gain is large).
+
+The rule's numbers are `data/evalset/deviation.json` (a person changes them). Solved counts only F2P-verified hidden
+tests. **Control cache**: a run from a committed engine tree records its engine commit and a control key (engine
+commit + config patch + case ids) in run.json; the dry run of a run with the same key names the finished runs that
+have it — compare against one of them instead of paying for the control again.
+
+## The experiment ledger — `engine.py experiment` (1.3.0 V9)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py experiment new --hypothesis HYPOTHESIS --kind instruction --patch PATCH_FILE --evidence EVIDENCE_ID
+python3 -I <<SKILL_DIR>>/engine/engine.py experiment record EXPERIMENT_ID --compare COMPARE_JSON --verdict inconclusive --approver NAME
+python3 -I <<SKILL_DIR>>/engine/engine.py experiment list
+python3 -I <<SKILL_DIR>>/engine/engine.py experiment show EXPERIMENT_ID
+```
+
+Every change tried on the engine is one experiment, **the discarded and inconclusive ones too**, in
+`<engine home>/evolve/engine/experiments.jsonl` (append only; outside every repository — it points at private
+evaluation runs) with its `experiments/<id>/change.patch`.
+
+- `new`: the hypothesis, the kind (`instruction` · `switch` · `model` · `threshold` — the evaluation set, the scorer
+  and the deviation rule are no kind: a person changes them), the change (`--patch`: a `git diff` of the engine
+  development tree's `exp/<id>` branch, never pushed), what led to it (`--evidence ID`, one each), the engine base
+  (`--base COMMIT`), `--json`. Earlier experiments on the same paths whose verdict was discard or inconclusive are
+  shown first.
+- `record ID`: `--replay RUN`, `--control RUN`, `--variant RUN`, `--compare FILE` (an `evalset compare --json`
+  file: its numbers and computed verdict are copied), `--verdict`, `--reason` (needed when the verdict is not the
+  compare's: an exception to the deviation rule is a person's), `--approver NAME`, `--account DIR` (the account's
+  directory name; default the name of `GLD_ACCOUNT_DIR`), `--cost USD`, `--commit SHA` (where an adopted change
+  landed), `--followup TEXT` (after release: the prediction against what happened), `--json`.
+- `list` / `show ID` (`--json`): every line of an experiment merged.
+
+No email address is ever written into the ledger — such a value is refused.
+
+## Locking the evaluation — `evalset freeze`, the cases' lock, `eval_touched` (1.3.0 V10)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset freeze --reason REASON
+```
+
+The set the engine is judged by is changed only by a person (design §3.4):
+
+- `evalset freeze --reason TEXT` (`--cases DIR`) writes `<engine home>/evalset/freeze.json`: the sha256 of every
+  case file and snapshot, each case's hidden blob shas and command, and the deviation / scoring data
+  (`data/evalset/deviation.json`, `score.json`). From then on `evalset score` and `evalset compare` over that folder
+  check it first: anything different puts **평가 바뀜** at the top and judges nothing (no verdict, no AC or control
+  judgment) until a person freezes again.
+- While an evaluation run's engine runs, the cases folder is unreadable (mode 0; a `<folder>.gld-lock` marker beside
+  it — the next evalset command gives a folder back its mode when the run that locked it is gone). Each run starts by
+  locking it and trying to read it as the same user its sessions run as; if that still reads, the run is refused.
+- An experiment whose patch touches the evaluation itself (`gxengine/evalset.py`, `evalrun.py`, `evalgh.py`,
+  `evalhidden.py`, `evalcompare.py`, `schemas/evalset-*`, `data/evalset/*`) is marked `eval_touched`; the ledger
+  refuses `adopt` / `adopt-cost` for it — a person decides.
+
+## After the merge — `metrics aftermath` (1.3.0 V11)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py metrics aftermath --git REPO_ROOT --repo OWNER/REPO --json AFTERMATH_JSON
+```
+
+What became of the merged PRs, read only from the checkout `--git` (its default line), the engine records
+(`--records DIR`: which PRs are the engine's — their `pr-created` numbers) and the digest (`reverted` lines); GitHub
+only with `--github` (a PR labelled bug also counts as a fix):
+
+- **reverted** — a commit that says `This reverts commit <one of the PR's commits>` or is titled `Revert "<the PR's
+  title>"`, or a digest `reverted` line;
+- **follow-up fix** — a `fix` / `hotfix` / `bugfix` commit within `--window-days` (default 60) after the PR whose
+  removed or changed lines (whitespace changes left out) were made by the PR (`git blame -w`, a simplified SZZ);
+- **churn** — the share of the PR's added lines that are no longer its own at the end of the window.
+
+Engine PRs and the PRs outside the engine side by side (`--since` / `--until` by merge day). A PR the records name
+that is not on the line is listed with the reason. Reported only (1.3.0): the fitness rows `post-merge-revert` and
+`post-merge-fix` read its `--json` (`metrics fitness --aftermath FILE`), target null.

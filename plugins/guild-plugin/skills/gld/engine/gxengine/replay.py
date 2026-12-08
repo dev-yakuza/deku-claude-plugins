@@ -88,13 +88,16 @@ import tempfile
 import threading
 import types
 
-from . import (acparse, canary, canaryrun, codequery, codes, complexity as complexitymod, defaults, gitops, history,
+from . import (acparse, canary, canaryrun, codequery, codes, comments as commentsmod, complexity as complexitymod,
+               defaults, gitops, history,
                instructions,
                leader as leadermod,
                paths as pathsmod, procedure as procmod, render, replay_variants, repoconfig, results, reviewreuse, roles,
-               schema, session, streamjson)
-from .policy import disclosure
+               runner as runnermod, schema, session, streamjson)
+from .policy import disclosure, judgment
+from . import features
 from . import worknotes                                  # 1.2.0 R5: the notes a replayed session leaves
+from . import knowingest                                 # 1.3.0 K1-10: the knowledge variant's store as of then
 
 COST_FACTOR = 1.2
 DEFAULT_MAX_TOTAL_USD = 40.0
@@ -1310,7 +1313,8 @@ class Runner:
         if self.variant in replay_variants.NEEDS_SUMMARY:           # 1.2.0 D4: the branch's disclosure, today
             summ = disclosure_summary(checkout, brief, _read_json(os.path.join(in_dir, leadermod._INPUT_FILE)),
                                       rb.config, item["issue"], self.environ, repo=item["repo"],
-                                      loosening=self.variant in replay_variants.LOOSENING_SUMMARY)     # 1.2.0 B2
+                                      loosening=self.variant in replay_variants.LOOSENING_SUMMARY,     # 1.2.0 B2
+                                      comments=self.variant in replay_variants.COMMENTS_SUMMARY)       # 1.3.0 C1
             _write_json(os.path.join(sdir, replay_variants.SUMMARY_FILE), summ)
             rb.differences.append(DISCLOSURE_DIFFERENCE)
         if self.variant in replay_variants.NEEDS_ANALYSIS and instructions.wants_analysis(
@@ -1325,11 +1329,17 @@ class Runner:
             if got.get("assumed"):
                 rb.differences.append(f"delta reason: recorded {got['assumed']}, read as {got['delta']['reason']} "
                                       "(today's reviewreuse.decide)")
+        if self.variant in replay_variants.NEEDS_EVIDENCE:          # 1.3.0 E1: where evidence runs, at the base
+            _write_json(os.path.join(sdir, replay_variants.EVIDENCE_FILE), evidence_of(checkout, brief, rb.config,
+                                                                                      self.environ))
         if self.variant in replay_variants.NEEDS_METHOD_FACTS:      # 1.2.0 R8b: the repository's facts at the base
             _write_json(os.path.join(sdir, replay_variants.METHOD_FACTS_FILE),
                         method_facts_of(checkout, brief, self.environ))
         if self.from_run:                                           # 1.2.0 L5: the replayed analysis of the Issue
             _write_json(os.path.join(sdir, replay_variants.CHAIN_FILE), chained_analysis_of(self.from_run, item))
+        if self.variant in replay_variants.NEEDS_KNOWLEDGE:         # 1.3.0 K1-10: the store as of that session
+            _write_json(os.path.join(sdir, replay_variants.KNOWLEDGE_FILE),
+                        knowledge_of(item, checkout, brief, in_dir, self.environ))
         if self.variant in replay_variants.NEEDS_FINDINGS:          # 1.2.0 L8: the open findings of that gate
             got = open_findings_of(item, checkout, brief, _read_json(os.path.join(in_dir, leadermod._INPUT_FILE)),
                                    self.environ)
@@ -1654,6 +1664,46 @@ def method_facts_of(checkout, brief, environ=None):
     return history.method_facts(paths, tags, read)
 
 
+def evidence_of(checkout, brief, config, environ=None):
+    """1.3.0 E1 (variant evidence-facts): runner.evidence_facts_at of the record's base_sha in the checkout (its tree,
+    its package.json / turbo.json blobs) with the settings the replay uses; e2e-evidence off. A git failure reads as an
+    empty tree."""
+    base = brief.get("base_sha") or ""
+    p = _git(checkout, "ls-tree", "-r", "--name-only", "-z", "--full-tree", base, environ=environ, check=False)
+    paths = [x for x in p.stdout.decode("utf-8", "surrogateescape").split("\0") if x] if p.returncode == 0 else []
+
+    def read(path):
+        q = _git(checkout, "show", f"{base}:{path}", environ=environ, check=False)
+        return q.stdout.decode("utf-8", "replace") if q.returncode == 0 and len(q.stdout) <= 1024 * 1024 else None
+    return runnermod.evidence_facts_at(config, paths, read, False)
+
+
+def knowledge_of(item, checkout, brief, in_dir, environ=None):
+    """1.3.0 K1-10: the variant `knowledge`'s search result for one recorded session (knowingest.replay_result) — the
+    store of this engine home as of the session's start; its issue.md from the session's in/, the named docs/specs
+    documents at its start head in the checkout (read only). None: nothing to give (the variant skips it)."""
+    head = brief.get("start_head")
+    issue = item["issue"]
+
+    def read_doc(name):
+        if name == "issue":
+            try:
+                with open(os.path.join(in_dir, codes.InFile.ISSUE.value), encoding="utf-8", errors="replace") as f:
+                    return f.read()
+            except OSError:
+                return None
+        if not head:
+            return None
+        try:
+            return gitops.read_only(checkout, ["show", f"{head}:docs/specs/{issue}/{name}.md"]).decode(
+                "utf-8", errors="replace")
+        except gitops.GitError:
+            return None
+    situation = (_read_json(os.path.join(in_dir, leadermod._INPUT_FILE)) or {}).get("situation")
+    return knowingest.replay_result(pathsmod.engine_home(environ or os.environ), item["repo"], issue, brief, read_doc,
+                                    situation)
+
+
 def open_findings_of(item, checkout, brief, leader_input, environ=None):
     """1.2.0 L8 (variant open-findings): {"open_findings", "changed_paths", "md"} of a recorded done-gate session — the
     review steps of its `done_gate.reviews`, their attempts 1..the step table's count at that time (result.json, facts
@@ -1791,7 +1841,8 @@ def delta_of(item, checkout, brief, environ=None):
         reviewreuse.changed_since_md(d, head, rows, work, answers))))}
 
 
-def disclosure_summary(checkout, brief, leader_input, config, issue, environ=None, repo=None, loosening=False):
+def disclosure_summary(checkout, brief, leader_input, config, issue, environ=None, repo=None, loosening=False,
+                       comments=False):
     """1.2.0 D4 (variant disclosure-on): policy.disclosure.summary of a recorded done-gate session's branch, as the
     engine with features.disclosure on would give it — the report of the last developer step with an attempt (the
     leader input's `steps`), computed today (DISCLOSURE_DIFFERENCE). No such step → missing; git or the policy
@@ -1801,13 +1852,21 @@ def disclosure_summary(checkout, brief, leader_input, config, issue, environ=Non
     1.2.0 B2: `loosening` (variant allow-config-change) — Context.loosening, as the engine with that switch on computes
     it (config-loosening). DC1b: `declared` = recorded_declared(leader_input) — a session recorded with the switch on
     is compared with what its developer declared (not_found / not_computed and their `reason` by today's
-    cross_check, as the PR and the leader read them); one recorded with it off declares nothing, as before."""
+    cross_check, as the PR and the leader read them); one recorded with it off declares nothing, as before.
+    1.3.0 C1: `comments` (variant code-comments) — the report's `comments` row (comments.row of the same patch, as
+    driver._disclosure_report records it) and the summary with it (features.code-comments in effect). A role session
+    (no leader input — review-design) is computed too, its report labelled with the session's own step and attempt:
+    only its comments row is read (the review's brief fact).
+    1.3.0 C2: `test_files_exempt` as the engine sets it — features.test-files-not-irreversible of `config`."""
     work = [s for s in (leader_input or {}).get("steps") or () if isinstance(s, dict)
             and s.get("kind") == codes.StepKind.ROLE.value and s.get("attempts")
             and roles.role_class(s.get("name")) == codes.RoleClass.WORK.value]
-    if not work:
+    if work:
+        step, attempt = work[-1]["id"], work[-1]["attempts"]
+    elif comments and leader_input is None and brief.get("step") and brief.get("attempt"):
+        step, attempt = brief["step"], brief["attempt"]
+    else:
         return disclosure.summary(None)
-    step, attempt = work[-1]["id"], work[-1]["attempts"]
     try:
         head = brief["start_head"]
         base = _git(checkout, "merge-base", brief["base_sha"], head, environ=environ).stdout.decode().strip()
@@ -1817,15 +1876,18 @@ def disclosure_summary(checkout, brief, leader_input, config, issue, environ=Non
                     base, head, environ=environ).stdout.decode("utf-8", "surrogateescape")
         settings = repoconfig.RepoConfig(config) if config is not None else None
         ctx = disclosure.Context(settings=settings, issue=issue, extended=True,       # the switch on: test-extended
-                                 loosening=bool(loosening))
+                                 loosening=bool(loosening),
+                                 test_files_exempt=features.enabled(config, judgment.TEST_FILES_NOT_IRREVERSIBLE))
         cx = complexitymod.row(diff, lambda p: disclosure.is_test(p, ctx), repo,             # 1.2.0 D5 (+ reach)
                                hits=lambda names: codequery.word_hits(checkout, head, names,
                                                                       os.environ if environ is None else environ))
+        cm = commentsmod.row(diff, lambda p: disclosure.is_test(p, ctx), repo) if comments else None   # 1.3.0 C1
         rep = disclosure.report(disclosure.parse(rows, diff), ctx, issue=issue, step=step, attempt=attempt,
-                                base=base, head=head, declared=recorded_declared(leader_input), complexity=cx)
+                                base=base, head=head, declared=recorded_declared(leader_input), complexity=cx,
+                                comments=cm)
     except Exception as e:  # noqa: BLE001 — as driver._record_disclosure: a failed computation is recorded, not raised
         rep = disclosure.failed(issue=issue, step=step, attempt=attempt, error=e)
-    return disclosure.summary(rep)
+    return disclosure.summary(rep, comments=comments)
 
 
 def recorded_declared(leader_input):

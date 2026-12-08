@@ -1,0 +1,1474 @@
+{
+ "about": "1.3.0 D1: the feed v1 promise as it was made (v130/d1-dashboard-design.md §1.5) — tests/test_feed_schema compares data/feed/v1-fields.json with it. While `version` is 1 every field here stays with this type, and every closed list stays exactly this. A new field or kind is not here and needs no change here; a breaking change raises the version in v1-fields.json (and then a new frozen file for it).",
+ "closed": {
+  "attempt_state": [
+   "running",
+   "done",
+   "failed",
+   "no-facts"
+  ],
+  "column": [
+   "running",
+   "needs-leader",
+   "needs-human",
+   "crashed",
+   "closed",
+   "rolled-back",
+   "in-review",
+   "done",
+   "stopped",
+   "idle"
+  ],
+  "inbox_why": [
+   "needs-human",
+   "needs-leader",
+   "irreversible-waiting",
+   "pr-open"
+  ],
+  "kind": [
+   "snapshot",
+   "snapshot-delta",
+   "issue",
+   "review",
+   "sprint"
+  ]
+ },
+ "fields": {
+  "Active.attempt": {
+   "null": true,
+   "t": "int"
+  },
+  "Active.issue": {
+   "t": "int"
+  },
+  "Active.last_event": {
+   "null": true,
+   "t": "Event"
+  },
+  "Active.pid": {
+   "null": true,
+   "t": "int"
+  },
+  "Active.repo": {
+   "t": "str"
+  },
+  "Active.role": {
+   "null": true,
+   "t": "str"
+  },
+  "Active.since": {
+   "null": true,
+   "t": "ts"
+  },
+  "Active.step": {
+   "null": true,
+   "t": "str"
+  },
+  "Attempt.attempt": {
+   "t": "int"
+  },
+  "Attempt.changed_files": {
+   "null": true,
+   "t": "int"
+  },
+  "Attempt.cost_usd": {
+   "null": true,
+   "t": "num"
+  },
+  "Attempt.duration_s": {
+   "null": true,
+   "t": "num"
+  },
+  "Attempt.effort": {
+   "null": true,
+   "t": "str"
+  },
+  "Attempt.end": {
+   "null": true,
+   "t": "str"
+  },
+  "Attempt.ended_at": {
+   "null": true,
+   "t": "ts"
+  },
+  "Attempt.in_files": {
+   "of": {
+    "t": "str"
+   },
+   "t": "list"
+  },
+  "Attempt.inputs": {
+   "of": {
+    "t": "str"
+   },
+   "t": "list"
+  },
+  "Attempt.kind": {
+   "null": true,
+   "t": "str"
+  },
+  "Attempt.last_line": {
+   "t": "LastLine",
+   "text": true
+  },
+  "Attempt.model": {
+   "null": true,
+   "t": "str"
+  },
+  "Attempt.note": {
+   "t": "str",
+   "text": true
+  },
+  "Attempt.num_turns": {
+   "null": true,
+   "t": "int"
+  },
+  "Attempt.outcome": {
+   "null": true,
+   "t": "Outcome"
+  },
+  "Attempt.result": {
+   "null": true,
+   "t": "ResultCodes"
+  },
+  "Attempt.role": {
+   "null": true,
+   "t": "str"
+  },
+  "Attempt.role_class": {
+   "null": true,
+   "t": "str"
+  },
+  "Attempt.run": {
+   "null": true,
+   "t": "RunFacts"
+  },
+  "Attempt.started_at": {
+   "null": true,
+   "t": "ts"
+  },
+  "Attempt.state": {
+   "closed": "attempt_state",
+   "t": "str"
+  },
+  "Attempt.step": {
+   "t": "str"
+  },
+  "BaseCheck.ok": {
+   "null": true,
+   "t": "bool"
+  },
+  "BaseCheck.sha": {
+   "null": true,
+   "t": "str"
+  },
+  "BlockedBy.category": {
+   "null": true,
+   "t": "str"
+  },
+  "BlockedBy.kind": {
+   "null": true,
+   "t": "str"
+  },
+  "ChangedFile.change": {
+   "null": true,
+   "t": "str"
+  },
+  "ChangedFile.path": {
+   "t": "str"
+  },
+  "Check.id": {
+   "t": "str"
+  },
+  "Check.result": {
+   "null": true,
+   "t": "str"
+  },
+  "Cost.leader": {
+   "null": true,
+   "t": "num"
+  },
+  "Cost.partial": {
+   "t": "bool"
+  },
+  "Cost.role": {
+   "null": true,
+   "t": "num"
+  },
+  "Cost.total": {
+   "t": "num"
+  },
+  "Cost.warnings": {
+   "t": "int"
+  },
+  "CostSplit.leader": {
+   "t": "num"
+  },
+  "CostSplit.role": {
+   "t": "num"
+  },
+  "Count.count": {
+   "t": "int"
+  },
+  "DayCost.leader": {
+   "t": "num"
+  },
+  "DayCost.role": {
+   "t": "num"
+  },
+  "DayCost.total": {
+   "t": "num"
+  },
+  "Delta.full": {
+   "t": "bool"
+  },
+  "Delta.removed": {
+   "of": {
+    "t": "IssueKey"
+   },
+   "t": "list"
+  },
+  "DigestCost.leader": {
+   "t": "num"
+  },
+  "DigestCost.role": {
+   "t": "num"
+  },
+  "DigestCost.total": {
+   "t": "num"
+  },
+  "DigestIssues.automated": {
+   "t": "int"
+  },
+  "DigestIssues.by_outcome": {
+   "of": {
+    "t": "int"
+   },
+   "t": "map"
+  },
+  "DigestIssues.cost": {
+   "t": "DigestCost"
+  },
+  "DigestIssues.count": {
+   "t": "int"
+  },
+  "DigestIssues.lines": {
+   "t": "int"
+  },
+  "DigestIssues.stop_reasons": {
+   "of": {
+    "of": {
+     "t": "any"
+    },
+    "t": "list"
+   },
+   "t": "list"
+  },
+  "DigestRollback.reverted": {
+   "t": "int"
+  },
+  "DigestRollback.rolled_back": {
+   "t": "int"
+  },
+  "DigestSummary.broken": {
+   "t": "int"
+  },
+  "DigestSummary.issues": {
+   "t": "DigestIssues"
+  },
+  "DigestSummary.rollback": {
+   "t": "DigestRollback"
+  },
+  "DigestSummary.triage": {
+   "t": "DigestTriage"
+  },
+  "DigestTriage.cost_usd": {
+   "t": "num"
+  },
+  "DigestTriage.held": {
+   "t": "int"
+  },
+  "DigestTriage.meetings": {
+   "t": "int"
+  },
+  "Disclosure.declared": {
+   "t": "int"
+  },
+  "Disclosure.undeclared": {
+   "t": "int"
+  },
+  "DoneGate.answer": {
+   "null": true,
+   "t": "str"
+  },
+  "DoneGate.note": {
+   "t": "str",
+   "text": true
+  },
+  "DoneGate.reason": {
+   "null": true,
+   "t": "str"
+  },
+  "EngineState.digest": {
+   "of": {
+    "t": "DigestSummary"
+   },
+   "t": "map"
+  },
+  "EngineState.heavy_run": {
+   "t": "HeavyRun"
+  },
+  "EngineState.incidents": {
+   "of": {
+    "t": "Incident"
+   },
+   "t": "list"
+  },
+  "EngineState.switches_known": {
+   "of": {
+    "t": "KnownSwitch"
+   },
+   "t": "list"
+  },
+  "EngineState.usage": {
+   "t": "Usage"
+  },
+  "EngineVersion.engine_stage": {
+   "t": "int"
+  },
+  "EngineVersion.plugin_version": {
+   "null": true,
+   "t": "str"
+  },
+  "Envelope.cursor": {
+   "null": true,
+   "t": "str"
+  },
+  "Envelope.data": {
+   "t": "any"
+  },
+  "Envelope.engine": {
+   "t": "EngineVersion"
+  },
+  "Envelope.generated_at": {
+   "t": "ts"
+  },
+  "Envelope.kind": {
+   "closed": "kind",
+   "t": "str"
+  },
+  "Envelope.minor": {
+   "t": "int"
+  },
+  "Envelope.problems": {
+   "of": {
+    "t": "Problem"
+   },
+   "t": "list"
+  },
+  "Envelope.schema": {
+   "const": "gld-feed",
+   "t": "str"
+  },
+  "Envelope.text": {
+   "t": "bool"
+  },
+  "Envelope.version": {
+   "const": 1,
+   "t": "int"
+  },
+  "Event.attempt": {
+   "null": true,
+   "t": "int"
+  },
+  "Event.code": {
+   "null": true,
+   "t": "str"
+  },
+  "Event.event": {
+   "t": "str"
+  },
+  "Event.from": {
+   "null": true,
+   "t": "str"
+  },
+  "Event.step": {
+   "null": true,
+   "t": "str"
+  },
+  "Event.to": {
+   "null": true,
+   "t": "str"
+  },
+  "Event.ts": {
+   "null": true,
+   "t": "ts"
+  },
+  "Event.who": {
+   "null": true,
+   "t": "str"
+  },
+  "Evidence.attempt": {
+   "null": true,
+   "t": "int"
+  },
+  "Evidence.cmd": {
+   "t": "str",
+   "text": true
+  },
+  "Evidence.command": {
+   "null": true,
+   "t": "str"
+  },
+  "Evidence.exit_code": {
+   "null": true,
+   "t": "int"
+  },
+  "Evidence.step": {
+   "t": "str"
+  },
+  "Evidence.timed_out": {
+   "null": true,
+   "t": "bool"
+  },
+  "FeaturesFrom.base_sha": {
+   "t": "str"
+  },
+  "FeaturesFrom.issue": {
+   "t": "int"
+  },
+  "Followup.disposition": {
+   "null": true,
+   "t": "str"
+  },
+  "Followup.dry_run": {
+   "null": true,
+   "t": "bool"
+  },
+  "Followup.key": {
+   "null": true,
+   "t": "str"
+  },
+  "Followup.kind": {
+   "null": true,
+   "t": "str"
+  },
+  "Followup.number": {
+   "null": true,
+   "t": "int"
+  },
+  "HeavyRun.held": {
+   "null": true,
+   "t": "bool"
+  },
+  "HeavyRun.issue": {
+   "null": true,
+   "t": "int"
+  },
+  "HeavyRun.repo": {
+   "null": true,
+   "t": "str"
+  },
+  "InboxItem.issue": {
+   "t": "int"
+  },
+  "InboxItem.pr": {
+   "null": true,
+   "t": "Pr"
+  },
+  "InboxItem.repo": {
+   "t": "str"
+  },
+  "InboxItem.why": {
+   "closed": "inbox_why",
+   "t": "str"
+  },
+  "Incident.count": {
+   "t": "int"
+  },
+  "Incident.first_seen": {
+   "null": true,
+   "t": "ts"
+  },
+  "Incident.fix_status": {
+   "t": "str"
+  },
+  "Incident.fixes": {
+   "of": {
+    "t": "str"
+   },
+   "t": "list"
+  },
+  "Incident.kind": {
+   "t": "str"
+  },
+  "Incident.last": {
+   "t": "IncidentLast"
+  },
+  "Incident.last_seen": {
+   "null": true,
+   "t": "ts"
+  },
+  "Incident.recurred": {
+   "t": "bool"
+  },
+  "Incident.signature": {
+   "t": "str"
+  },
+  "Incident.slug": {
+   "t": "str"
+  },
+  "IncidentLast.at": {
+   "null": true,
+   "t": "ts"
+  },
+  "IncidentLast.issue": {
+   "null": true,
+   "t": "int"
+  },
+  "IncidentLast.repo": {
+   "null": true,
+   "t": "str"
+  },
+  "IncidentLast.step": {
+   "null": true,
+   "t": "str"
+  },
+  "IncidentLast.tracker": {
+   "null": true,
+   "t": "int"
+  },
+  "IncludedFix.from_step": {
+   "null": true,
+   "t": "str"
+  },
+  "IncludedFix.handled_by": {
+   "null": true,
+   "t": "str"
+  },
+  "IncludedFix.id": {
+   "null": true,
+   "t": "str"
+  },
+  "IncludedFix.kind": {
+   "null": true,
+   "t": "str"
+  },
+  "IncludedFix.role": {
+   "null": true,
+   "t": "str"
+  },
+  "IncludedFix.verdict": {
+   "null": true,
+   "t": "str"
+  },
+  "Irreversible.detected": {
+   "of": {
+    "t": "IrreversibleItem"
+   },
+   "t": "list"
+  },
+  "Irreversible.waiting": {
+   "of": {
+    "t": "IrreversibleItem"
+   },
+   "t": "list"
+  },
+  "IrreversibleItem.category": {
+   "null": true,
+   "t": "str"
+  },
+  "IrreversibleItem.code": {
+   "null": true,
+   "t": "str"
+  },
+  "IrreversibleItem.level": {
+   "null": true,
+   "t": "str"
+  },
+  "IrreversibleItem.path": {
+   "null": true,
+   "t": "str"
+  },
+  "IrreversibleItem.step": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueDetail.archived": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueDetail.attempts": {
+   "t": "int"
+  },
+  "IssueDetail.column": {
+   "closed": "column",
+   "t": "str"
+  },
+  "IssueDetail.cost": {
+   "t": "Cost"
+  },
+  "IssueDetail.created_at": {
+   "null": true,
+   "t": "ts"
+  },
+  "IssueDetail.epic": {
+   "null": true,
+   "t": "int"
+  },
+  "IssueDetail.events": {
+   "of": {
+    "t": "Event"
+   },
+   "t": "list"
+  },
+  "IssueDetail.features": {
+   "null": true,
+   "of": {
+    "t": "Switch"
+   },
+   "t": "map"
+  },
+  "IssueDetail.features_unknown": {
+   "of": {
+    "t": "str"
+   },
+   "t": "list"
+  },
+  "IssueDetail.followups": {
+   "of": {
+    "t": "Followup"
+   },
+   "t": "list"
+  },
+  "IssueDetail.included_fixes": {
+   "of": {
+    "t": "IncludedFix"
+   },
+   "t": "list"
+  },
+  "IssueDetail.irreversible": {
+   "null": true,
+   "t": "Irreversible"
+  },
+  "IssueDetail.issue": {
+   "t": "int"
+  },
+  "IssueDetail.leader_calls": {
+   "of": {
+    "t": "LeaderCall"
+   },
+   "t": "list"
+  },
+  "IssueDetail.mode": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueDetail.plugin_version": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueDetail.pr": {
+   "null": true,
+   "t": "Pr"
+  },
+  "IssueDetail.procedure": {
+   "null": true,
+   "t": "Procedure"
+  },
+  "IssueDetail.question": {
+   "null": true,
+   "t": "Question"
+  },
+  "IssueDetail.repo": {
+   "t": "str"
+  },
+  "IssueDetail.requests": {
+   "of": {
+    "t": "Request"
+   },
+   "t": "list"
+  },
+  "IssueDetail.running": {
+   "t": "bool"
+  },
+  "IssueDetail.security_findings": {
+   "null": true,
+   "t": "Count"
+  },
+  "IssueDetail.sprint": {
+   "null": true,
+   "t": "int"
+  },
+  "IssueDetail.step": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueDetail.steps": {
+   "of": {
+    "t": "Step"
+   },
+   "t": "list"
+  },
+  "IssueDetail.stop": {
+   "null": true,
+   "t": "Stop"
+  },
+  "IssueDetail.template": {
+   "null": true,
+   "t": "Template"
+  },
+  "IssueDetail.title": {
+   "t": "str",
+   "text": true
+  },
+  "IssueDetail.updated_at": {
+   "null": true,
+   "t": "ts"
+  },
+  "IssueKey.archived": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueKey.issue": {
+   "t": "int"
+  },
+  "IssueKey.repo": {
+   "t": "str"
+  },
+  "IssueSummary.archived": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueSummary.attempts": {
+   "t": "int"
+  },
+  "IssueSummary.column": {
+   "closed": "column",
+   "t": "str"
+  },
+  "IssueSummary.cost": {
+   "t": "Cost"
+  },
+  "IssueSummary.created_at": {
+   "null": true,
+   "t": "ts"
+  },
+  "IssueSummary.epic": {
+   "null": true,
+   "t": "int"
+  },
+  "IssueSummary.issue": {
+   "t": "int"
+  },
+  "IssueSummary.mode": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueSummary.plugin_version": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueSummary.pr": {
+   "null": true,
+   "t": "Pr"
+  },
+  "IssueSummary.question": {
+   "null": true,
+   "t": "Question"
+  },
+  "IssueSummary.repo": {
+   "t": "str"
+  },
+  "IssueSummary.running": {
+   "t": "bool"
+  },
+  "IssueSummary.sprint": {
+   "null": true,
+   "t": "int"
+  },
+  "IssueSummary.step": {
+   "null": true,
+   "t": "str"
+  },
+  "IssueSummary.stop": {
+   "null": true,
+   "t": "Stop"
+  },
+  "IssueSummary.template": {
+   "null": true,
+   "t": "Template"
+  },
+  "IssueSummary.title": {
+   "t": "str",
+   "text": true
+  },
+  "IssueSummary.updated_at": {
+   "null": true,
+   "t": "ts"
+  },
+  "KnownSwitch.built": {
+   "t": "bool"
+  },
+  "KnownSwitch.default": {
+   "t": "bool"
+  },
+  "KnownSwitch.name": {
+   "t": "str"
+  },
+  "LastLine.text": {
+   "null": true,
+   "t": "str"
+  },
+  "LastLine.tool": {
+   "null": true,
+   "t": "str"
+  },
+  "LastLine.truncated": {
+   "t": "bool"
+  },
+  "LastLine.ts": {
+   "null": true,
+   "t": "ts"
+  },
+  "LastLine.type": {
+   "null": true,
+   "t": "str"
+  },
+  "LeaderCall.answer": {
+   "null": true,
+   "t": "str"
+  },
+  "LeaderCall.cost_usd": {
+   "null": true,
+   "t": "num"
+  },
+  "LeaderCall.failed": {
+   "null": true,
+   "t": "str"
+  },
+  "LeaderCall.k": {
+   "null": true,
+   "t": "int"
+  },
+  "LeaderCall.kind": {
+   "null": true,
+   "t": "str"
+  },
+  "LeaderCall.reason": {
+   "null": true,
+   "t": "str"
+  },
+  "LeaderCall.situation": {
+   "null": true,
+   "t": "str"
+  },
+  "LeaderCall.step": {
+   "null": true,
+   "t": "str"
+  },
+  "MemberCounts.blocked": {
+   "t": "int"
+  },
+  "MemberCounts.done": {
+   "t": "int"
+  },
+  "MemberCounts.running": {
+   "t": "int"
+  },
+  "MemberCounts.stopped": {
+   "t": "int"
+  },
+  "MemberCounts.waiting": {
+   "t": "int"
+  },
+  "MemberEngine.closed": {
+   "t": "bool"
+  },
+  "MemberEngine.cost_split": {
+   "null": true,
+   "t": "CostSplit"
+  },
+  "MemberEngine.finished": {
+   "t": "bool"
+  },
+  "MemberEngine.running": {
+   "t": "bool"
+  },
+  "MemberEngine.step": {
+   "null": true,
+   "t": "str"
+  },
+  "MemberEngine.stop": {
+   "null": true,
+   "t": "Stop"
+  },
+  "Mutations.head": {
+   "t": "str"
+  },
+  "Mutations.killed": {
+   "t": "int"
+  },
+  "Mutations.other": {
+   "t": "int"
+  },
+  "Mutations.record": {
+   "t": "str"
+  },
+  "Mutations.survived": {
+   "t": "int"
+  },
+  "Outcome.code": {
+   "null": true,
+   "t": "str"
+  },
+  "Outcome.detail": {
+   "t": "str",
+   "text": true
+  },
+  "Outcome.status": {
+   "null": true,
+   "t": "str"
+  },
+  "Pr.number": {
+   "t": "int"
+  },
+  "Pr.url": {
+   "null": true,
+   "t": "str"
+  },
+  "Problem.code": {
+   "t": "str"
+  },
+  "Problem.detail": {
+   "null": true,
+   "t": "str"
+  },
+  "Problem.where": {
+   "t": "str"
+  },
+  "Procedure.commit": {
+   "null": true,
+   "t": "str"
+  },
+  "Procedure.path": {
+   "null": true,
+   "t": "str"
+  },
+  "Procedure.revision": {
+   "null": true,
+   "t": "int"
+  },
+  "Procedure.template": {
+   "null": true,
+   "t": "str"
+  },
+  "Procedure.template_version": {
+   "null": true,
+   "t": "str"
+  },
+  "Question.allowed_answers": {
+   "of": {
+    "t": "str"
+   },
+   "t": "list"
+  },
+  "Question.crashed": {
+   "t": "bool"
+  },
+  "Question.leader_turn": {
+   "t": "bool"
+  },
+  "Quota.source": {
+   "t": "str"
+  },
+  "Quota.until": {
+   "t": "ts"
+  },
+  "RepoEntry.active": {
+   "t": "int"
+  },
+  "RepoEntry.features": {
+   "null": true,
+   "of": {
+    "t": "Switch"
+   },
+   "t": "map"
+  },
+  "RepoEntry.features_from": {
+   "null": true,
+   "t": "FeaturesFrom"
+  },
+  "RepoEntry.features_unknown": {
+   "of": {
+    "t": "str"
+   },
+   "t": "list"
+  },
+  "RepoEntry.issues": {
+   "t": "int"
+  },
+  "RepoEntry.private": {
+   "null": true,
+   "t": "bool"
+  },
+  "RepoEntry.repo": {
+   "t": "str"
+  },
+  "Request.from_step": {
+   "null": true,
+   "t": "str"
+  },
+  "Request.op": {
+   "null": true,
+   "t": "str"
+  },
+  "Request.outcome": {
+   "null": true,
+   "t": "str"
+  },
+  "Request.reason": {
+   "null": true,
+   "t": "str"
+  },
+  "Request.step": {
+   "null": true,
+   "t": "str"
+  },
+  "Request.trigger": {
+   "null": true,
+   "t": "str"
+  },
+  "ResultCodes.blocked_by": {
+   "null": true,
+   "t": "BlockedBy"
+  },
+  "ResultCodes.checks": {
+   "of": {
+    "t": "Check"
+   },
+   "t": "list"
+  },
+  "ResultCodes.outputs": {
+   "of": {
+    "t": "str"
+   },
+   "t": "list"
+  },
+  "ResultCodes.status": {
+   "null": true,
+   "t": "str"
+  },
+  "ResultCodes.verdict": {
+   "null": true,
+   "t": "str"
+  },
+  "Review.changed_files": {
+   "of": {
+    "t": "ChangedFile"
+   },
+   "t": "list"
+  },
+  "Review.cost": {
+   "t": "Cost"
+  },
+  "Review.disclosure": {
+   "null": true,
+   "t": "Disclosure"
+  },
+  "Review.done_gate": {
+   "null": true,
+   "t": "DoneGate"
+  },
+  "Review.evidence": {
+   "of": {
+    "t": "Evidence"
+   },
+   "t": "list"
+  },
+  "Review.followups": {
+   "of": {
+    "t": "Followup"
+   },
+   "t": "list"
+  },
+  "Review.included_fixes": {
+   "of": {
+    "t": "IncludedFix"
+   },
+   "t": "list"
+  },
+  "Review.irreversible": {
+   "null": true,
+   "t": "Irreversible"
+  },
+  "Review.issue": {
+   "t": "int"
+  },
+  "Review.mutations": {
+   "null": true,
+   "t": "Mutations"
+  },
+  "Review.outcome": {
+   "null": true,
+   "t": "str"
+  },
+  "Review.pr": {
+   "null": true,
+   "t": "Pr"
+  },
+  "Review.repo": {
+   "t": "str"
+  },
+  "Review.reviews": {
+   "of": {
+    "t": "ReviewVerdict"
+   },
+   "t": "list"
+  },
+  "Review.security_findings": {
+   "null": true,
+   "t": "Count"
+  },
+  "Review.tests_changed_allowed": {
+   "t": "int"
+  },
+  "Review.title": {
+   "t": "str",
+   "text": true
+  },
+  "ReviewVerdict.attempt": {
+   "null": true,
+   "t": "int"
+  },
+  "ReviewVerdict.checks": {
+   "of": {
+    "t": "Check"
+   },
+   "t": "list"
+  },
+  "ReviewVerdict.note": {
+   "t": "str",
+   "text": true
+  },
+  "ReviewVerdict.role": {
+   "null": true,
+   "t": "str"
+  },
+  "ReviewVerdict.status": {
+   "null": true,
+   "t": "str"
+  },
+  "ReviewVerdict.step": {
+   "t": "str"
+  },
+  "ReviewVerdict.verdict": {
+   "null": true,
+   "t": "str"
+  },
+  "RunFacts.exit_code": {
+   "null": true,
+   "t": "int"
+  },
+  "RunFacts.name": {
+   "null": true,
+   "t": "str"
+  },
+  "RunFacts.timed_out": {
+   "null": true,
+   "t": "bool"
+  },
+  "Snapshot.active": {
+   "of": {
+    "t": "Active"
+   },
+   "t": "list"
+  },
+  "Snapshot.delta": {
+   "null": true,
+   "t": "Delta"
+  },
+  "Snapshot.engine": {
+   "t": "EngineState"
+  },
+  "Snapshot.issues": {
+   "of": {
+    "t": "IssueSummary"
+   },
+   "t": "list"
+  },
+  "Snapshot.repos": {
+   "of": {
+    "t": "RepoEntry"
+   },
+   "t": "list"
+  },
+  "Snapshot.review_inbox": {
+   "of": {
+    "t": "InboxItem"
+   },
+   "t": "list"
+  },
+  "Snapshot.since": {
+   "null": true,
+   "t": "date"
+  },
+  "Snapshot.sprints": {
+   "of": {
+    "t": "SprintSummary"
+   },
+   "t": "list"
+  },
+  "Sprint.members": {
+   "of": {
+    "t": "SprintMember"
+   },
+   "t": "list"
+  },
+  "Sprint.pid": {
+   "null": true,
+   "t": "int"
+  },
+  "Sprint.rc": {
+   "null": true,
+   "t": "int"
+  },
+  "Sprint.repo": {
+   "t": "str"
+  },
+  "Sprint.running": {
+   "t": "bool"
+  },
+  "Sprint.sprint": {
+   "null": true,
+   "t": "SprintState"
+  },
+  "Sprint.tracker": {
+   "t": "int"
+  },
+  "SprintMember.base_dep": {
+   "null": true,
+   "t": "int"
+  },
+  "SprintMember.block": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintMember.cause": {
+   "null": true,
+   "t": "int"
+  },
+  "SprintMember.cost_usd": {
+   "null": true,
+   "t": "num"
+  },
+  "SprintMember.draft": {
+   "null": true,
+   "t": "bool"
+  },
+  "SprintMember.ended": {
+   "null": true,
+   "t": "ts"
+  },
+  "SprintMember.engine": {
+   "null": true,
+   "t": "MemberEngine"
+  },
+  "SprintMember.issue": {
+   "t": "int"
+  },
+  "SprintMember.kind": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintMember.outcome": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintMember.pr": {
+   "null": true,
+   "t": "int"
+  },
+  "SprintMember.started": {
+   "null": true,
+   "t": "ts"
+  },
+  "SprintMember.stop_detail": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintMember.stop_reason": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintState.allow_red_base": {
+   "null": true,
+   "t": "bool"
+  },
+  "SprintState.base_check": {
+   "null": true,
+   "t": "BaseCheck"
+  },
+  "SprintState.ended": {
+   "null": true,
+   "t": "ts"
+  },
+  "SprintState.halt": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintState.order": {
+   "of": {
+    "t": "int"
+   },
+   "t": "list"
+  },
+  "SprintState.plugin_version": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintState.quota_reset_at": {
+   "null": true,
+   "t": "ts"
+  },
+  "SprintState.run": {
+   "null": true,
+   "t": "int"
+  },
+  "SprintState.started": {
+   "null": true,
+   "t": "ts"
+  },
+  "SprintState.state": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintState.window": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintSummary.cost_usd": {
+   "t": "num"
+  },
+  "SprintSummary.halt": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintSummary.members": {
+   "t": "MemberCounts"
+  },
+  "SprintSummary.quota_reset_at": {
+   "null": true,
+   "t": "ts"
+  },
+  "SprintSummary.repo": {
+   "t": "str"
+  },
+  "SprintSummary.run": {
+   "null": true,
+   "t": "int"
+  },
+  "SprintSummary.running": {
+   "t": "bool"
+  },
+  "SprintSummary.state": {
+   "null": true,
+   "t": "str"
+  },
+  "SprintSummary.tracker": {
+   "t": "int"
+  },
+  "Step.all": {
+   "null": true,
+   "of": {
+    "t": "Attempt"
+   },
+   "t": "list"
+  },
+  "Step.attempts": {
+   "t": "int"
+  },
+  "Step.id": {
+   "t": "str"
+  },
+  "Step.kind": {
+   "null": true,
+   "t": "str"
+  },
+  "Step.latest": {
+   "null": true,
+   "t": "Attempt"
+  },
+  "Step.latest_attempt": {
+   "null": true,
+   "t": "int"
+  },
+  "Step.on_fail_count": {
+   "t": "int"
+  },
+  "Step.reason": {
+   "null": true,
+   "t": "str"
+  },
+  "Step.role": {
+   "null": true,
+   "t": "str"
+  },
+  "Step.status": {
+   "t": "str"
+  },
+  "Stop.detail": {
+   "null": true,
+   "t": "str"
+  },
+  "Stop.reason": {
+   "t": "str"
+  },
+  "Stop.status": {
+   "t": "str"
+  },
+  "Stop.step": {
+   "null": true,
+   "t": "str"
+  },
+  "Switch.on": {
+   "t": "bool"
+  },
+  "Switch.reason": {
+   "t": "str"
+  },
+  "Template.name": {
+   "null": true,
+   "t": "str"
+  },
+  "Template.revision": {
+   "null": true,
+   "t": "int"
+  },
+  "Template.version": {
+   "null": true,
+   "t": "str"
+  },
+  "Usage.days": {
+   "of": {
+    "t": "DayCost"
+   },
+   "t": "map"
+  },
+  "Usage.quota": {
+   "null": true,
+   "t": "Quota"
+  },
+  "Usage.running_partial": {
+   "t": "num"
+  }
+ },
+ "kinds": {
+  "issue": "IssueDetail",
+  "review": "Review",
+  "snapshot": "Snapshot",
+  "snapshot-delta": "Snapshot",
+  "sprint": "Sprint"
+ },
+ "version": 1
+}

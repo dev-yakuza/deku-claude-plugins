@@ -1,0 +1,21 @@
+diff --git a/tools/check.py b/tools/check.py
+index 8427d1b..d2be2d4 100644
+--- a/tools/check.py
++++ b/tools/check.py
+@@ -1,6 +1,14 @@
++"""Check the word files."""
+ import sys
+ 
+ 
+ def main():
+-    # old reason
+-    return 0
++    """Return the exit code.
++
++    # not a comment: inside the docstring
++    """
++    text = "# not a comment"
++    # print(text)
++    x = sys.argv  # noqa: F841
++    # Removed in 2026-12, see AC 2.
++    return 0  # type: ignore

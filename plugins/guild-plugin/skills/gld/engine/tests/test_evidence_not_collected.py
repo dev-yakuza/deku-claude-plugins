@@ -117,6 +117,58 @@ class Stop(S.Stage3):
         self.assertEqual(self.sstep("repro-red")["on_fail_count"], 2)
 
 
+ENV_FAILED = codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value
+ENV_RUN_LOG = ("--- last lines of run-head.log ---\n[WebServer] Error: Failed to serve: Error: listen EPERM: operation not "
+               "permitted 0.0.0.0:3000\n\nError: Process from config.webServer was not able to start. Exit code: 1\n\n"
+               f"[gld engine] repro-red: {ENV_FAILED}\n")
+
+
+class EnvFailedStop(Stop):
+    """1.3.0 F11 (E1): a targeted evidence run whose environment did not start (jli #230 rc.2's webServer, listen EPERM)
+    goes to the leader at once too, with its own paragraph — before F11 its exit 1 twice passed repro-red."""
+
+    test_a_leader_rerun_runs_again_and_stops_again_at_once = None
+
+    def runner_(self):
+        fr = super().runner_()
+        run = fr.runs["repro-red"][0]
+        run["head"] = {"exit_code": 1, "timed_out": False, "log_file": "run-head.log"}
+        run["logs"] = {"run.log": ENV_RUN_LOG}
+        return fr
+
+    def results_(self):
+        return S.FakeResults(judge={"repro-red": [lambda: W.check_failed(ENV_FAILED)]})
+
+    def test_no_on_fail_retry_the_leader_gets_the_ways_on(self):
+        ld = self.leader({"plan-gate": [S.plan_ok("bug")],
+                          "on-fail-exceeded": [LA("escalate", reason="env-problem", note="allow_local_binding?")]})
+        rc = self.go(ld)
+        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN, self.w.out.getvalue())
+        self.assertEqual(self.reproduce_calls(), 1, "no return to reproduce: the same run fails the same way here")
+        self.assertEqual(self.sstep("repro-red")["on_fail_count"], 1)
+        calls = [c for c in ld.calls if c["situation"] == SR.ON_FAIL_EXCEEDED.value]
+        self.assertEqual(len(calls), 1)
+        text = calls[0]["request"].failure_summary
+        self.assertIn(f"- outcome: check-failed / {ENV_FAILED}", text)
+        self.assertIn("listen EPERM: operation not permitted 0.0.0.0:3000", text)          # the run.log tail
+        self.assertIn("Evidence environment failed — the run's environment did not start", text)
+        self.assertIn("The engine did not send it back to `reproduce`", text)
+        self.assertIn("`sandbox_exceptions.allow_local_binding`", text)
+        self.assertNotIn(driver.EVIDENCE_NOT_COLLECTED_LEADER.format(author="reproduce"), text)
+        self.assertNotIn(driver.NOT_REPRODUCED_LEADER, text)
+
+    def test_the_stop_note_names_the_ways_on(self):
+        ld = self.leader({"plan-gate": [S.plan_ok("bug")],
+                          "on-fail-exceeded": [LA("escalate", reason="env-problem", note="allow_local_binding?")]})
+        self.go(ld, mode="attended")
+        stops = [l for l in self.log("stop") if l.get("code") == SR.ON_FAIL_EXCEEDED.value]
+        self.assertTrue(stops, self.log("stop"))
+        note = stops[0]["note"]
+        self.assertIn(f"check-failed {ENV_FAILED}", note)
+        self.assertIn("not sent back to `reproduce`", note)
+        self.assertIn("sandbox_exceptions.allow_local_binding", note)
+
+
 class Brief(S.Stage3):
     """The authoring step of an evidence run gets the command its files run with, as a fact."""
 
@@ -147,7 +199,7 @@ class Brief(S.Stage3):
         for test, how in (({"cmd": "pnpm exec turbo run test"}, "(`pnpm exec turbo run test`). A file"),
                           ({"cmd": "pytest", "files_cmd": "pytest -q {files}"},
                            "(`pytest`), single files through its `files_cmd` (`pytest -q {files}`). A file")):
-            cfg = repoconfig.RepoConfig({"format": 1, "commands": {
+            cfg = repoconfig.RepoConfig({"format": 1, "features": {"evidence-facts": False}, "commands": {     # E1: own test
                 "test": test, "repro-red": {"plugin": "repro-red"}, "safety-net-proof": {"plugin": "safety-net-proof"}}})
             env = types.SimpleNamespace(stage=3, proc=proc, config=cfg, commands=cfg.command_names(),
                                         units=types.SimpleNamespace(runner=runner))

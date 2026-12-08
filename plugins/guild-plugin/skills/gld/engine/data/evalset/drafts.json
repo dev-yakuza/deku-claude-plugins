@@ -1,0 +1,8 @@
+{
+ "format": 1,
+ "about": "1.3.0 V3: how `engine.py evalset propose --from-merged` guesses a person's PR's template and size (a draft only — a person checks it). title_templates: the PR title's first word (or a label of the Issue) → the procedure template; size_lines: the production lines the PR changed (added + removed, its test and support files left out) below a limit → that size, else large.",
+ "title_templates": [["fix", "bug"], ["bug", "bug"], ["hotfix", "bug"], ["refactor", "refactor"], ["test", "safety-net"]],
+ "default_template": "feature",
+ "size_lines": [[150, "small"], [600, "medium"]],
+ "size_above": "large"
+}

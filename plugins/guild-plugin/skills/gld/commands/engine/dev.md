@@ -183,6 +183,18 @@ python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --a
 python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --answer plan --allow-test-change PATH --note-file NOTE_FILE
 ```
 
+**A person's run outside the sandbox** (1.3.0, `features.human-evidence`, off by default — a human-only stop, the
+leader is never asked): `human-evidence` at `repro-red` (expect red) or at `test` (expect green, after the fix) — the
+reproduction is a browser test the sandbox cannot start, so a PERSON runs it with the engine's evidence helper. This is
+a run request, not a question: do not offer an answer first. Relay the stop as it is (step, expect, request, the
+command, "written by a role, runs OUTSIDE the sandbox") and the helper line `status` prints, and tell the human to run
+that line **in their own terminal** — never run it yourself (it refuses without a terminal), and never write, edit or
+read the envelope it leaves. The helper attaches the result itself; when the human says no there and later gives you
+the path it printed, pass exactly that path, nothing else (`commands/engine/resume.md`, `--evidence`). The engine
+checks the envelope and judges the logs — the human never says red or green. Only when the human does not want to run
+it: `rerun --step <the author step>` with a note that says how the evidence is made instead (e.g. a test-runner
+reproduction), `rerun` (no `--step`: the stopped step again — a new request when the branch moved), or `replan`.
+
 **1.2.0 switches** (the repository's `features` — README "Feature switches"; `commands/engine/resume.md` "Answers"
 lists every answer). They change which stops reach a human, never how one is answered:
 - `risk-to-leader` (with `disclosure`): a risk-high analysis of no level-3 kind, a split proposal, an open prerequisite

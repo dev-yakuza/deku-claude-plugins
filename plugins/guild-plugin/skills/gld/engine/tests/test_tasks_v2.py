@@ -53,7 +53,9 @@ DESIGN_SECTIONS = "{{design-sections}}"
 to tasks/v2/design.md's section list."""
 STAGE_SELECT_TOKENS = ("{{stage-select:analyze.fields}}", "{{stage-select:role.changes}}", "{{stage-select:role.format}}")
 """L5: the analysis claims' sentences (policy.stages.expand — features.stage-select), off = nothing."""
-NEW_TOKENS = (ENGINE_CHECKS, DESIGN_SECTIONS) + STAGE_SELECT_TOKENS
+CODE_COMMENTS_TOKENS = ("{{code-comments:review-design}}",)
+"""1.3.0 C1: the v2 review-design task's check `code-comments` (policy.comments.expand, features.code-comments)."""
+NEW_TOKENS = (ENGINE_CHECKS, DESIGN_SECTIONS) + STAGE_SELECT_TOKENS + CODE_COMMENTS_TOKENS
 R7_TEXTS = {"tasks/design.md": "skeleton", "tasks/stage3/diagnose.md": "diagnosis"}
 """R7: the v2 text of the step that writes each data/design/artifacts.json document."""
 

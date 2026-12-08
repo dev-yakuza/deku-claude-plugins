@@ -1,0 +1,15 @@
+diff --git a/src/pages/index.astro b/src/pages/index.astro
+new file mode 100644
+index 0000000..82ef963
+--- /dev/null
++++ b/src/pages/index.astro
+@@ -0,0 +1,9 @@
++---
++// Page data comes from the CMS.
++const title = "Home";
++---
++<!-- hero section -->
++<a href="https://example.com//path">see you // later</a>
++{/* JSX comment
++   over two lines */}
++<p>{title}</p>

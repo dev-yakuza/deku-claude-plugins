@@ -571,6 +571,19 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
     return RunResult(rc, timed_out, os.path.join(attempt_dir, log_name), round(secs, 3))
 
 
+def run_plain(command, cwd, env, timeout_s, log_path, records_root):
+    """1.3.0 E2: one shell command WITHOUT the sandbox — `/bin/sh -c command` in `cwd`, its own process group, the time
+    limit, stdout + stderr into the new file `log_path` (below `records_root`, never through a link). → RunResult.
+
+    Only the human evidence helper (evidencehelper, which a person starts from a terminal and confirms by typing the
+    request id) may call it: a role's code never runs outside srt by the engine's own decision
+    (test_architecture_baseline.PlainRun counts every other caller)."""
+    if not isinstance(command, str) or not command.strip():
+        raise RunnerError("run_plain: no command")
+    rc, timed_out, secs = _spawn_group(["/bin/sh", "-c", command], cwd, env, timeout_s, log_path, records_root)
+    return RunResult(rc, timed_out, log_path, round(secs, 3))
+
+
 def drop_tmp_repositories(run_tmp, git_common_dir):
     """1.0.1 (git-in-tmp): a run may make git repositories in its TMPDIR (a test suite's `git init`) — the run
     boundary no longer denies `**/.git` there. None of them may outlive the run: the out-of-sandbox PreToolUse
@@ -711,13 +724,18 @@ def outcome_of(run, end_tree, head_moved=False):
 
 def _repro_check_outcome(run):
     """The failed outcome run.repro_check gives a passed `test` run, or None: collected no test →
-    evidence-not-collected (1.2.0 DC6), not green → repro-not-green."""
+    evidence-not-collected (1.2.0 DC6), its environment did not start → evidence-env-failed (1.3.0 F11), not green →
+    repro-not-green."""
     rc = run.get("repro_check")
     if rc is None:
         return None
+    if rc.get("requested") is True:                       # 1.3.0 E2: a person's run after the fix is asked for
+        return _outcome("needs_human", stop=codes.StopReason.HUMAN_EVIDENCE.value)
     cf = codes.FailureCode.CHECK_FAILED.value
     if rc.get("not_collected") is True:
         return _outcome("failed", cf, codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value)
+    if rc.get("env_failed") is True:
+        return _outcome("failed", cf, codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value)
     if is_red(rc):
         return _outcome("failed", cf, codes.CheckFailedReason.REPRO_NOT_GREEN.value)
     return None
@@ -935,7 +953,7 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
              issue, attempt, paths, prepare_tree=None, control_check=None, stage=2, step_files=None,
              path_globs=None, plugin_args=(), heavy_lock=None, allowed_test_changes=(), repro_check=None,
              human_paths=(), replaced_paths=None, allowed_test_removals=(), disclose_test_changes=False,
-             disclose_config_changes=False):
+             disclose_config_changes=False, e2e_evidence=False, human_check=None):
     """The full run step: command, tree check, I8 extras → StepRun (facts.json `run` object + Outcome).
 
     ctx            gitops.GitContext of the Issue worktree
@@ -958,11 +976,19 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                    summed wait is facts.run.queue_wait_s. Plugin checks and git-fact runs never wait
     allowed_test_changes   stage 4 (H21): testchange.allowed(state) — frozen_violations `allowed`; 1.1.5: verify-gate's
                    gate gets them too (GLD_ALLOWED_TEST_CHANGES, _verify_gate)
+    e2e_evidence   1.3.0 E1 (features.e2e-evidence), repro-red only: reproduce files all inside
+                   commands.e2e.collects run with the `e2e` command (e2e_targeted); files of both runners are
+                   evidence-not-collected
+    human_check    1.3.0 E2 (features.human-evidence), repro-red only: the outside check (outside_checks[] with
+                   `collects`) whose files a person runs — reproduce files all inside it stop human-evidence without a
+                   run (_evidence_run)
     repro_check    1.0.4 (B4), the repository `test` command only: the `evidence.targeted` spec of the last
                    passed repro-red run. After a green `test` on a clean tree its command runs once more on the
                    Issue worktree — the same files, the same command, now after the fix — and must be green
                    (facts run.repro_check; not green → check-failed repro-not-green; 1.2.0 DC6: a run that collected
-                   no test → evidence-not-collected, run.repro_check.not_collected)
+                   no test → evidence-not-collected, run.repro_check.not_collected; 1.3.0 F11: a run whose environment
+                   did not start → evidence-env-failed, run.repro_check.env_failed; 1.3.0 E1: an e2e spec
+                   (command_name e2e) under the `e2e` command's time limit)
     human_paths    1.0.4 (P2): facts.human_kept — paths that hold what people pushed to the PR branch; no step
                    made them, so verification-frozen / no-production-change do not count them
     allowed_test_removals  1.1.4 (jli #274), safety-net-proof / no-production-change only: the leader allowances of
@@ -1022,7 +1048,8 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
         return _evidence_run(ctx, cfg, raw, st, entry["plugin"], procedure, attempt, issue, paths, attempt_dir,
                              base_env, srt_bin, prepare_tree, step_files, path_globs, start_head, start_tree, notes,
                              heavy, allowed_test_removals=allowed_test_removals,
-                             disclose_test_changes=disclose_test_changes)
+                             disclose_test_changes=disclose_test_changes, e2e_evidence=e2e_evidence,
+                             human_check=human_check)
     if entry["plugin"] in codes.GIT_FACT_COMMANDS:
         return _git_fact_run(ctx, cfg, st, entry["plugin"], issue, paths, attempt_dir, path_globs, start_head,
                              start_tree, notes, allowed_test_changes, human_paths, replaced_paths,
@@ -1091,9 +1118,25 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
         end_tree, end_head = _tree(ctx), _head(ctx)
         moved = end_head != start_head
     passed = main.green or run.get("head_flaky") is True
-    if repro_check is not None and st.name == TEST_COMMAND and not entry["plugin"] and passed \
+    if repro_check is not None and repro_check.get("outside_check") and st.name == TEST_COMMAND \
+            and not entry["plugin"] and passed and end_tree["clean"] and not moved:
+        # 1.3.0 E2 (features.human-evidence): the reproduction was a person's run — after the fix it is again: nothing
+        # runs here, the repro check is requested (the human-evidence stop; the driver records the request)
+        run["repro_check"] = {"exit_code": None, "timed_out": False, "log_file": LOG_MAIN,
+                              "command": repro_check["command"], "files": list(repro_check.get("files") or ()),
+                              "outside_check": repro_check["outside_check"], "requested": True}
+        notes.append(f"repro check: a person runs the reproduce files after the fix (outside check "
+                     f"`{repro_check['outside_check']}`, expect green): {repro_check['command']}")
+        _append_log(os.path.join(attempt_dir, LOG_MAIN), paths["engine_records"],
+                    f"\n[gld engine] {st.name}: {codes.StopReason.HUMAN_EVIDENCE.value} — `{TEST_COMMAND}` was green; "
+                    f"the reproduce files are a person's run (outside_checks.{repro_check['outside_check']}), so the "
+                    f"check after the fix is requested (expect green): {repro_check['command']}\n")
+    elif repro_check is not None and st.name == TEST_COMMAND and not entry["plugin"] and passed \
             and end_tree["clean"] and not moved:
-        run["repro_check"] = _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, timeout_s,
+        # 1.3.0 E1: an e2e spec (the last repro-red ran the `e2e` command) runs under that command's time limit
+        rc_timeout = (cfg.command(E2E_COMMAND)["timeout_s"] if _spec_command(repro_check) == E2E_COMMAND
+                      and E2E_COMMAND in cfg.command_names() else timeout_s)
+        run["repro_check"] = _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, rc_timeout,
                                           heavy, repro_check, notes)
         end_tree, end_head = _tree(ctx), _head(ctx)
         moved = end_head != start_head
@@ -1147,7 +1190,9 @@ def _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin,
     r = run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_REPRO_CHECK, srt_name=SRT_REPRO_CHECK,
                   label="repro", heavy_lock=heavy)
     out = dict(r.to_facts(), command=spec["command"], files=list(spec.get("files") or ()))
-    if _not_collected(r, spec):
+    judged = judge_targeted([(TEST_COMMAND, r)], spec, out["files"], EXPECT_GREEN)       # 1.3.0 E2: one table
+    env_line = judged["env_failed"][0][1] if judged["env_failed"] else None
+    if judged["no_test"]:
         # 1.2.0 DC6: the files that were red before the fix collected no test now — no verdict either way
         out["not_collected"] = True
         notes.append(f"repro check: {NOT_COLLECTED_FACT} after the fix: {spec['command']}")
@@ -1156,7 +1201,17 @@ def _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin,
                 f"was green, but the reproduce files that were red before the fix ran alone and "
                 f"{_not_collected_line(r, spec)}\n")
         _append_log(os.path.join(attempt_dir, LOG_MAIN), paths["engine_records"], text)
-    elif not r.green:
+    elif env_line:
+        # 1.3.0 F11: the environment of the files run alone did not start — no verdict on the fix (was repro-not-green:
+        # back to the fix, whose same run here ends the same way)
+        out["env_failed"] = True
+        notes.append(f"repro check: {ENV_FAILED_FACT} after the fix: {spec['command']}")
+        text = (f"\n--- last lines of {LOG_REPRO_CHECK} ---\n{_log_tail(r.log_file)}\n\n"
+                f"[gld engine] {st.name}: {codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value} — `{TEST_COMMAND}` was "
+                f"green, but the reproduce files that were red before the fix ran alone and "
+                f"{_env_failed_line(r, spec, env_line)}\n")
+        _append_log(os.path.join(attempt_dir, LOG_MAIN), paths["engine_records"], text)
+    elif judged["detail"] is not None:
         how = "timed out" if r.timed_out else f"exit {r.exit_code}"
         notes.append(f"repro check: the repro-red files alone were not green after the fix ({how}): {spec['command']}")
         text = (f"\n--- last lines of {LOG_REPRO_CHECK} ---\n{_log_tail(r.log_file)}\n\n"
@@ -1671,6 +1726,8 @@ def _overlay_state(octx, tree_id):
 # the files can be run alone, that command runs once more on the same overlay tree as a collection check
 # (run.collect_check) — nothing collected → evidence-not-collected; its red / green decides nothing. A net the `test`
 # command's runner cannot run at all is evidence-not-collected without a run.
+# 1.3.0 F11 (E1): a non-zero exit of the files run alone is no red by itself — red only when the output names one of
+# them (K8-2's _log_names, as the whole command), else repro-not-red (run.unnamed_red).
 
 TEST_FILES_CMD = "files_cmd"
 FILES_TOKEN = "{files}"
@@ -1687,7 +1744,8 @@ _JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
 _PM_LAUNCH = {"npm": "npx", "pnpm": "pnpm exec", "yarn": "yarn", "bun": "bunx"}
 _LAUNCHERS = ((("pnpm", "exec"), "pnpm"), (("npm", "exec"), "npm"), (("npx",), "npm"), (("pnpm",), "pnpm"),
               (("yarn",), "yarn"), (("bunx",), "bun"), (("bun", "x"), "bun"))
-NO_TESTS_EXIT = {"flutter": [79], "dart": [79], "pytest": [5], "vitest": [], "jest": []}
+NO_TESTS_EXIT = {"flutter": [79], "dart": [79], "pytest": [5], "vitest": [], "jest": [], "flutter-integration": [79],
+                 "playwright": [], "cypress": []}
 UNRUNNABLE = "unrunnable: "
 """targeted_test's `why` when the `test` command's known runner can run none of the files (word_app #2016 repro-red 3:
 a .py reproduction in a flutter repository) — the whole command cannot show their red either, so repro-red does not
@@ -1850,9 +1908,11 @@ def _runner_of(words, files, read, d, depth, pm_default):
     return None, "not a known test runner: " + " ".join(words[:3])
 
 
-def _resolve(cmd, files, read, d, depth, pm_default, turbo=True):
+def _resolve(cmd, files, read, d, depth, pm_default, turbo=True, runner_of=None):
     """A test command (or package script) → (targeted shell command, kind) or (None, why). `files` are
-    repository-relative and inside `d` ('' = the root); the command runs in `d`."""
+    repository-relative and inside `d` ('' = the root); the command runs in `d`. 1.3.0 E1: `runner_of` (default
+    _runner_of) reads one statement; a (text, kind, None) answer is the whole statement, files included."""
+    runner_of = runner_of or _runner_of
     stmts = _statements(cmd)
     if not stmts:
         return None, "the command could not be read (quotes / substitutions)"
@@ -1871,7 +1931,7 @@ def _resolve(cmd, files, read, d, depth, pm_default, turbo=True):
             continue                                   # a bare assignment: part of the prefix
         target = _turbo(rest, files, read, depth, pm_default) if turbo and d == "" else None
         if target is None:
-            r = _runner_of(rest, files, read, d, depth, pm_default)
+            r = runner_of(rest, files, read, d, depth, pm_default)
         else:
             r = target
         if r[0] is None and r[1].startswith(UNRUNNABLE):
@@ -1898,6 +1958,8 @@ def _resolve(cmd, files, read, d, depth, pm_default, turbo=True):
                     return None, "a variable assignment before a package script or turbo"
                 return prefix + r[0], r[1]
             head, kind, run = r
+            if run is None:                            # 1.3.0 E1: the e2e statement, files included
+                return prefix + " ".join(x for x in (env_text, head) if x), kind
             text = " ".join(x for x in (env_text, head) if x) + " " + " ".join(shlex.quote(p) for p in run)
             return prefix + text, kind
         # an unknown statement before any runner: a setup step (checked once the runner is found)
@@ -1965,7 +2027,48 @@ def targeted_test(ctx, config, sha, files):
         return {"command": cmd, "files": files, "source": "config", "no_tests_exit": []}, None
     if not entry.get("cmd"):
         return None, f"the {TEST_COMMAND!r} command has no shell text"
+    cmd, kind = _resolve(entry["cmd"], files, _blob_reader(ctx, sha), "", 0, "npm")
+    if cmd is None:
+        return None, kind
+    codes_ = sorted({c for k in kind.split("+") for c in NO_TESTS_EXIT.get(k, [])})
+    return {"command": cmd, "files": files, "source": f"auto:{kind}", "no_tests_exit": codes_}, None
 
+
+# --- 1.3.0 E1: the e2e command runs the reproduce files alone ---------------------------------------
+#
+# A reproduction a browser or a device shows (jli #230: a Playwright spec under apps/visa-home/e2e/) is no file of the
+# `test` command's runner. With features.e2e-evidence, a reproduction whose files are all inside the repository's
+# `commands.e2e.collects` (globs a human wrote: the engine does not read the runner's settings) runs with the `e2e`
+# command instead — its `files_cmd`, else the runner read from the command text: Playwright (`playwright test`, or a
+# package script of it — `<pm> [--filter X | -C d] [run] <script>`), Cypress (`cypress run`) and flutter
+# integration_test (`[fvm] flutter test integration_test…`). The statements before the runner stay as they are
+# (`pnpm build:e2e && …`). Playwright gets CI=1 (reuseExistingServer: !CI would reuse another worktree's server — the
+# evidence of another dist), --reporter=line and --retries=0 (red twice means twice); the run.log line names them.
+
+E2E_COMMAND = "e2e"
+E2E_COLLECTS = "collects"
+E2E_PLAYWRIGHT_ADDED = "CI=1 … --reporter=line --retries=0"
+"""What the engine adds to a Playwright run (run.log says so)."""
+_PM_FLAGS_DIR = {"-C": "dir", "--dir": "dir", "--prefix": "dir", "--cwd": "dir", "--filter": "name", "-F": "name",
+                 "-w": "name", "--workspace": "name"}
+
+
+def e2e_collects(config):
+    """The globs of `commands.e2e.collects`, or () when the settings have no such `e2e` command."""
+    cfg = _repo_config(config)
+    if E2E_COMMAND not in cfg.command_names():
+        return ()
+    return tuple(cfg.raw["commands"][E2E_COMMAND].get(E2E_COLLECTS) or ())
+
+
+def e2e_split(config, files):
+    """(the files inside `commands.e2e.collects`, the rest) — every file in the rest when there are no such globs."""
+    pats = e2e_collects(config)
+    inside = [p for p in files if pats and _matches(list(pats), p)]
+    return inside, [p for p in files if p not in inside]
+
+
+def _blob_reader(ctx, sha):
     def read(rel):
         try:
             b = gitops.blob(ctx, sha, rel)
@@ -1976,37 +2079,388 @@ def targeted_test(ctx, config, sha, files):
         if b is None or b[2] is None or not gitops.is_regular_mode(b[0]):
             return None
         return b[2].decode("utf-8", "replace")
+    return read
 
-    cmd, kind = _resolve(entry["cmd"], files, read, "", 0, "npm")
+
+def e2e_targeted(ctx, config, sha, files, command=None):
+    """1.3.0 E1: how to run only `files` (repository-relative, all inside commands.e2e.collects) with the `e2e`
+    command → (spec, None) or (None, why); `why` starts with UNRUNNABLE when the runner can run none of them.
+    spec = targeted_test's, plus "command_name": "e2e" (its time limit and its sandbox are the `e2e` command's). The
+    package.json files are read from `sha`, as targeted_test's.
+    1.3.0 E2: `command` = another command dict with the same keys — {"where": its settings path for the messages,
+    "cmd", "collects", "files_cmd"} (an outside check a person runs, E2: outside_checks[]); its spec has no
+    command_name. None = commands.e2e, as before."""
+    cfg = _repo_config(config)
+    files = sorted(set(files))
+    if not files:
+        return None, "no file to run"
+    if command is None:
+        if E2E_COMMAND not in cfg.command_names():
+            return None, f"no {E2E_COMMAND!r} command"
+        entry, where, named = cfg.raw["commands"][E2E_COMMAND], f"commands.{E2E_COMMAND}", {"command_name": E2E_COMMAND}
+        what = f"the {E2E_COMMAND!r} command"
+    else:
+        entry, where, named = command, command["where"], {}
+        what = where
+    pats = list(entry.get(E2E_COLLECTS) or ())
+    if not pats:
+        return None, f"{where} has no `{E2E_COLLECTS}`"
+    outside = [p for p in files if not _matches(pats, p)]
+    if outside:
+        return None, f"not inside {where}.{E2E_COLLECTS}: {', '.join(outside)}"
+    template = entry.get(TEST_FILES_CMD)
+    if template:
+        cmd = template.replace(FILES_TOKEN, " ".join(shlex.quote(p) for p in files))
+        return {"command": cmd, "files": files, "source": "config", "no_tests_exit": [], **named}, None
+    if not entry.get("cmd"):
+        return None, f"{what} has no shell text"
+    read = _blob_reader(ctx, sha)
+    try:
+        listed = [p for p in _entries(ctx, sha) if p == "package.json" or p.endswith("/package.json")]
+    except gitops.UnsafePath:
+        raise
+    except gitops.GitError:
+        listed = []
+    packages = [p for p in listed if "node_modules/" not in p]
+    cmd, kind = _resolve(entry["cmd"], files, read, "", 0, "npm", turbo=False,
+                         runner_of=lambda rest, fs, rd, d, depth, pm: _e2e_runner_of(rest, fs, rd, d, depth, pm,
+                                                                                    packages))
     if cmd is None:
         return None, kind
-    codes_ = sorted({c for k in kind.split("+") for c in NO_TESTS_EXIT.get(k, [])})
-    return {"command": cmd, "files": files, "source": f"auto:{kind}", "no_tests_exit": codes_}, None
+    return {"command": cmd, "files": files, "source": f"auto:{kind}", "no_tests_exit": list(NO_TESTS_EXIT.get(kind, [])),
+            **named}, None
 
+
+def _package_named(read, packages, name):
+    """The folder of the workspace package whose package.json `name` is `name` (a pnpm / yarn filter), or None."""
+    for p in sorted(packages):
+        d = os.path.dirname(p)
+        if (_pkg_json(read, d) or {}).get("name") == name:
+            return d
+    return None
+
+
+def _e2e_runner_of(words, files, read, d, depth, pm_default, packages):
+    """One statement's words → (text, kind, None) — the whole statement, files included — or (None, why).
+    `d` is the folder the statement runs in; the files are made relative to it."""
+    launch_pm, rest = _launcher(words)
+    lead = words[:len(words) - len(rest)]
+    if d and any(not p.startswith(d + "/") for p in files):
+        return None, f"{UNRUNNABLE}the e2e runner runs in `{d}`, some files are outside it"
+    rel = [p[len(d) + 1:] if d else p for p in files]
+    q = " ".join(shlex.quote(p) for p in rel)
+    if rest[:2] == ["playwright", "test"]:
+        launch = " ".join(lead) if lead else _PM_LAUNCH[pm_default]
+        text = " ".join(["CI=1", launch, "playwright test"] + [shlex.quote(w) for w in rest[2:]]
+                        + ["--reporter=line", "--retries=0", q])
+        return text, "playwright", None
+    if rest[:2] == ["cypress", "run"]:
+        launch = " ".join(lead) if lead else _PM_LAUNCH[pm_default]
+        args = [shlex.quote(w) for w in rest[2:]]
+        text = " ".join([launch, "cypress run"] + args + ["--spec", shlex.quote(",".join(rel))])
+        return text, "cypress", None
+    head = rest[:3] if rest[:1] == ["fvm"] else rest[:2]
+    if [w for w in head if w != "fvm"] == ["flutter", "test"] and any(
+            w == "integration_test" or w.startswith("integration_test/") for w in rest[len(head):]):
+        args = [w for w in rest[len(head):] if not (w == "integration_test" or w.startswith("integration_test/"))]
+        run = [p for p in rel if p.startswith("integration_test/") and p.endswith("_test.dart")]
+        if not run:
+            return None, f"{UNRUNNABLE}`flutter test integration_test` runs only integration_test/**/*_test.dart files"
+        text = " ".join([" ".join(head)] + [shlex.quote(w) for w in args] + [shlex.quote(p) for p in run])
+        return text, "flutter-integration", None
+    pm = words[0] if words and words[0] in _PM_LAUNCH and words[1:2] not in (["exec"], ["x"]) else None
+    if pm is None:
+        return None, "not a known test runner: " + " ".join(words[:3])
+    i, where, name = 1, d, None
+    while i < len(words) and words[i] in _PM_FLAGS_DIR and i + 1 < len(words):
+        if _PM_FLAGS_DIR[words[i]] == "dir":
+            where = os.path.normpath(os.path.join(d, words[i + 1])) if d else os.path.normpath(words[i + 1])
+        else:
+            name = words[i + 1]
+        i += 2
+    if words[i:i + 1] == ["run"]:
+        i += 1
+    if i >= len(words) or words[i].startswith("-"):
+        return None, "not a known test runner: " + " ".join(words[:3])
+    script_name, extra = words[i], words[i + 1:]
+    if name is not None:
+        where = _package_named(read, packages, name)
+        if where is None:
+            return None, f"no package named {name!r} in the workspace"
+    where = "" if where in (".", None) else where
+    if depth >= _RESOLVE_DEPTH:
+        return None, "package scripts nest too deep"
+    script = ((_pkg_json(read, where) or {}).get("scripts") or {}).get(script_name)
+    if not isinstance(script, str) or not script.strip():
+        return None, "not a known test runner: " + " ".join(words[:3])     # a setup step (`pnpm build:e2e`)
+    if extra:
+        script = script + " " + " ".join(shlex.quote(w) for w in extra)
+    got = _resolve(script, files, read, where, depth + 1, pm, turbo=False,
+                   runner_of=lambda r, f, rd, dd, dp, p: _e2e_runner_of(r, f, rd, dd, dp, p, packages))
+    if got[0] is None:
+        if got[1].startswith(UNRUNNABLE):
+            return None, f"{UNRUNNABLE}`{where or '.'}` scripts.{script_name}: {got[1][len(UNRUNNABLE):]}"
+        return None, "not a known test runner: " + " ".join(words[:3])   # a script of no e2e runner: a setup step
+    return (f"(cd {shlex.quote(where)} && {got[0]})" if where else got[0]), got[1], None
+
+
+# --- 1.3.0 E1 (features.evidence-facts): where evidence runs on this machine, as facts -----------------------------
+#
+# The plan-gate leader, diagnose and reproduce name a reproduction's runner and place (jli #230 rc.2: the plan said
+# Playwright under apps/visa-home/e2e, a place no evidence run here collects — $2.08 before a human stopped it). These
+# facts say what the evidence runs use: the `test` command (and the runner of each package it runs — command strings
+# and package.json scripts only; the runners' include / exclude settings are not read) and the `e2e` command's state.
+
+E2E_RUNNABLE, E2E_NOT_CHECKED, E2E_ABSENT = "runnable", "not-checked-locally", "absent"
+E2E_HUMAN = "human"
+"""1.3.0 E2 (features.human-evidence): a reproduction inside an outside check's `collects` is a person's run."""
+_KIND_WORDS = ((("flutter", "test"), "flutter"), (("dart", "test"), "dart"), (("pytest",), "pytest"),
+               (("vitest",), "vitest"), (("jest",), "jest"), (("playwright", "test"), "playwright"),
+               (("cypress", "run"), "cypress"))
+
+
+def _kind_of_words(words):
+    """The runner a statement's words start (after a launcher, `fvm`, `python -m`, `uv run`), or None."""
+    _pm, rest = _launcher(words)
+    while rest[:1] and (rest[0] in ("fvm", "poetry", "uv") or rest[:2] in (["python", "-m"], ["python3", "-m"])):
+        rest = rest[2:] if rest[0].startswith("python") or rest[1:2] == ["run"] else rest[1:]
+    for pre, kind in _KIND_WORDS:
+        if tuple(rest[:len(pre)]) == pre:
+            if kind == "flutter" and any(w == "integration_test" or w.startswith("integration_test/") for w in rest):
+                return "flutter-integration"
+            return kind
+    return None
+
+
+def _runners_of(cmd, read, d, depth, packages):
+    """[{"dir", "runner"}] a command text runs: its known runner statements, a package script it calls (`<pm> [run]
+    <script>`, `<pm> --filter X <script>`, `-C d`) and turbo's per-package `test` scripts."""
+    out = []
+    stmts = _statements(cmd) or []
+    for s, e, _sep in stmts:
+        words = _words(cmd[s:e]) or []
+        got = _assignments(words)
+        words = got[1] if got else words
+        if not words:
+            continue
+        kind = _kind_of_words(words)
+        if kind:
+            out.append({"dir": d, "runner": kind})
+            continue
+        _pm, rest = _launcher(words)
+        if rest[:1] == ["turbo"] and depth < _RESOLVE_DEPTH:
+            tail = rest[2:] if rest[1:2] == ["run"] else rest[1:]
+            task = next((w for w in tail if not w.startswith("-")), None)
+            for p in sorted(packages):
+                pd = os.path.dirname(p)
+                script = ((_pkg_json(read, pd) or {}).get("scripts") or {}).get(task) if task else None
+                if pd and isinstance(script, str):
+                    out += _runners_of(script, read, pd, depth + 1, packages) or [{"dir": pd, "runner": "?"}]
+            continue
+        if words[0] in _PM_LAUNCH and words[1:2] not in (["exec"], ["x"]) and depth < _RESOLVE_DEPTH:
+            i, where = 1, d
+            while i + 1 < len(words) and words[i] in _PM_FLAGS_DIR:
+                if _PM_FLAGS_DIR[words[i]] == "dir":
+                    where = os.path.normpath(os.path.join(d, words[i + 1]))
+                else:
+                    where = _package_named(read, packages, words[i + 1]) or where
+                i += 2
+            if words[i:i + 1] == ["run"]:
+                i += 1
+            where = "" if where in (".", None) else where
+            script = ((_pkg_json(read, where) or {}).get("scripts") or {}).get(words[i]) if i < len(words) else None
+            if isinstance(script, str):
+                out += _runners_of(script, read, where, depth + 1, packages)
+    seen, uniq = set(), []
+    for r in out:
+        key = (r["dir"], r["runner"])
+        if key not in seen:
+            seen.add(key)
+            uniq.append(r)
+    return uniq
+
+
+def _e2e_not_checked(cfg):
+    """The not_checked_locally entry whose name holds `e2e` (the first), or None."""
+    return next((e for e in cfg.not_checked_locally() if "e2e" in str(e.get("name") or "")), None)
+
+
+def evidence_facts(ctx, config, sha, e2e_on=False, human_on=False):
+    """1.3.0 E1 (features.evidence-facts): {"test": {"cmd", "files_cmd", "runners" | "why"}, "e2e": {"state", "cmd",
+    "collects", "note"}, "line"} — what the evidence runs of this repository use, read from the settings and the
+    package.json / turbo.json files at `sha` (command strings and scripts only). `e2e_on`: features.e2e-evidence in
+    effect (the line says a reproduction inside `collects` runs with `e2e`). 1.3.0 E2 `human_on`: features.human-evidence
+    in effect — an outside check with `collects` makes the e2e state `human` (a person's run, twice per Issue)."""
+    try:
+        paths = list(_entries(ctx, sha))
+    except gitops.UnsafePath:
+        raise
+    except gitops.GitError:
+        paths = []
+    return evidence_facts_at(config, paths, _blob_reader(ctx, sha), e2e_on, human_on)
+
+
+def evidence_facts_at(config, paths, read, e2e_on=False, human_on=False):
+    """evidence_facts of a tree given as its paths and a reader (`read(path)` → text or None) — the replay's form."""
+    cfg = _repo_config(config)
+    test = (cfg.raw["commands"].get(TEST_COMMAND) or {}) if TEST_COMMAND in cfg.command_names() else {}
+    t = {"cmd": test.get("cmd"), "files_cmd": test.get(TEST_FILES_CMD)}
+    packages = [p for p in paths if (p == "package.json" or p.endswith("/package.json")) and "node_modules/" not in p]
+    runners = _runners_of(t["cmd"], read, "", 0, packages) if t["cmd"] else []
+    if runners:
+        t["runners"] = runners
+    else:
+        t["why"] = ("no `test` command" if not t["cmd"] else "no known test runner read from the command (the engine "
+                    "reads flutter / dart test, pytest, vitest, jest, Playwright, Cypress, package scripts and turbo)")
+    e2e_entry = (cfg.raw["commands"].get(E2E_COMMAND) or {}) if E2E_COMMAND in cfg.command_names() else {}
+    nc = _e2e_not_checked(cfg)
+    human = next((c for c in cfg.outside_checks() if c.get(E2E_COLLECTS)), None) if human_on else None
+    if human is not None:
+        e = {"state": E2E_HUMAN, "cmd": human["cmd"], "collects": list(human[E2E_COLLECTS]),
+             "note": f"outside check `{human['name']}`"}
+    elif e2e_entry.get("cmd"):
+        e = {"state": E2E_RUNNABLE, "cmd": e2e_entry["cmd"], "collects": list(e2e_entry.get(E2E_COLLECTS) or []),
+             "note": None}
+    elif nc is not None:
+        e = {"state": E2E_NOT_CHECKED, "cmd": None, "collects": [], "note": f"{nc['name']}: {nc.get('note') or ''}"}
+    else:
+        e = {"state": E2E_ABSENT, "cmd": None, "collects": [], "note": None}
+    return {"test": t, "e2e": e, "line": _evidence_line(t, e, e2e_on)}
+
+
+def _evidence_line(t, e, e2e_on):
+    if t.get("runners"):
+        parts = ", ".join(f"{r['runner']} in {r['dir'] or 'the root'}" for r in t["runners"][:8])
+        head = (f"Evidence runs here: `test` ({parts}; its include / exclude settings not read)"
+                + (f", single files through files_cmd `{t['files_cmd']}`" if t.get("files_cmd") else "") + ".")
+    elif t.get("cmd"):
+        head = f"Evidence runs here: `test` (`{t['cmd']}` — {t['why']})."
+    else:
+        head = "No evidence runs here: the repository has no `test` command."
+    if e["state"] == E2E_HUMAN:
+        tail = (f" A browser or device reproduction inside {', '.join(e['collects'])} is a person's run, twice per Issue "
+                f"(red before the fix, green after it): the engine stops and a person runs its helper outside the "
+                f"sandbox ({e['note']}: `{e['cmd']}`); one elsewhere that needs a browser or a device collects no "
+                "evidence.")
+    elif e["state"] == E2E_RUNNABLE and e2e_on and e["collects"]:
+        tail = (f" `e2e` runs here: a reproduction inside {', '.join(e['collects'])} runs with `e2e` (`{e['cmd']}`); "
+                "one of no runner that starts here ends evidence-env-failed.")
+    elif e["state"] == E2E_RUNNABLE:
+        tail = (" `e2e` runs here as a gate, but no evidence run uses it"
+                + ("" if e2e_on else " (features.e2e-evidence off)")
+                + ("" if e["collects"] else " (no commands.e2e.collects)")
+                + ": a reproduction that needs a browser or a device collects no evidence; choose a `test`-runner "
+                "reproduction or escalate for human evidence.")
+    elif e["state"] == E2E_NOT_CHECKED:
+        tail = (f" `e2e` is not checked locally — {e['note']} — a reproduction that needs a browser or a device "
+                "collects no evidence on this machine; choose a `test`-runner reproduction or escalate for human "
+                "evidence.")
+    else:
+        tail = (" There is no `e2e` command: a reproduction that needs a browser or a device collects no evidence; "
+                "choose a `test`-runner reproduction or escalate for human evidence.")
+    return head + tail
+
+
+_NOTE_RUNNERS = ((re.compile(r"\bplaywright\b", re.I), "playwright"), (re.compile(r"\bcypress\b", re.I), "cypress"),
+                 (re.compile(r"\bintegration_test\b"), "flutter-integration"), (re.compile(r"\bvitest\b", re.I), "vitest"),
+                 (re.compile(r"\bjest\b", re.I), "jest"), (re.compile(r"\bpytest\b", re.I), "pytest"),
+                 (re.compile(r"\bflutter test\b", re.I), "flutter"))
+_E2E_KINDS = frozenset({"playwright", "cypress", "flutter-integration"})
+
+
+def plan_evidence_notice(note, evidence, e2e_on=False):
+    """1.3.0 E1 (features.evidence-facts, design §3.2 — D5: a fact only, the engine never branches on the note): one
+    sentence when the plan answer's `note` names a test runner (playwright, cypress, integration_test, vitest, jest,
+    pytest, flutter test — words) that no evidence run here runs, or None. Here = the `test` command's runners
+    (evidence.test.runners), and the e2e runners when features.e2e-evidence is on and `e2e` runs with `collects`."""
+    if not note or not isinstance(evidence, dict):
+        return None
+    here = {r.get("runner") for r in (evidence.get("test") or {}).get("runners") or ()}
+    e2e = evidence.get("e2e") or {}
+    if e2e_on and e2e.get("state") == E2E_RUNNABLE and e2e.get("collects"):
+        here |= _E2E_KINDS
+    if e2e.get("state") == E2E_HUMAN and e2e.get("collects"):       # 1.3.0 E2: a person runs them
+        here |= _E2E_KINDS
+    named = [kind for rx, kind in _NOTE_RUNNERS if rx.search(note)]
+    missing = [k for k in named if k not in here and not (k == "flutter" and "flutter-integration" in named)]
+    if not missing:
+        return None
+    return (f"The plan's note names {', '.join(missing)} for this Issue; no evidence run on this machine runs "
+            f"{'it' if len(missing) == 1 else 'them'} — a reproduction there ends evidence-not-collected or "
+            f"evidence-env-failed. {evidence.get('line') or ''}").rstrip()
 
 NOT_COLLECTED_LINES = re.compile(
     r"^\s*No test files found\b"          # vitest ("No test files found, exiting with code 0 / 1")
     r"|^\s*No tests found\b"              # jest ("No tests found, exiting with code 0 / 1")
     r"|^=+ no tests ran\b"                # pytest summary (exit 5)
-    r"|\bNo tests ran\.",                 # dart / flutter test (exit 79)
+    r"|\bNo tests ran\."                  # dart / flutter test (exit 79)
+    r"|^\s*Error: No tests found\b"       # Playwright (exit 1; 1.3.0 E1 M2)
+    r"|\bno spec files were found\b",     # Cypress (1.3.0 E1 design; not installed here, not measured)
     re.M)
-"""1.2.0 DC6: a line of a runner the engine knows (targeted_test) saying it collected no test."""
+"""1.2.0 DC6: a line of a runner the engine knows (targeted_test) saying it collected no test. 1.3.0 F11: Playwright's
+and Cypress' too — a `files_cmd` may run either, and their zero-test exit 1 was red."""
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOT_COLLECTED_FACT = ("the repository `test` command did not collect this file (an exclude setting of its runner, or "
                       "a file of another runner)")
 """1.2.0 DC6: the fact sentence of evidence-not-collected (run.log, the failure summaries)."""
 
 
-def _says_not_collected(log_file):
-    """True when the last LOG_SCAN_BYTES of a run log hold a NOT_COLLECTED_LINES line (colours stripped)."""
+ENV_FAILED_LINES = re.compile(
+    r"config\.webServer was not able to start"              # Playwright: its webServer did not start (jli #230 rc.2)
+    r"|is already used, make sure that nothing is running on the port"   # Playwright webServer, CI=1, port taken (M2)
+    r"|\blisten (?:EPERM|EACCES|EADDRINUSE)\b"              # a server could not bind its port (srt: no local binding)
+    r"|\bbrowserType\.launch\b"                             # Playwright: the browser did not start (M1, M2)
+    r"|\bbrowserContext\.newPage: Cannot read properties of undefined\b"   # Playwright Firefox under srt (M1)
+    r"|\bExecutable doesn't exist at\b"                     # Playwright: no browser installed (M2)
+    r"|\bbootstrap_check_in\b.*\bPermission denied\b"       # Chromium: a Mach service it may not register (M1)
+    r"|\bCypress failed to start\b|\bCypress could not verify\b|\bNo version of Cypress is installed\b"   # (design)
+    r"|\bNo supported devices connected\b|^No devices found\.|\bError waiting for a debug connection\b",  # flutter_tools
+    re.M)
+"""1.3.0 E1 (F11): a line saying the run's environment did not start — a server that could not bind its port, a browser
+or a device that is not there. Measured (E1 M1 / M2, Playwright 1.59.1 under srt 0.0.83 on macOS, and jli #230 rc.2)
+but the Cypress lines (the design's, not installed here) and flutter's (flutter_tools' own messages)."""
+ENV_FAILED_FACT = ("the run's environment did not start (a server, a browser or a device), so its tests never ran as "
+                   "written")
+"""1.3.0 E1 (F11): the fact sentence of evidence-env-failed (run.log, the failure summaries)."""
+
+
+def _log_text(log_file):
+    """The last LOG_SCAN_BYTES of a run log as text, colours stripped ('' when it cannot be read)."""
     try:
         with open(log_file, "rb") as f:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - LOG_SCAN_BYTES))
             text = f.read().decode("utf-8", "replace")
     except (OSError, TypeError, ValueError):
-        return False
-    return bool(NOT_COLLECTED_LINES.search(_ANSI.sub("", text)))
+        return ""
+    return _ANSI.sub("", text)
+
+
+def _says_not_collected(log_file):
+    """True when the last LOG_SCAN_BYTES of a run log hold a NOT_COLLECTED_LINES line (colours stripped)."""
+    return bool(NOT_COLLECTED_LINES.search(_log_text(log_file)))
+
+
+def _env_failed(r, spec):
+    """1.3.0 E1 (F11): the first line of a targeted run (`spec`) that was not green saying its environment did not start
+    (ENV_FAILED_LINES, colours stripped), or None. A green run is green whatever it printed (a test of an error path may
+    print such a line); a timeout is a timeout. Neither red nor green."""
+    if spec is None or r is None or r.timed_out or r.green:
+        return None
+    m = ENV_FAILED_LINES.search(_log_text(r.log_file))
+    if m is None:
+        return None
+    text = m.string
+    start = text.rfind("\n", 0, m.start()) + 1
+    end = text.find("\n", m.end())
+    return text[start:end if end >= 0 else len(text)].strip()[:300]
+
+
+def _env_failed_line(r, spec, line):
+    """The run.log line of a targeted run whose environment did not start."""
+    return (f"{ENV_FAILED_FACT}: {spec['command']} ({spec.get('source') or '?'}; exit {r.exit_code}; first such line: "
+            f"{line}) — no verdict on the bug, and the same run here ends the same way "
+            f"({codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value})")
 
 
 def _not_collected(r, spec):
@@ -2025,6 +2479,58 @@ def _not_collected_line(r, spec):
             f"({codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value})")
 
 
+def _spec_command(spec):
+    """The named command whose time limit a targeted spec runs under: `e2e` for an e2e spec (1.3.0 E1), else `test`."""
+    return E2E_COMMAND if spec is not None and spec.get("command_name") == E2E_COMMAND else TEST_COMMAND
+
+
+EXPECT_RED = "red"
+EXPECT_GREEN = "green"
+
+
+def judge_targeted(runs, spec, files, expect):
+    """1.3.0 E2: the verdict of an evidence run's `test` runs, from their exit, time-out and log alone — the rules of
+    _evidence_run (repro-red, safety-net-proof) and _repro_check, in one place, so a run made elsewhere (the human
+    evidence helper) is judged by the same table.
+
+    runs    [(name, RunResult or None)] in order — name `test` (the targeted or whole command) or `setup` (a red `setup`
+            that stood in for the run); None entries are skipped
+    spec    targeted_test / e2e_targeted's spec, or None (the whole `test` command: no collection or environment lines)
+    files   the files the run is about (the reproduce files) — named-red rule
+    expect  EXPECT_RED (repro-red: both runs red and each output names one of `files`, K8-2 / F11), EXPECT_GREEN (the
+            repro check after the fix) or None (safety-net-proof: no naming rule)
+
+    → {"no_test": [RunResult], "env_failed": [(RunResult, first line)], "red": bool, "setup_red": bool,
+       "timed_out": bool, "quiet": ["first" | "second"], "detail": CheckFailedReason value or None}
+    `detail` = what the runs alone decide, in _evidence_run's order: run-timeout, evidence-not-collected,
+    evidence-env-failed, then repro-not-red (expect red: a red `setup`, not red, or a red whose output names none of
+    `files`) / repro-not-green (expect green: not green); None = the expected colour (or, expect None, nothing)."""
+    C = codes.CheckFailedReason
+    have = [(n, r) for n, r in runs if r is not None]
+    no_test = [r for n, r in have if n == TEST_COMMAND and _not_collected(r, spec)]
+    env_failed = [(r, line) for n, r in have if n == TEST_COMMAND and not _not_collected(r, spec)
+                  for line in (_env_failed(r, spec),) if line]
+    red = bool(have) and all(not r.green for _, r in have) and not no_test and not env_failed
+    setup_red = bool(have) and have[0][0] == SETUP_COMMAND
+    timed_out = any(r.timed_out for _, r in have)
+    quiet = []
+    if expect == EXPECT_RED and red and not setup_red and not timed_out:
+        quiet = [label for label, (_, r) in zip(("first", "second"), have) if not _log_names(r.log_file, files)]
+    detail = None
+    if timed_out and expect != EXPECT_GREEN:
+        detail = C.RUN_TIMEOUT.value
+    elif no_test:
+        detail = C.EVIDENCE_NOT_COLLECTED.value
+    elif env_failed:
+        detail = C.EVIDENCE_ENV_FAILED.value
+    elif expect == EXPECT_RED and (setup_red or not red or quiet):
+        detail = C.REPRO_NOT_RED.value
+    elif expect == EXPECT_GREEN and any(not r.green for _, r in have):
+        detail = C.REPRO_NOT_GREEN.value
+    return {"no_test": no_test, "env_failed": env_failed, "red": red, "setup_red": setup_red,
+            "timed_out": timed_out, "quiet": quiet, "detail": detail}
+
+
 AGAIN_RED = "red"                  # repro-red (D10): a red `test` once more — a timeout is never red
 AGAIN_NOT_GREEN = "not-green"      # safety-net-proof (VW4 O1, K8-2): red or timed out, `setup` included
 
@@ -2036,7 +2542,8 @@ def _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_en
     `again`: AGAIN_RED — only a red `test` (repro-red, D10: both must be red); AGAIN_NOT_GREEN — any run
     that was not green, a timeout and a red `setup` included (safety-net-proof, VW4 O1: K8-2's rule).
     `targeted` (1.0.4, B4): targeted_test's spec — its command runs instead of the whole `test`, and a run of it
-    that collected nothing (_not_collected, 1.2.0 DC6) is not red (no second run).
+    that collected nothing (_not_collected, 1.2.0 DC6) or whose environment did not start (_env_failed, 1.3.0 F11) is
+    not red (no second run).
     `collect` (1.2.0 DC6, safety-net-proof): targeted_test's spec of the net files — after a green `test` (the first
     run, or the second) on a clean tree its command runs once on the same tree (LOG_HEAD_COLLECT).
     → (first RunResult, second RunResult or None, (command of the first, command of the second or None),
@@ -2084,15 +2591,16 @@ def _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_en
                                  f"{setup.timed_out}) — `{TEST_COMMAND}` was not run")
                     return setup, SETUP_COMMAND
                 ready = True
-            return _tree_command(cfg, raw, st.id, attempt, issue, opaths, TEST_COMMAND, attempt_dir, base_env,
-                                 srt_bin, log_name=log_name, srt_name=srt_name, label=label, heavy=heavy,
+            # 1.3.0 E1: an e2e spec runs under the `e2e` command's time limit (its label stays `test`)
+            return _tree_command(cfg, raw, st.id, attempt, issue, opaths, _spec_command(targeted), attempt_dir,
+                                 base_env, srt_bin, log_name=log_name, srt_name=srt_name, label=label, heavy=heavy,
                                  cmd=targeted["command"] if targeted else None), TEST_COMMAND
 
         first, name = once(LOG_HEAD_SETUP, SRT_HEAD_SETUP_FILE, LOG_HEAD, SRT_HEAD_FILE, "overlay")
         clean = state()
         if again == AGAIN_RED:
             want = name == TEST_COMMAND and not first.green and not first.timed_out \
-                and not _not_collected(first, targeted)
+                and not _not_collected(first, targeted) and _env_failed(first, targeted) is None
         else:
             want = again == AGAIN_NOT_GREEN and not first.green
         second, name2 = None, None
@@ -2116,8 +2624,13 @@ def _overlay_runs(ctx, cfg, raw, st, attempt, issue, paths, attempt_dir, base_en
 
 def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, attempt_dir, base_env, srt_bin,
                   prepare_tree, step_files, path_globs, start_head, start_tree, notes, heavy=None,
-                  allowed_test_removals=(), disclose_test_changes=False):
+                  allowed_test_removals=(), disclose_test_changes=False, e2e_evidence=False, human_check=None):
     """repro-red / safety-net-proof → StepRun (interfaces §2.4; K3: a red overlay also runs the base).
+
+    1.3.0 E2 (`human_check`, repro-red only): reproduce files all inside that outside check's `collects` run nowhere
+    here — evidence.targeted is the check's single-file command (`outside_check`), evidence.human the base command of
+    the files that exist on the base, and the outcome the human-evidence stop; files of both sides are
+    evidence-not-collected, a command that cannot run them alone too.
 
     1.1.4 (jli #274): safety-net-proof leaves out of `outside` a base test file of `allowed_test_removals` that HEAD
     only removes lines from (gitops.removed_only) — evidence.scope.test_removals; repro-red never does.
@@ -2176,8 +2689,36 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
     if files and not outside and not still:
         # B4: only the reproduce files (made or changed, not removed), else the whole `test` command.
         # 1.2.0 DC6: safety-net-proof keeps the whole command; the net files alone are its collection check.
+        # 1.3.0 E1 (features.e2e-evidence): reproduce files all inside commands.e2e.collects run with `e2e`.
+        own = [f["path"] for f in files if f["blob"]]
+        inside, rest = e2e_split(cfg, own) if repro and e2e_evidence else ([], own)
+        # 1.3.0 E2 (features.human-evidence): reproduce files inside an outside check's `collects` — a person runs them
+        hpats = list((human_check or {}).get(E2E_COLLECTS) or ()) if repro else []
+        hin = [p for p in own if hpats and _matches(hpats, p)]
+        if hin:
+            inside, rest = hin, [p for p in own if p not in hin]
+        where = f"outside_checks.{human_check['name']}" if hin else f"commands.{E2E_COMMAND}"
         try:
-            spec, why = targeted_test(ctx, cfg, ctx.base_sha, [f["path"] for f in files if f["blob"]])
+            if inside and rest and hin:
+                spec, why = None, (f"{UNRUNNABLE}the reproduce files belong to two runners — inside {where}."
+                                   f"{E2E_COLLECTS} (a person's run): {', '.join(inside)}; outside: {', '.join(rest)} "
+                                   "— put the reproduction in the files of one")
+            elif hin:
+                spec, why = e2e_targeted(ctx, cfg, ctx.base_sha, inside, command=dict(human_check, where=where))
+                if spec is None and not why.startswith(UNRUNNABLE):
+                    why = f"{UNRUNNABLE}{where} cannot run them alone: {why}"
+                if spec is not None:
+                    spec = dict(spec, outside_check=human_check["name"])
+            elif inside and rest:
+                spec, why = None, (f"{UNRUNNABLE}the reproduce files belong to two runners — inside "
+                                   f"commands.{E2E_COMMAND}.{E2E_COLLECTS}: {', '.join(inside)}; outside: "
+                                   f"{', '.join(rest)} — put the reproduction in the files of one")
+            elif inside:
+                spec, why = e2e_targeted(ctx, cfg, ctx.base_sha, inside)
+                if spec is None and not why.startswith(UNRUNNABLE):
+                    why = f"{UNRUNNABLE}the `{E2E_COMMAND}` command cannot run them alone: {why}"
+            else:
+                spec, why = targeted_test(ctx, cfg, ctx.base_sha, own)
         except gitops.UnsafePath:
             raise
         if spec is None and why.startswith(UNRUNNABLE):
@@ -2188,6 +2729,14 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
                 log.append(f"collection of the net files not checked (single test files cannot be run: {why})")
         elif spec is None:
             log.append(f"the whole `{TEST_COMMAND}` command runs (single test files cannot be run: {why})")
+        elif spec.get("outside_check"):
+            log.append(f"the reproduce files are inside outside_checks.{spec['outside_check']}.{E2E_COLLECTS} — a person "
+                       f"runs them outside the sandbox with the engine's evidence helper (features.human-evidence; "
+                       f"{spec['source']}): {spec['command']}")
+        elif spec.get("command_name") == E2E_COMMAND:
+            log.append(f"only the reproduce files run, with the `{E2E_COMMAND}` command ({spec['source']}"
+                       + (f"; the engine added {E2E_PLAYWRIGHT_ADDED}" if spec["source"] == "auto:playwright" else "")
+                       + f"): {spec['command']}")
         else:
             log.append(f"only the reproduce files run ({spec['source']}): {spec['command']}")
         if repro:
@@ -2212,6 +2761,24 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
                    + f", so nothing runs (B4; {detail}); put the test in a file that runner runs, or set "
                    "commands.test.files_cmd")
         log += _listed(f["path"] for f in files if f["blob"])
+    elif targeted is not None and targeted.get("outside_check"):
+        # 1.3.0 E2 (features.human-evidence, design §2.2 way A): nothing runs here — the request for a person's run
+        # (the files that exist on the recorded base get their base command, B4); the driver records the request
+        base_files = sorted(f["path"] for f in files if f["blob"] and f["base_blob"] and f["path"] in targeted["files"])
+        bspec = None
+        if base_files:
+            try:
+                bspec = e2e_targeted(ctx, cfg, ctx.base_sha, base_files, command=dict(
+                    human_check, where=f"outside_checks.{human_check['name']}"))[0]
+            except gitops.UnsafePath:
+                raise
+        ev["human"] = {"check": targeted["outside_check"], "base_command": bspec["command"] if bspec else None,
+                       "base_files": base_files if bspec else []}
+        run["exit_code"] = None
+        stop = codes.StopReason.HUMAN_EVIDENCE.value
+        log.append("a person's run is requested (the human-evidence stop): red twice on this overlay tree"
+                   + (f", then the recorded base: {bspec['command']}" if bspec else
+                      " — the files are new, so the recorded base is not run"))
     else:
         try:
             first, second, names, checked = _overlay_runs(
@@ -2221,40 +2788,54 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
             run["head_rerun"] = second.to_facts() if second is not None else None
             decisive = second if second is not None and not second.green else first
             clean = ev["end_tree"]["clean"]
-            setup_red = names[0] == SETUP_COMMAND
-            # 1.2.0 DC6: a `test` run (not a red `setup`) of the targeted files that collected no test
-            no_test = [r for r, n in ((first, names[0]), (second, names[1]))
-                       if n == TEST_COMMAND and _not_collected(r, targeted)]
-            red = not first.green and (second is None or not second.green) and not no_test
+            # 1.2.0 DC6: a `test` run (not a red `setup`) of the targeted files that collected no test; 1.3.0 F11: one
+            # whose environment did not start (a server, a browser) — (run, line). 1.3.0 E2: judge_targeted's table
+            own = list(targeted["files"]) if targeted is not None else [f["path"] for f in files if f["blob"]]
+            judged = judge_targeted([(names[0], first), (names[1], second)], targeted, own,
+                                    EXPECT_RED if repro else None)
+            setup_red, red = judged["setup_red"], judged["red"]
+            no_test, env_failed = list(judged["no_test"]), list(judged["env_failed"])
             if checked is not None:
-                # 1.2.0 DC6: the net files alone after the green whole command — only "collected nothing" decides
+                # 1.2.0 DC6: the net files alone after the green whole command — only "collected nothing" decides;
+                # 1.3.0 F11: or that its environment did not start (the collection is not known then)
                 run["collect_check"] = dict(checked.to_facts(), command=collect["command"], files=list(collect["files"]))
+                line = None if _not_collected(checked, collect) else _env_failed(checked, collect)
                 if _not_collected(checked, collect):
                     run["collect_check"]["not_collected"] = True
                     no_test.append(checked)
+                elif line:
+                    run["collect_check"]["env_failed"] = True
+                    env_failed.append((checked, line))
                 else:
                     log.append(f"collection check (the net files alone, {collect['source']}): {collect['command']} — "
                                + ("timed out" if checked.timed_out else f"exit {checked.exit_code}"))
             unnamed = False
-            if repro and red and targeted is None and not setup_red and not first.timed_out \
+            if repro and red and not setup_red and not first.timed_out \
                     and not (second is not None and second.timed_out):
                 # K8-2 (1.0.4): the whole `test` command ran, so its red may be any test's (word_app #2016: the
                 # suite's own flake was red twice). It is the reproduction's only when the failing output names
                 # one of the reproduce files, in both runs; otherwise repro-not-red. The base still runs: a base
                 # red twice is base-red first (the red is the base's, a human looks), as before.
-                own = [f["path"] for f in files if f["blob"]]
-                quiet = [n for n, r in (("first", first), ("second", second)) if r is not None
-                         and not _log_names(r.log_file, own)]
+                # 1.3.0 E1 (F11): the same for the reproduce files run alone — a non-zero exit of a targeted run
+                # is no red by itself (a server or a browser that did not start exits 1 too: jli #230 rc.2).
+                quiet = judged["quiet"]
                 if quiet:
                     unnamed = True
                     run["unnamed_red"] = True
-                    log.append(f"whole `{TEST_COMMAND}` command: the {' and '.join(quiet)} red run's output names none "
-                               f"of `{author}`'s files — its red may be another test's, so it is not the reproduction "
-                               "(K8-2); make the failing test name the file, or let the runner run the file alone "
-                               "(commands.test.files_cmd)")
+                    if targeted is None:
+                        log.append(f"whole `{TEST_COMMAND}` command: the {' and '.join(quiet)} red run's output names "
+                                   f"none of `{author}`'s files — its red may be another test's, so it is not the "
+                                   "reproduction (K8-2); make the failing test name the file, or let the runner run "
+                                   "the file alone (commands.test.files_cmd)")
+                    else:
+                        log.append(f"the reproduce files alone: the {' and '.join(quiet)} red run's output names none of "
+                                   f"`{author}`'s files — the failure names none of the files, so it is not the "
+                                   "reproduction (K8-2, 1.3.0 F11); make the failing test name its file")
                     log += _listed(own)
             if no_test:
                 log.append(_not_collected_line(no_test[0], targeted or collect))
+            elif env_failed:
+                log.append(_env_failed_line(env_failed[0][0], targeted or collect, env_failed[0][1]))
             # VW4 O1: a net run that was not green, then green on the same clean overlay tree, passes (K8-2's
             # rule, as the mutation control, E1). The mark stays in the facts; the first log is the one shown.
             run["head_flaky"] = not repro and second is not None and not red
@@ -2268,14 +2849,16 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
                 # file that is new has nothing to run on the base — the red comes from the new files alone
                 base_files = sorted(f["path"] for f in files if f["blob"] and f["base_blob"]
                                     and f["path"] in targeted["files"])
-                spec = targeted_test(ctx, cfg, ctx.base_sha, base_files)[0] if base_files else None
+                again_of = e2e_targeted if targeted.get("command_name") == E2E_COMMAND else targeted_test
+                spec = again_of(ctx, cfg, ctx.base_sha, base_files)[0] if base_files else None
                 if spec is None:
                     log.append("recorded base: none of the run files exists there — no base run (the overlay ran "
                                "those files alone)")
                 base_cmd = spec["command"] if spec else None
             if red and clean and (targeted is None or base_cmd is not None):
-                b, again = _base_runs(ctx, cfg, raw, st.id, attempt, issue, paths, TEST_COMMAND, attempt_dir,
-                                      base_env, srt_bin, prepare_tree, notes, twice=True, heavy=heavy, cmd=base_cmd)
+                b, again = _base_runs(ctx, cfg, raw, st.id, attempt, issue, paths, _spec_command(targeted),
+                                      attempt_dir, base_env, srt_bin, prepare_tree, notes, twice=True, heavy=heavy,
+                                      cmd=base_cmd)
                 run["base_run"] = b.to_facts()
                 run["base_rerun"] = again.to_facts() if again is not None else None
                 if base_cmd is not None:
@@ -2306,6 +2889,8 @@ def _evidence_run(ctx, cfg, raw, st, command, procedure, attempt, issue, paths, 
             detail = C.RUN_TIMEOUT.value
         elif no_test:
             detail = C.EVIDENCE_NOT_COLLECTED.value
+        elif env_failed:
+            detail = C.EVIDENCE_ENV_FAILED.value          # 1.3.0 F11: was red twice → a passed reproduction
         elif repro and (setup_red or not red or unnamed):
             detail = C.REPRO_NOT_RED.value
         elif not repro and red:

@@ -1,0 +1,41 @@
+{
+ "model": "qwen4:35b-a3b-q4_K_M",
+ "messages": [
+  {
+   "role": "system",
+   "content": "SYSTEM"
+  },
+  {
+   "role": "user",
+   "content": "USER"
+  }
+ ],
+ "format": {
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+   "kind",
+   "evidence_line"
+  ],
+  "properties": {
+   "kind": {
+    "enum": [
+     "lint-error",
+     "other"
+    ]
+   },
+   "evidence_line": {
+    "type": "string"
+   }
+  }
+ },
+ "think": false,
+ "stream": false,
+ "options": {
+  "temperature": 0,
+  "seed": 1303,
+  "num_ctx": 16384,
+  "num_predict": 120
+ },
+ "keep_alive": 0
+}

@@ -1,0 +1,30 @@
+diff --git a/lib/store.dart b/lib/store.dart
+index c869a56..113ea53 100644
+--- a/lib/store.dart
++++ b/lib/store.dart
+@@ -1,6 +1,24 @@
++// Copyright 2026 Example Inc.
+ class Store {
+-  // keep the box open
+   final Box box;
+   /// Opens the store.
++  ///
++  /// ```dart
++  /// final s = Store(box);
++  /// ```
+   Store(this.box);
++
++  static const path = r'C:\data//x';
++  static const help = '''
++// not a comment either
++''';
++
++  // Opening twice throws on iOS (hive#1234), so the box is shared.
++  // ignore: avoid_print
++  void log() => print(path);
++
++  // The analyzer cannot see the late init.
++  // ignore: prefer_final_fields
++  var count = 0;
++  /* print(count); */
+ }

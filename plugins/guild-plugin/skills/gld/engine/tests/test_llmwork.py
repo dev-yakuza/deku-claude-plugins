@@ -1,0 +1,486 @@
+"""1.3.0 L3: `engine.py llm …` against a fake Ollama (tests/fake_ollama.py) and the synthetic records of
+tests/feed_world.py — never a real model.
+
+The heavy-run rules (§2.3): the heavy-run lock held → the turn is skipped at once; mode idle with an engine running →
+skipped; another model loaded → skipped; at most batch_max_calls / batch_max_s, the last call keep_alive 0; a
+failure waits 24 hours, then once more; calls.jsonl has no text; the records are not written.
+"""
+
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import tempfile
+import unittest
+
+from gxengine import cli, defaults, llmtasks as T, llmwork as LW, localllm as L, paths as pathsmod, schema as S
+from tests import feed_world as W
+from tests.fake_ollama import FakeOllama, chat_answer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STORY = {"story": "implement 단계를 거쳐 review-design 에서 노트가 남았다."}
+LOG = "Resolving dependencies...\nGot dependencies!\nsomething strange broke here\nexit status 1\n"
+
+
+def tree_digest(root):
+    h = hashlib.sha256()
+    for dirpath, dirs, files in sorted(os.walk(root)):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(dirpath, f)
+            st = os.lstat(p)
+            h.update(p.encode())
+            h.update(str((st.st_size, st.st_mtime_ns)).encode())
+            with open(p, "rb") as fh:
+                h.update(fh.read())
+    return h.hexdigest()
+
+
+def red_run(home, issue, step="test", n=2, log=LOG, name="test", exit_code=1, timed_out=False, detail="run-nonzero"):
+    """A red run attempt with its run.log (added to the world's Issue `issue`)."""
+    p = pathsmod.EnginePaths(home, W.REPO, issue)
+    d = p.attempt_dir(step, n)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "facts.json"), "w") as f:
+        json.dump({"format": 1, "issue": issue, "step": step, "attempt": n, "kind": "run",
+                   "run": {"name": name, "exit_code": exit_code, "timed_out": timed_out, "log_file": "run.log"},
+                   "outcome": {"status": "failed", "code": "check-failed", "detail": detail, "stop": None}}, f)
+    with open(os.path.join(d, "run.log"), "w") as f:
+        f.write(log)
+
+
+def by_task(body):
+    """The fake model's answer by the asked schema: a story, or a kind with a line of the test log."""
+    if "story" in body["format"]["properties"]:
+        return chat_answer(STORY)
+    return chat_answer({"kind": "other", "evidence_line": "something strange broke here"})
+
+
+class World(unittest.TestCase):
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.home = os.path.join(self.root, "gld")
+        W.build(self.home)
+        red_run(self.home, 3)                       # #1 runs (its lock is this process): no job, `active` for run_once
+        self.srv = FakeOllama().__enter__()
+        self.env = W.env(self.home)
+        self.cfg = dict(T.default_config(), enabled=True, base_url=self.srv.url, model_digest="d" * 63 + "0",
+                        ollama_version="0.40.21")
+        LW.write_config(self.home, self.cfg)
+        self.ticks = [0.0]
+
+    def tearDown(self):
+        self.srv.__exit__(None, None, None)
+
+    def clock(self):
+        return self.ticks[0]
+
+    def client(self):
+        return LW.client_of(self.cfg, self.env)
+
+    def jobs(self, tasks=("issue-story", "run-failure-kind")):
+        jobs, _ = LW.find_jobs(self.home, self.env, list(tasks), W.NOW_EPOCH, repo_on=lambda row: True)
+        return jobs
+
+    def batch(self, jobs=None, **kw):
+        return LW.run_batch(self.home, self.env, self.cfg, self.jobs() if jobs is None else jobs, self.client(),
+                            W.NOW_EPOCH, clock=self.clock, wallclock=lambda: W.NOW_EPOCH, **kw)
+
+    def calls(self):
+        with open(os.path.join(self.home, "llm", "calls.jsonl")) as f:
+            return [json.loads(l) for l in f]
+
+
+class Jobs(World):
+    def test_finished_or_stopped_issues_and_the_unknown_red_runs(self):
+        jobs = self.jobs()
+        self.assertEqual(sorted((j["task"], j["issue"]) for j in jobs),
+                         [("issue-story", 2), ("issue-story", 3), ("issue-story", 4), ("issue-story", 5),
+                          ("run-failure-kind", 3)])
+        [c1] = [j for j in jobs if j["task"] == "run-failure-kind"]
+        self.assertEqual((c1["step"], c1["attempt"], c1["rule"]), ("test", 2, "unknown"))
+        self.assertIn("something strange broke here", c1["input"])
+        for j in jobs:
+            self.assertNotIn(W.SECRET, j["input"])
+            self.assertNotIn(self.home, j["input"])
+
+    def test_the_rules_first(self):
+        red_run(self.home, 2, step="test", n=1, log="sh: flutter: command not found\n", exit_code=127)
+        red_run(self.home, 2, step="implement", n=2, detail="foreign-output")
+        self.assertEqual([j["issue"] for j in self.jobs(["run-failure-kind"])], [3],
+                         "a rule's kind and another detail are no model work")
+        ruled, _ = LW.find_jobs(self.home, self.env, ["run-failure-kind"], W.NOW_EPOCH, repo_on=lambda row: True,
+                                include_ruled=True)
+        self.assertEqual(sorted((j["issue"], j["rule"]) for j in ruled), [(2, "missing-tool"), (3, "unknown")])
+
+    def test_the_repository_switch(self):
+        jobs, _ = LW.find_jobs(self.home, self.env, ["issue-story"], W.NOW_EPOCH)
+        self.assertEqual(jobs, [], "features.local-llm off (the world's settings are not readable): nothing")
+        self.assertTrue(LW.repo_switch_on({"features": {"local-llm": {"on": True, "reason": "repository"}}}))
+        self.assertFalse(LW.repo_switch_on({"features": None}))
+
+    def test_an_input_is_the_same_in_another_environment(self):
+        a = self.jobs()
+        env = dict(self.env, ANOTHER_TOKEN="xyz-123456789", GH_TOKEN="ghp_" + "a" * 36)
+        b, _ = LW.find_jobs(self.home, env, ["issue-story", "run-failure-kind"], W.NOW_EPOCH, repo_on=lambda r: True)
+        self.assertEqual([j["input"] for j in a], [j["input"] for j in b])
+
+
+class Batch(World):
+    def test_a_batch_writes_the_cache_and_the_call_log(self):
+        before = tree_digest(os.path.join(self.home, "records"))
+        self.srv.responder = by_task
+        rep = self.batch()
+        self.assertEqual((rep["skipped"], rep["calls"], rep["ok"], rep["fallback"], rep["unloaded"]),
+                         (None, 5, 5, 0, True))
+        self.assertEqual(tree_digest(os.path.join(self.home, "records")), before, "the records are not written")
+        chats = self.srv.chats()
+        self.assertEqual([c["keep_alive"] for c in chats], ["60s"] * 4 + [0], "the last call unloads")
+        for j in LW.keyed(self.jobs(), self.cfg, self.cfg["model_digest"]):
+            e = T.read_cache(self.home, j["task"], j["repo"], j["key"])
+            self.assertEqual(e["status"], "ok")
+            S.validate(e, "llm-cache")
+            self.assertEqual(os.stat(T.cache_path(self.home, j["task"], j["repo"], j["key"])).st_mode & 0o777, 0o600)
+        calls = self.calls()
+        self.assertEqual(len(calls), 5)
+        for c in calls:
+            S.validate(c, "llm-call")
+        text = json.dumps(calls)
+        for part in (STORY["story"], "노트가", "strange", "Dark mode", W.SECRET):
+            self.assertNotIn(part, text, "no text in calls.jsonl")
+        self.assertEqual(set(calls[0]), {"at", "task", "repo", "issue", "key", "model_digest", "load_ms", "prompt_ms",
+                                         "eval_ms", "total_ms", "prompt_tokens", "eval_tokens", "wall_ms", "status",
+                                         "code"})
+        self.assertEqual(os.stat(os.path.join(self.home, "llm", "calls.jsonl")).st_mode & 0o777, 0o600)
+        again = self.batch()
+        self.assertEqual(again["skipped"], "nothing-due")
+        self.assertEqual(len(self.srv.chats()), 5)
+
+    def test_a_check_failure_is_a_fallback(self):
+        self.srv.answers += [chat_answer({"story": "PR #2145 로 머지 완료됐다."})]
+        rep = self.batch(jobs=self.jobs(["issue-story"])[:1])
+        self.assertEqual((rep["ok"], rep["fallback"], rep["codes"]), (0, 1, {"check:outcome-word": 1}))
+
+    def test_the_heavy_run_lock_held_skips_at_once(self):
+        path = pathsmod.heavy_run_lock(self.home)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            rep = self.batch()
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        self.assertEqual(rep["skipped"], "heavy-run")
+        self.assertEqual(self.srv.chats(), [])
+
+    def test_the_worker_lock_held_skips(self):
+        fd = LW.take(LW.worker_lock(self.home), self.home, {"pid": 1})
+        try:
+            self.assertEqual(LW.holder(LW.worker_lock(self.home)), {"pid": 1})
+            self.assertEqual(self.batch()["skipped"], "worker-busy")
+        finally:
+            LW.let_go(fd)
+        self.assertIsNone(LW.holder(LW.worker_lock(self.home)))
+
+    def test_idle_waits_for_a_running_engine(self):
+        self.assertEqual(self.batch(active=True)["skipped"], "engine-running")
+        self.cfg["mode"] = "between"
+        self.srv.answers += [chat_answer(STORY)] * 5
+        self.assertIsNone(self.batch(active=True)["skipped"])
+
+    def test_another_model_loaded_skips(self):
+        self.srv.loaded.append("someone-else:70b")
+        self.assertEqual(self.batch()["skipped"], "other-model-loaded")
+        self.assertEqual(self.srv.chats(), [])
+        self.srv.loaded[:] = [self.cfg["model"]]
+        self.srv.answers += [chat_answer(STORY)] * 5
+        self.assertIsNone(self.batch()["skipped"], "its own model loaded is fine")
+
+    def test_at_most_batch_max_calls(self):
+        jobs = [dict(j, input=j["input"] + f"\n#{k}") for k in range(3) for j in self.jobs(["issue-story"])]
+        self.srv.answers += [chat_answer(STORY)] * 12
+        rep = self.batch(jobs=jobs)
+        self.assertEqual((rep["planned"], rep["calls"]), (defaults.LOCAL_LLM_BATCH_MAX_CALLS, 6))
+        self.assertEqual(self.srv.chats()[-1]["keep_alive"], 0)
+        self.assertEqual(self.batch(jobs=jobs, limit=2)["calls"], 2, "--limit narrows it")
+
+    def test_at_most_batch_max_s_then_the_model_is_unloaded(self):
+        self.srv.answers += [chat_answer(STORY)] * 5
+        orig = self.client
+
+        def slow_client():
+            c = orig()
+            chat = c.chat
+
+            def tick(*a, **kw):
+                self.ticks[0] += 50.0
+                return chat(*a, **kw)
+            c.chat = tick
+            return c
+        self.client = slow_client
+        rep = self.batch()
+        self.assertEqual((rep["calls"], rep["stopped"], rep["unloaded"]), (2, "batch-time", True))
+        self.assertEqual(self.srv.requests[-1], ("POST", "/api/chat", {"model": self.cfg["model"], "messages": [],
+                                                                       "keep_alive": 0}))
+
+    def test_a_failure_waits_24_hours_then_once_more(self):
+        job = self.jobs(["issue-story"])[:1]
+        self.srv.answers.append(("status", 500))
+        self.assertEqual(self.batch(jobs=job)["codes"], {"http-500": 1})
+        [k] = LW.keyed(job, self.cfg, self.cfg["model_digest"])
+        self.assertFalse(LW.due(self.home, k, W.NOW_EPOCH + 3600))
+        self.assertTrue(LW.due(self.home, k, W.NOW_EPOCH + T.FAILURE_RETRY_S))
+        self.srv.answers.append(("status", 500))
+        LW.run_batch(self.home, self.env, self.cfg, job, self.client(), W.NOW_EPOCH + T.FAILURE_RETRY_S,
+                     wallclock=lambda: W.NOW_EPOCH + T.FAILURE_RETRY_S)
+        self.assertEqual(T.read_cache(self.home, "issue-story", W.REPO, k["key"])["tries"], 2)
+        self.assertFalse(LW.due(self.home, k, W.NOW_EPOCH + 10 * T.FAILURE_RETRY_S), "tried twice: never again")
+
+    def test_a_server_gone_stops_the_batch(self):
+        self.cfg["base_url"] = "http://127.0.0.1:9"
+        rep = self.batch()
+        self.assertEqual(rep["skipped"], "unreachable")
+
+    def test_a_new_model_digest_is_new_keys(self):
+        self.srv.answers += [chat_answer(STORY)] * 5
+        self.batch(jobs=self.jobs(["issue-story"]))
+        self.srv.models[0]["digest"] = "e" * 64
+        self.srv.answers += [chat_answer(STORY)] * 5
+        rep = self.batch(jobs=self.jobs(["issue-story"]))
+        self.assertEqual(rep["calls"], 4, "every key changed with the model")
+        self.assertEqual(T.read_config(self.home)[0]["model_digest"], "e" * 64, "the settings follow the server")
+
+    def test_off_by_environment(self):
+        env = dict(self.env, GLD_LLM="off")
+        self.assertEqual(LW.machine(self.home, env), (None, "GLD_LLM=off"))
+        rep = LW.run_batch(self.home, env, self.cfg, self.jobs(), LW.client_of(self.cfg, env), W.NOW_EPOCH)
+        self.assertEqual(rep["skipped"], "off")
+        self.assertEqual(self.srv.requests, [])
+
+    def test_prune(self):
+        self.srv.answers += [chat_answer(STORY)]
+        self.batch(jobs=self.jobs(["issue-story"])[:1])
+        self.assertEqual(LW.prune(self.home, self.cfg, W.NOW_EPOCH + 40 * 86400), 0, "not stale")
+        self.assertEqual(LW.prune(self.home, dict(self.cfg, model_digest="f" * 64), W.NOW_EPOCH + 40 * 86400), 1)
+
+
+class Command(World):
+    def cli(self, *argv, env=None):
+        out = io.StringIO()
+        rc = cli.main(["llm", *argv, "--home", self.home, "--now", W.NOW], environ=env or self.env, out=out)
+        return rc, out.getvalue()
+
+    def test_setup(self):
+        os.remove(T.config_path(self.home))
+        rc, out = self.cli("setup", "--base-url", self.srv.url)
+        self.assertEqual(rc, 0, out)
+        cfg, _ = T.read_config(self.home)
+        self.assertEqual((cfg["enabled"], cfg["model_digest"], cfg["ollama_version"], cfg["base_url"]),
+                         (True, "d" * 63 + "0", "0.40.21", self.srv.url))
+        self.assertEqual(os.stat(T.config_path(self.home)).st_mode & 0o777, 0o600)
+        with open(T.config_path(self.home)) as f:
+            S.validate(json.load(f), "llm-config")
+        self.assertEqual(self.srv.chats(), [], "setup generates nothing")
+        for argv, why in ((("--base-url", "http://10.1.2.3:11434"), "loopback"),
+                          (("--base-url", self.srv.url, "--model", "absent:1b"), "no-model")):
+            with self.subTest(why=why):
+                rc, out = self.cli("setup", *argv)
+                self.assertEqual(rc, LW.EXIT_REFUSED, out)
+                self.assertIn(why, out)
+        self.srv.version = "0.5.1"
+        rc, out = self.cli("setup", "--base-url", self.srv.url)
+        self.assertEqual(rc, LW.EXIT_REFUSED, out)
+        rc, out = self.cli("setup", env=dict(self.env, GLD_LLM="off"))
+        self.assertEqual(rc, LW.EXIT_REFUSED, out)
+
+    def test_status(self):
+        rc, out = self.cli("status")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("machine: on", out)
+        self.assertIn("ollama: http://127.0.0.1:", out)
+        self.assertIn("version 0.40.21", out)
+        self.assertIn("not loaded", out)
+        self.assertIn("repositories: acme/app local-llm off (settings unread)", out)
+        self.assertIn("worker: not running", out)
+        rc, out = self.cli("status", "--json")
+        rep = json.loads(out)
+        self.assertEqual((rep["on"], rep["server"]["version"], rep["tasks"]),
+                         (True, "0.40.21", {"issue-story": True, "run-failure-kind": True, "stop-class-hint": False,
+                                                    "review-item-kind": False, "sprint-story": False}))
+        rc, out = self.cli("status", env=dict(self.env, GLD_LLM="off"))
+        self.assertIn("machine: off (GLD_LLM=off)", out)
+        self.assertIn("ollama: not asked", out)
+        self.assertEqual(self.srv.chats(), [])
+
+    def test_run_off_and_dry_run(self):
+        os.remove(T.config_path(self.home))
+        rc, out = self.cli("run")
+        self.assertEqual(rc, LW.EXIT_REFUSED)
+        self.assertIn("off: no llm.json", out)
+        LW.write_config(self.home, self.cfg)
+        rc, out = self.cli("run", "--dry-run")
+        self.assertEqual((rc, out), (0, "due: 0 (keys of model digest dddddddddddd; nothing called)\n"),
+                         "the repository switch is off")
+        rc, out = self.cli("run", "--issue", "3")
+        self.assertEqual(rc, LW.EXIT_REFUSED)
+        out = io.StringIO()
+        LW.run_once(self.home, self.env, self.cfg, ["issue-story"], W.NOW_EPOCH, out, dry_run=True,
+                    repo_on=lambda r: True)
+        self.assertEqual(len(re.findall(r"^issue-story acme/app#[0-9]+ [0-9a-f]{12}$", out.getvalue(), re.M)), 4)
+        self.assertEqual(self.srv.chats(), [])
+
+    def test_run(self):
+        out = io.StringIO()
+        LW.run_once(self.home, self.env, self.cfg, ["issue-story"], W.NOW_EPOCH, out, repo_on=lambda r: True)
+        self.assertEqual(out.getvalue(), "skipped: engine-running\n", "mode idle: #1 runs")
+        self.srv.answers += [chat_answer(STORY)] * 4
+        out = io.StringIO()
+        LW.run_once(self.home, self.env, dict(self.cfg, mode="between"), ["issue-story"], W.NOW_EPOCH, out,
+                    repo_on=lambda r: True)
+        self.assertEqual(out.getvalue(), "calls 4 of 4: ok 4 · fallback 0 · model unloaded\n")
+
+    def test_eval_set_and_eval(self):
+        sets = os.path.join(self.root, "llm-eval", "run-failure-kind")
+        red_run(self.home, 2, step="test", n=1, log="sh: flutter: command not found\n", exit_code=127)
+        rc, out = self.cli("eval-set", "build", "--task", "run-failure-kind", "--out", sets)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2 cases written, 0 kept", out)
+        cdir = os.path.join(sets, "cases")
+        cases = {f: json.load(open(os.path.join(cdir, f))) for f in sorted(os.listdir(cdir))}
+        self.assertEqual(sorted((c["rule"], c["expected"]) for c in cases.values()),
+                         [("missing-tool", {"kind": "missing-tool"}), ("unknown", None)])
+        unknown = next(f for f, c in cases.items() if c["rule"] == "unknown")
+        cases[unknown]["expected"] = {"kind": "other"}
+        with open(os.path.join(cdir, unknown), "w") as f:
+            json.dump(cases[unknown], f)
+        rc, out = self.cli("eval-set", "build", "--task", "run-failure-kind", "--out", sets)
+        self.assertIn("0 cases written, 2 kept", out, "an answered case is kept")
+        # missing-tool case first (sorted ids: …__2__test__1 before …__3__test__2), three runs
+        self.srv.answers += [chat_answer({"kind": "missing-tool", "evidence_line": "sh: flutter: command not found"}),
+                             chat_answer({"kind": "other", "evidence_line": "something strange broke here"}),
+                             chat_answer({"kind": "missing-tool", "evidence_line": "sh: flutter: command not found"}),
+                             chat_answer({"kind": "env", "evidence_line": "exit status 1"}),
+                             chat_answer({"kind": "missing-tool", "evidence_line": "flutter: command not found"}),
+                             chat_answer({"kind": "other", "evidence_line": "something strange broke here"})]
+        rc, out = self.cli("eval", "--task", "run-failure-kind", "--set", sets, "--runs", "3")
+        self.assertEqual(rc, 0, out)
+        summary = json.loads(out[: out.rindex("answers:")])
+        self.assertEqual({k: summary[k] for k in ("cases", "calls", "check_pass", "accuracy", "accuracy_model_share",
+                                                 "rule_accuracy", "evidence_exact", "flip_rate")},
+                         {"cases": 2, "calls": 6, "check_pass": 0.833, "accuracy": 0.667, "accuracy_model_share": 0.667,
+                          "rule_accuracy": 1.0, "evidence_exact": 0.833, "flip_rate": 0.5})
+        [run] = os.listdir(os.path.join(sets, "runs"))
+        self.assertEqual(sorted(os.listdir(os.path.join(sets, "runs", run))), ["results.jsonl", "summary.json"])
+        self.assertTrue(all(c["keep_alive"] == "60s" for c in self.srv.chats()))
+        self.assertEqual(self.srv.requests[-1][2], {"model": self.cfg["model"], "messages": [], "keep_alive": 0})
+        rc, out = self.cli("eval-set", "build", "--task", "issue-story", "--out", os.path.join(self.home, "records",
+                                                                                                 "x"))
+        self.assertEqual(rc, LW.EXIT_REFUSED, "never inside the records")
+
+    def test_eval_of_stories_writes_them_for_a_person(self):
+        sets = os.path.join(self.root, "llm-eval", "issue-story")
+        rc, out = self.cli("eval-set", "build", "--task", "issue-story", "--out", sets, "--limit", "2")
+        self.assertEqual(rc, 0, out)
+        case = json.load(open(os.path.join(sets, "cases", sorted(os.listdir(os.path.join(sets, "cases")))[0])))
+        self.assertRegex(case["head"], r"^#[0-9]+ · ")
+        self.srv.answers += [chat_answer(STORY)] * 2
+        rc, out = self.cli("eval", "--task", "issue-story", "--set", sets, "--runs", "1")
+        self.assertEqual(rc, 0, out)
+        [run] = os.listdir(os.path.join(sets, "runs"))
+        with open(os.path.join(sets, "runs", run, "stories.md")) as f:
+            self.assertIn(STORY["story"], f.read())
+
+
+class Worker(World):
+    """1.3.0 L6: `llm worker` — one per engine home, a turn every interval, idle exit; the watcher's way to start it."""
+
+    def run_worker(self, **kw):
+        out = io.StringIO()
+        clock = iter(range(0, 10 ** 6, 60))
+        rc = LW.worker(self.home, self.env, out, sleep=lambda s: None, wallclock=lambda: W.NOW_EPOCH + next(clock),
+                       client_factory=lambda cfg, env: LW.client_of(cfg, env), **kw)
+        return rc, out.getvalue()
+
+    def test_turns_then_idle_exit(self):
+        LW.write_config(self.home, dict(self.cfg, mode="between"))
+        self.srv.responder = by_task
+        rc, out = self.run_worker(idle_exit_s=120, repo_on=lambda r: True)
+        self.assertEqual(rc, 0, out)
+        lines = out.splitlines()
+        self.assertRegex(lines[0], r"^2026-12-08T12:0[0-9]:00Z calls 5 of 5: ok 5 · fallback 0 · model unloaded$")
+        self.assertRegex(lines[1], r"skipped: nothing-due$")
+        self.assertRegex(lines[-1], r"no call for 2 minutes — stopped$")
+        self.assertIsNone(T.lock_holder(T.worker_pid_path(self.home)), "worker.pid let go")
+
+    def test_one_worker_per_engine_home(self):
+        fd = LW.take(T.worker_pid_path(self.home), self.home, {"pid": 4242})
+        try:
+            rc, out = self.run_worker(max_ticks=1)
+        finally:
+            LW.let_go(fd)
+        self.assertEqual((rc, out), (LW.EXIT_LOCKED, "locked: a local model worker (pid 4242) runs for this engine "
+                                                     "home\n"))
+
+    def test_the_machine_off_stops_it(self):
+        rc, out = self.run_worker(max_ticks=3)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("off", out, "on: idle turns (#1 runs, mode idle)")
+        LW.write_config(self.home, dict(self.cfg, enabled=False))
+        rc, out = self.run_worker(max_ticks=3)
+        self.assertRegex(out, r"\A2026-12-08T12:0[0-9]:00Z off: llm.json has enabled false — stopped\n\Z")
+
+    def test_ensure_worker(self):
+        spawned = []
+
+        def spawn(argv, log, rc, env=None, cwd=None):
+            spawned.append((argv[3:], os.path.relpath(log, self.home), os.path.relpath(rc, self.home), cwd))
+            return 777
+        self.assertEqual(LW.ensure_worker(self.home, self.env, "/plug", spawn=spawn), (777, True))
+        self.assertEqual(spawned, [(["llm", "worker", "--interval", "120", "--idle-exit", "30", "--home", self.home],
+                                    "llm/worker.log", "llm/worker.rc", os.path.join(self.home, "llm"))])
+        fd = LW.take(T.worker_pid_path(self.home), self.home, {"pid": 4242})
+        try:
+            self.assertEqual(LW.ensure_worker(self.home, self.env, "/plug", spawn=spawn), (4242, False))
+        finally:
+            LW.let_go(fd)
+        self.assertEqual(len(spawned), 1)
+
+    def test_the_dashboard_watcher_starts_it(self):
+        from unittest import mock
+        from gxengine import dashboard as D, feed
+        spawned = []
+
+        def watch(switch):
+            b = D.Builder(self.home, D.default_out(self.home), self.env, None, "/plug", offset=0)
+            b.spawn = lambda argv, log, rc, env=None, cwd=None: spawned.append(argv[3:5]) or 99
+            with mock.patch.object(feed, "llm_switch", lambda feats: switch):
+                D.watch(b, idle_exit_s=0, sleep=lambda s: None, clock=lambda: W.NOW_EPOCH, max_ticks=1, out=io.StringIO())
+        watch(False)
+        self.assertEqual(spawned, [], "no repository with features.local-llm on")
+        watch(True)
+        self.assertEqual(spawned, [["llm", "worker"]])
+        os.remove(T.config_path(self.home))
+        watch(True)
+        self.assertEqual(len(spawned), 1, "the machine's local model off")
+
+
+class Documents(unittest.TestCase):
+    """Every engine call commands/engine/llm.md shows parses with exactly those arguments."""
+
+    def test_every_documented_call_parses(self):
+        skill = os.path.dirname(os.path.dirname(HERE))
+        seen = set()
+        with open(os.path.join(skill, "commands", "engine", "llm.md"), encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\s*python3 -I <<SKILL_DIR>>/engine/engine\.py (.+)$", line)
+                if m:
+                    argv = [{"OWNER/REPO": "o/n", "N": "7", "DIR": "/tmp/x"}.get(a, a) for a in m.group(1).split()]
+                    args = cli.build_parser().parse_args(argv)
+                    seen.add((args.command, args.action))
+        self.assertTrue({("llm", a) for a in ("status", "setup", "run", "worker", "eval", "eval-set")} <= seen, seen)
+
+
+if __name__ == "__main__":
+    unittest.main()

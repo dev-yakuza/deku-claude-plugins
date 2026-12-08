@@ -1,0 +1,13 @@
+
+Running 1 test using 1 worker
+
+[1A[2K[1/1] [firefox] › e2e/launch.spec.ts:2:5 › the browser starts and renders
+[1A[2K  1) [firefox] › e2e/launch.spec.ts:2:5 › the browser starts and renders ───────────────────────────
+
+    TypeError: browserContext.newPage: Cannot read properties of undefined (reading '_page')
+
+    Error Context: test-results/launch-the-browser-starts-and-renders-firefox/error-context.md
+
+
+[1A[2K  1 failed
+    [firefox] › e2e/launch.spec.ts:2:5 › the browser starts and renders ────────────────────────────

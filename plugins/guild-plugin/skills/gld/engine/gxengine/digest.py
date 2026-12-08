@@ -227,6 +227,15 @@ def _human_answers(log):
     return out
 
 
+def _human_runs(log):
+    """1.3.0 E2: {"human_runs": n} — the person's evidence runs the engine judged (log warning lines of data.kind
+    human-evidence-run), counted apart from human_answers (a run request is no question); {} when there was none, so
+    the line of an Issue without one is the line of before."""
+    n = sum(1 for l in log if l.get("event") == codes.LogEvent.WARNING.value
+            and (l.get("data") or {}).get("kind") == "human-evidence-run")
+    return {"human_runs": n} if n else {}
+
+
 def _cost(paths, state):
     totals = state.get("totals") or {}
     try:
@@ -265,9 +274,10 @@ def _template(state, worktree_procedure=None):
     return None, None, None
 
 
-def issue_line(paths, state, *, incident=None, now=None, worktree_procedure=None, at=None):
+def issue_line(paths, state, *, incident=None, now=None, worktree_procedure=None, at=None, knowledge=None):
     """The issue line of a finished or stopped run (None when the run neither finished nor stopped). `at` = the line's
-    time (backfill: the state's last write), default now."""
+    time (backfill: the state's last write), default now. 1.3.0 K1: `knowledge` — knowingest.issue_uses' summary with
+    features.knowledge in effect; None (off) = no `knowledge` key, the line of before."""
     outcome = outcome_of(state)
     if outcome is None:
         return None
@@ -302,12 +312,14 @@ def issue_line(paths, state, *, incident=None, now=None, worktree_procedure=None
         "cost": _cost(paths, state),
         "duration_s": max(int(ended - started), 0) if started is not None and ended is not None else None,
         "incident": incident,
+        **({"knowledge": knowledge} if knowledge is not None else {}),
+        **_human_runs(log),
     }
 
 
-def record_issue(paths, state, *, incident=None, now=None):
+def record_issue(paths, state, *, incident=None, now=None, knowledge=None):
     """Build and append the issue line. Returns True (written), False (already there, or nothing to record)."""
-    line = issue_line(paths, state, incident=incident, now=now)
+    line = issue_line(paths, state, incident=incident, now=now, knowledge=knowledge)
     if line is None:
         return False
     return append(paths.engine_home, paths.repo, line)

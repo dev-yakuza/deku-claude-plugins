@@ -39,6 +39,70 @@
                       "type": "integer", "minimum": 0},
     "cost_usd": {"type": ["number", "null"]},
     "turns": {"type": ["integer", "null"]},
-    "duration_s": {"type": ["number", "null"]}
+    "duration_s": {"type": ["number", "null"]},
+    "hidden": {
+      "description": "1.3.0 V1 (optional — only for a case with `hidden`): the hidden tests written over the run's branch after the engine ended and run (v130/v1-eval-evolve-design.md §2.1). solved = the behavior files' command exited 0 (null: no behavior file, or not run); api = the api files' run, reported only; overlaid_branch_file = paths the run's branch had changed too (written over)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "solved"],
+      "properties": {
+        "status": {"enum": ["ran", "not-run"]},
+        "reason": {"type": ["string", "null"]},
+        "solved": {"type": ["boolean", "null"]},
+        "verified": {"description": "the case's hidden tests were F2P-verified (only then does Solved count)", "type": "boolean"},
+        "behavior": {"$ref": "#/$defs/hidden_run"},
+        "api": {"$ref": "#/$defs/hidden_run"},
+        "overlaid_branch_file": {"type": "array", "items": {"type": "string"}},
+        "head": {"type": ["string", "null"]}
+      }
+    },
+    "merge_ready": {
+      "description": "1.3.0 V1 (optional): merge-ready — (a) the repository's lint / typecheck / build commands' last exit (the engine's run steps of those names; a command the run did not run: run once after it) and (b) the run's own review judgment: the last review-* verdicts and the last done-gate answer. No new judge session",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checks", "checks_ok", "review_pass", "done_gate_approve"],
+      "properties": {
+        "checks": {"type": "object", "additionalProperties": {
+          "type": "object", "additionalProperties": false, "required": ["exit_code", "from"],
+          "properties": {"exit_code": {"type": ["integer", "null"]}, "from": {"enum": ["run-step", "after-run"]}}}},
+        "checks_ok": {"type": ["boolean", "null"]},
+        "review_pass": {"type": ["boolean", "null"]},
+        "reviews": {"type": "object", "additionalProperties": {"type": ["string", "null"]}},
+        "done_gate_approve": {"type": ["boolean", "null"]}
+      }
+    },
+    "config_patch": {
+      "description": "1.3.0 V7 (optional): the run had `--config-patch FILE` — the file's sha256 and the settings commit over the case's base that the run started from (null: the case did not reach it)",
+      "type": "object", "additionalProperties": false, "required": ["sha256", "commit"],
+      "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                     "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"}}
+    },
+    "fit": {
+      "description": "1.3.0 V1 (optional — a case with `hidden`: the merged PR is the reference): codebase-fit, reported and compared with a control, never a score — the complexity numbers of the run's change and of the merged PR's, the paths the run changed that the PR did not (scope), new files, base test files the run deleted, the comment facts (C1)",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run": {"$ref": "#/$defs/numbers"},
+        "merged": {"$ref": "#/$defs/numbers"},
+        "added_ratio": {"type": ["number", "null"]},
+        "outside": {"type": "array", "items": {"type": "string"}},
+        "new_files": {"type": "integer", "minimum": 0},
+        "tests_removed": {"type": "array", "items": {"type": "string"}},
+        "comments": {"oneOf": [{"type": "null"},
+                               {"type": "object", "additionalProperties": {"type": "integer"}}]}
+      }
+    }
+  },
+  "$defs": {
+    "hidden_run": {
+      "oneOf": [
+        {"type": "null"},
+        {"type": "object", "additionalProperties": false, "required": ["files", "exit_code"],
+         "properties": {"files": {"type": "array", "items": {"type": "string"}},
+                        "exit_code": {"type": ["integer", "null"]}, "timed_out": {"type": "boolean"},
+                        "duration_s": {"type": ["number", "null"]}, "log": {"type": ["string", "null"]}}}
+      ]
+    },
+    "numbers": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": {"type": ["number", "null"]}}]}
   }
 }

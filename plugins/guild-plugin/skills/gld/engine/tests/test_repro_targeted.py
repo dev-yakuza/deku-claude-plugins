@@ -62,3 +62,70 @@ class ReproCheckArgument(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JudgeTargeted(unittest.TestCase):
+    """1.3.0 E2 commit 1: runner.judge_targeted — the evidence verdict from exit, time-out and log alone (the same
+    table _evidence_run and _repro_check use). The Playwright outputs are E1's measured fixtures."""
+
+    SPEC = {"command": "pnpm exec playwright test e2e/red.spec.ts", "files": ["e2e/red.spec.ts"],
+            "source": "config", "no_tests_exit": []}
+
+    def setUp(self):
+        import os
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.dir, True)
+        self.fixtures = os.path.join(os.path.dirname(__file__), "fixtures", "evidence")
+
+    def run_of(self, exit_code, fixture=None, text=None, timed_out=False):
+        import os
+        path = os.path.join(self.dir, f"log-{len(os.listdir(self.dir))}.txt")
+        if fixture:
+            with open(os.path.join(self.fixtures, fixture), "rb") as f:
+                text = f.read().decode("utf-8")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text or "")
+        return runner.RunResult(None if timed_out else exit_code, timed_out, path, 1.0)
+
+    def judge(self, runs, expect, spec=...):
+        return runner.judge_targeted(runs, self.SPEC if spec is ... else spec, self.SPEC["files"], expect)
+
+    def test_red_twice_naming_the_file_is_red(self):
+        red = self.run_of(1, "pw-m2-red.txt")
+        j = self.judge([("test", red), ("test", self.run_of(1, "pw-m2-red.txt"))], runner.EXPECT_RED)
+        self.assertEqual((j["red"], j["quiet"], j["detail"]), (True, [], None))
+
+    def test_red_that_names_no_file_is_not_red(self):
+        j = self.judge([("test", self.run_of(1, "pw-m2-red.txt")), ("test", self.run_of(1, text="boom\n"))],
+                       runner.EXPECT_RED)
+        self.assertEqual((j["red"], j["quiet"], j["detail"]), (True, ["second"], "repro-not-red"))
+
+    def test_environment_and_collection_lines_decide_before_the_colour(self):
+        for fixture, detail in (("pw-m2-webserver-eperm-srt.txt", "evidence-env-failed"),
+                                ("pw-m1-chromium-bootstrap.txt", "evidence-env-failed"),
+                                ("pw-m2-no-tests.txt", "evidence-not-collected")):
+            for expect in (runner.EXPECT_RED, runner.EXPECT_GREEN):
+                with self.subTest(fixture=fixture, expect=expect):
+                    j = self.judge([("test", self.run_of(1, fixture))], expect)
+                    self.assertFalse(j["red"])
+                    self.assertEqual(j["detail"], detail)
+
+    def test_green_is_green_and_not_green_is_repro_not_green(self):
+        self.assertIsNone(self.judge([("test", self.run_of(0, "pw-m2-green.txt"))], runner.EXPECT_GREEN)["detail"])
+        self.assertEqual(self.judge([("test", self.run_of(1, "pw-m2-red.txt"))], runner.EXPECT_GREEN)["detail"],
+                         "repro-not-green")
+        self.assertEqual(self.judge([("test", self.run_of(None, timed_out=True))], runner.EXPECT_GREEN)["detail"],
+                         "repro-not-green")
+        self.assertEqual(self.judge([("test", self.run_of(0, "pw-m2-green.txt"))], runner.EXPECT_RED)["detail"],
+                         "repro-not-red")
+
+    def test_timeout_and_red_setup(self):
+        j = self.judge([("test", self.run_of(None, timed_out=True))], runner.EXPECT_RED)
+        self.assertEqual((j["timed_out"], j["detail"]), (True, "run-timeout"))
+        j = self.judge([("setup", self.run_of(1, text="install failed\n"))], runner.EXPECT_RED)
+        self.assertEqual((j["setup_red"], j["detail"]), (True, "repro-not-red"))
+
+    def test_whole_command_has_no_collection_or_environment_lines(self):
+        j = self.judge([("test", self.run_of(1, "pw-m2-webserver-eperm-srt.txt"))], None, spec=None)
+        self.assertEqual((j["red"], j["env_failed"], j["detail"]), (True, [], None))

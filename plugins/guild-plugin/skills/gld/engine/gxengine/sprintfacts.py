@@ -108,9 +108,45 @@ def cause_line(comments):
         if NEEDS_HUMAN_MARKER not in body:
             continue
         lines = body.split("\n")
-        got = next((ln for ln in lines if _CAUSE_LINE.match(ln)), None) or _engine_cause(lines) or \
+        got = next((ln for ln in lines if _CAUSE_LINE.match(ln)), None) or _run_request_cause(lines) or \
+            _engine_cause(lines) or \
             next((ln for ln in lines if ln.startswith("## ")), None) or NO_CAUSE_LINE
     return got
+
+
+RUN_REQUEST_HEAD = "**Guild (gld) needs a run — human-evidence**"
+"""1.3.0 E2: the first line of the engine's run-request comment (lifecycle.human_evidence_comment)."""
+RUN_REQUEST_TEXT = "사람 실행 요청"
+_RUN_STEP = re.compile(r"\A- step: `([^`]+)` — expect (red|green)")
+_RUN_ID = re.compile(r"\A- request: `([^`]+)`")
+
+
+def run_request(comments):
+    """1.3.0 E2 (features.human-evidence): {"request", "step", "expect", "since"} when the latest needs-human comment is
+    the engine's run request (a person runs the evidence helper — no question), else None. `since` = the comment's
+    created_at (the daily shows the wait)."""
+    got = None
+    for c in comments or ():
+        body = c.get("body") or ""
+        if NEEDS_HUMAN_MARKER not in body:
+            continue
+        lines = body.split("\n")
+        if not any(ln.strip() == RUN_REQUEST_HEAD for ln in lines):
+            got = None
+            continue
+        step = next((m for m in map(_RUN_STEP.match, lines) if m), None)
+        rid = next((m for m in map(_RUN_ID.match, lines) if m), None)
+        got = {"request": rid.group(1) if rid else None, "step": step.group(1) if step else None,
+               "expect": step.group(2) if step else None, "since": c.get("created_at")}
+    return got
+
+
+def _run_request_cause(lines):
+    """`사람 실행 요청 · step X · expect red · request he-…` of the engine's run-request comment, None otherwise."""
+    if not any(ln.strip() == RUN_REQUEST_HEAD for ln in lines):
+        return None
+    got = run_request([{"body": NEEDS_HUMAN_MARKER + "\n" + "\n".join(lines)}]) or {}
+    return " · ".join([RUN_REQUEST_TEXT] + [f"{k} {got[k]}" for k in ("step", "expect", "request") if got.get(k)])
 
 
 def _engine_cause(lines):
@@ -137,7 +173,8 @@ def _comments(bgh, n):
     rows = bgh.api("GET", bgh.path("issues", n, "comments"), paginate=True) or []
     if not isinstance(rows, list):
         raise github.GhError("comments: not a list")
-    return [{"id": r.get("id"), "body": r.get("body") or ""} for r in rows if isinstance(r, dict)]
+    return [{"id": r.get("id"), "body": r.get("body") or "", "created_at": r.get("created_at")}
+            for r in rows if isinstance(r, dict)]
 
 
 def _log_times(log):
@@ -253,10 +290,11 @@ def collect(gh, sp, *, now=None, budget=None, clock=time.monotonic):
     for pos, n in enumerate(order, 1):
         m, row, (facts, prs) = by[n], rows.get(n) or {}, issue_rows[n]
         needs_human = bool(facts) and github.has_label(facts, github.NEEDS_HUMAN_LABEL)
-        cause = None
+        cause, run_req = None, None
         if needs_human:
             got = r.part(f"Issue #{n} comments", lambda n=n: _comments(r.bgh, n))
             cause = None if got is None else (cause_line(got) or NO_CAUSE_LINE)
+            run_req = run_request(got) if got is not None else None        # 1.3.0 E2: a person's run, not a question
         state = _state(sp, n)
         tl = times.get(n) or {"starts": [], "events": []}
         start, start_source = (tl["starts"][0], "sprint-log") if tl["starts"] else \
@@ -284,6 +322,8 @@ def collect(gh, sp, *, now=None, budget=None, clock=time.monotonic):
                       "cycle_s": _span(start, merged_at.get(n)) if merged_at.get(n) else None,
                       "review_pr": None if pr is None else pr["number"], "review_wait_s": wait,
                       "review_open": wait_open, "blocked_s": blocked, "blocked_ongoing": ongoing}})
+        if run_req is not None:
+            out_members[-1]["human_run"] = dict(run_req, waiting_s=_span(run_req.get("since"), now))
     return _object(sp, now, t, local, log, source, order, warnings, out_members, r)
 
 
@@ -332,7 +372,8 @@ def _object(sp, now, t, local, log, source, order, warnings, members, r):
     marker = None if t is None or t.run is None else {k: (t.run["data"] or {}).get(k)
                                                       for k in ("state", "run", "started", "heartbeat", "host")}
     blocked = [m["times"]["blocked_s"] for m in members if m["times"]["blocked_s"] is not None]
-    return {
+    runs = sum(1 for m in members if m.get("human_run"))
+    out = {
         "format": FORMAT, "repo": sp.repo, "tracker": sp.tracker, "collected_at": now, "source": source,
         "tracker_issue": None if t is None else {
             "state": t.state, "plan_hash": {"stored": _safe(sprintdag.stored_plan_hash, t.body),
@@ -358,6 +399,9 @@ def _object(sp, now, t, local, log, source, order, warnings, members, r):
                    "skipped": list(r.budget.skipped), "errors": list(r.errors)},
         "definitions": DEFINITIONS,
     }
+    if runs:                                     # 1.3.0 E2: 사람 실행 요청 apart from 사람 대기 (absent: none, as before)
+        out["summary"]["human_runs_waiting"] = runs
+    return out
 
 
 def _safe(fn, body):
@@ -403,6 +447,9 @@ def to_markdown(obj):
               f"| 멤버 | {s['members']} · 결과 {', '.join(f'{k} {v}' for k, v in sorted(s['outcomes'].items())) or NONE} |",
               f"| 머지 | {s['merged']} · 열린 Issue {s['open_issues']} · 사람 대기 {s['needs_human']} · 의존 차단 "
               f"{s['dependency_blocked']} |",
+              *([f"| 사람 실행 요청 | {s['human_runs_waiting']} · " + ", ".join(
+                  f"#{m['issue']} {m['human_run'].get('expect') or '?'} 대기 {_dur(m['human_run'].get('waiting_s'))}"
+                  for m in obj["members"] if m.get("human_run")) + " |"] if s.get("human_runs_waiting") else []),
               f"| cycle time | {_q(s['cycle_s'])} |",
               f"| 리뷰 대기 | {_q(s['review_wait_s'])} |",
               f"| blocked 시간 합 | {_dur(s['blocked_s'])} |",

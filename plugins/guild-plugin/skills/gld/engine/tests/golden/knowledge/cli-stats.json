@@ -1,0 +1,33 @@
+{
+ "by_kind": {
+  "ac": 4,
+  "decision": 3,
+  "discovery": 2,
+  "fact": 3,
+  "finding": 1,
+  "followup": 1,
+  "note": 1
+ },
+ "by_state": {
+  "live": 3,
+  "pending": 12
+ },
+ "by_trust": {
+  "curated": 3,
+  "engine": 9,
+  "role": 3
+ },
+ "cochange_pairs": 1,
+ "conflict_candidates": 3,
+ "edges": 34,
+ "items": 15,
+ "problems": {
+  "broken": 0,
+  "incomplete": 0
+ },
+ "uses": {
+  "cited": 0,
+  "given": 0,
+  "unused": 0
+ }
+}
