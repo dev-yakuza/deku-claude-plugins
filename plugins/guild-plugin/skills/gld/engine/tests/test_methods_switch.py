@@ -153,6 +153,40 @@ class On(Run):
             self.assertNotIn(codes.InFile.METHODS.value, self.in_files(step), step)
 
 
+class RepoMethod(Run):
+    """1.4.0 P8: a repository's `method:test` contract override (features.repo-contracts on) — offered to analyze,
+    accepted by ac-format, its text given to the later steps."""
+    features = dict(ON, **{"repo-contracts": True})
+    TEXT = "### Screenshot first\n\nTake the screen's screenshot before you change it.\n"
+
+    def setUp(self):
+        import json
+        from gxengine import overrides as O
+        e = {"id": "ov-1", "target": "method:test", "op": "add", "text": "text/method-shot-first.md",
+             "against": {"plugin": "1.4.0", "sha256": O.plugin_sha("method:test")}, "why": "our screens break first",
+             "by": "human"}
+        self.extra = {"test/goldens/settings.png": "png\n",
+                      O.MANIFEST_PATH: json.dumps({"format": 1, "entries": [e]}) + "\n",
+                      f"{O.CONTRACTS_DIR}/text/method-shot-first.md": self.TEXT}
+        super().setUp()
+
+    def test_offered_picked_and_used(self):
+        ld = self.leader()
+        with built():
+            self.go(S.analysis() + "\n## Methods\n\n- shot-first: the settings screen changes\n", ld)
+        pick = self.in_file("analyze", 1, codes.InFile.METHODS.value)
+        self.assertIn("- `shot-first` — this repository's method (contract ov-1), offered: our screens break first",
+                      pick)
+        req = next(c["request"] for c in ld.calls if c["situation"] == "plan-gate")
+        self.assertEqual({r["kind"]: (r["status"], r["used"]) for r in req.methods},
+                         {"test": ("picked", "shot-first"), "design": ("default", "skeleton")})
+        args = [c["plugin_args"] for c in self.runner.s3 if c["step"] == "ac-format"]
+        self.assertTrue(args and all(tuple(a[-2:]) == ("--repo-methods", "shot-first:test") for a in args), args)
+        use = self.in_file("design", 1, codes.InFile.METHODS.value)
+        self.assertIn(self.TEXT.rstrip(), use)
+        self.assertEqual(methods.repo_methods(), [], "emptied when the run ends")
+
+
 class Stage4Log(Run):
     """A stage-4 run: the work log gets stage4["methods"] on (the rows of the committed analysis), nothing off; the
     PR body's stage-4 dict never has it."""

@@ -22,7 +22,7 @@ ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LADDER = os.path.join(ENGINE, "data", "evolve", "ladder.json")
 CONTRACTS = os.path.join(ENGINE, "tests", "fixtures", "contracts")
 DOC = os.path.join(os.path.dirname(ENGINE), "commands", "engine", "evolve.md")
-KINDS = ("lint", "test", "run-step", "prose", "convert", "shrink", "delete", "engine")
+KINDS = ("lint", "test", "run-step", "prose", "convert", "shrink", "delete", "engine", "override", "method")
 
 
 def ladder():
@@ -96,7 +96,23 @@ def good():
         "shrink": example("shrink"),
         "delete": example("delete"),
         "engine": example("engine"),
+        "override": override_example(),
+        "method": override_example("method"),                   # 1.4.0 merge 2 H1-10
     }
+
+
+REPO_ON = {"switch": True, "read": lambda rel: None, "method": True}
+"""1.4.0 P12: a repository base with features.repo-contracts on and no overrides file (check-proposal --repo-dir)."""
+
+
+def override_example(variant="override"):
+    """The override example written against today's plugin (its `against.sha256` is the target's plugin_sha now).
+    1.4.0 merge 2: `variant` method — the method example (one override entry)."""
+    from gxengine import overrides as O
+    p = example(variant)
+    for e in p["override"]["entries"]:
+        e["against"]["sha256"] = O.plugin_sha(e["target"])
+    return p
 
 
 def codes_of(p, **kw):
@@ -110,7 +126,8 @@ class Matrix(unittest.TestCase):
         for kind, p in good().items():
             with self.subTest(kind=kind):
                 self.assertEqual(p["kind"], kind)
-                self.assertEqual(ES.proposal_problems(p), [])
+                self.assertEqual(ES.proposal_problems(p, **({"repo": REPO_ON} if kind in ("override", "method")
+                                                            else {})), [])
                 self.assertTrue(S.is_valid(p, "evolve-proposal"))
         self.assertEqual(set(good()), set(KINDS))
 
@@ -156,7 +173,10 @@ class Matrix(unittest.TestCase):
         ("engine", lambda p: p.update(targets=[{"at": "CLAUDE.md:1"}]), "format", "targets: not allowed"),
         ("engine", lambda p: p.update(check=good()["lint"]["check"]), "format", "check: not allowed"),
         ("engine", lambda p: p.update(evidence=[]), "format", "evidence"),
-        ("engine", lambda p: p.update(evidence=["issue:5"]), "format", "issue:5"),
+        ("engine", lambda p: p.update(evidence=["ticket:5"]), "format", "ticket:5"),
+        # 1.4.0 G1: issue: / web: are an issue proposal's evidence only
+        ("engine", lambda p: p.update(evidence=["issue:5"]), "format", "evidence/0: must not match"),
+        ("lint", lambda p: p.update(evidence=["web:https://example.com/a"]), "format", "evidence/0: must not match"),
         ("engine", lambda p: p.update(evidence=["git:xyz"]), "format", "git:xyz"),
         ("engine", lambda p: p.update(evidence=["pr:0"]), "format", "pr:0"),
         ("engine", lambda p: p.update(evidence=["doc:/etc/passwd"]), "format", "doc:/etc/passwd"),
@@ -421,7 +441,7 @@ class Cli(unittest.TestCase):
         return rc, out.getvalue()
 
     def test_a_list_all_passing_is_exit_0_with_a_row_each(self):
-        f = self.put("p.json", list(good().values()))
+        f = self.put("p.json", [p for k, p in good().items() if k not in ("override", "method")])  # OverrideCheck, MethodCheck
         before = os.listdir(self.tmp)
         rc, text = self.run_cli(f)
         self.assertEqual(rc, 0, text)
@@ -460,6 +480,94 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.run_cli()[0], cli.EXIT_USAGE)
 
 
+class OverrideCheck(unittest.TestCase):
+    """1.4.0 P12: an `override` proposal — checked with --repo-dir on the repository's contract overrides and settings
+    at --rev as the engine's start would read them; what evolve may not take out (P-9)."""
+
+    def setUp(self):
+        import subprocess
+        from gxengine import overrides as O
+        self.O = O
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = os.path.join(self._tmp.name, "repo")
+        os.makedirs(os.path.join(self.repo, O.CONTRACTS_DIR, "text"))
+        self.env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_NAME="t",
+                        GIT_COMMITTER_EMAIL="t@x", HOME=self._tmp.name)
+        cur = lambda t: {"plugin": "1.4.0", "sha256": O.plugin_sha(t)}
+        self.base = [
+            {"id": "ov-1", "target": "step:design.reads", "op": "add", "value": ["docs/arch.md"],
+             "against": cur("step:design.reads"), "why": "w", "by": "evolve #40"},
+            {"id": "ov-2", "target": "limit:followups", "op": "set", "value": O.plugin_value("limit:followups"),
+             "against": cur("limit:followups"), "why": "w", "by": "evolve #40"},
+            {"id": "ov-h", "target": "step:qa.reads", "op": "add", "value": ["docs/qa.md"],
+             "against": cur("step:qa.reads"), "why": "w", "by": "human"}]
+        self.commit(True)
+
+    def commit(self, on):
+        import subprocess
+        with open(os.path.join(self.repo, self.O.MANIFEST_PATH), "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "entries": self.base}, f)
+        os.makedirs(os.path.join(self.repo, ".claude", "guild"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "guild", "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "features": {"repo-contracts": on}}, f)
+        for args in ([["init", "-q"]] if not os.path.isdir(os.path.join(self.repo, ".git")) else []) + \
+                [["add", "-A"], ["commit", "-qm", "c", "--allow-empty"]]:
+            subprocess.run(["git", "-C", self.repo] + args, check=True, env=self.env, capture_output=True)
+
+    def check(self, p, *extra):
+        f = os.path.join(self._tmp.name, "p.json")
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump(p, fh, ensure_ascii=False)
+        out = io.StringIO()
+        rc = cli.main(["evolve", "check-proposal", f, *extra], environ=self.env, out=out)
+        return rc, out.getvalue()
+
+    def codes(self, p):
+        rc, text = self.check(p, "--repo-dir", self.repo, "--rev", "HEAD")
+        return rc, text, [c for c in ES.PROBLEM_CODES if f"`{c}`" in text]
+
+    def test_passes_and_is_refused(self):
+        rc, text, got = self.codes(override_example())
+        self.assertEqual((rc, got), (0, []), text)
+        self.assertIn("features.repo-contracts on", text)
+        rc, text = self.check(override_example())
+        self.assertEqual(rc, 1)
+        self.assertIn("`repo-unknown`", text)
+        cases = [
+            (lambda p: p["override"]["entries"][0].update(by="human"), "override", "by 는"),
+            (lambda p: p["override"]["entries"][0]["against"].update(sha256="0" * 64), "override", "stale"),
+            (lambda p: p["override"]["entries"][0].update(op="replace"), "override", "never"),
+            (lambda p: p["override"]["texts"].update({"text/x.md": "y"}), "override", "text/x.md"),
+            (lambda p: p["override"]["entries"][0].update(id="ov-1"), "override", "twice"),
+            (lambda p: p["override"].update(remove=["ov-9"]), "override", "ov-9"),
+            (lambda p: p["override"].update(remove=["ov-h"]), "human-authored", "ov-h"),
+            (lambda p: p["override"].update(remove=["ov-1"]), "weakens", "ov-1"),
+            (lambda p: p["override"].update(pretest={"how": "replay", "run": "r-1", "verdict": "worse"}), "override",
+             "나빠짐"),                                                   # 1.4.0 P13: "worse" is not proposed
+        ]
+        for change, code, word in cases:
+            with self.subTest(code=code, word=word):
+                p = override_example()
+                change(p)
+                rc, text, got = self.codes(p)
+                self.assertEqual(rc, 1, text)
+                self.assertIn(code, got)
+                self.assertIn(word, text)
+        p = override_example()
+        p["override"]["pretest"] = {"how": "evalset", "run": "e-1", "verdict": "inconclusive"}
+        self.assertEqual(self.codes(p)[2], [], "a pretest that is not worse")
+        p = override_example()
+        p["override"]["remove"] = ["ov-2"]                     # redundant: the plugin is as strict already
+        self.assertEqual(self.codes(p)[2], [])
+        p = override_example()
+        p["override"]["remove"] = ["ov-1"]
+        p["delete_reason"] = {"basis": "counterexample", "detail": "d", "refs": ["#12"]}
+        self.assertEqual(self.codes(p)[2], [], "a removal in force with a basis")
+        self.commit(False)
+        self.assertEqual(self.codes(override_example())[2], ["contracts-off"])
+
+
 class Document(unittest.TestCase):
     """commands/engine/evolve.md: the check-proposal call parses, and it names every option, kind and code."""
 
@@ -483,6 +591,186 @@ class Document(unittest.TestCase):
         for word in KINDS + tuple(ladder()["delete_bases"]) + ("schemas/evolve-proposal.schema.json",
                                                                "data/evolve/ladder.json"):
             self.assertIn(word, text)
+
+
+class MethodCheck(unittest.TestCase):
+    """1.4.0 merge 2 H1-10 (h1 §3.3 ③, decision H-12): a `method` proposal — a stricter override of one entry, or a
+    p1-unsupported change for a person; the switch, the evidence, one change."""
+
+    def codes(self, p, repo=REPO_ON):
+        return sorted({c for c, _ in ES.proposal_problems(p, repo=repo)})
+
+    def test_both_forms_pass(self):
+        self.assertEqual(self.codes(override_example("method")), [])
+        self.assertEqual(self.codes(example("method-unsupported")), [])
+
+    def test_refused(self):
+        un = example("method-unsupported")
+        for name, p, repo, want in (
+                ("no --repo-dir", override_example("method"), None, ["repo-unknown"]),
+                ("switch off at the base", override_example("method"), dict(REPO_ON, method=False), ["method-off"]),
+                ("no method / health signal", dict(override_example("method"), evidence=["gate:1"]), REPO_ON,
+                 ["method-evidence"]),
+                ("a drop without its drop-candidate", dict(un, evidence=["health:.:long_per_kloc:0123456789ab"]),
+                 REPO_ON, ["method-evidence"]),
+                ("unsupported switched off", un, dict(REPO_ON, method=False), ["method-off"]),
+                ("unsupported without --repo-dir: its row's switch", un, None, [])):
+            with self.subTest(name):
+                self.assertEqual(self.codes(p, repo), want)
+
+    def test_one_change_only(self):
+        p = override_example("method")
+        e2 = dict(p["override"]["entries"][0], id="ov-8", target="step:review-design.checks")
+        from gxengine import overrides as O
+        e2["against"] = {"plugin": "1.4.0", "sha256": O.plugin_sha("step:review-design.checks")}
+        p["override"]["entries"].append(e2)
+        self.assertIn("one-change", self.codes(p))
+        p = override_example("method")
+        p["override"]["remove"] = ["ov-1"]
+        self.assertIn("one-change", self.codes(p))
+
+    def test_a_loosening_override_is_refused_as_an_override_is(self):
+        p = override_example("method")
+        p["override"]["entries"][0].update(op="remove")
+        self.assertIn("override", self.codes(p))
+
+    def test_applied_or_not(self):
+        self.assertTrue(ES.writes_overrides(override_example("method")))
+        self.assertTrue(ES.is_applied(override_example("method")))
+        self.assertFalse(ES.writes_overrides(example("method-unsupported")))
+        self.assertFalse(ES.is_applied(example("method-unsupported")))
+        self.assertFalse(ES.is_applied(example("issue")))
+        self.assertTrue(ES.writes_overrides(override_example()))
+
+
+# --- 1.4.0 G1 GP4: the issue kind and the goal rules -------------------------------------------------------------
+
+GOALS = {"format": 1, "kind": "goals", "repo": "o/r", "ref": "origin/HEAD", "sha": "a" * 40, "source": "charter",
+         "status": "confirmed", "documents": [], "notes": [], "empty": False, "items": [
+             {"id": "goal:6a33df0c", "kind": "goal", "text": "crash reports first", "at": "c.md:34"},
+             {"id": "goal:11111111", "kind": "metric", "text": "fewer crashes", "at": "f.json:goals[0]"},
+             {"id": "goal:3102c469", "kind": "value", "text": "stability", "at": "c.md:28"},
+             {"id": "goal:4bff1b88", "kind": "nongoal", "text": "no payment through anxiety", "at": "c.md:40"},
+             {"id": "goal:d65eef9d", "kind": "nongoal", "text": "no unreviewed content", "at": "c.md:41"},
+             {"id": "goal:a64e8a17", "kind": "nongoal", "text": "no guilt notifications", "at": "c.md:42"}]}
+
+
+def issue_p(**kw):
+    p = example("issue")
+    p.update(kw)
+    return p
+
+
+class IssueKind(unittest.TestCase):
+    def test_the_example_passes_with_the_goals(self):
+        self.assertEqual(codes_of(issue_p(), goals=GOALS), [])
+        self.assertEqual(codes_of(issue_p(goals=["goal:11111111"]), goals=GOALS), [])        # a metric is a goal
+
+    def test_every_non_goal_compared(self):
+        got = ES.proposal_problems(issue_p(nongoals_checked=["goal:4bff1b88"]), goals=GOALS)
+        self.assertEqual([c for c, _ in got], ["nongoal"])
+        self.assertIn("goal:d65eef9d, goal:a64e8a17", got[0][1])
+        bad = issue_p(nongoals_checked=["goal:4bff1b88", "goal:d65eef9d", "goal:a64e8a17", "goal:3102c469"])
+        self.assertEqual(codes_of(bad, goals=GOALS), ["nongoal"])
+
+    def test_the_goal_evidence(self):
+        self.assertIn("goal-evidence", codes_of(issue_p(evidence=["stop:1:t:blocked"]), goals=GOALS))
+        self.assertIn("goal-evidence", codes_of(issue_p(evidence=["goal:6a33df0c"]), goals=GOALS))
+        self.assertIn("goal-evidence", codes_of(issue_p(evidence=["goal:6a33df0c", "web:https://example.com/x"]),
+                                                goals=GOALS))
+        self.assertEqual(codes_of(issue_p(evidence=["goal:6a33df0c", "doc:docs/roadmap.md",
+                                                    "web:https://example.com/x"]), goals=GOALS), [])
+
+    def test_unknown_goals(self):
+        self.assertEqual(codes_of(issue_p(goals=["goal:00000000"]), goals=GOALS), ["unknown-goal"])
+        self.assertEqual(codes_of(issue_p(goals=["goal:3102c469"]), goals=GOALS), ["unknown-goal"])   # a value
+        self.assertEqual(codes_of(issue_p(evidence=["goal:00000000", "issue:3"]), goals=GOALS), ["unknown-goal"])
+
+    def test_no_goals_file_and_no_goal_document(self):
+        self.assertEqual(codes_of(issue_p()), ["goals-file"])
+        self.assertEqual(codes_of(issue_p(), goals=dict(GOALS, empty=True, items=[])), ["goals-file"])
+
+    def test_the_form(self):
+        self.assertEqual(codes_of(issue_p(work_kind="refactor"), goals=GOALS), ["format"])
+        self.assertEqual(codes_of(issue_p(ac=["one"]), goals=GOALS), ["format"])
+        self.assertEqual(codes_of(issue_p(title="x" * 121), goals=GOALS), ["format"])
+        self.assertEqual(codes_of(issue_p(targets=[{"at": "a.md:1"}]), goals=GOALS), ["format"])
+        lint = good()["lint"]
+        lint["title"] = "x"
+        self.assertEqual(codes_of(lint), ["format"])
+
+    def test_a_harness_proposal_never_rests_on_a_goal_alone(self):
+        lint = good()["lint"]
+        lint["evidence"] = ["goal:6a33df0c"]
+        self.assertEqual(codes_of(lint), ["goal-evidence"])
+        lint["evidence"] = ["goal:6a33df0c", "gate:1"]
+        self.assertEqual(codes_of(lint), [])
+        eng = good()["engine"]
+        eng["evidence"] = ["goal:6a33df0c"]
+        self.assertEqual(codes_of(eng), [])                                   # the proposals box changes nothing
+
+    def test_a_refactor_needs_its_path_and_no_goal(self):
+        """1.4.0 merge 1: a `refactor` issue (H1's health) passes without goals, non-goals or --goals; it needs its
+        `path`; a goal id it names is still looked up; another work kind never carries a path."""
+        ref = example("refactor")
+        self.assertEqual(codes_of(ref), [])
+        self.assertEqual(codes_of(ref, goals=GOALS), [])                          # no non-goal comparison asked
+        self.assertEqual(codes_of(dict(ref, goals=["goal:6a33df0c"]), goals=GOALS), [])
+        self.assertEqual(codes_of(dict(ref, goals=["goal:00000000"]), goals=GOALS), ["unknown-goal"])
+        self.assertEqual(codes_of(dict(ref, goals=["goal:6a33df0c"])), ["goals-file"])
+        self.assertEqual(codes_of(dict(ref, nongoals_checked=["goal:6a33df0c"]), goals=GOALS), ["nongoal"])
+        no_path = dict(ref)
+        del no_path["path"]
+        self.assertEqual(codes_of(no_path), ["format"])
+        self.assertEqual(codes_of(dict(ref, path="lib/../../etc/x")), ["format"])
+        self.assertEqual(codes_of(dict(ref, path="/abs/x.dart")), ["format"])
+        self.assertEqual(codes_of(dict(ref, evidence=["web:https://example.com/x"])), ["goal-evidence"])
+        self.assertEqual(codes_of(issue_p(path="lib/a.dart"), goals=GOALS), ["format"])   # a goal issue has no path
+        lint = good()["lint"]
+        lint["path"] = "lib/a.dart"
+        self.assertEqual(codes_of(lint), ["format"])
+
+    def test_a_refactor_is_not_counted_in_the_goal_cap(self):
+        props = [issue_p(id=f"i{n}") for n in range(3)] + [dict(example("refactor"), id=f"r{n}") for n in range(2)]
+        rows = ES.check_proposals(props, goals=GOALS)
+        self.assertEqual([[c for c, _ in r["problems"]] for r in rows], [[], [], [], [], []])
+
+    def test_at_most_three_issues_one_on_a_draft(self):
+        props = [issue_p(id=f"i{n}") for n in range(4)] + [good()["lint"]]
+        rows = ES.check_proposals(props, goals=GOALS)
+        self.assertEqual([[c for c, _ in r["problems"]] for r in rows], [[], [], [], ["issue-cap"], []])
+        rows = ES.check_proposals(props[:2], goals=dict(GOALS, status="draft"))
+        self.assertEqual([[c for c, _ in r["problems"]] for r in rows], [[], ["issue-cap"]])
+
+    def test_signals_do_not_look_up_goal_issue_web(self):
+        self.assertEqual(codes_of(issue_p(evidence=["goal:6a33df0c", "issue:3", "web:https://e.x/"]),
+                                  goals=GOALS, signal_ids=set()), [])
+
+    def test_the_cli_reads_goals(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        pf, gf = os.path.join(d, "p.json"), os.path.join(d, "g.json")
+        with open(pf, "w", encoding="utf-8") as f:
+            json.dump([issue_p()], f)
+        with open(gf, "w", encoding="utf-8") as f:
+            json.dump(GOALS, f)
+        out = io.StringIO()
+        self.assertEqual(cli.main(["evolve", "check-proposal", pf, "--goals", gf], out=out), 0)
+        self.assertIn(f"목표 — {gf} (6개)", out.getvalue())
+        out = io.StringIO()
+        self.assertEqual(cli.main(["evolve", "check-proposal", pf], out=out), ES.EXIT_REJECTED)
+        self.assertIn("`goals-file`", out.getvalue())
+        self.assertNotIn("목표 —", out.getvalue())
+        with open(gf, "w", encoding="utf-8") as f:
+            json.dump({"kind": "signals"}, f)
+        self.assertEqual(cli.main(["evolve", "check-proposal", pf, "--goals", gf], out=io.StringIO()), 4)
+
+    def test_evolve_apply_never_writes_an_issue_proposal(self):
+        from gxengine import evolvepr
+        rows = evolvepr.apply_proposals([issue_p()], tree=None, record={}, files={})
+        self.assertEqual(rows, [])
+        self.assertEqual(evolvepr.change_problems([issue_p()], [("M", ".claude/guild/evolution-log.md")],
+                                                  lambda p: ([], [])), [])
 
 
 if __name__ == "__main__":

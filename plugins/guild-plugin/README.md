@@ -36,11 +36,11 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **Develop** (spine: analyze → design → execute → test → qa — `execute` always runs a read-only **external auditor** over the developer's diff before the PR opens; `BLOCKER` findings loop back and the fix is re-verified by `test`/`qa`, while `review` re-runs the same auditor outside the flow as the independent measure of whether the in-flow one is working) — `plan <doc|epic-issue> [--create]` (decompose an epic/design doc into a dependency-ordered Issue backlog) · `dev <issue>` (full flow, auto-selects the execute variant) · `review <issue|PR>` (guided pair-review + adversarial pre-scan, accepts an Issue or a PR number directly) · `resume` · `status`
 
-**Diagnose & grow** — `audit` (read-only, routes to evolve/refactor) · `evolve [--dry-run]` (scan → adversarial panel → apply in its own worktree with backup/rollback/provenance/ledger → one PR through your repo's hooks — you approve by merging; `--dry-run` = proposals only) · `contribute` (upstream a flow improvement)
+**Diagnose & grow** — `audit` (read-only, routes to evolve/refactor) · `evolve [--dry-run]` (scan → adversarial panel → apply in its own worktree with backup/rollback/provenance/ledger → one PR through your repo's hooks — you approve by merging; `--dry-run` = proposals only. You start it — the one exception is a flow checkpoint in a repository that turned `features.flow-evolve` on: the flow runs it and it ends at the PR all the same) · `contribute` (upstream a flow improvement)
 
-**On-demand & observe** — `rollback <target>` (non-destructive undo) · `ask <question>` (cited Q&A over standards + ⑥) · `monitoring [--html]` (state snapshot) · `dashboard [once]` (the engine's pages in a browser: boards, running engines, review inbox — read only)
+**On-demand & observe** — `rollback <target>` (non-destructive undo) · `ask <question>` (cited Q&A over standards + ⑥) · `monitoring [--html]` (state snapshot) · `dashboard [once]` (the engine's pages in a browser: boards, running engines, review inbox — read only) · `watch [once|report]` (1.4.0: the engine's repeated problems in its own records, no model — for the session improving Guild itself)
 
-**Iteration** — `sprint plan` (one goal, filled to `capacity` — goal picks first, then other ready work; attended, it asks one-answer decision questions that turn waiting issues into ready ones (`--no-ask` skips them); it never shrinks capacity from past sprints — choose this sprint's issues, order them by dependency (goal work first on ties), open a tracking Issue — reserving one slot for an evidence-backed refactor of the code the sprint touches — with a safety net of characterization tests (and visual cases where VRT runs) added first, green on the unchanged code, where that code is under-tested; or, when no refactor qualifies, a safety-net-only slot for an under-tested hotspot; left empty with a recorded reason when nothing qualifies. Lint rules stay with `evolve`) · `sprint run` (develop them unattended into dependency-ordered **PR stacks**, one git worktree per issue, rate-limit resilient: a reset within 4h is waited out, a longer one blocks that member for the re-run to pick up — you review and merge concurrently) · `sprint daily` (what to merge and in what order, what's waiting on you, what broke) · `sprint sync` (on a squash-only repo, after you merge a lower PR: merges the default branch into the stacked PRs above it, verifies, pushes and readies them — a dependency that changed in review is left to you) · `sprint board` (mirror the sprint onto a GitHub Projects kanban — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — set up once, written by `plan` and `run` thereafter) · `sprint retro` (metrics → capacity calibration → evolve → close the sprint)
+**Iteration** — `sprint plan` (one goal, filled to `capacity` — goal picks first, then other ready work; attended, it asks one-answer decision questions that turn waiting issues into ready ones (`--no-ask` skips them); it never shrinks capacity from past sprints — choose this sprint's issues, order them by dependency (goal work first on ties), open a tracking Issue — reserving one slot for an evidence-backed refactor of the code the sprint touches — with a safety net of characterization tests (and visual cases where VRT runs) added first, green on the unchanged code, where that code is under-tested; or, when no refactor qualifies, a safety-net-only slot for an under-tested hotspot; left empty with a recorded reason when nothing qualifies. Lint rules stay with `evolve`) · `sprint run` (develop them unattended into dependency-ordered **PR stacks**, one git worktree per issue, rate-limit resilient: a reset within 4h is waited out, a longer one blocks that member for the re-run to pick up — you review and merge concurrently) · `sprint daily` (what to merge and in what order, what's waiting on you, what broke) · `sprint sync` (on a squash-only repo, after you merge a lower PR: merges the default branch into the stacked PRs above it, verifies, pushes and readies them — a dependency that changed in review is left to you) · `sprint board` (mirror the sprint onto a GitHub Projects kanban — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — set up once, written by `plan` and `run` thereafter) · `sprint retro` (metrics → capacity calibration → evolve → close the sprint). **Flow (1.4.0, `features.flow`)** — `flow run` takes one Ready Issue (`guild:ready`) after the other, unattended and one at a time, without a sprint: it waits while 3 engine PRs wait for your merge or 3 stops wait for your answer, never spends over the run's budget, and every 5 done items writes a checkpoint (`flow retro` looks back and hands to `evolve` when it is due) · `flow status` · `flow queue` · `flow answer` · `flow stop`
 
 **Continuing a sprint that Guild 0.98.7 planned.** The engine reads its tracking Issue (the member table and plan hash are the same format) but does not take over what 0.98.7 did: a member counts as finished only from this machine's engine record or from its Issue being closed as completed — 0.98.7 labels, branches and PRs are not read. Review and merge or close the 0.98.7 member PRs **before** `sprint run`: a member an open PR already closes is refused (`open-closing-pr`), never developed a second time. Close a merged member's Issue if a stacked merge left it open, take `guild:done` off a member you want redeveloped, make sure the 0.98.7 supervisor is not running, and give the window with `--window` — `sprint run` shows this checklist. After the engine has run the tracker, `sprint daily` and `sprint retro` do not read the 0.98.7 `.sprint-logs/<tracker>/failures.jsonl`: those events are from before the engine.
 
@@ -146,6 +146,7 @@ CLAUDE.md                      # advisory: repo map + verification commands + kn
   overlay/                     # flow-policy override surface (empty by default; /gld contribute upstreams diffs here)
   evolution-log.md             # evolution ledger — evolve keeps its newest runs here
   evolution-log.archive.md     # older runs, moved by evolve (read through ledger.py, never whole)
+  contracts/                   # 1.4.0, features.repo-contracts: overrides.json + text/ — this repository's additions to the engine's step contracts (evolve PRs only; /gld update never writes it)
 docs/standards/                # charter, architecture, conventions, quality-bar, verification (init drafts; status: draft|confirmed)
 docs/adr/ , docs/specs/
 ```
@@ -192,8 +193,30 @@ A large new capability ships switched off. A repository turns it on in its engin
 | `local-llm` | `off` | — | 1.3.0 — this machine's local model (Ollama, loopback only; `engine.py llm setup` must turn it on for the machine too) summarises and classifies this repository's record texts for the dashboard — an Issue's story, why a red run failed — never a judgement, a GitHub write or a role's instruction (`commands/engine/llm.md`) |
 | `knowledge` | `off` | — | 1.3.0 — a writing step and the leader's plan gate get `in/knowledge.md`: what earlier Issues decided and found, and the curated knowledge, matched by the engine within a token budget (`engine.py knowledge`; collected without a switch, locally) |
 | `human-evidence` | `off` | `evidence-facts` | 1.3.0 — a reproduction inside `outside_checks[].collects` is run by a person with the engine's evidence helper outside the sandbox (`engine.py evidence run` in a terminal: before the fix red, after it green), and the engine judges its logs; off by default: never run on a real Issue yet |
+| `repo-contracts` | `off` | — | 1.4.0 — the engine applies the repository's `.claude/guild/contracts/overrides.json` at the Issue's base: additions and tightenings of the plugin's allow-list only (task text appended, checks / reads added, steps always kept, caps lowered, methods added), brought in by an evolve PR; an invalid file refuses the start (`engine.py contracts check`) |
+| `goal-proposals` | `off` | — | 1.4.0 — `/gld evolve` reads the repository's goals (`.claude/guild/goals.md`, else the charter; `engine.py goals show`), proposes the work a goal lacks and opens it as `guild:proposal` issues (`engine.py evolve issues`, at most 3 a run, 4 open engine proposal issues in all); a person adopts one by taking the label off — the engine never starts or closes one; `/gld evolve --goals-only` runs that phase alone |
+| `watch-issues` | `off` | — | 1.4.0 — `engine.py watch file-issue` opens a repeated problem of this repository's environment that watch found (a red default branch, a flaky test, a tool) as one `guild:watch` issue here — or one count comment on the open one; at most 3 open and 2 new a week, not again within 30 days of a close |
+| `flow` | `off` | — | 1.4.0 — `/gld flow`: one Ready Issue (`guild:ready`) after the other, unattended, one at a time — it waits when the open engine pull requests or the stops waiting for a person reach their caps and never spends over the run's budget (`engine.py flow run`); on, a person still starts it |
+| `flow-evolve` | `off` | `flow` | 1.4.0 — at a flow checkpoint where evolve is due (and no `--retro` conversation runs it), the engine runs `/gld evolve` itself as a headless session (`GLD_UNATTENDED=1`, no permission bypassed, its own $20 cap counted in the run's budget) up to its pull request — the merge stays yours. Off, the checkpoint only says evolve is due |
+| `health-facts` | `off` | — | 1.4.0 — code health facts, never a stop or a question: the plan-gate leader gets the repository's trend and the hotspots of the paths the Issue names (`plan_gate.health`), the design author `in/health.md`, the done-gate leader what the change did to them (`done_gate.health`), the work log a 「코드 건강」 fold; a base commit without a snapshot is scanned once (`engine.py health scan`, a few seconds); off by default until two repositories ran with it |
+| `health-propose` | `off` | `health-facts` | 1.4.0 — refactor / safety-net Issues from the code health hotspots, under caps (2 open, 1 a cycle, 4 in 30 days, 20% of the started Issues, a folder cooling 60 / 90 days): `engine.py health propose` writes the deterministic Issue drafts (no model session) and opens them as `guild:health` Issues through the proposal-Issue device of `engine.py evolve issues` (its ledger, duplicates and declines; 4 open engine proposals of goal-proposals and health-propose together); the sprint's refactor slot drafts from `health candidates` instead of reading git itself; off by default until the closed-unmerged share is seen |
+| `evolve-method` | `off` | `repo-contracts` | 1.4.0 — `/gld evolve` reads the method statistics (`engine.py metrics methods`), the code health trend and the declined health Issues as signals and proposes `method` changes: a stricter step contract of this repository as one contract override (by PR — the merge is yours), a drop or a loosening only as a proposal for a person (the overrides carry no loosening); a statistic flagged in two repositories is the engine's, never this repository's |
 
 **Turning one off.** 1.2.0 turns the eight `on` rows above `code-comments` on by default, 1.3.0 `code-comments`, `test-files-not-irreversible` and `evidence-facts` too; a switch the settings do not name takes its default. Write `false` for one in `.claude/guild/config.json` and commit it through a pull request: `"features": {"delta-review": false}`. The engine reads the default branch's file, so the change counts from the next run after the merge.
+
+### Repository contract overrides (1.4.0, `repo-contracts`)
+
+A repository changes how the engine runs its steps only by a **difference** — `.claude/guild/contracts/overrides.json`
+and the texts it names: a sentence appended to one step's task, a check or a document added to a step, a step stage
+selection must always keep, a cap lowered, a method of its own. Only additions and tightenings on the plugin's
+allow-list; nothing removes, replaces or raises (loosening is a plugin default, a person's decision). The file comes
+in only through a `/gld evolve` pull request a person merges (proposal kind `override`), the engine reads it at each
+Issue's base with the switch on, refuses to start on an invalid one, and records what each Issue and session ran
+with (state, brief, digest `ov`, the work log, `feed issue`). `engine.py contracts check` shows the file's state —
+`current`, `stale` after a plugin upgrade (still applied), `redundant`, `unknown-target`, `invalid` — and the
+procedure / role profile copies that drift from the plugin; `/gld update` prints it, `engine.py contracts report`
+shows each entry's reach. Replay (`--variant override --override FILE`) and the evaluation set (`--override FILE`)
+try a file before it is proposed. Details: `skills/gld/commands/engine/contracts.md`.
 
 ### Feed v1 (for tools) and the dashboard
 
@@ -240,6 +263,43 @@ run never waits for it, calls it or reads it, and with the model off or wrong th
   `engine.py llm worker` keeps it going (a dashboard watcher starts one); answers live in `~/.gld/llm/` (0600), never
   in the records.
 - `engine.py llm status | setup | run | worker | eval | eval-set` — `skills/gld/commands/engine/llm.md`.
+
+### Watch — the engine's own repeated problems (1.4.0)
+
+`/gld watch` is for the session that improves Guild itself. `engine.py watch scan` reads records the engine already
+has — incidents, every Issue's stops, attempts and cost, a person's reruns, the engine proposals box — with **no
+model**, groups the same problem at the same place into one finding (`w:<sha12>`, `~/.gld/watch/findings.jsonl`) and
+raises it after 2 occurrences since the last fix of that place. `watch wait` runs in the background and ends only when
+a new finding is raised, so a session spends nothing while it waits. `watch next` computes the allowed next step per
+finding kind — L0 the coordinator's shadow judgment (`watch mark`, `watch report`: precision and recall), L1 a proposal
+file, L2 an experiment draft in the engine development tree — raised by success rate only; it never starts evolve and
+never changes the engine. A repository's environment problem (a red default branch, a flaky test) is that
+repository's: with `features.watch-issues` on, `watch file-issue` opens one `guild:watch` issue there.
+Calls: `skills/gld/commands/engine/watch.md`.
+
+### Code health and method statistics (1.4.0)
+
+The engine measures a repository's **code health** itself — no outside tool, no model session — and keeps it in the
+engine home, never in the repository (`skills/gld/commands/engine/health.md`):
+
+- `engine.py health scan --repo O/N --git DIR` — the default line's commit, measured once (a few seconds): per
+  production file the long functions, nesting, duplicated lines, change and fix frequency over 90 days, the test link
+  and the import graph with its cycles, a hotspot score. `health show` · `health trend` (the newest against the median
+  of 30–90 days before) read what was kept.
+- `engine.py health candidates --repo O/N --github` — the refactor / safety-net Issue candidates in score order and how
+  many the caps allow now (2 open, 1 a cycle, 4 in 30 days, 2 of the last 10 started, a folder cooling 60 / 90 days).
+  Read only.
+- `engine.py metrics methods` — per template × step from the engine records: retry share, returns, cost share,
+  findings → change, escapes, with drop / add candidates; a flag in two repositories is the engine's, not a
+  repository's.
+- Two switches, both off: `health-facts` gives the leader (plan and done gate) and the design author the facts —
+  never a stop or a question; `health-propose` writes the health Issues' drafts and lets the sprint's refactor slot
+  draft from the candidates; the Issues open through `evolve issues`' device (`--dry-run`: a report). A person merges every health PR, and
+  closing a health Issue without a merge cools its folder for 90 days.
+- **Operating it:** run `health scan` after a batch of merges (a sprint's retro, the flow's every N Issues), read
+  `health trend` there, and `metrics methods` before `/gld evolve`; turn `health-facts` on in one repository for
+  five Issues before the next. Replaying a recorded plan / done gate with the facts: `engine.py replay run --variant
+  health` (paid; the facts as of that session, nothing after it).
 
 ## License
 

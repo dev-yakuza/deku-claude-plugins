@@ -648,6 +648,14 @@ class Closed(Case):
         self.assertEqual(self.outcomes(), {101: "unsupported-epic", 102: "upstream", 103: "attended-run"})
         self.assertEqual(self.started(), [])
 
+    def test_a_proposal_nobody_adopted_is_not_started(self):
+        """1.4.0 G1 GP6: guild:proposal → refused before its engine, a warning; adopted (no label) it runs."""
+        self.tracker.issues = {102: {"labels": ["guild:proposal"]}}
+        self.run_sprint()
+        self.assertEqual(self.outcomes()[102], "refused")
+        self.assertNotIn(102, self.started())
+        self.assertTrue([l for l in self.log("warning") if "guild:proposal" in (l.get("note") or "")])
+
     def test_unreadable_github_is_base_unresolved(self):
         self.tracker.fail = {("issue", 103): True, ("dep", 101): True}
         self.run_sprint()
@@ -1249,6 +1257,14 @@ class Check(unittest.TestCase):
         self.assertNotIn(": #106:", text, "a plain member is not named")
         self.assertIn("refused: members the run would not start", text)
         self.assertFalse([c for c in gh.calls if "-X" in c["argv"]])
+
+    def test_check_names_a_proposal_nobody_adopted(self):
+        """1.4.0 G1 GP6: guild:proposal blocks (exit 4) unless this machine has the member's records."""
+        gh = self.gh(table(rows(101, 102)), issues={101: ("guild:proposal",), 102: ("guild:proposal",)})
+        out = io.StringIO()
+        self.assertEqual(sprint.check(gh, T, out, home=self.home(102)), 4, out.getvalue())
+        self.assertIn("blocked: #101: a proposal nobody adopted yet (guild:proposal) — run refuses it", out.getvalue())
+        self.assertNotIn("#102: a proposal", out.getvalue())
 
     def test_a_members_own_records_make_its_branch_and_pull_request_its_own(self):
         body = table(rows(102, 103, 105))

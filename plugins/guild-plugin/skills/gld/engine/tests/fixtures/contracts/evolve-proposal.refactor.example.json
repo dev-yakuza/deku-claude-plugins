@@ -1,0 +1,19 @@
+{
+ "id": "health-board-view",
+ "kind": "issue",
+ "summary": "가장 자주 고쳐지는 보드 보기 파일의 긴 함수를 동작 그대로 나눕니다.",
+ "evidence": [
+  "stop:2132:2026-12-03T06:31:26Z:blocked",
+  "issue:2143"
+ ],
+ "title": "refactor(health): lib/board/view.dart — 가장 긴 함수 50줄 이하",
+ "work_kind": "refactor",
+ "path": "lib/board/view.dart",
+ "effect": "다음에 보드 보기를 바꾸는 이슈의 재시도가 줄어든다.",
+ "size": "M",
+ "risk": "보드 보기의 화면 테스트가 없으면 안전망부터 필요하다.",
+ "ac": [
+  "가장 긴 함수가 50줄 이하다",
+  "기존 테스트를 고치지 않고 모두 초록이다"
+ ]
+}

@@ -25,6 +25,7 @@ REFRESH_S = 10
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
 DIR_NAME = "dashboard"
 INDEX, ACTIVE, ENGINE, SPRINTS, FEED_JSON = "index.html", "active.html", "engine.html", "sprints.html", "feed.json"
+FLOW = "flow.html"                                   # 1.4.0 F1-9: drawn only when a repository has a flow
 STYLE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "dashboard",
                           "style.css")
 COLUMN_WORDS = {"running": "실행 중", "needs-leader": "리더 대기", "needs-human": "사람 대기", "crashed": "엔진 중단",
@@ -180,6 +181,8 @@ def index(snap, offset):
                 lanes.append(f'<div class="lane"><h3>{status(col, COLUMN_WORDS[col])} {len(cards)}</h3>'
                              + "".join(_card(i, "") for i in cards) + "</div>")
         body.append('<div class="board">' + "".join(lanes) + "</div>" if lanes else '<p class="muted">이슈 없음</p>')
+    if d.get("flows"):                                                  # 1.4.0 F1-9
+        body.append(f'<h2>흐름 <a href="{FLOW}">(자세히)</a></h2>' + _flow_rows(d["flows"]))
     if snap["problems"]:
         body.append("<h2>읽지 못한 파일</h2>" + _problems(snap))
     if d["since"]:
@@ -444,7 +447,83 @@ def sprint(doc, offset):
     return page(f"스프린트 {d['repo']}#{d['tracker']}", "\n".join(body), rel, d["running"], gen, offset)
 
 
-def render(snap, issues=None, reviews=None, sprint_docs=None, offset=None, only=None):
+FLOW_WAIT_WORDS = {"window": "창 밖", "quota": "할당량", "base": "base 빨강", "merge": "머지 대기", "human": "사람 답",
+                   "idle": "빈 줄"}
+
+
+def _flow_state(f):
+    word = f["state"] or "—"
+    label = word + (f":{f['halt']}" if f["halt"] else "") + (f":{f['finish']}" if f["finish"] else "")
+    if f["waiting_for"]:
+        label += f" ({FLOW_WAIT_WORDS.get(f['waiting_for'], f['waiting_for'])})"
+    return status("running" if f["running"] and not f["waiting_for"] else
+                  "waiting" if f["waiting_for"] else word, label + (" · 감독 실행 중" if f["running"] else ""))
+
+
+def _flow_rows(flows):
+    return table(["저장소", "run", "상태", "실행 중", "완료", "멈춤", "비용"], [
+        [esc(f["repo"]) + f' <span class="muted">#{esc(f["tracker"])}</span>', esc(f["run"]), _flow_state(f),
+         esc(f"#{f['current']['issue']}" + (f" {f['current']['step']}" if f["current"]["step"] else ""))
+         if f["current"] else "", esc(f["counts"]["done"] + f["counts"]["closed"]), esc(f["counts"]["stopped"]),
+         usd(f["spent_usd"])] for f in flows], nums=(6,))
+
+
+def _gauge(label, n, cap, fmt=str):
+    """One cap as a bar beside its numbers (never colour alone): n / cap."""
+    if n is None or not cap:
+        return f'<div class="gauge"><span class="k">{esc(label)}</span> {esc(fmt(n) if n is not None else "?")}</div>'
+    pct = max(0, min(100, round(100 * n / cap)))
+    word = "fail" if n >= cap else "waiting" if pct >= 67 else "pass"
+    return (f'<div class="gauge"><span class="k">{esc(label)}</span> {status(word, f"{fmt(n)} / {fmt(cap)}")}'
+            f' <span class="muted">{pct}%</span></div>')
+
+
+def flow(snap, extras, offset):
+    """1.4.0 F1-9 (§6): flow.html — per repository the state line, the three caps (open engine PRs, stops waiting for a
+    person, the budget), the queue, the recent items, the checkpoints and the waits by reason."""
+    d, gen = snap["data"], snap["generated_at"]
+    body = []
+    for f in d.get("flows") or ():
+        x = extras.get(f["repo"]) or {"items": [], "checkpoints": []}
+        body.append(f'<h2 id="{esc(f["repo"])}">{esc(f["repo"])} · {link(gh_issue(f["repo"], f["tracker"]), "트래커")}'
+                    f' · run {esc(f["run"])}</h2>')
+        body.append(f"<p>{_flow_state(f)}"
+                    + (f' · 실행 중 #{esc(f["current"]["issue"])} {esc(f["current"]["step"] or "")}' if f["current"] else "")
+                    + f' · 체크포인트 {esc(f["segment"])} (남은 {esc(f["until_checkpoint"])})'
+                    + (" · evolve 할 때 됨" if f["evolve_due"] else "")
+                    + (f' · 할당량 리셋 {esc(when(f["quota_reset_at"], offset))}' if f["quota_reset_at"] else "") + "</p>")
+        body.append('<div class="tiles">' + _gauge("머지 대기 PR", f["open_prs"], f["max_open_prs"])
+                    + _gauge("사람 답 대기", f["human_waits"], f["max_human_waits"])
+                    + _gauge("예산", f["spent_usd"], f["max_usd"], usd) + "</div>")
+        body.append(f"<h3>줄 ({esc(when(f['queue_at'], offset))})</h3>")
+        body.append(table(["순서", "이슈", "순위", "할 일"], [
+            [esc(i), link(gh_issue(f["repo"], q["issue"]), f"#{q['issue']}"), esc(q["rank"]), esc(q["action"])]
+            for i, q in enumerate(f["queue"], 1)], nums=(0,)))
+        if f["skipped"]:
+            body.append(table(["건너뜀", "이유", "언제까지"], [
+                [link(gh_issue(f["repo"], q["issue"]), f"#{q['issue']}"), esc(q["reason"]), esc(when(q["until"], offset))]
+                for q in f["skipped"]]))
+        body.append("<h3>최근 항목</h3>")
+        body.append(table(["이슈", "run", "할 일", "결과", "멈춤", "PR", "비용", "끝"], [
+            [f'<a href="{esc(issue_page(f["repo"], i["issue"]))}">#{esc(i["issue"])}</a>', esc(i["run"]),
+             esc(i["action"]), status(i["outcome"] or "running", (i["outcome"] or "—")
+                                      + (f" ({i['block']})" if i["block"] else "")),
+             esc(i["stop_reason"] or ""),
+             link(f"https://github.com/{f['repo']}/pull/{i['pr']}", f"#{i['pr']}") if i["pr"] else "",
+             usd(i["cost_usd"]), esc(when(i["ended"], offset))] for i in reversed(x["items"])], nums=(6,)))
+        body.append("<h3>체크포인트</h3>")
+        body.append(table(["구간", "닫힘", "결과", "비용", "evolve"], [
+            [esc(c["segment"]), esc(when(c["closed_at"], offset)),
+             esc(" · ".join(f"{k} {v}" for k, v in c["counts"].items())), usd(c["cost_usd"]),
+             "할 때 됨" if c["evolve_due"] else ""] for c in x["checkpoints"]], nums=(3,)))
+        body.append("<h3>대기 사유별 시간</h3>")
+        body.append(table(["사유", "분"], [[esc(FLOW_WAIT_WORDS.get(k, k)), esc(int(v // 60))]
+                                         for k, v in f["waits"].items()], nums=(1,)))
+    return page("흐름", "\n".join(body) or '<p class="muted">흐름 없음</p>', FLOW,
+                any(f["running"] for f in d.get("flows") or ()), gen, offset)
+
+
+def render(snap, issues=None, reviews=None, sprint_docs=None, offset=None, only=None, flow_extras=None):
     """{relative path: page text} of the feed documents: `snap` (feed snapshot), `issues` / `reviews` {(repo, N):
     feed issue / review}, `sprint_docs` {(repo, T): feed sprint}. `only` = the Issue keys whose pages to draw
     (None: every one given); the board, active, engine and sprint pages are always drawn."""
@@ -459,6 +538,8 @@ def render(snap, issues=None, reviews=None, sprint_docs=None, offset=None, only=
             out[review_page(*key)] = review(doc, offset)
     for key, doc in sprint_docs.items():
         out[sprint_page(*key)] = sprint(doc, offset)
+    if snap["data"].get("flows"):                                       # 1.4.0 F1-9
+        out[FLOW] = flow(snap, flow_extras or {}, offset)
     return out
 
 
@@ -522,7 +603,9 @@ class Builder:
         sprint_docs = {(s["repo"], s["tracker"]): feedmod.sprint_doc(self.home, s["repo"], s["tracker"], self.environ,
                                                                      now, self.plugin_root, switches.get(s["repo"]))
                        for s in doc["data"]["sprints"]}
-        pages = render(doc, issues, reviews, sprint_docs, self.offset)
+        flow_extras = {f["repo"]: feedmod.flow_extra(self.home, f["repo"], self.environ)
+                       for f in doc["data"].get("flows") or ()}
+        pages = render(doc, issues, reviews, sprint_docs, self.offset, flow_extras=flow_extras)
         pages[FEED_JSON] = json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
         self.drawn |= keys
         return doc, self.write(pages)

@@ -46,7 +46,11 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
    step that plan adds — e.g. the step the leader's recommendation names. A `not-reproduced` stop and a `plan-gate` stop
    whose note starts `bug-without-repro-red:` are answered as `commands/engine/dev.md` section 3 ("A bug Issue
    keeps its red reproduction") says — the engine never concludes "already fixed"; the human does. Exit 4 → the answer was refused (nothing changed): show the line and ask
-   again. Exit 3 → locked. Exit 0 → continue with `commands/engine/dev.md` section 2 (wait).
+   again. Exit 3 → locked. Exit 0 → continue with `commands/engine/dev.md` section 2 (wait) — except
+   1.4.0 F1-5: when N is a stopped item of this repository's **running flow** (`features.flow`), the engine prints
+   `… the answer went to the flow's inbox …` and starts nothing: the flow runs the answer at its next item boundary
+   (one Issue at a time). Say so and follow it with `python3 -I <<SKILL_DIR>>/engine/engine.py flow status --repo OWNER/REPO --wait 540`
+   (`commands/engine/flow.md`), not section 2.
 
 ## Answers
 

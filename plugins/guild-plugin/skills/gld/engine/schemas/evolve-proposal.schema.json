@@ -2,13 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "evolve-proposal",
   "title": "One evolve proposal (1.2.0 E3)",
-  "description": "What /gld evolve proposes for one theme, in a form `engine.py evolve check-proposal` can check (design/guild/24-redesign/v120/plan-e-3.md §1.1: checks first, prose only when nothing can check it, deletion with a basis, never a weaker check). A proposal is on the ladder of data/evolve/ladder.json (lint > test > run-step > prose) or converts, shrinks or deletes an existing prose rule, or is an engine-level finding. `evidence` names E1 signal ids (`engine.py evolve signals`) and E2 rule ids (`engine.py evolve rules`); `targets` the places in the repository it changes (file:line, with the E2 rule id of an existing rule). The kind-specific parts are the `as-<kind>` branches; what a schema cannot say (the script is in the proposal, the message reaches the check's output, nothing weakens a test, gate or check) is check-proposal's.",
+  "description": "What /gld evolve proposes for one theme, in a form `engine.py evolve check-proposal` can check (design/guild/24-redesign/v120/plan-e-3.md §1.1: checks first, prose only when nothing can check it, deletion with a basis, never a weaker check). A proposal is on the ladder of data/evolve/ladder.json (lint > test > run-step > prose) or converts, shrinks or deletes an existing prose rule, or is an engine-level finding, or (1.4.0 P12) changes the repository's contract overrides. `evidence` names E1 signal ids (`engine.py evolve signals`) and E2 rule ids (`engine.py evolve rules`); `targets` the places in the repository it changes (file:line, with the E2 rule id of an existing rule). The kind-specific parts are the `as-<kind>` branches; what a schema cannot say (the script is in the proposal, the message reaches the check's output, nothing weakens a test, gate or check) is check-proposal's. 1.4.0 G1 GP4: one more kind, `issue` — new work a goal of the repository's goal document lacks (`engine.py goals show` ids goal:<8 hex>), proposed as a `guild:proposal` issue and never applied to the repository: its title, work kind, goals, every non-goal it was compared with, effect, size, risk and draft acceptance criteria; its evidence holds a goal: id and at least one other that is not web: (a signal, doc:, issue:).",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "kind", "summary", "evidence"],
   "properties": {
     "id": {"$ref": "#/$defs/name", "description": "The proposal's name in this evolve run (unique in the file)."},
-    "kind": {"enum": ["lint", "test", "run-step", "prose", "convert", "shrink", "delete", "engine"]},
+    "kind": {"enum": ["lint", "test", "run-step", "prose", "convert", "shrink", "delete", "engine", "override", "issue", "method"]},
     "summary": {"$ref": "#/$defs/text", "description": "What it proposes, in one sentence."},
     "evidence": {
       "type": "array", "minItems": 1, "uniqueItems": true,
@@ -19,15 +19,28 @@
     "why_not_checkable": {"$ref": "#/$defs/why_not_checkable"},
     "delete_reason": {"$ref": "#/$defs/delete_reason"},
     "shrink": {"$ref": "#/$defs/shrink"},
+    "override": {"$ref": "#/$defs/override"},
     "edits": {
       "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/file"},
       "description": "prose / shrink / delete (1.2.0 E5c): the exact change at every target file — what `engine.py evolve apply` writes into the run's worktree (an `edit` with `replace` / `append`, an `add` with its whole `content`). Every target's file has one; no other file."
-    }
+    },
+    "title": {"type": "string", "pattern": "\\S", "maxLength": 120, "description": "issue (1.4.0 G1): the issue's title."},
+    "work_kind": {"enum": ["feature", "bug", "docs", "refactor"], "description": "issue: the kind of work. 1.4.0 merge 1: `refactor` — a behaviour-preserving refactor or safety net of one file (H1's health proposals): no goal needed, its `path` instead, made only through a `guild:health` row of data/evolve/issues.json."},
+    "path": {"type": "string", "maxLength": 300, "pattern": "^[A-Za-z0-9_.@+-][A-Za-z0-9_.@+/-]*$", "description": "issue, refactor only (1.4.0 merge 1): the repository file the work is about — the issue's first line is `<!-- guild:health path=<path> -->`, one open issue per path."},
+    "goals": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/goal_id"}, "description": "issue: the goals (goal or metric items of `goals show`) the work serves."},
+    "nongoals_checked": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/goal_id"}, "description": "issue: every non-goal id of the goal document — each one compared."},
+    "effect": {"$ref": "#/$defs/text", "description": "issue: the expected effect, one sentence."},
+    "size": {"enum": ["S", "M", "L"], "description": "issue: S · M · L (L: to be split)."},
+    "risk": {"$ref": "#/$defs/text", "description": "issue: the risk, one sentence."},
+    "ac": {"type": "array", "minItems": 2, "maxItems": 6, "items": {"$ref": "#/$defs/text"}, "description": "issue: draft acceptance criteria, 2 to 6 lines."},
+    "prediction": {"$ref": "#/$defs/prediction"},
+    "unsupported": {"$ref": "#/$defs/unsupported"}
   },
   "oneOf": [
     {"$ref": "#/$defs/as-lint"}, {"$ref": "#/$defs/as-test"}, {"$ref": "#/$defs/as-run-step"},
     {"$ref": "#/$defs/as-prose"}, {"$ref": "#/$defs/as-convert"}, {"$ref": "#/$defs/as-shrink"},
-    {"$ref": "#/$defs/as-delete"}, {"$ref": "#/$defs/as-engine"}
+    {"$ref": "#/$defs/as-delete"}, {"$ref": "#/$defs/as-engine"}, {"$ref": "#/$defs/as-override"},
+    {"$ref": "#/$defs/as-issue"}, {"$ref": "#/$defs/as-method"}
   ],
   "$defs": {
     "name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64},
@@ -39,8 +52,38 @@
     },
     "evidence_id": {
       "type": "string", "maxLength": 200,
-      "pattern": "^(?:(?:gt|gate|digest|rerun|stop|review-fix|review-item|rule):\\S+|git:[0-9a-f]{7,40}|pr:[1-9][0-9]*|ci:\\S+|doc:(?!/)\\S+)$",
-      "description": "An E1 signal id (gt: gate: digest: rerun: stop: review-fix: review-item:), an E2 rule id (rule:), or — 1.2.0 E4 — a durable finding of an evolve scan the engine does not read: git:<commit sha> (a revert, a hotspot commit), pr:<number> (a pull request closed unmerged), ci:<workflow> (a recurring CI failure), doc:<repository path> (a readiness-report gap, a docs/specs fact). `--signals` cannot look those up; the panel checks them."
+      "pattern": "^(?:(?:gt|gate|digest|rerun|stop|review-fix|review-item|aftermath|knowledge|contracts|method|health|health-rejected|rule):\\S+|git:[0-9a-f]{7,40}|pr:[1-9][0-9]*|ci:\\S+|doc:(?!/)\\S+|goal:[0-9a-f]{8}|issue:[1-9][0-9]*|web:https?://\\S+)$",
+      "description": "An E1 signal id (gt: gate: digest: rerun: stop: review-fix: review-item:; 1.3.0 aftermath: knowledge:; 1.4.0 P14 contracts:; 1.4.0 merge 2 H1-10 method: health: health-rejected: — every head of gxengine/evolvesig.SIGNAL_SOURCE_PREFIXES, test_contracts.SignalPrefixes keeps them equal), an E2 rule id (rule:), or — 1.2.0 E4 — a durable finding of an evolve scan the engine does not read: git:<commit sha> (a revert, a hotspot commit), pr:<number> (a pull request closed unmerged), ci:<workflow> (a recurring CI failure), doc:<repository path> (a readiness-report gap, a docs/specs fact). `--signals` cannot look those up; the panel checks them. 1.4.0 G1: goal:<8 hex> (a `goals show` item, looked up with `--goals`), issue:<number> (an existing issue of the repository), web:<url> (a page read in evolve's goal phase — never the only evidence besides a goal)."
+    },
+    "goal_id": {"type": "string", "pattern": "^goal:[0-9a-f]{8}$"},
+    "no-method-fields": {
+      "description": "1.4.0 merge 2 H1-10: prediction and unsupported belong to a `method` proposal only.",
+      "properties": {"prediction": false, "unsupported": false}
+    },
+    "prediction": {
+      "type": "object", "additionalProperties": false, "required": ["text"],
+      "description": "1.4.0 merge 2 H1-10 (h1 §3.3 ②): what the method change is expected to do — the PR shows it and the method ledger keeps it for the follow-up (metrics methods --followup, §6 M4).",
+      "properties": {
+        "text": {"$ref": "#/$defs/text"},
+        "saved_cost_share": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "the share of the template's cost it saves (a drop)."},
+        "escapes_fewer": {"type": ["integer", "null"], "minimum": 0, "description": "how many fewer escapes to the step in the next followup Issues (an addition)."}
+      }
+    },
+    "unsupported": {
+      "type": "object", "additionalProperties": false, "required": ["reason", "change", "target"],
+      "description": "1.4.0 merge 2 H1-10 (decision H-12 of 12-09): a method change P1's overrides do not carry — a drop or a loosening (P1 takes stricter changes only) — proposed for a person, never written into the repository.",
+      "properties": {
+        "reason": {"const": "p1-unsupported"},
+        "change": {"enum": ["drop-step", "loosen", "new-template", "other"]},
+        "target": {"$ref": "#/$defs/text", "description": "what it would change (the template and step, the method, the rule)."}
+      }
+    },
+    "no-issue-fields": {
+      "description": "1.4.0 G1: the issue fields, and issue: / web: evidence, belong to an `issue` proposal only (a harness proposal may cite a goal: id beside its signals).",
+      "properties": {
+        "title": false, "work_kind": false, "goals": false, "nongoals_checked": false, "effect": false, "size": false, "risk": false, "ac": false, "path": false,
+        "evidence": {"items": {"not": {"pattern": "^(?:issue|web):"}}}
+      }
     },
     "rule_id": {"type": "string", "pattern": "^rule:[0-9a-f]+(#[0-9]+)?$", "maxLength": 80},
     "target": {
@@ -131,39 +174,43 @@
       "properties": {"targets": {"minItems": 1, "items": {"required": ["at", "rule"]}}}
     },
     "as-lint": {
+      "allOf": [{"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
       "required": ["check"],
       "properties": {
-        "kind": {"const": "lint"}, "check": {"properties": {"rung": {"const": "lint"}}},
+        "kind": {"const": "lint"}, "override": false, "check": {"properties": {"rung": {"const": "lint"}}},
         "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
       }
     },
     "as-test": {
+      "allOf": [{"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
       "required": ["check"],
       "properties": {
-        "kind": {"const": "test"}, "check": {"properties": {"rung": {"const": "test"}}},
+        "kind": {"const": "test"}, "override": false, "check": {"properties": {"rung": {"const": "test"}}},
         "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
       }
     },
     "as-run-step": {
+      "allOf": [{"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
       "required": ["check"],
       "properties": {
-        "kind": {"const": "run-step"},
+        "kind": {"const": "run-step"}, "override": false,
         "check": {"allOf": [{"properties": {"rung": {"const": "run-step"}}}, {"$ref": "#/$defs/run-step-parts"}]},
         "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
       }
     },
     "as-prose": {
+      "allOf": [{"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
       "required": ["why_not_checkable", "targets"],
       "properties": {
-        "kind": {"const": "prose"}, "targets": {"minItems": 1},
+        "kind": {"const": "prose"}, "override": false, "targets": {"minItems": 1},
         "check": false, "delete_reason": false, "shrink": false
       }
     },
     "as-convert": {
-      "allOf": [{"$ref": "#/$defs/with-rule-targets"}],
+      "allOf": [{"$ref": "#/$defs/with-rule-targets"}, {"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
       "required": ["check"],
       "properties": {
-        "kind": {"const": "convert"},
+        "kind": {"const": "convert"}, "override": false,
         "check": {
           "required": ["rung"],
           "oneOf": [
@@ -176,18 +223,69 @@
       }
     },
     "as-shrink": {
-      "allOf": [{"$ref": "#/$defs/with-rule-targets"}],
+      "allOf": [{"$ref": "#/$defs/with-rule-targets"}, {"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
       "required": ["shrink"],
-      "properties": {"kind": {"const": "shrink"}, "check": false, "why_not_checkable": false, "delete_reason": false}
+      "properties": {"kind": {"const": "shrink"}, "override": false, "check": false, "why_not_checkable": false, "delete_reason": false}
     },
     "as-delete": {
-      "allOf": [{"$ref": "#/$defs/with-rule-targets"}],
+      "allOf": [{"$ref": "#/$defs/with-rule-targets"}, {"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
       "required": ["delete_reason"],
-      "properties": {"kind": {"const": "delete"}, "check": false, "why_not_checkable": false, "shrink": false}
+      "properties": {"kind": {"const": "delete"}, "override": false, "check": false, "why_not_checkable": false, "shrink": false}
+    },
+    "override": {
+      "type": "object", "additionalProperties": false,
+      "description": "1.4.0 P12: the change to the repository's .claude/guild/contracts/overrides.json — `entries` added (schemas/contract-override entries, each `by: evolve #n`), `texts` the files they name ({\"text/<id>.md\": text}), `remove` the ids taken out (only a redundant / unknown-target one, or with a delete_reason; never a human's). `engine.py evolve check-proposal --repo-dir` checks it on the repository's file as the engine's start would.",
+      "anyOf": [{"required": ["entries"], "properties": {"entries": {"minItems": 1}}},
+                {"required": ["remove"], "properties": {"remove": {"minItems": 1}}}],
+      "properties": {
+        "entries": {"type": "array", "maxItems": 16, "items": {"type": "object"}},
+        "texts": {"type": "object", "propertyNames": {"pattern": "^text/[a-z0-9][a-z0-9-]*\\.md$"},
+                  "additionalProperties": {"type": "string"}},
+        "remove": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+        "pretest": {
+          "type": "object", "additionalProperties": false, "required": ["how", "run", "verdict"],
+          "description": "1.4.0 P13 (optional — P-8: no pretest is required; the PR table says 시험 안 함 without one): `replay run --variant override --override FILE` or `evalset run --override FILE` and its verdict (V1 §2.2) — `worse` is not proposed.",
+          "properties": {"how": {"enum": ["replay", "evalset"]}, "run": {"$ref": "#/$defs/text"},
+                         "verdict": {"enum": ["better", "inconclusive", "worse"]}}
+        }
+      }
+    },
+    "as-override": {
+      "allOf": [{"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
+      "required": ["override"],
+      "properties": {
+        "kind": {"const": "override"},
+        "targets": false, "check": false, "why_not_checkable": false, "shrink": false, "edits": false
+      }
     },
     "as-engine": {
+      "allOf": [{"$ref": "#/$defs/no-issue-fields"}, {"$ref": "#/$defs/no-method-fields"}],
       "properties": {
-        "kind": {"const": "engine"},
+        "kind": {"const": "engine"}, "override": false,
+        "targets": false, "check": false, "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
+      }
+    },
+    "as-issue": {
+      "description": "1.4.0 G1: new work for a goal — a `guild:proposal` issue (engine.py evolve issues), nothing in the repository. 1.4.0 merge 1: or a `refactor` of one file (H1's health) — a `guild:health` issue marked with its `path`; its goals and non-goals are not asked for.",
+      "allOf": [{"$ref": "#/$defs/no-method-fields"}],
+      "required": ["title", "work_kind", "effect", "size", "risk", "ac"],
+      "anyOf": [
+        {"required": ["goals", "nongoals_checked"], "properties": {"work_kind": {"enum": ["feature", "bug", "docs"]}, "path": false}},
+        {"required": ["path"], "properties": {"work_kind": {"const": "refactor"}}}
+      ],
+      "properties": {
+        "kind": {"const": "issue"}, "override": false,
+        "targets": false, "check": false, "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
+      }
+    },
+    "as-method": {
+      "description": "1.4.0 merge 2 H1-10 (h1 §3.3, decision H-12): a method change grounded in the method statistics / code health signals — a stricter repository contract override (`override`, one entry; evolve apply writes it as an `override` proposal's) or a p1-unsupported change for a person (`unsupported`, nothing written). Its `prediction` is what the follow-up compares.",
+      "allOf": [{"$ref": "#/$defs/no-issue-fields"}],
+      "required": ["prediction"],
+      "oneOf": [{"required": ["override"], "properties": {"unsupported": false}},
+                {"required": ["unsupported"], "properties": {"override": false}}],
+      "properties": {
+        "kind": {"const": "method"},
         "targets": false, "check": false, "why_not_checkable": false, "delete_reason": false, "shrink": false, "edits": false
       }
     }

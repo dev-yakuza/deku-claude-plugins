@@ -22,6 +22,13 @@ e2e-evidence off (coordinator decision D1 of 12-08). 1.3.0 V13 adds evolve-after
 measurement and two weeks).
 1.3.0 K1 adds knowledge, off by default (K-3: until its replay and one repository's real Issues).
 1.3.0 E2 adds human-evidence, off by default (coordinator decision of 12-08).
+1.4.0 P4 adds repo-contracts, off by default (coordinator decision P-1 of 12-09).
+1.4.0 G1 adds goal-proposals, off by default (decision G-8).
+1.4.0 G1 W6 adds watch-issues, off by default (decision G-8).
+1.4.0 F1 adds flow, off by default (FL-16), and flow-evolve (requires flow), off by default (FL-7: a repository
+turns it on).
+1.4.0 H1 adds health-facts and health-propose (requires health-facts), off by default (coordinator decision H-2 of
+12-09). 1.4.0 merge 2 (H1-10) adds evolve-method (requires repo-contracts), off by default (H-2).
 
   - `built`: whether THIS version has the capability's code. A switch that is on for a capability this version
     does not have changes nothing (fail-closed): `enabled` is False and the reason says why.
@@ -255,6 +262,92 @@ KNOWN = {
         "requires": ("evidence-facts",),
         "what": "human evidence: a reproduction inside outside_checks[].collects is run by a person with the engine's "
                 "evidence helper outside the sandbox, and the engine judges its logs (E2)",
+    },
+    # 1.4.0 P4 (v140/p1-contract-override-design.md §7, coordinator decision P-1 of 12-09): off by default until both
+    # repositories ran 5 real Issues each with an entry (no refusal, no defect), a rebuilt replay agreed and one entry
+    # showed its effect (§8)
+    "repo-contracts": {
+        "default": False,
+        "built": True,           # P4: driver._overrides — .claude/guild/contracts/overrides.json at the base commit,
+                                 # an invalid one refuses the start, state `overrides`; P5-P8 apply its entries
+        "what": "repository contract overrides: the engine applies the repository's .claude/guild/contracts/overrides.json "
+                "at the Issue's base — additions and tightenings of the plugin's allow-list only (task text appended, "
+                "checks / reads added, steps always kept, caps lowered, methods added), brought in by an evolve PR",
+    },
+    # 1.4.0 G1 (v140/g1-goal-watch-design.md §6, decision G-8): off by default until two repositories ran evolve twice
+    # each with it, adoption ≥ 0.3 and not-planned closes after the panel ≤ 0.5.
+    "goal-proposals": {
+        "default": False,
+        "built": True,           # GP7: /gld evolve's goal phase (goals show → Phase 2 ranks by goal ids → Phase 3b
+                                 # `issue` proposals → check-proposal --goals → one panel lens → evolve issues);
+                                 # `evolve issues` of the goal row refuses with it off; nothing in an engine run reads it
+        "what": "goal-based proposals: /gld evolve reads the repository's goals (engine.py goals show), proposes the work "
+                "a goal lacks as `issue` proposals, and engine.py evolve issues opens them as guild:proposal issues a "
+                "person adopts by taking the label off",
+    },
+    # 1.4.0 G1 W6 (v140/g1-goal-watch-design.md §3.4, §6, decision G-8): off by default until four weeks of the shadow
+    # give repo-env a precision ≥ 0.8.
+    "watch-issues": {
+        "default": False,
+        "built": True,           # W6: engine.py watch file-issue — a raised repo-env finding becomes one guild:watch
+                                 # issue in its repository (or a count comment on the open one); refused with it off on
+                                 # the repository's default line; nothing in an engine run reads it
+        "what": "watch issues: engine.py watch file-issue opens a raised repository-environment finding of watch as a "
+                "guild:watch issue in that repository (one per signature, at most 3 open and 2 new a week)",
+    },
+    # 1.4.0 F1 (v140/f1-flow-mode-design.md §7.1, FL-16): off by default — until jli and word_app each ran two flows
+    # (10 items or more together) with no defect of the flow and no back-pressure breach; on, a person still starts it
+    "flow": {
+        "default": False,
+        "built": True,           # F1-4: engine.py flow run (the flow supervisor: one Ready Issue after the other, the
+                                 # back-pressure, human-wait and budget caps); F1-5: flow answer's inbox, /gld resume
+                                 # hands a flow item's answer to it, taken lists the flow's items
+        "what": "the flow: one Ready Issue (guild:ready) after the other, unattended, with caps on open engine pull "
+                "requests, stops waiting for a person and the run's spend (engine.py flow run)",
+    },
+    # 1.4.0 F1-11 (v140/f1-flow-mode-design.md §3 C4b, §7.1; the user's FL-7 decision of 12-09): off by default — a
+    # repository turns it on; until three unattended evolve PRs were all merged or closed with a reason in review
+    "flow-evolve": {
+        "default": False,
+        "built": True,           # F1-11: flow._Run.run_evolve — at the boundary after a checkpoint with evolve_due (and
+                                 # no --retro conversation to run it), `claude -p "/guild-plugin:gld evolve"` headless
+                                 # (GLD_UNATTENDED=1, no permission bypassed, its own spend cap) up to the PR
+        "requires": ("flow",),
+        "what": "the flow's unattended evolve: at a checkpoint where evolve is due the engine runs /gld evolve itself, "
+                "up to its pull request (the merge stays a person's)",
+    },
+    # 1.4.0 H1 (v140/h1-method-health-design.md §4, §7, decision H-2 of 12-09): off by default — facts only, never a
+    # stop or a question; promoted after two repositories ran five Issues each with it (M6, M7)
+    "health-facts": {
+        "default": False,
+        "built": True,           # H1-8: driver._health_plan / _health_done — the plan-gate leader's plan_gate.health
+                                 # (trend, hotspots of the Issue's paths), the design-writing role's in/health.md, the
+                                 # done-gate leader's done_gate.health (the changed files before / after) and the work
+                                 # log's 「코드 건강」 fold; a base without a snapshot is scanned once (engine.py health scan)
+        "what": "code health facts: the plan-gate leader and the design role see the hotspots of the Issue's paths and "
+                "the repository's trend, the done-gate leader and the work log what the change did to them (H1)",
+    },
+    # 1.4.0 H1-9 (§5, decisions H-2 / H-5 / H-7): off by default — promoted after the closed-unmerged share (M3)
+    "health-propose": {
+        "default": False,
+        "built": True,           # H1-9: engine.py health propose — the deterministic drafts of the Issues the caps
+                                 # allow, opened by G1's proposal-issue device (1.4.0 merge 2: evolve issues' health row);
+                                 # sprint plan's refactor slot step 2 reads `health candidates` instead of scan_git
+        "requires": ("health-facts",),
+        "what": "health Issues: the engine proposes refactor / safety-net Issues of its code health hotspots under "
+                "caps (open 2, 1 a cycle, 20% of the started), and the sprint's refactor slot drafts from them (H1)",
+    },
+    # 1.4.0 merge 2 H1-10 (v140/h1-method-health-design.md §3, §7, decisions H-2 / H-12 of 12-09): off by default — the
+    # method proposals are repository contract overrides, so it needs repo-contracts; promoted with H1's switches (§7)
+    "evolve-method": {
+        "default": False,
+        "built": True,           # H1-10: evolve signals' sources method-stats / health / health-rejected and the
+                                 # evolve proposal kind `method` (check-proposal: a stricter P1 override, or a
+                                 # p1-unsupported proposal for a person); nothing in an engine run reads it
+        "requires": ("repo-contracts",),
+        "what": "method evolution: /gld evolve reads the method statistics (engine.py metrics methods), the code health "
+                "trend and the declined health Issues as signals and proposes `method` changes — a stricter repository "
+                "contract override by PR, a drop or a loosening as a proposal for a person only (H1)",
     },
 }
 

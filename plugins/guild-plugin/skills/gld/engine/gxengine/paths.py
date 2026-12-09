@@ -20,7 +20,9 @@ Layout (P2-0 contract — see interfaces.md "해석한 곳" for the M6 choice):
       tmp/<owner>/<repo>/<issue>/<step>-<attempt>/   per-run temp dir — role-writable
       records/<owner>/<repo>/               stage 4 (Issue folders are numbers, so no clash):
         sprints/<tracker>/                   sprint.json log.jsonl supervisor.log supervisor.rc lock
-        sprint.lock                          one supervisor per repository (H4)
+        sprint.lock                          one supervisor per repository (H4) — a sprint's or the flow's
+        flow/                                1.4.0 F1: flow.json log.jsonl supervisor.log supervisor.rc lock
+          inbox/<N>.json segments/<k>.json   answers for the flow's stopped items, checkpoint segments
         base-green/<sha>-<config sha256, 16>.json   base check records (H12)
       init/<owner>/<repo>/                  stage 4 (§2.9): init draft, decisions, check results
       incidents/<slug>/                     readiness R1: incident.json + evidence/ (incidents.py)
@@ -227,6 +229,51 @@ class SprintPaths:
         self.lock = os.path.join(self.dir, "lock")
         self.repo_lock = os.path.join(root, "sprint.lock")
         self.stop_asked = os.path.join(self.dir, "stop-asked")     # 1.1.0 E6: `sprint stop` for a running epic engine
+
+
+class FlowPaths:
+    """1.4.0 F1 (v140/f1-flow-mode-design.md §5): the flow of one repository. Pure path arithmetic.
+
+    Attributes: repo, owner, name, tracker (the flow tracking Issue, guild:flow), engine_home, records, dir (flow/),
+    state (flow.json), log, supervisor_log, supervisor_rc, lock (flow/lock), repo_lock (the repository's sprint.lock —
+    the same lock as a sprint's: one supervisor per repository, H4), stop_asked, inbox (answers, §4.2), segments
+    (checkpoints, §3). The same attribute names as SprintPaths, so lifecycle's supervisor lock and the store helpers
+    take it. `flow` is not a number, so it never clashes with an Issue folder. `tracker` None: the folder only (status,
+    stop, answer, the feed read flow.json, which names it)."""
+
+    def __init__(self, engine_home, repo, tracker=None):
+        base = EnginePaths(engine_home, repo, 1 if tracker is None else tracker)      # the same checks
+        self.repo, self.owner, self.name = base.repo, base.owner, base.name
+        self.tracker = None if tracker is None else base.issue
+        self.engine_home, self.records = base.engine_home, base.records
+        root = os.path.join(base.records, base.owner, base.name)
+        self.dir = os.path.join(root, "flow")
+        self.state = os.path.join(self.dir, "flow.json")
+        self.log = os.path.join(self.dir, "log.jsonl")
+        self.supervisor_log = os.path.join(self.dir, "supervisor.log")
+        self.supervisor_rc = os.path.join(self.dir, "supervisor.rc")
+        self.lock = os.path.join(self.dir, "lock")
+        self.repo_lock = os.path.join(root, "sprint.lock")
+        self.stop_asked = os.path.join(self.dir, "stop-asked")
+        self.inbox = os.path.join(self.dir, "inbox")
+        self.segments = os.path.join(self.dir, "segments")
+
+    def answer_file(self, issue):
+        """flow/inbox/<N>.json — a human's answer to the flow's stopped item N (§4.2)."""
+        return os.path.join(self.inbox, f"{_issue(issue)}.json")
+
+    def segment_file(self, k):
+        """flow/segments/<k>.json — checkpoint segment k (§3 C1)."""
+        return os.path.join(self.segments, f"{_issue(k)}.json")
+
+    def evolve_log(self, k):
+        """flow/segments/<k>.evolve.log — F1-11: the output of segment k's headless evolve (never read into a
+        conversation)."""
+        return os.path.join(self.segments, f"{_issue(k)}.evolve.log")
+
+    def evolve_rc(self, k):
+        """flow/segments/<k>.evolve.rc — F1-11: its exit code."""
+        return os.path.join(self.segments, f"{_issue(k)}.evolve.rc")
 
 
 TRIAGE_DIR = "triage"

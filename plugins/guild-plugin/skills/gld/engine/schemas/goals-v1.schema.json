@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "goals-v1",
+  "title": "A repository's goals — `engine.py goals show --json` (1.4.0 G1)",
+  "description": "design/guild/24-redesign/v140/g1-goal-watch-design.md §2.1: the goals, non-goals, values and success metrics read from a repository's goal document on its default line (.claude/guild/goals.md, else docs/standards/charter.md; fitness.json goals[]; at most three markdown `sources:` of goals.md). Each item has a stable id goal:<8 hex> (its kind and its text without blanks or the list mark). `empty` = no goal item: the report's first line is 목표 문서 없음 and evolve proposes no goal-based work. The engine reads these documents and never writes them (EV1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "kind", "repo", "ref", "sha", "source", "status", "documents", "items", "notes", "empty"],
+  "properties": {
+    "format": {"const": 1},
+    "kind": {"const": "goals"},
+    "repo": {"type": "string", "pattern": "^[\\w.-]+/[\\w.-]+$"},
+    "ref": {"type": "string", "minLength": 1, "description": "The default line read (origin/HEAD, origin/main, …)."},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "source": {"enum": ["goals", "charter", null], "description": "The document the goals, non-goals and values came from."},
+    "status": {"type": ["string", "null"], "description": "That document's front matter status (confirmed, draft, …)."},
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "role", "status", "hash", "bytes"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "role": {"enum": ["goals", "charter", "fitness", "source"]},
+          "status": {"type": ["string", "null"]},
+          "hash": {"type": ["string", "null"], "pattern": "^[0-9a-f]{12}$", "description": "sha256 of the bytes, first 12."},
+          "bytes": {"type": ["integer", "null"], "minimum": 0}
+        }
+      }
+    },
+    "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+    "notes": {"type": "array", "items": {"type": "string"}},
+    "empty": {"type": "boolean"}
+  },
+  "$defs": {
+    "number": {"type": ["number", "null"]},
+    "item": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "text", "at"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^goal:[0-9a-f]{8}$"},
+        "kind": {"enum": ["goal", "nongoal", "value", "metric", "source"]},
+        "text": {"type": "string", "minLength": 1, "maxLength": 500},
+        "at": {"type": "string", "minLength": 1, "description": "file:line (fitness: file:goals[i])."},
+        "name": {"type": "string", "description": "metric: the fitness goal's id."},
+        "baseline": {"$ref": "#/$defs/number"},
+        "target": {"$ref": "#/$defs/number"},
+        "current": {"$ref": "#/$defs/number", "description": "metric: the value a person wrote (fitness goals[].current)."},
+        "measured_at": {"type": "string", "description": "metric: when a person read `current` (fitness goals[].at)."}
+      }
+    }
+  }
+}

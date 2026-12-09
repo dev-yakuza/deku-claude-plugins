@@ -1,0 +1,131 @@
+{
+ "format": 1,
+ "repo": "acme/app",
+ "tracker": 800,
+ "run": 1,
+ "state": "finished",
+ "halt": null,
+ "finish": "max-issues",
+ "plugin_version": "9.9.9",
+ "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+ "host": "mac-mini",
+ "pid": 4242,
+ "account": "acct-b",
+ "started": "2026-12-09T03:00:00Z",
+ "ended": "2026-12-09T03:00:00Z",
+ "window": null,
+ "unattended": true,
+ "retro": false,
+ "limits": {
+  "max_open_prs": 3,
+  "max_human_waits": 3,
+  "max_usd": 100.0,
+  "max_issues": 2,
+  "every": 5,
+  "idle_exit_s": 1200.0
+ },
+ "base_check": {
+  "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "config_sha256": "dbd57db8519f842150507826037230563a17b05c2dc1d75eb842669e4687cbf6",
+  "ok": true,
+  "record": "r.json"
+ },
+ "quota_reset_at": null,
+ "spent_usd": 3.0,
+ "failure_streak": 0,
+ "open_prs": 0,
+ "human_waits": 1,
+ "waiting_since": null,
+ "waits": {
+  "window": 0.0,
+  "quota": 0.0,
+  "base": 0.0,
+  "merge": 0.0,
+  "human": 0.0,
+  "idle": 0.0
+ },
+ "current": null,
+ "segment": 1,
+ "until_checkpoint": 4,
+ "evolve_due": false,
+ "queue": {
+  "at": "2026-12-09T03:10:00Z",
+  "items": [
+   {
+    "issue": 102,
+    "rank": "ready",
+    "action": "dev"
+   },
+   {
+    "issue": 103,
+    "rank": "ready",
+    "action": "dev"
+   }
+  ],
+  "skipped": [
+   {
+    "issue": 101,
+    "reason": "taken",
+    "until": null
+   }
+  ],
+  "counts": {
+   "queue": 2,
+   "skipped": {
+    "taken": 1
+   }
+  }
+ },
+ "items": [
+  {
+   "issue": 101,
+   "run": 1,
+   "rank": "ready",
+   "action": "dev",
+   "outcome": "done",
+   "block": null,
+   "cause": null,
+   "stop_reason": null,
+   "stop_detail": null,
+   "base": {
+    "branch": "main",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "stacked_on": null
+   },
+   "pr": 1001,
+   "draft": false,
+   "rc": 0,
+   "started": "2026-12-09T03:00:10Z",
+   "ended": "2026-12-09T03:10:00Z",
+   "cost_usd": 1.5,
+   "segment": 1,
+   "account": "acct-b",
+   "config_sha256": "dbd57db8519f842150507826037230563a17b05c2dc1d75eb842669e4687cbf6"
+  },
+  {
+   "issue": 102,
+   "run": 1,
+   "rank": "ready",
+   "action": "dev",
+   "outcome": "stopped",
+   "block": null,
+   "cause": null,
+   "stop_reason": "plan-gate",
+   "stop_detail": null,
+   "base": {
+    "branch": "main",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "stacked_on": null
+   },
+   "pr": null,
+   "draft": false,
+   "rc": 10,
+   "started": "2026-12-09T03:00:10Z",
+   "ended": "2026-12-09T03:10:00Z",
+   "cost_usd": 1.5,
+   "segment": 1,
+   "account": "acct-b",
+   "config_sha256": "dbd57db8519f842150507826037230563a17b05c2dc1d75eb842669e4687cbf6"
+  }
+ ]
+}

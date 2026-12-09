@@ -16,15 +16,24 @@ engine_home), the units `self.u` (spawn_member, tracker, git, now, sleep), `self
   member_flags() → the argv tail that names the run (`--sprint T`, `--epic P …`)
   member_waiting(waiting) / member_returned()            (the record's state while a member waits for quota)
   engine_changed() → the exception that ends the run (R8)
+
+1.4.0 F1-2: Supervisor — the pieces a repository supervisor (sprint._Run, the flow) shares beside one member: the
+output line, the heartbeat of its tracker marker, the signals, the base check, the window wait and the incident of an
+uncaught exception — moved out of sprint._Run unchanged (the sprint's output byte for byte). A supervisor names its
+codes (ST: its state enum, HALT: its halt enum — the values the pieces use are the same words in both), and gives
+log / save / write_marker(); `self.sp` is its paths (SprintPaths or FlowPaths). Halt is the exception that ends it.
 """
 
 import hashlib
 import json
 import os
+import socket
 import subprocess
 import threading
+import time
 
-from . import codes, defaults, fsafe, gitops, github, instructions, lifecycle, paths as pathsmod, sprinttracker, store
+from . import (basecheck, codes, defaults, fsafe, gitops, github, incidents, instructions, lifecycle, outbound,
+               paths as pathsmod, repoconfig, sprintdag, sprinttracker, store)
 
 MEMBER_OK, MEMBER_LOCKED, MEMBER_REFUSED, MEMBER_STOPPED = 0, 3, 4, (10, 11)      # driver.EXIT_* of a member engine
 CODE_ROOTS = (os.path.join("skills", "gld", "engine"), os.path.join("skills", "gld", "gates"), ".claude-plugin")
@@ -395,3 +404,170 @@ class MemberRunner:
         except UNREADABLE + (OSError,):
             pass                                            # a line being written; the next tick sees it
         self.beat()
+
+
+# --- 1.4.0 F1-2: what a repository supervisor shares (moved from sprint._Run, unchanged) ---------------------------
+
+MARKER_ERRORS = (github.GhError, outbound.ScanError, outbound.SecretDetected)
+
+
+def host_name():
+    """This machine's name as it is written to the marker (no character the outgoing text layer would change)."""
+    name = "".join(c if c.isascii() and (c.isalnum() or c in "._-") else "-" for c in socket.gethostname())
+    return name or "unknown-host"
+
+
+def marker_running(run, ended=codes.SPRINT_ENDED):
+    """The tracker's run marker ({"id", "data"} or None) says a run has not ended — an unreadable one counts as
+    running. `ended` = the supervisor's ended states (the first word of the marker's `state`)."""
+    if run is None:
+        return False
+    state = (run["data"] or {}).get("state")
+    return not (isinstance(state, str) and state.split(":", 1)[0] in ended)
+
+
+def raw_config(got):
+    """The base commit's config.json as a dict for the feature switches (features.py), None when unreadable — the
+    base check refuses a bad file itself."""
+    if got is None or got[2] is None:
+        return None
+    try:
+        raw = json.loads(got[2].decode("utf-8", "surrogateescape"))
+    except ValueError:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+class Halt(Exception):
+    """The run ends before its last member: a halt code value (the supervisor's halt enum) + a text for its log."""
+
+    def __init__(self, halt, note=""):
+        self.halt, self.note = halt.value, note
+        super().__init__(f"{self.halt}: {note}")
+
+
+class Supervisor(MemberRunner):
+    """The shared pieces (see the module text). The subclass sets ST / HALT and gives log, save and write_marker()
+    (→ the marker comment's id); it holds `self.o` (out, window inputs, the base-check inputs), `self.u` (tracker,
+    git, base_check, self_check, now, sleep), `self.s` (state, halt, window, allow_red_base, base_check),
+    comment_id, marker_fails, marker_max, last_beat, pending."""
+
+    ST, HALT = codes.SprintState, codes.SprintHalt
+
+    # -- output and records --
+    def say(self, text):
+        self.o.out.write(f"[{store.now_ts()}] {text}\n")
+        self.o.out.flush()
+
+    def warn(self, text):
+        self.say("warning: " + text)
+        self.log(EV.WARNING, note=text[:1000])
+
+    def set_state(self, state, halt=None):
+        self.s["state"], self.s["halt"] = state.value, halt
+        self.save()
+        self.beat(force=True)
+
+    def beat(self, force=False):
+        """Refresh the tracker marker (at least every SPRINT_MARKER_EVERY_S). Never raises: too many failures in a row
+        end the run at the next check() — a running member is not left behind (§2.2)."""
+        now = self.u.now()
+        if not force and self.last_beat is not None and now - self.last_beat < defaults.SPRINT_MARKER_EVERY_S:
+            return
+        self.last_beat = now
+        try:
+            self.comment_id = self.write_marker()
+            self.marker_fails = 0
+        except MARKER_ERRORS as e:
+            self.marker_fails += 1
+            self.warn(f"run marker not written ({self.marker_fails}): {e}")
+            if self.marker_fails >= self.marker_max and self.pending is None:
+                self.pending = Halt(self.HALT.MARKER_UNWRITABLE, f"{self.marker_fails} failed writes in a row")
+
+    def on_signal(self, signum, frame):
+        if self.pending is None:
+            self.pending = Halt(self.HALT.SIGNAL, f"signal {signum}")
+
+    def check(self):
+        if self.pending is not None:
+            raise self.pending
+
+    def sleep(self):
+        self.check()
+        self.u.sleep(defaults.SPRINT_POLL_S)
+        self.beat()
+        self.check()
+
+    # -- before the first member --
+    def boundary(self):
+        """D3: srt and the gate hook, once — the next member would fail at the same place."""
+        ok, message = self.u.self_check()
+        if not ok:
+            raise Halt(self.HALT.BOUNDARY, message)
+
+    def read_base(self):
+        """(sha, blob of the settings or None) of the fetched default branch; sets default_branch and ctx. Halt
+        base-red when it cannot be read."""
+        o = self.o
+        try:
+            self.default_branch = self.u.tracker.default_branch(self.gh)
+            self.ctx = self.u.git.main_context(o.checkout, base_env=o.environ)
+            sha = self.u.git.fetch_branches(self.ctx, [self.default_branch])[self.default_branch]
+            got = self.u.git.blob(self.ctx, sha, repoconfig.CONFIG_PATH)
+        except (github.GhError, gitops.GitError, OSError) as e:
+            raise Halt(self.HALT.BASE_RED, f"the base could not be read: {e}") from None
+        return sha, got
+
+    def run_base_check(self, sha, got):
+        """§2.7 (H12): the named commands of `sha` (its settings blob `got`) — (ok, red command names, problem or
+        None). Records s.base_check, logs base-check and says it."""
+        o = self.o
+        red, problem, res = [], None, None
+        if got is None or not self.u.git.is_regular_mode(got[0]) or got[2] is None:
+            problem = "config"
+        else:
+            res = self.in_thread(lambda: self.u.base_check(basecheck.BaseCheckRequest(
+                repo=o.repo, checkout=o.checkout, sha=sha, config_text=got[2].decode("utf-8", "surrogateescape"),
+                engine_home=o.engine_home, plugin_root=o.plugin_root, environ=o.environ, srt=o.srt, user_tmp=o.user_tmp,
+                force=False, out=o.out)))
+            red, problem = list(res.red), res.problem
+            self.s["base_check"] = {"sha": sha, "config_sha256": hashlib.sha256(got[2]).hexdigest(), "ok": res.ok,
+                                    "record": os.path.basename(res.record or "")}
+            self.save()
+        ok = res is not None and res.ok
+        self.log(EV.BASE_CHECK, data={"sha": sha, "ok": ok, "red": red, "flaky": list(res.flaky) if res else []},
+                 note=problem)
+        self.say(f"base check {sha[:12]}: {'green' if ok else 'red ' + ', '.join(red)}{' ' + problem if problem else ''}")
+        return ok, red, problem
+
+    # -- the window --
+    def clock(self):
+        return time.strftime("%H:%M", time.localtime(self.u.now()))
+
+    def wait_window(self):
+        """§2.6: only before a new member. A member that runs is never cut."""
+        window = self.s["window"]
+        if sprintdag.in_window(window, self.clock()):
+            return
+        self.say(f"outside the window {window} — waiting")
+        self.log(EV.WAIT, data={"for": "window", "until": window[:5]})
+        self.marker_fails, self.marker_max = 0, defaults.SPRINT_MARKER_FAILS_MAX_WINDOW
+        self.set_state(self.ST.WAITING_FOR_WINDOW)
+        while not sprintdag.in_window(window, self.clock()):
+            self.sleep()
+        self.check()
+        self.marker_fails, self.marker_max = 0, defaults.SPRINT_MARKER_FAILS_MAX
+        self.set_state(self.ST.RUNNING)
+
+    # -- the end --
+    def incident(self, tb, note):
+        """Readiness R1: the uncaught exception becomes a defect incident; a failure here changes nothing."""
+        try:
+            sl = incidents.record_sprint_halt(self.sp, tb, note, plugin_root=self.o.plugin_root, environ=self.o.environ)
+            if sl:
+                self.say(f"engine incident recorded: {sl}")
+        except Exception as e:  # noqa: BLE001
+            try:
+                self.o.out.write(f"engine incident not recorded: {type(e).__name__}: {e}\n"[:1000])
+            except Exception:  # noqa: BLE001
+                pass

@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/health-snapshot",
+  "title": "<engine home>/health/<owner>/<repo>/<sha>.json — the code health of one commit of a repository (1.4.0 H1, gxengine/health.py)",
+  "description": "`engine.py health scan` writes one per commit of the repository's default line (never inside the repository): complexity.per_file over the diff of the empty tree against the commit (every line counted as added — the D5 definitions), the change frequency and fix commits of the first-parent line in the rule's window, the import graph of dart / ts / python files, the test link of each production file and a hotspot score (percentiles inside the repository, data/health/rule.json weights). What the engine cannot read is `unknown` / null — never 0 — and left out of the score. Read by `health show|trend|candidates`, the plan-gate / done-gate leader with features.health-facts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "kind", "repo", "ref", "sha", "date", "scanned_at", "seconds", "window_days", "rule", "totals", "files", "cycles", "excluded"],
+  "properties": {
+    "format": {"const": 1},
+    "kind": {"const": "health-snapshot"},
+    "repo": {"type": ["string", "null"], "pattern": "^[\\w.-]+/[\\w.-]+$"},
+    "ref": {"type": "string", "minLength": 1, "maxLength": 200},
+    "sha": {"$ref": "#/$defs/sha"},
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "scanned_at": {"type": "string", "minLength": 1},
+    "seconds": {"type": "number", "minimum": 0},
+    "window_days": {"type": "integer", "minimum": 1},
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "source"],
+      "properties": {
+        "format": {"const": 1},
+        "source": {"type": "string", "minLength": 1, "maxLength": 300}
+      }
+    },
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prod_files", "prod_lines", "test_files", "functions", "long_functions", "long_per_kloc", "deep_per_100", "dup_per_100", "untested_files", "unknown_files", "untested_hotspots", "import_cycles", "unknown_edges", "direct_deps"],
+      "properties": {
+        "prod_files": {"$ref": "#/$defs/count"},
+        "prod_lines": {"$ref": "#/$defs/count"},
+        "test_files": {"$ref": "#/$defs/count"},
+        "functions": {"$ref": "#/$defs/count"},
+        "long_functions": {"$ref": "#/$defs/count"},
+        "long_per_kloc": {"$ref": "#/$defs/ratio"},
+        "deep_per_100": {"$ref": "#/$defs/ratio"},
+        "dup_per_100": {"$ref": "#/$defs/ratio"},
+        "untested_files": {"$ref": "#/$defs/count"},
+        "unknown_files": {"$ref": "#/$defs/count"},
+        "untested_hotspots": {"$ref": "#/$defs/count"},
+        "import_cycles": {"$ref": "#/$defs/count"},
+        "unknown_edges": {"$ref": "#/$defs/count"},
+        "direct_deps": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "files": {"type": "array", "items": {"$ref": "#/$defs/file"}},
+    "cycles": {"type": "array", "items": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/path"}}},
+    "excluded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binary", "generated", "text", "data_like", "rule", "barrel"],
+      "properties": {
+        "binary": {"$ref": "#/$defs/count"},
+        "generated": {"$ref": "#/$defs/count"},
+        "text": {"$ref": "#/$defs/count"},
+        "data_like": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+        "rule": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+        "barrel": {"type": "array", "items": {"$ref": "#/$defs/path"}}
+      }
+    }
+  },
+  "$defs": {
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "count": {"type": "integer", "minimum": 0},
+    "ratio": {"type": ["number", "null"], "minimum": 0},
+    "path": {"type": "string", "minLength": 1, "maxLength": 400, "pattern": "^(?![/~])(?!.*(^|/)\\.\\.(/|$))[^\\n]+$"},
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind", "lines", "functions", "long_functions", "function_len_max", "max_depth", "deep_lines", "dup_lines", "changes", "fixes", "review_items", "tested", "fan_in", "fan_out", "cycle", "score"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "kind": {"enum": ["dart", "ts", "python", "code"]},
+        "lines": {"$ref": "#/$defs/count"},
+        "functions": {"type": ["integer", "null"], "minimum": 0},
+        "long_functions": {"type": ["integer", "null"], "minimum": 0},
+        "function_len_max": {"type": ["integer", "null"], "minimum": 1},
+        "max_depth": {"$ref": "#/$defs/count"},
+        "deep_lines": {"$ref": "#/$defs/count"},
+        "dup_lines": {"$ref": "#/$defs/count"},
+        "changes": {"$ref": "#/$defs/count"},
+        "fixes": {"$ref": "#/$defs/count"},
+        "review_items": {"$ref": "#/$defs/count"},
+        "tested": {"enum": ["tested", "untested", "unknown"]},
+        "fan_in": {"type": ["integer", "null"], "minimum": 0},
+        "fan_out": {"type": ["integer", "null"], "minimum": 0},
+        "cycle": {"type": ["boolean", "null"]},
+        "score": {"type": "number", "minimum": 0}
+      }
+    }
+  }
+}

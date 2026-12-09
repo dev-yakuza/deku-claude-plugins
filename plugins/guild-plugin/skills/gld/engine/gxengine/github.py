@@ -707,6 +707,9 @@ FOLLOWUP_LABEL = defaults.LABEL_PREFIX + defaults.FOLLOWUP_LABEL_NAME
 SECURITY_LABEL = defaults.LABEL_PREFIX + defaults.SECURITY_LABEL_NAME
 IRREVERSIBLE_LABEL = defaults.LABEL_PREFIX + defaults.IRREVERSIBLE_LABEL_NAME
 NEEDS_HUMAN_LABEL = defaults.LABEL_PREFIX + defaults.NEEDS_HUMAN_LABEL_NAME          # stage 4 (H9)
+PROPOSAL_LABEL = defaults.LABEL_PREFIX + defaults.PROPOSAL_LABEL_NAME                # 1.4.0 G1 (evolve issues)
+WATCH_LABEL = defaults.LABEL_PREFIX + defaults.WATCH_LABEL_NAME                      # 1.4.0 G1 W6 (watch file-issue)
+HEALTH_LABEL = defaults.LABEL_PREFIX + defaults.HEALTH_LABEL_NAME                    # 1.4.0 merge 1 (evolve issues, H1)
 TRIAGE_LABEL = defaults.LABEL_PREFIX + defaults.TRIAGE_LABEL_NAME                    # 1.2.0 TR1
 NEXT_SPRINT_LABEL = defaults.LABEL_PREFIX + defaults.NEXT_SPRINT_LABEL_NAME
 BACKLOG_LABEL = defaults.LABEL_PREFIX + defaults.BACKLOG_LABEL_NAME
@@ -720,6 +723,9 @@ LABEL_DESCRIPTIONS = {
     TRIAGE_LABEL: "Guild (gld) follow-up waiting for the triage meeting",
     NEXT_SPRINT_LABEL: "Guild (gld) triage: take it in the next sprint",
     BACKLOG_LABEL: "Guild (gld) triage: backlog",
+    PROPOSAL_LABEL: "Guild (gld) proposed work — take this label off to adopt it",
+    WATCH_LABEL: "Guild (gld) watch: a repeated problem of this repository's environment",
+    HEALTH_LABEL: "Guild (gld) code health: a behaviour-preserving refactor or safety net of one file",
 }
 _KEY_RE = re.compile(f"^{defaults.FOLLOWUP_KEY_PATTERN}$")   # 1.2.0 TS1: the sources are defaults'
 _LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._ -]{0,49}$")
@@ -1123,6 +1129,53 @@ def triage_pending(gh):
     out = [r for r in _issue_list(rows, "triage queue") if r["state"] == "open"
            and FOLLOWUP_LABEL in r["labels"] and TRIAGE_LABEL in r["labels"]]
     return sorted(out, key=lambda r: r["number"])
+
+
+# --- 1.4.0 G1: proposal issues (engine.py evolve issues — the goal proposals; H1's health proposals use them too) ----
+#   read   issues?labels=<label>&state=open&per_page=100 --paginate        (a resume finds the issue it created)
+#          issues/<n>                                                       (state, state_reason, labels of a proposal)
+#   write  POST issues                                                      (title, body with the marker, labels)
+
+def find_marked(gh, label, prefix, state="open"):
+    """1.4.0 G1: the lowest Issue labelled `label` (`state` open / all) whose first body line starts with `prefix`, or
+    None — a run that created it and stopped before writing its ledger finds it again."""
+    if state not in ("open", "all"):
+        raise ValueError(f"bad state {state!r}")
+    rows = gh.api("GET", gh.path(f"issues?labels={_q(_need_label(label))}&state={state}&per_page=100"),
+                  paginate=True) or []
+    hits = [r["number"] for r in _issue_rows(rows, f"{label} search")
+            if (r.get("body") or "").split("\n", 1)[0].strip().startswith(prefix)]
+    return min(hits) if hits else None
+
+
+def create_marked_issue(gh, title, body, labels, marker, tail=""):
+    """1.4.0 G1: create an Issue whose first body line is `marker` once — an open Issue labelled `labels[0]` whose
+    first line is the marker is returned as is. Title and body are neutralised and scanned as sent; `marker` and
+    `tail` are engine lines added after neutralising (a real `#N`). `labels` must exist (ensure_label).
+    {number, url, created}."""
+    names = [_need_label(n) for n in labels]
+    if not names:
+        raise ValueError("a proposal issue needs its label")
+    found = find_marked(gh, names[0], marker)
+    if found is not None:
+        return {"number": found, "url": None, "created": False}
+    safe_title = _title(gh, title)
+    text = _outgoing(gh, body, head=marker + "\n", tail=tail)
+    row = gh.api("POST", gh.path("issues"), {"title": safe_title, "body": text, "labels": names})
+    if not isinstance(row, dict):
+        raise GhError("issue create: unexpected answer")
+    return {"number": _number(row.get("number")), "url": row.get("html_url"), "created": True}
+
+
+def issue_status(gh, number):
+    """1.4.0 G1: {number, state open|closed, state_reason (completed · not_planned · reopened · None), labels,
+    closed_at} of Issue `number`. GhError when GitHub does not say."""
+    row = gh.api("GET", gh.path("issues", _number(number)))
+    if not isinstance(row, dict) or row.get("number") != number:
+        raise GhError(f"issue {number}: answered for {row.get('number') if isinstance(row, dict) else row!r}")
+    reason = row.get("state_reason")
+    return {"number": number, "state": str(row.get("state") or "").lower(), "labels": _label_names(row.get("labels")),
+            "state_reason": reason if isinstance(reason, str) else None, "closed_at": row.get("closed_at")}
 
 
 def open_labelled(gh, label):

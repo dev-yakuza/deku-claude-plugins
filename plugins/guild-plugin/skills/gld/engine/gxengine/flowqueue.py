@@ -1,0 +1,166 @@
+"""The flow's queue — pure functions (1.4.0 F1-3, v140/f1-flow-mode-design.md §1).
+
+What is Ready, what is skipped and why, in which order. Nothing here reads GitHub, files or the clock: the flow
+supervisor and `engine.py flow queue` (flow.py) bring the facts, this module decides — the same facts give the same
+queue (§7.3 결정성). No LLM picks anything (sprint plan's exclusion rules, plan.md :145 / :147, as code).
+
+The way in (§1.1, FL-1): an open Issue labelled `guild:ready`; with features.triage on, `guild:next-sprint` too; and
+this flow's own items that have engine state and did not end (a crash, a quota stop). `guild:backlog` and an Issue
+without a label never come in (Backlog → Ready is G1's, never this module's).
+
+Facts (one dict, every key optional but `issues`):
+  issues          [{number, state, labels: [names], body}] — the candidates (the way in already applied by the reader)
+  triage_on       features.triage of the default branch (next-sprint counts as Ready; its priority orders)
+  epics_on        features.epics (an epic is one item; off → unsupported-epic)
+  sprint_members  numbers of the open sprint trackers' member tables
+  closing         {N: [pull requests]} — an open pull request closes N (any branch)
+  branches        numbers whose gld/<N> is on the remote
+  local           {N: {record, mode, stop: {status, reason, detail, reset_at} | None, finished, running,
+                       epic_waiting_until}} — this machine's engine state of N (absent: none)
+  busy            numbers whose engine runs now in this repository (an Issue lock is live)
+  priorities      {N: "P1" | "P2" | "P3"} — the last applied triage decision of N (local meeting records)
+  own             numbers this flow started that have not ended (its ledger) — continued first
+  answered        numbers with an answer in the flow's inbox (§4.2)
+  deps            {N: [D]} — the `Depends on:` / `선행:` numbers of N (epicgraph.depends_of)
+  dep_merged      numbers (of the deps) closed as completed — every other dependency is not merged yet
+  now             epoch seconds (a quota reset / an epic's retry time against it)
+
+Result: {"queue": [{"issue", "rank", "action"}], "skipped": [{"issue", "reason", "until"}]} — the queue in order
+(FlowRank, then the number ascending), the skips by number. `action`: dev (a new start) · continue (engine state, no
+answer) · answer (the inbox answer, `resume --answer`).
+"""
+
+from . import codes, defaults, epicgraph
+
+K, R = codes.FlowSkip, codes.FlowRank
+RANK_ORDER = R.values()
+
+_P = defaults.LABEL_PREFIX
+READY_LABEL = _P + defaults.READY_LABEL_NAME
+NEXT_SPRINT_LABEL = _P + defaults.NEXT_SPRINT_LABEL_NAME
+NEEDS_HUMAN_LABEL = _P + defaults.NEEDS_HUMAN_LABEL_NAME
+EPIC_LABEL = _P + defaults.EPIC_LABEL_NAME
+CHILD_LABEL = _P + defaults.CHILD_LABEL_NAME
+DONE_LABEL = _P + defaults.DONE_LABEL_NAME
+FLOW_LABEL = _P + defaults.FLOW_LABEL_NAME
+SPRINT_LABEL = _P + "sprint"
+PROPOSAL_LABEL = _P + defaults.PROPOSAL_LABEL_NAME   # G1 (g1 §1 ②): a goal proposal is never Ready — github.PROPOSAL_LABEL
+                                                    # and the driver's GP6 refusal (1.4.0 merge 2: one name)
+EXCLUDED_LABELS = ("type:docs", "type:chore", SPRINT_LABEL, FLOW_LABEL, PROPOSAL_LABEL)
+"""§1.2 excluded-kind: no procedure template (docs, chore), the trackers, a goal proposal. A lone child is the other
+excluded kind (CHILD_LABEL)."""
+
+
+def entry_labels(triage_on):
+    """The labels whose open Issues come in (§1.1): guild:ready, and guild:next-sprint with features.triage."""
+    return [READY_LABEL] + ([NEXT_SPRINT_LABEL] if triage_on else [])
+
+
+def _labels(issue):
+    return {str(n).strip().lower() for n in issue.get("labels") or ()}
+
+
+def _stop(local):
+    return (local or {}).get("stop") or None
+
+
+def _quota_until(stop, now):
+    """The reset time of a quota stop that has not passed yet, else None."""
+    if stop and _quota_stop(stop):
+        reset = stop.get("reset_at")
+        if isinstance(reset, (int, float)) and not isinstance(reset, bool) and now is not None and now < reset:
+            return reset
+    return None
+
+
+def skip_reason(issue, facts):
+    """(FlowSkip value, until or None) of one candidate, or (None, None) when it may start (§1.2). The checks go from
+    what never changes by waiting (a kind) to what passes (a lock, a time)."""
+    n, labels = issue["number"], _labels(issue)
+    local = (facts.get("local") or {}).get(n)
+    stop = _stop(local)
+    answered = n in set(facts.get("answered") or ())
+    now = facts.get("now")
+    if any(lb in labels for lb in EXCLUDED_LABELS) or (CHILD_LABEL in labels and EPIC_LABEL not in labels):
+        return K.EXCLUDED_KIND.value, None
+    if EPIC_LABEL in labels and not facts.get("epics_on"):
+        return K.UNSUPPORTED_EPIC.value, None
+    if n in set(facts.get("sprint_members") or ()):
+        return K.IN_SPRINT.value, None
+    has_record = bool((local or {}).get("record"))
+    if DONE_LABEL in labels or (local or {}).get("finished") or (facts.get("closing") or {}).get(n) or (
+            not has_record and n in set(facts.get("branches") or ())):
+        return K.TAKEN.value, None
+    if (local or {}).get("mode") == codes.RunMode.ATTENDED.value:
+        return K.ATTENDED_RUN.value, None
+    until = _quota_until(stop, now)
+    if until is not None:
+        return K.RETRY_AFTER.value, until
+    epic_until = (local or {}).get("epic_waiting_until")
+    if EPIC_LABEL in labels and isinstance(epic_until, (int, float)) and now is not None and now < epic_until:
+        return K.RETRY_AFTER.value, epic_until
+    waiting = bool(stop) and stop.get("status") == codes.StepStatus.NEEDS_HUMAN.value and not _quota_stop(stop)
+    if not answered and (waiting or NEEDS_HUMAN_LABEL in labels):
+        return K.NEEDS_HUMAN.value, None
+    deps = (facts.get("deps") or {}).get(n) or ()
+    merged = set(facts.get("dep_merged") or ())
+    if any(d not in merged for d in deps):
+        return K.DEP_UNMERGED.value, None
+    if facts.get("busy"):                       # FL-9: another engine of this repository runs — any Issue
+        return K.ENGINE_BUSY.value, None
+    return None, None
+
+
+def _quota_stop(stop):
+    """A quota stop (infra-stop / quota) — the supervisor reruns it after its reset (memberrun.continue_argv)."""
+    return stop.get("reason") == codes.SPRINT_RERUN_REASON and stop.get("detail") == codes.SPRINT_RERUN_DETAIL
+
+
+def rank(issue, facts):
+    """(FlowRank value, action) of a candidate that may start (§1.3)."""
+    n, labels = issue["number"], _labels(issue)
+    local = (facts.get("local") or {}).get(n)
+    if n in set(facts.get("answered") or ()):
+        return R.ANSWERED.value, "answer"
+    if n in set(facts.get("own") or ()) and (local or {}).get("record"):
+        return R.CONTINUE.value, "continue"
+    action = "continue" if (local or {}).get("record") else "dev"
+    p = (facts.get("priorities") or {}).get(n)
+    if facts.get("triage_on") and NEXT_SPRINT_LABEL in labels and p in ("P1", "P2", "P3"):
+        return {"P1": R.TRIAGE_P1, "P2": R.TRIAGE_P2, "P3": R.TRIAGE_P3}[p].value, action
+    return R.READY.value, action
+
+
+def build(facts):
+    """{"queue", "skipped"} of the facts (see the module text). A closed candidate is left out; a number given twice
+    counts once (the first row)."""
+    seen, queue, skipped = set(), [], []
+    for issue in facts.get("issues") or ():
+        n = issue.get("number")
+        if not isinstance(n, int) or isinstance(n, bool) or n in seen:
+            continue
+        seen.add(n)
+        if str(issue.get("state") or "OPEN").upper() != "OPEN":
+            continue
+        reason, until = skip_reason(issue, facts)
+        if reason is not None:
+            skipped.append({"issue": n, "reason": reason, "until": until})
+            continue
+        r, action = rank(issue, facts)
+        queue.append({"issue": n, "rank": r, "action": action})
+    queue.sort(key=lambda q: (RANK_ORDER.index(q["rank"]), q["issue"]))
+    skipped.sort(key=lambda s: s["issue"])
+    return {"queue": queue, "skipped": skipped}
+
+
+def depends(issue):
+    """The `Depends on:` / `선행:` numbers of a candidate's body (epicgraph.depends_of, the Issue itself dropped)."""
+    return epicgraph.depends_of(issue.get("body") or "", issue=issue.get("number"))
+
+
+def counts(result):
+    """{"queue": n, "skipped": {reason: n}} — the one-line view of a build()."""
+    by = {}
+    for s in result["skipped"]:
+        by[s["reason"]] = by.get(s["reason"], 0) + 1
+    return {"queue": len(result["queue"]), "skipped": dict(sorted(by.items()))}

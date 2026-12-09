@@ -796,8 +796,13 @@ def on_fail_extra_used(s):
 
 def on_fail_allowed(pstep, s):
     """The step's on_fail max in the current round (the procedure's max + this round's leader grant), or None
-    without an on_fail."""
-    return pstep.on_fail["max"] + on_fail_extra_used(s) if pstep.on_fail else None
+    without an on_fail. 1.4.0 P7: the procedure's max is at most the repository's `limit:on-fail` override of the
+    Issue (defaults.limit_overlay; none — the procedure's)."""
+    if not pstep.on_fail:
+        return None
+    lower = defaults.limit_overlay().get("on-fail")
+    most = pstep.on_fail["max"] if lower is None else min(pstep.on_fail["max"], lower)
+    return most + on_fail_extra_used(s)
 
 
 def counter_used(state, name):

@@ -235,5 +235,19 @@ class Refusals(unittest.TestCase):
         self.assertEqual({p: os.stat(p).st_mtime_ns for p in stamp}, stamp)
 
 
+class Overrides(unittest.TestCase):
+    """1.4.0 P9: IssueDetail.overrides — state.overrides, null when the Issue started with the switch off."""
+
+    def test_field(self):
+        from gxengine import feed
+        rec = {"switch": True, "commit": "c" * 40, "manifest_blob": "ab12cd34ef56" + "0" * 28, "applied": ["ov-1", "ov-2"],
+               "skipped": [{"id": "ov-3", "reason": "unknown-target"}], "plugin_version": "1.4.0", "stale": ["ov-2"]}
+        self.assertEqual(feed._overrides(rec), {"manifest_blob": rec["manifest_blob"], "applied": ["ov-1", "ov-2"],
+                                                "stale": ["ov-2"],
+                                                "skipped": [{"id": "ov-3", "reason": "unknown-target"}]})
+        self.assertEqual(feed._overrides(dict(rec, stale=None))["stale"], [], "a record of before P9")
+        self.assertIsNone(feed._overrides(None))
+
+
 if __name__ == "__main__":
     unittest.main()

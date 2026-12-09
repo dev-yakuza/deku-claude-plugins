@@ -361,10 +361,11 @@ def folder_paths(home, repo, issue, folder):
 
 SCHEMA = "gld-feed"
 VERSION = 1
-MINOR = 1
+MINOR = 2
 """feed v1 (data/feed/v1-fields.json): `version` goes up for a breaking change only, `minor` for a field added
 (1.3.0 D-10: the promise starts with the 1.3.0 release — until then a field may change without a minor). 1.3.0 L4:
-minor 1 — IssueSummary.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm."""
+minor 1 — IssueSummary.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm. 1.4.0 merge 3
+(coordinator decision of 12-09, FL-12): minor 2 — IssueDetail.overrides (P9) and Snapshot.flows (F1-8)."""
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED = 0, 2, 4
 """The exit codes feed v1 promises (§1.1): 0 done (a file that could not be read is a `problems[]` entry), 2 bad
 arguments, 4 refused (no such repository / Issue / sprint in the records, an unsafe path)."""
@@ -677,6 +678,7 @@ class IssueView:
         d["head"] = self.r.clip(llmtasks.issue_head(d), HEAD_MAX)
         d["llm"] = self.llm_fields() if self.llm_active else None
         d["llm_story"] = ((d["llm"] or {}).get("story") or {}).get("text")
+        d["overrides"] = _overrides(st.get("overrides"))                 # 1.4.0 P9
         return d
 
     def story_key(self):
@@ -861,6 +863,18 @@ def rollback_lines(home, repo):
         if l.get("kind") == digestmod.KIND_ROLLBACK:
             out.setdefault(l.get("issue"), []).append(l)
     return out
+
+
+def _overrides(rec):
+    """1.4.0 P9: IssueOverrides of state.overrides, or None (the Issue started with features.repo-contracts off)."""
+    if not isinstance(rec, dict):
+        return None
+    blob = rec.get("manifest_blob")
+    return {"manifest_blob": blob if isinstance(blob, str) else None,
+            "applied": [str(i) for i in rec.get("applied") or ()],
+            "stale": [str(i) for i in rec.get("stale") or ()],
+            "skipped": [{"id": str(x.get("id")), "reason": str(x.get("reason"))} for x in rec.get("skipped") or ()
+                        if isinstance(x, dict)]}
 
 
 def issue_doc(home, repo, issue, environ=None, text=True, attempts="latest", now=None, plugin_root=None, stage=None):
@@ -1114,8 +1128,9 @@ class Snapshot:
         old = decode_cursor(changed_since) if changed_since is not None else None
         home_hash = _hash(os.path.realpath(self.home))
         full = changed_since is None or old is None or old.get("h") != home_hash
-        cursor = {"h": home_hash, "i": {}, "s": {}}
+        cursor = {"h": home_hash, "i": {}, "s": {}, "f": {}}
         issues, active, inbox, repo_rows, sprints, details, running_cost = [], [], [], [], [], {}, 0.0
+        flows = []
         quota = []
         llm = LlmContext.of(self.home, self.environ)
         for repo in names:
@@ -1177,13 +1192,18 @@ class Snapshot:
                     sprints.append(row)
                 if q:
                     quota.append(q)
+            for key, row, q in self._flows(r, repo, cursor, now):            # 1.4.0 F1-8
+                if full or row["running"] or (old.get("f") or {}).get(key) != cursor["f"][key]:
+                    flows.append(row)
+                if q:
+                    quota.append(q)
         removed = [] if full else [
             {"repo": k.split("#")[0], "issue": int(k.split("#")[1].split("@")[0]),
              "archived": k.split("@")[1] if "@" in k else None} for k in sorted(set(old["i"]) - set(cursor["i"]))]
         issues.sort(key=lambda s: (s["updated_at"] or "", s["repo"], s["issue"], s["archived"] or ""), reverse=True)
         engine = self._engine(r, names, since, now, running_cost, quota)
         data = {"since": since, "repos": repo_rows, "issues": issues, "active": active, "review_inbox": inbox,
-                "sprints": sprints, "engine": engine,
+                "sprints": sprints, "flows": flows, "engine": engine,
                 "delta": None if changed_since is None else {"full": full, "removed": removed}}
         kind = "snapshot" if changed_since is None else "snapshot-delta"
         return envelope(r, kind, data, now, self.plugin_root, encode_cursor(cursor)), details
@@ -1281,6 +1301,58 @@ class Snapshot:
                         if running and reset is not None and reset > now else None))
         return out
 
+    def _flows(self, r, repo, cursor, now):
+        """1.4.0 F1-8 (§6): [(key, FlowSummary, quota wait or None)] of the repository's flow.json (none: [])."""
+        fp = pathsmod.FlowPaths(self.home, repo)
+        key = repo
+        cursor["f"][key] = _hash([_stat(fp.state), _stat(fp.lock), _stat(fp.supervisor_rc)])
+        fj = r.json(fp.state)
+        if not isinstance(fj, dict):
+            return []
+        try:
+            holder = lifecycle.sprint_lock_holder(fp)
+        except (fsafe.UnsafePath, OSError):
+            holder = None
+        running = bool(holder) and holder.get("path") == fp.lock
+        run = _int(fj.get("run"))
+        items = [i for i in fj.get("items") or () if isinstance(i, dict) and i.get("run") == run]
+        counts = {k: sum(1 for i in items if i.get("outcome") == k)
+                  for k in ("done", "closed", "stopped", "failed", "blocked", "refused")}
+        q = fj.get("queue") if isinstance(fj.get("queue"), dict) else {}
+        skipped = [s for s in q.get("skipped") or () if isinstance(s, dict)]
+        counts["skipped"] = len(skipped)
+        cur, current = _int(fj.get("current")), None
+        if cur and running:
+            try:
+                st = store.load_state(pathsmod.EnginePaths(self.home, repo, cur))
+            except (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath, OSError, ValueError):
+                st = None
+            current = {"issue": cur, "step": _str(lifecycle.running_step(st or {})) if st else None}
+        lim = fj.get("limits") if isinstance(fj.get("limits"), dict) else {}
+        waits = fj.get("waits") if isinstance(fj.get("waits"), dict) else {}
+        state = _str(fj.get("state"))
+        reset = _num(fj.get("quota_reset_at"))
+        row = {"repo": repo, "tracker": _int(fj.get("tracker")), "run": run, "state": state,
+               "halt": _str(fj.get("halt")), "finish": _str(fj.get("finish")), "running": running,
+               "waiting_for": codes.FLOW_WAITING_FOR.get(state) if running else None, "current": current,
+               "counts": counts, "open_prs": _int(fj.get("open_prs")), "max_open_prs": _int(lim.get("max_open_prs")),
+               "human_waits": _int(fj.get("human_waits")), "max_human_waits": _int(lim.get("max_human_waits")),
+               "spent_usd": _num(fj.get("spent_usd")) or 0.0, "max_usd": _num(lim.get("max_usd")),
+               "segment": _int(fj.get("segment")), "until_checkpoint": _int(fj.get("until_checkpoint")),
+               "evolve_due": bool(fj.get("evolve_due")),
+               "quota_reset_at": store.now_ts(reset) if reset is not None else None,
+               "waits": {k: _num(waits.get(k)) or 0.0 for k in ("window", "quota", "base", "merge", "human", "idle")},
+               "queue": [{"issue": _int(x.get("issue")), "rank": _str(x.get("rank")), "action": _str(x.get("action"))}
+                         for x in q.get("items") or () if isinstance(x, dict)][:defaults.FLOW_QUEUE_SHOWN],
+               "skipped": [{"issue": _int(x.get("issue")), "reason": _str(x.get("reason")),
+                            "until": store.now_ts(x["until"]) if _num(x.get("until")) is not None else None}
+                           for x in skipped],
+               "queue_at": norm_ts(q.get("at"))}
+        if row["tracker"] is None:
+            return []
+        return [(key, row, {"until": store.now_ts(reset), "source": f"flow {repo}#{row['tracker']}"}
+                 if running and reset is not None and reset > now else None)]
+
     def _engine(self, r, repos_, since, now, running_cost, quota):
         digest, days = {}, {}
         first = _date(now - (USAGE_DAYS - 1) * 86400)
@@ -1323,6 +1395,27 @@ class Snapshot:
                 "heavy_run": heavy_run(self.home), "local_llm": local_llm_state(self.home, self.environ, now),
                 "switches_known": [{"name": n, "default": bool(spec["default"]), "built": bool(spec["built"])}
                                    for n, spec in featuresmod.KNOWN.items()]}
+
+
+def flow_extra(home, repo, environ=None, recent=10):
+    """1.4.0 F1-9 (§6, the dashboard's flow.html): what FlowSummary leaves out — this run's last `recent` items
+    {issue, run, action, outcome, block, stop_reason, pr, cost_usd, ended} and the checkpoint segments written
+    {segment, closed_at, counts, cost_usd, evolve_due} — from the local flow.json and flow/segments/ only."""
+    r = Reader(home, environ, True)
+    fp = pathsmod.FlowPaths(home, repo)
+    fj = r.json(fp.state) or {}
+    keys = ("issue", "run", "action", "outcome", "block", "stop_reason", "pr", "cost_usd", "ended")
+    items = [{k: i.get(k) for k in keys} for i in (fj.get("items") or ()) if isinstance(i, dict)][-recent:]
+    segs = []
+    try:
+        names = sorted(int(n[:-5]) for n in os.listdir(fp.segments) if n.endswith(".json") and n[:-5].isdigit())
+    except (FileNotFoundError, NotADirectoryError):
+        names = []
+    for k in names:
+        seg = r.json(fp.segment_file(k)) or {}
+        segs.append({"segment": k, "closed_at": norm_ts(seg.get("closed_at")), "counts": seg.get("counts") or {},
+                     "cost_usd": _num(seg.get("cost_usd")), "evolve_due": bool(seg.get("evolve_due"))})
+    return {"items": items, "checkpoints": segs}
 
 
 def heavy_run(home):

@@ -144,7 +144,7 @@ re-bills the whole prefix, and a check that costs a turn is a check that gets sk
 
 ⚠ **The engine develops these and nothing else (H3, readiness T1 P7).** `run` is the engine: an Issue whose type has no procedure template (`type:docs`, `type:chore`), an epic (`guild:children`), a child of an epic (`guild:child`), an Issue an open pull request already closes, an Issue whose engine branch `gld/<N>` is left on the remote, and an Issue with a stable-edition stage label are **never picked** as members — say so in one line each. This overrides the epic rules below until epics come to the engine; picked anyway, the engine blocks or refuses them (`unsupported-epic`, `open-closing-pr`, `remote-branch-exists`, a plan-gate stop, a refusal) and `engine.py sprint check` (Phase 6 step 4) names them.
 
-Exclude: `guild:done` · `guild:sprint` (trackers) · `guild:children` (an **epic** — only while the default branch's switch `features.epics` is off: `taken --json` below, `features.known.epics.enabled` false or `features` null — `/gld dev` refuses it, so it is never a member; Phase 5 `제외: #e (에픽 — 이 저장소는 꺼짐(features.epics), 자식을 하나씩 /gld dev)`. With the switch on an epic is a candidate: one member seat, its engine runs its children — *Epics* below) · `guild:child` (a child of an epic — never a member: its epic runs it when the switch is on; off, Phase 5 `제외: #c (에픽 #e 의 자식 — /gld dev <자식> 으로 하나씩)`) · any Issue already a member of an open sprint (`_sprint_dag.md` Section A) · **the taken Issues** (below).
+Exclude: `guild:done` · `guild:sprint` (trackers) · `guild:proposal` (1.4.0 G1: work the engine proposed that no person adopted yet — `/gld dev` and `run` refuse it; Phase 5 `제외: #p (엔진 제안 — 채택하려면 guild:proposal 라벨을 떼세요)`) · `guild:children` (an **epic** — only while the default branch's switch `features.epics` is off: `taken --json` below, `features.known.epics.enabled` false or `features` null — `/gld dev` refuses it, so it is never a member; Phase 5 `제외: #e (에픽 — 이 저장소는 꺼짐(features.epics), 자식을 하나씩 /gld dev)`. With the switch on an epic is a candidate: one member seat, its engine runs its children — *Epics* below) · `guild:child` (a child of an epic — never a member: its epic runs it when the switch is on; off, Phase 5 `제외: #c (에픽 #e 의 자식 — /gld dev <자식> 으로 하나씩)`) · any Issue already a member of an open sprint (`_sprint_dag.md` Section A) · **the taken Issues** (below).
 
 **Engine follow-ups and the triage meeting (1.2.0, `features.triage`).** With the switch on, the follow-up Issues the engine files carry one of three labels — read them from this phase's first output, no extra call except the priority below. With it off no Issue carries them and nothing here applies.
 - `guild:triage` — still waiting for the triage meeting: **not a candidate** — Phase 5 `제외: #n (트리아지 회의 대기 — 회의를 먼저: python3 -I <<SKILL_DIR>>/engine/engine.py triage --repo OWNER/REPO)`. ⚠ In this edition the meeting opens **only when a human runs that command** (paid — a few seats and the leader, about $1–3); nothing opens it on its own yet, so say the command, never "the meeting will run".
@@ -158,7 +158,7 @@ Exclude: `guild:done` · `guild:sprint` (trackers) · `guild:children` (an **epi
 ```bash
 python3 -I <<SKILL_DIR>>/engine/engine.py taken --repo OWNER/REPO --json
 ```
-`closing_prs` names every Issue an open pull request on **any** branch already closes (GitHub's closing reference or a closing keyword — a 0.98.7 `feature/#N-…` PR, a human's, a lost run's): leave it out, Phase 5 `제외: #n (열린 PR #p 가 이미 닫음 — 리뷰 후 머지하거나 닫은 뒤 다음 plan)`. `engine_branches` names every Issue whose `gld/<N>` is left on the remote: leave it out, Phase 5 `제외: #n (원격 엔진 브랜치 gld/n 남음 — /gld status n 확인)`. **Exit 4** (GitHub did not answer) → the taken Issues cannot be told: stop the plan here and report the line — never fill a sprint without this read (run would refuse those members one by one).
+`closing_prs` names every Issue an open pull request on **any** branch already closes (GitHub's closing reference or a closing keyword — a 0.98.7 `feature/#N-…` PR, a human's, a lost run's): leave it out, Phase 5 `제외: #n (열린 PR #p 가 이미 닫음 — 리뷰 후 머지하거나 닫은 뒤 다음 plan)`. `engine_branches` names every Issue whose `gld/<N>` is left on the remote: leave it out, Phase 5 `제외: #n (원격 엔진 브랜치 gld/n 남음 — /gld status n 확인)`. `flow` (1.4.0, only with `features.flow` on — absent otherwise) names the items this machine's flow has not finished: leave them out, Phase 5 `제외: #n (흐름 모드가 처리 중 — engine.py flow status)`. **Exit 4** (GitHub did not answer) → the taken Issues cannot be told: stop the plan here and report the line — never fill a sprint without this read (run would refuse those members one by one).
 
 **Epics (`guild:children` candidates) — one more call**, after the one above. ⚠ **Only when `features.epics` is on** (`taken --json`: `features.known.epics.enabled` true — 1.1.0). Off, epics and their children are excluded above, so this call and the epic rules that read it (`remaining`, `k`, the extended dependency floor, `epic ×<k>`) do not run:
 ```bash
@@ -393,6 +393,14 @@ and `PAST SLOTS: unverifiable — <the entries, verbatim>` — **keep the entrie
 they cannot be checked, not that they are gone. What the tech-lead does with these values is
 in the "Refactor slot" section, which is the only part of this file it reads.
 
+**Engine health candidates (1.4.0 H1, only when `features.health-propose` is on** — `taken --json`:
+`features.known.health-propose.enabled` true**) — when REFACTOR SLOT is `on`, after the fetch**: run
+`python3 -I <<SKILL_DIR>>/engine/engine.py health scan --repo <owner/repo> --git .` (it reads the fetched default
+line with git, never the working folder, and writes only the engine home; a commit already scanned is `cached`), then
+`python3 -I <<SKILL_DIR>>/engine/engine.py health candidates --repo <owner/repo> --github` — each its own Bash call,
+read only — and pass the second one's output verbatim as `HEALTH CANDIDATES`. Off, or either call refused (`refused:
+…`, exit 4 — say so once) → `HEALTH CANDIDATES: none`, and step 2 reads git as before.
+
 **Base CI — once, before the spawn** (0.98.7, measured #630: the base was red on one test that member #618 fixed, and six other members paused in qa on the same red): read the *Base CI* paragraph of `<<SKILL_DIR>>/commands/sprint/run.md` Phase 0 (that section only, not the whole file) and run its check — the same calls and the same result rule, each its own Bash call — and pass the result to the tech-lead as one line `BASE CI: <green(<checks…>)|red(<checks…>) (근거 …)|ci-blocked(<checks…>)|없음|unavailable>` (the names let the tech-lead tell a test check from a non-code one).
 
 **Precondition**: `docs/specs/sprint-draft/triage.md` was written in this run (Phase 1b) — if it was not, go back to
@@ -456,7 +464,7 @@ As the leader, spawn BOTH role sub-agents in one message (independent, concurren
   > <!-- guild:bodies-contract -->
   > **Issue bodies stay in tool output.** Never save bodies — or anything cut from them — to a file you name (your own artifact, written as the prompt says, is not such a file): no `>`/`>>`/`tee` on a read, no `/tmp/…`, nothing under the repo (a fixed name in a shared directory can be read or replaced by any process). Run a read command you are given **exactly as given** — add no `--jq` slice, `.[0:N]`, `head`, `cut` or filter; when the tool moves a long output to a file, that file is the tool's: Read it to the end with `offset`/`limit`. Edit your own artifact with the Edit or Write tool, never `sed -i` (macOS `sed -i` takes the next word as a backup suffix — measured: an edit that silently did nothing).
   > <!-- /guild:bodies-contract -->
-  > CANDIDATES (tech-lead): <the product-owner's entry format, for **every** candidate — those left out of the product-owner's list included, each with `slot: ineligible`>. BODIES: <same as above>. REFACTOR SLOT: <`on` | `off`>. DEFAULT BRANCH: <the repo's default branch name — the leader has already fetched `origin/<it>` — or `unavailable`>. PAST SLOTS: <the `refactor` field of every `config.sprint.history` entry that has one, or `none`>. VISUAL: <available or not per `_handoff.md` Section L.1 — `available` with `visual.packages` and `visual.tests`, or `unavailable`> (the gap check's visual half needs it; you are not reading harness.json yourself). BASE CI: <the Base CI line above>. <`_handoff.md` Section K's language line, rendered in `config.language` — the same line as the product-owner's> Write output in `config.language`.
+  > CANDIDATES (tech-lead): <the product-owner's entry format, for **every** candidate — those left out of the product-owner's list included, each with `slot: ineligible`>. BODIES: <same as above>. REFACTOR SLOT: <`on` | `off`>. HEALTH CANDIDATES: <the `health candidates` output above, or `none`>. DEFAULT BRANCH: <the repo's default branch name — the leader has already fetched `origin/<it>` — or `unavailable`>. PAST SLOTS: <the `refactor` field of every `config.sprint.history` entry that has one, or `none`>. VISUAL: <available or not per `_handoff.md` Section L.1 — `available` with `visual.packages` and `visual.tests`, or `unavailable`> (the gap check's visual half needs it; you are not reading harness.json yourself). BASE CI: <the Base CI line above>. <`_handoff.md` Section K's language line, rendered in `config.language` — the same line as the product-owner's> Write output in `config.language`.
 
 ### Refactor slot — one per sprint, reserved, never forced
 
@@ -516,6 +524,12 @@ knows it cannot be taken (Phase 2's two lists):
    candidates' change easier** — a seam, an extraction, a duplication removed — in the
    Issue shape below. **Check its safety net while you are there** (the gap check below) and
    add a **Safety net** section when it finds a gap.
+   **HEALTH CANDIDATES given (not `none`, 1.4.0 H1 `features.health-propose`)** → the engine's list **replaces
+   the scan_git Step 0 / Step 1 reads**: take its candidate files (score order; its `safety-net` rows are 2b's
+   first choices) as the hotspot list, intersect them with the files the other candidates will touch, and go on
+   as above (Read ≤ ~3, the gap check, 2b). Its goal numbers may be the draft's targets; its `excluded` files
+   (an open health Issue, an open PR, a cooling folder) are not drafted. Its `allowed` count does not bind the
+   slot — the slot rules and Phase 5's approval stay as they are.
 2b. **A safety-net-only draft** — only when step 2 found no refactor worth drafting, or drafted
    one that is not ready (readiness below `clear`) — the net's evidence does not depend on the
    refactor's (or a step-2 draft is converted for size at arbitration — see the Safety net

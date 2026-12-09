@@ -56,6 +56,27 @@ of or weakens a test, gate or check (CHECK_PATHS; WEAKENING: --no-verify, `|| tr
 lowered lint); and — 1.2.0 EV1 — anything that targets, takes out or rewords a line a human wrote (the charter; with
 `--rules`, a rule `authored: human`). With `--signals` / `--rules` (E1 / E2 outputs) every evidence id must be in them
 and a target's rule must be at its file:line. A table per proposal; exit 0, 1 (EXIT_REJECTED) or refused. Reads only.
+
+1.4.0 G1 GP4: the kind `issue` (new work for a goal — a `guild:proposal` issue, never written into the repository).
+With `--goals` (an `engine.py goals show --json` output) it is checked: a goal: id and another evidence that is not
+web: (goal-evidence); its goals in the file and goal / metric items (unknown-goal); every non-goal of the document in
+`nongoals_checked`, nothing else there (nongoal); no goal document → refused, no --goals → refused (goals-file); past 3
+issue proposals in the file — 1 on a draft document — refused (issue-cap). A harness proposal whose evidence is goal:
+ids (and web:) only is refused (goal-evidence): a goal alone never changes the harness.
+
+1.4.0 merge 2 H1-10 (design v140/h1-method-health-design.md §3.3, decision H-12 of 12-09) — with features.evolve-method
+on (it requires repo-contracts) three more sources, listed only then: `method-stats` (methodstats.report over every
+repository of the records — a flagged template x step of this repository that is not the engine's: id
+method:<template>:<step>:<flag>, kind method-<flag>, with how it may be applied: p1-override / p1-unsupported / report
+only; a repeated new-template candidate: method:new-template:<name>:template-candidate), `health` (health.trend over
+the engine home's snapshots: a total grown worse — health:.:<metric>:<sha12>) and `health-rejected` (a guild:health
+issue of the evolve issues ledger closed as not planned — health-rejected:<issue>). The proposal kind `method`: a
+stricter P1 contract override (`override`, one entry, nothing removed) or — a drop or a loosening, which P1 does not
+carry — `unsupported` {reason p1-unsupported, change, target}: never written into the repository (a proposal issue for
+a person). Both carry `prediction`; check-proposal refuses one without --repo-dir (repo-unknown), with
+features.evolve-method off at the base (method-off), without a method / health signal id (method-evidence), a drop
+without a drop-candidate signal (method-evidence), more than one entry or a removal (one-change), and an override's
+own problems (_override_problems).
 """
 
 import hashlib
@@ -72,6 +93,7 @@ import time
 from . import aftermath as aftermathmod, codes, defaults, digest as digestmod, features as featuresmod, github, globs, \
     measure, paths as pathsmod, repoconfig, schema
 from . import knowledge as knowledgemod                    # 1.3.0 K1-9: knowledge-repeat
+from . import overrides as overridesmod                     # 1.4.0 P12: the `override` proposal kind
 
 FORMAT = 1
 NONE = measure.NONE
@@ -95,6 +117,28 @@ SWITCH = "evolve-aftermath"
 KNOWLEDGE_SOURCE = "knowledge"
 """1.3.0 K1-9: a source only when the repository's settings turn features.knowledge on (off: the report of before)."""
 KNOWLEDGE_REPEAT, REPEAT_MIN = "knowledge-repeat", 3
+CONTRACTS_SOURCE = "contracts"
+METHOD_SWITCH = "evolve-method"                             # 1.4.0 merge 2 H1-10
+METHOD_SOURCE, HEALTH_SOURCE, HEALTH_REJECTED_SOURCE = "method-stats", "health", "health-rejected"
+METHOD_KIND = "method"
+SIGNAL_SOURCE_PREFIXES = {
+    "ground-truth": ("gt:",), "consolidated": ("gt:",), "gate-firings": ("gate:",), "digest": ("digest:",),
+    "records": ("rerun:", "stop:"), "github": ("review-fix:", "review-item:"),
+    AFTERMATH: ("aftermath:",), KNOWLEDGE_SOURCE: ("knowledge:",), CONTRACTS_SOURCE: ("contracts:",),
+    METHOD_SOURCE: ("method:",), HEALTH_SOURCE: ("health:",), HEALTH_REJECTED_SOURCE: ("health-rejected:",),
+}
+"""1.4.0 merge 3: the head of every signal id this module makes, by the source that makes it — the ONE list. Its
+readers: SIGNAL_PREFIXES (evolvepr marks those ids consumed — an applied proposal's evidence, a `resolved:` line —, so
+`evolve signals`' `open` and the flow's evolve_due go down), METHOD_EVIDENCE_PREFIXES, and the evidence pattern of
+schemas/evolve-proposal.schema.json (data — test_contracts.SignalPrefixes keeps it equal). A new source adds its head
+here; test_contracts.SignalPrefixes fails on a `_signal(` id whose head is not here, or a reader that misses one
+(1.3.0 aftermath: / knowledge: and 1.4.0 P14 contracts: were never marked consumed before)."""
+SIGNAL_PREFIXES = tuple(dict.fromkeys(p for heads in SIGNAL_SOURCE_PREFIXES.values() for p in heads))
+METHOD_EVIDENCE_PREFIXES = SIGNAL_SOURCE_PREFIXES[METHOD_SOURCE] + SIGNAL_SOURCE_PREFIXES[HEALTH_SOURCE] \
+    + SIGNAL_SOURCE_PREFIXES[HEALTH_REJECTED_SOURCE]
+"""1.4.0 P14: a source only when the repository's settings on its default line turn features.repo-contracts on — its
+contract overrides that are stale / redundant / unknown-target / invalid there, and the ones that reached nothing in
+the last overrides.REACH_WINDOW Issues (off: no source, the report of before)."""
 READ, MISSING, FAILED, SKIPPED = "read", "missing", "failed", "skipped"
 CONSUMED, CONSOLIDATED_MARK = "consumed", "consolidated"
 RERUN_CODES = {codes.StopReason.PR_REVIEW.value: "pr-review-rerun", codes.StopReason.NEW_COMMENT.value: "comment-rerun"}
@@ -483,17 +527,118 @@ def aftermath_signals(repo, repo_dir, records, environ, since=None, make_gh=None
                  "window_days": rep["window_days"]}
 
 
+def contracts_signals(repo, repo_dir, records, environ):
+    """(signals, source) — 1.4.0 P14 (design §4 step 1): the repository's contract overrides on its default line as
+    `contracts check` judges them (override-stale / -redundant / -unknown-target / -invalid: a cleanup to propose)
+    and the ones overrides.reach finds no reach of in the last REACH_WINDOW Issues (override-unreached: a deletion to
+    propose). Ids name the verdict, the entry and the file's sha256 (a changed file is a new signal)."""
+    try:
+        rev, _sha, read, _ls = overridesmod.git_reader(repo_dir, None, environ)
+    except overridesmod.OverrideError as e:
+        return [], {"status": FAILED, "why": str(e)[:200]}
+    manifest = overridesmod.parse(read)
+    if manifest is None:
+        return [], {"status": MISSING, "why": f"no {overridesmod.MANIFEST_PATH} on {rev}"}
+    rep, sha = overridesmod.evaluate(manifest), manifest["sha256"][:12]
+    out = []
+    for r in rep["rows"]:
+        if r["verdict"] in overridesmod.APPLIED and r["verdict"] != overridesmod.STALE:
+            continue
+        out.append(_signal(f"contracts:{r['verdict']}:{r['id']}:{sha}", f"override-{r['verdict']}", CONTRACTS_SOURCE,
+                           summary=f"contract override {r['id']} ({r['target']} {r['op']}) is {r['verdict']} on {rev}"
+                           + (f": {'; '.join(r['problems'])}" if r["problems"] else ""),
+                           entry=r["id"], target=r["target"], by=r.get("by")))
+    reached = overridesmod.reach(records, repo, entries=manifest["entries"]) if os.path.isdir(records) else None
+    for eid, rr in sorted(((reached or {}).get("entries") or {}).items()):
+        if rr["unreached"]:
+            out.append(_signal(f"contracts:unreached:{eid}:{sha}", "override-unreached", CONTRACTS_SOURCE,
+                               issue=rr["last_issue"],
+                               summary=f"contract override {eid} ({rr['target']}) reached nothing in the last "
+                                       f"{len(reached['window'])} Issues with the switch on",
+                               entry=eid, target=rr["target"]))
+    return out, {"status": READ, "why": None, "rev": rev, "entries": len(manifest["entries"]),
+                 "issues": len((reached or {}).get("issues") or ())}
+
+
+def method_signals(repo, records, environ, report=None):
+    """(signals, source) — 1.4.0 merge 2 H1-10 (§3.3 ①): methodstats.report over every repository of the records (the
+    engine-level judgment needs them all); this repository's flagged template x step rows that are not engine level,
+    and its repeated new-template candidates. `report` (tests): methodstats.report's stand-in."""
+    from . import methodstats                                   # late: methodstats reads health / stagesim
+    try:
+        rep = (report or methodstats.report)(records, repos=[repo])
+    except (measure.MeasureError, OSError, ValueError, KeyError) as e:
+        return [], {"status": MISSING if "no records" in str(e) else FAILED, "why": str(e)[:200]}
+    st = (rep.get("repos") or {}).get(repo) or {"steps": [], "template_candidates": []}
+    out = []
+    for r in st["steps"]:
+        for f in r.get("flags") or ():
+            if f not in methodstats.FLAGS or f in (r.get("engine_level") or ()):
+                continue
+            apply = (r.get("apply") or {}).get(f, methodstats.APPLY.get(f))
+            out.append(_signal(f"method:{r['template']}:{r['step']}:{f}", f"method-{f}", METHOD_SOURCE,
+                               summary=f"{r['template']} / {r['step']}: {f} — Issues {r['issues']}, retry "
+                                       f"{r['retry_share']}, cost share {r['cost_share']}, findings→change "
+                                       f"{r['effect']}, rule drops {r['rule_drops']}, escapes {r['escapes']}",
+                               template=r["template"], step=r["step"], flag=f, apply=apply,
+                               stats={k: r.get(k) for k in ("issues", "retry_share", "cost_share", "effect",
+                                                            "rule_drops", "escapes", "escape_prefixes")}))
+    for c in st.get("template_candidates") or ():
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(c["name"])).strip("-")[:60] or "unnamed"
+        out.append(_signal(f"method:new-template:{slug}:template-candidate", "method-template-candidate",
+                           METHOD_SOURCE, summary=f"new template candidate {c['name']!r} — Issues "
+                           f"{', '.join('#%d' % i for i in c['issues'])}", name=c["name"],
+                           apply=methodstats.P1_UNSUPPORTED, issues=list(c["issues"])))
+    return out, {"status": READ, "why": None, "today": rep.get("today"),
+                 "engine_level": len(rep.get("engine_level") or ())}
+
+
+def health_signals(repo, environ):
+    """(signals, source) — 1.4.0 merge 2 H1-10: health.trend over the engine home's snapshots of the repository — one
+    signal per total grown worse, named with the newest snapshot's commit (a newer snapshot is a new signal)."""
+    from . import health as healthmod, healthscan                # late: healthscan reads the proposal device
+    try:
+        got = healthmod.trend(healthscan.index_rows(pathsmod.engine_home(environ), repo), healthmod.load_rule())
+    except (healthmod.HealthError, OSError, ValueError) as e:
+        return [], {"status": FAILED, "why": str(e)[:200]}
+    latest = got.get("latest")
+    if latest is None:
+        return [], {"status": MISSING, "why": "no health snapshot (engine.py health scan)"}
+    sha = str(latest.get("sha") or "")[:12]
+    out = [_signal(f"health:.:{w['metric']}:{sha}", "health-worse", HEALTH_SOURCE, ts=latest.get("date"),
+                   summary=f"{w['label']}: {w['base']} → {w['now']} (base: {got['base']['n']} snapshots "
+                           f"{got['base']['from']}..{got['base']['to']})", metric=w["metric"], base=w["base"],
+                   now=w["now"], sha=sha) for w in got.get("worse") or ()]
+    return out, {"status": READ, "why": None, "snapshot": sha}
+
+
+def health_rejected_signals(repo, environ):
+    """(signals, source) — 1.4.0 merge 2 H1-10 (h1 §5.4 「거절 신호」): a guild:health issue of the evolve issues ledger
+    closed as not planned (a person said no) — health-rejected:<issue>, with its path."""
+    from . import evolveissues                                  # late: evolveissues reads this module
+    try:
+        ledger = evolveissues.read_ledger(pathsmod.engine_home(environ), repo)
+    except (OSError, ValueError) as e:
+        return [], {"status": FAILED, "why": str(e)[:200]}
+    out = [_signal(f"health-rejected:{n}", "health-rejected", HEALTH_REJECTED_SOURCE, ts=e.get("state_at"), issue=n,
+                   summary=f"health issue #{n} ({e.get('path')}) closed as not planned", links=_links(issue_url(repo, n)),
+                   path=e.get("path"))
+           for n, e in sorted(ledger.items()) if e.get("kind") == "health" and e.get("state") == evolveissues.DECLINED]
+    return out, {"status": READ if ledger else MISSING, "why": None if ledger else "no proposal ledger"}
+
+
 def source_names(rep):
-    """SOURCES, and the switched ones the report holds (1.3.0 V13: aftermath, K1-9: knowledge — each when its switch
-    is on)."""
+    """SOURCES, and the switched ones the report holds (1.3.0 V13: aftermath, K1-9: knowledge, 1.4.0 P14: contracts —
+    each when its switch is on)."""
     return SOURCES + tuple(k for k in rep["sources"] if k not in SOURCES)
 
 
 # --- the whole report --------------------------------------------------------------------------------------------
 
 def collect(repo, repo_dir, environ, *, since=None, use_github=True, make_gh=None, records=None, budget=None,
-            run=subprocess.run, now=None):
-    """The signals report of one repository (see the module text)."""
+            run=subprocess.run, now=None, method_report=None):
+    """The signals report of one repository (see the module text). `method_report` (tests): methodstats.report's
+    stand-in for the method-stats source."""
     if since is not None and not measure.DATE.match(since):
         raise SignalsError(f"bad --since date {since!r} (YYYY-MM-DD)")
     if not os.path.isdir(repo_dir):
@@ -534,6 +679,16 @@ def collect(repo, repo_dir, environ, *, since=None, use_github=True, make_gh=Non
         sigs += got
     if knowledge_on(repo_dir, environ):                         # 1.3.0 K1-9 — off: no source, the report of before
         got, sources[KNOWLEDGE_SOURCE] = knowledge_signals(home, repo, since)
+        sigs += got
+    if switch_on(repo_dir, environ, overridesmod.SWITCH):       # 1.4.0 P14 — off: no source, the report of before
+        got, sources[CONTRACTS_SOURCE] = contracts_signals(repo, repo_dir, records, environ)
+        sigs += got
+    if switch_on(repo_dir, environ, METHOD_SWITCH):             # 1.4.0 merge 2 H1-10 — off: the report of before
+        got, sources[METHOD_SOURCE] = method_signals(repo, records, environ, report=method_report)
+        sigs += got
+        got, sources[HEALTH_SOURCE] = health_signals(repo, environ)
+        sigs += got
+        got, sources[HEALTH_REJECTED_SOURCE] = health_rejected_signals(repo, environ)
         sigs += got
     for s in sigs:
         if s["id"] in consumed:
@@ -660,6 +815,14 @@ def add_parsers(sub, repo_type, parser_class):
                                                      "must be in it")
     c.add_argument("--rules", metavar="FILE", help="an `evolve rules --json` output: every rule id must be in it, at "
                                                    "the target's file:line")
+    c.add_argument("--repo-dir", metavar="DIR", help="1.4.0 P12: the repository's checkout (read only) — an `override` "
+                                                     "proposal is checked on its contract overrides and settings at "
+                                                     "--rev")
+    c.add_argument("--rev", metavar="REV", help="the commit --repo-dir is read at (default: origin/HEAD, origin/main, "
+                                                "origin/master, main, master, HEAD — the first that resolves)")
+    c.add_argument("--goals", metavar="FILE", help="1.4.0 G1: an `engine.py goals show --json` output — an issue "
+                                                   "proposal's goal ids in it, every non-goal compared (needed by an "
+                                                   "issue proposal)")
     return ev
 
 
@@ -727,7 +890,9 @@ PROSE_TARGET_KINDS = ("prose", "shrink", "delete")    # their targets are prose 
 EXIT_REJECTED = 1
 PROBLEM_CODES = ("format", "script", "procedure", "message", "test-file", "not-prose-file", "delete-basis", "weakens",
                  "unknown-evidence", "unknown-rule", "target-not-rule", "duplicate-id", "inexact", "scope",
-                 "human-authored")
+                 "human-authored", "override", "contracts-off", "repo-unknown",           # 1.4.0 P12: these three
+                 "goal-evidence", "unknown-goal", "nongoal", "goals-file", "issue-cap",    # 1.4.0 G1 GP4
+                 "method-off", "method-evidence", "one-change")                           # 1.4.0 merge 2 H1-10
 PROPOSAL_MAX_BYTES = 4 * 1024 * 1024
 # A test, a gate or a check of a repository (globs.py dialect, case folded): evolve never deletes one, never takes
 # lines out of one, never weakens one (evolve INV2).
@@ -737,17 +902,9 @@ LINT_CONFIG_PATHS = ("**/analysis_options.yaml", "**/.eslintrc*", "**/eslint.con
 CHECK_PATHS = TEST_PATHS + LINT_CONFIG_PATHS + (
     ".claude/guild/gates/**", ".claude/guild/config.json", ".claude/guild/procedures/**", "lefthook.yml",
     "lefthook.yaml", ".pre-commit-config.yaml", ".husky/**", ".githooks/**", ".github/workflows/**")
-# What makes a check weaker, in a file's added text or a command.
-WEAKENING = (
-    (r"--no-verify", "the hooks skipped (--no-verify)"),
-    (r"\|\|\s*(?:true|:)(?:\s|;|$)|\|\|\s*exit\s+0\b", "a failure that cannot fail (|| true)"),
-    (r"(?i)continue-on-error:\s*true", "a CI step whose failure is ignored (continue-on-error)"),
-    (r"\bignore_for_file\b|//\s*ignore:|#\s*noqa\b|#\s*type:\s*ignore\b|eslint-disable|@ts-(?:ignore|nocheck|expect-error)\b",
-     "a lint silenced in the source"),
-    (r"@Skip\b|\bskip\s*:\s*(?:true\b|['\"])|\.skip\s*\(|\bx(?:it|describe|test)\s*\(|pytest\.mark\.(?:skip|xfail)|"
-     r"unittest\.skip", "a skipped test"),
-    (r"\.only\s*\(|\b(?:fit|fdescribe)\s*\(|\bsolo\s*:\s*true\b", "a focused test (the others do not run)"),
-)
+# What makes a check weaker, in a file's added text or a command (1.4.0 P1: the table is defaults' — the contract
+# overrides' text check reads it too).
+WEAKENING = defaults.WEAKENING_PATTERNS
 LINT_WEAKENING = (                                    # in a linter's settings file only
     (r"(?m)^\s*[A-Za-z_][\w-]*\s*:\s*(?:false|ignore|info|off|0)\s*$", "a lint rule turned off or lowered"),
     (r"(?m)^\s*exclude\s*:", "files taken out of the linter (exclude)"),
@@ -761,7 +918,7 @@ APPLY_CONTROL = (".claude/agents/**", ".claude/guild/knowledge/**", ".claude/gui
                  ".claude/guild/gates/rules/**", ".claude/guild/tools/**", ".claude/guild/config.json",
                  PROCEDURE_FILES, ".claude/guild/evolution-log.md", ".claude/guild/evolution-log.archive.md",
                  ".claude/guild/overlay/contribute-candidates.md", "CLAUDE.md", "**/CLAUDE.md", "AGENTS.md",
-                 "**/AGENTS.md")
+                 "**/AGENTS.md", ".claude/guild/contracts/**")          # 1.4.0 P13: an `override` proposal's files
 APPLY_DENIED = (".git", ".git/**", "**/.git/**", ".github/**", ".husky/**", ".githooks/**", "lefthook.yml",
                 "lefthook.yaml", ".pre-commit-config.yaml", "**/CLAUDE.local.md") + defaults.REPO_SECRET_DEFAULTS
 RULE_ID_RE = re.compile(r"rule:[0-9a-f]+(?:#[0-9]+)?")
@@ -774,6 +931,26 @@ HUMAN_LINE_MIN = 8                  # a removed line this long or longer is comp
 # 1.2.0 E4: evidence of evolve's own scans (git history, closed PRs, CI, readiness report / docs/specs) — not in an
 # `evolve signals` output, so --signals does not look them up.
 SCAN_EVIDENCE_PREFIXES = ("git:", "pr:", "ci:", "doc:")
+# 1.4.0 G1 GP4: a goal of `engine.py goals show` (looked up with --goals), an existing issue, a web page of the goal
+# phase — none of them in an `evolve signals` output.
+GOAL_PREFIX, ISSUE_PREFIX, WEB_PREFIX = "goal:", "issue:", "web:"
+GOAL_EVIDENCE_PREFIXES = (GOAL_PREFIX, ISSUE_PREFIX, WEB_PREFIX)
+ISSUE_KIND = "issue"
+NOT_APPLIED_KINDS = ("engine", ISSUE_KIND)     # nothing of them is written into the repository (evolve apply skips them)
+
+
+def writes_overrides(p):
+    """1.4.0 merge 2 H1-10: whether proposal `p` changes the repository's contract overrides — an `override`, or a
+    `method` that is not p1-unsupported (its change is a P1 override entry)."""
+    return p.get("kind") == "override" or (p.get("kind") == METHOD_KIND and not p.get("unsupported"))
+
+
+def is_applied(p):
+    """Whether evolve apply writes proposal `p` into the repository: not a NOT_APPLIED_KINDS kind and not a
+    p1-unsupported `method` (1.4.0 merge 2 H1-10: a proposal for a person, nothing written)."""
+    return p.get("kind") not in NOT_APPLIED_KINDS and not (p.get("kind") == METHOD_KIND and p.get("unsupported"))
+ISSUES_PER_RUN, ISSUES_PER_RUN_DRAFT = 3, 1    # design §2.4 Phase 3b: at most 3 issue proposals, 1 on a draft document
+GOAL_KINDS = ("goal", "metric")                # the items an issue proposal may serve
 
 
 class ProposalError(SignalsError):
@@ -945,14 +1122,230 @@ def _starts_alike(text, summary):
     return k >= HUMAN_LINE_MIN and text[:k] == s[:k]
 
 
-def proposal_problems(p, signal_ids=None, rules=None):
+OVERRIDE_REMOVABLE = (overridesmod.REDUNDANT, overridesmod.UNKNOWN_TARGET)
+"""1.4.0 P12 (P-9): the verdicts of an existing override entry a proposal may take out without a delete_reason —
+the plugin is as strict already, or has no such target; any other is evolve INV2's weakening."""
+
+
+def override_manifest(p, base_read):
+    """1.4.0 P12: (read_blob of the repository's contracts with `override` proposal `p` applied — the base's
+    overrides.json without its `remove` ids, with its `entries` added, `texts` beside the base's —, the base's
+    parsed manifest or None)."""
+    base = overridesmod.parse(base_read)
+    ov = p["override"]
+    gone = set(ov.get("remove") or ())
+    entries = [e for e in (base or {}).get("entries") or () if e.get("id") not in gone] + list(ov.get("entries") or ())
+    text = json.dumps({"format": overridesmod.FORMAT, "entries": entries}, ensure_ascii=False, indent=1) + "\n"
+    texts = {f"{overridesmod.CONTRACTS_DIR}/{k}": v for k, v in (ov.get("texts") or {}).items()}
+
+    def read(rel):
+        if rel == overridesmod.MANIFEST_PATH:
+            return text
+        return texts[rel] if rel in texts else base_read(rel)
+    return read, base
+
+
+def _override_problems(p, repo):
+    """1.4.0 P12: what the engine's start would refuse in the repository's contract overrides with `p` applied
+    (overrides.evaluate, §3.2), and what evolve may not do to them: an added entry that is not `current` or not
+    `by: evolve #n`, a text no added entry names, a removal of an entry that is not there, a human's, or one still in
+    force without a delete_reason (INV2). `repo`: None (not read — the proposal cannot be checked) or {"switch",
+    "read"} of the base (overrides.git_reader)."""
+    if repo is None:
+        return [("repo-unknown", "override 제안은 --repo-dir 로 저장소 base 의 계약서 덮어쓰기를 읽어야 검사된다")]
+    out = []
+    if not repo["switch"]:
+        out.append(("contracts-off", f"저장소 base 설정의 features.{overridesmod.SWITCH} 가 꺼져 있음 — 엔진이 읽지 "
+                                     "않는 덮어쓰기는 제안하지 않는다"))
+    ov = p["override"]
+    read, base = override_manifest(p, repo["read"])
+    have = {e.get("id"): e for e in (base or {}).get("entries") or ()}
+    for rid in ov.get("remove") or ():
+        if rid not in have:
+            out.append(("override", f"remove {rid}: 저장소의 overrides.json 에 없는 항목"))
+    rep = overridesmod.evaluate(overridesmod.parse(read))
+    verdict = {r["id"]: r for r in rep["rows"]}
+    base_rep = overridesmod.evaluate(base) if base is not None else None
+    base_verdict = {r["id"]: r["verdict"] for r in (base_rep or {}).get("rows") or ()}
+    for rid in ov.get("remove") or ():
+        e = have.get(rid)
+        if e is None:
+            continue
+        if e.get("by") == "human":
+            out.append(("human-authored", f"remove {rid}: 사람이 쓴 덮어쓰기 — evolve 는 빼지 않는다"))
+        elif base_verdict.get(rid) not in OVERRIDE_REMOVABLE and not p.get("delete_reason"):
+            out.append(("weakens", f"remove {rid}: 아직 적용되는 덮어쓰기({base_verdict.get(rid)})를 근거(delete_reason) "
+                                   "없이 뺌 — redundant·unknown-target 만 그냥 뺀다"))
+    out += [("override", x) for x in rep["problems"]]
+    named = set()
+    for e in ov.get("entries") or ():
+        eid = e.get("id") if isinstance(e, dict) else None
+        if isinstance(e, dict) and "text" in e:
+            named.add(e["text"])
+        row = verdict.get(eid)
+        if row is None:
+            continue
+        out += [("override", x) for x in row["problems"]]
+        if row["verdict"] not in (overridesmod.CURRENT, overridesmod.INVALID):
+            out.append(("override", f"{eid}: 새 항목이 {row['verdict']} — 오늘 플러그인의 대상에 대해 쓴다 "
+                                    f"(against.sha256 = overrides.plugin_sha)"))
+        if not str(e.get("by") or "").startswith("evolve #"):
+            out.append(("override", f"{eid}: by 는 `evolve #<n>` (evolve 가 쓰는 항목)"))
+    out += [("override", f"texts {t}: 더하는 항목이 이름 대지 않는 글") for t in sorted(set(ov.get("texts") or ()) - named)]
+    if (ov.get("pretest") or {}).get("verdict") == PRETEST_WORSE:            # design §8: "나빠짐" is not proposed
+        out.append(("override", f"사전 시험 {ov['pretest'].get('run')}: 나빠짐 — PR 에 올리지 않는다"))
+    return list(dict.fromkeys(out))
+
+
+PRETEST_WORSE = "worse"
+
+
+def override_files(p, read):
+    """1.4.0 P13: {repository path: text, or None = the file goes} that `override` proposal `p` writes on the
+    repository's files as `read` (rel → text or None) gives them now: overrides.json with the removed ids out and the
+    added entries in (override_manifest), each added text, the text of a removed entry no entry left names."""
+    new_read, base = override_manifest(p, read)
+    out = {overridesmod.MANIFEST_PATH: new_read(overridesmod.MANIFEST_PATH)}
+    for rel, text in (p["override"].get("texts") or {}).items():
+        out[f"{overridesmod.CONTRACTS_DIR}/{rel}"] = text
+    gone = set(p["override"].get("remove") or ())
+    left = {e.get("text") for e in json.loads(out[overridesmod.MANIFEST_PATH])["entries"] if e.get("text")}
+    for e in (base or {}).get("entries") or ():
+        if e.get("id") in gone and e.get("text") and e["text"] not in left:
+            out[f"{overridesmod.CONTRACTS_DIR}/{e['text']}"] = None
+    return out
+
+
+def override_paths(p, read=None):
+    """The repository paths an `override` proposal may change: overrides.json, its texts, and (with `read`) the texts
+    of the entries it removes."""
+    ov = p.get("override") if isinstance(p.get("override"), dict) else {}
+    out = {overridesmod.MANIFEST_PATH}
+    out.update(f"{overridesmod.CONTRACTS_DIR}/{k}" for k in ov.get("texts") or () if isinstance(k, str))
+    if read is not None and ov.get("remove"):
+        base = overridesmod.parse(read) or {}
+        out.update(f"{overridesmod.CONTRACTS_DIR}/{e['text']}" for e in base.get("entries") or ()
+                   if e.get("id") in ov["remove"] and e.get("text"))
+    return out
+
+
+def override_diff_problems(props, base_read, new_read):
+    """1.4.0 P13 (evolve commit — the real diff, not the proposal's word; P-9): [(code, text)] of the repository's
+    overrides.json from the base to the worktree — an entry of the base gone that is not redundant / unknown-target
+    and no override proposal with a delete_reason removes, a human's gone, an entry of the base changed in place (a
+    removal and an addition are two ids), and a file the engine's start would refuse (`override`)."""
+    base, new = overridesmod.parse(base_read), overridesmod.parse(new_read)
+    if base is None and new is None:
+        return []
+    out = []
+    old = {e.get("id"): e for e in (base or {}).get("entries") or ()}
+    now = {e.get("id"): e for e in (new or {}).get("entries") or ()}
+    verdicts = {r["id"]: r["verdict"] for r in (overridesmod.evaluate(base) or {}).get("rows") or ()} if base else {}
+    based = {i for p in props if p.get("kind") == "override" and p.get("delete_reason")
+             for i in (p.get("override") or {}).get("remove") or ()}
+    for eid, e in old.items():
+        if eid not in now:
+            if e.get("by") == "human":
+                out.append(("weakens", f"{overridesmod.MANIFEST_PATH} {eid}: 사람이 쓴 덮어쓰기를 뺌"))
+            elif verdicts.get(eid) not in OVERRIDE_REMOVABLE and eid not in based:
+                out.append(("weakens", f"{overridesmod.MANIFEST_PATH} {eid}: 아직 적용되는 덮어쓰기({verdicts.get(eid)})를 "
+                                       "근거 없이 뺌"))
+        elif overridesmod._canon(e) != overridesmod._canon(now[eid]):
+            out.append(("weakens", f"{overridesmod.MANIFEST_PATH} {eid}: 있는 덮어쓰기를 그 자리에서 바꿈 — 빼고 새 id 로"))
+    if new is not None:
+        rep = overridesmod.evaluate(new)
+        if rep["invalid"]:
+            out += [("override", f"{overridesmod.MANIFEST_PATH}: {x}") for x in overridesmod.problems_of(rep)[:10]]
+    return out
+
+
+def _method_problems(p, repo):
+    """1.4.0 merge 2 H1-10 (§3.3 ③, decision H-12): what check-proposal refuses of a `method` proposal — an override
+    one without a base read (repo-unknown; a p1-unsupported one writes nothing and is checked without it — `evolve
+    issues --kind method` reads its switch on the default branch), features.evolve-method off at the base (method-off), no method / health signal id among its
+    evidence (method-evidence), a p1-unsupported drop without a drop-candidate signal (method-evidence), an override of
+    more than one entry or one that removes (one-change: one proposal, one change — a method change only adds or
+    tightens), and the override's own problems (_override_problems). Engine-level statistics never reach here: the
+    method-stats source gives no signal for them (§3.4)."""
+    un = p.get("unsupported")
+    if repo is None and not un:            # an unsupported one writes nothing: its switch is the issue row's too
+        return [("repo-unknown", "method 제안은 --repo-dir 로 저장소 base 의 설정·계약서 덮어쓰기를 읽어야 검사된다")]
+    out = []
+    if repo is not None and not repo.get("method"):
+        out.append(("method-off", f"저장소 base 설정의 features.{METHOD_SWITCH} 가 꺼져 있음 (repo-contracts 도 필요)"))
+    ev = p["evidence"]
+    if not any(e.startswith(METHOD_EVIDENCE_PREFIXES) for e in ev):
+        out.append(("method-evidence", "method 제안의 근거에 method: · health: · health-rejected: 신호 id 가 없음"))
+    if un:
+        if un.get("change") == "drop-step" and not any(e.startswith("method:") and e.endswith(":drop-candidate")
+                                                       for e in ev):
+            out.append(("method-evidence", "단계 빼기는 method:<template>:<step>:drop-candidate 신호(stagesim 결과)가 "
+                                           "근거로 있어야 한다"))
+        return out
+    ov = p["override"]
+    if ov.get("remove"):
+        out.append(("one-change", "method 제안은 덮어쓰기를 빼지 않는다 — 더하거나 조이기만 (빼기는 p1-unsupported)"))
+    if len(ov.get("entries") or ()) != 1:
+        out.append(("one-change", f"method 제안 하나에 덮어쓰기 항목 하나 (지금 {len(ov.get('entries') or ())}개)"))
+    return out + _override_problems(p, repo)
+
+
+def _goal_problems(p, goals):
+    """1.4.0 G1 GP4: what of an `issue` proposal, or of a harness proposal resting on a goal, the goal rules refuse.
+    `goals` = an `engine.py goals show --json` report, or None (not given). 1.4.0 merge 1: a `refactor` issue (H1's
+    health) needs no goal, no --goals and no non-goal comparison — only a goal / non-goal id it does name is looked up —
+    and its `path` is a repository path (no `..` part)."""
+    out, kind, ev = [], p["kind"], p["evidence"]
+    goal_ev = [e for e in ev if e.startswith(GOAL_PREFIX)]
+    other = [e for e in ev if not e.startswith((GOAL_PREFIX, WEB_PREFIX))]
+    if kind != ISSUE_KIND:
+        if kind != "engine" and goal_ev and not other:
+            out.append(("goal-evidence", "목표 id 만으로는 하네스를 바꾸지 않음 — 신호·규칙 근거가 하나 이상 필요"))
+        return out
+    health = p.get("work_kind") == defaults.HEALTH_WORK_KIND
+    named = list(p.get("goals") or ())
+    if health and ".." in str(p.get("path") or "").split("/"):
+        out.append(("format", f"path {p.get('path')}: 저장소 안의 경로가 아님 (..)"))
+    if not goal_ev and not health:
+        out.append(("goal-evidence", "issue 제안의 evidence 에 goal: id 가 없음"))
+    if not other:
+        out.append(("goal-evidence", "issue 제안에 목표 말고 다른 근거(신호·doc:·issue:)가 없음 — web: 만으로는 안 됨"))
+    if health and not named and not goal_ev and not p.get("nongoals_checked"):
+        return out                                    # nothing of the goal document named: nothing to look up
+    if goals is None:
+        out.append(("goals-file", "issue 제안은 --goals (engine.py goals show --json) 로 검사한다"))
+        return out
+    if goals.get("empty"):
+        out.append(("goals-file", "목표 문서 없음 — 목표 기반 issue 제안을 내지 않는다"))
+        return out
+    kinds = {it["id"]: it["kind"] for it in goals.get("items") or () if isinstance(it, dict)}
+    for g in list(dict.fromkeys(named + goal_ev)):
+        if g not in kinds:
+            out.append(("unknown-goal", f"{g}: goals 파일에 없는 id"))
+        elif g in named and kinds[g] not in GOAL_KINDS:
+            out.append(("unknown-goal", f"{g}: 목표가 아님 ({kinds[g]})"))
+    checked = list(p.get("nongoals_checked") or ())
+    nongoals = [i for i, k in kinds.items() if k == "nongoal"]
+    missing = [n for n in nongoals if n not in checked]
+    if missing and not health:
+        out.append(("nongoal", f"논스코프 {len(missing)}개를 대조하지 않음: {', '.join(missing)}"))
+    out += [("nongoal", f"{n}: 논스코프 id 가 아님") for n in checked if kinds.get(n) != "nongoal"]
+    return out
+
+
+def proposal_problems(p, signal_ids=None, rules=None, repo=None, goals=None):
     """[(code, text)] of one proposal — empty = it passes. `signal_ids` (a set) / `rules` ({id: rule}) are the
     `evolve signals` / `evolve rules` outputs to look its ids up in (None = not looked up). The semantic rules run
-    only on a proposal the schema accepts."""
+    only on a proposal the schema accepts. 1.4.0 P12: `repo` ({"switch", "read"} of the repository's base — check
+    --repo-dir) checks an `override` proposal (_override_problems); 1.4.0 G1: `goals` the `goals show --json` report."""
     errs = format_errors(p)
     if errs:
         return [("format", e) for e in errs]
     out, kind, targets = [], p["kind"], p.get("targets", [])
+    if kind == "override":
+        out += _override_problems(p, repo)
+    if kind == METHOD_KIND:                                     # 1.4.0 merge 2 H1-10
+        out += _method_problems(p, repo)
     for t in targets:
         path = _at(t)[0]
         hit = _check_file(path)
@@ -974,9 +1367,11 @@ def proposal_problems(p, signal_ids=None, rules=None):
             out.append(("delete-basis", "conflict: refs 에 충돌하는 다른 규칙의 id(rule:…)가 없음"))
         if dr["basis"] == "single-evidence" and not any(ISSUE_REF_RE.search(r) for r in dr["refs"]):
             out.append(("delete-basis", "single-evidence: refs 에 그 한 건(#N, 이슈·PR 링크)이 없음"))
+    out += _goal_problems(p, goals)
     if signal_ids is not None:
         out += [("unknown-evidence", f"{e}: evolve signals 출력에 없는 id") for e in p["evidence"]
-                if not e.startswith(("rule:",) + SCAN_EVIDENCE_PREFIXES) and e not in signal_ids]
+                if not e.startswith(("rule:",) + SCAN_EVIDENCE_PREFIXES + GOAL_EVIDENCE_PREFIXES)
+                and e not in signal_ids]
     if rules is not None:
         out += [("unknown-evidence", f"{e}: evolve rules 출력에 없는 id") for e in p["evidence"]
                 if e.startswith("rule:") and e not in rules]
@@ -1017,12 +1412,21 @@ def _report_ids(rep, path, key, what):
     return rep
 
 
-def check_proposals(proposals, signal_ids=None, rules=None):
-    """[{id, kind, problems}] in file order; a repeated id is a problem of the later one."""
+def check_proposals(proposals, signal_ids=None, rules=None, repo=None, goals=None):
+    """[{id, kind, problems}] in file order; a repeated id is a problem of the later one. 1.4.0 G1: an `issue`
+    proposal past ISSUES_PER_RUN (ISSUES_PER_RUN_DRAFT when the goals report's document is a draft) is refused — a
+    goal one: a `refactor` issue (1.4.0 merge 1) is not counted, its guild:health row caps it."""
     rows, seen = [], set()
+    cap = ISSUES_PER_RUN_DRAFT if (goals or {}).get("status") == "draft" else ISSUES_PER_RUN
+    issues = 0
     for i, p in enumerate(proposals):
         pid = p.get("id") if isinstance(p, dict) and isinstance(p.get("id"), str) else f"#{i + 1}"
-        problems = proposal_problems(p, signal_ids, rules)
+        problems = proposal_problems(p, signal_ids, rules, repo=repo, goals=goals)
+        if isinstance(p, dict) and p.get("kind") == ISSUE_KIND and p.get("work_kind") != defaults.HEALTH_WORK_KIND:
+            issues += 1                       # 1.4.0 merge 1: a refactor (H1) has its row's own run_max
+            if issues > cap:
+                problems.append(("issue-cap", f"issue 제안은 실행당 {cap}건까지"
+                                              + (" (초안 목표 문서)" if cap == ISSUES_PER_RUN_DRAFT else "")))
         if pid in seen:
             problems.append(("duplicate-id", "같은 id 의 제안이 앞에 있음"))
         seen.add(pid)
@@ -1045,6 +1449,15 @@ def proposals_table(path, rows, looked_up):
     return "\n".join(out) + "\n"
 
 
+def read_goals(path):
+    """1.4.0 G1: an `engine.py goals show --json` report, or ProposalError."""
+    rep = _load_json(path, "--goals")
+    if not isinstance(rep, dict) or rep.get("kind") != "goals" or rep.get("format") != FORMAT \
+            or not isinstance(rep.get("items"), list):
+        raise ProposalError(f"{path}: not an `engine.py goals show --json` output (format {FORMAT}, kind goals)")
+    return rep
+
+
 def run_check_cli(args, environ, out):
     """engine.py evolve check-proposal F: the table; exit 0 every proposal passes, EXIT_REJECTED (1) one is
     rejected, ProposalError (cli: refused, exit 4) the file cannot be checked. Reads only."""
@@ -1064,6 +1477,26 @@ def run_check_cli(args, environ, out):
         rep = _report_ids(_load_json(args.rules, "--rules"), args.rules, "rules", "rules")
         rules = {r["id"]: r for r in rep["rules"] if isinstance(r, dict) and isinstance(r.get("id"), str)}
         looked_up[1] = f"규칙 — {args.rules} ({len(rules)}개)"
-    rows = check_proposals(proposals, signal_ids, rules)
+    repo = None
+    if getattr(args, "repo_dir", None):                          # 1.4.0 P12: an `override` proposal's repository
+        try:
+            rev, sha, read, _ls = overridesmod.git_reader(os.path.abspath(os.path.expanduser(args.repo_dir)),
+                                                          args.rev, environ)
+        except overridesmod.OverrideError as e:
+            raise ProposalError(str(e)) from None
+        try:
+            cfg = json.loads(read(defaults.ENGINE_SETTINGS) or "{}")
+        except ValueError:
+            cfg = {}
+        repo = {"switch": overridesmod.switch_on(cfg), "read": read,
+                "method": featuresmod.enabled(cfg if isinstance(cfg, dict) else None, METHOD_SWITCH)}
+        looked_up.append(f"계약서 덮어쓰기 — {args.repo_dir} {rev} {sha[:12]} (features.{overridesmod.SWITCH} "
+                         f"{'on' if repo['switch'] else 'off'})")
+    goals = None
+    if getattr(args, "goals", None):
+        goals = read_goals(args.goals)
+        looked_up.append(f"목표 — {args.goals} ({len(goals.get('items') or [])}개"
+                         + (", 초안" if goals.get("status") == "draft" else "") + ")")
+    rows = check_proposals(proposals, signal_ids, rules, repo=repo, goals=goals)
     out.write(proposals_table(args.file, rows, looked_up))
     return EXIT_REJECTED if any(r["problems"] for r in rows) else 0

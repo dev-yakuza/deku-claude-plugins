@@ -59,6 +59,8 @@ Develop (spine: analyze → design → execute → test → qa — the engine ru
   /gld sprint sync        After a merge: on a squash-only repo merge the default branch into the stacked PRs above it, verify, push, ready them; with a board, move merged members' cards to Done (--check = report only)
   /gld sprint retro       Metrics, capacity calibration, evolve, close the sprint, clean up its worktrees and branches (--cleanup <tracker> = cleanup alone for a closed sprint)
   /gld sprint board       Set up / inspect / reset the GitHub Projects kanban (optional)
+  /gld flow run           1.4.0 (features.flow): one Ready Issue (guild:ready) after the other, unattended, one at a time — waits when 3 engine PRs are open or 3 stops wait for you, never spends over --max-usd; asks once before it starts (--unattended, --retro, --window)
+  /gld flow [status]      The flow's state, caps, running item, recent items and queue (read only; also where a bare `/gld flow` goes) · queue · stop · answer <issue> · retro (a checkpoint's metrics, then evolve when due)
 
 Diagnose & grow (Outer Loop)
   /gld audit [dim]        Read-only health check — grades harness+team+codebase, routes to evolve (dev weakness) / refactor (codebase). Makes no changes. dim = harness | team | knowledge | standards | evolution | codebase (empty = all)
@@ -71,6 +73,7 @@ On-demand & observe
   /gld onboard [area]     Guided, paced tour of the codebase for a human — teaches the WHY/principles from standards + ⑥ knowledge + hotspots, one stop per turn (ramps a new maintainer)
   /gld monitoring [section] [--html]  Terminal snapshot: Guild 조직 · ⑥/④ status · evolution history · gates · active work · the engine (running, waiting on you, 30-day outcomes and cost, incidents). section = org|knowledge|gates|work|evolution|standards|engine; --html also writes a self-contained dashboard file
   /gld dashboard [once]   1.3.0: the engine's pages in a browser — every repository's board, the running engines and their agents, the review inbox, each Issue's steps and verified results, cost; static files in ~/.gld/dashboard kept fresh by a watcher (read only; features.dashboard on: dev / resume / sprint run start it); with this machine's local model and features.local-llm on, an Issue's story and why a red run failed show there too (engine.py llm — commands/engine/llm.md)
+  /gld watch [once|report] 1.4.0: the engine watches its own records — repeated problems found with no model (incidents, stops, retries, cost, reruns), a background wait that wakes the session only on a new one, the allowed next step per finding (shadow judgment → proposal → experiment draft by success rate; never starts evolve); features.watch-issues on: a repository environment problem becomes one guild:watch issue there
 
   /gld help               This help
 ```

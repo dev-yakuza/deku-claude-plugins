@@ -314,7 +314,15 @@ def issue_line(paths, state, *, incident=None, now=None, worktree_procedure=None
         "incident": incident,
         **({"knowledge": knowledge} if knowledge is not None else {}),
         **_human_runs(log),
+        **_overrides(state),
     }
+
+
+def _overrides(state):
+    """1.4.0 P9: {"ov": the first 12 of the contract overrides' manifest blob} of an Issue that ran with
+    features.repo-contracts on and an overrides file; {} otherwise (no key: the line of before)."""
+    blob = (state.get("overrides") or {}).get("manifest_blob")
+    return {"ov": blob[:12]} if isinstance(blob, str) and blob else {}
 
 
 def record_issue(paths, state, *, incident=None, now=None, knowledge=None):

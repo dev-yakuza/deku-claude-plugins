@@ -1,9 +1,9 @@
 {
   "format": 1,
-  "about": "1.3.0 D1 (v130/d1-dashboard-design.md §1.2–§1.5): the fields of `engine.py feed …` (feed v1) — the one source of schemas/feed-v1-*.schema.json (tools/gen_feed_schemas.py writes them; tests/test_feed_schema keeps them equal and keeps every v1 field, its type and the closed value lists of tests/fixtures/feed/v1-frozen.json). A field spec is a type name (str int num bool ts date any, or a type below) or {t, null, of, closed, text, max, const, artifact, src}: t list / map take `of`; `null` = the value may be null; `text` = a text field — redacted, cut to `max` characters and null under --no-text (always nullable); `closed` = one of the closed value lists below (adding a value is a breaking change: version + 1); `artifact` = the data/artifacts.json id the value is read from. Every field is always present (null when absent); an object carries no field outside its list. Open value lists (step ids, reason codes, roles, events, templates) are plain strings: a consumer shows a value it does not know as it is. 1.3.0 L4 (v130/l1-local-llm-design.md §5): minor 1 — the local model's fields, all added: IssueSummary / IssueDetail.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm, and (L9, the same minor — the 1.3.0 dev version) Sprint.head / llm (an answer only with the repository's features.local-llm on and the machine's local model on).",
+  "about": "1.3.0 D1 (v130/d1-dashboard-design.md §1.2–§1.5): the fields of `engine.py feed …` (feed v1) — the one source of schemas/feed-v1-*.schema.json (tools/gen_feed_schemas.py writes them; tests/test_feed_schema keeps them equal and keeps every v1 field, its type and the closed value lists of tests/fixtures/feed/v1-frozen.json). A field spec is a type name (str int num bool ts date any, or a type below) or {t, null, of, closed, text, max, const, artifact, src}: t list / map take `of`; `null` = the value may be null; `text` = a text field — redacted, cut to `max` characters and null under --no-text (always nullable); `closed` = one of the closed value lists below (adding a value is a breaking change: version + 1); `artifact` = the data/artifacts.json id the value is read from. Every field is always present (null when absent); an object carries no field outside its list. Open value lists (step ids, reason codes, roles, events, templates) are plain strings: a consumer shows a value it does not know as it is. 1.3.0 L4 (v130/l1-local-llm-design.md §5): minor 1 — the local model's fields, all added: IssueSummary / IssueDetail.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm, and (L9, the same minor — the 1.3.0 dev version) Sprint.head / llm (an answer only with the repository's features.local-llm on and the machine's local model on). 1.4.0 merge 3 (coordinator decision of 12-09, FL-12): minor 2 — all added: IssueDetail.overrides and IssueOverrides (OverrideSkip) (P9: the repository contract overrides the Issue runs with — null when it started with features.repo-contracts off) and Snapshot.flows and FlowSummary (FlowCurrent, FlowCounts, FlowWaits, FlowQueueItem, FlowSkipped) (F1-8, v140/f1-flow-mode-design.md §6: each repository's flow from its flow.json — an empty list without one).",
   "schema": "gld-feed",
   "version": 1,
-  "minor": 1,
+  "minor": 2,
   "closed": {
     "kind": ["snapshot", "snapshot-delta", "issue", "review", "sprint"],
     "column": ["running", "needs-leader", "needs-human", "crashed", "closed", "rolled-back", "in-review", "done", "stopped", "idle"],
@@ -64,6 +64,7 @@
         "active": {"t": "list", "of": "Active"},
         "review_inbox": {"t": "list", "of": "InboxItem"},
         "sprints": {"t": "list", "of": "SprintSummary"},
+        "flows": {"t": "list", "of": "FlowSummary", "src": "1.4.0 F1-8: each repository's flow (records/<o>/<r>/flow/flow.json), local only"},
         "engine": "EngineState",
         "delta": {"t": "Delta", "null": true}
       }
@@ -209,6 +210,78 @@
         "waiting": "int"
       }
     },
+    "FlowSummary": {
+      "about": "1.4.0 F1-8 (v140/f1-flow-mode-design.md §6): one repository's flow as its flow.json says — the supervisor's last word; the feed reads no GitHub (D-3)",
+      "fields": {
+        "repo": "str",
+        "tracker": "int",
+        "run": {"t": "int", "null": true},
+        "state": {"t": "str", "null": true},
+        "halt": {"t": "str", "null": true},
+        "finish": {"t": "str", "null": true},
+        "running": "bool",
+        "waiting_for": {"t": "str", "null": true, "src": "window / quota / base / merge / human / idle by the state (codes.FLOW_WAITING_FOR), null otherwise"},
+        "current": {"t": "FlowCurrent", "null": true},
+        "counts": "FlowCounts",
+        "open_prs": {"t": "int", "null": true},
+        "max_open_prs": {"t": "int", "null": true},
+        "human_waits": {"t": "int", "null": true},
+        "max_human_waits": {"t": "int", "null": true},
+        "spent_usd": "num",
+        "max_usd": {"t": "num", "null": true},
+        "segment": {"t": "int", "null": true},
+        "until_checkpoint": {"t": "int", "null": true},
+        "evolve_due": "bool",
+        "quota_reset_at": {"t": "ts", "null": true},
+        "waits": "FlowWaits",
+        "queue": {"t": "list", "of": "FlowQueueItem", "src": "the queue the supervisor last computed (its first ten)"},
+        "skipped": {"t": "list", "of": "FlowSkipped"},
+        "queue_at": {"t": "ts", "null": true}
+      }
+    },
+    "FlowCurrent": {
+      "fields": {
+        "issue": "int",
+        "step": {"t": "str", "null": true}
+      }
+    },
+    "FlowCounts": {
+      "about": "this run's items by outcome; skipped = the last queue's skipped Issues",
+      "fields": {
+        "done": "int",
+        "closed": "int",
+        "stopped": "int",
+        "failed": "int",
+        "blocked": "int",
+        "refused": "int",
+        "skipped": "int"
+      }
+    },
+    "FlowWaits": {
+      "about": "seconds this run waited, per reason",
+      "fields": {
+        "window": "num",
+        "quota": "num",
+        "base": "num",
+        "merge": "num",
+        "human": "num",
+        "idle": "num"
+      }
+    },
+    "FlowQueueItem": {
+      "fields": {
+        "issue": "int",
+        "rank": "str",
+        "action": "str"
+      }
+    },
+    "FlowSkipped": {
+      "fields": {
+        "issue": "int",
+        "reason": "str",
+        "until": {"t": "ts", "null": true}
+      }
+    },
     "EngineState": {
       "fields": {
         "digest": {"t": "map", "of": "DigestSummary", "src": "digest.summary of each repository's digest.jsonl since `since`"},
@@ -349,7 +422,24 @@
         "features_unknown": {"t": "list", "of": "str"},
         "llm_story": {"t": "str", "text": true, "max": 360, "src": "the local model's checked issue-story answer of this Issue's input now (1.3.0 L4) — null with features.local-llm off, the machine's local model off (llm.json, GLD_LLM=off) or no checked answer"},
         "head": {"t": "str", "text": true, "max": 200, "src": "llmtasks.issue_head: `#N · column · PR #n · $cost · duration · 되돌아감 n회` — deterministic, no model, always (1.3.0 L4)"},
-        "llm": {"t": "IssueLlm", "null": true, "src": "the local model's answers (1.3.0 L4) — null with features.local-llm off (this Issue's base commit settings) or the machine's local model off"}
+        "llm": {"t": "IssueLlm", "null": true, "src": "the local model's answers (1.3.0 L4) — null with features.local-llm off (this Issue's base commit settings) or the machine's local model off"},
+        "overrides": {"t": "IssueOverrides", "null": true, "src": "state.overrides (1.4.0 P9) — the repository contract overrides the Issue runs with; null when it started with features.repo-contracts off"}
+      }
+    },
+    "IssueOverrides": {
+      "about": "1.4.0 P9: the repository contract overrides of one Issue (state.overrides, read at its base)",
+      "fields": {
+        "manifest_blob": {"t": "str", "null": true, "src": "the blob of .claude/guild/contracts/overrides.json at the base — null: no file"},
+        "applied": {"t": "list", "of": "str", "src": "the entry ids applied (current and stale)"},
+        "stale": {"t": "list", "of": "str", "src": "the applied ids whose plugin contract changed since they were written"},
+        "skipped": {"t": "list", "of": "OverrideSkip", "src": "the entries not applied"}
+      }
+    },
+    "OverrideSkip": {
+      "about": "1.4.0 P9: an override entry the engine did not apply",
+      "fields": {
+        "id": "str",
+        "reason": {"t": "str", "src": "redundant | unknown-target (overrides.VERDICTS)"}
       }
     },
     "IssueLlm": {

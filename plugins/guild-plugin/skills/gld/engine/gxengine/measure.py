@@ -34,6 +34,9 @@ Metrics (definitions: DEFINITIONS; stop classes: data/measure/stop-classes.json)
 commit of the first-parent line, whose it is by git alone (WHO_RULE: engine / outside / unknown / bot) and its
 complexity numbers (gxengine/complexity.py) — the baseline of engine PRs against the PRs outside the engine.
 
+1.4.0 H1-5: `metrics fitness --health FILE …` (`engine.py health show --json` files, one per repository) gives the
+code health rows health-long-per-kloc · health-deep-per-100 · health-dup-per-100 · health-untested-hotspots ·
+health-import-cycles their current values (the snapshot's totals), target null.
 1.3.0 V12: `metrics fitness --aftermath FILE …` (`engine.py metrics aftermath --json` files, one per repository) gives
 the post-merge-revert and post-merge-fix rows their current values (the engine group's reverted / fixed over its PRs).
 
@@ -52,7 +55,7 @@ import statistics
 import time
 
 from . import codes, complexity as complexitymod, defaults, digest as digestmod, github, gitops as gitopsmod, \
-    paths as pathsmod, runner as runnermod, schema as schemamod
+    health as healthmod, paths as pathsmod, runner as runnermod, schema as schemamod
 from .policy import paths as policypaths
 
 FORMAT = 1
@@ -1697,7 +1700,18 @@ FITNESS_METRICS = {
     "complexity-large": ("complexity-rule 로 '크게'인 엔진 PR 비율", "--git"),
     "post-merge-revert": ("머지 뒤 되돌려진 엔진 PR 비율 (metrics aftermath)", "--aftermath"),       # 1.3.0 V12
     "post-merge-fix": ("머지 뒤 창 안에 후속 fix 가 연결된 엔진 PR 비율 (metrics aftermath)", "--aftermath"),
+    "goal-proposal-adoption": ("목표 제안 이슈 채택률 (evolve outcomes)", "--outcomes"),             # 1.4.0 G1 GP8
+    # 1.4.0 H1-5: the code health totals of a `health show --json` snapshot (metrics fitness --health FILE)
+    "health-long-per-kloc": ("제품 코드 천 줄당 긴 함수 (≥50줄, health scan)", "--health"),
+    "health-deep-per-100": ("제품 코드 100줄당 깊은 줄 (health scan)", "--health"),
+    "health-dup-per-100": ("제품 코드 100줄당 중복 줄 (health scan)", "--health"),
+    "health-untested-hotspots": ("핫스폿 상위 20 중 테스트 없는 파일 (health scan)", "--health"),
+    "health-import-cycles": ("import 순환 (강연결요소 2파일 이상, health scan)", "--health"),
 }
+HEALTH_TOTAL = {"health-long-per-kloc": "long_per_kloc", "health-deep-per-100": "deep_per_100",
+                "health-dup-per-100": "dup_per_100", "health-untested-hotspots": "untested_hotspots",
+                "health-import-cycles": "import_cycles"}
+"""1.4.0 H1-5: the fitness metric → the snapshot's `totals` key (health.TREND_METRICS)."""
 """The metrics a fitness criterion may name (schemas/fitness.schema.json `metric`): what the current value is and
 where it comes from — the records window (scan → report group 전체), `--github` (the M5 cell), `--replay` (an
 `engine.py replay compare --json` file) or `--git` (metrics complexity's scan of the window, judged by the rule)."""
@@ -1707,10 +1721,12 @@ def _ratio_value(a, b):
     return {"value": round(a / b, 4), "n": b, "raw": f"{a}/{b}"} if b else None
 
 
-def current_of(metric, m=None, replay=None, cx=None, aftermath=None):
+def current_of(metric, m=None, replay=None, cx=None, aftermath=None, outcomes=None, health=None):
     """{value, n, raw} of `metric` now, or None (no Issue, no source given). `m` = a report group (metrics()),
     `replay` = a replay compare object, `cx` = (large, engine PRs) of the window, `aftermath` = an `engine.py metrics
-    aftermath --json` object of the repository (1.3.0 V12: its engine group's reverted / fixed over its PRs)."""
+    aftermath --json` object of the repository (1.3.0 V12: its engine group's reverted / fixed over its PRs),
+    `outcomes` an `engine.py evolve outcomes --json` object of the repository (1.4.0 G1: adopted / made), `health` = a
+    health snapshot of the repository (1.4.0 H1-5: its totals; n = production files)."""
     if metric in ("human-questions", "rule-stops", "cost-per-issue", "pr-review-fix") and (not m or not m["issues"]):
         return None
     if metric == "human-questions":
@@ -1732,6 +1748,16 @@ def current_of(metric, m=None, replay=None, cx=None, aftermath=None):
         g = (((aftermath or {}).get("groups") or {}).get(ENGINE)) or {}
         n = g.get("reverted" if metric == "post-merge-revert" else "fixed")
         return _ratio_value(n, g["prs"]) if isinstance(n, int) and isinstance(g.get("prs"), int) else None
+    if metric == "goal-proposal-adoption":
+        o = outcomes or {}
+        made, adopted = o.get("made"), (o.get("adopted"), o.get("done"))
+        ok = isinstance(made, int) and all(isinstance(x, int) for x in adopted)
+        return _ratio_value(sum(adopted), made) if ok else None
+    if metric in HEALTH_TOTAL:
+        t = (health or {}).get("totals") or {}
+        v = t.get(HEALTH_TOTAL[metric])
+        return {"value": v, "n": t.get("prod_files") or 0, "raw": f"{(health or {}).get('sha', '')[:12]} "
+                f"({(health or {}).get('date')})"} if isinstance(v, (int, float)) and not isinstance(v, bool) else None
     raise MeasureError(f"unknown fitness metric {metric!r}")
 
 
@@ -1749,7 +1775,8 @@ def check_fitness(fit, where=FITNESS_FILE):
                 raise MeasureError(f"{where}: {c['id']}: unknown metric {c['metric']!r}")
             if "rule" in c:
                 try:
-                    complexitymod.load_rule(os.path.join(ENGINE_DIR, *c["rule"].split("/")))
+                    load = healthmod.load_rule if c["rule"].startswith("data/health/") else complexitymod.load_rule
+                    load(os.path.join(ENGINE_DIR, *c["rule"].split("/")))
                 except (OSError, ValueError) as e:
                     raise MeasureError(f"{where}: {c['id']}: rule {c['rule']}: {e}") from None
     return fit
@@ -1799,19 +1826,23 @@ def _change(base, cur):
     return round((cur["value"] - base["value"]) / base["value"], 4)
 
 
-def fitness_rows(fit, groups, replay=None, cx=None, aftermath=None):
+def fitness_rows(fit, groups, replay=None, cx=None, aftermath=None, outcomes=None, health=None):
     """One row per criterion × repository: baseline, current, change, direction, target (UNDECIDED when null).
     `groups` = {repo: report group 전체 of the window}; `cx` = {repo: (large, engine PRs)}; `aftermath` = {repo: a
-    metrics aftermath object} (1.3.0 V12)."""
+    metrics aftermath object} (1.3.0 V12); `outcomes` = {repo: an evolve outcomes object} (1.4.0 G1); `health` = {repo:
+    a health snapshot} (1.4.0 H1-5)."""
     rows = []
     for repo, m in groups.items():
         for part, part_label in FITNESS_PARTS:
             for c in fit[part]:
                 label, needs = FITNESS_METRICS[c["metric"]]
                 given = {"--github": isinstance((m or {}).get("pr-review-fix"), dict), "--replay": replay is not None,
-                         "--git": repo in (cx or {}), "--aftermath": repo in (aftermath or {})}.get(needs, True)
+                         "--git": repo in (cx or {}), "--aftermath": repo in (aftermath or {}),
+                         "--outcomes": repo in (outcomes or {}),
+                         "--health": repo in (health or {})}.get(needs, True)
                 base = _baseline_for(c, repo)
-                cur = current_of(c["metric"], m, replay, (cx or {}).get(repo), (aftermath or {}).get(repo)) \
+                cur = current_of(c["metric"], m, replay, (cx or {}).get(repo), (aftermath or {}).get(repo),
+                                 (outcomes or {}).get(repo), (health or {}).get(repo)) \
                     if given else None
                 rows.append({"repo": repo, "part": part, "part_label": part_label, "id": c["id"],
                              "label": c.get("label") or label, "metric": c["metric"], "direction": c["direction"],
@@ -1855,7 +1886,9 @@ def fitness_markdown(rep):
     for g in rep["goals"]:
         lines.append(f"- {g['text']}" + (f" (기준 {_v(g.get('baseline'))}, 목표 "
                                          f"{UNDECIDED if g.get('target') is None else _v(g['target'])})"
-                                         if "baseline" in g or "target" in g else ""))
+                                         if "baseline" in g or "target" in g else "")
+                     + (f" · 현재 {_v(g['current'])}" + (f" ({g['at']} 사람 기록)" if g.get("at") else " (사람 기록)")
+                        if "current" in g else ""))                    # 1.4.0 G1 GP3: a person's value, as written
     return "\n".join(lines) + "\n"
 
 
@@ -1888,6 +1921,18 @@ def run_fitness(args, environ, out, make_gh=None):
         if not isinstance(got, dict) or got.get("kind") != "aftermath" or not got.get("repo"):
             raise MeasureError(f"{f}: not a `metrics aftermath --json` file of one repository (--repo given)")
         after[got["repo"]] = got
+    outs = {}
+    for f in getattr(args, "outcomes", None) or ():                     # 1.4.0 G1 GP8: evolve outcomes --json files
+        got = _json(os.path.abspath(os.path.expanduser(f)))
+        if not isinstance(got, dict) or got.get("kind") != "evolve-outcomes" or not got.get("repo"):
+            raise MeasureError(f"{f}: not an `engine.py evolve outcomes --json` file")
+        outs[got["repo"]] = got
+    health = {}
+    for f in getattr(args, "health", None) or ():                       # 1.4.0 H1-5: health show --json files
+        got = _json(os.path.abspath(os.path.expanduser(f)))
+        if not isinstance(got, dict) or got.get("kind") != "health-snapshot" or not got.get("repo"):
+            raise MeasureError(f"{f}: not a health snapshot of one repository (engine.py health show --json)")
+        health[got["repo"]] = got
     table = load_classes()
     scanned = scan(records, repos=args.repo, since=args.since, until=args.until, table=table)
     quality = None
@@ -1899,7 +1944,7 @@ def run_fitness(args, environ, out, make_gh=None):
     out_rep = {"format": FORMAT, "kind": "fitness", "generated_at": rep["generated_at"], "fitness_from": origin,
                "records": records, "since": args.since, "until": args.until,
                "rows": fitness_rows(fit, {repo: r["groups"]["전체"] for repo, r in rep["repos"].items()}, replay, cx,
-                                    after),
+                                    after, outs, health),
                "goals": fit["goals"]}
     md = fitness_markdown(out_rep)
     for path in (args.json, args.md):
@@ -1997,12 +2042,18 @@ def run(args, environ, out, make_gh=None):
     engine PRs from GitHub (read only, bounded) with `make_gh(repo)` (default github.Gh with this environment)."""
     if getattr(args, "window_days", None) is not None:
         raise MeasureError("--window-days belongs to `metrics aftermath`")
+    if getattr(args, "followup", False):                                 # 1.4.0 merge 2 H1-11
+        raise MeasureError("--followup belongs to `metrics methods`")
     if getattr(args, "what", None) == "fitness":
         return run_fitness(args, environ, out, make_gh)
     if getattr(args, "replay", None):
         raise MeasureError("--replay belongs to `metrics fitness`")
     if getattr(args, "aftermath", None):
         raise MeasureError("--aftermath belongs to `metrics fitness`")
+    if getattr(args, "outcomes", None):
+        raise MeasureError("--outcomes belongs to `metrics fitness`")
+    if getattr(args, "health", None):
+        raise MeasureError("--health belongs to `metrics fitness`")
     if getattr(args, "what", None) == "complexity":
         if getattr(args, "github", False):
             raise MeasureError("--github belongs to `metrics` (the records), not `metrics complexity`")

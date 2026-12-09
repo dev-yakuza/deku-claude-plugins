@@ -126,6 +126,7 @@ class InFile(_Str):
     PREVIOUS_RESULT = "previous-result.json"           # 1.2.0 L9: … that pass's result
     CHANGED_SINCE = "changed-since.md"                 # 1.2.0 L9: … the paths, steps and answers since it
     KNOWLEDGE = "knowledge.md"                         # 1.3.0 K1: knowledge the engine matched (features.knowledge)
+    HEALTH = "health.md"                               # 1.4.0 H1: code health of the Issue's paths (health-facts)
 
 
 IN_PREFIX = "in:"
@@ -135,7 +136,7 @@ STAGE3_IN_FILES = frozenset({InFile.REPRO_EVIDENCE.value, InFile.BLOCKING_DISCOV
                              InFile.GITHUB_FACTS.value, InFile.OPEN_FINDINGS.value, InFile.NOTES.value,
                              InFile.METHODS.value,
                              InFile.REVIEW_INTERDIFF.value, InFile.PREVIOUS_RESULT.value, InFile.CHANGED_SINCE.value,
-                             InFile.KNOWLEDGE.value})
+                             InFile.KNOWLEDGE.value, InFile.HEALTH.value})
 """`in:` names a procedure may use from stage 3 only (procedure.py refuses them before)."""
 
 
@@ -1486,3 +1487,96 @@ class MutationRefusal(_Str):
     NOT_UNIQUE = "not-unique"        # `find` does not occur exactly once in the HEAD blob
     NO_CHANGE = "no-change"          # `replace` equals `find`
     UNKNOWN_AC = "unknown-ac"        # an AC id analysis.md does not have
+
+
+# --- 1.4.0 F1: the flow supervisor (v140/f1-flow-mode-design.md §1, §2) ---------------------------------------------
+# One endless queue of Ready Issues per repository, one Issue at a time — sprint's MemberRunner, its lock, its window
+# and quota waits; flow.json (schema flow-state) and flow/log.jsonl (schema flow-log-line) keep these codes.
+
+class FlowState(_Str):
+    """`flow.json` state (and the first word of the flow tracker marker's `state`, §2.1)."""
+    STARTING = "starting"
+    CHECKING_BASE = "checking-base"
+    RUNNING = "running"
+    WAITING_FOR_WINDOW = "waiting-for-window"
+    WAITING_FOR_QUOTA = "waiting-for-quota"
+    WAITING_FOR_BASE = "waiting-for-base"        # the default branch is red; looked at again when its sha moves
+    WAITING_FOR_MERGE = "waiting-for-merge"      # back-pressure: open engine pull requests >= --max-open-prs
+    WAITING_FOR_HUMAN = "waiting-for-human"      # stopped items without an answer >= --max-human-waits
+    IDLE = "idle"                                # the queue is empty (every Ready Issue skipped included)
+    FINISHED = "finished"
+    HALTED = "halted"
+
+
+FLOW_ENDED = frozenset({FlowState.FINISHED.value, FlowState.HALTED.value})
+
+FLOW_WAITING_FOR = {
+    FlowState.WAITING_FOR_WINDOW.value: "window", FlowState.WAITING_FOR_QUOTA.value: "quota",
+    FlowState.WAITING_FOR_BASE.value: "base", FlowState.WAITING_FOR_MERGE.value: "merge",
+    FlowState.WAITING_FOR_HUMAN.value: "human", FlowState.IDLE.value: "idle",
+}
+"""§6: what a flow waits for (feed FlowSummary.waiting_for) by its state; any other state waits for nothing."""
+
+
+class FlowHalt(_Str):
+    """Why a flow ended before its queue did (§2.1, §2.2, §4.3)."""
+    SIGNAL = "signal"                    # flow stop, TERM / HUP — after the running item
+    ENGINE_ERROR = "engine-error"        # R8 (the engine's files changed) or an uncaught exception
+    QUOTA = "quota"                      # the reset is more than INFRA_WAIT_MAX_S away (its time is recorded)
+    BASE_RED = "base-red"                # red for FLOW_WAIT_MAX_S, or not readable
+    BACKPRESSURE = "backpressure"        # open engine pull requests at the cap for FLOW_WAIT_MAX_S
+    HUMAN_QUEUE = "human-queue"          # unanswered stops at the cap for FLOW_WAIT_MAX_S
+    BUDGET = "budget"                    # spent + the next item's absolute cap > --max-usd (never started over it)
+    FAILURE_STREAK = "failure-streak"    # FLOW_FAILURE_STREAK engine-caused stops / failures in a row
+    BOUNDARY = "boundary"                # canary / srt / self check (as a sprint)
+    OTHER_HOST = "other-host"            # another machine's run marker has not ended (--take-over)
+    MARKER_UNWRITABLE = "marker-unwritable"
+
+
+class FlowFinish(_Str):
+    """How a flow ended on its own (`finished:<this>`, §2.1)."""
+    MAX_ISSUES = "max-issues"
+    DRAINED = "drained"                  # idle for --idle-exit
+
+
+class FlowSkip(_Str):
+    """§1.2: why a Ready Issue stays in the queue without being started (flowqueue)."""
+    EXCLUDED_KIND = "excluded-kind"      # type:docs / type:chore, a tracker (guild:sprint, guild:flow), a lone child,
+                                         # a goal proposal (guild:proposal, G1)
+    IN_SPRINT = "in-sprint"              # a member of an open sprint tracker
+    TAKEN = "taken"                      # an open PR closes it / gld/N on the remote without records here / guild:done
+    NEEDS_HUMAN = "needs-human"          # this machine's state stopped needs_human (or the guild:needs-human label)
+    ATTENDED_RUN = "attended-run"        # a human's own `/gld dev` (state.mode attended)
+    ENGINE_BUSY = "engine-busy"          # another engine of this repository runs (one Issue at a time, FL-9)
+    DEP_UNMERGED = "dep-unmerged"        # a `Depends on:` Issue not merged yet — no stacking (FL-3)
+    UNSUPPORTED_EPIC = "unsupported-epic"
+    RETRY_AFTER = "retry-after"          # an epic waiting / a quota stop before its reset
+
+
+class FlowRank(_Str):
+    """§1.3: the order of the queue (then the Issue number, ascending)."""
+    CONTINUE = "continue"                # this flow's own interrupted item (a crash, a quota reset passed)
+    ANSWERED = "answered"                # a stop answered through the flow inbox (§4.2)
+    TRIAGE_P1 = "triage-p1"
+    TRIAGE_P2 = "triage-p2"
+    TRIAGE_P3 = "triage-p3"
+    READY = "ready"
+
+
+class FlowEvent(_Str):
+    """`event` of a flow's log (flow/log.jsonl, schema flow-log-line). The member events are MemberRunner's (the
+    sprint's names)."""
+    FLOW_START = "flow-start"
+    BASE_CHECK = "base-check"
+    QUEUE = "queue"
+    MEMBER_START = "member-start"
+    MEMBER_END = "member-end"
+    MEMBER_BLOCKED = "member-blocked"
+    WAIT = "wait"
+    BACKPRESSURE = "backpressure"        # M2: the open engine pull requests counted at an item start / a wait
+    CHECKPOINT = "checkpoint"
+    ANSWER = "answer"
+    EVOLVE = "evolve"                    # F1-11: the unattended checkpoint's evolve item
+    HALT = "halt"
+    FLOW_END = "flow-end"
+    WARNING = "warning"

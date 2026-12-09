@@ -349,6 +349,22 @@ class OwnLabels(T1):
         self.assertFalse([l for l in self.log("label") if (l.get("data") or {}).get("restart")])
 
 
+class ProposalGuard(T1):
+    """1.4.0 G1 GP6: guild:proposal refuses a new start (any mode, no stop code); without it the run is as before."""
+
+    def test_a_proposal_nobody_adopted_is_refused(self):
+        for mode in ("attended", "unattended"):
+            with self.subTest(mode=mode):
+                self.w.set_gh(issue_rules(labels=("guild:proposal",)))
+                self.assertRefusedBeforeAnything(self.run4(self.leader(), mode=mode), None)
+                self.assertIn("guild:proposal — a proposal of the engine nobody adopted yet", self.w.out.getvalue())
+
+    def test_refused_before_the_other_guards(self):
+        self.w.set_gh(issue_rules(labels=("guild:proposal", "guild:done")))
+        self.assertRefusedBeforeAnything(self.run4(self.leader()), None)
+        self.assertIn("take the label off to adopt it", self.w.out.getvalue())
+
+
 class BodyCloses(unittest.TestCase):
     """github.body_closes — GitHub's closing keywords, this repository's Issue only."""
 

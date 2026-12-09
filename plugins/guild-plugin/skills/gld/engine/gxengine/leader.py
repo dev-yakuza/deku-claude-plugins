@@ -193,6 +193,9 @@ _REQUEST_FIELDS = (
     # 1.3.0 K1: plan-gate and the stopped situations with features.knowledge on and a knowledge store — the text of
     # in/knowledge.md (driver._situation_facts), else None
     "knowledge",
+    # 1.4.0 H1: plan-gate / done-gate of stage 3+ with features.health-facts on — health.plan_facts / done_facts
+    # (driver._health_plan / _health_done), else None
+    "health",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -1247,6 +1250,8 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
                 obj["plan_gate"]["evidence"] = json.loads(json.dumps(r.evidence))
             if getattr(r, "stage_select", None) is not None:                         # 1.2.0 L6
                 obj["plan_gate"]["stage_select"] = json.loads(json.dumps(r.stage_select))
+            if getattr(r, "health", None) is not None:                               # 1.4.0 H1
+                obj["plan_gate"]["health"] = json.loads(json.dumps(r.health))
             obj["plan_gate"]["current_template"] = r.current_template
             obj["plan_gate"]["templates_note"] = templates_note(analysis, obj["plan_gate"]["templates"],
                                                                 obj["plan_gate"]["templates_unusable"],
@@ -1406,6 +1411,7 @@ def methods_section():
 
 EVIDENCE_HEADING = instructions.EVIDENCE_HEADING
 evidence_section = instructions.evidence_section          # 1.3.0 E1: in instructions for the replay variant too
+health_section = instructions.health_section              # 1.4.0 H1: in instructions for the replay variant too
 
 
 def _plan_gate_s3(r):
@@ -1645,8 +1651,8 @@ def _soft_usd(r):
     """The soft budget of this call: policy.limits' for the Issue's shape with leader-limits on (1.2.0 L3), else the
     mode's flat value (the value of before)."""
     shape = getattr(r, "budget_shape", None)
-    if shape is None:
-        return float(defaults.SOFT_BUDGET_USD[r.mode])
+    if shape is None:                                   # 1.4.0 P7: a repository's limit override lower, if any
+        return float(policylimits.value("soft-budget", r.mode))
     return float(policylimits.value("soft-budget", r.mode, shape))
 
 
@@ -2144,6 +2150,8 @@ def _done_gate_section(r, head, analysis, prior, opened=()):
         covered = disclosure.covered(r.disclosure)
         verification = [p for p in verification if p not in covered]
         extra["disclosure"] = r.disclosure
+    if r.stage >= 3 and getattr(r, "health", None) is not None:      # 1.4.0 H1: features.health-facts
+        extra["health"] = json.loads(json.dumps(r.health))
     refused = []
     for p in r.procedure.steps:
         if p.kind != _ROLE:
@@ -2827,6 +2835,9 @@ def _instruction(r, allowed, in_dir, in_files, docs, n, retry, errors):
         base = base.rstrip() + "\n\n" + methods_section()
     if r.situation == SR.PLAN_GATE.value and r.stage >= 3 and getattr(r, "evidence", None) is not None:  # 1.3.0 E1
         base = base.rstrip() + "\n\n" + evidence_section()
+    if r.situation in (SR.PLAN_GATE.value, SR.DONE_GATE.value) and r.stage >= 3 \
+            and getattr(r, "health", None) is not None:                                                  # 1.4.0 H1
+        base = base.rstrip() + "\n\n" + health_section(r.situation)
     where = (f"check step `{r.step}` attempt {n}" if r.kind == _CHECK
              else f"leader call {n} (situation attached to step `{r.step}`)")
     ans = ["## Your answer", "", f"This session: {where}.", "",

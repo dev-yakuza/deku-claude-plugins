@@ -1,0 +1,85 @@
+{
+  "format": 1,
+  "_about": "1.4.0 P1 (v140/p1-contract-override-design.md §1.1): the allow-list v1 of repository contract overrides — every target a repository's .claude/guild/contracts/overrides.json may name, the ops it may use and their limits. Anything not here is not overridable (INV-1..9: the frames, the absolute lines, policy/judgment, allowance, ownership, loosening, the control and secret globs, the mandatory steps and a step's kind / role / tools / judgment / writes / on_fail, the result schemas and the brief, evolve / evalset / fitness — tests/test_overrides_catalog fixes it). Every op only adds or tightens: no remove, no replace, no raise. `task` appends a text after the step's task text; `step.checks` / `step.reads` add to a step of the assembled procedure; `stage-select.always` adds steps no rule or leader may drop; `limit` lowers a cap (counts: plugin value or less, at least `count_floor`; `usd` caps: plugin value or less, at least `usd_floor_ratio` of it); `method` adds a repository method document to a kind's candidates.",
+  "targets": {
+    "task": {
+      "ops": [
+        "append"
+      ],
+      "item_max_bytes": 2048,
+      "step_max_bytes": 6144
+    },
+    "step.checks": {
+      "ops": [
+        "add"
+      ]
+    },
+    "step.reads": {
+      "ops": [
+        "add"
+      ],
+      "prefixes": [
+        "docs/",
+        "in:"
+      ]
+    },
+    "stage-select.always": {
+      "ops": [
+        "add"
+      ]
+    },
+    "limit": {
+      "ops": [
+        "set"
+      ],
+      "names": [
+        "leader-calls",
+        "plan-gate-rerun",
+        "done-gate-rerun",
+        "on-fail",
+        "on-fail-rerun",
+        "soft-budget-rerun",
+        "catalog-adds",
+        "defer",
+        "followups",
+        "developer-resume",
+        "attempts-per-step",
+        "soft-budget"
+      ],
+      "count_floor": 1,
+      "usd_floor_ratio": 0.5
+    },
+    "method": {
+      "ops": [
+        "add"
+      ],
+      "text_prefix": "text/method-",
+      "item_max_bytes": 8192
+    }
+  },
+  "text": {
+    "token": "{{",
+    "max_heading_level": 2,
+    "engine_heading_words": [
+      "fixed rules",
+      "step rules",
+      "result rules",
+      "repository contract"
+    ],
+    "engine_headings": [
+      "task",
+      "this attempt",
+      "this call",
+      "your answer",
+      "inputs",
+      "outputs",
+      "optional outputs",
+      "required checks",
+      "facts the engine collected",
+      "returned",
+      "re-entry",
+      "allowed answers",
+      "limits"
+    ]
+  }
+}

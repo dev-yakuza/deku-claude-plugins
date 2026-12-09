@@ -53,6 +53,46 @@ class Golden(unittest.TestCase):
                     self.assertEqual(norm(html), f.read())
 
 
+def flow_pages():
+    """1.4.0 F1-9: the contract example's snapshot (one flow waiting for a merge) with a fixed recent-items and
+    checkpoints list — what Builder reads with feed.flow_extra."""
+    with open(os.path.join(HERE, "fixtures", "contracts", "feed-v1-snapshot.example.json"), encoding="utf-8") as f:
+        snap = json.load(f)
+    extras = {"acme/app": {"items": [
+        {"issue": 11, "run": 2, "action": "dev", "outcome": "done", "block": None, "stop_reason": None, "pr": 911,
+         "cost_usd": 6.2, "ended": "2026-12-09T02:00:00Z"},
+        {"issue": 15, "run": 2, "action": "dev", "outcome": "stopped", "block": None, "stop_reason": "plan-gate",
+         "pr": None, "cost_usd": 1.1, "ended": "2026-12-09T02:40:00Z"}],
+        "checkpoints": [{"segment": 1, "closed_at": "2026-12-08T20:00:00Z", "counts": {"done": 5}, "cost_usd": 31.5,
+                         "evolve_due": True}]}}
+    return D.render(snap, offset=0, flow_extras=extras)
+
+
+class FlowPage(unittest.TestCase):
+    """1.4.0 F1-9 (§6): flow.html — the state line, the three caps, the queue, recent items, checkpoints, waits."""
+    maxDiff = None
+
+    def test_flow_page_golden(self):
+        got = flow_pages()
+        self.assertIn("flow.html", got)
+        path = os.path.join(GOLDEN, "flow.html")
+        if UPDATE:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(norm(got["flow.html"]))
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(norm(got["flow.html"]), f.read())
+        self.assertIn('<h2>흐름 <a href="flow.html">(자세히)</a></h2>', got["index.html"])
+
+    def test_no_flow_no_page(self):
+        self.assertNotIn("flow.html", pages())
+        self.assertNotIn("flow.html", pages()["index.html"])
+
+    def test_nothing_loads_or_runs(self):
+        html = flow_pages()["flow.html"]
+        self.assertNotIn("<script", html.lower())
+        self.assertNotRegex(html, r"(?i)\s(src|srcset|action)=")
+
+
 class Safety(unittest.TestCase):
     def test_nothing_loads_or_runs(self):
         for rel, html in pages().items():

@@ -356,8 +356,11 @@ def run_cli(args, environ, out, make_gh=None):
         raise AftermathError("metrics aftermath reads one repository: give one --git DIR (and its --repo O/N)")
     if args.repo and len(args.repo) != 1:
         raise AftermathError("metrics aftermath: one --repo O/N (the repository of --git)")
-    if args.replay or args.ref or args.aftermath:
-        raise AftermathError("--replay / --ref / --aftermath belong to `metrics fitness` / `metrics complexity`")
+    if args.replay or args.ref or args.aftermath or getattr(args, "health", None):
+        raise AftermathError("--replay / --ref / --aftermath / --health belong to `metrics fitness` / `metrics "
+                             "complexity`")
+    if getattr(args, "followup", False):                                 # 1.4.0 merge 2 H1-11
+        raise AftermathError("--followup belongs to `metrics methods`")
     if args.github and not args.repo:
         raise AftermathError("--github needs --repo O/N")
     repo = args.repo[0] if args.repo else None

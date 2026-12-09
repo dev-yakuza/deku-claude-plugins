@@ -60,14 +60,18 @@ import re
 import subprocess
 import sys
 
-from . import basecheck, defaults, fsafe, github, gitops, globs, outbound, paths as pathsmod, prbody, repoconfig, store
+from . import basecheck, defaults, features as featuresmod, fsafe, github, gitops, globs, outbound, paths as pathsmod, \
+    prbody, repoconfig, store
 from . import evolvesig
+from . import overrides as overridesmod                     # 1.4.0 P13: an `override` proposal
+from . import methodstats                                   # 1.4.0 merge 2 H1-11: the method ledger
 
 FORMAT = 1
 EVOLVE_DIR = evolvesig.EVOLVE_DIR
 WORKTREE_DIR = "repo"
 WORKTREE_JSON, PR_JSON = "worktree.json", "pr.json"
 PROPOSALS, FOLLOW_UPS, SIGNALS, RULES = "proposals.json", "follow-ups.md", "signals.json", "rules.json"
+GOALS = "goals.json"                 # 1.4.0 G1: evolve Phase 1's `goals show --json` (goal-proposals on), when there
 APPLIED_JSON, LEDGER_ENTRY = "applied.json", "ledger-entry.md"     # 1.2.0 E5c: evolve apply's record and input
 LEDGER_HEAD = "# Evolution Log\n\n"
 CONTRIBUTE_HEAD = "# Contribute candidates (upstream-flagged flow friction — /gld contribute reads this)\n\n"
@@ -82,7 +86,7 @@ CONTRIBUTE_FILE = ".claude/guild/overlay/contribute-candidates.md"
 LEDGER_PY = os.path.join(evolvesig.SKILL_DIR, "commands", "atoms", "ledger.py")
 # A run heading of the ledger (ledger.py _ANY_RUN): the number it names is taken.
 RUN_HEADING = r"(?im)^ {{0,3}}##[ \t].*?\bevolve(?:[ \t]+run)?[ \t]*#{n}(?!\d)"
-SIGNAL_PREFIXES = ("gt:", "gate:", "digest:", "rerun:", "stop:", "review-fix:", "review-item:")
+SIGNAL_PREFIXES = evolvesig.SIGNAL_PREFIXES      # 1.4.0 merge 3: every head evolve signals makes (its one list)
 FOLLOW_UP_KINDS = ("follow-up", "decide", "dropped", "contribute", "resolved")
 LARGE_FILE_LINES = 300          # a new file longer than this is a follow-up issue's code, not evolve's commit
 LARGE_TEST_FILES = 1            # new test files one proposal may add
@@ -90,7 +94,7 @@ HOOK_TIMEOUT_S = 3600           # the repository's hooks (a Flutter suite) on co
 TAIL_LINES = 40
 BODY_MAX = 60000                # GitHub keeps 65536 characters of a PR body
 EXIT_NOT_DONE = 1
-PROBLEM_CODES = ("stray", "weakens", "large-check", "ledger", "proposal")
+PROBLEM_CODES = ("stray", "weakens", "large-check", "ledger", "proposal", "override")         # 1.4.0 P13: override
 
 
 class EvolvePrError(Exception):
@@ -142,9 +146,20 @@ def load_meta(home, repo, n):
     return meta
 
 
-def load_proposals(home, repo, n):
+def base_repo(meta):
+    """1.4.0 P12/P13: check-proposal's `repo` ({"switch", "read"}) of the run's base commit, read in its worktree."""
+    _rev, _sha, read, _ls = overridesmod.git_reader(meta["worktree"], meta["base_sha"])
+    try:
+        cfg = json.loads(read(defaults.ENGINE_SETTINGS) or "{}")
+    except ValueError:
+        cfg = {}
+    return {"switch": overridesmod.switch_on(cfg), "read": read,
+            "method": featuresmod.enabled(cfg if isinstance(cfg, dict) else None, evolvesig.METHOD_SWITCH)}
+
+
+def load_proposals(home, repo, n, meta=None):
     """(proposals, check rows) of the run's proposals.json — check-proposal's rows, with the run's engine reads when
-    they are there."""
+    they are there; 1.4.0 P13: an `override` proposal checked on the base of the run's worktree (`meta`)."""
     rd = run_dir(home, repo, n)
     got = _read_json(os.path.join(rd, PROPOSALS), "proposals.json")
     props = got if isinstance(got, list) else [got]
@@ -158,7 +173,11 @@ def load_proposals(home, repo, n):
         signal_ids = {s.get("id") for s in sig["signals"] + processed if isinstance(s, dict)}
     if isinstance(rul, dict) and isinstance(rul.get("rules"), list):
         rules = {r["id"]: r for r in rul["rules"] if isinstance(r, dict) and isinstance(r.get("id"), str)}
-    return props, evolvesig.check_proposals(props, signal_ids, rules)
+    base = base_repo(meta) if meta is not None and any(p.get("kind") in ("override", evolvesig.METHOD_KIND)
+                                                       for p in props) else None
+    goals = _read_json(os.path.join(rd, GOALS), "goals.json", required=False)          # 1.4.0 G1
+    goals = goals if isinstance(goals, dict) and goals.get("kind") == "goals" else None
+    return props, evolvesig.check_proposals(props, signal_ids, rules, repo=base, goals=goals)
 
 
 def read_follow_ups(home, repo, n):
@@ -330,8 +349,11 @@ def check_paths(p):
     return out
 
 
-def proposal_paths(p):
-    """The repository paths one proposal may change: its targets, its check's paths, its edits (1.2.0 E5c)."""
+def proposal_paths(p, read=None):
+    """The repository paths one proposal may change: its targets, its check's paths, its edits (1.2.0 E5c); 1.4.0
+    P13: an override's contracts files (with `read` — the base — the texts of the entries it removes)."""
+    if evolvesig.writes_overrides(p):                       # 1.4.0 merge 2 H1-10: a method's override too
+        return evolvesig.override_paths(p, read)
     out = check_paths(p)
     out.update(f["path"] for f in p.get("edits") or () if isinstance(f, dict) and isinstance(f.get("path"), str))
     for t in p.get("targets") or ():
@@ -367,15 +389,16 @@ def _norm(line):
     return line.strip().rstrip(",").strip()
 
 
-def change_problems(props, changes, lines_of):
+def change_problems(props, changes, lines_of, base_read=None, new_read=None):
     """[(code, text)] of the staged changes against the proposals — empty = the commit may be made.
-    `lines_of(path)` → (added, removed)."""
+    `lines_of(path)` → (added, removed). 1.4.0 P13: `base_read` / `new_read` (rel → text: the base, the worktree)
+    — the contract overrides' real diff (evolvesig.override_diff_problems) when the commit changes them."""
     out = []
-    live = [p for p in props if p.get("kind") != "engine"]
+    live = [p for p in props if evolvesig.is_applied(p)]
     allowed = set(LEDGER_FILES) | {CONTRIBUTE_FILE}
     checked = set()
     for p in live:
-        allowed |= proposal_paths(p)
+        allowed |= proposal_paths(p, base_read)
         checked |= check_paths(p)
     changed = dict((path, st) for st, path in changes)
     if LEDGER_FILES[0] not in changed:
@@ -400,6 +423,8 @@ def change_problems(props, changes, lines_of):
         if st == "A" and len(added) > LARGE_FILE_LINES and path not in LEDGER_FILES:
             out.append(("large-check", f"{path}: 새 파일 {len(added)}줄 (> {LARGE_FILE_LINES}) — 큰 검사 코드는 "
                                        "follow-up: 줄(후속 이슈 후보)로"))
+    if base_read is not None and any(path.startswith(overridesmod.CONTRACTS_DIR + "/") for path in changed):
+        out += evolvesig.override_diff_problems(props, base_read, new_read)
     for p in live:
         new_tests = [f for f in proposal_paths(p) if changed.get(f) == "A"
                      and globs.match_any(evolvesig.TEST_PATHS, f, fold=True)]
@@ -412,7 +437,7 @@ def change_problems(props, changes, lines_of):
 def applied(props, changes):
     """The proposals with at least one changed path — the rest are not in the commit (listed as follow-ups)."""
     changed = {path for _, path in changes}
-    return [p for p in props if p.get("kind") != "engine" and proposal_paths(p) & changed]
+    return [p for p in props if evolvesig.is_applied(p) and proposal_paths(p) & changed]
 
 
 def ledger_has(wt, n):
@@ -576,12 +601,14 @@ def apply_proposals(props, tree, record, files, dry_run=False):
     after the proposal."""
     rows, touched = [], set()
     for p in props:
-        if p.get("kind") == "engine":
+        if not evolvesig.is_applied(p):
             continue
         entries = [f for _, f in evolvesig.file_entries(p) if _written(f)]
-        row = {"id": p["id"], "state": None, "files": sorted({f["path"] for f in entries}), "problem": None}
+        ov = evolvesig.writes_overrides(p)                     # 1.4.0 P13: the contracts files (merge 2: a method's)
+        paths = sorted(evolvesig.override_paths(p)) if ov else sorted({f["path"] for f in entries})
+        row = {"id": p["id"], "state": None, "files": paths, "problem": None}
         rows.append(row)
-        if not entries:
+        if not entries and not ov:
             row["state"] = "follow-up"
             continue
         before = record.get(p["id"])
@@ -590,6 +617,9 @@ def apply_proposals(props, tree, record, files, dry_run=False):
             continue
         texts, problem = {}, None
         try:
+            if ov:
+                texts = evolvesig.override_files(p, tree.read)
+                row["files"] = sorted(texts)
             for f in entries:
                 cur = texts[f["path"]] if f["path"] in texts else tree.read(f["path"])
                 texts[f["path"]], problem = edit_file(cur, f)
@@ -679,7 +709,7 @@ def apply(repo, n, home, ledger=False, dry_run=False):
                 res["problems"].append(("ledger", f"ledger.py where {n} → exit {rc}: {said[:200]} — 제목은 "
                                                   f"`## Run — evolve #{n} (<날짜>)`"))
     else:
-        props, rows = load_proposals(home, repo, n)
+        props, rows = load_proposals(home, repo, n, meta)
         bad = [r for r in rows if r["problems"]]
         if bad:
             res["problems"] = [("proposal", f"{r['id']}: check-proposal 거부 — "
@@ -700,7 +730,7 @@ def commit(repo, n, home, environ=None, dry_run=False):
     """{ok, problems, sha, subject, applied, not_applied, base_check, hook} — one commit through the hooks."""
     meta = load_meta(home, repo, n)
     wt, base_sha = meta["worktree"], meta["base_sha"]
-    props, rows = load_proposals(home, repo, n)
+    props, rows = load_proposals(home, repo, n, meta)
     res = {"run": n, "worktree": wt, "branch": meta["branch"], "ok": False, "problems": [], "sha": None,
            "subject": None, "title_warning": None, "applied": [], "not_applied": [], "base_check": [], "hook": None,
            "amend": False}
@@ -716,14 +746,17 @@ def commit(repo, n, home, environ=None, dry_run=False):
             raise EvolvePrError(f"the worktree's HEAD {head[:12]} is not one commit on the base {base_sha[:12]}")
         res["amend"] = True
     changes = staged_changes(wt, base_sha)
-    res["problems"] = change_problems(props, changes, lambda p: diff_lines(wt, base_sha, p))
+    tree = _Tree(wt)
+    res["problems"] = change_problems(props, changes, lambda p: diff_lines(wt, base_sha, p),
+                                      base_read=lambda rel: blob_text(wt, base_sha, rel), new_read=tree.read)
     rc, said = ledger_has(wt, n)
     if rc != 0:
         res["problems"].append(("ledger", f"ledger.py where {n} → exit {rc}: {said[:200]} — 원장 항목 제목은 "
                                           f"`## Run — evolve #{n} (<날짜>)`"))
     done = applied(props, changes)
     res["applied"] = [p.get("id") for p in done]
-    res["not_applied"] = [p.get("id") for p in props if p.get("kind") != "engine" and p not in done]
+    res["not_applied"] = [p.get("id") for p in props
+                          if evolvesig.is_applied(p) and p not in done]
     res["subject"], res["title_warning"] = subject(n, len(done), title_rule(wt, base_sha))
     if res["problems"] or dry_run:
         res["ok"] = not res["problems"]
@@ -747,7 +780,54 @@ def commit(repo, n, home, environ=None, dry_run=False):
 # --- the PR body -------------------------------------------------------------------------------------------------
 
 KIND_WORDS = {"lint": "린트", "test": "테스트", "run-step": "실행 단계", "prose": "문장", "convert": "규칙→검사 전환",
-              "shrink": "축소", "delete": "삭제", "engine": "엔진 제안"}
+              "shrink": "축소", "delete": "삭제", "engine": "엔진 제안", "override": "계약서 덮어쓰기",
+              "method": "방법론 덮어쓰기"}                                # 1.4.0 merge 2 H1-10
+PRETEST_WORDS = {"better": "좋아짐", "inconclusive": "결론 없음", "worse": "나빠짐"}
+
+
+def _override_value(e):
+    """The new value cell of an override entry: its text file, its value."""
+    if e.get("text"):
+        return f"`{e['text']}` 덧붙임"
+    v = e.get("value")
+    return ", ".join(f"`{x}`" for x in v) if isinstance(v, list) else f"`{json.dumps(v, ensure_ascii=False)}`"
+
+
+def _plugin_cell(target):
+    """The plugin's value of a limit now, `—` for any other target (an addition has nothing to replace)."""
+    try:
+        v = overridesmod.plugin_value(target)
+    except (KeyError, ValueError):
+        v = None
+    return "—" if v is None else f"`{json.dumps(v, ensure_ascii=False)}`"
+
+
+def method_rows(done):
+    """1.4.0 merge 2 H1-11: the PR body's 「방법론 변경의 예상」 rows — one per applied `method` proposal: id · 근거 ·
+    예상 · 사후 대조 (metrics methods --followup over the template's next Issues after the merge)."""
+    return [f"| `{p.get('id')}` | {_cell(', '.join(p.get('evidence') or ()), 160)} | "
+            f"{_cell((p.get('prediction') or {}).get('text'), 160)} | 머지 뒤 이 템플릿 10이슈 |"
+            for p in done if p.get("kind") == evolvesig.METHOD_KIND and not p.get("unsupported")]
+
+
+def override_rows(done):
+    """1.4.0 P13: the PR body's 「계약서 덮어쓰기」 rows — one per entry an applied override proposal adds or removes:
+    id · 대상 · 플러그인 값 → 새 값 · 근거 · 사전 시험 (P-8: 시험 안 함 without one)."""
+    out = []
+    for p in done:
+        if not evolvesig.writes_overrides(p):               # 1.4.0 merge 2 H1-10: a method's entry is one too
+            continue
+        ov = p.get("override") or {}
+        pre = ov.get("pretest")
+        test = (f"{pre.get('how')} {_cell(pre.get('run'), 60)}: {PRETEST_WORDS.get(pre.get('verdict'), pre.get('verdict'))}"
+                if isinstance(pre, dict) else "시험 안 함")
+        for e in ov.get("entries") or ():
+            out.append(f"| `{e.get('id')}` | `{e.get('target')}` {e.get('op')} | {_plugin_cell(e.get('target'))} → "
+                       f"{_override_value(e)} | {_cell(e.get('why'), 160)} | {test} |")
+        for rid in ov.get("remove") or ():
+            why = (p.get("delete_reason") or {}).get("detail") or "redundant / unknown-target"
+            out.append(f"| `{rid}` | 뺌 | — | {_cell(why, 160)} | {test} |")
+    return out
 
 
 def _cell(text, limit=300):
@@ -779,12 +859,14 @@ def tally_line(props):
         c[p.get("kind")] = c.get(p.get("kind"), 0) + 1
     checks = c["lint"] + c["test"] + c["run-step"]
     return (f"검사로 막는 제안 {checks}건(lint {c['lint']} · 테스트 {c['test']} · 실행 단계 {c['run-step']}) · "
-            f"문장 제안 {c['prose']}건 · 기존 규칙 전환 {c['convert']} · 축소 {c['shrink']} · 삭제 {c['delete']}")
+            f"문장 제안 {c['prose']}건 · 기존 규칙 전환 {c['convert']} · 축소 {c['shrink']} · 삭제 {c['delete']}"
+            + (f" · 계약서 덮어쓰기 {c['override']}" if c["override"] else "")      # 1.4.0 P13: none — the line of before
+            + (f" · 방법론 덮어쓰기 {c['method']}" if c["method"] else ""))          # 1.4.0 merge 2 H1-10: none — the same
 
 
 def render_body(n, props, done_ids, follow, links, base_check):
     """The PR body (Korean; bold lines, no `#` headings — github.create_pr neutralises `#`)."""
-    live = [p for p in props if p.get("kind") != "engine"]
+    live = [p for p in props if evolvesig.is_applied(p)]
     done = [p for p in live if p.get("id") in done_ids]
     rest = [p for p in live if p.get("id") not in done_ids]
     out = [f"<!-- guild:evolve-run {n} -->",
@@ -796,6 +878,16 @@ def render_body(n, props, done_ids, follow, links, base_check):
         where = ", ".join(sorted(proposal_paths(p)))
         out.append(f"| `{p.get('id')}` | {KIND_WORDS.get(p.get('kind'), p.get('kind'))} | {_cell(p.get('summary'))} "
                    f"| {_cell(where, 200)} | {_evidence(p.get('evidence') or [], links)} |")
+    me_rows = method_rows(done)                                        # 1.4.0 merge 2 H1-11: none — the same
+    ov_rows = override_rows(done)                                      # 1.4.0 P13: none — the body of before
+    if ov_rows:
+        out += ["", "**계약서 덮어쓰기** (`.claude/guild/contracts/overrides.json` — 엔진이 이 저장소에서 쓰는 단계 계약에 "
+                "더하거나 조이기만 합니다. `features.repo-contracts` 가 켜진 저장소에서 머지 뒤 시작하는 Issue 부터)", "",
+                "| id | 대상 | 플러그인 값 → 새 값 | 근거 | 사전 시험 |", "|---|---|---|---|---|"] + ov_rows
+    if me_rows:
+        out += ["", "**방법론 변경의 예상** (`features.evolve-method` — 방법론 통계·코드 건강 신호에서 나온 위 덮어쓰기. "
+                "머지 뒤 이 템플릿의 다음 10이슈를 `engine.py metrics methods --followup` 이 예상과 대조합니다)", "",
+                "| id | 근거 | 예상 | 사후 대조 |", "|---|---|---|---|"] + me_rows
     out += ["", "**검사 초록 확인 (base-check)**", ""]
     if base_check.get("names"):
         rec = base_check.get("record") or {}
@@ -897,7 +989,8 @@ def open_pr(repo, n, home, environ=None, make_gh=None, dry_run=False):
     if _git(wt, ["status", "--porcelain", "--untracked-files=all"]):
         res["why"] = "dirty"
         return res
-    props, rows = load_proposals(home, repo, n)
+    props, rows = load_proposals(home, repo, n, meta)     # an `override` proposal is checked on the run's base, as
+                                                          # apply / commit check it (else repo-unknown)
     if any(r["problems"] for r in rows):
         res["why"] = "proposals"
         return res
@@ -936,6 +1029,7 @@ def open_pr(repo, n, home, environ=None, make_gh=None, dry_run=False):
         return res
     res.update(pr=pr["number"], url=pr["url"], ok=True)
     res["consumed"] = mark_consumed(home, repo, n, pr["number"], done, follow)
+    res["method_ledger"] = methodstats.record_proposed(home, repo, n, pr["number"], done)     # 1.4.0 merge 2 H1-11
     _write_json(os.path.join(run_dir(home, repo, n), PR_JSON),
                 {"format": FORMAT, "repo": repo, "run": n, "pr": pr["number"], "url": pr["url"], "sha": sha,
                  "branch": branch, "base": meta["base"], "at": store.now_ts(), "applied": [p.get("id") for p in done],

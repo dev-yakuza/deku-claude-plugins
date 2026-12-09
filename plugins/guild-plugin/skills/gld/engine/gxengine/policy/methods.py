@@ -20,6 +20,9 @@ kind or step name (target-design §6 R4). The engine narrows (judgment 0); the r
   table()                    {kind: the file} (read once, checked: the default is a method, method ids are unique
                              over every kind, each has its .md and each .md a method, a bad condition is a ValueError)
 
+1.4.0 P8: set_repo_methods / repo_methods / kind_methods — the methods a repository's contract overrides add for the
+Issue this process runs (always offered, their text the repository's).
+
 Conditions are policy.stages' (data/policy/stage-select.json `_about`): one condition language for the engine's
 narrowing rules. A signal is the analysis-like field `repo.<signal>`, so a condition reads
 {"field": "repo.<signal>", "in": [true]}. Pure: no git, no state, no files but data/methods.
@@ -126,8 +129,47 @@ def signals(kind, repo_facts):
             for name, spec in (table()[kind].get("signals") or {}).items()}
 
 
+_REPO = []
+"""1.4.0 P8: the methods a repository's `method:<kind>` contract overrides add for the Issue this process runs —
+[{"kind", "id", "why", "text", "entry"}] (the driver sets it with features.repo-contracts on, run_issue empties it).
+Empty: the plugin's methods only."""
+
+
+def set_repo_methods(rows):
+    """Replace the repository methods with `rows` (see _REPO): a kind of the table, an id of its own over every kind
+    and the plugin's ids, a why and a text — else a ValueError and none (fail-closed)."""
+    del _REPO[:]
+    ids = {m["id"] for t in table().values() for m in t["methods"]}
+    out = []
+    for r in rows or ():
+        if r.get("kind") not in table():
+            raise ValueError(f"repository method {r.get('id')!r}: no kind {r.get('kind')!r}")
+        if not isinstance(r.get("id"), str) or not _NAME.match(r["id"]) or r["id"] in ids:
+            raise ValueError(f"repository method {r.get('id')!r}: an id of its own over every kind")
+        if not r.get("why") or not isinstance(r.get("text"), str) or not r["text"].strip():
+            raise ValueError(f"repository method {r['id']}: a why and a text")
+        ids.add(r["id"])
+        out.append({k: r.get(k) for k in ("kind", "id", "why", "text", "entry")})
+    _REPO.extend(out)
+
+
+def repo_methods():
+    """A copy of the repository methods (see _REPO)."""
+    return [dict(r) for r in _REPO]
+
+
+def kind_methods():
+    """{kind: [method]} — the table's methods, then the repository's of the kind ({"id", "why", "repository": entry
+    id}: no `when`, always offered)."""
+    out = {kind: list(t["methods"]) for kind, t in table().items()}
+    for r in _REPO:
+        out[r["kind"]].append({"id": r["id"], "why": r["why"], "repository": r["entry"]})
+    return out
+
+
 def candidates(repo_facts, analysis):
-    """{kind: {"default", "candidates", "reasons"}} — see the module docstring."""
+    """{kind: {"default", "candidates", "reasons"}} — see the module docstring. 1.4.0 P8: a repository method of a kind
+    that applies is offered after the plugin's (a reason row with `repository`: its entry id)."""
     out = {}
     for kind, t in table().items():
         facts = dict(analysis or {}, **signals(kind, repo_facts))
@@ -141,12 +183,21 @@ def candidates(repo_facts, analysis):
             reasons.append({"method": m["id"], "action": OFFER if v is True else SKIP, "value": v, "why": m["why"]})
             if v is True:
                 offered.append(m["id"])
+        for r in _REPO:
+            if r["kind"] == kind:
+                reasons.append({"method": r["id"], "action": OFFER, "value": True, "why": r["why"],
+                                "repository": r["entry"]})
+                offered.append(r["id"])
         out[kind] = {"default": t["default"], "candidates": offered, "reasons": reasons}
     return out
 
 
 def text(method_id):
-    """The procedure of `method_id` (data/methods/<id>.md). KeyError for an id no kind names."""
+    """The procedure of `method_id` (data/methods/<id>.md; 1.4.0 P8: a repository method's own text). KeyError for an
+    id no kind names."""
+    for r in _REPO:
+        if r["id"] == method_id:
+            return r["text"]
     if not any(m["id"] == method_id for t in table().values() for m in t["methods"]):
         raise KeyError(method_id)
     with open(os.path.join(METHODS_DIR, method_id + ".md"), encoding="utf-8") as fh:

@@ -1,7 +1,7 @@
 {
  "schema": "gld-feed",
  "version": 1,
- "minor": 1,
+ "minor": 2,
  "kind": "review",
  "generated_at": "2026-12-08T12:00:00Z",
  "engine": {

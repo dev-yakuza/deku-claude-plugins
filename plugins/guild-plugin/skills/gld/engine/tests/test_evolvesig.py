@@ -339,6 +339,11 @@ class Aftermath(unittest.TestCase):
     follow-up fix or a revert came to; off, no such source and the report is as before."""
 
     def world(self, on):
+        return evolvesig.collect(REPO, *self.make(on), use_github=False)
+
+    def make(self, on):
+        """(repository folder, environment) of a repository whose engine PR #10 a fix (#12) came to; records under
+        the engine home."""
         from tests.helpers.gitrepo import GitRepo
         from tests.test_aftermath import commit_at
         from tests.test_evalset import make_issue
@@ -360,7 +365,7 @@ class Aftermath(unittest.TestCase):
             f.write(json.dumps({"format": 1, "ts": "2026-10-01T00:00:00Z", "issue": 7, "who": "engine",
                                 "event": "pr-created", "data": {"number": 10}}) + "\n")
         env = dict(r.env, **{paths.ENV_ENGINE_HOME: home, "HOME": tmp})
-        return evolvesig.collect(REPO, r.path, env, use_github=False, records=records)
+        return r.path, env
 
     def test_on_gives_the_fix_signal(self):
         rep = self.world(True)
@@ -370,6 +375,20 @@ class Aftermath(unittest.TestCase):
         self.assertTrue(sig[0]["id"].startswith("aftermath:fix:10:"))
         self.assertIn("https://github.com/acme/app/pull/12", sig[0]["links"])
         self.assertIn("| aftermath | 읽음 | 1 |", evolvesig.to_markdown(rep))
+
+    def test_an_applied_proposal_marks_it_consumed(self):
+        """1.4.0 merge 3: `evolve pr` marks an aftermath: id consumed (evolvepr.SIGNAL_PREFIXES was 1.2.0's list and
+        missed it) — the next report has it processed and `open` one less, which a flow's evolve_due counts."""
+        from gxengine import evolvepr
+        repo_dir, env = self.make(True)
+        rep = evolvesig.collect(REPO, repo_dir, env, use_github=False)
+        sid = next(s["id"] for s in rep["signals"] if s["source"] == "aftermath")
+        home = env[paths.ENV_ENGINE_HOME]
+        self.assertEqual(evolvepr.mark_consumed(home, REPO, 1, 5, [{"id": "p", "evidence": [sid]}], {}), 1)
+        again = evolvesig.collect(REPO, repo_dir, env, use_github=False)
+        self.assertEqual(again["open"], rep["open"] - 1)
+        self.assertEqual([(p["id"], p["processed"]) for p in again["processed"] if p["source"] == "aftermath"],
+                         [(sid, evolvesig.CONSUMED)])
 
     def test_off_or_absent_has_no_such_source(self):
         for on in (False, None):
@@ -449,6 +468,144 @@ class Knowledge(World):
         self.switch(True)
         self.write(False)                                    # committed on, the working folder says off
         self.assertEqual(self.collect()["sources"]["knowledge"]["status"], evolvesig.READ)
+
+
+class Contracts(World):
+    """1.4.0 P14: the `contracts` source — only with features.repo-contracts in the settings on the repository's
+    line: its overrides that are stale / redundant / unknown-target / invalid there, and the ones that reached nothing
+    in the last Issues (records)."""
+
+    def commit(self, on, entries=None):
+        from gxengine import overrides as O
+        p = os.path.join(self.repo, ".claude", "guild", "config.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"features": {"repo-contracts": on}}, f)
+        if entries is not None:
+            os.makedirs(os.path.join(self.repo, O.CONTRACTS_DIR, "text"), exist_ok=True)
+            with open(os.path.join(self.repo, O.MANIFEST_PATH), "w", encoding="utf-8") as f:
+                json.dump({"format": 1, "entries": entries}, f)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "--no-verify", "-m", f"contracts {on}"], check=True)
+
+    def entries(self):
+        from gxengine import overrides as O
+        cur = lambda t: {"plugin": "1.4.0", "sha256": O.plugin_sha(t)}
+        return [{"id": "ov-1", "target": "step:design.reads", "op": "add", "value": ["docs/a.md"],
+                 "against": {"plugin": "1.3.0", "sha256": "0" * 64}, "why": "w", "by": "evolve #1"},
+                {"id": "ov-2", "target": "limit:followups", "op": "set", "value": O.plugin_value("limit:followups"),
+                 "against": cur("limit:followups"), "why": "w", "by": "evolve #1"},
+                {"id": "ov-3", "target": "step:qa.reads", "op": "add", "value": ["docs/q.md"],
+                 "against": cur("step:qa.reads"), "why": "w", "by": "evolve #1"}]
+
+    def test_off_no_source(self):
+        self.commit(False, self.entries())
+        rep = self.collect()
+        self.assertNotIn("contracts", rep["sources"])
+        self.assertFalse([s for s in rep["signals"] if s["source"] == "contracts"])
+
+    def test_on_the_verdicts_and_the_unreached(self):
+        from tests.test_overrides import records_with
+        self.commit(True, self.entries())
+        issues = [(n, f"2026-12-{n:02d}T00:00:00Z", ["ov-1", "ov-3"], [("design", ["ov-1"], None)]) for n in range(1, 11)]
+        records_with(self.records, REPO, issues)
+        rep = self.collect()
+        got = {s["kind"]: s for s in rep["signals"] if s["source"] == "contracts"}
+        self.assertEqual(set(got), {"override-stale", "override-redundant", "override-unreached"})
+        self.assertEqual(got["override-stale"]["entry"], "ov-1")
+        self.assertEqual(got["override-redundant"]["entry"], "ov-2")
+        self.assertEqual(got["override-unreached"]["entry"], "ov-3")
+        self.assertRegex(got["override-unreached"]["id"], r"\Acontracts:unreached:ov-3:[0-9a-f]{12}\Z")
+        self.assertEqual(rep["sources"]["contracts"]["status"], evolvesig.READ)
+        from gxengine import schema as S
+        prop = {"id": "x", "kind": "engine", "summary": "s", "evidence": [got["override-unreached"]["id"]]}
+        self.assertTrue(S.is_valid(prop, "evolve-proposal"), "a proposal may cite the signal")
+
+    def test_on_without_a_file(self):
+        self.commit(True)
+        self.assertEqual(self.collect()["sources"]["contracts"]["status"], evolvesig.MISSING)
+
+
+class Method(World):
+    """1.4.0 merge 2 H1-10: the method-stats, health and health-rejected sources — only with features.evolve-method
+    (and repo-contracts, which it requires) on the repository's line; engine-level statistics give no signal."""
+
+    def commit(self, features):
+        p = os.path.join(self.repo, ".claude", "guild", "config.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"features": features}, f)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "--no-verify", "-m", "settings"], check=True)
+
+    @staticmethod
+    def report(records, repos=None):
+        def row(step, flags, level=()):
+            return {"template": "feature", "step": step, "issues": 9, "retry_share": 0.9, "cost_share": 0.1,
+                    "effect": 0.0, "rule_drops": {"issues": 0, "saved": 0, "missed": 0}, "escapes": 4,
+                    "escape_prefixes": {"lib/board": 3}, "flags": list(flags), "engine_level": list(level),
+                    "apply": {f: ("engine" if f in level else {"drop-candidate": "p1-unsupported",
+                                                               "add-candidate": "p1-override",
+                                                               "retry-high": None}[f]) for f in flags
+                              if f != "sample-short"}}
+        return {"today": "2026-12-09", "engine_level": [["feature", "ac-format", "retry-high"]], "repos": {REPO: {
+            "steps": [row("review-tests", ["add-candidate"]), row("review-design", ["drop-candidate"]),
+                      row("ac-format", ["retry-high"], level=["retry-high"]), row("qa", ["sample-short"])],
+            "template_candidates": [{"name": "data migration", "issues": [3, 5, 8]}]}}}
+
+    def health_snapshots(self):
+        from gxengine import health, healthscan
+        rule = health.load_rule()
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "fixtures",
+                               "contracts", "health-snapshot.example.json"), encoding="utf-8") as f:
+            snap = json.load(f)
+        for i, (day, cycles) in enumerate((("2026-10-01", 0), ("2026-10-20", 0), ("2026-12-09", 3))):
+            s = json.loads(json.dumps(snap))
+            s.update(sha=f"{i:x}" * 40, date=day, scanned_at=day + "T00:00:00Z", repo=REPO)
+            s["totals"]["import_cycles"] = cycles
+            healthscan.save(self.home, REPO, s, rule)
+
+    def ledger(self):
+        from gxengine import evolveissues as EI
+        EI.append(self.home, REPO, {"event": "created", "issue": 31, "fp": "a" * 12, "run": None, "kind": "health",
+                                    "goals": [], "evidence": [], "title": "t", "at": "2026-12-01T00:00:00Z",
+                                    "state": "open", "path": "lib/a.dart"})
+        EI.append(self.home, REPO, {"event": "state", "issue": 31, "state": "declined", "at": "2026-12-05T00:00:00Z",
+                                    "closed_at": "2026-12-05T00:00:00Z", "state_reason": "not_planned"})
+
+    def test_off_no_sources(self):
+        for features in ({}, {"evolve-method": True}):          # alone: repo-contracts is required
+            with self.subTest(features=features):
+                self.commit(features)
+                rep = self.collect(method_report=self.report)
+                self.assertFalse({"method-stats", "health", "health-rejected"} & set(rep["sources"]))
+
+    def test_on_the_signals(self):
+        self.commit({"evolve-method": True, "repo-contracts": True})
+        self.health_snapshots()
+        self.ledger()
+        rep = self.collect(method_report=self.report)
+        got = {s["id"]: s for s in rep["signals"] if s["source"] in ("method-stats", "health", "health-rejected")}
+        self.assertEqual(sorted(got), sorted([
+            "method:feature:review-tests:add-candidate", "method:feature:review-design:drop-candidate",
+            "method:new-template:data-migration:template-candidate", "health:.:import_cycles:" + "2" * 12,
+            "health-rejected:31"]))
+        self.assertEqual(got["method:feature:review-tests:add-candidate"]["apply"], "p1-override")
+        self.assertEqual(got["method:feature:review-design:drop-candidate"]["apply"], "p1-unsupported")
+        self.assertEqual(got["health-rejected:31"]["path"], "lib/a.dart")
+        self.assertEqual(rep["sources"]["method-stats"]["status"], evolvesig.READ)
+        from gxengine import schema as S
+        for sid in got:
+            prop = {"id": "x", "kind": "engine", "summary": "s", "evidence": [sid]}
+            self.assertTrue(S.is_valid(prop, "evolve-proposal"), sid)
+
+    def test_no_snapshot_no_ledger(self):
+        self.commit({"evolve-method": True, "repo-contracts": True})
+        rep = self.collect(method_report=self.report)
+        self.assertEqual((rep["sources"]["health"]["status"], rep["sources"]["health-rejected"]["status"]),
+                         (evolvesig.MISSING, evolvesig.MISSING))
 
 
 if __name__ == "__main__":

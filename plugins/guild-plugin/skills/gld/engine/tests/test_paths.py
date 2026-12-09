@@ -140,5 +140,25 @@ class Helpers(unittest.TestCase):
                     P.srt_tmpdir(bad)
 
 
+class FlowLayout(unittest.TestCase):
+    """1.4.0 F1-1: the flow's folder beside the sprints, the same repository lock as a sprint (one supervisor)."""
+
+    def test_flow_paths(self):
+        f = P.FlowPaths("/h", "acme/app", 77)
+        sp = P.SprintPaths("/h", "acme/app", 5)
+        self.assertEqual((f.tracker, f.dir, f.state, f.log), (77, "/h/records/acme/app/flow",
+                         "/h/records/acme/app/flow/flow.json", "/h/records/acme/app/flow/log.jsonl"))
+        self.assertEqual(f.repo_lock, sp.repo_lock, "a flow and a sprint share the repository's supervisor lock")
+        self.assertNotEqual(f.lock, sp.lock)
+        self.assertEqual((f.answer_file(12), f.segment_file(3)),
+                         ("/h/records/acme/app/flow/inbox/12.json", "/h/records/acme/app/flow/segments/3.json"))
+        self.assertIsNone(P.FlowPaths("/h", "acme/app").tracker)
+        for bad in (0, "x", -1):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                f.answer_file(bad)
+        with self.assertRaises(ValueError):
+            P.FlowPaths("/h", "../x", 1)
+
+
 if __name__ == "__main__":
     unittest.main()

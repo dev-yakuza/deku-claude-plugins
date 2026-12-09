@@ -1,0 +1,27 @@
+{
+ "id": "goal-crash-first-board",
+ "kind": "issue",
+ "summary": "크래시 보고 이슈를 스프린트 후보 맨 앞에 두는 보드 보기를 제안합니다.",
+ "evidence": [
+  "goal:6a33df0c",
+  "stop:2132:2026-12-03T06:31:26Z:blocked",
+  "issue:2143"
+ ],
+ "title": "스프린트 후보에서 crashlytics 이슈를 먼저 보여 주기",
+ "work_kind": "feature",
+ "goals": [
+  "goal:6a33df0c"
+ ],
+ "nongoals_checked": [
+  "goal:4bff1b88",
+  "goal:d65eef9d",
+  "goal:a64e8a17"
+ ],
+ "effect": "크래시 이슈가 다른 기능 작업보다 먼저 채워진다.",
+ "size": "S",
+ "risk": "보드 필드가 없는 저장소에서는 순서만 바뀐다.",
+ "ac": [
+  "스프린트 후보 목록에서 crashlytics 라벨 이슈가 먼저 나온다",
+  "라벨이 없는 저장소의 순서는 그대로다"
+ ]
+}

@@ -254,6 +254,7 @@
                 }
               }
             },
+            "health": {"type": "object", "additionalProperties": false, "required": ["sha", "date", "stale", "trend", "worse", "hotspots", "paths"], "description": "1.4.0 H1: stage 3, only with features.health-facts on — health.plan_facts: the base snapshot's trend line and the hotspots of the paths the Issue and its analysis name (facts only).", "properties": {"sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "date": {"type": "string"}, "stale": {"type": "boolean"}, "trend": {"type": "string"}, "worse": {"type": "array", "items": {"type": "string"}}, "hotspots": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "score", "function_len_max", "max_depth", "deep_lines", "dup_lines", "changes", "fixes", "tested", "fan_in", "cycle"], "properties": {"path": {"type": "string"}, "score": {"type": "number"}, "function_len_max": {"type": ["integer", "null"]}, "max_depth": {"type": "integer"}, "deep_lines": {"type": "integer"}, "dup_lines": {"type": "integer"}, "changes": {"type": "integer"}, "fixes": {"type": "integer"}, "tested": {"enum": ["tested", "untested", "unknown"]}, "fan_in": {"type": ["integer", "null"]}, "cycle": {"type": ["boolean", "null"]}}}}, "paths": {"type": "integer", "minimum": 0}}},
             "evidence": {
               "type": "object",
               "additionalProperties": false,
@@ -515,6 +516,7 @@
               "items": {"$ref": "#/$defs/deferred_row"}
             },
             "verification_paths_changed": {"type": "array", "items": {"type": "string"}, "description": "Changed paths under a verification rule. 1.2.0 D4: with `disclosure` present, the paths its items name are left out (shown there once)."},
+            "health": {"type": "object", "additionalProperties": false, "required": ["base", "head", "items", "new_cycles", "changed_prod"], "description": "1.4.0 H1: stage 3, only with features.health-facts on — health.done_facts: the changed production files of HEAD against the base snapshot (facts only, nothing blocks).", "properties": {"base": {"type": "string"}, "head": {"type": "string"}, "changed_prod": {"type": "integer", "minimum": 0}, "items": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "kind"], "properties": {"path": {"type": "string"}, "kind": {"enum": ["function-grew", "nesting-up", "new-untested"]}, "from": {"type": "integer"}, "to": {"type": "integer"}}}}, "new_cycles": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}},
             "disclosure": {
               "type": "object",
               "additionalProperties": false,
@@ -905,7 +907,7 @@
     "situation": {"enum": ["plan-gate", "blocked", "output-format-twice", "session-limit", "on-fail-exceeded", "soft-budget", "new-collaborator-comment", "done-gate", "step-add-limit", "step-removal-request", "pr-review", "limit-reached"]},
     "narrow_reason": {"enum": ["type-not-feature", "split-proposed", "prerequisite-open", "risk-high", "unattended-no-decision-marker", "plan-rerun-used", "done-rerun-used", "on-fail-rerun-used", "soft-budget-rerun-used", "plan-not-done", "no-rerun-target", "no-template-for-type", "template-unusable", "defer-used", "no-skippable-step", "followup-cap", "developer-started", "close-risk", "bug-without-repro-red", "tests-only-frozen", "no-split"]},
     "leader_reason": {"enum": ["fits-template", "analysis-gap", "assumption-corrected", "comment-no-effect", "real-defect", "simplify", "upstream-gap", "transient", "env-problem", "needs-human-decision", "already-decided", "acceptance-met", "step-too-large", "repeated-failure", "other", "high-complexity"]},
-    "in_file": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md", "repo-facts.md", "code-search.md", "github-facts.md", "open-findings.md", "notes.md", "methods.md", "review.interdiff", "previous-result.json", "changed-since.md", "knowledge.md"]},
+    "in_file": {"enum": ["issue.md", "leader-decision.md", "failure-summary.md", "review.diff", "repro-evidence.md", "blocking-discoveries.md", "pr-review.md", "git-history.md", "repo-facts.md", "code-search.md", "github-facts.md", "open-findings.md", "notes.md", "methods.md", "review.interdiff", "previous-result.json", "changed-since.md", "knowledge.md", "health.md"]},
     "ac_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
     "trigger": {"enum": ["ui-change", "new-dependency", "schema-change", "security-surface", "no-user-facing-text", "user-facing-text", "performance-risk", "infra-change", "blocking-discovery", "scope-question", "other"]},

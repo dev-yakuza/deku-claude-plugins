@@ -175,5 +175,40 @@ class Text(unittest.TestCase):
             M.text("../tdd")
 
 
+class Repository(unittest.TestCase):
+    """1.4.0 P8: a repository's `method:<kind>` contract overrides add a method among the kind's candidates for the
+    Issue this process runs (set_repo_methods): always offered, its text the repository's; empty — the plugin's."""
+
+    ROWS = [{"kind": "bug", "id": "log-first", "why": "our bugs show in the logs first", "text": "# Logs first\n",
+             "entry": "ov-7"}]
+
+    def setUp(self):
+        self.addCleanup(M.set_repo_methods, [])
+
+    def test_offered_and_its_text(self):
+        before = M.candidates(NONE, {"type": "bug"})
+        M.set_repo_methods(self.ROWS)
+        got = M.candidates(NONE, {"type": "bug"})
+        self.assertEqual(got["bug"]["candidates"], ["repro-first", "log-first"])
+        self.assertEqual(got["bug"]["reasons"][-1], {"method": "log-first", "action": M.OFFER, "value": True,
+                                                     "why": "our bugs show in the logs first", "repository": "ov-7"})
+        self.assertEqual(got["test"], before["test"])
+        self.assertEqual(M.text("log-first"), "# Logs first\n")
+        self.assertEqual(M.kind_methods()["bug"][-1]["id"], "log-first")
+        self.assertEqual(M.table()["bug"]["methods"], [m for m in M.kind_methods()["bug"] if "repository" not in m])
+        self.assertNotIn("log-first", M.candidates(NONE, {"type": "feature"}).get("bug", {}).get("candidates", []))
+        M.set_repo_methods([])
+        self.assertEqual(M.candidates(NONE, {"type": "bug"}), before)
+        with self.assertRaises(KeyError):
+            M.text("log-first")
+
+    def test_refused(self):
+        for bad in ([dict(self.ROWS[0], kind="nope")], [dict(self.ROWS[0], id="tdd")], [dict(self.ROWS[0], id="Bad")],
+                    self.ROWS + self.ROWS, [dict(self.ROWS[0], text="")]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                M.set_repo_methods(bad)
+        self.assertEqual(M.repo_methods(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 {
  "format": 1,
- "about": "1.2.0 M7: the plugin's fitness definition — used for a repository without .claude/guild/fitness.json at its base SHA (a repository's own file replaces this one as a whole). Measurement only: `engine.py metrics fitness` reads it; no engine judgment does. Baselines: the 1.2.0 ① result files under design/guild/24-redesign/v120/baseline/ (M1 + M5 metrics --github, M4 replay, M6 complexity with the D5 rule). word_app: the Issues of engines 1.1.6 and later (plan-1-2 §5 '기간 묶음'); poc-service has none, so all of its Issues (engines 1.0.0..1.1.4). Every `target` is null: the numbers to reach are a person's decision (1.2.0-direction '진화 대상 표': 적합도 정의 = 제안만; §7 '숫자 목표는 ① 뒤'). 1.3.0 V12: post-merge-revert / post-merge-fix from `engine.py metrics aftermath --json` (v130/baseline/; current values with `metrics fitness --aftermath FILE`), target null.",
+ "about": "1.2.0 M7: the plugin's fitness definition — used for a repository without .claude/guild/fitness.json at its base SHA (a repository's own file replaces this one as a whole). Measurement only: `engine.py metrics fitness` reads it; no engine judgment does. Baselines: the 1.2.0 ① result files under design/guild/24-redesign/v120/baseline/ (M1 + M5 metrics --github, M4 replay, M6 complexity with the D5 rule). word_app: the Issues of engines 1.1.6 and later (plan-1-2 §5 '기간 묶음'); poc-service has none, so all of its Issues (engines 1.0.0..1.1.4). Every `target` is null: the numbers to reach are a person's decision (1.2.0-direction '진화 대상 표': 적합도 정의 = 제안만; §7 '숫자 목표는 ① 뒤'). 1.3.0 V12: post-merge-revert / post-merge-fix from `engine.py metrics aftermath --json` (v130/baseline/; current values with `metrics fitness --aftermath FILE`), target null. 1.4.0 G1 GP8: goal-proposal-adoption — no baseline yet, current values with `metrics fitness --outcomes FILE` (`engine.py evolve outcomes --json`); 1.4.0 H1-5: five code_health rows of the code health snapshot (engine.py health scan; current values with `metrics fitness --health FILE` — a `health show --json` file per repository; rule data/health/rule.json), baselines design/guild/24-redesign/v140/baseline/health-2026-12-09.json, target null.",
  "success": [
   {
    "id": "fewer-human-questions",
@@ -112,6 +112,19 @@
     }
    },
    "target": null
+  },
+  {
+   "id": "goal-proposals-adopted",
+   "label": "목표 제안 이슈 채택률 (라벨 뗀 수 / 만든 수)",
+   "metric": "goal-proposal-adoption",
+   "direction": "increase",
+   "decided": "목표 기반 제안의 효과: 채택률 (v140/g1-goal-watch-design.md §4 — features.goal-proposals 승격 조건 ≥0.3 의 근거, 측정만; 목표는 사람 결정)",
+   "baseline": {
+    "source": "none yet — the first goal proposal issues come with features.goal-proposals (engine.py evolve outcomes --json, 1.4.0 G1)",
+    "of": "(adopted + done) / made (metrics fitness --outcomes FILE)",
+    "repos": {}
+   },
+   "target": null
   }
  ],
  "code_health": [
@@ -128,6 +141,141 @@
     "repos": {
      "deku-word-app/word_app": {"value": 0.1316, "n": 38, "group": "엔진 PR, 2026-06-01..2026-12-03", "raw": "5/38", "note": "the repository's own PRs (outside the engine + unknown): 18/311 = 0.0579"},
      "japanlifeinfo/poc-service": {"value": 0.0, "n": 11, "group": "엔진 PR, 2026-06-01..2026-12-03", "raw": "0/11", "note": "the repository's own PRs (outside the engine + unknown): 2/69 = 0.029"}
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "health-long-functions-not-up",
+   "label": "코드 건강: 천 줄당 긴 함수 (≥50줄)",
+   "metric": "health-long-per-kloc",
+   "rule": "data/health/rule.json",
+   "direction": "no-increase",
+   "decided": "건강 진화 효과 = 기준 대비 나빠지지 않음 (v140 h1-method-health-design §6 M1 — 시작값, target 은 사람이 정할 때까지 보고만)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v140/baseline/health-2026-12-09.json (engine.py health scan + health show --json per repository, 1.4.0 H1-5)",
+    "of": "repos.<repo>.totals of the metric (measure.HEALTH_TOTAL); n = the production files measured",
+    "repos": {
+     "deku-word-app/word_app": {
+      "value": 2.63,
+      "n": 565,
+      "group": "origin/HEAD ac1146b9a5cc (2026-12-08), 제품 파일",
+      "raw": "제품 66152줄 · 긴 함수 174"
+     },
+     "japanlifeinfo/poc-service": {
+      "value": 1.97,
+      "n": 283,
+      "group": "origin/HEAD 78296846f6f9 (2026-12-08), 제품 파일",
+      "raw": "제품 44143줄 · 긴 함수 87"
+     }
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "health-deep-lines-not-up",
+   "label": "코드 건강: 100줄당 깊은 줄 (중첩 ≥6)",
+   "metric": "health-deep-per-100",
+   "rule": "data/health/rule.json",
+   "direction": "no-increase",
+   "decided": "건강 진화 효과 = 기준 대비 나빠지지 않음 (v140 h1-method-health-design §6 M1 — 시작값, target 은 사람이 정할 때까지 보고만)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v140/baseline/health-2026-12-09.json (engine.py health scan + health show --json per repository, 1.4.0 H1-5)",
+    "of": "repos.<repo>.totals of the metric (measure.HEALTH_TOTAL); n = the production files measured",
+    "repos": {
+     "deku-word-app/word_app": {
+      "value": 13.09,
+      "n": 565,
+      "group": "origin/HEAD ac1146b9a5cc (2026-12-08), 제품 파일",
+      "raw": "제품 66152줄"
+     },
+     "japanlifeinfo/poc-service": {
+      "value": 21.93,
+      "n": 283,
+      "group": "origin/HEAD 78296846f6f9 (2026-12-08), 제품 파일",
+      "raw": "제품 44143줄"
+     }
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "health-dup-lines-not-up",
+   "label": "코드 건강: 100줄당 중복 줄 (4줄 창 반복)",
+   "metric": "health-dup-per-100",
+   "rule": "data/health/rule.json",
+   "direction": "no-increase",
+   "decided": "건강 진화 효과 = 기준 대비 나빠지지 않음 (v140 h1-method-health-design §6 M1 — 시작값, target 은 사람이 정할 때까지 보고만)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v140/baseline/health-2026-12-09.json (engine.py health scan + health show --json per repository, 1.4.0 H1-5)",
+    "of": "repos.<repo>.totals of the metric (measure.HEALTH_TOTAL); n = the production files measured",
+    "repos": {
+     "deku-word-app/word_app": {
+      "value": 14.2,
+      "n": 565,
+      "group": "origin/HEAD ac1146b9a5cc (2026-12-08), 제품 파일",
+      "raw": "제품 66152줄"
+     },
+     "japanlifeinfo/poc-service": {
+      "value": 30.29,
+      "n": 283,
+      "group": "origin/HEAD 78296846f6f9 (2026-12-08), 제품 파일",
+      "raw": "제품 44143줄"
+     }
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "health-untested-hotspots-not-up",
+   "label": "코드 건강: 핫스폿 상위 20 중 테스트 없는 파일",
+   "metric": "health-untested-hotspots",
+   "rule": "data/health/rule.json",
+   "direction": "no-increase",
+   "decided": "건강 진화 효과 = 기준 대비 나빠지지 않음 (v140 h1-method-health-design §6 M1 — 시작값, target 은 사람이 정할 때까지 보고만)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v140/baseline/health-2026-12-09.json (engine.py health scan + health show --json per repository, 1.4.0 H1-5)",
+    "of": "repos.<repo>.totals of the metric (measure.HEALTH_TOTAL); n = the production files measured",
+    "repos": {
+     "deku-word-app/word_app": {
+      "value": 3,
+      "n": 565,
+      "group": "origin/HEAD ac1146b9a5cc (2026-12-08), 제품 파일",
+      "raw": "제품 66152줄"
+     },
+     "japanlifeinfo/poc-service": {
+      "value": 15,
+      "n": 283,
+      "group": "origin/HEAD 78296846f6f9 (2026-12-08), 제품 파일",
+      "raw": "제품 44143줄"
+     }
+    }
+   },
+   "target": null
+  },
+  {
+   "id": "health-import-cycles-not-up",
+   "label": "코드 건강: import 순환 (2파일 이상 강연결요소)",
+   "metric": "health-import-cycles",
+   "rule": "data/health/rule.json",
+   "direction": "no-increase",
+   "decided": "건강 진화 효과 = 기준 대비 나빠지지 않음 (v140 h1-method-health-design §6 M1 — 시작값, target 은 사람이 정할 때까지 보고만)",
+   "baseline": {
+    "source": "design/guild/24-redesign/v140/baseline/health-2026-12-09.json (engine.py health scan + health show --json per repository, 1.4.0 H1-5)",
+    "of": "repos.<repo>.totals of the metric (measure.HEALTH_TOTAL); n = the production files measured",
+    "repos": {
+     "deku-word-app/word_app": {
+      "value": 2,
+      "n": 565,
+      "group": "origin/HEAD ac1146b9a5cc (2026-12-08), 제품 파일",
+      "raw": "제품 66152줄"
+     },
+     "japanlifeinfo/poc-service": {
+      "value": 2,
+      "n": 283,
+      "group": "origin/HEAD 78296846f6f9 (2026-12-08), 제품 파일",
+      "raw": "제품 44143줄"
+     }
     }
    },
    "target": null

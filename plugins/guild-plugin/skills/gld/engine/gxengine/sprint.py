@@ -18,18 +18,16 @@ branches on free text: outcomes, blocks, halts and stops are codes.
   - A marker that cannot be written, or a changed engine (R8), ends the run before the next member.
 """
 
-import hashlib
 import json
 import os
 import signal
-import socket
 import subprocess
 import threading
 import time
 import traceback
 
 from . import (basecheck, codes, defaults, epic as epicmod, features as featuresmod, fsafe, github, gitops, incidents,
-               lifecycle, memberrun, outbound, paths as pathsmod,
+               lifecycle, memberrun, paths as pathsmod,
                repoconfig, sprintdag, sprinttracker, store)
 from .memberrun import (CODE_ROOTS, CODE_SKIP, DONE_STATUSES, MEMBER_LOCKED, MEMBER_OK,  # noqa: F401 — E3: these
                         MEMBER_REFUSED, MEMBER_STOPPED, UNREADABLE, _cost_split, _refused_code,  # lived here
@@ -39,7 +37,7 @@ EXIT_OK, EXIT_LOCKED, EXIT_REFUSED = 0, 3, 4
 UNIT_NAMES = ("spawn_member", "base_check", "tracker", "git", "self_check", "now", "sleep")
 
 O, B, H, S, EV = codes.MemberOutcome, codes.MemberBlock, codes.SprintHalt, codes.SprintState, codes.SprintEvent
-MARKER_ERRORS = (github.GhError, outbound.ScanError, outbound.SecretDetected)
+MARKER_ERRORS = memberrun.MARKER_ERRORS
 
 
 class SprintOptions:
@@ -83,12 +81,7 @@ def default_units(self_check):
                        self_check=self_check, now=time.time, sleep=time.sleep)
 
 
-class _Halt(Exception):
-    """The run ends before its last member: codes.SprintHalt value + a text for the supervisor's log."""
-
-    def __init__(self, halt, note=""):
-        self.halt, self.note = halt.value, note
-        super().__init__(f"{self.halt}: {note}")
+_Halt = memberrun.Halt         # 1.4.0 F1-2: the run ends before its last member (codes.SprintHalt value + a text)
 
 
 class _Refused(Exception):
@@ -97,23 +90,13 @@ class _Refused(Exception):
 
 # --- small pieces ---------------------------------------------------------------------------------------
 
-def host_name():
-    """This machine's name as it is written to the marker (no character the outgoing text layer would change)."""
-    name = "".join(c if c.isascii() and (c.isalnum() or c in "._-") else "-" for c in socket.gethostname())
-    return name or "unknown-host"
-
-
-def _marker_running(run):
-    """The tracker's run marker (Tracker.run) says a run has not ended — an unreadable one counts as running."""
-    if run is None:
-        return False
-    state = (run["data"] or {}).get("state")
-    return not (isinstance(state, str) and state.split(":", 1)[0] in codes.SPRINT_ENDED)
+host_name = memberrun.host_name             # 1.4.0 F1-2: moved to memberrun (the flow writes the same host)
+_marker_running = memberrun.marker_running  # the tracker's run marker says a run has not ended
 
 
 # --- the run ----------------------------------------------------------------------------------------------
 
-class _Run(memberrun.MemberRunner):
+class _Run(memberrun.Supervisor):
     def __init__(self, options, units):
         self.o, self.u = options, units
         self.sp = pathsmod.SprintPaths(options.engine_home, options.repo, options.tracker)
@@ -129,55 +112,15 @@ class _Run(memberrun.MemberRunner):
         self.spent = {}                  # issue → what its child engines of this run cost (member-end data.cost_usd)
         self.epics = set()               # 1.1.0 E6: the members this run ran as epics (judged from epic.json)
 
-    # -- output and records --
-    def say(self, text):
-        self.o.out.write(f"[{store.now_ts()}] {text}\n")
-        self.o.out.flush()
-
+    # -- output and records (say, warn, set_state, beat, on_signal, check, sleep: memberrun.Supervisor) --
     def log(self, event, **fields):
         store.append_sprint_log(self.sp, self.s["run"], event.value, **fields)
-
-    def warn(self, text):
-        self.say("warning: " + text)
-        self.log(EV.WARNING, note=text[:1000])
 
     def save(self):
         store.save_sprint(self.sp, self.s)
 
-    def set_state(self, state, halt=None):
-        self.s["state"], self.s["halt"] = state.value, halt
-        self.save()
-        self.beat(force=True)
-
-    def beat(self, force=False):
-        """Refresh the tracker marker (at least every SPRINT_MARKER_EVERY_S). Never raises: too many failures in a row
-        end the run at the next check() — a running member is not left behind (§2.2)."""
-        now = self.u.now()
-        if not force and self.last_beat is not None and now - self.last_beat < defaults.SPRINT_MARKER_EVERY_S:
-            return
-        self.last_beat = now
-        try:
-            self.comment_id = self.u.tracker.write_marker(self.gh, self.o.tracker, self.comment_id, self.s)
-            self.marker_fails = 0
-        except MARKER_ERRORS as e:
-            self.marker_fails += 1
-            self.warn(f"run marker not written ({self.marker_fails}): {e}")
-            if self.marker_fails >= self.marker_max and self.pending is None:
-                self.pending = _Halt(H.MARKER_UNWRITABLE, f"{self.marker_fails} failed writes in a row")
-
-    def on_signal(self, signum, frame):
-        if self.pending is None:
-            self.pending = _Halt(H.SIGNAL, f"signal {signum}")
-
-    def check(self):
-        if self.pending is not None:
-            raise self.pending
-
-    def sleep(self):
-        self.check()
-        self.u.sleep(defaults.SPRINT_POLL_S)
-        self.beat()
-        self.check()
+    def write_marker(self):
+        return self.u.tracker.write_marker(self.gh, self.o.tracker, self.comment_id, self.s)
 
     # -- before the first member --
     def prepare(self):
@@ -234,41 +177,13 @@ class _Run(memberrun.MemberRunner):
                 "stop_reason": None, "stop_detail": None, "base": None, "pr": None, "draft": False, "rc": None,
                 "started": None, "ended": None, "cost_usd": None}
 
-    def boundary(self):
-        """D3: srt and the gate hook, once — the next member would fail at the same place."""
-        ok, message = self.u.self_check()
-        if not ok:
-            raise _Halt(H.BOUNDARY, message)
-
     def base_check(self):
         """§2.7 (H12): the named commands of the fetched default branch are green — before any member and any wait."""
-        o = self.o
         self.set_state(S.CHECKING_BASE)
-        try:
-            self.default_branch = self.u.tracker.default_branch(self.gh)
-            self.ctx = self.u.git.main_context(o.checkout, base_env=o.environ)
-            sha = self.u.git.fetch_branches(self.ctx, [self.default_branch])[self.default_branch]
-            got = self.u.git.blob(self.ctx, sha, repoconfig.CONFIG_PATH)
-        except (github.GhError, gitops.GitError, OSError) as e:
-            raise _Halt(H.BASE_RED, f"the base could not be read: {e}") from None
+        sha, got = self.read_base()
         self.feature_config = _raw_config(got)
         self.s["stack_reason"] = sprintdag.effective_stack_reason(self.token, self.u.tracker.merge_settings(self.gh))
-        red, problem, res = [], None, None
-        if got is None or not self.u.git.is_regular_mode(got[0]) or got[2] is None:
-            problem = "config"
-        else:
-            res = self.in_thread(lambda: self.u.base_check(basecheck.BaseCheckRequest(
-                repo=o.repo, checkout=o.checkout, sha=sha, config_text=got[2].decode("utf-8", "surrogateescape"),
-                engine_home=o.engine_home, plugin_root=o.plugin_root, environ=o.environ, srt=o.srt, user_tmp=o.user_tmp,
-                force=False, out=o.out)))
-            red, problem = list(res.red), res.problem
-            self.s["base_check"] = {"sha": sha, "config_sha256": hashlib.sha256(got[2]).hexdigest(), "ok": res.ok,
-                                    "record": os.path.basename(res.record or "")}
-            self.save()
-        ok = res is not None and res.ok
-        self.log(EV.BASE_CHECK, data={"sha": sha, "ok": ok, "red": red, "flaky": list(res.flaky) if res else []},
-                 note=problem)
-        self.say(f"base check {sha[:12]}: {'green' if ok else 'red ' + ', '.join(red)}{' ' + problem if problem else ''}")
+        ok, red, problem = self.run_base_check(sha, got)
         if ok:
             return
         if problem == "srt-canary":
@@ -277,30 +192,12 @@ class _Run(memberrun.MemberRunner):
             self.warn(f"red base allowed by a human: {', '.join(red)}")
             return
         try:
-            self.u.tracker.base_red_comment(self.gh, o.tracker, sha, red, problem)
+            self.u.tracker.base_red_comment(self.gh, self.o.tracker, sha, red, problem)
         except MARKER_ERRORS as e:
             self.warn(f"base-red comment not posted: {e}")
         raise _Halt(H.BASE_RED, f"red: {', '.join(red) or '—'}; problem: {problem or '—'}")
 
-    # -- the window --
-    def clock(self):
-        return time.strftime("%H:%M", time.localtime(self.u.now()))
-
-    def wait_window(self):
-        """§2.6: only before a new member. A member that runs is never cut."""
-        window = self.s["window"]
-        if sprintdag.in_window(window, self.clock()):
-            return
-        self.say(f"outside the window {window} — waiting")
-        self.log(EV.WAIT, data={"for": "window", "until": window[:5]})
-        self.marker_fails, self.marker_max = 0, defaults.SPRINT_MARKER_FAILS_MAX_WINDOW
-        self.set_state(S.WAITING_FOR_WINDOW)
-        while not sprintdag.in_window(window, self.clock()):
-            self.sleep()
-        self.check()
-        self.marker_fails, self.marker_max = 0, defaults.SPRINT_MARKER_FAILS_MAX
-        self.set_state(S.RUNNING)
-
+    # -- the window: memberrun.Supervisor.wait_window --
     def record(self, row):
         row["ended"] = store.now_ts() if row["started"] else None
         self.save()
@@ -339,6 +236,10 @@ class _Run(memberrun.MemberRunner):
             return self.end(row, O.DONE)
         if facts["state"] == "CLOSED":
             return self.end(row, O.CLOSED)
+        if state is None and github.has_label(facts, github.PROPOSAL_LABEL):              # 1.4.0 G1 GP6: never started
+            self.warn(f"#{issue}: {github.PROPOSAL_LABEL} — a proposal nobody adopted yet, not started (take the label "
+                      "off to adopt it)")
+            return self.end(row, O.REFUSED)
         if defaults.LABEL_PREFIX + defaults.EPIC_LABEL_NAME in facts["labels"]:
             if not featuresmod.enabled(getattr(self, "feature_config", None), "epics"):
                 return self.blocked(row, B.UNSUPPORTED_EPIC)                      # the switch is off (features.py)
@@ -482,17 +383,7 @@ class _Run(memberrun.MemberRunner):
             finally:
                 self.incident(tb, f"{type(e).__name__}: {e}")
 
-    def incident(self, tb, note):
-        """Readiness R1: the uncaught exception becomes a defect incident; a failure here changes nothing."""
-        try:
-            sl = incidents.record_sprint_halt(self.sp, tb, note, plugin_root=self.o.plugin_root, environ=self.o.environ)
-            if sl:
-                self.say(f"engine incident recorded: {sl}")
-        except Exception as e:  # noqa: BLE001
-            try:
-                self.o.out.write(f"engine incident not recorded: {type(e).__name__}: {e}\n"[:1000])
-            except Exception:  # noqa: BLE001
-                pass
+    # incident(tb, note): memberrun.Supervisor
 
 
 def run(options, units):
@@ -693,16 +584,7 @@ def _has_engine_record(home, repo, issue):
         return True
 
 
-def _raw_config(got):
-    """The base commit's config.json as a dict for the feature switches (features.py), None when unreadable — the
-    base check refuses a bad file itself."""
-    if got is None or got[2] is None:
-        return None
-    try:
-        raw = json.loads(got[2].decode("utf-8", "surrogateescape"))
-    except ValueError:
-        return None
-    return raw if isinstance(raw, dict) else None
+_raw_config = memberrun.raw_config          # 1.4.0 F1-2: the base commit's config.json for the feature switches
 
 
 def _epic_note(gh, home, issue):
@@ -735,7 +617,8 @@ def _default_config(gh):
 
 def member_blocks(gh, issues, home, config=None):
     """Readiness T1 P7: what `run` would do to members before it starts them — [(issue, blocking, text)].
-    Blocking: an epic (unsupported-epic); without engine records here, an open pull request on any branch that closes
+    Blocking: an epic (unsupported-epic); 1.4.0 G1: guild:proposal without engine records here (a proposal nobody
+    adopted); without engine records here, an open pull request on any branch that closes
     it (open-closing-pr), its gld/<N> left on the remote (remote-branch-exists) or guild:done on the open Issue
     (done-unconfirmed). Not blocking: a child of an epic (it runs alone). A closed member is the run's own case.
     Reads: each member's Issue, one pull-request list, one engine-branch list. GhError when GitHub does not answer."""
@@ -752,6 +635,9 @@ def member_blocks(gh, issues, home, config=None):
                                      "plan its children instead"))
         elif has(github.EPIC_LABEL):
             out.append((issue, False, _epic_note(gh, home, issue)))                     # 1.1.0 E6 (epic.md §4.10)
+        if has(github.PROPOSAL_LABEL) and (home is None or not _has_engine_record(home, gh.repo, issue)):
+            out.append((issue, True, f"a proposal nobody adopted yet ({github.PROPOSAL_LABEL}) — run refuses it: take "
+                                     "the label off to adopt it"))                # 1.4.0 G1 GP6
         if has(github.CHILD_LABEL):
             out.append((issue, False, f"a child of an epic ({github.CHILD_LABEL}) — "
                                       + ("its epic runs it" if featuresmod.enabled(config, "epics")

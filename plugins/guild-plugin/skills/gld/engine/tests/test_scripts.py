@@ -129,6 +129,19 @@ class AcFormat(SpecTree):
             with self.subTest(args=args):
                 self.assertEqual(self.run_check("ac_format.py", *args)[0], 2)
 
+    def test_repo_methods(self):
+        """1.4.0 P8: `--repo-methods id:kind,…` (with `--fields methods`) adds a repository's methods to the table."""
+        base = fixture("analysis-ok.md").replace("type: feature\n", "type: feature\nsafety_net: none\n")
+        self.put("analysis.md", base + "\n## Methods\n\n- shot-first: our screens\n")
+        m = ("--stage", "3", "--fields", "methods")
+        self.assertEqual(self.run_check("ac_format.py", *m)[0], 1)
+        self.assertEqual(self.run_check("ac_format.py", *m, "--repo-methods", "shot-first:test")[0], 0)
+        self.assertEqual(self.run_check("ac_format.py", *m, "--repo-methods", "shot-first:nokind")[0], 1)
+        for args in (("--stage", "3", "--repo-methods", "shot-first:test"), m + ("--repo-methods", "shot-first"),
+                     m + ("--repo-methods", "a:test,a:test"), m + ("--repo-methods", "Bad:test")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_check("ac_format.py", *args)[0], 2)
+
     def test_missing_file_fails(self):
         rc, out, _ = self.run_check("ac_format.py")
         self.assertEqual(rc, 1)

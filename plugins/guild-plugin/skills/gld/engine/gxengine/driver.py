@@ -111,9 +111,12 @@ from .policy import reviewdiff
 from .policy import limits as policylimits
 from .policy import limits as limitsmod
 from .policy import stages as stagesmod
+from .policy import methods as methodsmod                # 1.4.0 P8: a repository's methods
 from . import worknotes                                  # 1.2.0 R5
 from . import knowingest, knowledge as knowledgemod, knowsearch     # 1.3.0 K1: the knowledge store
+from . import health as healthmod, healthscan                       # 1.4.0 H1: code health (features.health-facts)
 from .policy import knowledge as policyknowledge
+from . import overrides as overridesmod                  # 1.4.0 P4: repository contract overrides
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -333,6 +336,7 @@ class IssueEnv:
         self.stale_seen = set()          # 1.2.0 S4: (step, finished attempt) of this run's stale-shadow lines
         self._catalog = None
         self._templates = None
+        self.overrides = None            # 1.4.0 P4: {"manifest", "report", "entries"} with features.repo-contracts on
 
     @property
     def catalog(self):
@@ -451,6 +455,47 @@ def _load_config(ctx, base_sha, mod=repoconfig, catalog=None):
         raise Refused(f"repository settings refused: {e}") from None
 
 
+OVERRIDES_REFUSED = "repository contract overrides refused (features.repo-contracts): "
+
+
+def _overrides(env, ctx, commit, recorded=None):
+    """1.4.0 P4 (v140/p1-contract-override-design.md §2, §3): the repository's contract overrides read at `commit`
+    (the Issue's base: a start reads it at the base SHA, a resume at the commit its state recorded — the same blob to
+    the end) and checked with overrides.evaluate. Off (features.repo-contracts not in effect, or a resume of an Issue
+    started without it): None, and the file is never read — every text and record of before. On: env.overrides and the
+    state's `overrides` record; an invalid file (or entry) refuses before anything is written (fail-closed, as a bad
+    role profile), with the command that shows why."""
+    if recorded is None and not overridesmod.switch_on(env.config):
+        if _blob_sha(ctx, commit, overridesmod.MANIFEST_PATH) is not None:
+            env.say(f"{overridesmod.MANIFEST_PATH} is not read: features.repo-contracts is off")
+        return None
+
+    def read(rel):
+        try:
+            return _blob_text(ctx, commit, rel)
+        except (gitops.UnsafePath, UnicodeDecodeError):
+            return None
+    manifest = overridesmod.parse(read)
+    blob = _blob_sha(ctx, commit, overridesmod.MANIFEST_PATH) if manifest is not None else None
+    if recorded is not None and blob != recorded.get("manifest_blob"):
+        raise Refused(OVERRIDES_REFUSED + f"{overridesmod.MANIFEST_PATH} at {commit[:12]} is not the blob the Issue "
+                      f"started with ({str(recorded.get('manifest_blob'))[:12]})")
+    report = overridesmod.evaluate(manifest)
+    if report is not None and report["invalid"]:
+        raise Refused((OVERRIDES_REFUSED + "; ".join(overridesmod.problems_of(report)))[:1500]
+                      + f" — see `engine.py contracts check --repo-dir <checkout> --rev {commit[:12]}`")
+    env.overrides = {"manifest": manifest, "report": report,
+                     "entries": overridesmod.applied_entries(manifest, report)}
+    defaults.set_limit_overlay(overridesmod.limit_values(env.overrides["entries"]))   # 1.4.0 P7: run_issue empties it
+    methodsmod.set_repo_methods(overridesmod.method_rows(env.overrides["entries"],      # 1.4.0 P8: so does this
+                                                         (manifest or {}).get("texts")))
+    return {"switch": True, "commit": commit, "manifest_blob": blob,
+            "applied": list((report or {}).get("applied") or ()),
+            "skipped": list((report or {}).get("skipped") or ()),
+            "plugin_version": (recorded or {}).get("plugin_version") or _plugin_version(env.plugin_root),
+            "stale": [r["id"] for r in (report or {}).get("rows") or () if r["verdict"] == overridesmod.STALE]}
+
+
 def _env_catalog(env):
     """env.catalog, a bad plugin catalog refused (stage 3; None before)."""
     try:
@@ -484,6 +529,38 @@ def _path_globs(config):
     return {k: list(config.path_globs(k) or ()) for k in codes.TEMPLATE_PATH_KINDS}
 
 
+def _start_procedure(env):
+    """The plugin's start procedure of the engine's stage, with the repository's `step:` overrides (1.4.0 P6;
+    off: the plugin's, unchanged)."""
+    start = instructions.load_start_procedure(env.stage)
+    return _with_step_overrides(env, start)
+
+
+def _with_step_overrides(env, raw):
+    """1.4.0 P6: template / start procedure `raw` with the `step:<id>.checks|reads` adds the Issue runs with
+    (overrides.apply_steps) — the template rules check the result as any template (INV-6). Off: `raw` itself."""
+    ov = getattr(env, "overrides", None)
+    if not ov or env.stage < 3:
+        return raw
+    return overridesmod.apply_steps(raw, ov["entries"])[0]
+
+
+def _step_override_ids(env, step_id):
+    """1.4.0 P6: the ids of the `step:<step_id>.*` overrides the Issue runs with whose step is in the procedure."""
+    ov = getattr(env, "overrides", None)
+    if not ov or env.proc is None or step_id not in env.proc.step_ids:
+        return []
+    return [e["id"] for e in ov["entries"]
+            if overridesmod.split_target(e["target"])[0] in (overridesmod.STEP_CHECKS, overridesmod.STEP_READS)
+            and overridesmod.split_target(e["target"])[1] == step_id]
+
+
+def _always_kept(env):
+    """1.4.0 P6: the steps the repository's `stage-select.always` overrides keep — no rule and no leader drop them."""
+    ov = getattr(env, "overrides", None)
+    return set(overridesmod.always_added(ov["entries"])) if ov else set()
+
+
 def _start_step_ids(stage):
     return [s["id"] for s in instructions.load_start_procedure(stage)["steps"]]
 
@@ -499,7 +576,7 @@ def _template_candidates(env):
 
 
 def _assemble_templates(env, ctx, base_sha):
-    start = instructions.load_start_procedure(env.stage)
+    start = _start_procedure(env)
     usable, unusable = {}, []
     for name in codes.STAGE3_TEMPLATES:
         try:
@@ -507,6 +584,7 @@ def _assemble_templates(env, ctx, base_sha):
             switch = _template_switch(env)                               # 1.2.0 W0: review-design's switched checks
             if switch:                                                   # 1.3.0 C1: code-comments' list, if on
                 raw = instructions.switched_template(raw, env.stage, switch)
+            raw = _with_step_overrides(env, raw)                         # 1.4.0 P6 — off: the template as it is
             reasons = [f"the file names template {raw.get('template')!r}"] if raw.get("template") != name else \
                 list(env.units.procedure.template_problems(start, raw, env.issue, env.commands,
                                                            _path_globs(env.config), stage=env.stage))
@@ -970,6 +1048,7 @@ def _start(env, checkout):
     data = github.read_issue(env.gh, env.issue)
     if data.get("state") != "OPEN":
         raise Refused(f"the Issue is {data.get('state')!r}, not open")
+    _proposal_guard(data)                   # 1.4.0 G1 GP6: an engine proposal nobody adopted yet
     if env.stage >= codes.STAGE4:
         _closing_pr_guard(env)
         _done_label_guard(env, data)
@@ -996,9 +1075,10 @@ def _start(env, checkout):
         _epic_guard(env, data)              # 1.1.0 E1: after the settings — the base commit's features.epics counts
         if getattr(env, "epic_run", None):
             raise Refused(f"--epic-run is a sprint's run of an epic, and #{env.issue} is no epic with features.epics on")
+    overrides = _overrides(env, mctx, base_sha)                  # 1.4.0 P4 — off: None, nothing read
     unusable = None
     try:
-        start = instructions.load_start_procedure(env.stage)
+        start = _start_procedure(env)                                # 1.4.0 P6: with the step overrides, if on
         if env.stage >= 3:
             # V3: every template is assembled now; a bad one is `template-unusable` (a plan-gate
             # narrowing and a stop note), only a bad start procedure / start role refuses.
@@ -1045,6 +1125,7 @@ def _start(env, checkout):
         **({"base_branch": base_branch, "draft": env.start.draft} if env.start else {}),
         **({"sprint": env.start.sprint} if env.start and env.start.sprint is not None else {}),
         **({"epic": env.start.epic} if env.start and env.start.epic is not None else {}),
+        **({"overrides": overrides} if overrides is not None else {}),
         totals={"attempts": 0, "cost_usd": 0.0, "leader_calls": 0, "warnings": 0},
         stop=None, created_at=now, updated_at=now, **env.ctx.state_fields())
     if copied:
@@ -1164,6 +1245,15 @@ def _closing_pr_guard(env):
         raise Refused(f"open pull request {listed} already closes this Issue and this machine has no engine record "
                       "of it — review and merge or close it first; the engine does not start a second one",
                       SR.OPEN_CLOSING_PR.value)
+
+
+def _proposal_guard(data):
+    """1.4.0 G1 GP6 (design v140/g1-goal-watch-design.md §2.3): `guild:proposal` on the Issue = work the engine proposed
+    (evolve issues) that no person adopted yet — a new start is refused (exit 4, no stop: nothing ran). A person adopts
+    it by taking the label off; from then on it is an ordinary Issue. A repository without such issues runs as before."""
+    if github.has_label(data, github.PROPOSAL_LABEL):
+        raise Refused(f"the Issue carries {github.PROPOSAL_LABEL} — a proposal of the engine nobody adopted yet: take "
+                      "the label off to adopt it, then start it")
 
 
 def _done_label_guard(env, data):
@@ -1335,6 +1425,8 @@ def _reopen(env):
     env.ctx = gitops.GitContext.from_state(st, base_env=env.environ)
     gitops.verify_pins(env.ctx)
     env.config = _load_config(env.ctx, env.ctx.base_sha, env.units.repoconfig, _env_catalog(env))
+    if isinstance(st.get("overrides"), dict):                    # 1.4.0 P4: the blob the Issue started with
+        _overrides(env, env.ctx, st["overrides"]["commit"], recorded=st["overrides"])
     pinfo = st.get("procedure") or {}
     text = _blob_text(env.ctx, pinfo["commit"], pinfo["path"]) if pinfo.get("commit") else None
     if text is None:
@@ -1737,7 +1829,8 @@ def _pre_step(env, step_id):
         # create-followups start no LLM session (the $36.88 cap stopped the PR right after the done-gate approved)
         shape = _budget_shape(env)                                               # 1.2.0 L3: None = off
         reason = budget.check(env.state, env.mode, lifecycle.soft_budget_answered(env.paths, env.state),
-                              **({"soft": _soft_budget(env, shape)} if shape is not None else {}))
+                              **({"soft": _soft_budget(env, shape)}
+                                 if shape is not None or "soft-budget" in defaults.limit_overlay() else {}))
         cap = "budget_usd" if reason == SR.ABSOLUTE_LIMIT.value else None
     if reason is None:
         # The leader-call cap (D14) is checked at the leader turn, for counted situations only.
@@ -2804,6 +2897,108 @@ def _knowledge_text(env, step, attempt, head):
                          step.role_class == codes.RoleClass.WORK.value)
 
 
+# --- 1.4.0 H1-8: features.health-facts --------------------------------------------------------------------------------
+
+HEALTH_SWITCH = "health-facts"
+HEALTH_DONE_RECORD = "health-done.json"
+"""<records>/<N>/health-done.json: the done gate's done_gate.health (healthmod.done_facts) — the work log's fold reads it."""
+
+
+def _health_on(env):
+    """1.4.0 H1: features.health-facts in effect (stage 3+, the base commit's settings)."""
+    return featuresmod.enabled(env.config, HEALTH_SWITCH) and env.stage >= 3
+
+
+def _health_note(env, what, e):
+    """One engine.log line — code health never stops a step (facts only, design §4)."""
+    try:
+        env.out.write(f"health not given ({what}): {type(e).__name__}: {e}\n"[:1000])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _health_base(env, rule):
+    """(snapshot, stale) of the Issue's base commit: the stored one; else, when the repository's last scan took longer
+    than rule scan_seconds_max, that last snapshot marked stale (no scan now — design §10); else one scan now
+    (healthscan.scan: the engine home only, the repository read with git)."""
+    home, repo, sha = env.paths.engine_home, env.paths.repo, env.ctx.base_sha
+    snap = healthscan.load(home, repo, sha)
+    if snap is not None:
+        return snap, False
+    last = healthscan.latest(home, repo)
+    if last is not None and last["seconds"] > rule["scan_seconds_max"]:
+        return last, True
+    return healthscan.scan(env.ctx.work_tree, repo, home, env.environ, ref=sha, rule=rule)[0], False
+
+
+def _health_plan(env):
+    """plan_gate.health (healthmod.plan_facts): the trend and the hotspots of the paths the Issue's title, body and
+    analysis.md name; None when off or on a failure (one engine.log line)."""
+    if not _health_on(env):
+        return None
+    try:
+        rule = healthmod.load_rule()
+        snap, stale = _health_base(env, rule)
+        head = gitops.head(env.ctx)
+        data = env.issue_data or {}
+        named = knowingest.paths_in_text("\n".join([data.get("title") or "", data.get("body") or "",
+                                                    _spec_text(env, head, "analysis") or ""]))
+        trend = healthmod.trend(healthscan.index_rows(env.paths.engine_home, env.paths.repo), rule)
+        return healthmod.plan_facts(snap, trend, named, rule, stale)
+    except Exception as e:  # noqa: BLE001
+        _health_note(env, "plan", e)
+        return None
+
+
+def _health_text(env, step):
+    """in/health.md of a role attempt: with features.health-facts in effect, a step that is not a review whose role is
+    one of rule plan_gate.roles (the design author); else None (no file, the inputs of before)."""
+    if step.kind != ROLE or step.is_review or not _health_on(env):
+        return None
+    try:
+        rule = healthmod.load_rule()
+    except Exception as e:  # noqa: BLE001
+        _health_note(env, "brief", e)
+        return None
+    if step.name not in rule["plan_gate"]["roles"]:
+        return None
+    facts = _health_plan(env)
+    return healthmod.brief_md(facts, rule) if facts is not None else None
+
+
+def _health_done(env):
+    """done_gate.health (healthmod.done_facts): the changed production files of HEAD against the base snapshot, kept
+    in <records>/<N>/health-done.json for the work log; None when off, without a snapshot of the base itself, or on a
+    failure (one engine.log line)."""
+    if not _health_on(env):
+        return None
+    try:
+        rule = healthmod.load_rule()
+        base, stale = _health_base(env, rule)
+        if stale:
+            return None
+        head = gitops.head(env.ctx)
+        now = healthscan.measure_commit(env.ctx.work_tree, env.paths.repo, head, env.environ, rule)
+        facts = healthmod.done_facts(base, now, healthscan.changed_paths(env.ctx.work_tree, base["sha"], head,
+                                                                          env.environ), rule)
+        fsafe.write_json(os.path.join(env.paths.issue_dir, HEALTH_DONE_RECORD), facts, root=env.paths.engine_home)
+        return facts
+    except Exception as e:  # noqa: BLE001
+        _health_note(env, "done", e)
+        return None
+
+
+def _health_done_record(env):
+    """The done gate's health facts of this Issue (the latest call), or None."""
+    path = os.path.join(env.paths.issue_dir, HEALTH_DONE_RECORD)
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
 def _write_in_files(env, step, attempt, head):
     names = []
     # 1.1.10 / 1.1.11: + the role's engine inputs (defaults.role_engine_inputs — never written into procedure.yaml)
@@ -2813,6 +3008,9 @@ def _write_in_files(env, step, attempt, head):
     knowledge_text = _knowledge_text(env, step, attempt, head)   # 1.3.0 K1: None (off, a review, no store) — no file
     if knowledge_text is not None and codes.InFile.KNOWLEDGE.value not in step.engine_inputs() + extra:
         extra.append(codes.InFile.KNOWLEDGE.value)
+    health_text = _health_text(env, step)                  # 1.4.0 H1: None (off, not the design author) — no file
+    if health_text is not None and codes.InFile.HEALTH.value not in step.engine_inputs() + extra:
+        extra.append(codes.InFile.HEALTH.value)
     methods_text = _methods_text(env, step, head)          # 1.2.0 R8b: None (off) — no file, the inputs of before
     if methods_text is not None and codes.InFile.METHODS.value not in step.engine_inputs() + extra:
         extra.append(codes.InFile.METHODS.value)
@@ -2853,6 +3051,10 @@ def _write_in_files(env, step, attempt, head):
             if knowledge_text is None:
                 continue
             text = knowledge_text
+        elif name == codes.InFile.HEALTH.value:
+            if health_text is None:
+                continue
+            text = health_text
         else:
             raise ValueError(f"unknown engine input {name!r}")
         store.write_in_file(env.paths, step.id, attempt, name, text)
@@ -3062,6 +3264,32 @@ def later_work(env, step_id):
     return out
 
 
+def _contract_task(env, step_id):
+    """1.4.0 P5: [(entry id, text)] of the repository's `task:<step_id>` overrides the Issue runs with (env.overrides,
+    in the file's order) — [] with features.repo-contracts off or none for the step."""
+    ov = env.overrides
+    if not ov or not ov["manifest"]:
+        return []
+    texts = ov["manifest"]["texts"]
+    return [(e["id"], texts[e["id"]]) for e in ov["entries"] if e["target"] == f"{overridesmod.TASK}:{step_id}"
+            and e["id"] in texts]
+
+
+def _brief_overrides(env, step_id, contract):
+    """1.4.0 P5: the brief's `overrides` — the entries this session's text, procedure step or caps were touched by
+    (ids), the sha256 of each appended text and where they were read (the state's commit and manifest blob) — or
+    None (no field: the brief of before)."""
+    ov = env.overrides
+    if not ov:
+        return None
+    ids = [i for i, _ in contract] + [i for i in _step_override_ids(env, step_id) if i not in dict(contract)]
+    if not ids:
+        return None
+    rec = (env.state or {}).get("overrides") or {}
+    return {"commit": rec.get("commit"), "manifest_blob": rec.get("manifest_blob"), "ids": ids,
+            "texts": {i: hashlib.sha256(t.encode("utf-8")).hexdigest() for i, t in contract}}
+
+
 def _run_role(env, step, attempt, head, prior_head, delta=None):
     """One role attempt in the P3-A call order (P3-Z decision 1): specs dir → start facts
     (requested model/effort, developer re-entry) → session → finish facts → boundary facts
@@ -3132,11 +3360,13 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
     switches = _text_switches(env)                                       # 1.2.0 A4, W0 — off: the calls of before
     analysis = _design_analysis(env, step, checks, head, switches)       # 1.2.0 R7: None = the call of before
     notes = {"notes": True} if _work_notes(env) else {}                  # 1.2.0 R5 — off: the calls of before
+    contract = _contract_task(env, step.id)                              # 1.4.0 P5 — off: [] (the call of before)
     instruction = instructions.build_instruction(step, fields, toolchain=_toolchain_hint(env) if work else None,
                                              stage=env.stage, **({"outside_checks": outside} if outside else {}),
                                              **declare, **tests, **({"switches": switches} if switches else {}),
                                              **({"analysis": analysis} if analysis is not None else {}),
-                                             **({"code_mode": True} if code_mode else {}), **notes)
+                                             **({"code_mode": True} if code_mode else {}), **notes,
+                                             **({"contract": contract} if contract else {}))
     sysprompt, sources, sysrecord = _system_prompt(env, step.name)
     limits = _session_limits(step.name)
     brief = dict(fields)
@@ -3148,6 +3378,9 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
                               "resume": resume, "cli_version": cli_version, "canary_key": key,
                               **({"code_mode": True} if code_mode else {})},
                   "run": None})
+    ov_brief = _brief_overrides(env, step.id, contract)                  # 1.4.0 P5 — none: no field
+    if ov_brief is not None:
+        brief["overrides"] = ov_brief
     s3 = {}
     json_schema = codes.RESULT_SCHEMAS[result_kind]
     if env.stage >= 3:
@@ -3433,9 +3666,9 @@ def _stage_select_plan(env, plan, note=None):
             dropped.append({"step": st.id, "by": stagesmod.BY_ENGINE, "rules": ["follows"],
                             "why": f"it goes back to {back}"})
             have.add(st.id)
-    ids = set(env.proc.step_ids)
-    dropped = [d for d in dropped
-               if d["step"] in ids and _sstate(env, d["step"])["status"] == codes.StepStatus.PENDING.value]
+    ids, kept_always = set(env.proc.step_ids), _always_kept(env)          # 1.4.0 P6: the repository keeps these
+    dropped = [d for d in dropped if d["step"] in ids and d["step"] not in kept_always
+               and _sstate(env, d["step"])["status"] == codes.StepStatus.PENDING.value]
     if not dropped:
         return
     for d in dropped:
@@ -3457,12 +3690,14 @@ def _stage_select_offer(env):
     out = []
     for n in names:
         kept, reasons = stagesmod.select(usable[n], fields, None, env.issue)
-        gone = [s["id"] for s in usable[n]["steps"] if kept is not None and s["id"] not in kept]
+        gone = [s["id"] for s in usable[n]["steps"] if kept is not None and s["id"] not in kept
+                and s["id"] not in _always_kept(env)]                    # 1.4.0 P6: the repository keeps these
         why = {i: [x for x in reasons if x.get("step") == i and x["action"] == stagesmod.DROP] for i in gone}
         rows = [{"step": i, "rules": [x["rule"] for x in why[i]], "why": why[i][0]["why"] if why[i] else ""}
                 for i in gone]
         out.append({"name": n, "dropped": rows,
-                    "droppable": [i for i in stagesmod.leader_droppable(usable[n]) if i not in gone]})
+                    "droppable": [i for i in stagesmod.leader_droppable(usable[n]) if i not in gone
+                                  and i not in _always_kept(env)]})
     return {"templates": out}
 
 
@@ -3599,6 +3834,9 @@ def _run_kw(env, step, entry):
                                                                        else [])
         if fields:                      # 1.2.0 L5: docs-only / config-only, surfaces; R8b: the `## Methods` section
             args += ["--fields", ",".join(fields)]
+        repo_methods = methodsmod.repo_methods() if _methods_on(env) else []
+        if repo_methods:                # 1.4.0 P8: the script reads the plugin's table only
+            args += ["--repo-methods", ",".join(f"{r['id']}:{r['kind']}" for r in repo_methods)]
         kw["plugin_args"] = tuple(args)
     if entry.get("plugin") in codes.GIT_FACT_COMMANDS and factsmod.human_ranges(env.state):
         human = factsmod.human_kept(env.ctx, env.state, gitops.head(env.ctx))
@@ -4131,9 +4369,10 @@ def _budget_shape(env):
 
 
 def _soft_budget(env, shape):
-    """The soft budget (USD) of this run: policy.limits' for `shape` (_budget_shape), or the mode's flat value."""
-    if shape is None:
-        return defaults.SOFT_BUDGET_USD[env.mode]
+    """The soft budget (USD) of this run: policy.limits' for `shape` (_budget_shape), or the mode's flat value (1.4.0
+    P7: either at most the repository's `limit:soft-budget` override)."""
+    if shape is None:                                   # 1.4.0 P7: the flat value, a repository's limit override lower
+        return policylimits.value("soft-budget", env.mode)
     return policylimits.value("soft-budget", env.mode, shape)
 
 
@@ -4266,6 +4505,8 @@ def _pr_body(env, head, followups=None, log=False):
             extra["stage4"]["epic"] = env.state["epic"]                                     # 1.1.0 E4
         if log and _methods_on(env):
             extra["stage4"]["methods"] = _method_rows(env, head) or []                     # 1.2.0 R8b: 「방법」
+        if log and _health_on(env) and _health_done_record(env) is not None:
+            extra["stage4"]["health"] = _health_done_record(env)                           # 1.4.0 H1: 「코드 건강」
     if _disclosure_shown(env):
         extra["disclosure_summary"] = _disclosure_summary(env)                             # 1.2.0 D4
     fn = env.units.prbody.work_log if log else env.units.prbody.build
@@ -6145,6 +6386,10 @@ def leader_request(env, situation, kind, step_id):
         fields["evidence"] = _evidence_of(env)
     if situation == SR.PLAN_GATE.value and _stage_select(env):   # 1.2.0 L6 — off: the request of before
         fields["stage_select"] = _stage_select_offer(env)
+    if situation in (SR.PLAN_GATE.value, SR.DONE_GATE.value):    # 1.4.0 H1 — off or a failure: the request of before
+        health = _health_plan(env) if situation == SR.PLAN_GATE.value else _health_done(env)
+        if health is not None:
+            fields["health"] = health
     fields.update(_situation_facts(env, situation, step_id, stop))
     if situation == SR.LIMIT_REACHED.value:
         fields["limit_reached"] = dict(stop["limit"])                    # 1.2.0 L2
@@ -6860,6 +7105,8 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         out.write((lifecycle.locked_text(paths, e.pid) if e.why == "held by a live engine" else f"locked: {e}") + "\n")
         return EXIT_LOCKED
     env = IssueEnv(paths, repo, issue, mode, plugin_root, environ, units, stage, out)
+    defaults.set_limit_overlay({})              # 1.4.0 P7: no cap of another Issue's overrides (_overrides sets it)
+    methodsmod.set_repo_methods([])             # 1.4.0 P8: nor its methods
     env.start = start
     env.epic_run = epic_run
     rc = EXIT_NEEDS_HUMAN
@@ -6971,3 +7218,5 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
             pass
         lifecycle.release_lock(paths)
         guard.__exit__(None, None, None)
+        defaults.set_limit_overlay({})
+        methodsmod.set_repo_methods([])

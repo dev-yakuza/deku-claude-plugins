@@ -1,0 +1,19 @@
+{
+ "format": 1,
+ "kind": "health-snapshot",
+ "repo": "o/n",
+ "ref": "origin/HEAD",
+ "sha": "0123456789abcdef0123456789abcdef01234567",
+ "date": "2026-12-09",
+ "scanned_at": "2026-12-09T00:00:00Z",
+ "seconds": 2.1,
+ "window_days": 90,
+ "rule": {"format": 1, "source": "plugin data/health/rule.json"},
+ "totals": {"prod_files": 2, "prod_lines": 140, "test_files": 1, "functions": 4, "long_functions": 1, "long_per_kloc": 7.14, "deep_per_100": 2.1, "dup_per_100": 0.0, "untested_files": 1, "unknown_files": 0, "untested_hotspots": 1, "import_cycles": 0, "unknown_edges": 0, "direct_deps": 3},
+ "files": [
+  {"path": "lib/a.dart", "kind": "dart", "lines": 120, "functions": 3, "long_functions": 1, "function_len_max": 64, "max_depth": 6, "deep_lines": 3, "dup_lines": 0, "changes": 5, "fixes": 2, "review_items": 0, "tested": "untested", "fan_in": 1, "fan_out": 0, "cycle": false, "score": 1.85},
+  {"path": "lib/b.dart", "kind": "dart", "lines": 20, "functions": 1, "long_functions": 0, "function_len_max": 9, "max_depth": 2, "deep_lines": 0, "dup_lines": 0, "changes": 1, "fixes": 0, "review_items": 0, "tested": "tested", "fan_in": 0, "fan_out": 1, "cycle": false, "score": 0.25}
+ ],
+ "cycles": [],
+ "excluded": {"binary": 0, "generated": 1, "text": 4, "data_like": [], "rule": [], "barrel": []}
+}

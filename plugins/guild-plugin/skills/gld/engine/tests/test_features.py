@@ -116,14 +116,88 @@ class Table(unittest.TestCase):
                                        "e2e-evidence"), False)
 
     def test_the_e2_switch(self):
-        """1.3.0 E2: human-evidence is the last switch, off by default, and needs evidence-facts."""
-        self.assertEqual(list(features.KNOWN)[-1], "human-evidence")
+        """1.3.0 E2: human-evidence is off by default, and needs evidence-facts (1.4.0 P4: repo-contracts comes right after
+        it)."""
+        self.assertEqual(list(features.KNOWN)[list(features.KNOWN).index("human-evidence") + 1], "repo-contracts")
         self.assertEqual((features.KNOWN["human-evidence"]["default"], features.KNOWN["human-evidence"]["requires"]),
                          (False, ("evidence-facts",)))
         self.assertIs(features.enabled(None, "human-evidence"), False)
         self.assertIs(features.enabled(dict(BASE, features={"human-evidence": True}), "human-evidence"), True)
         self.assertIs(features.enabled(dict(BASE, features={"human-evidence": True, "evidence-facts": False}),
                                        "human-evidence"), False)
+
+    def test_repo_contracts(self):
+        """1.4.0 P4: repo-contracts is P's switch (G1's two come right after it), built, off by default, needing
+        nothing."""
+        known = list(features.KNOWN)
+        self.assertEqual(known[known.index("repo-contracts") + 1], "goal-proposals")
+        spec = features.KNOWN["repo-contracts"]
+        self.assertEqual((spec["default"], spec["built"], spec.get("requires")), (False, True, None))
+        self.assertIs(features.enabled(None, "repo-contracts"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"repo-contracts": True}), "repo-contracts"), True)
+
+    def test_the_g1_switch(self):
+        """1.4.0 G1 (decision G-8): goal-proposals and watch-issues come after repo-contracts (F1's flow after them —
+        1.4.0 merge 2), off by default, built, need nothing."""
+        known = list(features.KNOWN)
+        i = known.index("goal-proposals")
+        self.assertEqual(known[i:i + 3], ["goal-proposals", "watch-issues", "flow"])
+        spec = features.KNOWN["goal-proposals"]
+        self.assertEqual((spec["default"], spec["built"], spec.get("requires")), (False, True, None))
+        self.assertIs(features.enabled(None, "goal-proposals"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"goal-proposals": True}), "goal-proposals"), True)
+        spec = features.KNOWN["watch-issues"]
+        self.assertEqual((spec["default"], spec["built"], spec.get("requires")), (False, True, None))
+        self.assertIs(features.enabled(None, "watch-issues"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"watch-issues": True}), "watch-issues"), True)
+
+    def test_the_flow_switch(self):
+        """1.4.0 F1-4 (FL-16): flow is off by default, needs nothing, and is in this version."""
+        spec = features.KNOWN["flow"]
+        self.assertEqual((spec["default"], spec["built"], spec.get("requires")), (False, True, None))
+        self.assertIs(features.enabled(None, "flow"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"flow": True}), "flow"), True)
+
+    def test_the_flow_evolve_switch(self):
+        """1.4.0 F1-11 (FL-7, the user's decision of 12-09): flow-evolve comes after flow, is off by default, is in this
+        version, and needs flow — on alone it has no effect (not a refusal)."""
+        self.assertEqual(list(features.KNOWN)[list(features.KNOWN).index("flow") + 1], "flow-evolve")
+        spec = features.KNOWN["flow-evolve"]
+        self.assertEqual((spec["default"], spec["built"], spec["requires"]), (False, True, ("flow",)))
+        self.assertIs(features.enabled(None, "flow-evolve"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"flow-evolve": True}), "flow-evolve"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"flow-evolve": True, "flow": True}), "flow-evolve"), True)
+        self.assertIn("flow-evolve has no effect without flow",
+                      features.off_reason(dict(BASE, features={"flow-evolve": True}), "flow-evolve"))
+
+    def test_the_h1_switch(self):
+        """1.4.0 H1: health-facts then health-propose come after F1's flow-evolve (1.4.0 merge 2), off by default
+        (decision H-2); health-propose needs health-facts (H1-9)."""
+        known = list(features.KNOWN)
+        i = known.index("flow-evolve")
+        self.assertEqual(known[i + 1:i + 3], ["health-facts", "health-propose"])
+        self.assertEqual((features.KNOWN["health-facts"]["default"], features.KNOWN["health-facts"].get("requires")),
+                         (False, None))
+        self.assertIs(features.enabled(None, "health-facts"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"health-facts": True}), "health-facts"), True)
+        self.assertEqual((features.KNOWN["health-propose"]["default"], features.KNOWN["health-propose"]["requires"]),
+                         (False, ("health-facts",)))
+        self.assertIs(features.enabled(None, "health-propose"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"health-propose": True}), "health-propose"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"health-propose": True, "health-facts": True}),
+                                       "health-propose"), True)
+
+    def test_the_evolve_method_switch(self):
+        """1.4.0 merge 2 H1-10 (decision H-2): evolve-method comes after health-propose, off by default, built, and
+        needs repo-contracts (its method proposals are repository contract overrides)."""
+        known = list(features.KNOWN)
+        self.assertEqual(known[known.index("health-propose") + 1], "evolve-method")
+        spec = features.KNOWN["evolve-method"]
+        self.assertEqual((spec["default"], spec["built"], spec["requires"]), (False, True, ("repo-contracts",)))
+        self.assertIs(features.enabled(None, "evolve-method"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"evolve-method": True}), "evolve-method"), False)
+        self.assertIs(features.enabled(dict(BASE, features={"evolve-method": True, "repo-contracts": True}),
+                                       "evolve-method"), True)
 
     def test_code_comments_on_by_default(self):
         """1.3.0 C1: code-comments is the first switch after the 1.2.0 ones (1.3.0 C2, D1, E1, V, L and K come after it), on by
@@ -311,21 +385,21 @@ class Table(unittest.TestCase):
         st = features.state(cfg)
         self.assertEqual(st["unknown"], ["epcis", "triag"])
         self.assertIs(features.enabled(cfg, "epics"), False)
-        self.assertEqual(features.describe(st), "epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default); "
+        self.assertEqual(features.describe(st), "epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default); "
                          "unknown: epcis, triag (ignored)")
         with built(False):
             self.assertEqual(features.describe(st), "epics off (default), triage off (default), disclosure on "
-                             "(default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default); unknown: epcis, triag (ignored)", "a state keeps what it was made with")
+                             "(default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default); unknown: epcis, triag (ignored)", "a state keeps what it was made with")
             self.assertEqual(features.describe(features.state(cfg)), "epics off (default; not in this version), "
-                             "triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default); unknown: epcis, triag (ignored)")
+                             "triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default); unknown: epcis, triag (ignored)")
 
     def test_describe_and_text(self):
         self.assertEqual(features.describe(features.state(None)),
-                         "epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default)")
+                         "epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default)")
         self.assertEqual(features.describe(features.state({"features": {"epics": True}})),
-                         "epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default)")
+                         "epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default)")
         self.assertEqual(features.describe(features.state({"features": {"triage": True}})),
-                         "epics off (default), triage on (repository), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default)")
+                         "epics off (default), triage on (repository), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default)")
         self.assertIsNone(features.from_text("not json"))
         self.assertIsNone(features.from_text("[1]"))
         self.assertEqual(features.from_text(json.dumps(dict(BASE, features={"epics": True})))["known"]["epics"]["on"],
@@ -476,7 +550,7 @@ class StatusLine(unittest.TestCase):
         rep = {"repo": "acme/app", "issue": 42, "running": False, "rc": None, "lock": None, "notices": [],
                "state": None, "last_events": [], "records": "/r", "engine_log": "/r/engine.log",
                "features": features.state({"features": {"epics": True}})}
-        self.assertIn("- features: epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default)\n", cli._format_status(rep) + "\n")
+        self.assertIn("- features: epics on (repository), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default)\n", cli._format_status(rep) + "\n")
         rep["features"] = features.state(None)
         self.assertNotIn("features", cli._format_status(rep))
 
@@ -487,10 +561,10 @@ class InitShows(World):
         self.assertEqual(d["features"]["known"]["epics"], {"on": False, "source": "default", "built": True,
                                                            "enabled": False})
         text = self.init("doctor", json_out=False)
-        self.assertIn("    features: epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default)\n", text)
+        self.assertIn("    features: epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default)\n", text)
         p = self.init("propose")
         self.assertTrue(features.is_default(p["features"]))
-        self.assertIn("features: epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default) —", self.init("propose", json_out=False))
+        self.assertIn("features: epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default) —", self.init("propose", json_out=False))
 
     def test_doctor_reads_the_committed_switches(self):
         self.repo.write(repoconfig.CONFIG_PATH, json.dumps(dict(BASE, features={"epics": True, "x": False})) + "\n")

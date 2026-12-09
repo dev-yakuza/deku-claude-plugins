@@ -25,6 +25,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py dashboard path
 | `<owner>/<repo>/<N>-review.html` | `feed review`: evidence runs, mutations, review verdicts, the done gate, disclosure, the changed files |
 | `engine.html` | cost today / 7 / 30 days (per day, role / leader), the running cost, a quota wait, the heavy-run lock, the 「로컬 모델」 line (on / off, model, today's calls, fallback share, last code), the digest per repository, incidents, the switches per repository |
 | `sprints.html`, `<owner>/<repo>/sprint-<T>.html` | the sprints and their members; a sprint's page opens with its head line (`sprint #T · state · 멤버 n · 끝남 · 멈춤 · 막힘 · $cost`) and, with the local model on, its 「경위」 |
+| `flow.html` | 1.4.0 F1-9 — only when a repository has a flow (`engine.py flow run`): per repository the state line (what it waits for, the running item, the checkpoint segment, evolve due), the three caps as gauges (open engine pull requests, stops waiting for a person, the budget), the queue and its skips, the recent items (outcome, stop, PR, cost), the checkpoints and the waits by reason; the board (`index.html`) gets a 「흐름」 row per flow linking here. Read from flow.json and its segment files only |
 
 - A red run's attempt shows 「실패: <kind>」 — the rules' kind, or 「(추정)」 for the local model's; a board card shows the
   Issue's story when you point at it. With `<engine home>/llm.json` the watcher also stats the local model's cache and

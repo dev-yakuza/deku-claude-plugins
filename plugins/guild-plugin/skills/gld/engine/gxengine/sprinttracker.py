@@ -6,7 +6,7 @@ asked): the supervisor turns that into base-unresolved / failed, never into a gu
 Calls (all under repos/<R>/ but the two views):
   read   issue view <T> · issues/<n> · issues/<T>/comments --paginate · pulls/<n> · pulls?head=<owner>:gld/<n>&state=all
          git/matching-refs/heads/gld/<n> · repo view --json defaultBranchRef | merge settings
-  write  the run marker comment (POST once, then PATCH) · one comment when the base check is red
+  write  the run marker comment (POST once, then PATCH — write_comment, the flow's marker too) · one comment when the base check is red
 """
 
 import json
@@ -88,6 +88,13 @@ def write_marker(gh, tracker, comment_id, sprint):
     obj = marker_object(sprint, store.now_ts())
     text = github._outgoing(gh, "```json\n" + json.dumps(obj, sort_keys=True) + "\n```\n",
                             head=defaults.SPRINT_RUN_MARKER + "\n", tail=defaults.SPRINT_RUN_MARKER_END + "\n")
+    return write_comment(gh, tracker, comment_id, text)
+
+
+def write_comment(gh, tracker, comment_id, text):
+    """A supervisor's marker comment of `tracker`: create it when `comment_id` is None, else PATCH it in place —
+    `text` already passed github._outgoing. Returns the comment id. (1.4.0: the sprint's and the flow's run marker;
+    GitHub writes stay in github / sprinttracker.)"""
     if comment_id is None:
         return github._post_comment(gh, tracker, text)
     return github._comment_id(gh.api("PATCH", gh.path("issues", "comments", comment_id), {"body": text}), comment_id)

@@ -93,7 +93,15 @@ class SchemaFiles(unittest.TestCase):
                 # 1.3.0 K1
                 "knowledge-item", "knowledge-edge", "knowledge-search-result",
                 # 1.3.0 E2
-                "human-evidence"}
+                "human-evidence",
+                # 1.4.0 P1
+                "contract-override",
+                # 1.4.0 G1
+                "goals-v1", "watch-finding",
+                # 1.4.0 F1-4
+                "flow-state", "flow-log-line",
+                # 1.4.0 H1
+                "health-snapshot"}
 
     def test_every_schema_present_and_keyword_checked(self):
         self.assertEqual(set(S.schema_names()), self.EXPECTED)
@@ -779,6 +787,31 @@ class Stage4Tables(unittest.TestCase):
                        ("state", codes.SprintState)):
             self.assertEqual(p[key]["enum"], e.values(), key)
 
+    def test_flow_enums(self):
+        """1.4.0 F1-4: flow.json and the flow log name the flow's codes (and the member codes MemberRunner writes)."""
+        p = S.load_schema("flow-state")["properties"]
+        self.assertEqual(p["state"]["enum"], codes.FlowState.values())
+        self.assertEqual(p["halt"]["enum"], codes.FlowHalt.values() + [None])
+        self.assertEqual(p["finish"]["enum"], codes.FlowFinish.values() + [None])
+        q = p["queue"]["anyOf"][1]["properties"]
+        self.assertEqual(q["skipped"]["items"]["properties"]["reason"]["enum"], codes.FlowSkip.values())
+        self.assertEqual(q["items"]["items"]["properties"]["rank"]["enum"], codes.FlowRank.values())
+        self.assertEqual(q["items"]["maxItems"], defaults.FLOW_QUEUE_SHOWN)
+        m = p["items"]["items"]["properties"]
+        self.assertEqual(m["outcome"]["enum"], codes.MemberOutcome.values() + [None])
+        self.assertEqual(m["block"]["enum"], codes.MemberBlock.values() + [None])
+        self.assertEqual(set(m["stop_reason"]["enum"]), set(codes.StopReason.values()) | {None})
+        self.assertEqual(set(p["waits"]["properties"]), set(codes.FLOW_WAITING_FOR.values()) | {"window"})
+        g = S.load_schema("flow-log-line")["properties"]
+        self.assertEqual(g["event"]["enum"], codes.FlowEvent.values())
+        for key, e in (("outcome", codes.MemberOutcome), ("block", codes.MemberBlock), ("halt", codes.FlowHalt),
+                       ("finish", codes.FlowFinish), ("state", codes.FlowState)):
+            self.assertEqual(g[key]["enum"], e.values(), key)
+        self.assertTrue({e.value for e in (codes.SprintEvent.MEMBER_START, codes.SprintEvent.MEMBER_END,
+                                           codes.SprintEvent.MEMBER_BLOCKED, codes.SprintEvent.WAIT,
+                                           codes.SprintEvent.WARNING, codes.SprintEvent.BASE_CHECK)}
+                        <= set(codes.FlowEvent.values()), "MemberRunner's / Supervisor's events are flow events too")
+
     def test_init_and_mutation_enums(self):
         a = S.load_schema("init-decisions")["properties"]["answers"]["items"]["properties"]
         self.assertEqual(a["question"]["enum"], codes.InitQuestion.values())
@@ -1324,6 +1357,7 @@ LAYERS = {
     "worknotes": 3,                                                             # 1.2.0 R5: work notes
     "llmtasks": 3,                                                              # 1.3.0 L2: the local model's tasks (pure)
     "knowingest": 3,                                                            # 1.3.0 K1: knowledge collection
+    "health": 3,                                                                # 1.4.0 H1: code health (pure)
     # L4 orchestration
     "lifecycle": 4, "driver": 4, "cli": 4, "canaryrun": 4,
     "sprint": 4, "basecheck": 4, "initconfig": 4,                               # stage 4 (V1)
@@ -1354,7 +1388,16 @@ LAYERS = {
     "llmwork": 4,                                                               # 1.3.0 L3: engine.py llm
     "humanevidence": 4,                                                         # 1.3.0 E2: the human evidence envelope
     "evidencehelper": 4,                                                        # 1.3.0 E2: engine.py evidence run
+    "goals": 4,                                                                 # 1.4.0 G1: a repository's goals
+    "watch": 4,                                                                 # 1.4.0 G1: watch (findings, no model)
+    "watchrun": 4,                                                              # 1.4.0 G1: engine.py watch
+    "evolveissues": 4,                                                          # 1.4.0 G1: engine.py evolve issues
+    "flowqueue": 3,                                                             # 1.4.0 F1-3: the flow's queue (pure)
+    "flow": 4,                                                                  # 1.4.0 F1: engine.py flow
+    "healthscan": 4,                                                            # 1.4.0 H1: engine.py health
+    "methodstats": 4,                                                           # 1.4.0 H1: method statistics
     "replay_variants": 3,       # 1.2.0 M2: the named variants; D4: L3 by its imports (instructions, policy.disclosure)
+    "overrides": 3,             # 1.4.0 P1: repository contract overrides (reads instructions' texts, policy tables)
     "artifacts": 1,                                                             # 1.2.0 S3: the artifact registry
     "roles": 1,                                                                 # 1.2.0 R1: the role profiles
     "policy": 1,                # 1.2.0 S5: the package gxengine/policy/ (codes, defaults, globs only — PolicyLayer)
@@ -1392,6 +1435,7 @@ SAME_LAYER = {
     ("digest", "budget"),                                                       # 1.2.0 EV2: the run's cost, re-read
     ("rollback", "lifecycle"), ("cli", "rollback"),                             # 1.2.0 RB1: the Issue lock
     ("sprint", "memberrun"), ("memberrun", "lifecycle"),                        # 1.1.0 E3: one member engine
+    ("memberrun", "basecheck"),                                                 # 1.4.0 F1-2: the supervisors' base check
     ("epic", "memberrun"), ("epic", "lifecycle"), ("driver", "epic"), ("cli", "epic"),   # 1.1.0 E4 (no driver in epic)
     ("epicinteg", "canaryrun"), ("driver", "epicinteg"),                        # 1.1.0 E5: the judge canary record
     ("sprint", "epic"),                                                         # 1.1.0 E6: sprint check's epic note
@@ -1441,6 +1485,39 @@ SAME_LAYER = {
                                                                                 # request, key, plan and envelope
     ("driver", "humanevidence"), ("cli", "humanevidence"),                      # 1.3.0 E2: the request at the stop;
                                                                                 # the status line's helper line
+    ("cli", "goals"), ("goals", "measure"),                                     # 1.4.0 G1: engine.py goals show; the
+                                                                                # default line (measure._resolve, _git)
+    ("cli", "watchrun"), ("cli", "watch"), ("watchrun", "watch"),               # 1.4.0 G1 W2: engine.py watch; the
+    ("watchrun", "measure"), ("watchrun", "evolvesig"),                         # decisions; the stops (scan, classify);
+                                                                                # reruns, aftermath, knowledge
+    ("watchrun", "dashboard"), ("watchrun", "lifecycle"),                       # 1.4.0 G1 W3: watch wait — the
+                                                                                # watcher's fingerprint and lock
+    ("cli", "evolveissues"), ("evolveissues", "evolvepr"),                      # 1.4.0 G1 GP5: engine.py evolve issues;
+    ("evolveissues", "evolvesig"), ("evolveissues", "triage"),                  # the run folder and its check, the
+                                                                                # issue kind, triage's clue words
+    ("watchrun", "experiments"), ("watchrun", "feed"),                          # 1.4.0 G1 W5: experiment new's w:
+                                                                                # evidence written back; heavy_run
+    ("cli", "flow"), ("flow", "memberrun"), ("flow", "lifecycle"),              # 1.4.0 F1-3: engine.py flow; finished,
+                                                                                # the live Issue locks
+    ("flow", "basecheck"),                                                      # 1.4.0 F1-4: the supervisor's base check
+    ("flow", "sprintfacts"),                                                    # 1.4.0 F1-7: flow facts uses sprint
+                                                                                # facts' definitions (_review, _span)
+    ("cli", "healthscan"), ("healthscan", "measure"),                           # 1.4.0 H1: engine.py health; the
+                                                                                # default line and its git reads (M6's)
+    ("driver", "healthscan"),                                                   # 1.4.0 H1-8: health-facts — the base
+                                                                                # snapshot (load / scan), the head measured
+    ("methodstats", "measure"), ("methodstats", "stagesim"),                    # 1.4.0 H1-6: the records (scan,
+                                                                                # review effect), the rule drops
+    ("cli", "methodstats"),                                                     # 1.4.0 H1-7: metrics methods
+    ("replay", "healthscan"),                                                   # 1.4.0 H1-12: the health variant's
+                                                                                # snapshots of then (measure_commit)
+    ("healthscan", "evolveissues"),                                             # 1.4.0 merge 2: health propose's drafts
+                                                                                # through the proposal-issue device
+    ("evolvesig", "methodstats"), ("evolvesig", "healthscan"),                  # 1.4.0 merge 2 H1-10: evolve signals'
+    ("evolvesig", "evolveissues"),                                              # method-stats / health / health-rejected
+                                                                                # sources (late imports)
+    ("evolvepr", "methodstats"),                                                # 1.4.0 merge 2 H1-11: evolve pr's
+                                                                                # method-ledger line
 }
 
 # 1.2.0 S1: the second table — the target layer of every module (design target-design §1.1). Report only: nothing
@@ -1502,6 +1579,17 @@ TARGET_LAYERS = {
     "humanevidence": "apps",                                     # 1.3.0 E2: request, key, envelope, verify (judges with
                                                                  # runner's table — above steps)
     "evidencehelper": "apps",                                    # 1.3.0 E2: engine.py evidence run (a person's terminal)
+    "overrides": "apps",                                         # 1.4.0 P1: repository contract overrides (reads
+                                                                 # instructions' texts and the policy tables)
+    "goals": "apps",                                             # 1.4.0 G1: a repository's goals (engine.py goals)
+    "watch": "apps",                                             # 1.4.0 G1: watch — the engine's repeated problems
+    "watchrun": "apps",                                          # 1.4.0 G1: engine.py watch (the ledger, the inputs)
+    "evolveissues": "apps",                                      # 1.4.0 G1: engine.py evolve issues (proposal issues)
+    "flowqueue": "apps",                                         # 1.4.0 F1-3: the flow's queue (pure, its rules)
+    "flow": "apps",                                              # 1.4.0 F1: engine.py flow (the supervisor, its views)
+    "health": "apps",                                            # 1.4.0 H1: code health of a tree (pure, as llmtasks)
+    "healthscan": "apps",                                        # 1.4.0 H1: engine.py health (snapshots, engine home)
+    "methodstats": "apps",                                       # 1.4.0 H1: template x step statistics (records)
 }
 
 
@@ -1583,7 +1671,7 @@ class ModuleBoundaries(unittest.TestCase):
 
     def test_the_supervisor_imports_no_driver(self):
         """H1 (stage 4): sprint / basecheck / initconfig never call run_issue — one path for a member."""
-        for mod in ("sprint", "basecheck", "initconfig", "sprinttracker", "sprintdag"):
+        for mod in ("sprint", "basecheck", "initconfig", "sprinttracker", "sprintdag", "flow", "flowqueue"):
             deps, _ = internal_imports(os.path.join(PKG, mod + ".py"))
             self.assertFalse({"driver", "cli"} & deps, mod)
 
@@ -1669,6 +1757,96 @@ class PolicyLayer(unittest.TestCase):
             hits += [(os.path.basename(f), h[1], h[2]) for h in v.hits + w.hits]
         self.assertLessEqual(len(hits), 1, hits)
         self.assertTrue(all(h == ("paths.py", "issue_test", "test-code") for h in hits), hits)
+
+
+class SignalPrefixes(unittest.TestCase):
+    """1.4.0 merge 3: the head of an evolve signal id is made in one module (evolvesig, every `_signal(` call) and
+    listed once (evolvesig.SIGNAL_SOURCE_PREFIXES); what reads heads uses that list — evolvepr.SIGNAL_PREFIXES (what
+    `evolve pr` marks consumed: a head missing there stays open for ever and keeps a flow's evolve_due true), the
+    evidence pattern of schemas/evolve-proposal.schema.json, METHOD_EVIDENCE_PREFIXES and the evolve documents. A new
+    source that adds a head and forgets the list, or a reader that misses a head, fails here."""
+
+    @staticmethod
+    def _head(node, funcs):
+        """The literal start of an id expression: an f-string's first part, "x:" + …, ids(<id>) (the _Ids
+        wrapper), or what a module function (memory_id) returns."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            first = node.values[0] if node.values else None
+            return first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return SignalPrefixes._head(node.left, funcs)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            f = funcs.get(node.func.id)
+            if f is not None:
+                got = {SignalPrefixes._head(n.value, funcs) for n in ast.walk(f)
+                       if isinstance(n, ast.Return) and n.value is not None}
+                return got.pop() if len(got) == 1 else None
+            return SignalPrefixes._head(node.args[0], funcs) if node.args else None
+        return None
+
+    def made(self):
+        """[(line, head, source or None)] of every `_signal(` call of evolvesig."""
+        from gxengine import evolvesig
+        with open(os.path.join(PKG, "evolvesig.py"), encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        out = []
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_signal"):
+                continue
+            head = self._head(n.args[0], funcs)
+            src = n.args[2] if len(n.args) > 2 else None
+            if isinstance(src, ast.Constant):
+                src = src.value
+            elif isinstance(src, ast.Name) and isinstance(getattr(evolvesig, src.id, None), str):
+                src = getattr(evolvesig, src.id)
+            else:
+                src = None                          # the memory reader passes its source as a variable
+            out.append((n.lineno, head[:head.index(":") + 1] if head and ":" in head else head, src))
+        return out
+
+    def test_every_made_head_is_listed_under_its_source(self):
+        from gxengine import evolvesig
+        made = self.made()
+        self.assertGreaterEqual(len(made), 13)
+        for line, head, src in made:
+            self.assertIn(head, evolvesig.SIGNAL_PREFIXES, f"evolvesig.py:{line}: id head {head!r} is not in "
+                                                            "SIGNAL_SOURCE_PREFIXES")
+            if src is not None:
+                self.assertIn(head, evolvesig.SIGNAL_SOURCE_PREFIXES.get(src, ()), f"evolvesig.py:{line}: {src}")
+        self.assertEqual(set(evolvesig.SIGNAL_PREFIXES), {h for _, h, _ in made}, "a listed head nothing makes")
+        self.assertLessEqual(set(evolvesig.SOURCES), set(evolvesig.SIGNAL_SOURCE_PREFIXES))
+
+    def test_the_readers_use_the_one_list(self):
+        from gxengine import evolvepr, evolvesig
+        self.assertIs(evolvepr.SIGNAL_PREFIXES, evolvesig.SIGNAL_PREFIXES)
+        self.assertLessEqual(set(evolvesig.METHOD_EVIDENCE_PREFIXES), set(evolvesig.SIGNAL_PREFIXES))
+        self.assertFalse(set(evolvesig.SIGNAL_PREFIXES) & set(evolvesig.SCAN_EVIDENCE_PREFIXES
+                                                              + evolvesig.GOAL_EVIDENCE_PREFIXES + ("rule:",)))
+
+    def test_the_proposal_schema_takes_every_head(self):
+        import re
+        from gxengine import evolvesig
+        ev = S.load_schema("evolve-proposal")["$defs"]["evidence_id"]["pattern"]
+        group = re.match(r"\^\(\?:\(\?:([a-z|-]+)\):", ev)
+        self.assertIsNotNone(group, ev)
+        self.assertEqual(set(group.group(1).split("|")) - {"rule"}, {h[:-1] for h in evolvesig.SIGNAL_PREFIXES})
+        for h in evolvesig.SIGNAL_PREFIXES:
+            self.assertRegex(h + "a:1#2", ev)
+
+    def test_the_documents_name_every_head(self):
+        import re
+        from gxengine import evolvesig
+        cmds = os.path.join(os.path.dirname(ENGINE), "commands")
+        with open(os.path.join(cmds, "evolve.md"), encoding="utf-8") as f:
+            evidence = next(l for l in f if l.startswith("- `evidence` — "))
+        with open(os.path.join(cmds, "engine", "evolve.md"), encoding="utf-8") as f:
+            consumed = next(p for p in re.split(r"\n\s*\n", f.read()) if "appended to `consumed.jsonl`" in p)
+        for h in evolvesig.SIGNAL_PREFIXES:
+            self.assertIn(f"`{h}`", evidence, "commands/evolve.md Phase 3 `evidence`")
+            self.assertIn(f"`{h}`", consumed, "commands/engine/evolve.md `evolve pr`")
 
 
 if __name__ == "__main__":

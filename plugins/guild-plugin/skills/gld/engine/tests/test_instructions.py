@@ -981,5 +981,27 @@ class DataLoaders(unittest.TestCase):
                     self.assertTrue(role in roles.model_effort_table(1) or any(k.startswith(role + "/") for k in roles.model_effort_table(1)))
 
 
+class Contract(unittest.TestCase):
+    """1.4.0 P5: a repository's `task:<step>` overrides — one section after the task text; none, the text of before."""
+
+    def test_the_section(self):
+        self.assertEqual(instructions.contract_section([]), "")
+        self.assertEqual(instructions.contract_section([("ov-1", "  \n")]), "")
+        sec = instructions.contract_section([("ov-1", "- a\n"), ("ov-2", "- b\n")])
+        self.assertTrue(sec.startswith("## Repository guidance (repository contract ov-1, ov-2)\n\n"))
+        self.assertIn(instructions.CONTRACT_LEAD, sec)
+        self.assertTrue(sec.endswith("- a\n\n- b"))
+
+    def test_its_place_and_the_default(self):
+        step = role_step()
+        before = instructions.build_instruction(step, fields(), stage=4)
+        self.assertEqual(instructions.build_instruction(step, fields(), stage=4, contract=()), before)
+        got = instructions.build_instruction(step, fields(), stage=4, contract=[("ov-1", "- golden\n")])
+        sec = instructions.contract_section([("ov-1", "- golden\n")])
+        self.assertEqual(got.replace(sec + "\n\n", ""), before)
+        self.assertLess(got.index("## Task — step `design`"), got.index(sec))
+        self.assertLess(got.index(sec), got.index("## This attempt"))
+
+
 if __name__ == "__main__":
     unittest.main()

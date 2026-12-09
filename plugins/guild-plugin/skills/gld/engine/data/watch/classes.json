@@ -1,0 +1,35 @@
+{
+ "format": 1,
+ "about": "1.4.0 G1 (design/guild/24-redesign/v140/g1-goal-watch-design.md §3.1, §5; decision of 12-01: watch = the engine's own improvement only): what `engine.py watch` makes of the records it reads, with no model. `stop_kinds` maps a stop's metrics class (data/measure/stop-classes.json, measure.classify) to a finding kind — null = no finding (a gate did its job, an old record). `kinds` gives each finding kind its class — guild (a Guild defect: the engine's to fix), repo-env (the repository's environment: an issue in that repository, features.watch-issues), human-judgment (a person's rightful decision: counted, never raised), unknown (unclassified stops mixed in) — whether it is ever raised (`raise`), and whether its signature holds the repository (`per_repo`: the same thing in two repositories is two findings; otherwise one finding across repositories). `unknown_stop_classes` turn an engine-stop finding's class to unknown. `thresholds`: raised at `min_count` occurrences or more counted after the last fix of the signature (fixed-defects), with no open handling; retry-spike = the same step at `retry_attempts` attempts or more in `retry_issues` Issues or more; cost-spike = an Issue's cost at `cost_ratio` times the repository's median of the last `cost_window_days` days or more (at least `cost_min_issues` Issues in that window).",
+ "classes": {"guild": "Guild 결함", "repo-env": "저장소 환경", "human-judgment": "정당한 사람 판단", "unknown": "모름"},
+ "stop_kinds": {
+  "engine-defect": "engine-stop",
+  "machine": "engine-stop",
+  "unclassified": "engine-stop",
+  "unclassified-base-red": "engine-stop",
+  "rule-candidate": "rule-friction",
+  "absolute-line": "rule-friction",
+  "env": "repo-env",
+  "tier3": "human-judgment",
+  "tier3-leader-claim": "human-judgment",
+  "tier3-role-claim": "human-judgment",
+  "gate": null,
+  "old-record": null
+ },
+ "unknown_stop_classes": ["unclassified", "unclassified-base-red"],
+ "kinds": {
+  "engine-defect": {"class": "guild", "raise": true, "per_repo": false, "from": "incidents (defect)"},
+  "engine-suspect": {"class": "guild", "raise": true, "per_repo": false, "from": "incidents (suspect)"},
+  "engine-stop": {"class": "guild", "raise": true, "per_repo": false, "from": "stops: engine-defect · machine · unclassified"},
+  "rule-friction": {"class": "guild", "raise": true, "per_repo": false, "from": "stops: rule-candidate · absolute-line"},
+  "repo-env": {"class": "repo-env", "raise": true, "per_repo": true, "from": "stops: env"},
+  "human-judgment": {"class": "human-judgment", "raise": false, "per_repo": false, "from": "stops: tier3-* (counted only)"},
+  "retry-spike": {"class": "guild", "raise": true, "per_repo": false, "from": "the same step at 3 attempts or more"},
+  "cost-spike": {"class": "guild", "raise": true, "per_repo": false, "from": "an Issue's cost against its repository's median"},
+  "human-fix": {"class": "guild", "raise": true, "per_repo": false, "from": "evolve signals review-fix · rerun"},
+  "post-merge-fix": {"class": "guild", "raise": true, "per_repo": true, "from": "evolve signals aftermath (features.evolve-aftermath)"},
+  "knowledge-lag": {"class": "guild", "raise": true, "per_repo": true, "from": "evolve signals knowledge-repeat (features.knowledge) — shown for that repository's evolve only"},
+  "engine-proposal": {"class": "guild", "raise": true, "per_repo": false, "from": "the engine proposals box (~/.gld/proposals)"}
+ },
+ "thresholds": {"min_count": 2, "retry_attempts": 3, "retry_issues": 2, "cost_ratio": 3, "cost_window_days": 30, "cost_min_issues": 3}
+}

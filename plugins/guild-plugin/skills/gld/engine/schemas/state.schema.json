@@ -479,6 +479,22 @@
         "why": {"type": "string", "description": "The not_checked_locally note of the check's kind (the stop comment's `why`), when there is one."}
       }
     },
+    "overrides": {
+      "type": "object",
+      "description": "1.4.0 P4 (features.repo-contracts on when the Issue started): the repository contract overrides the Issue runs with — read at `commit` (the base), the manifest's blob (null: no file), the entries applied and skipped (overrides.evaluate) and the plugin version then. A resume reads the same blob; absent: the switch was off, nothing read.",
+      "additionalProperties": false,
+      "required": ["switch", "commit", "manifest_blob", "applied", "skipped", "plugin_version"],
+      "properties": {
+        "switch": {"const": true},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "manifest_blob": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+        "applied": {"type": "array", "items": {"type": "string"}},
+        "skipped": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "reason"],
+                                               "properties": {"id": {"type": "string"}, "reason": {"type": "string"}}}},
+        "plugin_version": {"type": ["string", "null"]},
+        "stale": {"type": "array", "items": {"type": "string"}, "description": "1.4.0 P9: the applied entries whose plugin contract changed since they were written (absent in a record of before)"}
+      }
+    },
     "updated_at": {"$ref": "#/$defs/ts"}
   },
   "$defs": {

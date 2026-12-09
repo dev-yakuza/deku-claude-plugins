@@ -119,6 +119,115 @@ class Records(unittest.TestCase):
         with self.assertRaises(replay.ReplayError):
             replay.rebuilt_instruction(item, brief, recorded.replace(call, "\n\n## Call\n"), f["in_dir"], None)
 
+    def test_a_leader_session_keeps_its_recorded_in_files(self):
+        """1.4.0 (P1 pre-check): the rebuilt leader frame is read with the brief's recorded in_files, as a role
+        session's is — a call that got in/knowledge.md keeps the frame's knowledge sentence it was given."""
+        sit = codes.StopReason.PLAN_GATE.value
+        for in_files in (["leader-input.json"], ["leader-input.json", codes.InFile.KNOWLEDGE.value]):
+            with self.subTest(in_files=in_files):
+                f = {"issue": 42, "step": "plan", "attempt": 1, "in_dir": os.path.join(self.issue, "runs/plan/1/in"),
+                     "in_files": in_files, "docs": []}
+                today = instructions.build_leader_instruction(sit, f, stage=4)
+                folder = self.leader_input(4, rel="runs/plan/1")
+                brief = {"leader": {"situation": sit}, "instruction": today, "in_files": in_files}
+                item = {"dir": os.path.dirname(folder), "folder": "runs/plan/1"}
+                self.assertEqual(replay.rebuilt_instruction(item, brief, today, f["in_dir"], None), today,
+                                 "a record of today's engine is written again byte for byte")
+        self.assertNotEqual(instructions.build_leader_instruction(sit, {"in_files": [codes.InFile.KNOWLEDGE.value]},
+                                                                  stage=4).split(V.THIS_CALL)[0],
+                            instructions.build_leader_instruction(sit, {}, stage=4).split(V.THIS_CALL)[0],
+                            "the knowledge sentence is in the frame (before the call part)")
+
+    def test_a_role_session_keeps_its_contract_overrides(self):
+        """1.4.0 P10: a role session the repository's `task:` overrides appended texts to is written again with them —
+        read from the manifest at the commit its brief names, each text the recorded sha256 (the defect: rebuilt
+        wrote it without them, so control and variant both lost the repository's guidance)."""
+        import hashlib
+        import subprocess
+        from gxengine import overrides as O
+        repo = os.path.join(os.path.realpath(self._tmp.name), "checkout")
+        os.makedirs(os.path.join(repo, O.CONTRACTS_DIR, "text"))
+        text = "- Every golden file changes with the test that reads it.\n"
+        entry = {"id": "ov-1", "target": "task:design", "op": "append", "text": "text/ov-1.md",
+                 "against": {"plugin": "1.4.0", "sha256": "0" * 64}, "why": "w", "by": "human"}
+        with open(os.path.join(repo, O.MANIFEST_PATH), "w", encoding="utf-8") as fh:
+            json.dump({"format": 1, "entries": [entry]}, fh)
+        with open(os.path.join(repo, O.CONTRACTS_DIR, "text", "ov-1.md"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@x")
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "c"]):
+            subprocess.run(["git", "-C", repo] + args, check=True, env=env)
+        commit = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                text=True).stdout.strip()
+        self.leader_input(4)
+        item, brief, f = self.role("feature", "design")
+        recorded = instructions.build_instruction({"id": "design"}, f, stage=4, contract=[("ov-1", text)])
+        brief = dict(brief, instruction=recorded,
+                     overrides={"commit": commit, "manifest_blob": "b" * 40, "ids": ["ov-1"],
+                                "texts": {"ov-1": hashlib.sha256(text.encode()).hexdigest()}})
+        got = replay.rebuilt_instruction(item, brief, recorded, f["in_dir"], None, repo)
+        self.assertEqual(got, recorded, "written again byte for byte, the repository's section in it")
+        self.assertIn(instructions.contract_section([("ov-1", text)]), got)
+        plain = dict(brief, overrides={"commit": commit, "manifest_blob": None, "ids": ["ov-2"], "texts": {}})
+        self.assertNotIn("Repository guidance", replay.rebuilt_instruction(item, plain, recorded, f["in_dir"], None,
+                                                                           repo), "a step override: no text")
+        for bad in (dict(brief["overrides"], texts={"ov-1": "0" * 64}), dict(brief["overrides"], texts={"ov-9": "x"}),
+                    dict(brief["overrides"], commit="f" * 40)):
+            with self.subTest(bad=bad), self.assertRaises(replay.ReplayError):
+                replay.rebuilt_instruction(item, dict(brief, overrides=bad), recorded, f["in_dir"], None, repo)
+
+    def test_the_override_variant(self):
+        """1.4.0 P10: `replay run --variant override --override FILE` — the file read and checked as the engine reads
+        it (texts beside it), what it does to a session's step (override_of), the transform and the rebuilt text."""
+        from gxengine import overrides as O
+        root = os.path.join(os.path.realpath(self._tmp.name), "variant", "contracts")
+        os.makedirs(os.path.join(root, "text"))
+        text = "- Name the golden files you checked.\n"
+        es = [{"id": "ov-1", "target": "task:design", "op": "append", "text": "text/ov-1.md",
+               "against": {"plugin": "1.4.0", "sha256": O.plugin_sha("task:design")}, "why": "w", "by": "human"},
+              {"id": "ov-2", "target": "step:design.reads", "op": "add", "value": ["docs/arch.md"],
+               "against": {"plugin": "1.4.0", "sha256": O.plugin_sha("step:design.reads")}, "why": "w", "by": "human"}]
+        path = os.path.join(root, "overrides.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"format": 1, "entries": es}, fh)
+        with open(os.path.join(root, "text", "ov-1.md"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        ov = replay.read_override_file(path)
+        self.assertEqual((ov["path"], [e["id"] for e in ov["entries"]]), (path, ["ov-1", "ov-2"]))
+        self.leader_input(4)
+        item, brief, f = self.role("feature", "design")
+        got = replay.override_of(ov, brief)
+        self.assertEqual(got["contract"], [["ov-1", text]])
+        self.assertEqual(got["inputs"], list(brief["inputs"]) + ["docs/arch.md"])
+        self.assertEqual(got["ids"], ["ov-1", "ov-2"])
+        sdir = os.path.join(os.path.realpath(self._tmp.name), "session")
+        os.makedirs(os.path.join(sdir, "in"))
+        with open(os.path.join(sdir, V.OVERRIDE_FILE), "w", encoding="utf-8") as fh:
+            json.dump(got, fh)
+        work, _ = V.override(json.loads(json.dumps(brief)), os.path.join(sdir, "in"))
+        written = replay.rebuilt_instruction(item, work, brief["instruction"], f["in_dir"], None)
+        want = instructions.build_instruction({"id": "design"}, dict(f, inputs=got["inputs"]), stage=4,
+                                              contract=[("ov-1", text)])
+        self.assertEqual(written, want, "the engine's text with the file's overrides")
+        with open(os.path.join(sdir, V.OVERRIDE_FILE), "w", encoding="utf-8") as fh:
+            json.dump(replay.override_of(ov, dict(brief, step="qa")), fh)
+        with self.assertRaises(V.VariantError):
+            V.override(dict(brief, step="qa"), os.path.join(sdir, "in"))
+        with self.assertRaises(V.VariantError):
+            V.override(dict(brief, kind="leader"), os.path.join(sdir, "in"))
+        bad = dict(es[1], op="remove")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"format": 1, "entries": [bad]}, fh)
+        with self.assertRaises(replay.ReplayError):
+            replay.read_override_file(path)
+        with self.assertRaises(replay.ReplayError):
+            replay.read_override_file(os.path.join(root, "nope.json"))
+        with self.assertRaises(replay.ReplayError):
+            replay.Runner({"HOME": self._tmp.name}, variant=V.OVERRIDE)
+        with self.assertRaises(replay.ReplayError):
+            replay.Runner({"HOME": self._tmp.name}, variant=V.NONE, override=path)
+
     def test_the_registry(self):
         self.assertIs(V.get("rebuilt"), V.rebuilt)
         self.assertEqual(V.rebuilt({"a": 1}, "/x/in"), ({"a": 1}, "/x/in"))
@@ -134,7 +243,9 @@ class Records(unittest.TestCase):
                 V.STAGE_SELECT_PLAN,               # 1.2.0 L6: the plan-gate drop sentence (L5: and the chained claims)
                 V.CODE_COMMENTS,                   # 1.3.0 C1: review-design's head and facts, the done-gate paragraph
                 V.EVIDENCE_FACTS,                  # 1.3.0 E1: the plan-gate section, the author's facts
-                V.KNOWLEDGE}                       # 1.3.0 K1-10: the frame's knowledge sentence
+                V.KNOWLEDGE,                       # 1.3.0 K1-10: the frame's knowledge sentence
+                V.HEALTH}                          # 1.4.0 H1-12: the plan / done gate's health section
+        text |= {V.OVERRIDE}                     # 1.4.0 P10: the repository's section, reads and checks
         self.assertEqual(set(V.REBUILT), text | {V.REBUILT_CONTROL})
         self.assertEqual(set(V.NAMED) - set(V.REBUILT), {V.NONE, V.SLIM_REVIEW_DIFF},
                          "a new named variant says whether it edits the text")

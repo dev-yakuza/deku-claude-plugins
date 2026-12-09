@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "watch-finding",
+  "title": "One watch finding (1.4.0 G1)",
+  "description": "design/guild/24-redesign/v140/g1-goal-watch-design.md §3.1: occurrences of the same kind at the same place (the repository too for a per_repo kind, data/watch/classes.json), found by `engine.py watch scan` in records that already exist, with no model. Kept in <engine home>/watch/findings.jsonl (append only; the last `finding` line of an id is its state, `mark` and `handle` lines add to it). `count` = every occurrence; `counted` = those after the last fix of its signature (data/fixed-defects.json). `status` raised = counted ≥ min_count, no open handling, a kind that may be raised; count-only = a person's rightful decision (tier 3), never raised. No text of a session, no path of a user's machine: the evidence ids only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "kind", "class", "where", "repos", "first", "last", "count", "counted", "evidence", "stop_classes",
+               "fixes", "status", "why"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^w:[0-9a-f]{12}$"},
+    "kind": {"enum": ["engine-defect", "engine-suspect", "engine-stop", "rule-friction", "repo-env", "human-judgment",
+                      "retry-spike", "cost-spike", "human-fix", "post-merge-fix", "knowledge-lag", "engine-proposal"]},
+    "class": {"enum": ["guild", "repo-env", "human-judgment", "unknown"]},
+    "where": {"type": "string", "minLength": 1, "maxLength": 300},
+    "repos": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[\\w.-]+/[\\w.-]+$"}},
+    "first": {"type": ["string", "null"]},
+    "last": {"type": ["string", "null"]},
+    "count": {"type": "integer", "minimum": 1},
+    "counted": {"type": "integer", "minimum": 0},
+    "evidence": {"type": "array", "maxItems": 50, "items": {"type": "string", "minLength": 1, "maxLength": 300}},
+    "stop_classes": {"type": "array", "items": {"type": "string"}},
+    "fixes": {"type": "array", "items": {"type": "string"}, "description": "The fixed-defects ids of its signature."},
+    "status": {"enum": ["watching", "raised", "handled", "count-only"]},
+    "why": {"type": "string"},
+    "raised_at": {"type": ["string", "null"], "description": "When a scan first found it raised."},
+    "handling": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "ref", "state", "at"],
+        "properties": {
+          "kind": {"enum": ["experiment", "issue", "proposal", "contribute"]},
+          "ref": {"type": "string", "minLength": 1},
+          "state": {"enum": ["open", "adopted", "discarded", "inconclusive", "closed"]},
+          "at": {"type": "string"}
+        }
+      }
+    },
+    "marks": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["as", "at"],
+        "properties": {"as": {"enum": ["agree", "disagree", "missed"]}, "at": {"type": "string"}, "note": {"type": "string", "maxLength": 1000}}
+      }
+    }
+  }
+}

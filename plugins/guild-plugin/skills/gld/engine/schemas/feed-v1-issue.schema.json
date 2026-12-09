@@ -800,7 +800,8 @@
         "features_unknown",
         "llm_story",
         "head",
-        "llm"
+        "llm",
+        "overrides"
       ],
       "properties": {
         "repo": {
@@ -1082,6 +1083,16 @@
               "$ref": "#/$defs/IssueLlm"
             }
           ]
+        },
+        "overrides": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/IssueOverrides"
+            }
+          ]
         }
       }
     },
@@ -1101,6 +1112,46 @@
               "$ref": "#/$defs/LlmText"
             }
           ]
+        }
+      }
+    },
+    "IssueOverrides": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest_blob",
+        "applied",
+        "stale",
+        "skipped"
+      ],
+      "properties": {
+        "manifest_blob": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "applied": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stale": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OverrideSkip"
+          }
         }
       }
     },
@@ -1355,6 +1406,22 @@
               "maxLength": 200
             }
           ]
+        }
+      }
+    },
+    "OverrideSkip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "reason"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
         }
       }
     },

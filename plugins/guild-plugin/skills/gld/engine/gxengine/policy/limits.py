@@ -20,6 +20,9 @@ budget has `shapes` rows (template x size, from the M1 prediction table) — onl
                              caller applies instead of the row's (features.leader-limits counts per review round)
   names()                    the caps, in table order
 
+1.4.0 P7: value() takes the lower of the table's and the repository's `limit:<name>` contract override of the Issue
+this process runs (defaults.limit_overlay — the driver sets it with features.repo-contracts on; empty otherwise).
+
 Pure module: no git, no state, no files but the table (read once). An unknown cap, mode or size is a ValueError (fail
 closed: a typo must not drop a cap).
 """
@@ -28,7 +31,7 @@ import json
 import os
 import re
 
-from .. import codes
+from .. import codes, defaults
 
 TABLE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data",
                           "policy", "limits.json")
@@ -104,10 +107,15 @@ def value(name, mode=None, shape=None):
     row = _row(name)
     mode = _mode(mode)
     shapes = row.get("shapes") or {}
+    got = None
     for key in _shape_keys(shape):
         if key in shapes:
-            return _pick(shapes[key], name, mode)
-    return _pick(row["by_mode"] if "by_mode" in row else row["value"], name, mode)
+            got = _pick(shapes[key], name, mode)
+            break
+    if got is None:
+        got = _pick(row["by_mode"] if "by_mode" in row else row["value"], name, mode)
+    lower = defaults.limit_overlay().get(name)            # 1.4.0 P7: a repository's limit override, only lower
+    return got if lower is None else min(got, _pick(lower, name, mode))
 
 
 def _shown(n, unit):

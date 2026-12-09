@@ -183,6 +183,39 @@ class Locks(unittest.TestCase):
         self.assertTrue(os.path.exists(self.paths.lock))
 
 
+class FlowAndSprint(unittest.TestCase):
+    """1.4.0 F1-4 (§5, FL-13): a flow and a sprint share the repository's supervisor lock — one at a time."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = os.path.realpath(self._tmp.name)
+
+    def test_one_supervisor_per_repository(self):
+        sp, fp = pathsmod.SprintPaths(self.home, "acme/app", 700), pathsmod.FlowPaths(self.home, "acme/app", 800)
+        lifecycle.acquire_sprint_lock(fp)
+        try:
+            with self.assertRaises(lifecycle.LockHeld):
+                lifecycle.acquire_sprint_lock(sp)
+            self.assertEqual(lifecycle.sprint_lock_holder(sp)["issue"], 800, "the sprint sees the flow's holder")
+        finally:
+            lifecycle.release_sprint_lock(fp)
+        lifecycle.acquire_sprint_lock(sp)
+        try:
+            with self.assertRaises(lifecycle.LockHeld):
+                lifecycle.acquire_sprint_lock(fp)
+        finally:
+            lifecycle.release_sprint_lock(sp)
+        self.assertIsNone(lifecycle.sprint_lock_holder(fp))
+        other = pathsmod.FlowPaths(self.home, "acme/other", 800)
+        lifecycle.acquire_sprint_lock(fp)
+        try:
+            lifecycle.acquire_sprint_lock(other)            # another repository: its own lock
+            lifecycle.release_sprint_lock(other)
+        finally:
+            lifecycle.release_sprint_lock(fp)
+
+
 class Detached(unittest.TestCase):
     def test_spawn_detached_writes_log_and_rc(self):
         with tempfile.TemporaryDirectory() as tmp:

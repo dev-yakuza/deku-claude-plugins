@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "about": "1.4.0 G1 (design/guild/24-redesign/v140/g1-goal-watch-design.md §3.3, §5; coordinator decision G-10: these numbers as written, not frozen — watch is operation, not evaluation): how far watch may go per finding kind, raised only by its success rate. L0 shadow (every kind starts here: found and classed, the coordinator marks it); L1 a proposal (`<engine home>/watch/proposals/<id>.md`, written by the coordinator's session) once the kind's shadow precision is at least `up.precision_min` over at least `up.marks_min` marks — back to L0 below `down.precision_below`; L2 an experiment draft (a delegated session patches the engine development tree on exp/<id>, `engine.py experiment new --evidence w:<id>`, a first replay; adopting it is the coordinator's or the user's, V §3.3) once at least `up.proposals_min` L1 proposals of the kind exist and at least `up.moved_ratio_min` of them became experiments; L3 (unattended adoption) is not in 1.4.0. `stop`: a finding with `failed_experiments` experiments discarded or inconclusive is stopped (12-01: the same problem failing twice); one with `disagree_freeze` disagree marks stays at L0. `once`: experiments, replays and evaluations hold the heavy-run lock and start only when no engine, sprint or flow runs (12-08: never in parallel), each with --max-total-usd, the weekly sum inside V-4's budget.",
+ "levels": [
+  {"level": "L0", "name": "그림자", "does": "감지·분류만 — 조율자가 `watch mark` 로 판정"},
+  {"level": "L1", "name": "제안서", "does": "발견 → <engine home>/watch/proposals/<id>.md (근거·추정 원인·바꿀 곳 후보), 조율자 세션이 씀",
+   "up": {"precision_min": 0.7, "marks_min": 10}, "down": {"precision_below": 0.5}},
+  {"level": "L2", "name": "실험 초안", "does": "위임 세션이 엔진 개발 저장소 exp/<id> 에 패치 → experiment new --evidence w:<id> → 1차 재생; 채택은 조율자(작은 조정)·사용자(구조)",
+   "up": {"proposals_min": 5, "moved_ratio_min": 0.6}},
+  {"level": "L3", "name": "무인 채택", "does": "1.4.0 범위 밖 (V §6 무인 자동 실험 = 후보)", "enabled": false}
+ ],
+ "stop": {"failed_experiments": 2, "disagree_freeze": 3},
+ "once": {"lock": "heavy-run.lock", "budget": "--max-total-usd per try; the weekly sum inside V-4's $300 with the evaluations", "accounts": "V §4: 5 hours < 50%, 7 days < 70%"}
+}

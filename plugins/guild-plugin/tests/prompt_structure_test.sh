@@ -1339,7 +1339,7 @@ EXPECT = {
     ("_bash_rules.md", 204): "A generated OS-level",
     ("board_write.py", 4):  "Why this is code and not a series of Bash calls",
     ("init.md", 163):       "normalized, simple-bash-safe",
-    ("run.md", 78):         "Not already running",
+    ("sprint/run.md", 78):  "Not already running",   # 1.4.0 F1-10: commands/flow/run.md is a second run.md
 }
 pat = re.compile(r"`?([A-Za-z_][A-Za-z0-9_./-]*\.(?:md|py|sh|json))`?:(\d+)")
 idx = {}
@@ -1368,7 +1368,8 @@ for key, count in sorted(found.items()):
         problems.append("%s:%d cited %dx but is not in the table — add it or fix the citation"
                         % (f, n, count))
         continue
-    tgt = idx.get(f, [])
+    tgt = idx.get(f, []) if "/" not in f else [p for p in idx.get(os.path.basename(f), [])
+                                               if p.endswith(os.sep + f.replace("/", os.sep))]
     if len(tgt) != 1:
         problems.append("%s resolves to %d files; cannot verify :%d" % (f, len(tgt), n))
         continue
@@ -4174,13 +4175,14 @@ for c in calls:
         cli.build_parser().parse_args(c.split())
     except SystemExit:
         bad.append("does not parse: " + c)
-# 1.2.0 E5c: + apply (the engine writes the proposals and the ledger entry)
-if sorted({c.split()[1] for c in calls}) != ["apply", "check-proposal", "commit", "pr", "rules", "signals", "worktree"]:
+# 1.2.0 E5c: + apply (the engine writes the proposals and the ledger entry); 1.4.0 G1 GP7: + issues (Phase 3b)
+if sorted({c.split()[1] for c in calls}) != ["apply", "check-proposal", "commit", "issues", "pr", "rules", "signals",
+                                             "worktree"]:
     bad.append("calls: %s" % sorted({c.split()[1] for c in calls}))
 print("OK" if not bad else " | ".join(bad))
 PYX
 )"
-[ "$E4_OUT" = "OK" ] && ok "evolve(E4·E5·E5c): 사다리 순서·제안 종류·엔진 호출 7개가 ladder.json·스키마·CLI 와 맞다" \
+[ "$E4_OUT" = "OK" ] && ok "evolve(E4·E5·E5c·G1): 사다리 순서·제안 종류·엔진 호출 8개가 ladder.json·스키마·CLI 와 맞다" \
   || bad "evolve(E4): 사다리·종류·호출이 데이터와 맞음" "OK" "$E4_OUT"
 
 # 1.2.0 E4 — 기존 규칙: 전환(문장은 남김) → green 뒤 축소, 근거 있는 삭제만, 템플릿 문장은 손대지 않음.

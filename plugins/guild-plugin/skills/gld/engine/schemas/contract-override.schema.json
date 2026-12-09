@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/contract-override",
+  "title": "Repository contract overrides — .claude/guild/contracts/overrides.json (1.4.0 P1)",
+  "description": "A repository's difference from the engine's contracts: one entry per (target, op), each one an addition or a tightening on the plugin's allow-list (data/overrides/catalog.json). The engine reads the file at the Issue's base commit only with features.repo-contracts on (gxengine/overrides.py: parse, allowed, direction, text_problems, freshness). The target and op are any name here: whether the plugin of today knows them is the catalog's (an unknown target is skipped and reported, never refused). It is a control file: a running role cannot write it; it comes in through an evolve pull request a person merges.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "entries"],
+  "properties": {
+    "format": {"const": 1},
+    "entries": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/entry"}}
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "target", "op", "against", "why", "by"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64,
+               "description": "Unique in the file; an append's text is text/<id>.md by convention."},
+        "target": {"type": "string", "pattern": "^[a-z][a-z0-9.:-]*$", "maxLength": 128,
+                   "description": "task:<step> | step:<step>.checks | step:<step>.reads | stage-select.always | limit:<name> | method:<kind> (catalog.json targets)."},
+        "op": {"type": "string", "pattern": "^[a-z][a-z-]*$", "maxLength": 32,
+               "description": "append | add | set — whatever the catalog allows for the target (never remove or replace)."},
+        "text": {"type": "string", "pattern": "^text/[a-z0-9][a-z0-9-]*\\.md$",
+                 "description": "append (task:) and add (method:): the text file under .claude/guild/contracts/."},
+        "value": {
+          "description": "add: the ids or paths added (a list); set: the new cap — a number, or {mode: number} for a cap that differs by run mode.",
+          "oneOf": [
+            {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+             "items": {"type": "string", "minLength": 1, "maxLength": 200}},
+            {"type": "number", "minimum": 0},
+            {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number", "minimum": 0},
+             "propertyNames": {"pattern": "^[a-z][a-z-]*$"}}
+          ]
+        },
+        "against": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["plugin", "sha256"],
+          "properties": {
+            "plugin": {"type": "string", "minLength": 1, "maxLength": 40,
+                       "description": "The plugin version the entry was written against."},
+            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                       "description": "overrides.plugin_sha(target) then — the plugin's own contract of the target; another value today is `stale`."}
+          }
+        },
+        "why": {"type": "string", "minLength": 1, "maxLength": 500},
+        "evidence": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
+        "by": {"type": "string", "pattern": "^(human|evolve #[0-9]+)$",
+               "description": "`evolve #n` (the evolve run that proposed it) or `human` (written by hand — evolve's delete basis leaves it out, as EV1)."}
+      }
+    }
+  }
+}

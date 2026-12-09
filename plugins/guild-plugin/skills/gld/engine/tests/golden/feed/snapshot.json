@@ -1,7 +1,7 @@
 {
  "schema": "gld-feed",
  "version": 1,
- "minor": 1,
+ "minor": 2,
  "kind": "snapshot",
  "generated_at": "2026-12-08T12:00:00Z",
  "engine": {
@@ -310,6 +310,7 @@
     "quota_reset_at": null
    }
   ],
+  "flows": [],
   "engine": {
    "digest": {
     "acme/app": {

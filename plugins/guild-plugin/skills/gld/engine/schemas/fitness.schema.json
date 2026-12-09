@@ -25,7 +25,7 @@
       }
     },
     "goals": {
-      "description": "The goal document's success metrics, free form (a person writes them; nothing measures them yet).",
+      "description": "The goal document's success metrics, free form (a person writes them; nothing measures them — 1.4.0 G1: a person may write the value read last, `current`, and when, `at`).",
       "type": "array",
       "items": {"$ref": "#/$defs/goal"}
     }
@@ -42,14 +42,16 @@
         "label": {"type": "string"},
         "metric": {
           "enum": ["human-questions", "rule-stops", "cost-per-issue", "replay-agreement", "pr-review-fix",
-                   "complexity-large", "post-merge-revert", "post-merge-fix"]
+                   "complexity-large", "post-merge-revert", "post-merge-fix", "goal-proposal-adoption",
+                   "health-long-per-kloc", "health-deep-per-100", "health-dup-per-100", "health-untested-hotspots",
+                   "health-import-cycles"]
         },
         "direction": {
           "description": "decrease / increase = better when it goes that way; no-increase / no-decrease = kept (not worse).",
           "enum": ["decrease", "increase", "no-increase", "no-decrease"]
         },
         "decided": {"description": "The decision's own words and where (no number of ours).", "type": "string", "minLength": 1},
-        "rule": {"type": "string", "pattern": "^data/measure/[a-z0-9-]+\\.json$"},
+        "rule": {"type": "string", "pattern": "^data/(measure|health)/[a-z0-9-]+\\.json$"},
         "baseline": {"$ref": "#/$defs/baseline"},
         "target": {
           "description": "A person's number in the metric's unit; null = not decided.",
@@ -92,7 +94,12 @@
         "text": {"type": "string", "minLength": 1},
         "source": {"type": "string"},
         "baseline": {"$ref": "#/$defs/number"},
-        "target": {"$ref": "#/$defs/number"}
+        "target": {"$ref": "#/$defs/number"},
+        "current": {
+          "description": "1.4.0 G1: the value a person read last (an app's own analytics — the engine measures no app metric); `metrics fitness` and `goals show` show it as written.",
+          "$ref": "#/$defs/number"
+        },
+        "at": {"description": "1.4.0 G1: when that `current` was read (YYYY-MM-DD).", "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}"}
       }
     }
   }

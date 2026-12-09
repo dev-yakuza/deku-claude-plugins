@@ -442,6 +442,12 @@ def _runs(fp):
 
 def _dup_lines(runs_by_file):
     """Added lines inside a window of DUP_WINDOW lines that appears twice or more (module text)."""
+    return len(_dup_marked(runs_by_file))
+
+
+def _dup_marked(runs_by_file):
+    """The (file index, run index, line index) of every duplicated line (_dup_lines counts them; per_file splits them
+    by file)."""
     seen = {}
     for fi, runs in enumerate(runs_by_file):
         for ri, run in enumerate(runs):
@@ -454,7 +460,7 @@ def _dup_lines(runs_by_file):
         for fi, ri, k in where:
             for j in range(k, k + DUP_WINDOW):
                 marked.add((fi, ri, j))
-    return len(marked)
+    return marked
 
 
 def _part():
@@ -527,6 +533,41 @@ def summary(m):
         "test_added": t["added"], "test_removed": t["removed"], "test_dup_lines": t["dup_lines"],
         "text_added": m["text"]["added"],
     }
+
+
+def per_file(diff_text, is_test=None):
+    """1.4.0 H1-1 (design/guild/24-redesign/v140/h1-method-health-design.md §2.1): measure()'s numbers split by file —
+    {"files": [row], "skipped": {binary, generated, text, deleted}}. One row per code file (dart, ts, python, code)
+    that is not deleted, in patch order: {path, kind, part (prod / test), status, added, removed, functions, classes,
+    function_lengths, max_depth, depth_sum, depth_lines, deep_lines, dup_lines}. The duplicated lines are found in
+    the whole part (prod or test) as measure() finds them and each is counted in its own file, so the rows of a part
+    add up to measure()'s part (removed, files and files_new aside: a deleted file has no row). Given the diff of the
+    empty tree against a commit, every line of the tree is added — the numbers of the whole tree (health scan). Pure."""
+    skipped = {"binary": 0, "generated": 0, "text": 0, "deleted": 0}
+    rows, runs = [], {"prod": [], "test": []}
+    owner = {"prod": [], "test": []}
+    for fp in parse(diff_text):
+        if fp.binary:
+            skipped["binary"] += 1
+            continue
+        lang = kind_of(fp.path, fp.head())
+        if lang in ("generated", "text"):
+            skipped[lang] += 1
+            continue
+        if fp.status == "deleted":
+            skipped["deleted"] += 1
+            continue
+        part = "test" if is_test is not None and is_test(fp.path) else "prod"
+        got = _file_numbers(fp, lang, _unit(lang, fp.hunks))
+        row = {"path": fp.path, "kind": lang, "part": part, "status": fp.status, "added": len(fp.added()),
+               "removed": len(fp.removed()), **got, "dup_lines": 0}
+        rows.append(row)
+        runs[part].append(_runs(fp))
+        owner[part].append(row)
+    for part in runs:
+        for fi, _, _ in _dup_marked(runs[part]):
+            owner[part][fi]["dup_lines"] += 1
+    return {"files": rows, "skipped": skipped}
 
 
 # --- 1.2.0 D5: the judgment ------------------------------------------------------------------------------------------

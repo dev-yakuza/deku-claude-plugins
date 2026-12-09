@@ -314,5 +314,52 @@ class Shapes(unittest.TestCase):
         self.assertIn("$8.60", L.explain("soft-budget", {"mode": u, "shape": {"template": "bug", "size": "small"}}))
 
 
+class Overlay(unittest.TestCase):
+    """1.4.0 P7: a repository's `limit:<name>` overrides lower a cap for the Issue this process runs
+    (defaults.set_limit_overlay): value(), defaults.cap, explain and the on_fail max read it; never above the table."""
+
+    def setUp(self):
+        self.addCleanup(defaults.set_limit_overlay, {})
+
+    def test_counts(self):
+        defaults.set_limit_overlay({"leader-calls": 3, "attempts-per-step": 2})
+        self.assertEqual((L.value("leader-calls"), defaults.cap("leader-calls")), (3, 3))
+        self.assertEqual(defaults.total_attempts_max(5), 10)
+        self.assertEqual(L.value("followups"), 5, "a cap without an entry is the table's")
+        self.assertIn("at most three", L.explain("leader-calls"))
+        defaults.set_limit_overlay({"leader-calls": 9})
+        self.assertEqual(L.value("leader-calls"), 5, "never above the table (a stale entry after a plugin lowered it)")
+        defaults.set_limit_overlay({})
+        self.assertEqual(L.value("leader-calls"), 5)
+
+    def test_soft_budget(self):
+        a, u = codes.RunMode.ATTENDED.value, codes.RunMode.UNATTENDED.value
+        defaults.set_limit_overlay({"soft-budget": {a: 30.0, u: 10.0}})
+        self.assertEqual((L.value("soft-budget", a), L.value("soft-budget", u)), (30.0, 10.0))
+        self.assertEqual(L.value("soft-budget", u, {"template": "bug", "size": "small"}), 8.6, "a shape row lower")
+        self.assertEqual(L.value("soft-budget", a, {"template": "feature", "size": "medium"}), 30.0)
+        self.assertEqual(L.value("absolute-budget", a), defaults.ABSOLUTE_BUDGET_USD[a])
+        with self.assertRaises(ValueError):
+            L.value("soft-budget")
+
+    def test_on_fail(self):
+        p = type("P", (), {"on_fail": {"back_to": "design", "max": 2}})()
+        s = {"id": "x"}
+        self.assertEqual(statemachine.on_fail_allowed(p, s), 2)
+        defaults.set_limit_overlay({"on-fail": 1})
+        self.assertEqual(statemachine.on_fail_allowed(p, s), 1)
+        p.on_fail = {"back_to": "design", "max": 1}
+        defaults.set_limit_overlay({"on-fail": 1})
+        self.assertEqual(statemachine.on_fail_allowed(p, s), 1)
+        self.assertIsNone(statemachine.on_fail_allowed(type("Q", (), {"on_fail": None})(), s))
+
+    def test_bad_overlay(self):
+        for bad in ({"nope": 1}, {"absolute-budget": {"attended": 1, "unattended": 1}}, {"leader-calls": 0},
+                    {"leader-calls": True}, {"soft-budget": 3}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                defaults.set_limit_overlay(bad)
+        self.assertEqual(defaults.limit_overlay(), {})
+
+
 if __name__ == "__main__":
     unittest.main()

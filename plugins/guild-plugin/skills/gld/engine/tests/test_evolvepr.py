@@ -640,6 +640,219 @@ class PullRequest(Base):
         self.assertIn("worktree.json", out)
 
 
+class Override(Base):
+    """1.4.0 P13: an `override` proposal — `evolve apply` writes the repository's contracts files, `evolve commit`
+    checks their real diff (an entry in force taken out or changed in place, a file the engine's start would refuse),
+    the PR body has the 「계약서 덮어쓰기」 table."""
+
+    def setUp(self):
+        super().setUp()
+        from gxengine import overrides as O
+        self.O = O
+        cur = lambda t: {"plugin": "1.4.0", "sha256": O.plugin_sha(t)}
+        self.base_entries = [
+            {"id": "ov-1", "target": "step:design.reads", "op": "add", "value": ["docs/arch.md"],
+             "against": cur("step:design.reads"), "why": "w", "by": "evolve #2"},
+            {"id": "ov-2", "target": "limit:followups", "op": "set", "value": O.plugin_value("limit:followups"),
+             "against": cur("limit:followups"), "why": "w", "by": "evolve #2"}]
+        cfg = json.loads(BASE_FILES[CONFIG])
+        cfg["features"] = {"repo-contracts": True}
+        self.repo.write(CONFIG, json.dumps(cfg, indent=1) + "\n")
+        self.repo.write(O.MANIFEST_PATH, json.dumps({"format": 1, "entries": self.base_entries}, indent=1) + "\n")
+        self.repo.commit("contracts")
+        self.repo.push("main")
+        self.base = self.repo.head()
+        self.prop = {"id": "golden-line", "kind": "override", "summary": "review-tests 에 골든 확인 한 줄",
+                     "evidence": ["gt:aaa"],
+                     "override": {"entries": [
+                         {"id": "ov-3", "target": "task:review-tests", "op": "append", "text": "text/ov-3.md",
+                          "against": cur("task:review-tests"), "why": "골든 지적 3건", "by": "evolve #3"}],
+                         "texts": {"text/ov-3.md": "- Name the golden files the change touches.\n"},
+                         "remove": ["ov-2"]}}
+
+    def folder(self, proposals):
+        os.makedirs(self.rd, exist_ok=True)
+        for name, obj in (("proposals.json", proposals), ("signals.json", SIGNALS)):
+            with open(os.path.join(self.rd, name), "w", encoding="utf-8") as f:
+                json.dump(obj, f, ensure_ascii=False)
+        with open(os.path.join(self.rd, "follow-ups.md"), "w", encoding="utf-8") as f:
+            f.write("")
+
+    def test_apply_commit_and_the_pr_table(self):
+        self.folder([self.prop])
+        wt = self.worktree()
+        rc, out = self.cli("apply", "--repo", REPO, "--run", str(N))
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(wt, self.O.MANIFEST_PATH), encoding="utf-8") as f:
+            got = json.load(f)
+        self.assertEqual([e["id"] for e in got["entries"]], ["ov-1", "ov-3"])
+        with open(os.path.join(wt, self.O.CONTRACTS_DIR, "text", "ov-3.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "- Name the golden files the change touches.\n")
+        rc, out = self.cli("apply", "--repo", REPO, "--run", str(N))
+        self.assertIn("already applied: golden-line", out)
+        self.apply(wt, prose=False, test=False)
+        res = evolvepr.commit(REPO, N, self.home, self.env)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["applied"], ["golden-line"])
+        body = evolvepr.render_body(N, [self.prop], {"golden-line"}, {}, {}, {})
+        self.assertIn("**계약서 덮어쓰기**", body)
+        self.assertIn("| `ov-3` | `task:review-tests` append | — → `text/ov-3.md` 덧붙임 | 골든 지적 3건 | 시험 안 함 |",
+                      body)
+        self.assertIn("| `ov-2` | 뺌 |", body)
+        self.assertIn("계약서 덮어쓰기 1", evolvepr.tally_line([self.prop]))
+        plain = evolvepr.render_body(N, [PROSE], {"habit-naming"}, {}, {}, {})
+        self.assertNotIn("계약서 덮어쓰기", plain, "no override: the body of before")
+
+    def test_the_real_diff(self):
+        self.folder([self.prop])
+        wt = self.worktree()
+        self.assertEqual(self.cli("apply", "--repo", REPO, "--run", str(N))[0], 0)
+        self.apply(wt, prose=False, test=False)
+        path = os.path.join(wt, self.O.MANIFEST_PATH)
+        with open(path, encoding="utf-8") as f:
+            good = json.load(f)
+        for change, word in ((lambda d: d["entries"].pop(0), "근거 없이 뺌"),
+                             (lambda d: d["entries"][0].update(value=["docs/other.md"]), "그 자리에서 바꿈"),
+                             (lambda d: d["entries"][1].update(op="replace"), "never")):
+            with self.subTest(word=word):
+                d = json.loads(json.dumps(good))
+                change(d)
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(d, f)
+                res = evolvepr.commit(REPO, N, self.home, self.env, dry_run=True)
+                self.assertFalse(res["ok"])
+                self.assertTrue(any(word in t for _, t in res["problems"]), res["problems"])
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(good, f)
+        self.assertTrue(evolvepr.commit(REPO, N, self.home, self.env, dry_run=True)["ok"])
+
+    def test_the_pr_checks_it_on_the_run_base(self):
+        """1.4.0 merge 1: `evolve pr` checks the proposals as apply / commit do — an `override` one on the run's base
+        (without it every override run stopped at the PR with repo-unknown)."""
+        self.folder([self.prop])
+        wt = self.worktree()
+        self.assertEqual(self.cli("apply", "--repo", REPO, "--run", str(N))[0], 0)
+        self.apply(wt, prose=False, test=False)
+        self.assertTrue(evolvepr.commit(REPO, N, self.home, self.env)["ok"])
+        res = evolvepr.open_pr(REPO, N, self.home, self.env, dry_run=True)
+        self.assertNotEqual(res["why"], "proposals", res)
+        self.assertTrue(res["ok"], res)
+        self.assertIn("계약서 덮어쓰기", res["body"])
+
+    def test_check_proposal_reads_the_run_base(self):
+        """The run's check (apply / commit) reads the worktree's base: the switch off there refuses the proposal."""
+        cfg = json.loads(BASE_FILES[CONFIG])
+        cfg["features"] = {"repo-contracts": False}
+        self.repo.write(CONFIG, json.dumps(cfg, indent=1) + "\n")
+        self.repo.commit("off")
+        self.repo.push("main")
+        self.folder([self.prop])
+        self.worktree()
+        rc, out = self.cli("apply", "--repo", REPO, "--run", str(N))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("contracts-off", out)
+
+
+class Method(Override):
+    """1.4.0 merge 2 H1-10: a `method` proposal — its one override entry is applied, committed and shown as an
+    `override`'s (the 「계약서 덮어쓰기」 table, the tally's 방법론 덮어쓰기); a p1-unsupported one writes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        cfg = json.loads(BASE_FILES[CONFIG])
+        cfg["features"] = {"repo-contracts": True, "evolve-method": True}
+        self.repo.write(CONFIG, json.dumps(cfg, indent=1) + "\n")
+        self.repo.commit("method on")
+        self.repo.push("main")
+        self.base = self.repo.head()
+        cur = {"plugin": "1.4.0", "sha256": self.O.plugin_sha("step:qa.reads")}
+        self.method = {"id": "qa-reads-checklist", "kind": "method", "summary": "qa 가 체크리스트를 읽게",
+                       "evidence": ["method:feature:qa:add-candidate"],
+                       "override": {"entries": [{"id": "ov-9", "target": "step:qa.reads", "op": "add",
+                                                 "value": ["docs/qa-checklist.md"], "against": cur,
+                                                 "why": "qa 로의 탈출 3이슈", "by": "evolve #3"}]},
+                       "prediction": {"text": "qa 로의 탈출 2건 줄어듦", "escapes_fewer": 2}}
+        self.unsupported = {"id": "drop-review-design", "kind": "method", "summary": "docs 의 review-design 빼기",
+                            "evidence": ["method:docs:review-design:drop-candidate"],
+                            "unsupported": {"reason": "p1-unsupported", "change": "drop-step",
+                                            "target": "docs / review-design"},
+                            "prediction": {"text": "docs 비용 9% 절약", "saved_cost_share": 0.09}}
+
+    def folder(self, proposals):
+        super().folder(proposals)
+        sig = json.loads(json.dumps(SIGNALS))
+        sig["signals"] += [{"id": "method:feature:qa:add-candidate", "links": []},
+                           {"id": "method:docs:review-design:drop-candidate", "links": []}]
+        with open(os.path.join(self.rd, "signals.json"), "w", encoding="utf-8") as f:
+            json.dump(sig, f)
+
+    def test_the_method_entry_goes_as_an_override(self):
+        self.folder([self.method, self.unsupported])
+        wt = self.worktree()
+        rc, out = self.cli("apply", "--repo", REPO, "--run", str(N))
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(wt, self.O.MANIFEST_PATH), encoding="utf-8") as f:
+            self.assertEqual([e["id"] for e in json.load(f)["entries"]], ["ov-1", "ov-2", "ov-9"])
+        self.apply(wt, prose=False, test=False)
+        res = evolvepr.commit(REPO, N, self.home, self.env)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((res["applied"], res["not_applied"]), (["qa-reads-checklist"], []))
+        body = evolvepr.render_body(N, [self.method, self.unsupported], {"qa-reads-checklist"}, {}, {}, {})
+        self.assertIn("| `ov-9` | `step:qa.reads` add |", body)
+        self.assertIn("| 방법론 덮어쓰기 |", body)
+        self.assertNotIn("drop-review-design", body)
+        self.assertIn("방법론 덮어쓰기 1", evolvepr.tally_line([self.method]))
+
+    def test_the_switch_off_at_the_run_base(self):
+        cfg = json.loads(BASE_FILES[CONFIG])
+        cfg["features"] = {"repo-contracts": True}
+        self.repo.write(CONFIG, json.dumps(cfg, indent=1) + "\n")
+        self.repo.commit("method off")
+        self.repo.push("main")
+        self.folder([self.method])
+        self.worktree()
+        rc, out = self.cli("apply", "--repo", REPO, "--run", str(N))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("method-off", out)
+
+    def test_the_pr_body_and_the_method_ledger(self):
+        """1.4.0 merge 2 H1-11: the body's 「방법론 변경의 예상」 table and, at the PR, one method-ledger line per
+        applied method proposal; its method: evidence is consumed like any signal."""
+        body = evolvepr.render_body(N, [self.method], {"qa-reads-checklist"}, {}, {}, {})
+        self.assertIn("**방법론 변경의 예상**", body)
+        self.assertIn("| `qa-reads-checklist` | method:feature:qa:add-candidate | qa 로의 탈출 2건 줄어듦 | 머지 뒤 이 템플릿 "
+                      "10이슈 |", body)
+        plain = evolvepr.render_body(N, [self.prop], {"golden-line"}, {}, {}, {})
+        self.assertNotIn("방법론 변경의 예상", plain, "no method: the body of before")
+        from gxengine import methodstats
+        self.assertEqual(methodstats.record_proposed(self.home, REPO, N, 88, [self.method, self.unsupported]), 1)
+        self.assertEqual(list(methodstats.read_ledger(self.home, REPO)), [f"{N}:qa-reads-checklist"])
+        self.assertEqual(evolvepr.mark_consumed(self.home, REPO, N, 88, [self.method], {}), 1)
+
+    # the Override tests' own proposal runs here too (the base has both switches): inherited as they are
+
+
+class ConsumedHeads(unittest.TestCase):
+    """1.4.0 merge 3: `evolve pr` marks every head `evolve signals` makes (evolvesig.SIGNAL_PREFIXES, the one list) —
+    1.3.0 aftermath: / knowledge: and 1.4.0 P14 contracts: too, which 1.2.0's own list left open for ever — and nothing
+    that is not a signal (rule:, git:, goal: …)."""
+
+    def test_every_head_and_nothing_else(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        self.assertIs(evolvepr.SIGNAL_PREFIXES, evolvesig.SIGNAL_PREFIXES)
+        signals = [h + "x:1" for h in evolvesig.SIGNAL_PREFIXES]
+        others = ["rule:abc", "git:abc1234", "pr:3", "ci:build", "doc:docs/a.md", "goal:0123abcd", "issue:4",
+                  "web:https://example.com"]
+        done = [{"id": "p1", "evidence": signals + others}]
+        follow = {"resolved": ["aftermath:revert:9:abc — 이미 고침", "knowledge:k1:7 — 사실로 올림", "rule:zz — 신호 아님"]}
+        self.assertEqual(evolvepr.mark_consumed(home, REPO, N, 90, done, follow), len(signals) + 2)
+        ids, _ = evolvesig.read_consumed(home, REPO)
+        self.assertEqual(ids, set(signals) | {"aftermath:revert:9:abc", "knowledge:k1:7"})
+        for h in ("aftermath:", "knowledge:", "contracts:"):
+            self.assertIn(h + "x:1", ids)
+
+
 class Document(unittest.TestCase):
     """commands/engine/evolve.md: every documented worktree / apply / commit / pr call parses, and names every option
     (1.2.0 E5c: apply and --ledger)."""

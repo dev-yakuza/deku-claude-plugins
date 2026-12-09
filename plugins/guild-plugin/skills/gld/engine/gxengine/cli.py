@@ -102,7 +102,8 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
     engine.py metrics complexity --git DIR … [--ref REF] [--since D] [--until D] [--md OUT] [--json OUT]
                                                           1.2.0 M6: engine PRs vs PRs outside the engine (git only)
     engine.py metrics fitness [--repo O/N …] [--records DIR] [--since D] [--until D] [--github] [--replay FILE]
-                              [--git DIR --repo O/N [--ref REF]] [--aftermath FILE …] [--md OUT] [--json OUT]
+                              [--git DIR --repo O/N [--ref REF]] [--aftermath FILE …] [--health FILE …] [--md OUT]
+                              [--json OUT]
                                                           1.2.0 M7: the fitness definition (the repository's
                                                           .claude/guild/fitness.json at --ref, else the plugin
                                                           default) — baseline · now · direction · target per row
@@ -112,11 +113,26 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
                                                           (blame of the fix's lines), churn; engine PRs against the
                                                           PRs outside the engine (git; gh only with --github)
 
+    engine.py metrics methods [--records DIR] [--repo O/N …] [--since D] [--until D] [--md OUT] [--json OUT]
+                                                          1.4.0 H1-7: template x step statistics of the records —
+                                                          drop / add candidates, engine level (read only)
+
 1.2.0 L4 (v120/plan-4-5.md §3.2 L4; read only — commands/engine/stages.md):
 
     engine.py stages simulate [--records DIR] [--repo O/N …] [--since D] [--until D] [--md OUT] [--json OUT|-]
                                                           the step selection rules (policy.stages) applied to the
                                                           past Issues: steps dropped, cost saved, missed findings
+
+1.4.0 H1 (v140/h1-method-health-design.md §2.3; read only for the repository — commands/engine/health.md):
+
+    engine.py health scan --repo O/N --git DIR [--ref REF] [--signals FILE] [--force] [--json]
+                                                          the default line's commit measured once (complexity per
+                                                          file, change frequency, imports, test link, hotspot score)
+                                                          → <engine home>/health/<o>/<r>/<sha>.json + index.jsonl
+    engine.py health show --repo O/N [--sha SHA] [--top N] [--json]   one snapshot (default the newest)
+    engine.py health trend --repo O/N [--json]            the newest against the median of 30–90 days before it
+    engine.py health candidates --repo O/N [--github | --state FILE] [--paths P …] [--backpressure] [--records DIR]
+                                [--json]                  H1-4: refactor / safety-net candidates under the caps
 
 1.2.0 M2 (plan-1-2.md §4; R0 replay — `run` is a dry run unless --yes, sessions are paid):
 
@@ -177,6 +193,26 @@ commands/engine/eval.md):
                                                           what it got; never an email address
     engine.py experiment list [--json] · engine.py experiment show ID [--json]
 
+1.4.0 F1 (v140/f1-flow-mode-design.md; commands/engine/flow.md; stage 4 like sprint):
+
+    engine.py flow queue --repo O/N [--json]               the Ready queue (guild:ready, + guild:next-sprint with
+                                                          features.triage), the skip reasons and the open engine PRs
+                                                          (read only, no switch; GitHub reads bounded per boundary)
+    engine.py flow run --repo O/N --tracker T --checkout DIR [--window W] [--max-open-prs N] [--max-human-waits N]
+                       [--max-usd USD] [--max-issues N] [--every N] [--idle-exit MINUTES] [--unattended] [--retro]
+                       [--take-over] [--foreground]
+                                                          F1-4 (features.flow): the flow supervisor, detached like
+                                                          sprint run; exit 0 started / finished, 3 a supervisor of
+                                                          the repository (a sprint's too), 4 refused / halted
+    engine.py flow status --repo O/N [--json] [--wait S] · engine.py flow stop --repo O/N
+    engine.py flow report --repo O/N --json [--segment K] · engine.py flow facts --repo O/N [--json] [--segment K]
+                                                          F1-7 (read only, no switch): the items with stops, costs and
+                                                          leader decisions; cycle / review / human waits (gh capped)
+    engine.py flow answer --repo O/N --issue N --answer A [--step S] [--note TEXT] [--close-reason R]
+                                                          F1-5: a flow item's stop answered into the flow's inbox
+                                                          (resume's checks first); `resume --answer` of such a stop
+                                                          while the flow runs goes there too
+
 1.2.0 E1 (v120/plan-e-3.md §1.2; read only — commands/engine/evolve.md):
 
     engine.py evolve signals --repo O/N --repo-dir DIR [--since YYYY-MM-DD] [--no-github] [--records DIR]
@@ -211,6 +247,46 @@ commands/engine/eval.md):
     engine.py evolve pr --repo O/N --run N [--dry-run] [--json]
                                                           a green base-check record when `commands` changed, push
                                                           through the hooks, the PR, consumed.jsonl; exit 0, 1 not done
+    engine.py evolve issues --repo O/N --run N [--kind goal] [--dry-run] [--json]
+                                                          (1.4.0 G1) the run's proposal issues (guild:proposal): marker,
+                                                          duplicates, declines, caps, the ledger proposals.jsonl;
+                                                          --dry-run makes no GitHub call
+    engine.py evolve outcomes --repo O/N [--kind goal] [--github] [--json]
+                                                          (1.4.0 G1 GP8) adoption, declines, days to adoption, the
+                                                          proposals nobody answered for 30 days (the ledger)
+
+1.4.0 G1 (v140/g1-goal-watch-design.md; read only — commands/engine/evolve.md):
+    engine.py goals show --repo O/N --repo-dir DIR [--ref REF] [--json OUT|-] [--md OUT]
+                                                          the goals, non-goals, values and success metrics of the
+                                                          repository's default line, each with its id goal:<8 hex>
+                                                          (goals.md, else the charter; fitness goals[]; sources ≤3)
+    engine.py watch scan [--records DIR] [--json OUT|-]   (commands/engine/watch.md) the engine's repeated problems in
+                                                          its records, no model: incidents, stops, attempts, cost,
+                                                          reruns, switched evolve sources, the proposals box → the
+                                                          ledger <engine home>/watch/findings.jsonl
+    engine.py watch wait [--interval S] [--timeout-min M] [--records DIR]
+                                                          scan when the records change; exit 0 on a new raised finding,
+                                                          3 time up or another wait (<engine home>/watch/lock)
+    engine.py watch list [--all] [--json] · engine.py watch show ID [--json]
+    engine.py watch mark ID --as agree|disagree|missed [--kind K] [--note TEXT] · engine.py watch report [--json]
+                                                          the coordinator's shadow judgment; precision / recall per kind
+    engine.py watch next ID [--json]                      the allowed next step by the kind's level (L0 shadow · L1
+                                                          proposal · L2 experiment draft) and the stops — runs nothing
+    engine.py watch file-issue ID [--json]                a raised repo-env finding → one guild:watch issue in its
+                                                          repository (features.watch-issues on its default line)
+
+1.4.0 P3 (v140/p1-contract-override-design.md §2.2; read only — commands/engine/contracts.md):
+
+    engine.py contracts check --repo-dir DIR [--rev REV] [--json]
+                                                          the repository's .claude/guild/contracts/overrides.json at
+                                                          REV (default origin/HEAD …) checked as the engine's start
+                                                          checks it — current / stale / redundant / unknown-target /
+                                                          invalid — and its procedure / role profile copies that
+                                                          differ from the plugin; exit 0, 1 invalid, 4 refused
+    engine.py contracts report --repo O/R [--records DIR] [--repo-dir DIR [--rev REV]] [--last N] [--json]
+                                                          (1.4.0 P14) each entry's reach in the records: Issues,
+                                                          sessions, the last N Issues, added checks that failed,
+                                                          the ones that reached nothing; exit 0, 4 refused
 
 `sprint run` detaches like dev (supervisor.log / supervisor.rc in the sprint's records; under `caffeinate -i`
 with a window); `--foreground` is the supervisor itself. Exit: 0 finished / detached, 3 another supervisor of the
@@ -232,8 +308,8 @@ import time
 from . import (aftermath as aftermathmod, basecheck, canary, canaryrun, channel as channelmod, codes, defaults,
                digest as digestmod, driver,
                dashboard as dashboardmod, epic as epicmod, epicgraph, feed as feedmod, knowingest,
-               features as featuresmod, fsafe, github, gitops,
-               evalcompare as evalcomparemod, evalrun as evalrunmod, evalset as evalsetmod, experiments as experimentsmod, evidencehelper, evolvepr, humanevidence, evolverules, evolvesig, incidents, stagesim, initconfig, initharness, lifecycle, llmwork, measure as measuremod,
+               features as featuresmod, flow as flowmod, fsafe, github, gitops, goals as goalsmod, healthscan, methodstats, watch as watchmod, watchrun,
+               evalcompare as evalcomparemod, evalrun as evalrunmod, evalset as evalsetmod, experiments as experimentsmod, evidencehelper, evolveissues, evolvepr, humanevidence, evolverules, evolvesig, incidents, overrides as overridesmod, stagesim, initconfig, initharness, lifecycle, llmwork, measure as measuremod,
                paths as pathsmod, repoconfig,
                replay as replaymod, retention,
                rollback as rollbackmod, sprint as sprintmod,
@@ -409,10 +485,15 @@ def build_parser():
     mt.add_argument("--github", action="store_true",
                     help="1.2.0 M5: also read the engine PRs from GitHub (gh, read only, bounded) — PR review fix "
                          "ratio, human review items / threads, CHANGES_REQUESTED, time to merge")
-    mt.add_argument("what", nargs="?", choices=("complexity", "fitness", "aftermath"),
+    mt.add_argument("what", nargs="?", choices=("complexity", "fitness", "aftermath", "methods"),
                     help="1.2.0 M6: complexity — engine PRs against the PRs outside the engine, from git (--git); "
                          "1.2.0 M7: fitness — the fitness definition's baselines against the current values; "
-                         "1.3.0 V11: aftermath — reverts, follow-up fixes and churn after the merge (--git)")
+                         "1.3.0 V11: aftermath — reverts, follow-up fixes and churn after the merge (--git); "
+                         "1.4.0 H1-7: methods — template x step statistics of the records (retries, cost share, "
+                         "findings -> change, escapes; drop / add candidates, engine level)")
+    mt.add_argument("--followup", action="store_true",
+                    help="1.4.0 merge 2 H1-11 methods: the method ledger's merged changes against their prediction "
+                         "(the template's next Issues after the merge); with --github the PRs' states are read first")
     mt.add_argument("--window-days", type=int, default=None, metavar="DAYS",
                     help="aftermath: how long after a merge a fix or a rewrite counts (default 60)")
     mt.add_argument("--git", action="append", metavar="DIR",
@@ -425,15 +506,28 @@ def build_parser():
     mt.add_argument("--aftermath", action="append", metavar="FILE",
                     help="1.3.0 V12 fitness: an `engine.py metrics aftermath --json` file (one each) — the "
                          "post-merge-revert / post-merge-fix values now")
+    mt.add_argument("--outcomes", action="append", metavar="FILE",
+                    help="1.4.0 G1 fitness: an `engine.py evolve outcomes --json` file (one each) — the goal proposal "
+                         "adoption now")
+    mt.add_argument("--health", action="append", metavar="FILE",
+                    help="1.4.0 H1-5 fitness: an `engine.py health show --json` file (one each) — the code health "
+                         "totals now (long functions / 1000 lines, deep and duplicated lines / 100, untested hotspots, "
+                         "import cycles)")
     replaymod.add_parsers(sub, _repo, _Parser)
     evalrunmod.add_parsers(evalsetmod.add_parsers(sub, _repo, _Parser))                 # 1.2.0 M10b: evalset run
-    evolvepr.add_parsers(evolverules.add_parsers(evolvesig.add_parsers(sub, _repo, _Parser)), _repo)  # 1.2.0 E1·E2·E5
+    evolveissues.add_parsers(                                                           # 1.4.0 G1 GP5: issues
+        evolvepr.add_parsers(evolverules.add_parsers(evolvesig.add_parsers(sub, _repo, _Parser)), _repo), _repo)  # E1·E2·E5
     stagesim.add_parsers(sub, _repo, _Parser)                                           # 1.2.0 L4: stages simulate
     feedmod.add_parsers(sub, _repo, _issue_number, _Parser)                             # 1.3.0 D1: feed (read only)
     dashboardmod.add_parsers(sub, _repo, _Parser)                                       # 1.3.0 D1: dashboard
     experimentsmod.add_parsers(sub, _Parser)                                            # 1.3.0 V9: experiment ledger
     llmwork.add_parsers(sub, _repo, _issue_number, _Parser)                             # 1.3.0 L3: the local model
     knowingest.add_parsers(sub, _repo, _issue_number, _Parser)                          # 1.3.0 K1: knowledge
+    overridesmod.add_parsers(sub, _Parser)                                              # 1.4.0 P3: contracts check
+    goalsmod.add_parsers(sub, _repo, _Parser)                                           # 1.4.0 G1: goals show
+    watchrun.add_parsers(sub, _Parser)                                                  # 1.4.0 G1: watch
+    flowmod.add_parsers(sub, _repo, _issue_number, _Parser)                             # 1.4.0 F1: flow
+    healthscan.add_parsers(sub, _repo, _Parser)                                         # 1.4.0 H1: health
     return p
 
 
@@ -903,11 +997,17 @@ def _taken(args, environ, out, units=None):
         out.write(f"refused: cannot tell which Issues are taken: {e}\n")
         return EXIT_REFUSED
     feats = _default_branch_features(gh)
+    flowing = None
+    if feats and (feats["known"].get("flow") or {}).get("enabled"):                  # 1.4.0 F1-5: the flow's items
+        flowing = flowmod.in_progress(pathsmod.FlowPaths(pathsmod.engine_home(environ), args.repo))
     if args.json:
-        out.write(json.dumps({"closing_prs": {str(n): v for n, v in sorted(closing.items())},
-                              "engine_branches": branches, "features": feats}, ensure_ascii=False, indent=2) + "\n")
+        obj = {"closing_prs": {str(n): v for n, v in sorted(closing.items())}, "engine_branches": branches,
+               "features": feats}
+        if flowing is not None:
+            obj["flow"] = flowing
+        out.write(json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
         return EXIT_OK
-    taken = sorted(set(closing) | set(branches))
+    taken = sorted(set(closing) | set(branches) | set(flowing or ()))
     out.write("features (default branch settings): "
               + (featuresmod.describe(feats) if feats else FEATURES_NOT_READ) + "\n")
     out.write(f"taken Issues of {args.repo}: {len(taken)}\n")
@@ -917,6 +1017,8 @@ def _taken(args, environ, out, units=None):
             what.append("open pull request " + ", ".join("#%d (%s)" % (p["number"], p["head"]) for p in closing[n]))
         if n in branches:
             what.append(f"{driver.BRANCH_PREFIX}{n} on the remote")
+        if n in (flowing or ()):
+            what.append("the flow's item (engine.py flow status)")
         out.write(f"  #{n}: {' · '.join(what)}\n")
     return EXIT_OK
 
@@ -1264,6 +1366,9 @@ def _resume(args, environ, out, units=None, stage=None):
         rc = _check_resume(args, paths, out, stage)
         if rc is not None:
             return rc
+        rc = _flow_handover(args, environ, out, note)                       # 1.4.0 F1-5
+        if rc is not None:
+            return rc
         tail = ["resume", "--repo", args.repo, "--issue", str(args.issue)]
         if args.answer:
             tail += ["--answer", args.answer]
@@ -1479,6 +1584,138 @@ def _stage4(args, environ, out, stage, units=None):
     except NotImplementedError as e:
         out.write(f"refused: `{args.command}` is not available in this engine ({e})\n")
         return EXIT_REFUSED
+
+
+# --- 1.4.0 F1: the flow (commands/engine/flow.md) -------------------------------------------------------------------
+
+def _flow(args, environ, out, stage, units=None):
+    """`engine.py flow …`: refused before stage 4 (a sprint's stage — the same supervisor)."""
+    if stage < codes.STAGE4:
+        out.write(f"refused: `flow` exists from stage 4 (this engine runs stage {stage})\n")
+        return EXIT_REFUSED
+    home = pathsmod.engine_home(environ)
+    if args.action == "status":
+        fp = pathsmod.FlowPaths(home, args.repo)
+        deadline = time.time() + max(0.0, args.wait)
+        while args.wait > 0 and flowmod.read_rc(fp) is None and time.time() < deadline:
+            time.sleep(min(WAIT_POLL_S, max(0.0, deadline - time.time())))
+        return flowmod.status(fp, out, as_json=args.json)
+    if args.action == "stop":
+        return flowmod.stop(pathsmod.FlowPaths(home, args.repo), out)
+    if args.action == "answer":
+        return _flow_answer(args, environ, out, stage, home)
+    if args.action == "report":                                                       # 1.4.0 F1-7
+        return flowmod.report(pathsmod.FlowPaths(home, args.repo), out, args.segment)
+    gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
+    if args.action == "queue":
+        return flowmod.queue_cli(gh, home, args.repo, out, args.json, time.time())
+    if args.action == "facts":                                                        # 1.4.0 F1-7
+        obj = flowmod.facts_object(gh, pathsmod.FlowPaths(home, args.repo), segment=args.segment)
+        out.write(json.dumps(obj, ensure_ascii=False, indent=1) + "\n" if args.json else flowmod.facts_text(obj))
+        return EXIT_OK
+    return _flow_run(args, environ, out, stage, home, gh, units)
+
+
+def _flow_answer(args, environ, out, stage, home):
+    """`flow answer` (F1-5, §4.2): the flow's stopped item only; the answer passes resume's own checks first, then it
+    waits in the flow inbox for the supervisor (nothing is started here)."""
+    fp = pathsmod.FlowPaths(home, args.repo)
+    if not flowmod.stopped_item(fp, args.issue):
+        out.write(f"refused: #{args.issue} is not a stopped item of this repository's flow — answer it with "
+                  f"/gld resume {args.issue}\n")
+        return EXIT_REFUSED
+    argv = ["resume", "--repo", args.repo, "--issue", str(args.issue), "--answer", args.answer]
+    argv += ["--step", args.step] if args.step else []
+    argv += ["--close-reason", args.close_reason] if args.close_reason else []
+    ns = build_parser().parse_args(argv)
+    rc = _check_resume(ns, _paths(ns, environ), out, stage)
+    if rc is not None:
+        return rc
+    path = flowmod.write_answer(fp, args.issue, {"answer": args.answer, "step": args.step, "note": args.note,
+                                                 "close_reason": args.close_reason})
+    out.write(f"answer for #{args.issue} in the flow's inbox ({os.path.basename(path)}): the flow runs it at its next "
+              "item boundary — /gld flow status\n")
+    return EXIT_OK
+
+
+def _flow_handover(args, environ, out, note):
+    """F1-5 (§4.2): `/gld resume N --answer A` of a stop the live flow holds goes to the flow's inbox instead of a
+    second engine — one Issue at a time (FL-9). The flow runs only with features.flow on, so a live flow is the
+    switch. None when it does not apply (no live flow here, not its stopped item, a resume that is no answer)."""
+    if not args.answer or args.pr_review or args.dismiss or args.evidence:
+        return None
+    fp = pathsmod.FlowPaths(pathsmod.engine_home(environ), args.repo)
+    if flowmod.running(fp) is None or not flowmod.stopped_item(fp, args.issue):
+        return None
+    flowmod.write_answer(fp, args.issue, {"answer": args.answer, "step": args.step, "reason": args.reason, "note": note,
+                                          "close_reason": args.close_reason, "template": args.template,
+                                          "add": list(args.add or ()), "allow_test_change": list(args.allow_test_change
+                                                                                                 or ())})
+    out.write(f"#{args.issue} is the running flow's item: the answer went to the flow's inbox, the flow runs it at "
+              "its next item boundary — /gld flow status\n")
+    return EXIT_OK
+
+
+def _flow_run(args, environ, out, stage, home, gh, units=None):
+    """`flow run`: features.flow of the default branch's settings first (refused before detaching), then the detached
+    supervisor (supervisor.log / supervisor.rc in the flow's records; under `caffeinate -i` with a window)."""
+    if args.window is not None:
+        sprintdag.parse_window(args.window)
+    config = _default_config_raw(gh)
+    problem = flowmod.switch_problem(config)
+    if problem:
+        out.write(f"refused: {problem}\n")
+        return EXIT_REFUSED
+    fp = pathsmod.FlowPaths(home, args.repo, args.tracker)
+    checkout = os.path.realpath(args.checkout)
+    if args.foreground:
+        srt, user_tmp = _outside(environ)
+        options = flowmod.FlowOptions(
+            repo=args.repo, tracker=args.tracker, checkout=checkout, plugin_root=_plugin_root(), engine_home=home,
+            environ=environ, out=out, window=args.window, max_open_prs=args.max_open_prs,
+            max_human_waits=args.max_human_waits, max_usd=args.max_usd, max_issues=args.max_issues, every=args.every,
+            idle_exit_s=None if args.idle_exit is None else args.idle_exit * 60.0, unattended=args.unattended,
+            retro=args.retro, take_over=args.take_over, srt=srt, user_tmp=user_tmp, stage=stage)
+        return flowmod.run(options, (getattr(units, "flow", None) if units is not None else None)
+                           or flowmod.default_units(lambda: _sprint_self_check(args.repo, args.tracker, home, environ,
+                                                                               out, stage)), config=config)
+    holder = lifecycle.sprint_lock_holder(fp)
+    if holder is not None:
+        out.write(f"locked: a supervisor (pid {holder.get('pid')}, tracker {holder.get('issue')}) runs for this "
+                  "repository\n")
+        return EXIT_LOCKED
+    argv = ["flow", "run", "--repo", args.repo, "--tracker", str(args.tracker), "--checkout", checkout]
+    for flag, v in (("--window", args.window), ("--max-open-prs", args.max_open_prs),
+                    ("--max-human-waits", args.max_human_waits), ("--max-usd", args.max_usd),
+                    ("--max-issues", args.max_issues), ("--every", args.every), ("--idle-exit", args.idle_exit)):
+        if v is not None:
+            argv += [flag, str(v)]
+    argv += [flag for flag, on in (("--unattended", args.unattended), ("--retro", args.retro),
+                                   ("--take-over", args.take_over)) if on]
+    argv = lifecycle.engine_argv(_plugin_root(), argv + ["--foreground"])
+    window = sprintdag.parse_window(args.window) if args.window is not None else (flowmod.load(fp) or {}).get("window")
+    awake = shutil.which("caffeinate", path=environ.get("PATH", "")) if window else None
+    if awake:
+        argv = [os.path.realpath(awake), "-i"] + argv
+    fsafe.make_dirs(fp.dir, root=store._root(fp))
+    pid = lifecycle.spawn_detached(argv, fp.supervisor_log, fp.supervisor_rc, env=environ, cwd=checkout)
+    out.write(f"flow supervisor started (pid {pid})" + (f", window {window}" if window else "")
+              + f"\nlog: {fp.supervisor_log}\nrc: {fp.supervisor_rc}\n")
+    dashboardmod.after_start(home, environ, out, _plugin_root(), checkout=checkout)
+    return EXIT_OK
+
+
+def _default_config_raw(gh):
+    """The default branch's settings as a dict (None: no file, not readable — the switches' defaults)."""
+    try:
+        text = github.default_branch_file(gh, repoconfig.CONFIG_PATH)
+    except github.GhError:
+        return None
+    try:
+        raw = json.loads(text) if text is not None else None
+    except ValueError:
+        return None
+    return raw if isinstance(raw, dict) else None
 
 
 # --- readiness R1: incidents · records -------------------------------------------------------------------------
@@ -1719,6 +1956,8 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
         if args.command == "metrics":
             if args.what == "aftermath":                                         # 1.3.0 V11
                 return aftermathmod.run_cli(args, environ, out)
+            if args.what == "methods":                                           # 1.4.0 H1-7
+                return methodstats.run_cli(args, environ, out)
             return measuremod.run(args, environ, out)
         if args.command == "replay":
             return replaymod.run_cli(args, environ, out, _plugin_root())
@@ -1740,9 +1979,21 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
             return llmwork.run_cli(args, environ, out, _plugin_root())
         if args.command == "knowledge":
             return knowingest.run_cli(args, environ, out)
+        if args.command == "contracts":                                          # 1.4.0 P3 (read only)
+            return overridesmod.run_cli(args, environ, out)
+        if args.command == "goals":                                              # 1.4.0 G1 GP2
+            return goalsmod.run_cli(args, environ, out)
+        if args.command == "watch":                                              # 1.4.0 G1 W2
+            return watchrun.run_cli(args, environ, out, plugin_root=_plugin_root())
+        if args.command == "flow":                                               # 1.4.0 F1
+            return _flow(args, environ, out, defaults.ENGINE_STAGE if stage is None else stage, units)
+        if args.command == "health":                                             # 1.4.0 H1
+            return healthscan.run_cli(args, environ, out, plugin_root=_plugin_root())
         if args.command == "evolve":
             if args.action in ("worktree", "apply", "commit", "pr"):                 # 1.2.0 E5 · E5c: the PR path
                 return evolvepr.run_cli(args, environ, out, plugin_root=_plugin_root())
+            if args.action in ("issues", "outcomes"):                                # 1.4.0 G1 GP5 · GP8
+                return evolveissues.run_cli(args, environ, out, plugin_root=_plugin_root())
             return {"rules": evolverules.run_cli, "check-proposal": evolvesig.run_check_cli}.get(
                 args.action, evolvesig.run_cli)(args, environ, out)
         if args.command in ("incidents", "records"):
@@ -1753,7 +2004,8 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
                 return EXIT_REFUSED
     except (ValueError, OSError, repoconfig.ConfigError, store.CorruptFile, store.FormatMismatch,
             canaryrun.CanaryRunError, measuremod.MeasureError, replaymod.ReplayError, evalsetmod.EvalsetError,
-            evolvesig.SignalsError, evolverules.RulesError, evolvepr.EvolvePrError) as e:
+            evolvesig.SignalsError, evolverules.RulesError, evolvepr.EvolvePrError, goalsmod.GoalsError,
+            watchmod.WatchError) as e:
         out.write(f"refused: {e}\n")
         return EXIT_REFUSED
     return EXIT_USAGE

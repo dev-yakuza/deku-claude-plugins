@@ -1,6 +1,6 @@
 {
  "format": 1,
- "about": "1.2.0 E3 (design/guild/24-redesign/v120/plan-e-3.md §1.1 '검사 우선'; ideas/2026-12-03-all-code-is-slop.md #1·#2·#10): the ladder /gld evolve judges every theme on. Go down `order` and stop at the first rung whose `when` all hold and no `not_when` holds; prose only when no check can hold the rule — and then the proposal says, for each rung above prose, why not (`why_not_checkable`). The proposal form is schemas/evolve-proposal.schema.json; `engine.py evolve check-proposal` checks it. `kinds` names every proposal kind (the four rungs and the four that are not a rung); `delete_bases` the only reasons a prose rule may be deleted. A test, a gate or a check is never deleted or weakened (evolve INV2).",
+ "about": "1.2.0 E3 (design/guild/24-redesign/v120/plan-e-3.md §1.1 '검사 우선'; ideas/2026-12-03-all-code-is-slop.md #1·#2·#10): the ladder /gld evolve judges every theme on. Go down `order` and stop at the first rung whose `when` all hold and no `not_when` holds; prose only when no check can hold the rule — and then the proposal says, for each rung above prose, why not (`why_not_checkable`). The proposal form is schemas/evolve-proposal.schema.json; `engine.py evolve check-proposal` checks it. `kinds` names every proposal kind (the four rungs and the seven that are not a rung — 1.4.0 P12 `override`, 1.4.0 G1 `issue`, 1.4.0 merge 2 H1-10 `method`); `delete_bases` the only reasons a prose rule may be deleted. A test, a gate or a check is never deleted or weakened (evolve INV2).",
  "order": ["lint", "test", "run-step", "prose"],
  "rungs": [
   {
@@ -78,7 +78,10 @@
   "convert": "an existing prose rule (each target names its `engine.py evolve rules` id) becomes a check on rung check.rung; the sentence stays until the check is green on main (pending-shrink)",
   "shrink": "after a convert merged and its check is green on main (shrink.green_command), the rule's sentence goes, or becomes the one line shrink.replace_with",
   "delete": "a prose rule goes, for one of delete_bases; never a test, a gate or a check",
-  "engine": "an engine-level finding: goes to the proposals box (~/.gld/proposals/<owner>/<repo>/), never into the repository"
+  "engine": "an engine-level finding: goes to the proposals box (~/.gld/proposals/<owner>/<repo>/), never into the repository",
+  "override": "1.4.0 P12: a repository contract override (.claude/guild/contracts/overrides.json, commands/engine/contracts.md) — a rule of one engine step: a `task:` append instead of a role file's prose, a `step:` check or read, a `limit:` lowered, a `method:`; only additions and tightenings, checked with `evolve check-proposal --repo-dir` (features.repo-contracts must be on); a lint / test / run-step that can hold it comes first",
+  "issue": "1.4.0 G1: new work a goal of the repository's goal document lacks (goals show ids) — a guild:proposal issue (engine.py evolve issues) a person adopts by taking the label off; never written into the repository, never a rung",
+  "method": "1.4.0 merge 2 H1-10 (features.evolve-method, requires repo-contracts): a method change of this repository from the method statistics or the code health (evolve signals method-stats / health / health-rejected) — a stricter contract override (one entry: a step check, a read, an always-kept step, a lowered cap, a method), applied as an `override` is; a drop or a loosening (P1 carries none) is `unsupported` p1-unsupported, a proposal for a person, never written; engine-level statistics are watch's, never a method proposal; never a rung"
  },
  "delete_bases": {
   "single-evidence": "the rule rests on one case (one issue / PR — `engine.py evolve rules` single_evidence; a rule Guild wrote, never a human's — 1.2.0 EV1); refs name it",

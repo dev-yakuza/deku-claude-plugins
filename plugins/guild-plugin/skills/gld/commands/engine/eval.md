@@ -90,6 +90,19 @@ changed paths are counted from it, and the user's checkout gets no ref and no ob
 would refuse are refused before anything runs. run.json and every result carry the file's sha256 (and the commit), so
 a control and a variant are told apart; `--resume` with another file is refused.
 
+## Trying contract overrides — `evalset run --override FILE` (1.4.0 P11)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --override DIR/overrides.json --max-total-usd 60 --yes
+```
+
+`FILE` is a repository contract overrides file (`commands/engine/contracts.md`) with its texts beside it as in the
+repository (`DIR/text/…`), checked as the engine's start checks it — an invalid one is refused before anything runs.
+The file, its texts and `features.repo-contracts` on go into the same one commit over each base as `--config-patch`
+(with both, one commit). run.json `overrides` {sha256, file}, every result `overrides` {sha256, commit, blob — the
+manifest's git blob, as the Issue's state records it}; the control key holds it (a run with other overrides is no
+control of one without); `--resume` with another file is refused.
+
 ## Control and variant — `evalset run --repeat 2`, `evalset compare` (1.3.0 V8)
 
 ```
@@ -180,4 +193,11 @@ only with `--github` (a PR labelled bug also counts as a fix):
 
 Engine PRs and the PRs outside the engine side by side (`--since` / `--until` by merge day). A PR the records name
 that is not on the line is listed with the reason. Reported only (1.3.0): the fitness rows `post-merge-revert` and
-`post-merge-fix` read its `--json` (`metrics fitness --aftermath FILE`), target null.
+`post-merge-fix` read its `--json` (`metrics fitness --aftermath FILE`), target null. 1.4.0 G1: the fitness row `goal-proposal-adoption`
+(increase, target null) reads `engine.py evolve outcomes --json` files (`metrics fitness --outcomes FILE`, one per
+repository): (adopted + done) / made of the goal proposal issues — `commands/engine/evolve.md` 「EVOLVE OUTCOMES」.
+
+1.4.0 H1-5: the fitness code health rows `health-long-per-kloc`, `health-deep-per-100`, `health-dup-per-100`,
+`health-untested-hotspots` and `health-import-cycles` read a code health snapshot of the repository
+(`engine.py health show --repo OWNER/REPO --json`, commands/engine/health.md) given as `metrics fitness --health FILE`
+(one per repository), target null; without one they say `--health` is needed.

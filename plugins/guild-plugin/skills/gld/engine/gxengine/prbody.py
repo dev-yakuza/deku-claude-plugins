@@ -1554,7 +1554,8 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                      「가정과 검토할 결정」 (_disclosures; the overlap merged) and so 「리뷰어가 볼 것」, and the
                      「신고·대조」 section (counts by kind) follows it — the work log's fold from stage 4.
                      1.2.0 R8b: stage4["methods"] = leader.method_rows (features.methods on) → the work log's
-                     「방법」 fold after 「모델·effort」; absent (off) — the work log of before.
+                     「방법」 fold after 「모델·effort」; absent (off) — the work log of before. 1.4.0 H1:
+                     stage4["health"] = the done gate's health facts (features.health-facts) → 「코드 건강」 after it.
     Raises PrBodyError (fail-closed). The closing line is added by github.create_pr / update_pr.
     """
     leader = leader or {}
@@ -1747,7 +1748,8 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
         if _part == "log":
             return "\n".join(_work_log_layout(parts, labels, _history_lines(proc, state, facts_by_step),
                                               _model_lines(proc, facts_by_step),
-                                              _method_lines(s4.get("methods")))) + "\n"
+                                              _method_lines(s4.get("methods")),
+                                              _health_lines(s4.get("health")))) + "\n"
         out += _stage4_body(parts, _summary_lines(res, an, changed, verification, proc, state, facts_by_step),
                             _review_top(items), _ac_line(res, an))
     return "\n".join(out) + "\n"
@@ -1998,7 +2000,7 @@ def _history_lines(proc, state, facts_by_step):
              + (f" · 비용 ${float(cost):.2f}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "")
              + (f" · PR 리뷰 회차 {(state.get('pr_review') or {}).get('rounds')}"
                 if (state.get("pr_review") or {}).get("rounds") else "")]
-    return rows + _stage_select_lines(state.get("stage_select"))
+    return rows + _stage_select_lines(state.get("stage_select")) + _override_lines(state.get("overrides"))
 
 
 STAGE_SELECT_BY_LEADER = "plan-drop"
@@ -2021,6 +2023,25 @@ def _stage_select_lines(sel):
                    + f" — `{p.get('after')}` 시도 {p.get('attempt')} 의 변경: "
                    + ", ".join(f"`{r}`" for r in p.get("rules") or ()))
     return out
+
+
+OVERRIDES_TITLE = "계약서 덮어쓰기"
+
+
+def _override_lines(rec):
+    """1.4.0 P9 (features.repo-contracts): 「단계 이력」's line on the repository contract overrides the Issue ran with —
+    the applied ids (how many stale: the plugin's contract changed since) and the skipped ones with why. No
+    state.overrides (off) or no overrides file: none — the work log of before."""
+    if not isinstance(rec, dict) or not rec.get("manifest_blob"):
+        return []
+    applied, stale = list(rec.get("applied") or ()), list(rec.get("stale") or ())
+    line = (f"- {OVERRIDES_TITLE} (`.claude/guild/contracts/overrides.json` {str(rec['manifest_blob'])[:12]}): 적용 "
+            + (", ".join(f"`{i}`" for i in applied) if applied else "없음")
+            + (f" (그중 플러그인 계약이 바뀐 뒤 stale {len(stale)})" if stale else ""))
+    skipped = [x for x in rec.get("skipped") or () if isinstance(x, dict)]
+    if skipped:
+        line += " · 건너뜀 " + ", ".join(f"`{x.get('id')}` ({x.get('reason')})" for x in skipped)
+    return ["", line]
 
 
 MODEL_LAYER_WHY = {codes.ModelLayer.PLUGIN_DEFAULT.value: "기본",
@@ -2105,7 +2126,35 @@ def _method_lines(rows):
     return out, f"{len(rows)}종 · 기본 아님 {other}개"
 
 
-def _work_log_layout(parts, labels, history, models=((), ""), methods=((), "")):
+HEALTH_TITLE = "코드 건강"
+HEALTH_KIND = {"function-grew": "함수가 길어짐", "nesting-up": "중첩이 깊어짐", "new-untested": "새 제품 파일 — 테스트 연결 없음"}
+
+
+def _health_lines(rec):
+    """1.4.0 H1 (features.health-facts, decision H-4): 「코드 건강」 of the work log — the done gate's health facts
+    (driver's health-done.json: the changed production files against the base snapshot). ([], "") without it (off).
+    The PR body never has it (the disclosure ranking is unchanged)."""
+    if not isinstance(rec, dict) or not isinstance(rec.get("items"), list):
+        return [], ""
+    out = [f"**{HEALTH_TITLE}**", "",
+           f"엔진이 기준 커밋 `{str(rec.get('base'))[:12]}` 의 건강 스냅숏과 HEAD `{str(rec.get('head'))[:12]}` 를 비교한 "
+           f"사실입니다(features.health-facts). 바뀐 제품 파일 {rec.get('changed_prod', 0)}개 — 판정이 아니며 아무것도 막지 "
+           "않습니다.", ""]
+    rows = [r for r in rec["items"] if isinstance(r, dict)]
+    cycles = [c for c in rec.get("new_cycles") or () if isinstance(c, list)]
+    if rows:
+        out += ["| 파일 | 무엇 | 전 → 후 |", "|---|---|---|"]
+        for r in rows:
+            moved = f"{r['from']} → {r['to']}" if "from" in r and "to" in r else "—"
+            out.append(f"| `{_cell(r.get('path') or '?')}` | {HEALTH_KIND.get(r.get('kind'), r.get('kind'))} | {moved} |")
+    for c in cycles:
+        out.append(f"- 새 import 순환: {' ↔ '.join(f'`{_cell(p)}`' for p in c)}")
+    if not rows and not cycles:
+        out.append("나빠진 것 없음.")
+    return out, f"{len(rows) + len(cycles)}건"
+
+
+def _work_log_layout(parts, labels, history, models=((), ""), methods=((), ""), health=((), "")):
     """1.1.6: the work log — the full review list and deferred requirements open, then every other part folded (the
     order of STAGE4_FOLDS; a part not named there at the end), the step history and the warnings last. 1.2.0 M8:
     「모델·effort」 (`models` = _model_lines) folded right after the step history, when there is a session."""
@@ -2123,6 +2172,8 @@ def _work_log_layout(parts, labels, history, models=((), ""), methods=((), "")):
         out += _fold(MODEL_TITLE, models[1], list(models[0]))
     if methods[0]:                                       # 1.2.0 R8b: features.methods on
         out += _fold(METHODS_TITLE, methods[1], list(methods[0]))
+    if health[0]:                                        # 1.4.0 H1: features.health-facts on
+        out += _fold(HEALTH_TITLE, health[1], list(health[0]))
     if P_WARNINGS in by_key:
         out += _fold(FOLD_TITLES[P_WARNINGS], labels.get(P_WARNINGS, ""), by_key[P_WARNINGS])
     return out

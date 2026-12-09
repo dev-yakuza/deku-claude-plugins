@@ -13,7 +13,7 @@ import re
 import tempfile
 import unittest
 
-from gxengine import cli, complexity, measure, schema
+from gxengine import cli, complexity, health, measure, schema
 from tests.helpers.gitrepo import git_env, run_git
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,6 +28,9 @@ def _default():
 def _criteria(fit):
     return [("success", c) for c in fit["success"]] + [("code_health", c) for c in fit["code_health"]]
 
+
+
+NO_BASELINE_YET = ("goal-proposals-adopted",)          # 1.4.0 G1 GP8: no proposal issue made yet anywhere
 
 class DefaultFile(unittest.TestCase):
     def test_valid(self):
@@ -45,8 +48,12 @@ class DefaultFile(unittest.TestCase):
         self.assertEqual([(c["metric"], c["direction"]) for c in fit["success"]],
                          [("human-questions", "decrease"), ("rule-stops", "decrease"), ("cost-per-issue", "decrease"),
                           ("replay-agreement", "no-decrease"), ("pr-review-fix", "no-increase"),
-                          ("post-merge-revert", "decrease"), ("post-merge-fix", "decrease")])     # 1.3.0 V12
-        self.assertEqual([c["metric"] for c in fit["code_health"]], ["complexity-large"])
+                          ("post-merge-revert", "decrease"), ("post-merge-fix", "decrease"),      # 1.3.0 V12
+                      ("goal-proposal-adoption", "increase")])                                 # 1.4.0 G1 GP8
+        self.assertEqual([c["metric"] for c in fit["code_health"]],
+                         ["complexity-large", "health-long-per-kloc", "health-deep-per-100", "health-dup-per-100",
+                          "health-untested-hotspots", "health-import-cycles"])                    # 1.4.0 H1-5
+        self.assertEqual({c["direction"] for c in fit["code_health"]}, {"no-increase"})
         self.assertEqual(fit["goals"], [])
 
     def test_ids_unique(self):
@@ -54,11 +61,16 @@ class DefaultFile(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_rule_is_a_reference_that_loads(self):
-        """Code health refers to the D5 rule file instead of copying its lines."""
+        """Code health refers to the D5 rule file (1.4.0 H1-5: the health rows to data/health/rule.json) instead of
+        copying its lines."""
         for _, c in _criteria(_default()):
             if "rule" in c:
                 with self.subTest(c=c["id"]):
                     path = os.path.join(ENGINE, *c["rule"].split("/"))
+                    if c["metric"] in measure.HEALTH_TOTAL:
+                        self.assertEqual(os.path.realpath(path), os.path.realpath(health.RULE_FILE))
+                        health.load_rule(path)
+                        continue
                     self.assertEqual(os.path.realpath(path), os.path.realpath(complexity.RULE_FILE))
                     complexity.load_rule(path)
         text = json.dumps(_default())
@@ -68,7 +80,11 @@ class DefaultFile(unittest.TestCase):
         for _, c in _criteria(_default()):
             with self.subTest(c=c["id"]):
                 b = c["baseline"]
-                self.assertRegex(b["source"], r"\Adesign/guild/24-redesign/v1[23]0/baseline/[\w.-]+\.json \(")
+                if c["id"] in NO_BASELINE_YET:                                 # 1.4.0 G1 GP8: nothing measured yet
+                    self.assertEqual((b["repos"], c["target"]), ({}, None))
+                    self.assertTrue(b["source"].startswith("none yet — "))
+                    continue
+                self.assertRegex(b["source"], r"\Adesign/guild/24-redesign/v1[234]0/baseline/[\w.-]+\.json \(")
                 self.assertTrue(b["repos"])
                 for v in b["repos"].values():
                     self.assertIsNotNone(v["value"])
@@ -171,7 +187,9 @@ class Rows(unittest.TestCase):
         self.assertEqual(by["engine-prs-not-more-complex"]["needs"], "--git")
         self.assertEqual(by["engine-prs-not-more-complex"]["rule"], "data/measure/complexity-rule.json")
         self.assertEqual({r["target"] for r in rows}, {None})
-        self.assertEqual([r["part"] for r in rows], ["success"] * 7 + ["code_health"])     # 1.3.0 V12: + post-merge
+        self.assertEqual([r["part"] for r in rows], ["success"] * 8 + ["code_health"] * 6)  # V12, G1 GP8, H1-5
+        self.assertEqual((by["health-import-cycles-not-up"]["needs"], by["health-import-cycles-not-up"]["baseline"]
+                          ["value"]), ("--health", 2))
         self.assertEqual((by["post-merge-fixes-down"]["current"], by["post-merge-fixes-down"]["needs"]),
                          (None, "--aftermath"))
 
@@ -194,6 +212,41 @@ class Rows(unittest.TestCase):
         self.assertIn("없음 (--github 필요)", md)
         self.assertIn("- 학습 지속률이 줄지 않는다 (기준 없음, 목표 미정)", md)
         self.assertIn("- 자유 문장\n", md)
+
+    def test_goal_proposal_adoption_from_evolve_outcomes(self):
+        """1.4.0 G1 GP8: the adoption row's current value is (adopted + done) / made of an evolve outcomes file; without
+        one it says what it needs."""
+        fit = _default()
+        out = {"deku-word-app/word_app": {"kind": "evolve-outcomes", "made": 4, "adopted": 1, "done": 1}}
+        row = next(r for r in measure.fitness_rows(fit, {"deku-word-app/word_app": _group()}, outcomes=out)
+                   if r["id"] == "goal-proposals-adopted")
+        self.assertEqual((row["current"], row["target"], row["baseline"]),
+                         ({"value": 0.5, "n": 4, "raw": "2/4"}, None, None))
+        row = next(r for r in measure.fitness_rows(fit, {"deku-word-app/word_app": _group()})
+                   if r["id"] == "goal-proposals-adopted")
+        self.assertEqual((row["current"], row["needs"]), (None, "--outcomes"))
+        self.assertIsNone(measure.current_of("goal-proposal-adoption", outcomes={"made": 0, "adopted": 0, "done": 0}))
+
+    def test_a_person_s_current_value_is_shown_as_written(self):
+        """1.4.0 G1 GP3: goals[].current / at (a person's value) — shown; without them the bytes of before."""
+        fit = _default()
+        rows = measure.fitness_rows(fit, {"deku-word-app/word_app": _group()})
+        base = {"generated_at": "x", "fitness_from": "f", "records": "r", "since": None, "until": None, "rows": rows}
+        plain = [{"text": "학습 지속률이 줄지 않는다", "target": None}, {"text": "자유 문장"}]
+        before = measure.fitness_markdown(dict(base, goals=plain))
+        self.assertIn("- 학습 지속률이 줄지 않는다 (기준 없음, 목표 미정)\n- 자유 문장\n", before)
+        self.assertNotIn("현재 ", before.split("## 목표 문서 성공 지표")[1])
+        now = [{"text": "학습 지속률이 줄지 않는다", "target": None, "current": 0.34, "at": "2026-12-01"},
+               {"text": "자유 문장", "current": 12}]
+        fit["goals"] = now
+        schema.validate(fit, "fitness")
+        md = measure.fitness_markdown(dict(base, goals=now))
+        self.assertIn("- 학습 지속률이 줄지 않는다 (기준 없음, 목표 미정) · 현재 0.34 (2026-12-01 사람 기록)\n", md)
+        self.assertIn("- 자유 문장 · 현재 12 (사람 기록)\n", md)
+        for bad in ({"text": "t", "current": "34%"}, {"text": "t", "at": "yesterday"}):
+            fit["goals"] = [bad]
+            with self.assertRaises(schema.ValidationError):
+                schema.validate(fit, "fitness")
 
 
 class AtBaseSha(unittest.TestCase):
@@ -331,6 +384,47 @@ class Cli(unittest.TestCase):
             json.dump({"kind": "aftermath", "repo": None}, f)
         self.assertEqual(self.run_cli("fitness", "--records", RECORDS, "--aftermath", bad)[0], cli.EXIT_REFUSED)
         self.assertEqual(self.run_cli("--records", RECORDS, "--aftermath", after)[0], cli.EXIT_REFUSED)
+
+    def test_outcomes_rows(self):
+        """1.4.0 G1 GP8: goal-proposal-adoption reads an `evolve outcomes --json` file; a wrong file, or the option
+        outside `metrics fitness`, is refused."""
+        f1 = os.path.join(self.tmp.name, "outcomes.json")
+        with open(f1, "w", encoding="utf-8") as f:
+            json.dump({"kind": "evolve-outcomes", "repo": REPO, "made": 3, "adopted": 0, "done": 1}, f)
+        rc, out = self.run_cli("fitness", "--records", RECORDS, "--repo", REPO, "--outcomes", f1)
+        self.assertEqual(rc, cli.EXIT_OK, out)
+        self.assertRegex(out, r"\| acme/app \| 성공 기준 \| 목표 제안 이슈 채택률[^|]* \| 증가 \| 없음 \| 0.33 \(1/3\) n=3 \| 없음 \| 미정 \|")
+        rc, out = self.run_cli("fitness", "--records", RECORDS, "--repo", REPO)
+        self.assertIn("없음 (--outcomes 필요)", out)
+        bad = os.path.join(self.tmp.name, "bad-outcomes.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            json.dump({"kind": "aftermath", "repo": REPO}, f)
+        self.assertEqual(self.run_cli("fitness", "--records", RECORDS, "--outcomes", bad)[0], cli.EXIT_REFUSED)
+        self.assertEqual(self.run_cli("--records", RECORDS, "--outcomes", f1)[0], cli.EXIT_REFUSED)
+
+    def test_health_rows(self):
+        """1.4.0 H1-5: the five code health rows read a `health show --json` snapshot of the repository; target null;
+        without it they need --health; a file of another kind is refused, and --health belongs to fitness only."""
+        snap = os.path.join(self.tmp.name, "health.json")
+        with open(os.path.join(ENGINE, "tests", "fixtures", "contracts", "health-snapshot.example.json"), encoding="utf-8") as f:
+            got = json.load(f)
+        got["repo"] = REPO
+        with open(snap, "w", encoding="utf-8") as f:
+            json.dump(got, f)
+        rc, out = self.run_cli("fitness", "--records", RECORDS, "--repo", REPO, "--health", snap)
+        self.assertEqual(rc, cli.EXIT_OK, out)
+        self.assertRegex(out, r"\| acme/app \| 코드 건강 \| 코드 건강: 천 줄당 긴 함수[^|]* \| 비증가 \| 없음 \| "
+                              r"7.14 \(0123456789ab \(2026-12-09\)\) n=2 \| 없음 \| 미정 \|")
+        self.assertIn("| 코드 건강: import 순환 (2파일 이상 강연결요소) | 비증가 | 없음 | 0 (", out)
+        rc, out = self.run_cli("fitness", "--records", RECORDS, "--repo", REPO)
+        self.assertIn("없음 (--health 필요)", out)
+        self.assertIsNone(measure.current_of("health-dup-per-100", health={"totals": {"dup_per_100": None}}))
+        bad = os.path.join(self.tmp.name, "bad.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            json.dump({"kind": "aftermath", "repo": REPO}, f)
+        self.assertEqual(self.run_cli("fitness", "--records", RECORDS, "--health", bad)[0], cli.EXIT_REFUSED)
+        self.assertEqual(self.run_cli("--records", RECORDS, "--health", snap)[0], cli.EXIT_REFUSED)
+        self.assertEqual(self.run_cli("aftermath", "--git", self.tmp.name, "--health", snap)[0], cli.EXIT_REFUSED)
 
     def test_refused(self):
         bad = os.path.join(self.tmp.name, "bad.json")

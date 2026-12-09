@@ -1221,5 +1221,20 @@ class Title(unittest.TestCase):
         self.assertFalse(prbody.title_misses(t, {"prefix": {"bug": "fix"}}))
 
 
+class OverrideLines(unittest.TestCase):
+    """1.4.0 P9: 「단계 이력」's line on the contract overrides — none off or without a file."""
+
+    def test_line(self):
+        rec = {"switch": True, "commit": "c" * 40, "manifest_blob": "ab12cd34ef56" + "0" * 28, "applied": ["ov-1", "ov-2"],
+               "skipped": [{"id": "ov-3", "reason": "unknown-target"}], "plugin_version": "1.4.0", "stale": ["ov-2"]}
+        self.assertEqual(prbody._override_lines(rec), [
+            "", "- 계약서 덮어쓰기 (`.claude/guild/contracts/overrides.json` ab12cd34ef56): 적용 `ov-1`, `ov-2` "
+            "(그중 플러그인 계약이 바뀐 뒤 stale 1) · 건너뜀 `ov-3` (unknown-target)"])
+        self.assertEqual(prbody._override_lines(dict(rec, applied=[], stale=[], skipped=[]))[1],
+                         "- 계약서 덮어쓰기 (`.claude/guild/contracts/overrides.json` ab12cd34ef56): 적용 없음")
+        self.assertEqual(prbody._override_lines(dict(rec, manifest_blob=None)), [])
+        self.assertEqual(prbody._override_lines(None), [])
+
+
 if __name__ == "__main__":
     unittest.main()

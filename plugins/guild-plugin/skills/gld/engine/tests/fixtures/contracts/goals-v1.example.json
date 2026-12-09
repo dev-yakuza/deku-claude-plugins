@@ -1,0 +1,58 @@
+{
+ "format": 1,
+ "kind": "goals",
+ "repo": "octo/app",
+ "ref": "origin/HEAD",
+ "sha": "0000000000000000000000000000000000000000",
+ "source": "charter",
+ "status": "draft",
+ "documents": [
+  {
+   "path": "docs/standards/charter.md",
+   "role": "charter",
+   "status": "draft",
+   "hash": "0123456789ab",
+   "bytes": 1520
+  },
+  {
+   "path": ".claude/guild/fitness.json",
+   "role": "fitness",
+   "status": null,
+   "hash": null,
+   "bytes": null
+  }
+ ],
+ "items": [
+  {
+   "id": "goal:6a33df0c",
+   "kind": "goal",
+   "text": "스프린트 후보 선정 시 `crashlytics` 라벨 이슈를 먼저 채운다",
+   "at": "docs/standards/charter.md:34"
+  },
+  {
+   "id": "goal:4bff1b88",
+   "kind": "nongoal",
+   "text": "불안이나 죄책감으로 결제를 유도하지 않는다.",
+   "at": "docs/standards/charter.md:40"
+  },
+  {
+   "id": "goal:3102c469",
+   "kind": "value",
+   "text": "안정성 > 기능 속도",
+   "at": "docs/standards/charter.md:28"
+  },
+  {
+   "id": "goal:1a2b3c4d",
+   "kind": "metric",
+   "text": "7일 학습 지속률",
+   "at": ".claude/guild/fitness.json:goals[0]",
+   "name": "retention-7d",
+   "baseline": 0.31,
+   "target": null,
+   "current": 0.34,
+   "measured_at": "2026-12-01"
+  }
+ ],
+ "notes": [],
+ "empty": false
+}

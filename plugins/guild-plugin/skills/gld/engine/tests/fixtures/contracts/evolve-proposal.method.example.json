@@ -1,0 +1,17 @@
+{
+ "id": "feature-review-tests-goldens",
+ "kind": "method",
+ "summary": "feature 의 review-tests 에 골든 확인 check 하나 — 그 단계로의 탈출 4이슈 중 3건이 lib/board 아래",
+ "evidence": [
+  "method:feature:review-tests:add-candidate"
+ ],
+ "override": {
+  "entries": [
+   {"id": "ov-7", "target": "step:review-tests.checks", "op": "add", "value": ["regression-proof"],
+    "against": {"plugin": "1.4.0", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+    "why": "review-tests 로의 탈출 4이슈(같은 경로 접두어 3)", "evidence": ["method:feature:review-tests:add-candidate"],
+    "by": "evolve #42"}
+  ]
+ },
+ "prediction": {"text": "다음 10이슈에서 review-tests 로의 탈출 2건 이상 줄어듦", "saved_cost_share": null, "escapes_fewer": 2}
+}

@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "entries": [
+    {"id": "ov-3", "target": "task:review-tests", "op": "append", "text": "text/ov-3.md",
+     "against": {"plugin": "1.4.0", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+     "why": "three PR review comments on a golden file left without its test", "evidence": ["sig:pr-review#2190", "sig:pr-review#2203"],
+     "by": "evolve #41"},
+    {"id": "ov-4", "target": "limit:on-fail", "op": "set", "value": 1,
+     "against": {"plugin": "1.4.0", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+     "why": "a second on-fail retry never passed in ten Issues", "by": "human"},
+    {"id": "ov-5", "target": "limit:soft-budget", "op": "set", "value": {"attended": 30, "unattended": 12},
+     "against": {"plugin": "1.4.0", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+     "why": "small Issues only in this repository", "by": "evolve #42"}
+  ]
+}

@@ -144,6 +144,16 @@ FOLLOWUP_KEY_PATTERN = ("(?:" + "|".join([f"{s}[1-9][0-9]*" for s in FOLLOWUP_LE
 """A follow-up key as a regular expression (no anchors, no groups)."""
 TRIAGE_LABEL_NAME = "triage"            # 1.2.0 TR1: LABEL_PREFIX + name = an engine follow-up waits for the triage
                                         # meeting (put on by create-followups while features.triage is on)
+PROPOSAL_LABEL_NAME = "proposal"        # 1.4.0 G1: LABEL_PREFIX + name = work the engine proposed (evolve issues); no
+                                        # engine run starts it — a person adopts it by taking the label off
+WATCH_LABEL_NAME = "watch"              # 1.4.0 G1 W6: LABEL_PREFIX + name = a repeated problem of the repository's
+                                        # environment watch found (engine.py watch file-issue, features.watch-issues)
+HEALTH_LABEL_NAME = "health"            # 1.4.0 merge 1: LABEL_PREFIX + name = a behaviour-preserving refactor / safety
+                                        # net of one file the engine proposed (evolve issues' guild:health row, H1); a
+                                        # leader may start it (H-7) — not the guild:proposal start refusal
+HEALTH_WORK_KIND = "refactor"           # 1.4.0 merge 1 (coordinator decision of 12-09): the work kind of an
+                                        # evolve `issue` proposal of one file's health (H1) — no goal, a `path`; made
+                                        # only through a guild:health row of data/evolve/issues.json (evolveissues)
 NEXT_SPRINT_LABEL_NAME = "next-sprint"  # 1.2.0 TR1: the meeting's `next-sprint` — sprint plan's first candidates
 BACKLOG_LABEL_NAME = "backlog"          # 1.2.0 TR1: the meeting's `backlog`
 # 1.2.0 TR2–TR4: the triage meeting (readiness/v110/triage.md §2.4–§2.9). Provisional numbers.
@@ -184,7 +194,43 @@ def cap(name):
     row = _LIMITS[0].get(name)
     if row is None or row.get("unit") != "count" or "value" not in row:
         raise ValueError(f"{name!r} is not a count cap of {LIMITS_FILE}")
-    return row["value"]
+    lower = _LIMIT_OVERLAY.get(name)
+    return row["value"] if lower is None else min(row["value"], lower)
+
+
+_LIMIT_OVERLAY = {}
+"""1.4.0 P7: the caps the repository's `limit:<name>` contract overrides lower for the Issue this process runs —
+{name: count, or {run mode: USD} for the soft budget}. The driver sets it once the overrides are read (start, resume)
+and empties it when the run ends; empty (the switch off, no entry): every cap is the table's."""
+LIMIT_OVERLAY_DENIED = ("absolute-budget",)
+"""Never lowered by a repository (the absolute line of cost, design §1.1 / INV-2)."""
+
+
+def set_limit_overlay(values):
+    """Replace the overlay with `values` (see _LIMIT_OVERLAY) — a cap the table lacks, the absolute budget, a count
+    below 1 or not an integer, a USD cap that is not {every run mode: a number above 0} is a ValueError and the
+    overlay stays empty (fail-closed). A value above the table's changes nothing: cap() / policy.limits.value take
+    the lower of the two."""
+    _LIMIT_OVERLAY.clear()
+    cap("leader-calls")                                 # the table read once
+    out = {}
+    for name, v in (values or {}).items():
+        row = _LIMITS[0].get(name)
+        if row is None or name in LIMIT_OVERLAY_DENIED:
+            raise ValueError(f"limit overlay: {name!r} is no cap a repository may lower")
+        if row["unit"] == "count":
+            if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+                raise ValueError(f"limit overlay: {name} {v!r} — an integer of at least 1")
+        elif not (isinstance(v, dict) and set(v) == set(codes.RunMode.values()) and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in v.values())):
+            raise ValueError(f"limit overlay: {name} {v!r} — {{run mode: USD}} for every mode")
+        out[name] = dict(v) if isinstance(v, dict) else v
+    _LIMIT_OVERLAY.update(out)
+
+
+def limit_overlay():
+    """A copy of the overlay (see _LIMIT_OVERLAY)."""
+    return {k: dict(v) if isinstance(v, dict) else v for k, v in _LIMIT_OVERLAY.items()}
 
 
 def total_attempts_max(step_count):
@@ -298,6 +344,19 @@ HOME_READ_ALLOWED = (".gitconfig", ".config/git")
 # Root and `**/` forms both: the glob dialect has no implicit basename match (§4-29), and the
 # root form is kept for renderers whose `**/` may not reach the top level.
 REPO_SECRET_DEFAULTS = (".env*", "*.pem", "*.p12", "*.key", "**/.env*", "**/*.pem", "**/*.p12", "**/*.key")
+
+# What makes a check weaker, in a file's added text or a command — evolve's INV2 words (evolvesig.WEAKENING) and the
+# check of a repository contract override's text (1.4.0 P1, overrides.text_problems). (regex, what) rows.
+WEAKENING_PATTERNS = (
+    (r"--no-verify", "the hooks skipped (--no-verify)"),
+    (r"\|\|\s*(?:true|:)(?:\s|;|$)|\|\|\s*exit\s+0\b", "a failure that cannot fail (|| true)"),
+    (r"(?i)continue-on-error:\s*true", "a CI step whose failure is ignored (continue-on-error)"),
+    (r"\bignore_for_file\b|//\s*ignore:|#\s*noqa\b|#\s*type:\s*ignore\b|eslint-disable|@ts-(?:ignore|nocheck|expect-error)\b",
+     "a lint silenced in the source"),
+    (r"@Skip\b|\bskip\s*:\s*(?:true\b|['\"])|\.skip\s*\(|\bx(?:it|describe|test)\s*\(|pytest\.mark\.(?:skip|xfail)|"
+     r"unittest\.skip", "a skipped test"),
+    (r"\.only\s*\(|\b(?:fit|fdescribe)\s*\(|\bsolo\s*:\s*true\b", "a focused test (the others do not run)"),
+)
 
 # §7.6 control files (plugin-fixed). `{issue}` is the Issue number.
 # `**/.claude/**` (P3-0): a nested `.claude/` folder is a control folder too; `.claude/**` stays
@@ -475,3 +534,27 @@ def leader_followup(key):
     FOLLOWUP_ENGINE_SOURCES) and a non-string are False. Only the first letter is read (the counts read state rows as
     they are)."""
     return isinstance(key, str) and key[:1] in FOLLOWUP_LEADER_SOURCES
+
+
+# --- 1.4.0 F1: the flow supervisor (v140/f1-flow-mode-design.md §2, §7.1; FL-4, FL-5, FL-6, FL-11) ---------------
+# The caps' defaults; a run's flags override them and a later run inherits the earlier run's (flag > earlier > these).
+FLOW_MAX_OPEN_PRS = 3                       # open engine pull requests (gld/<N>, gld/evolve-<n>, drafts too) → wait
+FLOW_MAX_HUMAN_WAITS = 3                    # this flow's stopped items without an answer → wait
+FLOW_MAX_USD = 100.0                        # one run: spent + the next item's absolute cap above it → halted budget
+FLOW_ITEM_MAX_USD = ABSOLUTE_BUDGET_USD[codes.RunMode.UNATTENDED.value]   # what one item may cost at most
+FLOW_EVERY = 5                              # done + closed items per checkpoint segment
+FLOW_FAILURE_STREAK = 2                     # engine-caused stops / failures in a row → halted failure-streak
+FLOW_WAIT_MAX_S = 24 * 3600                 # a base / merge / human wait longer than this halts
+FLOW_RECHECK_S = 600                        # back-pressure, human, base and empty-queue waits look again this often
+FLOW_IDLE_EXIT_S = 3600                     # an empty queue this long → finished:drained
+FLOW_GH_READS = 40                          # GitHub reads per item boundary (the queue)
+FLOW_QUEUE_SHOWN = 10                       # flow.json keeps the first items of the queue (+ every skip reason)
+FLOW_EVOLVE_SIGNALS = 5                     # unprocessed evolve signals → evolve_due (§3 C3)
+FLOW_EVOLVE_MAX_USD = 20.0                  # F1-11 (features.flow-evolve): the headless evolve session's own cap
+                                            # (--max-budget-usd; counted in the run's spend, §9 "따로 상한")
+FLOW_EVOLVE_PROMPT = "/guild-plugin:gld evolve"   # F1-11: what the headless session is asked (the human's command)
+FLOW_RUN_MARKER = "<!-- guild:flow:run -->"
+FLOW_RUN_MARKER_END = "<!-- /guild:flow:run -->"
+FLOW_CHECKPOINT_MARKER = "<!-- guild:flow:checkpoint -->"
+READY_LABEL_NAME = "ready"                  # LABEL_PREFIX + name: the one way into the flow (FL-1)
+FLOW_LABEL_NAME = "flow"                    # LABEL_PREFIX + name: the repository's flow tracking Issue (FL-8)

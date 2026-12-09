@@ -1,7 +1,7 @@
 {
  "schema": "gld-feed",
  "version": 1,
- "minor": 1,
+ "minor": 2,
  "kind": "issue",
  "generated_at": "2026-12-08T12:00:00Z",
  "engine": {
@@ -313,6 +313,7 @@
   "features": null,
   "features_unknown": [],
   "head": "#3 · needs-leader · PR 없음 · $2.00 · 3h 30m · 되돌아감 0회",
-  "llm": null
+  "llm": null,
+  "overrides": null
  }
 }

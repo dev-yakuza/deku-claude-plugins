@@ -1,0 +1,17 @@
+{
+ "id": "review-tests-goldens",
+ "kind": "override",
+ "summary": "review-tests 에 골든 갱신 확인 한 줄 — 같은 종류 PR 리뷰 지적 3건",
+ "evidence": [
+  "review-item:2190:review:1",
+  "review-item:2203:review:2"
+ ],
+ "override": {
+  "entries": [
+   {"id": "ov-3", "target": "task:review-tests", "op": "append", "text": "text/ov-3.md",
+    "against": {"plugin": "1.4.0", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+    "why": "골든 갱신 누락 PR 리뷰 지적 3건", "evidence": ["review-item:2190:review:1"], "by": "evolve #41"}
+  ],
+  "texts": {"text/ov-3.md": "- A changed screen's golden file changes in the same commit as the test that reads it.\n"}
+ }
+}

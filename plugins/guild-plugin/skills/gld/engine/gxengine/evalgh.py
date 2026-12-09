@@ -138,7 +138,7 @@ def _issue_row(st, it):
     row = {"number": it["number"], "title": it["title"], "body": it["body"], "state": it["state"].lower(),
            "state_reason": (it.get("state_reason") or None), "labels": [{"name": n} for n in it["labels"]],
            "html_url": f"{URL}/{st['repo']}/issues/{it['number']}", "created_at": it.get("created_at"),
-           "user": {"login": it.get("login") or "someone"}}
+           "closed_at": it.get("closed_at"), "user": {"login": it.get("login") or "someone"}}
     if it.get("kind") == "pull request":
         row["pull_request"] = {"url": f"{URL}/{st['repo']}/pull/{it['number']}"}
     return row
@@ -319,6 +319,7 @@ def _write(st, method, parts, body):
         if body.get("state") in ("open", "closed"):
             it["state"] = body["state"].upper()
             it["state_reason"] = body.get("state_reason")
+            it["closed_at"] = now if body["state"] == "closed" else None
         for k in ("title", "body"):
             if isinstance(body.get(k), str):
                 it[k] = body[k]
@@ -401,6 +402,20 @@ def dispatch(st, args, stdin):
                  "author": {"login": it.get("login") or "someone"}}
         fields = (_flag(args, "--json") or "").split(",")
         return _json_out({f: known.get(f) for f in fields if f}), READ
+    if args[:2] == ["issue", "list"]:                     # 1.4.0 merge 2: health candidates --github (read only)
+        state = (_flag(args, "--state") or "open").lower()
+        label = _flag(args, "--label")
+        rows = []
+        for it in sorted(st["issues"].values(), key=lambda x: x["number"]):
+            if it.get("kind") != "issue" or (label and label not in it["labels"]) or \
+                    (state != "all" and it["state"].lower() != state):
+                continue
+            known = {"number": it["number"], "title": it["title"], "body": it["body"], "state": it["state"].upper(),
+                     "stateReason": (it.get("state_reason") or "").upper() or None,
+                     "labels": [{"name": x} for x in it["labels"]], "createdAt": it.get("created_at"),
+                     "closedAt": it.get("closed_at")}
+            rows.append({f: known.get(f) for f in (_flag(args, "--json") or "").split(",") if f})
+        return _json_out(rows), READ
     if args[:2] == ["issue", "close"]:
         it = _labels_of(st, _number(args[2] if len(args) > 2 else ""))
         it["state"], it["state_reason"] = "CLOSED", _flag(args, "--reason")
@@ -417,7 +432,8 @@ def dispatch(st, args, stdin):
                      "closingIssuesReferences": [
                          {"number": int(n), "url": f"{URL}/{st['repo']}/issues/{n}",
                           "repository": {"name": st["repo"].split("/")[1], "owner": {"login": st["repo"].split("/")[0]}}}
-                         for n in _CLOSING.findall(p["body"])]}
+                         for n in _CLOSING.findall(p["body"])],
+                     "files": [{"path": x} for x in p.get("files") or ()]}
             rows.append({f: known.get(f) for f in (_flag(args, "--json") or "").split(",") if f})
         return _json_out(rows), READ
     if args[:2] == ["search", "issues"]:

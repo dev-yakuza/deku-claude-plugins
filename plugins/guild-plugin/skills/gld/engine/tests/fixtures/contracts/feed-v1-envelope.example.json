@@ -1,7 +1,7 @@
 {
   "schema": "gld-feed",
   "version": 1,
-  "minor": 1,
+  "minor": 2,
   "kind": "snapshot",
   "generated_at": "2026-12-08T00:00:00Z",
   "engine": {

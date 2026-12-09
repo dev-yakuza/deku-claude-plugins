@@ -36,11 +36,11 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **개발** (척추: analyze → design → execute → test → qa — `execute` 는 PR 이 열리기 전 개발자 diff 에 대해 읽기 전용 **외부 감사자**를 상시 실행합니다. `BLOCKER` 는 루프백되어 수정이 `test`/`qa` 로 재검증되고, `review` 는 같은 감사자를 흐름 **바깥**에서 다시 돌려 안쪽 감사자가 실제로 작동하는지를 재는 독립 계측기 역할을 합니다) — `plan <doc|epic-issue> [--create]`(에픽/설계 문서를 의존성 순서의 이슈 백로그로 분해) · `dev <issue>`(전체 흐름, execute 변종 자동 선택) · `review <issue|PR>`(가이드 페어리뷰 + 적대적 프리스캔, 이슈 번호뿐 아니라 PR 번호도 직접 지원) · `resume` · `status`
 
-**진단·성장** — `audit`(read-only, evolve/refactor로 라우팅) · `evolve [--dry-run]`(스캔 → 적대적 패널 → 자기 워크트리에서 백업/롤백/provenance/ledger로 적용 → 저장소 훅을 거친 PR 하나 — 머지가 승인; `--dry-run` 은 제안만) · `contribute`(흐름 개선 업스트림)
+**진단·성장** — `audit`(read-only, evolve/refactor로 라우팅) · `evolve [--dry-run]`(스캔 → 적대적 패널 → 자기 워크트리에서 백업/롤백/provenance/ledger로 적용 → 저장소 훅을 거친 PR 하나 — 머지가 승인; `--dry-run` 은 제안만. 시작은 사람이 한다 — 예외는 `features.flow-evolve` 를 켠 저장소의 흐름 체크포인트 하나: 흐름이 실행하고, 똑같이 PR 에서 끝난다) · `contribute`(흐름 개선 업스트림)
 
-**온디맨드·관찰** — `rollback <target>`(비파괴 되돌림) · `ask <question>`(standards+⑥ 기반 인용 Q&A) · `monitoring [--html]`(상태 스냅샷) · `dashboard [once]`(엔진 페이지를 브라우저로: 보드·실행 중 엔진·리뷰 대기함 — 읽기 전용)
+**온디맨드·관찰** — `rollback <target>`(비파괴 되돌림) · `ask <question>`(standards+⑥ 기반 인용 Q&A) · `monitoring [--html]`(상태 스냅샷) · `dashboard [once]`(엔진 페이지를 브라우저로: 보드·실행 중 엔진·리뷰 대기함 — 읽기 전용) · `watch [once|report]`(1.4.0: 엔진 기록에서 반복되는 문제를 모델 없이 찾음 — Guild 자체를 개선하는 세션용)
 
-**반복 구간** — `sprint plan`(목표 하나를 정하고 용량까지 채운다 — 목표 이슈 먼저, 남는 자리는 목표 외 착수 가능 이슈로; 사람이 있으면 답 하나로 풀리는 결정 질문을 던져 대기 중인 이슈를 착수 가능하게 만든다(`--no-ask` 로 끔); 지난 스프린트 실적으로 용량을 줄이지 않는다 — 이번 스프린트에 담을 이슈 선별 + 의존성 순서 + 추적 이슈 생성 — 스프린트가 건드릴 코드의 리팩토링 한 자리를 근거와 함께 예약하고 — 그 코드에 테스트가 부족하면 특성화 테스트(VRT 가 돌면 시각 케이스도)를 먼저, 바뀌기 전 코드에서 green 으로 깔며, 리팩토링감이 없으면 테스트가 부족한 핫스팟의 안전망만 까는 자리로 쓰고 — 마땅한 것이 없으면 이유를 남기고 비운다. 린트 룰은 `evolve` 가 맡는다) · `sprint run`(의존성 순서대로 무인 개발 → **PR 스택**, 이슈별 git 워크트리 격리, rate limit 은 리셋이 4시간 이내면 기다려 재개하고, 더 멀면 그 멤버만 차단해 재실행이 이어받는다 — 사장님은 그 사이에 리뷰·머지) · `sprint daily`(무엇을 어떤 순서로 머지할지 · 사람 대기 · 실패) · `sprint sync`(squash 전용 레포에서 하단 PR을 머지한 뒤: 그 위에 쌓인 PR에 기본 브랜치를 머지·검증·push하고 ready로 바꾼다 — 리뷰로 바뀐 의존은 사람이 따라잡는다) · `sprint board`(스프린트를 GitHub Projects 칸반에 비춘다 — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — 처음 한 번만 설정하면 이후 `plan`·`run` 이 자동으로 갱신) · `sprint retro`(지표 → 용량 보정 → evolve → 스프린트 종료)
+**반복 구간** — `sprint plan`(목표 하나를 정하고 용량까지 채운다 — 목표 이슈 먼저, 남는 자리는 목표 외 착수 가능 이슈로; 사람이 있으면 답 하나로 풀리는 결정 질문을 던져 대기 중인 이슈를 착수 가능하게 만든다(`--no-ask` 로 끔); 지난 스프린트 실적으로 용량을 줄이지 않는다 — 이번 스프린트에 담을 이슈 선별 + 의존성 순서 + 추적 이슈 생성 — 스프린트가 건드릴 코드의 리팩토링 한 자리를 근거와 함께 예약하고 — 그 코드에 테스트가 부족하면 특성화 테스트(VRT 가 돌면 시각 케이스도)를 먼저, 바뀌기 전 코드에서 green 으로 깔며, 리팩토링감이 없으면 테스트가 부족한 핫스팟의 안전망만 까는 자리로 쓰고 — 마땅한 것이 없으면 이유를 남기고 비운다. 린트 룰은 `evolve` 가 맡는다) · `sprint run`(의존성 순서대로 무인 개발 → **PR 스택**, 이슈별 git 워크트리 격리, rate limit 은 리셋이 4시간 이내면 기다려 재개하고, 더 멀면 그 멤버만 차단해 재실행이 이어받는다 — 사장님은 그 사이에 리뷰·머지) · `sprint daily`(무엇을 어떤 순서로 머지할지 · 사람 대기 · 실패) · `sprint sync`(squash 전용 레포에서 하단 PR을 머지한 뒤: 그 위에 쌓인 PR에 기본 브랜치를 머지·검증·push하고 ready로 바꾼다 — 리뷰로 바뀐 의존은 사람이 따라잡는다) · `sprint board`(스프린트를 GitHub Projects 칸반에 비춘다 — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — 처음 한 번만 설정하면 이후 `plan`·`run` 이 자동으로 갱신) · `sprint retro`(지표 → 용량 보정 → evolve → 스프린트 종료). **흐름 모드(1.4.0, `features.flow`)** — `flow run` 은 스프린트 없이 Ready 이슈(`guild:ready`)를 한 번에 하나씩 무인으로 이어서 처리한다: 머지 대기 엔진 PR 3개·사람 답 대기 3개가 쌓이면 기다리고, 실행 예산을 넘겨 쓰지 않으며, 완료 5건마다 체크포인트를 남긴다(`flow retro` 가 돌아보고 때가 되면 `evolve` 로 넘김) · `flow status` · `flow queue` · `flow answer` · `flow stop`
 
 **Guild 0.98.7 이 계획한 스프린트 이어가기.** 엔진은 그 추적 Issue 를 읽지만(멤버 표·plan 해시 형식이 같음) 0.98.7 이 한 일을 이어받지는 않습니다. 멤버 완료는 이 기계의 엔진 기록이나 '완료'로 닫힌 Issue 로만 인정하고, 0.98.7 라벨·브랜치·PR 은 읽지 않습니다. `sprint run` **전에** 0.98.7 멤버 PR 을 리뷰해 머지하거나 닫으세요. 열린 PR 이 이미 닫는 멤버는 엔진이 거부하고(`open-closing-pr`) 두 번째로 개발하지 않습니다. 스택 머지로 열려 남은 Issue 는 직접 닫고, 다시 개발할 멤버는 `guild:done` 을 떼고, 0.98.7 감독이 돌고 있지 않은지 확인하고, 시간 창은 `--window` 로 주세요 — `sprint run` 이 이 체크리스트를 보여 줍니다. 엔진이 그 트래커를 돌린 뒤에는 `sprint daily`·`sprint retro` 가 0.98.7 의 `.sprint-logs/<tracker>/failures.jsonl` 을 읽지 않습니다(엔진 이전 기록).
 
@@ -146,6 +146,7 @@ CLAUDE.md                      # 권고: 레포 지도 + 검증 명령 + 지식 
   overlay/                     # 흐름 정책 오버라이드 면 (기본은 비어 있음. /gld contribute 가 여기의 diff 를 업스트림한다)
   evolution-log.md             # 진화 원장 — evolve 가 최근 실행을 여기 둔다
   evolution-log.archive.md     # 오래된 실행 — evolve 가 옮긴다 (ledger.py 로 읽고 통째로 읽지 않음)
+  contracts/                   # 1.4.0, features.repo-contracts: overrides.json + text/ — 엔진 단계 계약에 이 저장소가 더한 것 (evolve PR 로만; /gld update 는 쓰지 않음)
 docs/standards/                # charter, architecture, conventions, quality-bar, verification (init 이 초안. status: draft|confirmed)
 docs/adr/ , docs/specs/
 ```
@@ -192,8 +193,28 @@ docs/adr/ , docs/specs/
 | `local-llm` | `off` | — | 1.3.0 — 이 기계의 로컬 모델(Ollama, 루프백만. 기계 쪽도 `engine.py llm setup` 으로 켜야 함)이 이 저장소 기록의 글을 대시보드용으로 요약·분류 — 이슈 경위, 빨간 실행의 실패 종류. 판정·GitHub 쓰기·역할 지시문에는 쓰지 않음(`commands/engine/llm.md`) |
 | `knowledge` | `off` | — | 1.3.0 — 작성 단계와 리더의 plan 게이트가 `in/knowledge.md` 를 받음: 앞선 이슈의 결정·발견과 큐레이션 지식을 엔진이 토큰 예산 안에서 맞춰 줌(`engine.py knowledge`; 수집은 스위치 없이 로컬에서) |
 | `human-evidence` | `off` | `evidence-facts` | 1.3.0 — `outside_checks[].collects` 안의 재현을 사람이 엔진의 증거 도우미로 샌드박스 밖에서 돌림(터미널에서 `engine.py evidence run`: 고치기 전 빨강, 고친 뒤 초록), 판정은 엔진이 로그로 함. 기본 꺼짐: 실제 이슈에서 아직 돌려 보지 않음 |
+| `repo-contracts` | `off` | — | 1.4.0 — 엔진이 이슈의 base 에서 저장소의 `.claude/guild/contracts/overrides.json` 을 적용: 플러그인 허용 목록 안의 더하기·조이기만(과제 글 덧붙임, check·읽기 추가, 항상 남길 단계, 상한 낮춤, 방법 추가), evolve PR 로만 들어옴. 잘못된 파일이면 시작 거부(`engine.py contracts check`) |
+| `goal-proposals` | `off` | — | 1.4.0 — `/gld evolve` 가 저장소 목표(`.claude/guild/goals.md`, 없으면 charter; `engine.py goals show`)를 읽고 목표에 비어 있는 일을 `guild:proposal` 이슈로 제안(`engine.py evolve issues`, 실행당 3건·엔진 제안 이슈 열린 것 합계 4건까지). 사람이 라벨을 떼면 채택 — 엔진은 그 이슈를 시작하지도 닫지도 않음. `/gld evolve --goals-only` 는 이 단계만 |
+| `watch-issues` | `off` | — | 1.4.0 — watch 가 찾은 이 저장소의 반복되는 환경 문제(기본 브랜치 빨강·흔들리는 테스트·도구)를 `engine.py watch file-issue` 가 `guild:watch` 이슈 하나로 엶 — 열린 것이 있으면 횟수 댓글 하나. 열린 것 3건·주 2건까지, 닫힌 뒤 30일 안에는 다시 안 만듦 |
+| `flow` | `off` | — | 1.4.0 — `/gld flow`: Ready 이슈(`guild:ready`)를 한 번에 하나씩 무인으로 이어서 처리 — 열린 엔진 PR·사람 답 대기가 상한에 닿으면 기다리고, 실행 예산을 넘겨 쓰지 않음(`engine.py flow run`). 켜도 시작은 사람이 함 |
+| `flow-evolve` | `off` | `flow` | 1.4.0 — 흐름 체크포인트에서 evolve 할 때가 되면(그리고 `--retro` 대화가 맡지 않으면) 엔진이 `/gld evolve` 를 헤드리스 세션으로 직접 실행해 PR 까지 연다(`GLD_UNATTENDED=1`, 권한 우회 없음, 자체 상한 $20 을 실행 예산에 셈) — 머지는 사람. 꺼져 있으면 체크포인트는 'evolve 할 때 됨'만 표시 |
+| `health-facts` | `off` | — | 1.4.0 — 코드 건강 사실(멈춤·질문 없음): plan-gate 리더에게 저장소 추세와 이슈가 가리키는 경로의 핫스폿(`plan_gate.health`), 설계 작성 역할에게 `in/health.md`, done-gate 리더에게 변경 전/후(`done_gate.health`), 작업 일지에 「코드 건강」 접힘. 스냅숏 없는 기준 커밋은 한 번 잼(`engine.py health scan`, 몇 초). 두 저장소에서 써 볼 때까지 기본 꺼짐 |
+| `health-propose` | `off` | `health-facts` | 1.4.0 — 코드 건강 핫스폿으로 리팩터·안전망 이슈를 상한 안에서 제안(열린 2·주기당 1·30일 4·시작한 이슈의 20%·같은 폴더 냉각 60/90일): `engine.py health propose` 가 결정적 이슈 초안을 만들고(모델 세션 없음) `engine.py evolve issues` 의 제안 이슈 장치로 `guild:health` 이슈를 연다(장부·중복·거절, goal-proposals 와 합쳐 엔진 제안 이슈 열린 것 4건까지). 스프린트 refactor slot 은 git 을 직접 읽는 대신 `health candidates` 로 초안. 머지 없이 닫힌 비율을 볼 때까지 기본 꺼짐 |
+| `evolve-method` | `off` | `repo-contracts` | 1.4.0 — `/gld evolve` 가 방법론 통계(`engine.py metrics methods`)·코드 건강 추세·거절된 건강 이슈를 신호로 읽고 `method` 변경을 제안: 이 저장소의 더 엄격한 단계 계약을 계약서 덮어쓰기 한 항목으로(PR — 머지는 사람), 빼기·완화는 사람에게 묻는 제안으로만(덮어쓰기는 완화를 담지 않음). 두 저장소에서 같이 걸린 통계는 엔진의 것 — 이 저장소 제안이 아님 |
 
 **끄는 법.** 1.2.0 은 표에서 `code-comments` 위의 `on` 8개를, 1.3.0 은 `code-comments`·`test-files-not-irreversible`·`evidence-facts` 도 기본으로 켠다. 설정에 적지 않은 스위치는 기본값을 따른다. `.claude/guild/config.json` 에 `false` 를 적어 PR 로 커밋한다: `"features": {"delta-review": false}`. 엔진은 기본 브랜치의 파일을 읽으므로 머지 뒤 다음 실행부터 적용된다.
+
+### 저장소별 계약서 덮어쓰기 (1.4.0, `repo-contracts`)
+
+저장소는 엔진이 단계를 돌리는 방식을 **차이 한 장**으로만 바꾼다 — `.claude/guild/contracts/overrides.json` 과 그
+파일이 가리키는 글: 한 단계의 과제 글에 덧붙일 문장, 단계에 더할 check·읽을 문서, 단계 선택이 늘 남길 단계, 낮출
+상한, 저장소 자신의 방법. 플러그인 허용 목록 안에서 더하기·조이기만 되고 빼기·바꾸기·올리기는 없다(느슨하게 하는 것은
+플러그인 기본값, 사람의 결정). 파일은 사람이 머지하는 `/gld evolve` PR(제안 종류 `override`)로만 들어오고, 스위치가
+켜져 있으면 엔진이 이슈마다 base 에서 읽고, 잘못된 파일이면 시작을 거부하며, 이슈·세션이 무엇으로 돌았는지 남긴다(state,
+brief, digest `ov`, 작업 일지, `feed issue`). `engine.py contracts check` 가 파일의 상태 — `current`, 플러그인을 올린
+뒤의 `stale`(계속 적용), `redundant`, `unknown-target`, `invalid` — 와 플러그인과 어긋난 절차·역할 프로필 사본을 보이고,
+`/gld update` 가 이를 보고하며, `engine.py contracts report` 가 항목마다 닿은 범위를 보인다. 재생(`--variant override
+--override FILE`)과 평가 세트(`--override FILE`)로 제안 전에 시험할 수 있다. 자세히: `skills/gld/commands/engine/contracts.md`.
 
 ### Feed v1(도구용)와 대시보드
 
@@ -233,6 +254,37 @@ feed 를 읽습니다(`commands/engine/feed.md`).
   잠금은 한 번만 시도하고 최대 90초·6회 쥐고, 끝나면 모델을 내림. `engine.py llm worker` 가 이어서 처리(대시보드 watcher
   가 띄움). 답은 `~/.gld/llm/`(0600)에만, 기록에는 쓰지 않음.
 - `engine.py llm status | setup | run | worker | eval | eval-set` — `skills/gld/commands/engine/llm.md`.
+
+### watch — 엔진 자신의 반복 문제 (1.4.0)
+
+`/gld watch` 는 Guild 자체를 개선하는 세션용입니다. `engine.py watch scan` 은 엔진이 이미 가진 기록 — 사건,
+이슈마다의 정지·시도·비용, 사람의 재실행, 엔진 제안함 — 을 **모델 없이** 읽고, 같은 곳의 같은 문제를 발견 하나로
+묶어(`w:<sha12>`, `~/.gld/watch/findings.jsonl`) 그곳을 마지막으로 고친 뒤 2번 나면 띄웁니다. `watch wait` 는
+백그라운드로 돌다가 새 발견이 뜰 때만 끝나므로, 기다리는 동안 세션은 아무것도 쓰지 않습니다. `watch next` 는 발견
+종류마다 허용된 다음 행동을 계산합니다 — L0 조율자의 그림자 판정(`watch mark`, `watch report`: 정밀도·재현율),
+L1 제안서, L2 엔진 개발 저장소의 실험 초안 — 단계는 성공률로만 오르고, evolve 를 시작하거나 엔진을 고치지
+않습니다. 저장소 환경 문제(기본 브랜치 빨강, 흔들리는 테스트)는 그 저장소의 것: `features.watch-issues` 를 켜면
+`watch file-issue` 가 그 저장소에 `guild:watch` 이슈 하나를 엽니다. 호출: `skills/gld/commands/engine/watch.md`.
+
+### 코드 건강과 방법론 통계 (1.4.0)
+
+엔진이 저장소의 **코드 건강**을 직접 잰다 — 외부 도구·모델 세션 없음 — 그리고 저장소가 아닌 엔진 홈에 둔다
+(`skills/gld/commands/engine/health.md`):
+
+- `engine.py health scan --repo O/N --git DIR` — 기본 줄 커밋을 한 번 잰다(몇 초): 제품 파일마다 긴 함수·중첩·중복 줄,
+  90일 변경·fix 빈도, 테스트 연결, import 그래프와 순환, 핫스폿 점수. `health show` · `health trend`(최신 대 30~90일
+  전 중앙값)는 남긴 것을 읽는다.
+- `engine.py health candidates --repo O/N --github` — 리팩터·안전망 이슈 후보를 점수 순으로, 지금 상한이 허락하는 수와
+  함께(열린 2·주기당 1·30일 4·최근 시작 10건 중 2·같은 폴더 냉각 60/90일). 읽기 전용.
+- `engine.py metrics methods` — 엔진 기록에서 템플릿 × 단계별 재시도 비율·되돌아감·비용 몫·지적→변경·탈출과 빼기·더하기
+  후보. 두 저장소에서 같은 표시가 나오면 저장소가 아닌 엔진의 문제로 본다.
+- 스위치 두 개, 둘 다 꺼짐: `health-facts` 는 리더(플랜·완료 게이트)와 설계 작성 역할에게 사실을 준다 — 멈춤·질문 없음.
+  `health-propose` 는 건강 이슈 초안을 만들고 스프린트 refactor slot 이 후보로 초안을 쓰게 한다(이슈는
+  `evolve issues` 의 장치로 열림, `--dry-run` 은 보고만). 건강 PR 머지는 늘 사람이 하고, 머지 없이 닫은 건강 이슈의 폴더는 90일 냉각된다.
+- **운영:** 머지가 몇 건 쌓이면(스프린트 retro, 흐름의 N건마다) `health scan`, 그 자리에서 `health trend`, `/gld
+  evolve` 전에 `metrics methods` 를 본다. `health-facts` 는 한 저장소에서 5이슈 써 본 뒤 다음 저장소로. 기록된 플랜·완료
+  게이트를 사실을 넣어 다시 돌리기: `engine.py replay run --variant health`(유료, 그 세션 시점의 사실만 — 그 뒤의 것은
+  없음).
 
 ## 라이선스
 

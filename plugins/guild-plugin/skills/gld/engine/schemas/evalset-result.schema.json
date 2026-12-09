@@ -77,6 +77,13 @@
       "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                      "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"}}
     },
+    "overrides": {
+      "description": "1.4.0 P11 (optional): the run had `--override FILE` — the file's sha256, the commit over the case's base it was written in (null: the case did not reach it) and the manifest's git blob",
+      "type": "object", "additionalProperties": false, "required": ["sha256", "commit", "blob"],
+      "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                     "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+                     "blob": {"type": "string", "pattern": "^[0-9a-f]{40}$"}}
+    },
     "fit": {
       "description": "1.3.0 V1 (optional — a case with `hidden`: the merged PR is the reference): codebase-fit, reported and compared with a control, never a score — the complexity numbers of the run's change and of the merged PR's, the paths the run changed that the PR did not (scope), new files, base test files the run deleted, the comment facts (C1)",
       "type": "object",

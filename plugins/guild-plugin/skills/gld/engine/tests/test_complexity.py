@@ -115,6 +115,54 @@ class Empty(unittest.TestCase):
                              (None, None, None, 0))
 
 
+class PerFile(unittest.TestCase):
+    """1.4.0 H1-1: per_file's rows of a part add up to measure()'s part (removed / files aside: a deleted file has no
+    row), the duplicated lines split by file."""
+
+    ADDITIVE = ("added", "functions", "classes", "depth_sum", "depth_lines", "deep_lines", "dup_lines")
+
+    def check_invariant(self, text):
+        m = complexity.measure(text, _is_test)
+        got = complexity.per_file(text, _is_test)
+        for part in ("prod", "test"):
+            rows = [r for r in got["files"] if r["part"] == part]
+            live = [r for r in rows if r["status"] != "deleted"]
+            for k in self.ADDITIVE:
+                self.assertEqual(sum(r[k] for r in live), m[part][k], (part, k))
+            self.assertEqual(sorted(n for r in rows for n in r["function_lengths"]),
+                             sorted(m[part]["function_lengths"]), part)
+            self.assertEqual(max([r["max_depth"] for r in rows] or [0]), m[part]["max_depth"], part)
+        self.assertEqual(got["skipped"]["binary"], m["files"]["binary"])
+        self.assertEqual(got["skipped"]["generated"], m["files"]["generated"])
+        self.assertEqual(got["skipped"]["text"], m["text"]["files"])
+        return got
+
+    def test_fixtures(self):
+        for name in ("dart", "ts", "python", "excluded"):
+            with self.subTest(name=name), open(os.path.join(FIXTURES, name + ".diff"), encoding="utf-8") as f:
+                self.check_invariant(f.read())
+
+    def test_duplication_is_split_by_file(self):
+        block = "".join(f"+    value_{i} = compute(value_{i - 1}, {i})\n" for i in range(1, 5))
+        text = ""
+        for name in ("a.py", "b.py", "tests/test_c.py"):
+            text += (f"diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n"
+                     f"@@ -0,0 +1,5 @@\n+def f():\n{block}")
+        got = self.check_invariant(text)
+        by = {r["path"]: r for r in got["files"]}
+        self.assertEqual((by["a.py"]["dup_lines"], by["b.py"]["dup_lines"]), (5, 5))     # the def line too
+        self.assertEqual((by["tests/test_c.py"]["part"], by["tests/test_c.py"]["dup_lines"]), ("test", 0))
+        self.assertEqual(by["a.py"]["function_lengths"], [5])
+
+    def test_deleted_and_empty(self):
+        text = ("diff --git a/x.py b/x.py\ndeleted file mode 100644\n--- a/x.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n"
+                "-def f():\n-    return 1\n")
+        got = self.check_invariant(text)
+        self.assertEqual((got["files"], got["skipped"]["deleted"]), ([], 1))
+        self.assertEqual(complexity.per_file(""), {"files": [], "skipped": {"binary": 0, "generated": 0, "text": 0,
+                                                                            "deleted": 0}})
+
+
 class Parse(unittest.TestCase):
     def test_rename_delete_and_quoted_path(self):
         text = ("diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"

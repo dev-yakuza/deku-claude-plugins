@@ -1,0 +1,10 @@
+{
+ "format": 1,
+ "about": "1.4.0 G1 (design/guild/24-redesign/v140/g1-goal-watch-design.md §2.1): the section names of a goal document — a repository's .claude/guild/goals.md, else its docs/standards/charter.md — that `engine.py goals show` reads, per item kind. A heading matches when its text, or the text in its parentheses, is one of the names (case and spaces folded). goal = what to reach and in which order, nongoal = what the repository does not do, value = how a choice is weighed, metric = a success measure written in the document (fitness.json goals[] is the other place). The documents are a person's (EV1): the engine reads them, never writes them.",
+ "kinds": {
+  "goal": ["목표 & 우선순위", "목표", "우선순위", "Goals & Priorities", "Goals", "Priorities"],
+  "nongoal": ["논스코프", "하지 않을 것", "Non-goals", "Nongoals", "Out of scope"],
+  "value": ["밸류", "가치", "Values"],
+  "metric": ["성공 지표", "Success metrics", "Metrics"]
+ }
+}

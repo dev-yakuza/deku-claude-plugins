@@ -10,6 +10,9 @@ and compare the answers (design/guild/24-redesign/v120/plan-1-2.md §4).
                                                                    the run is rebuilt from sessions/<n>/replay.json
                              [--from-run RUN]                      1.2.0 L5: the analyze replay run a chained
                                                                    variant (stage-select-plan) reads its analysis from
+                             [--override FILE]                     1.4.0 P10: with --variant override — the role
+                                                                   sessions get FILE's contract overrides (its texts
+                                                                   beside it) instead of the ones they had
     engine.py replay compare RUN [--against CONTROL] [--md OUT] [--json OUT]
                                                                    decisions = the engine's effective ones
                                                                    (effective: a judge's required check that
@@ -91,13 +94,14 @@ import types
 from . import (acparse, canary, canaryrun, codequery, codes, comments as commentsmod, complexity as complexitymod,
                defaults, gitops, history,
                instructions,
-               leader as leadermod,
+               leader as leadermod, overrides as overridesmod,
                paths as pathsmod, procedure as procmod, render, replay_variants, repoconfig, results, reviewreuse, roles,
                runner as runnermod, schema, session, streamjson)
 from .policy import disclosure, judgment
 from . import features
 from . import worknotes                                  # 1.2.0 R5: the notes a replayed session leaves
 from . import knowingest                                 # 1.3.0 K1-10: the knowledge variant's store as of then
+from . import health as healthmod, healthscan               # 1.4.0 H1-12: the health variant's facts as of then
 
 COST_FACTOR = 1.2
 DEFAULT_MAX_TOTAL_USD = 40.0
@@ -774,16 +778,107 @@ def recorded_stage(item, brief):
     return stages.pop() if len(stages) == 1 else None
 
 
-def rebuilt_instruction(item, brief, recorded, in_dir, config):
+def recorded_contract(brief, checkout, environ=None):
+    """1.4.0 P10: [(entry id, text)] of the repository contract overrides' task appends a recorded session got — read
+    from the manifest at the commit its brief names (`overrides`: commit, ids, the texts' sha256), in the file's order
+    as the driver puts them (driver._contract_task). [] for a session the brief names no appended text of (none, or a
+    record of before P5). ReplayError when the commit's file or a text is not there or not the recorded one."""
+    ov = brief.get("overrides")
+    want = (ov or {}).get("texts") if isinstance(ov, dict) else None
+    if not want:
+        return []
+    given = ov.get(replay_variants.REPLAY_TEXTS)
+    if isinstance(given, dict):                         # the `override` variant's file, read by the Runner
+        return [(i, t) for i, t in given.items()]
+    commit = ov.get("commit")
+
+    def read(rel):
+        p = _git(checkout, "cat-file", "blob", f"{commit}:{rel}", environ=environ, check=False)
+        try:
+            return p.stdout.decode("utf-8") if p.returncode == 0 else None
+        except UnicodeDecodeError:
+            return None
+    manifest = overridesmod.parse(read) if isinstance(commit, str) and commit else None
+    if manifest is None:
+        raise ReplayError(f"{overridesmod.MANIFEST_PATH} at {str(commit)[:12]} (the session's contract overrides) "
+                          "cannot be read")
+    out = []
+    for e in manifest["entries"]:
+        if e["id"] in want:
+            text = manifest["texts"].get(e["id"])
+            if text is None or _sha256(text) != want[e["id"]]:
+                raise ReplayError(f"contract override {e['id']}: its text at {str(commit)[:12]} is not the recorded one")
+            out.append((e["id"], text))
+    if len(out) != len(want):
+        raise ReplayError(f"contract overrides {', '.join(sorted(set(want) - {i for i, _ in out}))} are not in "
+                          f"{overridesmod.MANIFEST_PATH} at {str(commit)[:12]}")
+    return out
+
+
+def read_override_file(path):
+    """1.4.0 P10: `replay run --override FILE` — a contract overrides file (schemas/contract-override) on this machine,
+    its texts beside it as in the repository (FILE's folder = .claude/guild/contracts/), checked as the engine's start
+    checks it (overrides.evaluate) against today's plugin: {"path", "sha256", "entries" (the applied ones), "texts",
+    "files": {repository path: text} — the manifest and every text it names, as a commit would hold them}.
+    ReplayError for a missing or invalid file."""
+    path = os.path.realpath(path)
+    root = os.path.dirname(path)
+
+    def read(rel):
+        if rel == overridesmod.MANIFEST_PATH:
+            full = path
+        elif rel.startswith(overridesmod.CONTRACTS_DIR + "/") and _safe_rel(rel[len(overridesmod.CONTRACTS_DIR) + 1:]):
+            full = os.path.join(root, rel[len(overridesmod.CONTRACTS_DIR) + 1:])
+        else:
+            return None
+        try:
+            with open(full, encoding="utf-8") as fh:
+                return fh.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+    manifest = overridesmod.parse(read)
+    if manifest is None:
+        raise ReplayError(f"--override {path}: no such file")
+    report = overridesmod.evaluate(manifest)
+    if report["invalid"]:
+        raise ReplayError(f"--override {path}: " + "; ".join(overridesmod.problems_of(report))[:1000])
+    files = {overridesmod.MANIFEST_PATH: read(overridesmod.MANIFEST_PATH)}
+    for e in manifest["entries"]:
+        if "text" in e:
+            files[f"{overridesmod.CONTRACTS_DIR}/{e['text']}"] = manifest["texts"][e["id"]]
+    return {"path": path, "sha256": manifest["sha256"], "entries": overridesmod.applied_entries(manifest, report),
+            "texts": manifest["texts"], "files": files}
+
+
+def override_of(ov, brief):
+    """1.4.0 P10: what the `override` variant's file does to a recorded session's step — {"checks", "inputs" (after the
+    file's step adds, as the driver applies them to a procedure step), "contract": [[id, text]] (its task appends of
+    the step), "ids" (every entry that touched the step)}."""
+    step = brief.get("step")
+    raw = {"steps": [{"id": step, "role": brief.get("role"), "checks": list(brief.get("checks") or ()),
+                      "inputs": list(brief.get("inputs") or ())}]}
+    got, touched = overridesmod.apply_steps(raw, ov["entries"])
+    s = got["steps"][0]
+    contract = [[e["id"], ov["texts"][e["id"]]] for e in ov["entries"]
+                if e["target"] == f"{overridesmod.TASK}:{step}" and e["id"] in ov["texts"]]
+    return {"checks": list(s.get("checks") or ()), "inputs": list(s.get("inputs") or ()), "contract": contract,
+            "ids": [i for i, _ in contract] + [i for i in touched.get(step, ()) if i not in dict(contract)]}
+
+
+def rebuilt_instruction(item, brief, recorded, in_dir, config, checkout=None, environ=None):
     """1.2.0 RV1: the instruction this engine writes, with no switch, for a recorded session's inputs — what the
     control `rebuilt` and every replay_variants.REBUILT variant start from, so control and variant differ by the
     variant alone however the texts changed since the record. A role session: instructions.build_instruction of the
     brief's fields (in_dir = the replay's `in_dir`) at recorded_stage, with the outside checks of `config` (the base's
     settings, read as repoconfig.RepoConfig.outside_checks reads them — an older file need not fit today's schema). A
     leader session: instructions.build_leader_instruction's frame and task for its situation and stage (with the
-    disclosure section when its input has `done_gate.disclosure`, the test-change paragraph when `recorded` has it),
+    disclosure section when its input has `done_gate.disclosure`, the test-change paragraph when `recorded` has it;
+    1.4.0: the frame read with the brief's recorded `in_files`, as for a role session — a call that got
+    in/knowledge.md keeps the frame's knowledge sentence it had),
     then `recorded`'s call part from "## This call" (in_dir already replaced; leader._instruction writes it from the
-    in/ files and the allowed answers, which the replay keeps). ReplayError when it cannot be written."""
+    in/ files and the allowed answers, which the replay keeps). 1.4.0 P10: a role session the repository's contract
+    overrides appended texts to gets them again (recorded_contract, read from `checkout` — the main checkout). ReplayError
+    when it cannot be written."""
     stage = recorded_stage(item, brief)
     if stage is None:
         raise ReplayError("the engine stage of the record is unknown (the Issue's leader inputs name none or several)")
@@ -791,17 +886,19 @@ def rebuilt_instruction(item, brief, recorded, in_dir, config):
     try:
         if lead is None:
             outside = [dict(e) for e in (config or {}).get("outside_checks") or ()] if stage >= 3 else []
+            contract = recorded_contract(brief, checkout, environ) if brief.get("overrides") else []
             return instructions.build_instruction({"id": brief.get("step"), "kind": codes.StepKind.ROLE.value},
                                                   dict(brief, in_dir=in_dir), stage=stage,
-                                                  **({"outside_checks": outside} if outside else {}))
+                                                  **({"outside_checks": outside} if outside else {}),
+                                                  **({"contract": contract} if contract else {}))
         call = replay_variants.THIS_CALL
         if (recorded or "").count(call) != 1:
             raise ReplayError("the recorded leader instruction has no single '## This call'")
         li = _read_json(os.path.join(item["dir"], "in", leadermod._INPUT_FILE)) or {}
         disc = isinstance(li.get("done_gate"), dict) and "disclosure" in li["done_gate"]
         tc = disc and instructions.test_change_review_section() in recorded
-        head = instructions.build_leader_instruction(lead.get("situation"), {}, stage=stage, disclosure=disc,
-                                                     test_change=tc)
+        head = instructions.build_leader_instruction(lead.get("situation"), {"in_files": brief.get("in_files")},
+                                                     stage=stage, disclosure=disc, test_change=tc)
         return head.split(call, 1)[0] + call + recorded.split(call, 1)[1]
     except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
         raise ReplayError(f"the instruction cannot be written again: {type(e).__name__}: {e}") from None
@@ -1009,7 +1106,7 @@ class Runner:
 
     def __init__(self, environ, variant=replay_variants.NONE, max_total_usd=DEFAULT_MAX_TOTAL_USD,
                  claude_bin="claude", run_id=None, records=None, checkouts=None, plugin_root=None, out=None,
-                 from_run=None):
+                 from_run=None, override=None):
         self.environ = dict(environ)
         self.variant = variant
         self.transform = replay_variants.get(variant)
@@ -1037,10 +1134,20 @@ class Runner:
             want = replay_variants.CHAIN_FROM[variant]
             if not isinstance(rep, dict) or rep.get("variant") != want:
                 raise ReplayError(f"--from-run {from_run}: not a replay run of the variant {want}")
+        self.override = None                                # 1.4.0 P10: the `override` variant's file
+        if (override is None) != (variant not in replay_variants.NEEDS_OVERRIDE):
+            raise ReplayError(f"--override FILE goes with the variant {replay_variants.OVERRIDE} (and it needs one)")
+        if override is not None:
+            self.override = read_override_file(override)
 
     def say(self, text):
         if self.out is not None:
             self.out.write(text + "\n")
+
+    def override_record(self):
+        """1.4.0 P10: run.json `overrides` of an `override` run — the file and its sha256, the entries it applies."""
+        return {"file": self.override["path"], "sha256": self.override["sha256"],
+                "applied": [e["id"] for e in self.override["entries"]]}
 
     def _paths(self, item, wt, common, own, in_dir, run_tmp, checkout, state):
         home = os.path.realpath(self.environ.get("HOME") or os.path.expanduser("~"))
@@ -1154,6 +1261,7 @@ class Runner:
                                       f"{self.variant!r}")
         return {"format": 1, "run_id": self.run_id, "variant": self.variant, "max_total_usd": self.cap,
                 **({"from_run": self.from_run} if self.from_run else {}),
+                **({"overrides": self.override_record()} if self.override else {}),
                 "instruction": (INSTRUCTION_REBUILT if self.variant in replay_variants.REBUILT
                                 else INSTRUCTION_RECORDED),
                 "created_at": None, "records": self.records, "plugin_version": _plugin_version(self.plugin_root),
@@ -1195,6 +1303,7 @@ class Runner:
                 lock = lock_run(self.run_dir, f"replay run {self.run_id}")
                 report = {"format": 1, "run_id": self.run_id, "variant": self.variant, "max_total_usd": self.cap,
                           **({"from_run": self.from_run} if self.from_run else {}),
+                          **({"overrides": self.override_record()} if self.override else {}),
                           "instruction": (INSTRUCTION_REBUILT if self.variant in replay_variants.REBUILT
                                           else INSTRUCTION_RECORDED),
                           "created_at": _now(), "cli_version": version, "canary_key": key, "account": acct,
@@ -1306,7 +1415,8 @@ class Runner:
         work = json.loads(json.dumps(dict(brief, instruction=rb.instruction)))
         if self.variant in replay_variants.REBUILT:                 # 1.2.0 RV1: control and variant on today's text
             try:
-                work["instruction"] = rebuilt_instruction(item, brief, rb.instruction, in_dir, rb.config)
+                work["instruction"] = rebuilt_instruction(item, brief, rb.instruction, in_dir, rb.config, checkout,
+                                                          self.environ)
             except ReplayError as e:
                 return stop(f"skip: {SKIP_REBUILD}: {e}")
             rb.differences.append(REBUILT_DIFFERENCE)
@@ -1332,6 +1442,11 @@ class Runner:
         if self.variant in replay_variants.NEEDS_EVIDENCE:          # 1.3.0 E1: where evidence runs, at the base
             _write_json(os.path.join(sdir, replay_variants.EVIDENCE_FILE), evidence_of(checkout, brief, rb.config,
                                                                                       self.environ))
+        if self.variant in replay_variants.NEEDS_OVERRIDE:          # 1.4.0 P10: what the file does to this step
+            _write_json(os.path.join(sdir, replay_variants.OVERRIDE_FILE), override_of(self.override, brief))
+            row["overrides"] = {"recorded": ((brief.get("overrides") or {}).get("manifest_blob")
+                                             if isinstance(brief.get("overrides"), dict) else None),
+                                "file_sha256": self.override["sha256"]}
         if self.variant in replay_variants.NEEDS_METHOD_FACTS:      # 1.2.0 R8b: the repository's facts at the base
             _write_json(os.path.join(sdir, replay_variants.METHOD_FACTS_FILE),
                         method_facts_of(checkout, brief, self.environ))
@@ -1340,6 +1455,9 @@ class Runner:
         if self.variant in replay_variants.NEEDS_KNOWLEDGE:         # 1.3.0 K1-10: the store as of that session
             _write_json(os.path.join(sdir, replay_variants.KNOWLEDGE_FILE),
                         knowledge_of(item, checkout, brief, in_dir, self.environ))
+        if self.variant in replay_variants.NEEDS_HEALTH:            # 1.4.0 H1-12: the code health as of then
+            _write_json(os.path.join(sdir, replay_variants.HEALTH_FILE),
+                        health_of(item, checkout, brief, in_dir, self.environ))
         if self.variant in replay_variants.NEEDS_FINDINGS:          # 1.2.0 L8: the open findings of that gate
             got = open_findings_of(item, checkout, brief, _read_json(os.path.join(in_dir, leadermod._INPUT_FILE)),
                                    self.environ)
@@ -1353,7 +1471,8 @@ class Runner:
             raise ReplayError(f"variant {self.variant}: in_dir may not move")
         if self.variant in replay_variants.REWRITTEN:               # 1.2.0 L9: written again from the changed brief
             try:
-                work["instruction"] = rebuilt_instruction(item, work, rb.instruction, in_dir, rb.config)
+                work["instruction"] = rebuilt_instruction(item, work, rb.instruction, in_dir, rb.config, checkout,
+                                                          self.environ)
             except ReplayError as e:
                 return stop(f"skip: {SKIP_REBUILD}: {e}")
         if self.variant in replay_variants.NEEDS_ROLE_FILE:          # 1.2.0 W0: the role body's edition
@@ -1702,6 +1821,48 @@ def knowledge_of(item, checkout, brief, in_dir, environ=None):
     situation = (_read_json(os.path.join(in_dir, leadermod._INPUT_FILE)) or {}).get("situation")
     return knowingest.replay_result(pathsmod.engine_home(environ or os.environ), item["repo"], issue, brief, read_doc,
                                     situation)
+
+
+def health_of(item, checkout, brief, in_dir, environ=None):
+    """1.4.0 H1-12 (variant health): {"plan", "done"} — what driver._health_plan / _health_done would have given
+    the recorded plan / done gate, measured again in the checkout (read only) as of that time: the record's base_sha
+    (healthscan.measure_commit: its own window, no review signal), for a done gate also its start head and the
+    paths changed between them; the trend from this engine home's snapshots of commits no later than the base, the
+    base itself the newest. The paths the Issue names: in/issue.md and docs/specs/<N>/analysis.md at the start head.
+    A failure gives None for that gate (the variant skips it, as the engine gives nothing)."""
+    out = {"plan": None, "done": None}
+    situation = (_read_json(os.path.join(in_dir, leadermod._INPUT_FILE)) or {}).get("situation")
+    base, head = brief.get("base_sha") or "", brief.get("start_head") or ""
+    try:
+        rule = healthmod.load_rule()
+        day = gitops.read_only(checkout, ["show", "-s", "--format=%cs", base]).decode("utf-8").strip()
+        when = datetime.datetime.strptime(day, "%Y-%m-%d").replace(hour=23, minute=59, second=59,
+                                                                   tzinfo=datetime.timezone.utc)
+        snap = healthscan.measure_commit(checkout, item["repo"], base, environ, rule, now=when)
+        if situation == codes.StopReason.PLAN_GATE.value:
+            rows = [r for r in healthscan.index_rows(pathsmod.engine_home(environ or os.environ), item["repo"])
+                    if r["date"] <= snap["date"] and r["sha"] != snap["sha"]] + [healthmod.index_row(snap)]
+            text = []
+            try:
+                with open(os.path.join(in_dir, codes.InFile.ISSUE.value), encoding="utf-8", errors="replace") as f:
+                    text.append(f.read())
+            except OSError:
+                pass
+            if head:
+                try:
+                    text.append(gitops.read_only(checkout, ["show", f"{head}:docs/specs/{item['issue']}/analysis.md"])
+                                .decode("utf-8", errors="replace"))
+                except gitops.GitError:
+                    pass
+            out["plan"] = healthmod.plan_facts(snap, healthmod.trend(rows, rule),
+                                               knowingest.paths_in_text("\n".join(text)), rule)
+        elif situation == codes.StopReason.DONE_GATE.value and head:
+            now = healthscan.measure_commit(checkout, item["repo"], head, environ, rule, now=when)
+            out["done"] = healthmod.done_facts(snap, now, healthscan.changed_paths(checkout, base, head, environ),
+                                               rule)
+    except (healthscan.HealthScanError, healthmod.HealthError, gitops.GitError, ValueError, OSError):
+        pass
+    return out
 
 
 def open_findings_of(item, checkout, brief, leader_input, environ=None):
@@ -2478,7 +2639,8 @@ def run_cli(args, environ, out, plugin_root):
         raise ReplayError("--resume needs the --run-id of the run to continue")
     runner = Runner(environ, variant=args.variant, max_total_usd=args.max_total_usd, claude_bin=args.claude,
                     run_id=args.run_id, records=records, checkouts=checkouts, plugin_root=plugin_root, out=out,
-                    from_run=os.path.abspath(args.from_run) if args.from_run else None)
+                    from_run=os.path.abspath(args.from_run) if args.from_run else None,
+                    override=os.path.abspath(args.override) if args.override else None)
     todo = runner.remaining(items)[1] if args.resume else list(enumerate(items, 1))
     usd = round(sum(_expected(it) for _, it in todo), 4)
     out.write(f"replay {runner.run_id}: {len(todo)} session(s)"
@@ -2505,6 +2667,8 @@ def run_cli(args, environ, out, plugin_root):
             again += ["--variant", args.variant]
         if args.from_run:
             again += ["--from-run", args.from_run]
+        if args.override:
+            again += ["--override", args.override]
         if stop["reason"] == STATUS_INTERRUPTED:          # 1.2.0 RR1
             out.write(f"interrupted (signal {stop['signal']}) — {left} session(s) not run, spent "
                       f"${rep['spent_usd']:.2f}\ncontinue (only those run): {' '.join(again)}\n")
@@ -2550,6 +2714,9 @@ def add_parsers(sub, repo_type, parser_class):
                                                                        replay_variants.REBUILT_CONTROL)))
     x.add_argument("--from-run", metavar="RUN", default=None,
                    help="1.2.0 L5: a chained variant's (stage-select-plan) analyze replay run, <engine home>/replay/<run-id>")
+    x.add_argument("--override", metavar="FILE", default=None,
+                   help="1.4.0 P10: with --variant override — a contract overrides file (its texts beside it) the "
+                        "replayed role sessions get instead of the ones they had")
     x.add_argument("--max-total-usd", type=float, default=DEFAULT_MAX_TOTAL_USD)
     x.add_argument("--yes", action="store_true", help="really run (paid sessions)")
     x.add_argument("--claude", default="claude", help=argparse.SUPPRESS)

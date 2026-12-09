@@ -1,0 +1,15 @@
+{
+ "format": 1,
+ "about": "1.4.0 G1 (design/guild/24-redesign/v140/g1-goal-watch-design.md §2.5, §5; coordinator decisions G-5, G-6, G-9 and H-6 of 12-09): the proposal issues `engine.py evolve issues` makes — one row per proposal kind (G1's `goal`; 1.4.0 merge 2: H1's `health` — label guild:health, the refactor / safety-net issues of `engine.py health propose` (evolveissues.make_drafts) and of an evolve run's refactor `issue` proposals, one a run or cycle (H1's own caps — 2 open, 4 in 30 days, the share, the cooling — are data/health/rule.json's), switch health-propose; 1.4.0 merge 2 H1-10 decision H-12: `method` — an evolve run's p1-unsupported `method` proposals (a drop or a loosening P1's overrides do not carry), one a run, label guild:proposal: a person decides, no engine run starts it, switch evolve-method). A row: `label` (the issue's label — while it is on, no engine run starts the issue; a person adopts it by taking the label off), `proposal_kind` (the evolve-proposal kind it reads), the caps — `run_max` new ones per evolve run, `per_goal_open_max` open ones naming the same goal id (null: no such cap), `type_labels` (work kind → the `type:*` label, put on only when the repository has it) and `switch` (1.4.0 G1 GP7: the repository's features switch the row needs, read on its default branch — off, no issue is made). `total_open_max`: every row's open issues together — the one open cap (H-6: G1 + H1 at most 4 per repository; 1.4.0 merge 1, coordinator decision of 12-09: G-6's 5 open of a row is gone, the total of 4 was below it). `closed_days`: a fingerprint closed within this many days is not proposed again; `declined_new_evidence`: a fingerprint a person closed as not planned comes back only with this many evidence ids it did not have. The engine never closes a proposal (G-5).",
+ "kinds": {
+  "goal": {"label": "guild:proposal", "proposal_kind": "issue", "run_max": 3, "per_goal_open_max": 1,
+           "switch": "goal-proposals", "type_labels": {"feature": "type:feature", "bug": "type:bug", "docs": "type:docs"}},
+  "health": {"label": "guild:health", "proposal_kind": "issue", "run_max": 1, "per_goal_open_max": null,
+             "switch": "health-propose", "type_labels": {"refactor": "type:refactor"}},
+  "method": {"label": "guild:proposal", "proposal_kind": "method", "run_max": 1, "per_goal_open_max": null,
+             "switch": "evolve-method", "type_labels": {}}
+ },
+ "total_open_max": 4,
+ "closed_days": 180,
+ "declined_new_evidence": 2
+}

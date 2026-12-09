@@ -1,0 +1,10 @@
+{
+ "id": "docs-review-design-drop",
+ "kind": "method",
+ "summary": "docs 템플릿의 review-design 을 빼자는 제안 — 지적→변경 0, 비용 몫 9% (사람 판단)",
+ "evidence": [
+  "method:docs:review-design:drop-candidate"
+ ],
+ "unsupported": {"reason": "p1-unsupported", "change": "drop-step", "target": "docs / review-design"},
+ "prediction": {"text": "docs 이슈 비용 9% 절약, 놓침 0 (stagesim)", "saved_cost_share": 0.09, "escapes_fewer": null}
+}

@@ -5,7 +5,7 @@
 Parse `$1` onward:
 - No arguments → **show current config**.
 - `--language=<code>` → set `language` (`en`/`ko`/`ja`).
-- `--evolve-nudge=<on|off>` → set `automation.evolve_nudge` (default `on`). This dial gates the **review-stage evolve nudge** (`review.md` Step 5 — the advisory "신호가 충분히 쌓였습니다, `/gld evolve` 적기" reminder). `off` silences it entirely; the review nudge reads this flag before evaluating its 충분/cooldown gate. (evolve itself is always run manually — there is no *automatic* evolve trigger; this switch only controls the reminder.)
+- `--evolve-nudge=<on|off>` → set `automation.evolve_nudge` (default `on`). This dial gates the **review-stage evolve nudge** (`review.md` Step 5 — the advisory "신호가 충분히 쌓였습니다, `/gld evolve` 적기" reminder). `off` silences it entirely; the review nudge reads this flag before evaluating its 충분/cooldown gate. (evolve itself is run by a person — its one automatic start is a flow checkpoint's with `features.flow-evolve` on (1.4.0 F1-11, `commands/engine/flow.md`), which this dial does not touch; this switch only controls the reminder.)
 - `--gates=<on|off>` → **refused in guild-plugin**: the commit gate is always on.
   - It reads `.claude/guild/config.json` (the engine settings, which have no `gates` key).
   - `harness.json` holds no `gates` and no `visual`: a switch written there would be read by nobody. Write nothing; say exactly that.

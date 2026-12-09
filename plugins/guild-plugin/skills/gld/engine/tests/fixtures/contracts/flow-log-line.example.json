@@ -1,0 +1,17 @@
+{
+ "format": 1,
+ "ts": "2026-12-09T03:10:00Z",
+ "tracker": 800,
+ "run": 1,
+ "event": "member-end",
+ "issue": 101,
+ "outcome": "done",
+ "data": {
+  "rc": 0,
+  "cost_usd": 1.5,
+  "pr": 1001,
+  "stop_reason": null,
+  "stop_detail": null,
+  "log_code": null
+ }
+}

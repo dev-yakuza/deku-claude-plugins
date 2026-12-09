@@ -36,11 +36,11 @@ claude /plugin install deku-claude-plugins@guild-plugin
 
 **開発**（背骨：analyze → design → execute → test → qa — `execute` は PR を開く前に開発者の diff に対して読み取り専用の**外部監査者**を常時実行します。`BLOCKER` はループバックされ、修正は `test`/`qa` で再検証されます。`review` は同じ監査者をフローの**外**で再実行し、内側の監査者が実際に機能しているかを測る独立した計測器として働きます）— `plan <doc|epic-issue> [--create]`（エピック/設計文書を依存順の Issue バックログに分解）· `dev <issue>`（フル、execute バリアント自動選択）· `review <issue|PR>`（ガイド付きペアレビュー + 敵対的プリスキャン、Issue 番号だけでなく PR 番号も直接指定可）· `resume` · `status`
 
-**診断・成長** — `audit`（読み取り専用、evolve/refactor へルーティング）· `evolve [--dry-run]`（スキャン → 敵対的パネル → 専用ワークツリーでバックアップ/ロールバック/provenance/台帳付きで適用 → リポジトリのフックを通した PR 1 つ — マージが承認；`--dry-run` は提案のみ）· `contribute`（フロー改善をアップストリーム）
+**診断・成長** — `audit`（読み取り専用、evolve/refactor へルーティング）· `evolve [--dry-run]`（スキャン → 敵対的パネル → 専用ワークツリーでバックアップ/ロールバック/provenance/台帳付きで適用 → リポジトリのフックを通した PR 1 つ — マージが承認；`--dry-run` は提案のみ。開始は人が行う — 例外は `features.flow-evolve` をオンにしたリポジトリのフローのチェックポイントだけ：フローが実行し、同じく PR で終わる）· `contribute`（フロー改善をアップストリーム）
 
-**オンデマンド・観察** — `rollback <target>`（非破壊アンドゥ）· `ask <question>`（standards+⑥ に基づく引用付き Q&A）· `monitoring [--html]`（状態スナップショット） · `dashboard [once]`（エンジンのページをブラウザで: ボード・実行中のエンジン・レビュー受信箱 — 読み取り専用）
+**オンデマンド・観察** — `rollback <target>`（非破壊アンドゥ）· `ask <question>`（standards+⑥ に基づく引用付き Q&A）· `monitoring [--html]`（状態スナップショット） · `dashboard [once]`（エンジンのページをブラウザで: ボード・実行中のエンジン・レビュー受信箱 — 読み取り専用） · `watch [once|report]`（1.4.0: エンジンの記録で繰り返す問題をモデルなしで見つける — Guild 自体を改善するセッション向け）
 
-**イテレーション** — `sprint plan`（目標を 1 つ決めて容量まで埋める — 目標の Issue を先に、残りの枠は目標外の着手可能な Issue で。人がいれば答え 1 つで解ける決定質問を出し、待っている Issue を着手可能にする（`--no-ask` で無効）。過去のスプリント実績で容量を減らさない — 今回のスプリントに入れる Issue の選別 + 依存順序 + 追跡 Issue 作成 — スプリントが触るコードのリファクタリング枠を根拠付きで 1 つ予約し — そのコードのテストが不足していれば特性化テスト（VRT が動くならビジュアルケースも）を先に、変更前のコードで green にして敷き、リファクタリング候補がなければテスト不足のホットスポットに安全網だけを敷く枠として使い — 該当がなければ理由を記録して空ける。lint ルールは `evolve` が担う）· `sprint run`（依存順に無人開発 → **PR スタック**、Issue ごとの git worktree 隔離、レート制限は自動待機・再開 — その間に人間がレビュー・マージ）· `sprint daily`（何をどの順にマージするか · 人間待ち · 失敗）· `sprint sync`（squash 専用リポジトリで下段 PR をマージした後：その上に積まれた PR へデフォルトブランチをマージ・検証・push し ready にする — レビューで変わった依存は人間が追従する）· `sprint board`（スプリントを GitHub Projects のカンバンに映す — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — 設定は最初の一度だけ、以降は `plan`・`run` が自動更新）· `sprint retro`（指標 → キャパシティ較正 → evolve → スプリントのクローズ）
+**イテレーション** — `sprint plan`（目標を 1 つ決めて容量まで埋める — 目標の Issue を先に、残りの枠は目標外の着手可能な Issue で。人がいれば答え 1 つで解ける決定質問を出し、待っている Issue を着手可能にする（`--no-ask` で無効）。過去のスプリント実績で容量を減らさない — 今回のスプリントに入れる Issue の選別 + 依存順序 + 追跡 Issue 作成 — スプリントが触るコードのリファクタリング枠を根拠付きで 1 つ予約し — そのコードのテストが不足していれば特性化テスト（VRT が動くならビジュアルケースも）を先に、変更前のコードで green にして敷き、リファクタリング候補がなければテスト不足のホットスポットに安全網だけを敷く枠として使い — 該当がなければ理由を記録して空ける。lint ルールは `evolve` が担う）· `sprint run`（依存順に無人開発 → **PR スタック**、Issue ごとの git worktree 隔離、レート制限は自動待機・再開 — その間に人間がレビュー・マージ）· `sprint daily`（何をどの順にマージするか · 人間待ち · 失敗）· `sprint sync`（squash 専用リポジトリで下段 PR をマージした後：その上に積まれた PR へデフォルトブランチをマージ・検証・push し ready にする — レビューで変わった依存は人間が追従する）· `sprint board`（スプリントを GitHub Projects のカンバンに映す — `Issues → Backlog → Ready → In progress → Blocked → In review → Done` — 設定は最初の一度だけ、以降は `plan`・`run` が自動更新）· `sprint retro`（指標 → キャパシティ較正 → evolve → スプリントのクローズ）。**フローモード（1.4.0、`features.flow`）** — `flow run` はスプリントなしで Ready の Issue（`guild:ready`）を一度に一つずつ無人で続けて処理する：マージ待ちのエンジン PR が 3 つ・人の回答待ちが 3 つたまると待ち、実行の予算を超えて使わず、完了 5 件ごとにチェックポイントを残す（`flow retro` が振り返り、時期が来れば `evolve` に渡す）· `flow status` · `flow queue` · `flow answer` · `flow stop`
 
 **Guild 0.98.7 が計画したスプリントの継続。** エンジンはその追跡 Issue を読みます（メンバー表・plan ハッシュの形式は同じ）が、0.98.7 の作業は引き継ぎません。メンバーの完了はこのマシンのエンジン記録か「完了」でクローズされた Issue だけで判定し、0.98.7 のラベル・ブランチ・PR は読みません。`sprint run` の**前に** 0.98.7 のメンバー PR をレビューしてマージかクローズしてください。開いた PR がすでにクローズするメンバーはエンジンが拒否し（`open-closing-pr`）、二度目の開発はしません。スタックのマージで開いたまま残った Issue は手でクローズし、再開発するメンバーは `guild:done` を外し、0.98.7 の監督プロセスが動いていないことを確認し、時間枠は `--window` で指定してください — `sprint run` がこのチェックリストを表示します。エンジンがそのトラッカーを実行した後は、`sprint daily`・`sprint retro` は 0.98.7 の `.sprint-logs/<tracker>/failures.jsonl` を読みません（エンジン以前の記録）。
 
@@ -146,6 +146,7 @@ CLAUDE.md                      # 助言: リポジトリマップ + 検証コマ
   overlay/                     # フローポリシーの上書き面（既定では空。/gld contribute がここの diff を上流に送る）
   evolution-log.md             # 進化台帳 — evolve が直近の実行をここに置く
   evolution-log.archive.md     # 古い実行 — evolve が移す（ledger.py で読み、丸ごとは読まない）
+  contracts/                   # 1.4.0, features.repo-contracts: overrides.json + text/ — エンジンのステップ契約にこのリポジトリが加えたもの（evolve PR のみ。/gld update は書かない）
 docs/standards/                # charter, architecture, conventions, quality-bar, verification（init が起草。status: draft|confirmed）
 docs/adr/ , docs/specs/
 ```
@@ -192,8 +193,29 @@ docs/adr/ , docs/specs/
 | `local-llm` | `off` | — | 1.3.0 — このマシンのローカルモデル（Ollama、ループバックのみ。マシン側も `engine.py llm setup` で有効にする）が、このリポジトリの記録のテキストをダッシュボード向けに要約・分類する — Issue の経緯、赤い実行の失敗の種類。判定・GitHub への書き込み・ロールの指示文には使わない（`commands/engine/llm.md`） |
 | `knowledge` | `off` | — | 1.3.0 — 作成ステップとリーダーの plan ゲートが `in/knowledge.md` を受け取る: 以前の Issue の決定・発見とキュレーション知識を、エンジンがトークン予算内で照合して渡す（`engine.py knowledge`。収集はスイッチなしでローカルに） |
 | `human-evidence` | `off` | `evidence-facts` | 1.3.0 — `outside_checks[].collects` 内の再現を人がエンジンの証拠ヘルパーでサンドボックスの外で走らせる（ターミナルで `engine.py evidence run`：修正前は赤、修正後は緑）、判定はエンジンがログで行う。既定オフ: 実際の Issue ではまだ走らせていない |
+| `repo-contracts` | `off` | — | 1.4.0 — エンジンが Issue の base でリポジトリの `.claude/guild/contracts/overrides.json` を適用: プラグインの許可リスト内の追加・強化のみ（タスク文の追記、check・読み取りの追加、常に残すステップ、上限の引き下げ、方法の追加）、evolve PR でのみ入る。不正なファイルなら開始を拒否（`engine.py contracts check`） |
+| `goal-proposals` | `off` | — | 1.4.0 — `/gld evolve` がリポジトリの目標（`.claude/guild/goals.md`、なければ charter。`engine.py goals show`）を読み、目標に欠けている仕事を `guild:proposal` Issue として提案（`engine.py evolve issues`、1 回 3 件・エンジンの提案 Issue はオープン合計 4 件まで）。人がラベルを外すと採用 — エンジンはその Issue を開始も close もしない。`/gld evolve --goals-only` はこの段階だけ |
+| `watch-issues` | `off` | — | 1.4.0 — watch が見つけたこのリポジトリの繰り返す環境の問題（デフォルトブランチの赤・不安定なテスト・ツール）を `engine.py watch file-issue` が `guild:watch` Issue 1 件として開く — オープンのものがあれば回数コメント 1 件。オープン 3 件・週 2 件まで、close 後 30 日以内は作り直さない |
+| `flow` | `off` | — | 1.4.0 — `/gld flow`：Ready の Issue（`guild:ready`）を一度に一つずつ無人で続けて処理する — 開いているエンジンの PR や人の回答待ちが上限に達すると待ち、実行の予算を超えて使わない（`engine.py flow run`）。オンでも開始は人が行う |
+| `flow-evolve` | `off` | `flow` | 1.4.0 — フローのチェックポイントで evolve の時期が来ると（`--retro` の会話が担わなければ）、エンジンが `/gld evolve` をヘッドレスセッションで自ら実行し PR まで開く（`GLD_UNATTENDED=1`、権限の迂回なし、独自の上限 $20 を実行の予算に計上）— マージは人が行う。オフではチェックポイントは「evolve の時期」を表示するだけ |
+| `health-facts` | `off` | — | 1.4.0 — コード健全性の事実（停止・質問なし）: plan-gate リーダーにリポジトリの推移と Issue が指すパスのホットスポット（`plan_gate.health`）、設計作成ロールに `in/health.md`、done-gate リーダーに変更前後（`done_gate.health`）、作業ログに「코드 건강」の折りたたみ。スナップショットのない基準コミットは一度測る（`engine.py health scan`、数秒）。二つのリポジトリで試すまで既定オフ |
+| `health-propose` | `off` | `health-facts` | 1.4.0 — コード健全性のホットスポットからリファクタ・安全網 Issue を上限内で提案（オープン 2・サイクルごと 1・30 日 4・開始した Issue の 20%・同じフォルダの冷却 60/90 日）: `engine.py health propose` が決定的な Issue 草案を作り（モデルセッションなし）、`engine.py evolve issues` の提案 Issue の仕組みで `guild:health` Issue を開く（台帳・重複・却下、goal-proposals と合わせてエンジンの提案 Issue はオープン 4 件まで）。スプリントの refactor slot は git を直接読む代わりに `health candidates` から草案。マージされずに閉じた割合を見るまで既定オフ |
+| `evolve-method` | `off` | `repo-contracts` | 1.4.0 — `/gld evolve` が方法論の統計（`engine.py metrics methods`）・コード健全性の推移・却下された健全性 Issue をシグナルとして読み、`method` の変更を提案: このリポジトリのより厳しいステップ契約を契約上書き 1 項目として（PR — マージは人）、削除・緩和は人に問う提案としてのみ（上書きは緩和を持たない）。二つのリポジトリで同じく出た統計はエンジンのもの — このリポジトリの提案ではない |
 
 **オフにするには。** 1.2.0 は表で `code-comments` より上の `on` の 8 つを、1.3.0 は `code-comments`・`test-files-not-irreversible`・`evidence-facts` も既定でオンにする。設定に書かないスイッチは既定に従う。`.claude/guild/config.json` に `false` を書いて PR でコミットする: `"features": {"delta-review": false}`。エンジンは既定ブランチのファイルを読むので、マージ後の次の実行から効く。
+
+### リポジトリごとの契約上書き（1.4.0、`repo-contracts`）
+
+リポジトリがエンジンのステップの動かし方を変えるのは **差分一枚** だけ — `.claude/guild/contracts/overrides.json` と
+それが指すテキスト: あるステップのタスク文に足す一文、ステップに加える check・読む文書、ステージ選択が常に残すステップ、
+引き下げる上限、リポジトリ独自の方法。プラグインの許可リスト内での追加・強化のみで、削除・置換・引き上げはない（緩める
+のはプラグインの既定値、人の判断）。ファイルは人がマージする `/gld evolve` の PR（提案の種類 `override`）でのみ入り、
+スイッチが on ならエンジンが Issue ごとに base で読み、不正なファイルなら開始を拒否し、Issue・セッションが何で動いたかを
+残す（state、brief、digest `ov`、作業ログ、`feed issue`）。`engine.py contracts check` がファイルの状態 — `current`、
+プラグイン更新後の `stale`（適用は続く）、`redundant`、`unknown-target`、`invalid` — とプラグインからずれた手順・
+ロールプロファイルのコピーを示し、`/gld update` がそれを報告し、`engine.py contracts report` が項目ごとの到達範囲を示す。
+リプレイ（`--variant override --override FILE`）と評価セット（`--override FILE`）で提案前に試せる。詳細:
+`skills/gld/commands/engine/contracts.md`。
 
 ### Feed v1（ツール向け）とダッシュボード
 
@@ -236,6 +258,38 @@ docs/adr/ , docs/specs/
   重い作業のロックは一度だけ試して最大 90 秒・6 回まで保持し、終わればモデルを下ろす。`engine.py llm worker` が続けて処理する
   （ダッシュボードの watcher が起動）。答えは `~/.gld/llm/`（0600）にだけ置き、記録には書かない。
 - `engine.py llm status | setup | run | worker | eval | eval-set` — `skills/gld/commands/engine/llm.md`。
+
+### watch — エンジン自身の繰り返す問題（1.4.0）
+
+`/gld watch` は Guild 自体を改善するセッション向けです。`engine.py watch scan` はエンジンがすでに持つ記録 — インシデント、
+Issue ごとの停止・試行・コスト、人の再実行、エンジン提案箱 — を**モデルなしで**読み、同じ場所の同じ問題を 1 つの発見に
+まとめ（`w:<sha12>`、`~/.gld/watch/findings.jsonl`）、その場所の最後の修正の後に 2 回起きると上げます。`watch wait` は
+バックグラウンドで動き、新しい発見が上がったときだけ終わるので、待つ間セッションは何も使いません。`watch next` は発見の
+種類ごとに許された次の行動を計算します — L0 調整役のシャドー判定（`watch mark`、`watch report`: 精度・再現率）、L1
+提案書、L2 エンジン開発リポジトリでの実験草案 — 段階は成功率でのみ上がり、evolve を始めたりエンジンを変えたりしません。
+リポジトリの環境の問題（デフォルトブランチの赤、不安定なテスト）はそのリポジトリのもの: `features.watch-issues` を
+オンにすると `watch file-issue` がそこに `guild:watch` Issue を 1 件開きます。呼び出し: `skills/gld/commands/engine/watch.md`。
+
+### コード健全性と方法論の統計 (1.4.0)
+
+エンジンがリポジトリの**コード健全性**を自分で測る — 外部ツール・モデルセッションなし — そしてリポジトリではなく
+エンジンホームに置く（`skills/gld/commands/engine/health.md`）:
+
+- `engine.py health scan --repo O/N --git DIR` — 既定ラインのコミットを一度測る（数秒）: 製品ファイルごとに長い関数・
+  ネスト・重複行、90 日の変更・fix 頻度、テストとのつながり、import グラフと循環、ホットスポットのスコア。
+  `health show` · `health trend`（最新と 30〜90 日前の中央値の比較）は残したものを読む。
+- `engine.py health candidates --repo O/N --github` — リファクタ・安全網 Issue の候補をスコア順に、今の上限で許される
+  数と共に（オープン 2・サイクルごと 1・30 日 4・直近に開始した 10 件中 2・同じフォルダの冷却 60/90 日）。読み取りのみ。
+- `engine.py metrics methods` — エンジン記録からテンプレート × ステップごとの再試行率・差し戻し・コスト比・指摘→変更・
+  漏れと、削除・追加の候補。二つのリポジトリで同じ印が出ればリポジトリではなくエンジンの問題とみなす。
+- スイッチ二つ、どちらもオフ: `health-facts` はリーダー（計画・完了ゲート）と設計作成ロールに事実を渡す — 停止・質問
+  なし。`health-propose` は健全性 Issue の草案を作り、スプリントの refactor slot が候補から草案を書けるようにする
+  （Issue は `evolve issues` の仕組みで開く、`--dry-run` は報告のみ）。健全性 PR のマージは常に人が行い、マージせずに閉じた健全性 Issue の
+  フォルダは 90 日冷却される。
+- **運用:** マージがいくつか溜まったら（スプリントの retro、フローの N 件ごと）`health scan`、その場で `health trend`、
+  `/gld evolve` の前に `metrics methods` を見る。`health-facts` は一つのリポジトリで 5 Issue 試してから次へ。記録された
+  計画・完了ゲートを事実入りで再実行: `engine.py replay run --variant health`（有料、そのセッション時点の事実のみ —
+  それ以降のものはない）。
 
 ## ライセンス
 

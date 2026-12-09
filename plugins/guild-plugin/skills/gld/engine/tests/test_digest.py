@@ -300,5 +300,18 @@ class Cli(unittest.TestCase):
         self.assertFalse(os.path.exists(pathsmod.digest_file(self.home, APP)))      # reading writes nothing
 
 
+class Overrides(unittest.TestCase):
+    """1.4.0 P9: the line's `ov` — the first 12 of the contract overrides' manifest blob; none without one."""
+
+    def test_ov(self):
+        rec = {"switch": True, "commit": "c" * 40, "manifest_blob": "ab12cd34ef56" + "0" * 28, "applied": ["ov-1", "ov-2"],
+               "skipped": [{"id": "ov-3", "reason": "unknown-target"}], "plugin_version": "1.4.0", "stale": ["ov-2"]}
+        self.assertEqual(digest._overrides({"overrides": rec}), {"ov": "ab12cd34ef56"})
+        self.assertEqual(digest._overrides({"overrides": dict(rec, manifest_blob=None)}), {})
+        self.assertEqual(digest._overrides({}), {})
+        props = schema.load_schema("digest-line")["$defs"]
+        self.assertTrue(any("ov" in (d.get("properties") or {}) for d in props.values()))
+
+
 if __name__ == "__main__":
     unittest.main()

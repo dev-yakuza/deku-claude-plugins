@@ -122,7 +122,8 @@
             "cited": {"$ref": "#/$defs/count"}, "missed": {"$ref": "#/$defs/count"}
           }
         },
-        "human_runs": {"$ref": "#/$defs/count", "description": "1.3.0 E2: the person's evidence runs the engine judged (resume --evidence) — run requests, not human answers. Absent = none."}
+        "human_runs": {"$ref": "#/$defs/count", "description": "1.3.0 E2: the person's evidence runs the engine judged (resume --evidence) — run requests, not human answers. Absent = none."},
+        "ov": {"type": "string", "pattern": "^[0-9a-f]{12}$", "description": "1.4.0 P9: the first 12 hex of the repository contract overrides' manifest blob the Issue ran with (features.repo-contracts on and an overrides file — state.overrides.manifest_blob). Absent = none."}
       }
     },
     "triage": {

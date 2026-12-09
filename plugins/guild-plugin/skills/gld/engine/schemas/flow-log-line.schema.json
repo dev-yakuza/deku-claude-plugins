@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/flow-log-line",
+  "title": "One line of the flow's log.jsonl (1.4.0 F1)",
+  "description": "Append only, engine-local, records/<owner>/<repo>/flow/log.jsonl. Codes and numbers; `note` is for humans and never branched on. The member events are MemberRunner's (the sprint log's shape). `data`: flow-start {limits, window, unattended, take_over, plugin_version}; base-check {sha, ok, red, flaky}; queue {items, skipped, counts, reads}; member-start {base, draft, resumed, rerun, action, rank}; member-end / member-blocked {rc, cost_usd, pr, stop_reason, stop_detail, log_code}; wait {for: window|quota|base|merge|human|idle|issue-lock, until, pid}; backpressure {open, max}; checkpoint {segment, done, closed, evolve_due, evolve_signals, health? — 1.4.0 merge 2, features.health-facts: {scan, action, allowed, blocked_by, made, error, backpressure}}; answer {answer}; evolve {segment, rc, cost_usd, counted_usd} (F1-11, features.flow-evolve); flow-end {counts, spent_usd}.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "ts",
+    "tracker",
+    "run",
+    "event"
+  ],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "ts": {
+      "$ref": "#/$defs/ts"
+    },
+    "tracker": {
+      "$ref": "#/$defs/issue"
+    },
+    "run": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "event": {
+      "enum": [
+        "flow-start",
+        "base-check",
+        "queue",
+        "member-start",
+        "member-end",
+        "member-blocked",
+        "wait",
+        "backpressure",
+        "checkpoint",
+        "answer",
+        "evolve",
+        "halt",
+        "flow-end",
+        "warning"
+      ]
+    },
+    "issue": {
+      "$ref": "#/$defs/issue"
+    },
+    "outcome": {
+      "enum": [
+        "done",
+        "closed",
+        "stopped",
+        "blocked",
+        "skipped-locked",
+        "refused",
+        "failed"
+      ]
+    },
+    "block": {
+      "enum": [
+        "dep-stopped",
+        "dep-failed",
+        "upstream",
+        "dep-not-done",
+        "dep-pr-closed",
+        "dep-pr-ambiguous",
+        "dep-not-planned",
+        "dep-unmerged",
+        "base-unresolved",
+        "quota",
+        "repo-busy",
+        "remote-branch-exists",
+        "unsupported-epic",
+        "attended-run"
+      ]
+    },
+    "cause": {
+      "$ref": "#/$defs/issue"
+    },
+    "halt": {
+      "enum": [
+        "signal",
+        "engine-error",
+        "quota",
+        "base-red",
+        "backpressure",
+        "human-queue",
+        "budget",
+        "failure-streak",
+        "boundary",
+        "other-host",
+        "marker-unwritable"
+      ]
+    },
+    "finish": {
+      "enum": [
+        "max-issues",
+        "drained"
+      ]
+    },
+    "state": {
+      "enum": [
+        "starting",
+        "checking-base",
+        "running",
+        "waiting-for-window",
+        "waiting-for-quota",
+        "waiting-for-base",
+        "waiting-for-merge",
+        "waiting-for-human",
+        "idle",
+        "finished",
+        "halted"
+      ]
+    },
+    "note": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ts": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    }
+  }
+}

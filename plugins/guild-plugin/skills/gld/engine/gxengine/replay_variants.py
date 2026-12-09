@@ -203,6 +203,7 @@ the e2e line and E2E_DIRECT — needs a `commands.e2e.collects` no recorded repo
 """
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -681,7 +682,13 @@ DELTA_FILES = (codes.InFile.REVIEW_INTERDIFF.value, codes.InFile.PREVIOUS_RESULT
 DELTA_FILE = "delta.json"
 """1.2.0 L9: beside the replayed session's in/ — replay.delta_of's {"delta", "files"} or {"skip"}."""
 NEEDS_DELTA = frozenset({DELTA_REVIEW})
-REWRITTEN = frozenset({DELTA_REVIEW})
+OVERRIDE = "override"                               # 1.4.0 P10: replay run --override FILE
+OVERRIDE_FILE = "override.json"
+NEEDS_OVERRIDE = frozenset({OVERRIDE})
+REPLAY_TEXTS = "replay_texts"
+"""1.4.0 P10: brief.overrides' key of a replayed session's appended texts ({id: text} — the variant's file, not a
+commit of the repository: replay.recorded_contract takes them as they are)."""
+REWRITTEN = frozenset({DELTA_REVIEW, OVERRIDE})
 """1.2.0 L9: the variants whose instruction replay.Runner writes again after the transform, from the brief the
 transform changed (replay.rebuilt_instruction) — the engine writes the switch's part from brief fields."""
 
@@ -737,7 +744,9 @@ REBUILT = frozenset({REBUILT_CONTROL, ROLE_TEXT_V2, STAGE_SELECT, DISCLOSURE_ON,
                      ALLOW_TEST_CHANGE_PLAN, ALLOW_TEST_CHANGE_TEXT, OPEN_FINDINGS, ALLOW_FOREIGN_FILE, RISK_TO_LEADER,
                      ALLOW_CONFIG_CHANGE, WORK_NOTES, METHODS, instructions.CODE_MODE,
                      LEADER_LIMITS, DELTA_REVIEW, STAGE_SELECT_PLAN, CODE_COMMENTS, "evidence-facts",   # 1.3.0 E1 (EVIDENCE_FACTS, below)
-                     KNOWLEDGE})                                                                     # 1.3.0 K1-10
+                     KNOWLEDGE,                                                                      # 1.3.0 K1-10
+                     OVERRIDE,                                                                       # 1.4.0 P10
+                     "health"})                                                                      # 1.4.0 H1-12 (HEALTH)
 """1.2.0 RV1: the variants whose session gets the instruction this engine writes again from the record's inputs
 (replay.rebuilt_instruction) before the transform; their control is REBUILT_CONTROL. Every variant that edits the
 instruction text: each finds today's text in it (role-text-v2 / stage-select the whole frame and task, explain_on the
@@ -1193,6 +1202,87 @@ def evidence_facts(brief, in_dir):
 
 
 NAMED[EVIDENCE_FACTS] = evidence_facts
+
+
+def override(brief, in_dir):
+    """1.4.0 P10: a recorded role session as the engine writes it with the repository contract overrides of
+    `replay run --override FILE` instead of the ones it had — replay.Runner wrote what the file does to the session's
+    step beside in/ (OVERRIDE_FILE: its checks and inputs after the file's `step:` adds, its `task:` appends and the
+    ids); the instruction is written again from the changed brief (REWRITTEN). Not applicable (VariantError): a leader
+    session, or a session the file touches no more than its record had none (control and variant alike)."""
+    if brief.get("kind") != codes.StepKind.ROLE.value:
+        raise VariantError(f"{OVERRIDE}: a role session only (a leader's call part is recorded)")
+    try:
+        with open(os.path.join(os.path.dirname(in_dir), OVERRIDE_FILE), encoding="utf-8") as f:
+            got = json.load(f)
+    except (OSError, ValueError) as e:
+        raise VariantError(f"{OVERRIDE}: no readable {OVERRIDE_FILE} ({type(e).__name__})") from None
+    if not got.get("ids") and not brief.get("overrides"):
+        raise VariantError(f"{OVERRIDE}: the file touches step {brief.get('step')} with nothing and the session had "
+                           "no contract override")
+    brief["checks"], brief["inputs"] = list(got["checks"]), list(got["inputs"])
+    contract = [(i, t) for i, t in got.get("contract") or ()]
+    if got.get("ids"):
+        brief["overrides"] = {"commit": None, "manifest_blob": None, "ids": list(got["ids"]),
+                              "texts": {i: hashlib.sha256(t.encode("utf-8")).hexdigest() for i, t in contract},
+                              REPLAY_TEXTS: dict(contract)}
+    else:
+        brief.pop("overrides", None)
+    return brief, in_dir
+
+
+NAMED[OVERRIDE] = override
+
+
+HEALTH = "health"
+HEALTH_FILE = "health-facts.json"
+"""1.4.0 H1-12: beside the replayed session's in/ — {"plan": health.plan_facts, "done": health.done_facts} of the
+record's base (and, for a done gate, its start head) measured again in the checkout (replay.health_of), written by
+replay.Runner for the variant health (NEEDS_HEALTH). Nothing after the session: no review signal, the change-frequency
+window ends at the commit, the trend from the engine home's snapshots of commits no later than the base."""
+NEEDS_HEALTH = frozenset({HEALTH})
+
+
+def health(brief, in_dir):
+    """1.4.0 H1-12: features.health-facts on (design §6 M7 — the plan / done gate leader sessions). A recorded
+    plan-gate leader session of stage 3+: `plan_gate.health` = HEALTH_FILE's plan facts; a done-gate one:
+    `done_gate.health` = its done facts; instructions.health_section of that situation before "## Your answer" (where
+    leader._instruction puts it, the last generated section). Not applicable (VariantError): another session, one of
+    stage 1-2, one recorded with the facts already, no facts file or none for that gate (the measurement failed —
+    the engine gives nothing then too). The design author's in/health.md is left out (evalset --config-patch)."""
+    try:
+        with open(os.path.join(os.path.dirname(in_dir), HEALTH_FILE), encoding="utf-8") as f:
+            facts = json.load(f)
+    except (OSError, ValueError) as e:
+        raise VariantError(f"{HEALTH}: no {HEALTH_FILE} beside in/ ({type(e).__name__})") from None
+    path = os.path.join(in_dir, LEADER_INPUT)
+    try:
+        with open(path, encoding="utf-8") as f:
+            inp = json.load(f)
+    except (OSError, ValueError):
+        raise VariantError(f"{HEALTH}: a plan-gate or done-gate leader session only") from None
+    situation = inp.get("situation") if isinstance(inp, dict) else None
+    key = {codes.StopReason.PLAN_GATE.value: ("plan_gate", "plan"),
+           codes.StopReason.DONE_GATE.value: ("done_gate", "done")}.get(situation)
+    gate = inp.get(key[0]) if key else None
+    if key is None or not isinstance(gate, dict) or (inp.get("stage") or 0) < 3:
+        raise VariantError(f"{HEALTH}: a plan-gate or done-gate leader session of stage 3+ only")
+    if "health" in gate:
+        raise VariantError(f"{HEALTH}: the session had {key[0]}.health already")
+    if not isinstance(facts, dict) or not isinstance(facts.get(key[1]), dict):
+        raise VariantError(f"{HEALTH}: no {key[1]} facts of that time (the measurement gave none)")
+    text = brief.get("instruction") or ""
+    if text.count(YOUR_ANSWER) != 1:
+        raise VariantError(f"{HEALTH}: the instruction has no single \"## Your answer\"")
+    gate["health"] = facts[key[1]]
+    schema.validate(inp, "leader-input")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(json.dumps(inp, ensure_ascii=False) + "\n")
+    brief["instruction"] = text.replace(YOUR_ANSWER, "\n\n" + instructions.health_section(situation) + YOUR_ANSWER, 1)
+    return brief, in_dir
+
+
+NAMED[HEALTH] = health
 PARAMETRIC = {
     "model": _session_value("model"),
     "effort": _session_value("effort"),

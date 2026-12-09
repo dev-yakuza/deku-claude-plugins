@@ -511,6 +511,23 @@
       "note": "1.3.0 K1: with features.knowledge in effect, a writing role step of stage 3+ whose role data/policy/knowledge.json names (never a review, qa or the done gate) and the leader's plan gate / stopped situations get it when the repository has a knowledge store — no template or role table names it (driver._knowledge_text)."
     },
     {
+      "id": "health.next",
+      "kind": "engine-input",
+      "where": {
+        "in": "health.md"
+      },
+      "from_stage": 3,
+      "made_by": {
+        "engine": [
+          "driver._write_in_files",
+          "health.brief_md"
+        ]
+      },
+      "read_by": {},
+      "fingerprint": "text-sha256",
+      "note": "1.4.0 H1: with features.health-facts in effect, a role step of stage 3+ whose role data/health/rule.json plan_gate.roles names (the design-writing role — never a review, qa or the done gate: decision K-4's independence) gets the hotspots of the paths the Issue and its analysis name and the repository's trend (driver._health_text); no template or role table names it."
+    },
+    {
       "id": "spec.analysis",
       "kind": "doc",
       "where": {

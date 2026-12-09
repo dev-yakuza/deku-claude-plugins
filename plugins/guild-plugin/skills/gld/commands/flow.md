@@ -1,0 +1,42 @@
+# FLOW (router)
+
+**The flow (1.4.0): one Ready Issue after the other, unattended, one at a time — no member table, no capacity.**
+A sprint is a container with a goal; the flow is an endless queue. Both stay (a repository runs one of them at a
+time: they share the supervisor lock). The engine decides what is Ready by code — an open Issue labelled
+`guild:ready` (with `features.triage` on, also `guild:next-sprint`) — and starts the head of the queue with the same
+engine run as `/gld dev`. The human reviews and merges every PR (INV1). This file only routes; each subcommand is its
+own file or one engine call.
+
+`$1` = subcommand · `$2…` = that subcommand's own arguments.
+
+> **Bash**: `<<SKILL_DIR>>/commands/atoms/_bash_rules.md`. The engine side: `<<SKILL_DIR>>/commands/engine/flow.md`.
+> **Output language**: all human-readable output in `config.language` (`_handoff.md` Section K). Machine tokens
+> (`guild:*` labels, states, skip reasons, answers) stay ASCII.
+> **Switch**: `flow run` needs `features.flow` in the engine settings (`.claude/guild/config.json`) of the default branch (off by default —
+> the engine refuses and says so). `queue`, `status`, `stop`, `answer`, `retro` read or answer only.
+
+---
+
+## Routing
+
+| `$1` | Action |
+|---|---|
+| `run` | `commands/flow/run.md` — confirm once, start the flow supervisor; attended, stay and relay the stops it meets |
+| `status` | one call, read only: `python3 -I <<SKILL_DIR>>/engine/engine.py flow status --repo OWNER/REPO` — relay its lines (state, the caps against their counts, the running item, the last items, the queue) |
+| `queue` | one call, read only: `python3 -I <<SKILL_DIR>>/engine/engine.py flow queue --repo OWNER/REPO` — what the flow would take now and why the rest waits |
+| `stop` | one call: `python3 -I <<SKILL_DIR>>/engine/engine.py flow stop --repo OWNER/REPO` — the running item ends first |
+| `answer` | `$2` = the Issue: read its stop with `python3 -I <<SKILL_DIR>>/engine/engine.py status --repo OWNER/REPO --issue N`, ask the human exactly as `commands/engine/dev.md` section 3 describes, then pass the answer with `python3 -I <<SKILL_DIR>>/engine/engine.py flow answer --repo OWNER/REPO --issue N --answer ANSWER --note TEXT` — the flow runs it at its next item boundary (`/gld resume N` of such a stop does the same) |
+| `retro` | `commands/flow/retro.md` — a checkpoint's metrics and, when evolve is due, `/gld evolve` |
+| *(empty)* | route to **`status`** — read only. A bare invocation never starts anything |
+| anything else | report the unknown subcommand and print the valid list above |
+
+Resolve `OWNER/REPO` once with `gh repo view --json nameWithOwner -q .nameWithOwner` (its own Bash call).
+
+## What the flow is not
+
+- It does not pick work by judgment: nothing enters the queue without `guild:ready` (or a triage meeting's
+  `guild:next-sprint`). Labelling an Issue `guild:ready` is the human's (or a later goal proposal's, G1) way in.
+- It does not stack: an Issue whose `Depends on:` Issue is not merged waits (`dep-unmerged`).
+- It asks no new questions: a stop is the same stop `/gld dev` has; the flow goes on with the next item and the stop
+  waits for a person (`needs-human`) — at most three at a time (`--max-human-waits`), then the flow waits too.
+- It does not merge, and it waits when three engine PRs are open (`--max-open-prs`) — the reviewer's load is one.

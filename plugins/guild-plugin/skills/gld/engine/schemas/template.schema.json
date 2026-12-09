@@ -64,7 +64,7 @@
         },
         {
           "type": "string",
-          "pattern": "^in:(issue\\.md|leader-decision\\.md|failure-summary\\.md|review\\.diff|leader-input\\.json|repro-evidence\\.md|blocking-discoveries\\.md|pr-review\\.md|git-history\\.md|repo-facts\\.md|code-search\\.md|github-facts\\.md|open-findings\\.md|notes\\.md|methods\\.md|review\\.interdiff|previous-result\\.json|changed-since\\.md|knowledge\\.md)$",
+          "pattern": "^in:(issue\\.md|leader-decision\\.md|failure-summary\\.md|review\\.diff|leader-input\\.json|repro-evidence\\.md|blocking-discoveries\\.md|pr-review\\.md|git-history\\.md|repo-facts\\.md|code-search\\.md|github-facts\\.md|open-findings\\.md|notes\\.md|methods\\.md|review\\.interdiff|previous-result\\.json|changed-since\\.md|knowledge\\.md|health\\.md)$",
           "description": "An engine-made input in the attempt's in/ folder (§6.2, §7.12 S7)."
         }
       ]

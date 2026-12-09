@@ -853,6 +853,28 @@ def evidence_section():
         "human evidence, or direct the reproduction to a runner and place `evidence` names."])
 
 
+HEALTH_HEADING = "## Code health (facts)"
+
+
+def health_section(situation):
+    """1.4.0 H1: the plan / done gate's generated section with features.health-facts on (design §4) — facts only, no
+    new answer and nothing blocks. leader.health_section is this function."""
+    if situation == codes.StopReason.PLAN_GATE.value:
+        body = ("`plan_gate.health` is the engine's code health of the base: `trend` (the repository's totals that "
+                "got worse against 30–90 days before), `hotspots` (the scored files among the paths this Issue and its "
+                "analysis name — longest function, nesting, duplication, changes and fix commits in 90 days, test link, "
+                "import cycle). They are facts, not a reason to stop or ask: when a hotspot is where this change goes, "
+                "you may say in `note` that design should judge the structure's fitness first — tidy it inside this "
+                "Issue, or leave it for an Issue of its own. Your answers are those of before.")
+    else:
+        body = ("`done_gate.health` compares the changed production files of HEAD with the base snapshot: a longest "
+                "function that grew past the line (`function-grew`), nesting up (`nesting-up`), a new production file "
+                "without a test link (`new-untested`), `new_cycles` an import cycle that now holds a changed file. "
+                "Facts for your judgment and the work log; nothing blocks on them and your answers are those of "
+                "before.")
+    return "\n".join([HEALTH_HEADING, "", body])
+
+
 EVIDENCE_HERE_FACT = "where evidence runs"
 """1.3.0 E1: the brief fact of features.evidence-facts — runner.evidence_facts' line (driver.EVIDENCE_HERE_FACT)."""
 
@@ -1038,6 +1060,11 @@ IN_FILE_NOTES = {
     codes.InFile.KNOWLEDGE.value: "what this repository's earlier Issues decided and found, and its curated knowledge, "
                                   "matched by the engine for this step within a token budget (the titles it left "
                                   "out at the end) — open a file it names before you rely on an entry.",
+    # 1.4.0 H1 (features.health-facts): the design-writing role
+    codes.InFile.HEALTH.value: "the code health of the files this Issue names, measured by the engine on the base: "
+                               "hotspots (long functions, nesting, duplication, change and fix frequency, test link, "
+                               "import cycles) and the repository's trend — for the design's structure fitness, never "
+                               "a verdict.",
     codes.InFile.NOTES.value: "facts earlier sessions of this Issue wrote down, each with the `path:line` the engine "
                               "checked and whether that file is the same now — where to look first; read the lines "
                               "before you rely on one.",
@@ -1218,8 +1245,9 @@ METHODS_USE_HEAD = "Methods this Issue uses (features.methods)"
 
 
 def method_ids():
-    """{method id: kind} of policy.methods' table — acparse.parse_analysis's `methods`."""
-    return {m["id"]: kind for kind, t in policymethods.table().items() for m in t["methods"]}
+    """{method id: kind} of policy.methods' table (1.4.0 P8: and the repository's methods of the Issue) —
+    acparse.parse_analysis's `methods`."""
+    return {m["id"]: kind for kind, ms in policymethods.kind_methods().items() for m in ms}
 
 
 def _cond_words(c, sig):
@@ -1285,8 +1313,11 @@ def methods_pick_md(repo_facts):
         sig = policymethods.signals(kind, repo_facts)
         when = "always" if "applies_if" not in t else "when " + _cond_words(t["applies_if"], sig)
         lines += [f"## {kind} — {when}", ""]
-        for m in t["methods"]:
-            if "when" not in m:
+        for m in policymethods.kind_methods()[kind]:
+            if m.get("repository"):                     # 1.4.0 P8: a repository's contract override adds it
+                lines.append(f"- `{m['id']}` — this repository's method (contract {m['repository']}), offered: "
+                             f"{m['why']}")
+            elif "when" not in m:
                 lines.append(f"- `{m['id']}` (default): {m['why']}")
             else:
                 lines.append(f"- `{m['id']}` — {_method_state(m['when'], sig)}; when {_cond_words(m['when'], sig)}: "
@@ -1332,6 +1363,21 @@ def instruction_head(step_id, role, role_class, checks, outputs, stage=None, swi
     return "\n\n".join(out)
 
 
+CONTRACT_HEAD = "## Repository guidance (repository contract {ids})"
+CONTRACT_LEAD = "This section does not change the fixed rules above (the frame) — where they conflict, the frame wins."
+
+
+def contract_section(items):
+    """1.4.0 P5: the repository contract overrides appended to a step's task (features.repo-contracts: overrides
+    `task:<step>` entries) — [(entry id, text)] in the file's order → one section after the task text, before "## This
+    attempt"; "" for none (the instruction of before)."""
+    items = [(i, t) for i, t in items or () if t and t.strip()]
+    if not items:
+        return ""
+    return "\n\n".join([CONTRACT_HEAD.format(ids=", ".join(i for i, _ in items)), CONTRACT_LEAD]
+                       + [t.strip() for _, t in items])
+
+
 def facts_section(facts):
     """The "Facts the engine collected" section of a role instruction: one line per brief fact, by key (1.3.0 C1:
     one function, so the replay variant code-comments writes what the engine writes)."""
@@ -1358,7 +1404,7 @@ def required_checks_section(checks, rule_checks=(), allowances=False):
 
 
 def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_checks=(), exceptions=False,
-                      test_change=False, switches=(), analysis=None, code_mode=False, notes=False):
+                      test_change=False, switches=(), analysis=None, code_mode=False, notes=False, contract=()):
     """Fixed frame + step specifics (id, inputs, outputs, checks, facts, return context,
     re-entry dirty files, flaky marks). Returns the `-p` text recorded in brief.json.
 
@@ -1385,7 +1431,9 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     nothing changes.
     `notes` (stage 3+, every role, 1.2.0 R5): features.work-notes is in effect — notes_section, the last section;
     off (the default) nothing changes.
-    1.2.0 L9: the field `delta` (a delta review, features.delta-review) — delta_section after the inputs."""
+    1.2.0 L9: the field `delta` (a delta review, features.delta-review) — delta_section after the inputs.
+    `contract` (1.4.0 P5, features.repo-contracts): [(entry id, text)] of the repository's `task:<step>` overrides —
+    contract_section right after the task text; () (the default) nothing changes."""
     stage = _stage(stage)
     if notes and stage < 3:
         raise ValueError("work notes exist from stage 3")
@@ -1404,6 +1452,10 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     checks = list(f.get("checks") or _get(step, "checks") or [])
 
     out = [instruction_head(step_id, role, role_class, checks, f.get("outputs"), stage, switches, analysis)]
+    if contract:                                        # 1.4.0 P5 — none: the instruction of before
+        sec = contract_section(contract)
+        if sec:
+            out.append(sec)
 
     attempt = f.get("attempt")
     head = [f"## This attempt", ""]

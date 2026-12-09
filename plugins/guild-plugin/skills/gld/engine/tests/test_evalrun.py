@@ -746,6 +746,63 @@ class WithAStubEngine(unittest.TestCase):
         self.assertEqual(rc, cli.EXIT_REFUSED, out)
         self.assertIn("not the same --config-patch", out)
 
+    def test_override_is_the_same_one_commit(self):
+        """1.4.0 P11: --override FILE (a contract overrides file, its texts beside it) goes into the clone with
+        features.repo-contracts on as one commit over the base; the results carry its sha256, commit and blob; an
+        invalid file is refused before anything runs; resuming with another file is refused."""
+        import subprocess
+        from gxengine import evalrun as E, overrides as O
+        self.repo.write(".claude/guild/config.json", json.dumps({"format": 1, "commands": {"test": {"cmd": "true"}}}))
+        self.repo.commit("settings")
+        write_cases(self.cases, make_case(self.repo.head()))
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("commit")
+        d = os.path.join(self.tmp, "contracts")
+        os.makedirs(os.path.join(d, "text"))
+        e = {"id": "ov-1", "target": "task:design", "op": "append", "text": "text/ov-1.md",
+             "against": {"plugin": "1.4.0", "sha256": O.plugin_sha("task:design")}, "why": "w", "by": "human"}
+        path = os.path.join(d, "overrides.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "entries": [e]}, f)
+        with open(os.path.join(d, "text", "ov-1.md"), "w", encoding="utf-8") as f:
+            f.write("- Name the goldens.\n")
+        facts = repo_facts(self.repo.path, self.repo.env)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--override", path), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("contract overrides", out)
+        cfg = json.loads(stub_calls(self.eng)[0]["config"])
+        self.assertEqual(cfg["features"], {"repo-contracts": True})
+        r = self.result("app-42")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(r["overrides"]["sha256"], O._sha(text))
+        self.assertEqual(r["overrides"]["blob"], E.git_blob_sha(text))
+        self.assertRegex(r["overrides"]["commit"], "^[0-9a-f]{40}$")
+        self.assertNotIn(O.MANIFEST_PATH, r["changed_paths"])
+        self.assertEqual(self.run_json()["overrides"], {"sha256": r["overrides"]["sha256"], "file": path})
+        self.assertEqual(repo_facts(self.repo.path, self.repo.env), facts, "no ref, no object in the user's checkout")
+        tmp = os.path.join(self.tmp, "again")
+        os.makedirs(tmp)
+        from gxengine import replay
+        got = E.prepare_repository(self.repo.path, self.repo.head(), "app", tmp, self.env,
+                                   override=replay.read_override_file(path))
+        self.assertEqual(got[3], r["overrides"]["commit"], "the same commit (fixed author and date)")
+        show = subprocess.run(["git", "-C", got[0], "show", f"{got[3]}:{O.CONTRACTS_DIR}/text/ov-1.md"],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(show.stdout, "- Name the goldens.\n")
+        blob = subprocess.run(["git", "-C", got[0], "rev-parse", f"{got[3]}:{O.MANIFEST_PATH}"],
+                              capture_output=True, text=True, env=self.env).stdout.strip()
+        self.assertEqual(blob, r["overrides"]["blob"])
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "entries": [dict(e, op="replace")]}, f)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--override", path), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "entries": [dict(e, why="other")]}, f)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume", "--override", path), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("not the same --override", out)
+
     def test_repeat_runs_every_case_k_times(self):
         """1.3.0 V8: --repeat 2 runs the cases repeat by repeat (42, 43, 42, 43); the second repeat's results are
         <id>.r2.json; run.json says repeat, the engine commit (none: the stub tree is no git tree) and no control key;
