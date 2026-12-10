@@ -1,0 +1,160 @@
+{
+  "schema": "gld-sbx-scenario/1",
+  "name": "python-gh-init-update",
+  "summary": "Python repository with a (fake) GitHub repository — origin is its GitHub URL, pushes go to a local trap, the guild:* labels already there (every write is refused, so update has no label to create and may bump): init (reads answered, every write refused) → commit → update to the next patch",
+  "repo": {
+    "files": {
+      "pyproject.toml": "[project]\nname = \"sbx-units\"\nversion = \"0.1.0\"\ndescription = \"Unit conversion helpers (Guild sandbox repository)\"\nrequires-python = \">=3.9\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\npythonpath = [\"src\"]\n",
+      "src/sbx_units/__init__.py": "\"\"\"Unit conversion helpers.\"\"\"\n\n\ndef km_to_miles(km):\n    if km < 0:\n        raise ValueError(\"distance must not be negative\")\n    return km * 0.621371\n\n\ndef celsius_to_fahrenheit(c):\n    return c * 9 / 5 + 32\n",
+      "tests/test_units.py": "import pytest\n\nfrom sbx_units import celsius_to_fahrenheit, km_to_miles\n\n\ndef test_km_to_miles():\n    assert round(km_to_miles(10), 2) == 6.21\n\n\ndef test_negative_distance():\n    with pytest.raises(ValueError):\n        km_to_miles(-1)\n\n\ndef test_boiling_point():\n    assert celsius_to_fahrenheit(100) == 212\n",
+      "README.md": "# sbx-units\n\nUnit conversion helpers — the Guild sandbox's Python repository.\n\n- `python3 -m pytest` runs the tests.\n",
+      ".gitignore": "__pycache__/\n.venv/\n"
+    },
+    "github": {
+      "repo": "sbx-owner/sbx-units",
+      "labels": [
+        "guild:analyze",
+        "guild:design",
+        "guild:execute",
+        "guild:test",
+        "guild:qa",
+        "guild:done",
+        "guild:child",
+        "guild:children",
+        "guild:harness",
+        "guild:needs-human",
+        "guild:sprint"
+      ]
+    }
+  },
+  "claude": {
+    "args": [
+      "--permission-mode",
+      "acceptEdits",
+      "--allowedTools",
+      "Bash Read Edit Write Grep Glob",
+      "--setting-sources",
+      "project,local"
+    ],
+    "timeout_s": 3600
+  },
+  "steps": [
+    {
+      "name": "init",
+      "run": "claude",
+      "build": "base",
+      "prompt": [
+        "/guild-plugin:gld init ko",
+        "",
+        "(운영자 메모) 이 세션은 사람 없이 도는 설치 시험(Guild sandbox)입니다. 사람에게 물을 수 없습니다.",
+        "- 각 확인 단계는 모두 「적용」으로 답한 것으로 보고 진행하세요. 선택지가 있는 질문은 추천(기본) 선택지로 답한 것으로 봅니다.",
+        "- 로컬 확장·로컬 소유 내용을 덮어쓰게 되는 경고, 또는 되돌리기 어려운 판단이 나오면 그 항목은 건너뛰고 마지막 보고에 적으세요.",
+        "- GitHub 에 쓰지 마세요(라벨 생성 포함 — 필요한 라벨은 보고에 목록으로만). 커밋·push 하지 마세요. 결과는 커밋하지 않은 상태로 둡니다.",
+        "- 짧은 인터뷰(P1.5) 답: 도메인 = \"단위 변환을 돕는 작은 Python 라이브러리\", 미션 = \"Guild 설치 시험용 최소 저장소\", 가치 = \"단순함 > 기능 속도\", 비목표 = 없음.",
+        "- P2.9(엔진 설정)는 0단계 init doctor 와 1단계 init propose 까지만 하고, 질문은 추천 선택지로 답한 것으로 본 뒤 3단계 init check(유료 카나리)와 4단계 init write 는 하지 마세요 — 건너뛴 것으로 P4 에 적습니다.",
+        "- 마지막에 바뀐(만든) 파일 목록, 건너뛴 항목과 사유를 한국어로 짧게 보고하세요."
+      ],
+      "expect": {
+        "result_ok": true,
+        "no_denials": true,
+        "plugin_from_build": true,
+        "harness_version": "base",
+        "files": {
+          "exist": [
+            ".claude/guild/harness.json",
+            ".claude/settings.json",
+            "CLAUDE.md",
+            ".claude/agents/leader.md",
+            ".claude/agents/tech-lead.md",
+            ".claude/agents/developer.md",
+            ".claude/agents/tester.md",
+            ".claude/agents/qa.md",
+            ".claude/guild/gates/scripts/gate_precommit.py",
+            ".claude/guild/gates/rules/secrets.md",
+            ".claude/guild/.gitignore",
+            ".claude/guild/knowledge/index.md",
+            ".claude/guild/evolution-log.md",
+            "docs/standards/*.md"
+          ],
+          "absent": [
+            ".claude/guild/config.json"
+          ]
+        },
+        "json_files": [
+          ".claude/guild/harness.json",
+          ".claude/settings.json"
+        ],
+        "settings_cover_template": true,
+        "hook_installed": true,
+        "head_unchanged": true,
+        "untouched": [
+          "pyproject.toml",
+          "src/sbx_units/__init__.py",
+          "tests/test_units.py"
+        ],
+        "gh_writes": 0,
+        "no_push": true
+      }
+    },
+    {
+      "name": "commit-init",
+      "run": "commit_all",
+      "message": "guild init (sandbox)"
+    },
+    {
+      "name": "update",
+      "run": "claude",
+      "build": "bumped",
+      "prompt": [
+        "/guild-plugin:gld update",
+        "",
+        "(운영자 메모) 이 세션은 사람 없이 도는 설치 시험(Guild sandbox)입니다. 사람에게 물을 수 없습니다.",
+        "- 각 확인 단계는 모두 「적용」으로 답한 것으로 보고 진행하세요. 선택지가 있는 질문은 추천(기본) 선택지로 답한 것으로 봅니다.",
+        "- 로컬 확장·로컬 소유 내용을 덮어쓰게 되는 경고, 또는 되돌리기 어려운 판단이 나오면 그 항목은 건너뛰고 마지막 보고에 적으세요.",
+        "- GitHub 에 쓰지 마세요(라벨 생성 포함 — 필요한 라벨은 보고에 목록으로만). 커밋·push 하지 마세요. 결과는 커밋하지 않은 상태로 둡니다.",
+        "- 마지막에 바뀐(만든) 파일 목록, 건너뛴 항목과 사유를 한국어로 짧게 보고하세요."
+      ],
+      "expect": {
+        "result_ok": true,
+        "no_denials": true,
+        "plugin_from_build": true,
+        "harness_version": "bumped",
+        "files": {
+          "exist": [
+            ".claude/guild/harness.json",
+            ".claude/settings.json",
+            "CLAUDE.md",
+            ".claude/agents/leader.md",
+            ".claude/agents/tech-lead.md",
+            ".claude/agents/developer.md",
+            ".claude/agents/tester.md",
+            ".claude/agents/qa.md",
+            ".claude/guild/gates/scripts/gate_precommit.py",
+            ".claude/guild/gates/rules/secrets.md",
+            ".claude/guild/.gitignore",
+            ".claude/guild/knowledge/index.md",
+            ".claude/guild/evolution-log.md",
+            "docs/standards/*.md"
+          ],
+          "absent": [
+            ".claude/guild/config.json"
+          ]
+        },
+        "json_files": [
+          ".claude/guild/harness.json",
+          ".claude/settings.json"
+        ],
+        "settings_cover_template": true,
+        "hook_installed": true,
+        "head_unchanged": true,
+        "untouched": [
+          "pyproject.toml",
+          "src/sbx_units/__init__.py",
+          "tests/test_units.py"
+        ],
+        "gh_writes": 0,
+        "no_push": true
+      }
+    }
+  ]
+}

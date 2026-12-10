@@ -293,6 +293,38 @@ def stub_calls(eng):
         return []
 
 
+TEMPLATE = {}
+for _role in ("developer", "tech-lead"):
+    with open(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, "templates", "agents", _role + ".md"),
+              encoding="utf-8") as _f:
+        TEMPLATE[_role] = _f.read()
+
+
+class PersonaVariant(unittest.TestCase):
+    """1.4.1 lean ④: the variant's lines are the templates' — each group of after stands once in the template's persona
+    region, off then on gives the template back, and a region without the lines is refused."""
+
+    def test_the_lines_are_the_templates(self):
+        for role, pairs in evalrun.PERSONA_LEAN_LINES.items():
+            with self.subTest(role=role):
+                old = evalrun.persona_variant(evalrun.PERSONA_LEAN_OFF, role, TEMPLATE[role])
+                self.assertNotEqual(old, TEMPLATE[role])
+                self.assertEqual(evalrun.persona_variant(evalrun.PERSONA_LEAN, role, old), TEMPLATE[role])
+                for before, _after in pairs:
+                    self.assertIn("\n".join(before), old)
+                with self.assertRaisesRegex(evalrun.EvalRunError, "does not hold"):
+                    evalrun.persona_variant(evalrun.PERSONA_LEAN, role, TEMPLATE[role])
+
+    def test_crlf_and_outside_the_region(self):
+        old = evalrun.persona_variant(evalrun.PERSONA_LEAN_OFF, "developer", TEMPLATE["developer"])
+        crlf = old.replace("\n", "\r\n")
+        self.assertEqual(evalrun.persona_variant(evalrun.PERSONA_LEAN, "developer", crlf),
+                         TEMPLATE["developer"].replace("\n", "\r\n"))
+        outside = old.replace(evalrun.PERSONA_START, "x").replace(evalrun.PERSONA_END, "y")
+        with self.assertRaisesRegex(evalrun.EvalRunError, "no single persona region"):
+            evalrun.persona_variant(evalrun.PERSONA_LEAN, "developer", outside)
+
+
 class WithAStubEngine(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gx-evalrun-", dir="/tmp"))
@@ -802,6 +834,60 @@ class WithAStubEngine(unittest.TestCase):
         rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume", "--override", path), self.env)
         self.assertEqual(rc, cli.EXIT_REFUSED, out)
         self.assertIn("not the same --override", out)
+
+    def test_variant_persona_lean_is_the_same_one_commit(self):
+        """1.4.1 lean ④: --variant persona-lean writes the base's developer / tech-lead personas with 1.4.1 lean ①'s
+        lines (the files the engine reads as those sessions' bodies) as one commit over the base in the clone only; the
+        results and run.json carry the name; persona-lean-off takes them out again; a base that has them already is
+        refused for its case; resuming with another variant is refused; the control key differs."""
+        from gxengine import evalrun as E, instructions
+        old = {r: E.persona_variant(E.PERSONA_LEAN_OFF, r, TEMPLATE[r]) for r in E.PERSONA_LEAN_LINES}
+        for role, text in old.items():
+            self.repo.write(instructions.role_file_path(role), text)
+        self.repo.commit("personas of 1.4.0")
+        write_cases(self.cases, make_case(self.repo.head()))
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("commit")
+        facts = repo_facts(self.repo.path, self.repo.env)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--variant", "persona-lean"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("variant persona-lean", out)
+        r = self.result("app-42")
+        self.assertEqual(r["variant"]["name"], "persona-lean")
+        self.assertRegex(r["variant"]["commit"], "^[0-9a-f]{40}$")
+        self.assertNotIn(".claude/agents/developer.md", r["changed_paths"])
+        self.assertEqual(self.run_json()["variant"], "persona-lean")
+        self.assertEqual(repo_facts(self.repo.path, self.repo.env), facts, "no ref, no object in the user's checkout")
+        tmp = os.path.join(self.tmp, "again")
+        os.makedirs(tmp)
+        got = E.prepare_repository(self.repo.path, self.repo.head(), "app", tmp, self.env, variant="persona-lean")
+        self.assertEqual(got[3], r["variant"]["commit"], "the same commit (fixed author and date)")
+        for role in E.PERSONA_LEAN_LINES:
+            path = instructions.role_file_path(role)
+            self.assertEqual(path, f".claude/agents/{role}.md")       # what the engine reads as the session body
+            show = subprocess.run(["git", "-C", got[0], "show", f"{got[3]}:{path}"], capture_output=True, text=True,
+                                  env=self.env)
+            self.assertEqual(show.stdout, TEMPLATE[role], role)        # ①'s lines in, nothing else changed
+        changed = subprocess.run(["git", "-C", got[0], "diff", "--name-only", self.repo.head(), got[3]],
+                                 capture_output=True, text=True, env=self.env).stdout.split()
+        self.assertEqual(changed, [".claude/agents/developer.md", ".claude/agents/tech-lead.md"])
+        for d in ("back", "off"):
+            os.makedirs(os.path.join(self.tmp, d))
+        with self.assertRaisesRegex(E.EvalRunError, "does not hold"):
+            E.prepare_repository(got[0], got[3], "app", os.path.join(self.tmp, "back"), self.env,
+                                 variant="persona-lean")
+        off = E.prepare_repository(got[0], got[3], "app", os.path.join(self.tmp, "off"), self.env,
+                                   variant="persona-lean-off")
+        show = subprocess.run(["git", "-C", off[0], "show", f"{off[3]}:.claude/agents/developer.md"],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(show.stdout, old["developer"])
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume", "--variant", "persona-lean-off"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("not the same --variant", out)
+        runner = E.Runner(self.env, self.cases, [], None, engine_dir=self.eng)
+        lean = E.Runner(self.env, self.cases, [], None, engine_dir=self.eng, variant="persona-lean")
+        self.assertIsNone(runner.patch_key())
+        self.assertNotEqual(lean.patch_key(), runner.patch_key())
 
     def test_repeat_runs_every_case_k_times(self):
         """1.3.0 V8: --repeat 2 runs the cases repeat by repeat (42, 43, 42, 43); the second repeat's results are

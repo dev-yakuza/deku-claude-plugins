@@ -29,6 +29,10 @@ measurement and two weeks).
 turns it on).
 1.4.0 H1 adds health-facts and health-propose (requires health-facts), off by default (coordinator decision H-2 of
 12-09). 1.4.0 merge 2 (H1-10) adds evolve-method (requires repo-contracts), off by default (H-2).
+1.4.1 lean ③ adds review-lean, off by default (design v141/lean-design.md §③).
+1.4.1 know adds knowledge-triggers (requires knowledge), off by default (v141/know-design.md §1: until a replay with it
+and one repository's real Issues), and knowledge-usage (requires knowledge), off by default (§2: the result schema of a
+session given knowledge changes).
 
   - `built`: whether THIS version has the capability's code. A switch that is on for a capability this version
     does not have changes nothing (fail-closed): `enabled` is False and the reason says why.
@@ -348,6 +352,38 @@ KNOWN = {
         "what": "method evolution: /gld evolve reads the method statistics (engine.py metrics methods), the code health "
                 "trend and the declined health Issues as signals and proposes `method` changes — a stricter repository "
                 "contract override by PR, a drop or a loosening as a proposal for a person only (H1)",
+    },
+    # 1.4.1 lean ③ (v141/lean-design.md §③): off by default — until a repository's reviews show the lean findings
+    # are worth their reading
+    "review-lean": {
+        "default": False,
+        "built": True,           # the independent auditor's third axis `lean`: /gld review Step 2.5 and the execute
+                                 # copy read it on the default branch (taken --json); the engine's audit step through
+                                 # driver._text_switches ({{review-lean:audit}}, policy.lean)
+        "what": "the independent auditor's lean axis: dead code, a helper the repository already has, a dependency "
+                "the standard library or an installed one covers, near-copies — only what the diff adds, with "
+                "evidence (MINOR; a new dependency may be MAJOR)",
+    },
+    # 1.4.1 know ① (v141/know-design.md §1, the user's decision of 12-09): off by default — a ⑥ fact's Applies
+    # triggers (an error string, a command) matched against a failure; promoted after a replay and real Issues with it
+    "knowledge-triggers": {
+        "default": False,
+        "built": True,           # know T2: driver._knowledge_triggers — the end of in/failure-summary.md of a role
+                                 # attempt that was sent back (knowsearch.triggers), recorded in knowledge-triggers.json
+        "requires": ("knowledge",),
+        "what": "knowledge triggers: when an attempt is sent back, the ⑥ facts whose Applies line names an error string "
+                "or a command of its failure output are put at the end of in/failure-summary.md (1.4.1)",
+    },
+    # 1.4.1 know ② (v141/know-design.md §2, the user's decision of 12-09): off by default — the result schema of a
+    # session given knowledge gets `knowledge_used`; promoted with knowledge-triggers, after a replay with it
+    "knowledge-usage": {
+        "default": False,
+        "built": True,           # know U1: results.result_schema(knowledge_used=True) for an attempt that was given
+                                 # knowledge, the log's knowledge-used line, the store's use events counting `used`
+        "requires": ("knowledge",),
+        "what": "knowledge usage: a session given knowledge names the items it used (`knowledge_used` in its result); "
+                "the engine logs it and counts given / used per item (engine.py knowledge usage), and evolve sees ⑥ "
+                "facts long given and never used as densify candidates (1.4.1)",
     },
 }
 

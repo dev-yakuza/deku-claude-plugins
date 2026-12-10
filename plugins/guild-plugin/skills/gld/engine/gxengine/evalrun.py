@@ -115,6 +115,7 @@ from . import codes, comments as commentsmod, complexity as complexitymod, diges
     evalhidden, \
     evalset as evalsetmod, fsafe, gitops, measure as measuremod, overrides as overridesmod, paths as pathsmod, \
     replay as replaymod, repoconfig, runner as runnermod
+from . import defaults, instructions
 from .policy import paths as policypaths
 
 RUNS_DIR = ("evalset", "runs")
@@ -325,45 +326,102 @@ def git_blob_sha(text):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def commit_config_patch(origin, base_sha, patch, environ, files=None):
+PERSONA_LEAN, PERSONA_LEAN_OFF = "persona-lean", "persona-lean-off"
+PERSONA_LEAN_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "evalset",
+                                 "persona-lean.json")
+with open(PERSONA_LEAN_FILE, encoding="utf-8") as _f:
+    PERSONA_LEAN_LINES = {r: tuple((tuple(old), tuple(new)) for old, new in pairs)
+                          for r, pairs in json.load(_f)["roles"].items()}
+"""1.4.1 lean ④: data/evalset/persona-lean.json — per role, (lines of before, lines of after) of the persona lines
+1.4.1 lean ① changed, in the order they stand in templates/agents/<role>.md (tests/test_evalrun holds them equal)."""
+VARIANTS = (PERSONA_LEAN, PERSONA_LEAN_OFF)
+"""1.4.1 lean ④: `evalset run --variant NAME` — persona-lean puts ①'s lines into each base's developer / tech-lead
+persona (a repository /gld update has not refreshed yet: the control is the base as it is), persona-lean-off takes
+them out (a repository that has them)."""
+PERSONA_START = defaults.MARKER_PREFIX + "persona:start -->"
+PERSONA_END = defaults.MARKER_PREFIX + "persona:end -->"
+
+
+def persona_variant(name, role, text):
+    """1.4.1 lean ④: `text` (a role file) with the variant's lines swapped inside its persona region — each line group
+    of before (persona-lean; of after for persona-lean-off) must stand there exactly once, else EvalRunError (the
+    base has them already, or its persona was edited: no such variant of it)."""
+    pairs = PERSONA_LEAN_LINES[role] if name == PERSONA_LEAN else \
+        tuple((new, old) for old, new in PERSONA_LEAN_LINES[role])
+    lines = text.split("\n")
+    bare = [line.rstrip("\r") for line in lines]
+    if bare.count(PERSONA_START) != 1 or bare.count(PERSONA_END) != 1:
+        raise EvalRunError(f"--variant {name}: the {role} role file has no single persona region")
+    a, b = bare.index(PERSONA_START), bare.index(PERSONA_END)
+    for old, new in pairs:
+        at = [i for i in range(a + 1, b - len(old) + 1) if tuple(bare[i:i + len(old)]) == old]
+        if len(at) != 1:
+            raise EvalRunError(f"--variant {name}: the {role} persona does not hold {old[0][:40]!r} once (it has "
+                               "the lines already, or the persona was edited)")
+        eol = "\r" if lines[at[0]].endswith("\r") else ""
+        lines[at[0]:at[0] + len(old)] = [x + eol for x in new]
+        bare[at[0]:at[0] + len(old)] = list(new)
+        b += len(new) - len(old)
+    return "\n".join(lines)
+
+
+def variant_files(origin, base_sha, name, environ):
+    """1.4.1 lean ④: {repository path: text} of the variant `name` over `base_sha` — each persona role's file
+    (instructions.role_file_path: what the engine reads as that role's session body) with persona_variant."""
+    out = {}
+    for role in PERSONA_LEAN_LINES:
+        path = instructions.role_file_path(role)
+        p = _git(origin, "cat-file", "blob", f"{base_sha}:{path}", environ=environ, check=False)
+        if p.returncode != 0:
+            raise EvalRunError(f"--variant {name}: the base has no {path}")
+        out[path] = persona_variant(name, role, p.stdout.decode("utf-8"))
+    return out
+
+
+def commit_config_patch(origin, base_sha, patch, environ, files=None, message=None):
     """1.3.0 V7: one commit over `base_sha` in the bare `origin` whose only change is .claude/guild/config.json with
     `patch` merged in (checked as settings) → its sha. Every object is written into the origin (the user's checkout is
     only read through alternates). 1.4.0 P11: `files` ({repository path: text} — `--override FILE`'s contracts) are
-    written in the same commit."""
-    p = _git(origin, "cat-file", "blob", f"{base_sha}:{repoconfig.CONFIG_PATH}", environ=environ, check=False)
-    try:
-        cur = json.loads(p.stdout.decode("utf-8")) if p.returncode == 0 else {}
-    except (UnicodeDecodeError, ValueError) as e:
-        raise EvalRunError(f"the base's {repoconfig.CONFIG_PATH} is not JSON: {e}") from None
-    text = json.dumps(merge_patch(cur, patch), ensure_ascii=False, indent=2) + "\n"
-    try:
-        repoconfig.RepoConfig.from_text(text)
-    except repoconfig.ConfigError as e:
-        raise EvalRunError(f"--config-patch: the patched settings are refused: {e}") from None
+    written in the same commit. 1.4.1 lean ④: `patch` None — the files alone (a --variant without a settings change),
+    `message` the commit's subject."""
+    if patch is not None:
+        p = _git(origin, "cat-file", "blob", f"{base_sha}:{repoconfig.CONFIG_PATH}", environ=environ, check=False)
+        try:
+            cur = json.loads(p.stdout.decode("utf-8")) if p.returncode == 0 else {}
+        except (UnicodeDecodeError, ValueError) as e:
+            raise EvalRunError(f"the base's {repoconfig.CONFIG_PATH} is not JSON: {e}") from None
+        text = json.dumps(merge_patch(cur, patch), ensure_ascii=False, indent=2) + "\n"
+        try:
+            repoconfig.RepoConfig.from_text(text)
+        except repoconfig.ConfigError as e:
+            raise EvalRunError(f"--config-patch: the patched settings are refused: {e}") from None
     index = os.path.join(origin, "gld-patch.index")
     env = dict(environ, GIT_DIR=origin, GIT_INDEX_FILE=index, **PATCH_AUTHOR)
     try:
-        blob = _out(_git_patch(origin, "hash-object", "-w", "--stdin", environ=env, input=text))
         _git_patch(origin, "read-tree", base_sha, environ=env)
-        _git_patch(origin, "update-index", "--add", "--cacheinfo", f"100644,{blob},{repoconfig.CONFIG_PATH}",
-                   environ=env)
+        if patch is not None:
+            blob = _out(_git_patch(origin, "hash-object", "-w", "--stdin", environ=env, input=text))
+            _git_patch(origin, "update-index", "--add", "--cacheinfo", f"100644,{blob},{repoconfig.CONFIG_PATH}",
+                       environ=env)
         for rel, body in sorted((files or {}).items()):                  # 1.4.0 P11
             fb = _out(_git_patch(origin, "hash-object", "-w", "--stdin", environ=env, input=body))
             _git_patch(origin, "update-index", "--add", "--cacheinfo", f"100644,{fb},{rel}", environ=env)
         tree = _out(_git_patch(origin, "write-tree", environ=env))
         return _out(_git_patch(origin, "commit-tree", tree, "-p", base_sha, "-m",
-                               "chore: evalset config patch (1.3.0 V7)" if not files else
-                               "chore: evalset contract overrides (1.4.0 P11)", environ=env))
+                               message or ("chore: evalset config patch (1.3.0 V7)" if not files else
+                                           "chore: evalset contract overrides (1.4.0 P11)"), environ=env))
     finally:
         if os.path.exists(index):
             os.unlink(index)
 
 
-def prepare_repository(checkout, base_sha, name, tmp, environ, patch=None, override=None):
+def prepare_repository(checkout, base_sha, name, tmp, environ, patch=None, override=None, variant=None):
     """(1) → (main checkout, bare origin, default branch, the base the engine starts from). Read only over `checkout`
     (rev-parse, for-each-ref, cat-file; its objects borrowed through alternates). 1.3.0 V7: with `patch` the default
     branch is pinned at one config commit over the base (commit_config_patch) — that commit is the run's base. 1.4.0
-    P11: `override` (replay.read_override_file) — its files and features.repo-contracts on go into that commit too."""
+    P11: `override` (replay.read_override_file) — its files and features.repo-contracts on go into that commit too.
+    1.4.1 lean ④: `variant` (VARIANTS) — its persona files (variant_files) go into that commit too (alone: a commit of
+    those files only)."""
     if not replaymod._reachable(checkout, base_sha, environ):
         raise EvalRunError(f"base {base_sha} is not a commit of {checkout}")
     branch = default_branch(checkout, environ)
@@ -375,8 +433,12 @@ def prepare_repository(checkout, base_sha, name, tmp, environ, patch=None, overr
         f.write(os.path.join(common, "objects") + "\n")
     if override:
         patch = merge_patch(patch or {}, OVERRIDE_PATCH)
-    start = commit_config_patch(origin, base_sha, patch, environ, files=(override or {}).get("files")) if patch \
-        else base_sha
+    files = dict((override or {}).get("files") or {})
+    if variant:                                                                  # 1.4.1 lean ④
+        files.update(variant_files(origin, base_sha, variant, environ))
+    start = commit_config_patch(origin, base_sha, patch, environ, files=files,
+                                message=None if patch else f"chore: evalset variant {variant} (1.4.1)") \
+        if patch or variant else base_sha
     _git(origin, "update-ref", f"refs/heads/{branch}", start, environ=environ)
     _git(origin, "symbolic-ref", "HEAD", f"refs/heads/{branch}", environ=environ)
     tags = _out(_git(checkout, "for-each-ref", "--merged", base_sha, "--format=%(refname) %(objectname)",
@@ -636,7 +698,7 @@ class Runner:
 
     def __init__(self, environ, cases_dir, cases, max_total_usd, engine_dir=None, stage=None, run_id=None,
                  checkouts=None, records=None, out=None, poll_s=POLL_S, wall_s=CASE_WALL_S, hidden_run=None,
-                 config_patch=None, repeat=1, override=None):
+                 config_patch=None, repeat=1, override=None, variant=None):
         self.environ = dict(environ)
         if repeat < 1:
             raise EvalRunError("--repeat must be 1 or more")
@@ -645,6 +707,9 @@ class Runner:
         cases = [c for _ in range(repeat) for c in cases]
         self.patch, self.patch_sha256 = config_patch if config_patch else (None, None)    # 1.3.0 V7
         self.override = override             # 1.4.0 P11: replay.read_override_file of --override FILE, or None
+        if variant is not None and variant not in VARIANTS:
+            raise EvalRunError(f"--variant {variant}: not one of {', '.join(VARIANTS)}")
+        self.variant = variant               # 1.4.1 lean ④: --variant NAME, or None
         self.hidden_run = hidden_run         # 1.3.0 V5: (work folder, case) → a runner (default evalhidden.SrtRun)
         self.user_home = pathsmod.engine_home(self.environ)
         self.cases_dir, self.cases = cases_dir, cases
@@ -673,10 +738,13 @@ class Runner:
 
     def patch_key(self):
         """The control key's patch: --config-patch's sha256 (1.3.0 V7), with --override FILE's too (1.4.0 P11 — a run
-        with other contracts is no control of one without)."""
-        if not self.override:
-            return self.patch_sha256
-        return hashlib.sha256(f"{self.patch_sha256}:{self.override['sha256']}".encode("utf-8")).hexdigest()
+        with other contracts is no control of one without). 1.4.1 lean ④: with --variant's name too."""
+        key = self.patch_sha256
+        if self.override:
+            key = hashlib.sha256(f"{key}:{self.override['sha256']}".encode("utf-8")).hexdigest()
+        if self.variant:
+            key = hashlib.sha256(f"{key}:variant:{self.variant}".encode("utf-8")).hexdigest()
+        return key
 
     def say(self, text):
         if self.out is not None:
@@ -712,6 +780,8 @@ class Runner:
         if (rep.get("overrides") or {}).get("sha256") != (self.override or {}).get("sha256") \
                 and not rep.get("rebuilt"):                                                                 # 1.4.0 P11
             raise EvalRunError(f"evaluation run {self.run_id}: not the same --override (give the same file)")
+        if rep.get("variant") != self.variant and not rep.get("rebuilt"):                                 # 1.4.1 lean ④
+            raise EvalRunError(f"evaluation run {self.run_id}: not the same --variant (give the same name)")
         taken, lost = [], 0.0
         for i, r in enumerate(rep["rows"]):
             if r.get("status") not in (NOT_STARTED_PENDING, RUNNING):
@@ -805,6 +875,8 @@ class Runner:
                     report["config_patch"] = {"sha256": self.patch_sha256}
                 if self.override:                                      # 1.4.0 P11
                     report["overrides"] = {"sha256": self.override["sha256"], "file": self.override["path"]}
+                if self.variant:                                       # 1.4.1 lean ④
+                    report["variant"] = self.variant
                 if self.repeat > 1 or self.commit:                     # 1.3.0 V8
                     report.update(self.v8_report())
             os.makedirs(os.path.join(self.run_dir, RESULTS), exist_ok=True)
@@ -913,6 +985,8 @@ class Runner:
         if self.override:                                                  # 1.4.0 P11
             res["overrides"] = {"sha256": self.override["sha256"], "commit": (got or {}).get("patch_commit"),
                                 "blob": git_blob_sha(self.override["files"][overridesmod.MANIFEST_PATH])}
+        if self.variant:                                                   # 1.4.1 lean ④
+            res["variant"] = {"name": self.variant, "commit": (got or {}).get("patch_commit")}
         return evalsetmod.check_result(res, f"result of {case['id']}")
 
     def one(self, n, case, spent_before):
@@ -932,7 +1006,7 @@ class Runner:
                 raise EvalRunError(no_checkout_reason(case))
             clone, origin, branch, run_base = prepare_repository(checkout, case["base_sha"], repo.split("/")[1],
                                                                  tmp, self.environ, patch=self.patch,
-                                                                 override=self.override)
+                                                                 override=self.override, variant=self.variant)
             if run_base != case["base_sha"]:               # 1.3.0 V7: the config commit is the run's base
                 row["config_patch"] = {"sha256": self.patch_sha256, "commit": run_base}
                 case = dict(case, base_sha=run_base)
@@ -1427,7 +1501,7 @@ def run_cli(args, environ, out):
     runner = Runner(environ, cases_dir, [allc[i] for i in ids], args.max_total_usd, engine_dir=args.engine,
                     stage=args.engine_stage, run_id=args.run_id, checkouts=_checkouts(args.checkout), records=records,
                     out=out, poll_s=args.poll if args.poll else POLL_S, config_patch=patch, repeat=args.repeat,
-                    override=override)
+                    override=override, variant=args.variant)
     todo = runner.remaining()[1] if args.resume else list(enumerate(runner.cases, 1))
     usd = round(sum(expected_usd(c) for _, c in todo), 4)
     out.write(f"evalset run {runner.run_id}: {len(todo)} case(s)" + (f" of {len(ids)} (resume)" if args.resume else "")
@@ -1439,6 +1513,10 @@ def run_cli(args, environ, out):
         out.write(f"contract overrides {args.override} (sha256 {override['sha256'][:12]}, "
                   f"{len(override['entries'])} applied): the files and features.repo-contracts on in one commit over "
                   "each base, in the clone only\n")
+    if args.variant:                                                           # 1.4.1 lean ④
+        out.write(f"variant {args.variant}: the developer / tech-lead personas of each base with 1.4.1 lean ①'s lines "
+                  + ("put in" if args.variant == PERSONA_LEAN else "taken out") + " in one commit over it, in the clone "
+                  "only\n")
     if args.repeat > 1 or runner.commit:                                       # 1.3.0 V8
         key = runner.v8_report()["control_key"]
         cached = evalcompare.cached_runs(key, environ, exclude=runner.run_id)
@@ -1466,6 +1544,7 @@ def run_cli(args, environ, out):
         + [x for i in (args.case or ()) for x in ("--case", i)] \
         + (["--config-patch", args.config_patch] if args.config_patch else []) \
         + (["--override", args.override] if args.override else []) \
+        + (["--variant", args.variant] if args.variant else []) \
         + (["--repeat", str(args.repeat)] if args.repeat > 1 else [])
     stop = rep.get("stopped")
     if stop and stop["reason"] == INTERRUPTED:                 # 1.2.0 RR1
@@ -1524,6 +1603,10 @@ def add_parsers(ep, parser_class=None):
                    help="1.4.0 P11: a repository contract overrides file (its texts beside it, checked as the engine "
                         "checks it) — written with features.repo-contracts on as one commit over each base in the "
                         "clone (with --config-patch: the same commit); the results carry its sha256 and blob")
+    x.add_argument("--variant", choices=VARIANTS, default=None,
+                   help="1.4.1 lean ④: persona-lean puts 1.4.1 lean ①'s lines into each base's developer / tech-lead "
+                        "persona, persona-lean-off takes them out — one commit over the base in the clone (with "
+                        "--config-patch / --override: the same commit); the results carry the name and commit")
     x.add_argument("--repeat", type=int, default=1, metavar="K",
                    help="1.3.0 V8: every case K times, repeat by repeat (a control or a variant: 2 — the noise of "
                         "`evalset compare`)")

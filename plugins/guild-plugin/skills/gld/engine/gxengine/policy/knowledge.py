@@ -3,6 +3,9 @@ k1-knowledge-design.md §3.3).
 
   SWITCH                  the feature switch's name (features.KNOWN); a caller puts it among a text's switches when the
                           session got in/knowledge.md
+  TRIGGERS_SWITCH         1.4.1: features.knowledge-triggers (requires SWITCH) — driver._knowledge_triggers
+  USAGE_SWITCH, USED_HINT 1.4.1: features.knowledge-usage (requires SWITCH) and the line in/knowledge.md and the
+                          failure's knowledge end with — the result's `knowledge_used` (results.KNOWLEDGE_USED_PROPERTY)
   expand(text, switches)  `text` with every {{knowledge:<key>}} filled from data/policy/knowledge.json `texts`: `on` with
                           SWITCH among `switches`, else `off` (the text of before, byte for byte); ValueError for a key
                           the table lacks
@@ -21,6 +24,10 @@ TABLE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.pat
                           "policy", "knowledge.json")
 FORMAT = 1
 SWITCH = "knowledge"
+TRIGGERS_SWITCH = "knowledge-triggers"   # 1.4.1 know ①: knowledge whose Applies trigger a failure matches (requires SWITCH)
+USAGE_SWITCH = "knowledge-usage"         # 1.4.1 know ②: a session names the knowledge it used (requires SWITCH)
+USED_HINT = ("If an item above changed what you did, name it in your result's `knowledge_used`: "
+             "{\"id\": \"k:…\", \"how\": one line — what it changed}. Leave the field out when none did.")
 IN_FILE = "knowledge.md"
 FRAME_TEXT, CALL_TEXT = "frame", "call"
 """The `texts` keys: the common frame's rule 2 ({{knowledge:frame}}) and the leader frame's rule 5 ({{knowledge:call}})."""

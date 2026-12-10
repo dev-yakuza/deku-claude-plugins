@@ -218,11 +218,12 @@ def _two_lines(text, width=200):
     return out
 
 
-def brief_md(res, *, show_hint=None):
+def brief_md(res, *, show_hint=None, used_hint=None):
     """in/knowledge.md of a search result: the head line (budget, used, candidates, left out by reason), one entry per
     item — `[kind · trust] title — anchors · #issue`, `(changed since)` for a changed anchor, a role's report marked to
     be checked — with two lines of its source text, then the titles left out (at most 10). `show_hint`: the command line
-    that shows one item in full (work sessions only — a session without Bash gets none)."""
+    that shows one item in full (work sessions only — a session without Bash gets none). 1.4.1 `used_hint`: the last
+    line, asking the session to name an item it used (features.knowledge-usage; None — the file of before)."""
     left = len(res["omitted"]) + res["omitted_more"]
     reasons = {}
     for o in res["omitted"]:
@@ -249,6 +250,8 @@ def brief_md(res, *, show_hint=None):
         lines += [f"- {o['title']} · {o['reason']} · `{o['id']}`" for o in res["omitted"][:MD_OMITTED_MAX]]
         if show_hint:
             lines.append(f"Show one in full: `{show_hint}`")
+    if used_hint and res["items"]:
+        lines += ["", used_hint]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -260,3 +263,115 @@ def cited(given, read_paths):
     def hit(a):
         return a in paths or any(a.startswith(p + "/") for p in paths if p not in ("", "."))
     return sorted({it["id"] for it in given if any(hit(a["path"]) for a in it.get("anchors") or ())})
+
+
+# --- 1.4.1: knowledge whose trigger matches a failure (features.knowledge-triggers) --------------------------------------
+
+TRIGGERS_SCHEMA, TRIGGERS_VERSION = "gld-knowledge-triggers", 1
+TRIGGERS_MAX_ITEMS, TRIGGERS_MAX_BYTES, TRIGGER_LINE_MAX = 3, 1500, 200
+TRIGGER_STATES = ("live", "pending", "changed")
+TRIGGERS_HEAD = "Knowledge whose trigger matches this failure (engine-matched, read-only)"
+_PATH_TOKEN = re.compile(r"(?<![\w./-])((?:[\w.-]+/)+[\w.-]+)")
+
+
+def _fold(text):
+    return " ".join((text or "").casefold().split())
+
+
+def _glob_hit(path, pattern):
+    import fnmatch
+    if any(c in pattern for c in "*?["):
+        return fnmatch.fnmatchcase(path, pattern)
+    pattern = pattern.rstrip("/")
+    return path == pattern or path.startswith(pattern + "/")
+
+
+def _error_line(lines, needle):
+    """The first line of the failure text holding `needle` (folded), cut at TRIGGER_LINE_MAX, or None (it is only in
+    the text as a whole — across a line break)."""
+    for line in lines:
+        if needle in _fold(line):
+            line = " ".join(line.split())
+            return line if len(line) <= TRIGGER_LINE_MAX else line[:TRIGGER_LINE_MAX - 1] + "…"
+    return None
+
+
+def trigger_hits(item, failure_text, command=None):
+    """{errors: [(error, line)], commands: [command], paths: [pattern]} of one item's `applies` against a failure — an
+    error (folded: case and whitespace) in the failure text, a command in the failed run's command line or the text, a
+    path pattern matching a path the text names. None when the item has no `applies`."""
+    ap = item.get("applies")
+    if not isinstance(ap, dict):
+        return None
+    text = _fold(failure_text)
+    lines = (failure_text or "").split("\n")
+    cmd = _fold(command)
+    named = set(_PATH_TOKEN.findall(failure_text or ""))
+    errors = [(e, _error_line(lines, _fold(e))) for e in ap.get("errors") or () if _fold(e) and _fold(e) in text]
+    commands = [c for c in ap.get("commands") or () if _fold(c) and (_fold(c) in cmd or _fold(c) in text)]
+    paths = [p for p in ap.get("paths") or () if any(_glob_hit(n, p) for n in named)]
+    return {"errors": errors, "commands": commands, "paths": paths}
+
+
+def _trigger_entry(it, hits, used_hint=False):
+    bits = [f"error `{e}`" for e, _ in hits["errors"]] + [f"command `{c}`" for c in hits["commands"]]
+    lines = [f"- [{it['kind']} · {it['trust']}] {it['title']} — matched {' · '.join(bits)}"]
+    lines += [f"  failure line: `{line.replace('`', chr(39))}`" for _, line in hits["errors"] if line][:2]
+    ap = it["applies"]
+    lines.append(f"  applies {ap['text']}"[:TRIGGER_LINE_MAX + 10])
+    lines += [f"  {line}" for line in _two_lines(it.get("text"))]
+    lines.append(f"  id `{it['id']}`")
+    return "\n".join(lines)
+
+
+def _triggers_head():
+    return f"\n{TRIGGERS_HEAD}\n{'=' * len(TRIGGERS_HEAD)}\n\n"
+
+
+def triggers(items, failure_text, command=None, *, max_items=TRIGGERS_MAX_ITEMS, max_bytes=TRIGGERS_MAX_BYTES):
+    """The gld-knowledge-triggers v1 result of a failure (pure): the items (folded, {id: item}) in a live / pending /
+    changed state whose `applies` an error or a command of the failure matches (a path alone never does — the paths
+    are in/knowledge.md's), best first — more errors matched, a command, a path, curated before engine before role, then
+    id — up to `max_items` whose entries and the section's head fit `max_bytes` together (one that does not fit is
+    skipped, the next tried).
+    {schema, version, items [{id, kind, title, trust, anchors, matched {errors, commands, paths}, bytes}], used_bytes,
+    max_bytes, candidates}."""
+    rank = {"curated": 0, "engine": 1, "role": 2}
+    cands = []
+    for i, it in (items or {}).items():
+        if it.get("state") not in TRIGGER_STATES:
+            continue
+        hits = trigger_hits(it, failure_text, command)
+        if not hits or not (hits["errors"] or hits["commands"]):
+            continue
+        cands.append(((-len(hits["errors"]), -len(hits["commands"]), -len(hits["paths"]), rank.get(it["trust"], 3),
+                       i), it, hits))
+    cands.sort(key=lambda c: c[0])
+    out, used = [], len(_triggers_head().encode("utf-8"))           # the head counts too
+    for _, it, hits in cands:
+        if len(out) >= max_items:
+            break
+        size = len(_trigger_entry(it, hits).encode("utf-8", errors="replace")) + 1
+        if used + size > max_bytes:
+            continue
+        used += size
+        out.append({"id": it["id"], "kind": it["kind"], "title": it["title"], "trust": it["trust"],
+                    "state": it["state"], "text": it.get("text") or "", "anchors": it.get("anchors") or [],
+                    "applies": it["applies"], "issue": it.get("issue"),
+                    "matched": {"errors": [{"error": e, "line": line} for e, line in hits["errors"]],
+                                "commands": hits["commands"], "paths": hits["paths"]}, "bytes": size})
+    return {"schema": TRIGGERS_SCHEMA, "version": TRIGGERS_VERSION, "items": out, "used_bytes": used,
+            "max_bytes": max_bytes, "candidates": len(cands)}
+
+
+def triggers_md(res, *, used_hint=None):
+    """The section in/failure-summary.md ends with (1.4.1) — "" when nothing matched (the summary of before, byte for
+    byte). `used_hint`: the line that asks the session to name an item it used (features.knowledge-usage)."""
+    if not res or not res.get("items"):
+        return ""
+    out = _triggers_head()
+    for x in res["items"]:
+        hits = {"errors": [(e["error"], e["line"]) for e in x["matched"]["errors"]],
+                "commands": x["matched"]["commands"], "paths": x["matched"]["paths"]}
+        out += _trigger_entry(x, hits) + "\n"
+    return out + (f"\n{used_hint}\n" if used_hint else "")

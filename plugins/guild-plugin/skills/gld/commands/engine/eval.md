@@ -103,6 +103,20 @@ The file, its texts and `features.repo-contracts` on go into the same one commit
 manifest's git blob, as the Issue's state records it}; the control key holds it (a run with other overrides is no
 control of one without); `--resume` with another file is refused.
 
+## Trying a persona — `evalset run --variant persona-lean` (1.4.1 lean ④)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --variant persona-lean --repeat 2 --max-total-usd 130 --yes
+```
+
+`persona-lean` puts the lines 1.4.1 lean ① changed (the reuse order, every place a change reaches) into each base's
+`.claude/agents/developer.md` and `tech-lead.md` — the files the engine reads as those roles' session bodies — inside
+their persona region; `persona-lean-off` takes them out of a base that has them (after `/gld update`). A base whose
+persona does not hold the lines it replaces exactly once (it has them already, or the repository edited them) is
+refused for that case. The files go into the same one commit over each base as `--config-patch` (with either, one
+commit); run.json `variant`, every result `variant` {name, commit}; the control key holds the name;
+`--resume` with another variant is refused. The control is the same cases without `--variant`.
+
 ## Control and variant — `evalset run --repeat 2`, `evalset compare` (1.3.0 V8)
 
 ```

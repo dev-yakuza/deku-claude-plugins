@@ -60,7 +60,24 @@
       "required": ["given", "cited"],
       "properties": {
         "given": {"type": "integer", "minimum": 0},
-        "cited": {"type": "integer", "minimum": 0}
+        "cited": {"type": "integer", "minimum": 0},
+        "used": {"type": "integer", "minimum": 0, "description": "1.4.1 (features.knowledge-usage): the sessions that named the item in their result's `knowledge_used`. Absent: never counted (an item of before)."},
+        "since_used": {"type": "integer", "minimum": 0, "description": "1.4.1: the times it was given since it was last named (all of them while never named)."},
+        "last_used": {"type": ["integer", "null"], "minimum": 1},
+        "last_given": {"type": ["integer", "null"], "minimum": 1}
+      }
+    },
+    "applies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["moment", "text", "paths", "commands", "errors"],
+      "description": "1.4.1 (optional): a ⑥ fact's `- **Applies**:` line (knowledge.parse_applies) — when / before / after, then the triggers a later session would recognise: repository paths (globs allowed), commands, error strings. The engine matches `errors` and `commands` against a failed attempt's output (features.knowledge-triggers); an item without it is matched by its paths only, as before.",
+      "properties": {
+        "moment": {"enum": ["when", "before", "after"]},
+        "text": {"type": "string", "maxLength": 300},
+        "paths": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
+        "commands": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
+        "errors": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 4, "maxLength": 200}}
       }
     },
     "annotations": {

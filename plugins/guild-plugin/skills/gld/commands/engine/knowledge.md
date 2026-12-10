@@ -17,6 +17,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py knowledge search --repo OWNER/REPO --i
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge show ID --repo OWNER/REPO
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge eval --repo OWNER/REPO --json
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge stats --repo OWNER/REPO
+python3 -I <<SKILL_DIR>>/engine/engine.py knowledge usage --repo OWNER/REPO --unused --min-given 10 --json
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge forget ID --repo OWNER/REPO --reason WHY
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge items --repo OWNER/REPO --needs-hook --json
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge annotate ID --repo OWNER/REPO --hook TEXT --by MODEL
@@ -31,6 +32,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py knowledge annotate ID --repo OWNER/REP
 | `knowledge show` | `ID --repo OWNER/REPO` `[--json]` | one item (its text, anchors, source, state, uses, a local model's annotations) and its edges |
 | `knowledge stats` | `--repo OWNER/REPO` `[--json]` | items by kind, state and trust; edges; files changed together; how often items were given and opened; conflict candidates (one file, items of different trust — the store keeps both, evolve or a person decides) |
 | `knowledge eval` | `--repo OWNER/REPO` `[--json]` | M0, no model: each records Issue in time order searched in the store **as it could have been at its start** (no later Issue, not its own, no ⑥ item — its text has no time) with its issue text and the paths it names, against the files it really changed (`file_recall`, mark ≥ 0.4) and the other Issues' `docs/specs` its sessions read (`specs_hit`, mark ≥ 0.6); run twice, `deterministic` says both gave the same bytes |
+| `knowledge usage` | `--repo OWNER/REPO` `[--unused]` `[--min-given N]` (default 10) `[--json]` | 1.4.1, reads only: each item given at least once — how often it was given, opened (an anchor read) and named as used (`knowledge_used`, counted with `features.knowledge-usage`; `—` for an item counted before), the givings since it was last named and the Issues of the last giving / use; `*` marks a cleanup candidate (counted with the switch and given N times or more since last named — evolve's `knowledge-unused`); `--unused` lists only those. Removing one stays a person's (`forget`, or evolve's PR) |
 | `knowledge forget` | `ID --repo OWNER/REPO --reason WHY` `[--by NAME]` | tombstones an item: never searched again, its events stay |
 | `knowledge items` | `--repo OWNER/REPO --needs-hook` `[--json]` | for a local model (L1): the items without a hook yet, each with the deterministic one (its first sentence, 80 characters) |
 | `knowledge annotate` | `ID --repo OWNER/REPO` (`--hook TEXT` \| `--keywords K…`) `--by MODEL` | keeps a local model's hook (one line, ≤ 80 characters) or keywords (≤ 8, each in the item's text or paths) on the item, marked `provenance: llm` — shown by `show`, never used in a score; the item's text stays as collected |
@@ -40,6 +42,20 @@ python3 -I <<SKILL_DIR>>/engine/engine.py knowledge annotate ID --repo OWNER/REP
   plan gate / stopped calls get `in/knowledge.md` — the search for that step (`engine/data/policy/knowledge.json`:
   query, budget, kinds), its head line (budget, used, candidates, left out by reason), each item with its anchors and
   two lines of source, then the titles left out — and the frame says the engine matched them.
+- **Triggers** `features.knowledge-triggers` (1.4.1, off by default, requires `knowledge`): a ⑥ fact may carry one
+  `- **Applies**: when|before|after … — path \`…\` · command \`…\` · error \`…\`` line (`commands/atoms/_knowledge.md`
+  Section B; the item's `applies`). When a role attempt is sent back, the engine looks for each live fact's error
+  strings (case and spacing folded) and commands in the failure output and the failed run's command line, and ends
+  that attempt's `in/failure-summary.md` with the matches — the matched error and the failure line it is on, the
+  Applies text, two lines of the fact, its id; at most 3 in 1,500 bytes (`runs/<step>/<attempt>/knowledge-triggers.json`
+  keeps them, and they count as given). A path alone never matches; nothing matched, the summary is the one of before.
+- **Usage** `features.knowledge-usage` (1.4.1, off by default, requires `knowledge`): a role session that was given
+  knowledge (`in/knowledge.md`, or the end of `in/failure-summary.md`) has an optional `knowledge_used` in its result
+  schema — `[{"id": "k:…", "how": one line}]`, the items that changed what it did — and the file it got ends with the
+  line asking for it (a session given nothing: the schema and files of before). The engine logs a non-empty one
+  (`log.jsonl` event `knowledge-used`: the given ids named, the ones it was not given, how many it was given) and, at
+  the Issue's end, counts each given item's `use` with `used` 1 / 0 — the item's `uses.used`, `since_used` (givings
+  since it was last named), `last_given`, `last_used`.
 - **Exit codes**: 0 done; 2 bad arguments; 4 refused (`refused: …` — no engine records of the repository, no store
   yet, an unknown item id, a hook or keyword that fails its check, `--backfill` without `--checkout`).
 - **Items** (`engine/schemas/knowledge-item.schema.json`): `kind` decision · discovery · finding · fact · note · ac ·

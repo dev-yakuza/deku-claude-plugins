@@ -30,6 +30,8 @@ claude /plugin install deku-claude-plugins@guild-plugin
 /gld evolve --dry-run  # Guild の成長提案（変更なし）
 ```
 
+**`init`・`update` は応答できる場所で実行してください。** どちらもハーネスを `.claude/` 配下に、git フックを `.git/hooks/` に書きますが、Claude Code はこれらのパスを保護しています: 書き込みのたびに人に確認し、許可ルール（`permissions.allow`、`--allowedTools "Edit(.claude/**)"`）やフックで事前に許可することはできません。`claude -p` では応答する人がいないためその書き込みは拒否され、コマンドは書けなかった項目を報告します。そのためにチェックを無効にしないでください。ヘッドレスで実行するスクリプトは、リリース用サンドボックス `tools/sbx` のように `--permission-prompt-tool` でプロンプトに自ら応答します。
+
 ## コマンド
 
 **セットアップ** — `init [lang]`（一度きりのオンボーディング、ハーネス構築 + 準備度監査）· `onboard [area]`（人間のメンテナーのためのガイド付きコードベースツアー）· `config`（ダイヤル・オフスイッチ）· `update [--check]`（中央の改善を採用、ローカル進化を保存）
@@ -199,8 +201,11 @@ docs/adr/ , docs/specs/
 | `flow` | `off` | — | 1.4.0 — `/gld flow`：Ready の Issue（`guild:ready`）を一度に一つずつ無人で続けて処理する — 開いているエンジンの PR や人の回答待ちが上限に達すると待ち、実行の予算を超えて使わない（`engine.py flow run`）。オンでも開始は人が行う |
 | `flow-evolve` | `off` | `flow` | 1.4.0 — フローのチェックポイントで evolve の時期が来ると（`--retro` の会話が担わなければ）、エンジンが `/gld evolve` をヘッドレスセッションで自ら実行し PR まで開く（`GLD_UNATTENDED=1`、権限の迂回なし、独自の上限 $20 を実行の予算に計上）— マージは人が行う。オフではチェックポイントは「evolve の時期」を表示するだけ |
 | `health-facts` | `off` | — | 1.4.0 — コード健全性の事実（停止・質問なし）: plan-gate リーダーにリポジトリの推移と Issue が指すパスのホットスポット（`plan_gate.health`）、設計作成ロールに `in/health.md`、done-gate リーダーに変更前後（`done_gate.health`）、作業ログに「코드 건강」の折りたたみ。スナップショットのない基準コミットは一度測る（`engine.py health scan`、数秒）。二つのリポジトリで試すまで既定オフ |
-| `health-propose` | `off` | `health-facts` | 1.4.0 — コード健全性のホットスポットからリファクタ・安全網 Issue を上限内で提案（オープン 2・サイクルごと 1・30 日 4・開始した Issue の 20%・同じフォルダの冷却 60/90 日）: `engine.py health propose` が決定的な Issue 草案を作り（モデルセッションなし）、`engine.py evolve issues` の提案 Issue の仕組みで `guild:health` Issue を開く（台帳・重複・却下、goal-proposals と合わせてエンジンの提案 Issue はオープン 4 件まで）。スプリントの refactor slot は git を直接読む代わりに `health candidates` から草案。マージされずに閉じた割合を見るまで既定オフ |
+| `health-propose` | `off` | `health-facts` | 1.4.0 — コード健全性のホットスポット（1.4.1: と見直し条件のない `shortcut:` コメント）からリファクタ・安全網 Issue を上限内で提案（オープン 2・サイクルごと 1・30 日 4・開始した Issue の 20%・同じフォルダの冷却 60/90 日）: `engine.py health propose` が決定的な Issue 草案を作り（モデルセッションなし）、`engine.py evolve issues` の提案 Issue の仕組みで `guild:health` Issue を開く（台帳・重複・却下、goal-proposals と合わせてエンジンの提案 Issue はオープン 4 件まで）。スプリントの refactor slot は git を直接読む代わりに `health candidates` から草案。マージされずに閉じた割合を見るまで既定オフ |
 | `evolve-method` | `off` | `repo-contracts` | 1.4.0 — `/gld evolve` が方法論の統計（`engine.py metrics methods`）・コード健全性の推移・却下された健全性 Issue をシグナルとして読み、`method` の変更を提案: このリポジトリのより厳しいステップ契約を契約上書き 1 項目として（PR — マージは人）、削除・緩和は人に問う提案としてのみ（上書きは緩和を持たない）。二つのリポジトリで同じく出た統計はエンジンのもの — このリポジトリの提案ではない |
+| `review-lean` | `off` | — | 1.4.1 — `/gld review` とエンジンの audit ステップの独立監査者が 3 つ目の軸 `lean` を見る: 死んだコード・使われないオプション、このリポジトリに既にあるヘルパー（パスを明示）、標準・導入済みの依存で足りる新しい依存、一緒に変える必要がある似たコピー — この diff が加えたものだけ、根拠があるときだけ。MINOR、配布される新しい依存は MAJOR。`shortcut: <限界>, <見直す条件>` コメントは判断であって指摘ではない |
+| `knowledge-triggers` | `off` | `knowledge` | 1.4.1 — 試行が差し戻されると（テスト・チェックの失敗、出力形式の再試行）、⑥ の事実のうち `- **Applies**:` 行にその失敗のエラー文字列・コマンドがあるものを `in/failure-summary.md` の末尾に付ける（最大 3 件、1,500 バイト；一致なしなら従来どおり）。evolve の ⑥ 事実の提案はこの行を埋める（`check-proposal --repo-dir` が検査） |
+| `knowledge-usage` | `off` | `knowledge` | 1.4.1 — 知識を受け取ったロールのセッション（`in/knowledge.md`、または `in/failure-summary.md` 末尾の知識）が、作業を変えた項目を結果に明示（`knowledge_used`、項目ごとに 1 行）。エンジンが記録（`knowledge-used`）し、項目ごとに付与数・使用数を数える（`engine.py knowledge usage`）。`/gld evolve` は最後に使われてから 10 回付与された ⑥ 事実を整理候補として見る（削除は人のマージ） |
 
 **オフにするには。** 1.2.0 は表で `code-comments` より上の `on` の 8 つを、1.3.0 は `code-comments`・`test-files-not-irreversible`・`evidence-facts` も既定でオンにする。設定に書かないスイッチは既定に従う。`.claude/guild/config.json` に `false` を書いて PR でコミットする: `"features": {"delta-review": false}`。エンジンは既定ブランチのファイルを読むので、マージ後の次の実行から効く。
 

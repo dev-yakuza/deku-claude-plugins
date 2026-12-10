@@ -19,7 +19,7 @@ import os
 import unittest
 
 from gxengine import catalog as catmod, codes, defaults, instructions, procedure as procmod, roles, schema
-from gxengine.policy import allowance, stages
+from gxengine.policy import allowance, lean, stages
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location("gen_contracts", os.path.join(ENGINE, "tools", "gen_contracts.py"))
@@ -207,8 +207,8 @@ class GeneratedCopiesOfEngineCode(unittest.TestCase):
         for sid, c in self.contracts.items():
             for stage in G.STAGES:
                 parts = G.task_parts(c, stage)
-                joined = "\n\n".join(stages.expand(allowance.expand(G._read(os.path.join("data", p)))).rstrip()
-                                       for p in parts) + "\n" if parts else ""          # 1.2.0 A4, L6: filled
+                joined = "\n\n".join(lean.expand(stages.expand(allowance.expand(G._read(os.path.join("data", p)))))
+                                       .rstrip() for p in parts) + "\n" if parts else ""  # 1.2.0 A4, L6, 1.4.1: filled
                 with self.subTest(step=sid, stage=stage):
                     if c["kind"] == codes.StepKind.ROLE.value:
                         self.assertEqual(joined, instructions.task_text(sid, stage))

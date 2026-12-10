@@ -109,7 +109,7 @@ class Roles(Base):
         tpl = initharness.template_text(PLUGIN_ROOT, "developer")
         text = (tpl.replace("name: developer", "name: dev")
                 .replace(initharness.PERSONA_HABITS + "\n", "")
-                .replace("최소·명확한 구현.", "최소 구현."))
+                .replace("최소·명확한 구현", "최소 구현"))
         path = self.role("developer", text)
         with turned("writes_role_files", True):
             rep = initharness.roles(self.top, PLUGIN_ROOT)

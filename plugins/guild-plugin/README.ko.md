@@ -30,6 +30,8 @@ claude /plugin install deku-claude-plugins@guild-plugin
 /gld evolve --dry-run  # Guild 성장 제안 (변경 없음)
 ```
 
+**`init`·`update` 는 답할 수 있는 곳에서 실행하세요.** 둘은 하네스를 `.claude/` 아래에, git 훅을 `.git/hooks/` 에 쓰는데, Claude Code 는 이 경로를 보호합니다: 쓰기마다 사람에게 묻고, 허용 규칙(`permissions.allow`, `--allowedTools "Edit(.claude/**)"`)이나 훅으로 미리 허용할 수 없습니다. `claude -p` 에서는 답할 사람이 없어 그 쓰기가 거부되고, 명령은 쓰지 못한 항목을 보고합니다. 이를 위해 검사를 끄지 마세요. 헤드리스로 돌리는 스크립트는 릴리스 샌드박스 `tools/sbx` 처럼 `--permission-prompt-tool` 로 프롬프트에 직접 답합니다.
+
 ## 커맨드
 
 **설정** — `init [lang]`(일회성 온보딩, 하네스 구축 + 준비도 감사) · `onboard [area]`(사람 유지보수자를 위한 가이드 코드베이스 투어) · `config`(다이얼·오프스위치) · `update [--check]`(중앙 개선 채택, 로컬 진화 보존)
@@ -199,8 +201,11 @@ docs/adr/ , docs/specs/
 | `flow` | `off` | — | 1.4.0 — `/gld flow`: Ready 이슈(`guild:ready`)를 한 번에 하나씩 무인으로 이어서 처리 — 열린 엔진 PR·사람 답 대기가 상한에 닿으면 기다리고, 실행 예산을 넘겨 쓰지 않음(`engine.py flow run`). 켜도 시작은 사람이 함 |
 | `flow-evolve` | `off` | `flow` | 1.4.0 — 흐름 체크포인트에서 evolve 할 때가 되면(그리고 `--retro` 대화가 맡지 않으면) 엔진이 `/gld evolve` 를 헤드리스 세션으로 직접 실행해 PR 까지 연다(`GLD_UNATTENDED=1`, 권한 우회 없음, 자체 상한 $20 을 실행 예산에 셈) — 머지는 사람. 꺼져 있으면 체크포인트는 'evolve 할 때 됨'만 표시 |
 | `health-facts` | `off` | — | 1.4.0 — 코드 건강 사실(멈춤·질문 없음): plan-gate 리더에게 저장소 추세와 이슈가 가리키는 경로의 핫스폿(`plan_gate.health`), 설계 작성 역할에게 `in/health.md`, done-gate 리더에게 변경 전/후(`done_gate.health`), 작업 일지에 「코드 건강」 접힘. 스냅숏 없는 기준 커밋은 한 번 잼(`engine.py health scan`, 몇 초). 두 저장소에서 써 볼 때까지 기본 꺼짐 |
-| `health-propose` | `off` | `health-facts` | 1.4.0 — 코드 건강 핫스폿으로 리팩터·안전망 이슈를 상한 안에서 제안(열린 2·주기당 1·30일 4·시작한 이슈의 20%·같은 폴더 냉각 60/90일): `engine.py health propose` 가 결정적 이슈 초안을 만들고(모델 세션 없음) `engine.py evolve issues` 의 제안 이슈 장치로 `guild:health` 이슈를 연다(장부·중복·거절, goal-proposals 와 합쳐 엔진 제안 이슈 열린 것 4건까지). 스프린트 refactor slot 은 git 을 직접 읽는 대신 `health candidates` 로 초안. 머지 없이 닫힌 비율을 볼 때까지 기본 꺼짐 |
+| `health-propose` | `off` | `health-facts` | 1.4.0 — 코드 건강 핫스폿(1.4.1: 그리고 다시 볼 조건 없는 `shortcut:` 주석)으로 리팩터·안전망 이슈를 상한 안에서 제안(열린 2·주기당 1·30일 4·시작한 이슈의 20%·같은 폴더 냉각 60/90일): `engine.py health propose` 가 결정적 이슈 초안을 만들고(모델 세션 없음) `engine.py evolve issues` 의 제안 이슈 장치로 `guild:health` 이슈를 연다(장부·중복·거절, goal-proposals 와 합쳐 엔진 제안 이슈 열린 것 4건까지). 스프린트 refactor slot 은 git 을 직접 읽는 대신 `health candidates` 로 초안. 머지 없이 닫힌 비율을 볼 때까지 기본 꺼짐 |
 | `evolve-method` | `off` | `repo-contracts` | 1.4.0 — `/gld evolve` 가 방법론 통계(`engine.py metrics methods`)·코드 건강 추세·거절된 건강 이슈를 신호로 읽고 `method` 변경을 제안: 이 저장소의 더 엄격한 단계 계약을 계약서 덮어쓰기 한 항목으로(PR — 머지는 사람), 빼기·완화는 사람에게 묻는 제안으로만(덮어쓰기는 완화를 담지 않음). 두 저장소에서 같이 걸린 통계는 엔진의 것 — 이 저장소 제안이 아님 |
+| `review-lean` | `off` | — | 1.4.1 — `/gld review` 와 엔진 audit 단계의 독립 감사자가 세 번째 축 `lean` 을 봄: 죽은 코드·안 쓰는 옵션, 이 저장소에 이미 있는 헬퍼(경로 명시), 표준·설치된 의존성으로 되는 새 의존성, 함께 바뀌어야 하는 거의 같은 사본 — 이번 diff 가 더한 것만, 근거가 있을 때만. MINOR, 배포되는 새 의존성은 MAJOR. `shortcut: <한계>, <다시 볼 조건>` 주석은 결정이지 지적이 아님 |
+| `knowledge-triggers` | `off` | `knowledge` | 1.4.1 — 시도가 되돌려지면(테스트·검사 실패, 출력 형식 재시도) ⑥ 사실 중 `- **Applies**:` 줄에 그 실패의 오류 문자열·명령이 있는 것을 `in/failure-summary.md` 끝에 붙임(최대 3개, 1,500 바이트; 없으면 전과 같음). evolve 의 ⑥ 사실 제안은 그 줄을 채움(`check-proposal --repo-dir` 이 검사) |
+| `knowledge-usage` | `off` | `knowledge` | 1.4.1 — 지식을 받은 역할 세션(`in/knowledge.md`, 또는 `in/failure-summary.md` 끝의 지식)이 하는 일을 바꾼 항목을 결과에 밝힘(`knowledge_used`, 항목마다 한 줄). 엔진이 기록(`knowledge-used`)하고 항목마다 붙은 수·쓴 수를 셈(`engine.py knowledge usage`). `/gld evolve` 는 마지막으로 쓰인 뒤 10번 붙은 ⑥ 사실을 정리 후보로 봄(지우기는 사람의 머지) |
 
 **끄는 법.** 1.2.0 은 표에서 `code-comments` 위의 `on` 8개를, 1.3.0 은 `code-comments`·`test-files-not-irreversible`·`evidence-facts` 도 기본으로 켠다. 설정에 적지 않은 스위치는 기본값을 따른다. `.claude/guild/config.json` 에 `false` 를 적어 PR 로 커밋한다: `"features": {"delta-review": false}`. 엔진은 기본 브랜치의 파일을 읽으므로 머지 뒤 다음 실행부터 적용된다.
 

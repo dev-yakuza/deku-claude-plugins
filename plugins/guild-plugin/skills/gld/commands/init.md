@@ -35,7 +35,7 @@ These govern every file init writes — role agents, standards, CLAUDE.md, confi
    ```bash
    gh repo view --json nameWithOwner -q .nameWithOwner
    ```
-   Observe the literal `<owner>/<repo>`. If it fails → warn that Guild's development flow requires a GitHub repo; ask whether to continue with harness-only setup (agents + standards, no labels). Default: continue and skip label creation (P2 step 7).
+   Observe the literal `<owner>/<repo>`. If it fails → look at the remotes, its own Bash call `git remote -v` (`update.md` step 0a runs the same test; keep the two in step). **No remote URL on a GitHub host** (no remote, or only others; a GitHub host is `github.com` in any URL form, or a GitHub Enterprise host `gh auth status` lists) → **no GitHub repository**: warn that Guild's development flow requires a GitHub repo; ask whether to continue with harness-only setup (agents + standards, no labels). Default: continue. The GitHub steps — labels (P2 step 7), P2.9, Issue registration (P3.5) — are then **`n/a`, not missing**: P4 does not call init partial for them; engine commands that take `--repo` get `local/<folder name>`. **A remote on a GitHub host** → **GitHub unreadable** (auth, network, permission, `gh` not installed): the repository exists and this run cannot see it. Show the `gh` error and say that `gh auth status` is the first thing to fix; continuing harness-only leaves those GitHub steps **not done** — P4 reports init as **partial** and names them. Unsure which → unreadable.
 
 ---
 
@@ -301,7 +301,7 @@ After registering, still run step 5's `core.hooksPath` check — a manager may s
 ⚠ Either way, `git commit --no-verify` skips it, as it skips every git hook — Guild's gate raises the cost of a mistake, it is not a boundary against a determined bypass.
 
 ### 7. GitHub labels (skip if P0 found no GitHub repo)
-Create the eleven `guild:*` labels. Run each as its own Bash call; if any fails, report which and continue (labels are not transactional in M1 — they are idempotent with `--force`):
+No GitHub repository (P0 step 4) → `n/a`, run no `gh`; GitHub unreadable → not done (P4: partial). Otherwise create the eleven `guild:*` labels. Run each as its own Bash call; if any fails, report which and continue (labels are not transactional in M1 — they are idempotent with `--force`):
 ```bash
 gh label create "guild:analyze" --color "1d76db" --description "Guild: Analyze stage" --force
 gh label create "guild:design" --color "0e8a16" --description "Guild: Design stage" --force
@@ -323,7 +323,7 @@ gh label create "guild:sprint" --color "0052cc" --description "Guild: Sprint tra
 
 The engine (`/gld dev`) runs only commands that stand in this file. **You never write it, never edit it and never make up a command text**: `engine.py init` takes every command from a file of the repository (0.98.x settings → CI → lefthook → manifests) or from the human's own words, and keeps the draft outside the repository until it is checked. You show questions and pass the answers on — nothing else.
 
-Hold the literal `OWNER/REPO` (P0 step 4) and the repository root (`git rev-parse --show-toplevel`). Without a GitHub repository skip P2.9 and say so in P4. Every command is one Bash call; `--json` output is for you, show the human a summary in the `$1` language.
+Hold the literal `OWNER/REPO` (P0 step 4) and the repository root (`git rev-parse --show-toplevel`). Without a GitHub repository skip P2.9 and say so in P4 (`n/a`); with GitHub unreadable (P0 step 4) P2.9 is skipped too and is **not done** — P4 says init is partial. Every command is one Bash call; `--json` output is for you, show the human a summary in the `$1` language.
 
 0. **Pre-checks**: `python3 -I <<SKILL_DIR>>/engine/engine.py init doctor --repo OWNER/REPO --checkout REPO_ROOT --json`
    - Only `no-settings` fails (the settings exist already) → they are never overwritten: run `init propose --compare --repo OWNER/REPO --checkout REPO_ROOT --json`, show the differences (`loosened: true` first) and end P2.9. Nothing is written.
@@ -361,7 +361,8 @@ P0 step 3 found `.claude/guild/config.json` and no `harness.json`. A 0.98.x Guil
 (`version`, `roles`, `commands`, `visual`, `gates`, `sprint` with its history …) — the engine cannot read it, and
 init must neither fail on it nor write over anything the 0.98.x Guild left (role files, CLAUDE.md, standards,
 knowledge, the evolve ledger, memory, the gate's rules). The engine moves it — dry run, the human confirms, then the
-real run. Hold `<owner>/<repo>` (P0 step 4 — run it now if it has not run).
+real run. Hold `<owner>/<repo>` (P0 step 4 — run it now if it has not run; no GitHub repository → `local/<folder name>`,
+and the dry run's `labels` line then says they were not read).
 
 1. **Dry run** (its own Bash call; reads the checkout and GitHub's label list once, writes nothing):
    ```bash
@@ -433,7 +434,7 @@ Run a **full readiness diagnostic** (the first run of what `/gld audit` will lat
 Spawn the readiness atom as a sub-agent:
 - `subagent_type`: `general-purpose`, `model`: `sonnet`, `description`: `readiness audit`
 - `prompt`:
-  > Read `<<SKILL_DIR>>/commands/atoms/audit_readiness.md` and execute it. Use the P1 scan findings for this repo: <inline the six findings summaries, incl. hotspot>. Return exactly one `>>> RESULT <<<` line with the findings JSON.
+  > Read `<<SKILL_DIR>>/commands/atoms/audit_readiness.md` and execute it. Use the P1 scan findings for this repo: <inline the six findings summaries, incl. hotspot>. GitHub: <`<owner>/<repo>` · "no GitHub repository" · "GitHub unreadable — <gh error>", from P0 step 4>. Return exactly one `>>> RESULT <<<` line with the findings JSON.
   > `GATE_SCRIPT` = `<<SKILL_DIR>>/gates/gate_precommit.py` — substitute the resolved absolute path into this line before spawning; the sub-agent cannot resolve `<<SKILL_DIR>>` itself, and the atom's secret and hook checks need it.
 
 Parse the findings JSON. Groups: 검증 신호 · 정적 게이트 · CI · GitHub 워크플로 · 위생.
@@ -453,6 +454,7 @@ Every **BLOCKER/MAJOR** gap gets **exactly one verdict, stated before any questi
 - **`이슈 등록 필요`** — every other BLOCKER/MAJOR gap. This includes a **committed or inline secret**. For `committed-secret-file` the local part (`.gitignore` + `git rm --cached <file>`) is offered in the same confirm; for `inline-secret` the file is ordinary source, so **never** offer `git rm --cached` (the next commit would delete the source file) — its local part is guide-only: move the token out of the source into env/config. Either way the local part does not close the gap — history purge and key rotation are irreversible (INV3) / external and stay **guide-only** (print the steps; **NEVER auto-run** `git filter-branch`/filter-repo or rotate keys), and the tracking Issue is what records that they are still owed.
 
 **No GitHub repo** (P0 step 4 continued in harness-only mode) → there is nowhere to register an Issue and nothing to dedup against, so `이슈 등록 필요` is not a verdict this run can keep: skip the dedup, give such gaps **`기록만 — GitHub 레포 없음`** (the report on disk is their record), and still offer `로컬 수정으로 해결` items.
+**GitHub unreadable** (P0 step 4) is not that case: the repository exists, so the gap still needs its Issue and the dedup cannot run now. Keep **`이슈 등록 필요`**, create nothing, and list those gaps in P4 as not registered yet (the `gh` error, and `/gld audit` registers them once `gh` works).
 
 Hedging words ("권장", "선택", "가능하면", "검토 바람") are **banned in the verdict**. **MINOR gaps are not presented** — no item, no "참고로": by the rubric they are nice-to-haves, and listing them dilutes the gaps that need action. They get exactly one line, `등록 불필요 <n>건 (MINOR — 리포트에만 기록)`, printed even when `<n>` is 0; the full list stays in `.claude/guild/readiness-report.md`. If the human asks for them, show them then — do not offer.
 
@@ -521,7 +523,7 @@ Report what was installed:
 - Harness: `CLAUDE.md` (created or merged), `.claude/settings.json` (created or merged), `.claude/guild/` state skeleton. Note whether `.gitignore` was reconciled (P2 step 0) so `.claude/` harness is committable — and confirm the harness is visible to git (`git status` shows it), since ignored files silently look "not created".
 - ⑥ Knowledge baseline: `.claude/guild/knowledge/index.md` + `facts/` seeded from the scans (hotspots · co-change · coupling) — or why not: `index.md` existed and was kept. Note the seeded slice count; `evolve` grows it from here.
 - 강제층 게이트 (M3): `.claude/guild/gates/scripts/gate_precommit.py`, wired three ways — `.git/hooks/pre-commit` (**authoritative**), `PreToolUse(Bash)` (early warning), `PreToolUse(Edit|Write)` (control-file guard). Blocks committing secrets / weakening verification; + PreToolUse 가 명령 줄 텍스트의 백틱 치환·Issue 본문 묶음 저장을 막음 (`shell-text` · `bodies-save`). No off-switch in guild-plugin. **State the two honest limits**: `.git/hooks/` is not tracked, so a fresh clone needs `/gld update` to reinstall the hook; and `git commit --no-verify` skips it. If step 6 found a non-empty `core.hooksPath`, say that the authoritative layer is **not** active and what to do about it.
-- Labels: 11 `guild:*` (analyze, design, execute, test, qa, done, child, children, harness, needs-human, sprint) (or "skipped — no GitHub repo").
+- Labels: 11 `guild:*` (analyze, design, execute, test, qa, done, child, children, harness, needs-human, sprint) (or "skipped — no GitHub repo": `n/a`, not partial; or "not done — GitHub unreadable: `<gh error>`": partial).
 - Readiness audit (P3.5): report at `.claude/guild/readiness-report.md` — summarize the gap counts (BLOCKER/MAJOR/MINOR) and list any `guild:harness` issues created (by number — only those whose create printed a URL), local fixes applied, and `이슈 등록 필요` gaps the human left out.
 - Next steps: "`/gld dev <issue>` to develop a GitHub Issue end-to-end (including any `guild:harness` remediation issues). `/gld status <issue>` to check progress. Day-1 agents are intentionally rough — they improve as you work (evolve, a later milestone)."
 
@@ -529,12 +531,13 @@ Report what was installed:
 
 ## Partial-failure repair (not a hard dead-end)
 
-`init` is additive and idempotent per-file. If it is interrupted, re-running detects `.claude/guild/harness.json` at P0 and reports "already initialized." To repair a partial install, the completeness set is everything P2 creates: `harness.json` + (P2.9) `config.json`, `procedures/*.yaml`, `roles/leader.md` + the role profiles `init profiles` names (`roles/<role>.md`) + 5 standards + `docs/adr/0000-template.md` + `docs/specs/.gitkeep` + CLAUDE.md guild block + settings.json allowlist **+ both PreToolUse gate hooks + an executable `.git/hooks/pre-commit`** + the `guild:*` labels created by P2 §7 (currently 11) + `knowledge/` baseline (index.md + facts/ — only where the channel writes knowledge) + `gates/` (gate_precommit.py + rules + dismissed.md + findings.json) + `evolution-log.md` + `overlay/.gitkeep` + `.claude/guild/.gitignore` + `memory/.gitkeep`. Re-running does not auto-repair in M1 (P0 stops early) — instead, report any missing pieces from the completeness set in P4 so the user can address them, or delete `.claude/guild/harness.json` to force a clean re-init. P2.9 alone can be repeated at any time while `config.json` does not exist (`/gld init` resumes its draft and answers).
+`init` is additive and idempotent per-file. If it is interrupted, re-running detects `.claude/guild/harness.json` at P0 and reports "already initialized." To repair a partial install, the completeness set is everything P2 creates: `harness.json` + (P2.9) `config.json`, `procedures/*.yaml`, `roles/leader.md` + the role profiles `init profiles` names (`roles/<role>.md`) + 5 standards + `docs/adr/0000-template.md` + `docs/specs/.gitkeep` + CLAUDE.md guild block + settings.json allowlist **+ both PreToolUse gate hooks + an executable `.git/hooks/pre-commit`** + the `guild:*` labels created by P2 §7 (currently 11) (⚠ with **no GitHub repository** — P0 step 4 — the labels and P2.9's files are `n/a` for this repo, not missing pieces; with GitHub **unreadable** they are missing) + `knowledge/` baseline (index.md + facts/ — only where the channel writes knowledge) + `gates/` (gate_precommit.py + rules + dismissed.md + findings.json) + `evolution-log.md` + `overlay/.gitkeep` + `.claude/guild/.gitignore` + `memory/.gitkeep`. Re-running does not auto-repair in M1 (P0 stops early) — instead, report any missing pieces from the completeness set in P4 so the user can address them, or delete `.claude/guild/harness.json` to force a clean re-init. P2.9 alone can be repeated at any time while `config.json` does not exist (`/gld init` resumes its draft and answers).
 
 ## Hard rules (safety)
 - **Additive only** (INV4): existing files are merged/preserved, never clobbered — `init` writes only the missing role files `init roles` names (none where the channel does not write role files), never rewrites one it did not create, and never overwrites engine settings. CLAUDE.md via markers; settings.json via key union; existing `docs/standards/*` are not overwritten.
 - **No command text from you** (§7.10): the engine settings come from `engine.py init` only; an answer is the human's own words.
 - **Read-only scans** (P1) — no code changes during analysis.
 - All Bash per `_bash_rules.md`; all file bodies via the Write/Edit tools.
+- **A refused write stays refused.** Claude Code protects `.claude/` and the git hooks folder: each write there waits for a person's approval, and a run where nobody can answer (`claude -p`) refuses it. Then stop that item and report it with its path — never retry it another way: no script you write, no copy staged in another folder, no other tool or shell command for the same path. (The engine commands this file names — `engine.py init …` — write there by design; that is not a retry.) Re-run where a person approves, or name the missing items in P4.
 
 > **Edition values (readiness T2):** role files (`.claude/agents/*.md`) are written where `writes_role_files` is on — this edition. (Placed at the end so `init.md:163`-style line citations stay valid.)

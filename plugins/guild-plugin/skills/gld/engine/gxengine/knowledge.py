@@ -14,8 +14,13 @@ again write no second item — `record` adds the Issue to `seen` once (a second 
 event at all).
 
 Events (one JSON object per line, `ev`): `add` {item} · `seen` {id, issue, at} · `state` {id, state, reason, at} ·
-`use` {id, given, cited} · `annotate` {id, field, value, by, at} (a local model's hook / keywords, provenance llm —
+`use` {id, given, cited; 1.4.1 with features.knowledge-usage: used, issue} · `annotate` {id, field, value, by, at} (a local model's hook / keywords, provenance llm —
 shown, never scored) · `forget` {id, reason, by, at} (tombstoned: the events stay). `fold` applies them in file order.
+
+1.4.1 (v141/know-design.md §1): a ⑥ fact may carry one `- **Applies**: when|before|after … — path `…` · command `…` ·
+error `…`` line — `parse_applies` reads it into the item's optional `applies` {moment, text, paths, commands, errors}
+(an item without it is the item of before: path keys only). An item collected before that field was read gets it from
+a second `add` of the same id (`record` writes it once, `fold` fills it in — nothing else of the item changes).
 
 Reading is tolerant: a last line without its newline is one being written (skipped, `incomplete`), a line that is not
 an event is counted `broken`, never guessed. No index file: a query reads and folds (thousands of items).
@@ -45,8 +50,14 @@ ANNOTATION_FIELDS = ("hook", "keywords")
 TEXT_MAX, TITLE_MAX, ANCHORS_MAX = 600, 120, 8
 COCHANGE_MIN = 2                    # a file pair counts when this many Issues touched both
 
+APPLIES_MOMENTS = ("when", "before", "after")
+APPLIES_LABELS = {"path": "paths", "command": "commands", "error": "errors"}
+APPLIES_TEXT_MAX, APPLIES_VALUE_MAX, APPLIES_VALUES_MAX, APPLIES_ERROR_MIN = 300, 200, 8, 4
+
 ITEM_SCHEMA, EDGE_SCHEMA = "knowledge-item", "knowledge-edge"
 _SPACE = re.compile(r"\s+")
+_APPLIES_LINE = re.compile(r"^[ \t]*[-*][ \t]+\*\*Applies\*\*[ \t]*[:：][ \t]*(?P<rest>[^\n]*?)[ \t]*$", re.M | re.I)
+_APPLIES_TRIGGER = re.compile(r"(?i)\b(path|command|error)s?[ \t]+`([^`\n]+)`")
 
 
 class KnowledgeError(Exception):
@@ -118,7 +129,9 @@ def make_item(kind, text, *, title=None, issue=None, source, anchors=(), trust, 
     for k in ("situation", "detail"):
         if extra.get(k) is not None:
             item[k] = str(extra[k])[:64]
-    for k in set(extra) - {"situation", "detail"}:
+    if extra.get("applies") is not None:                 # 1.4.1: a ⑥ fact's Applies line (parse_applies)
+        item["applies"] = json.loads(json.dumps(extra["applies"]))
+    for k in set(extra) - {"situation", "detail", "applies"}:
         raise KnowledgeError(f"unknown item field {k!r}")
     _check_item(item)
     return item
@@ -143,6 +156,34 @@ def edge(type_, from_, to, at=None):
 
 def edge_key(e):
     return (e["type"], e["from"], e["to"])
+
+
+def parse_applies(text):
+    """(applies or None, problems) of a ⑥ fact's body (1.4.1): its `- **Applies**:` line — the first word when /
+    before / after (the moment), then `path` / `command` / `error` each followed by a backticked value (a path may be a
+    glob). `applies` = {moment, text (the line, APPLIES_TEXT_MAX), paths, commands, errors} — at most APPLIES_VALUES_MAX
+    of each, each value cut at APPLIES_VALUE_MAX, an error shorter than APPLIES_ERROR_MIN characters left out (it would
+    match any line); None without a line or when its first word is not a moment. `problems` (what evolve's
+    check-proposal refuses, in Korean like its table): no line, more than one, no moment, no trigger, a short error."""
+    lines = [m.group("rest") for m in _APPLIES_LINE.finditer(text or "")]
+    if not lines:
+        return None, ["**Applies** 줄이 없음"]
+    problems = [] if len(lines) == 1 else [f"**Applies** 줄이 {len(lines)}개 — 하나만"]
+    rest = lines[0]
+    word = (rest.split(None, 1) or [""])[0].strip(".,:;—-").lower()
+    if word not in APPLIES_MOMENTS:
+        return None, problems + [f"**Applies** 가 when / before / after 로 시작하지 않음 ({word or '빈 줄'!r})"]
+    got = {"paths": [], "commands": [], "errors": []}
+    for label, value in _APPLIES_TRIGGER.findall(rest):
+        key, value = APPLIES_LABELS[label.lower()], normalize(value)[:APPLIES_VALUE_MAX]
+        if key == "errors" and len(value) < APPLIES_ERROR_MIN:
+            problems.append(f"error `{value}` 가 {APPLIES_ERROR_MIN}자보다 짧음 — 아무 줄에나 걸림")
+            continue
+        if value and value not in got[key] and len(got[key]) < APPLIES_VALUES_MAX:
+            got[key].append(value)
+    if not any(got.values()):
+        problems.append("**Applies** 에 계기(path / command / error 와 백틱 값)가 없음")
+    return {"moment": word, "text": normalize(rest)[:APPLIES_TEXT_MAX], **got}, problems
 
 
 # --- the lock and the files ------------------------------------------------------------------------------------------
@@ -250,9 +291,13 @@ def _apply(items, ev, problems):
         if item["id"] not in items:
             items[item["id"]] = json.loads(json.dumps(item))
         else:                                         # two collectors raced: the second is a sighting
+            have = items[item["id"]]
+            if "applies" in item and "applies" not in have:     # 1.4.1: collected before Applies was read
+                have["applies"] = json.loads(json.dumps(item["applies"]))
+                return
             issues = item["seen"]["issues"]
             if issues:
-                _seen(items[item["id"]], issues[0], item["seen"]["last"])
+                _seen(have, issues[0], item["seen"]["last"])
         return
     it = items.get(ev.get("id"))
     if kind not in EVENTS or it is None:
@@ -268,12 +313,35 @@ def _apply(items, ev, problems):
             n = ev.get(k)
             if isinstance(n, int) and not isinstance(n, bool) and n > 0:
                 it["uses"][k] += n
+        if "used" in ev:                              # 1.4.1 know ②: a session of features.knowledge-usage
+            _used(it["uses"], ev)
     elif kind == "annotate":
         if ev.get("field") in ANNOTATION_FIELDS:
             it.setdefault("annotations", {})[ev["field"]] = {"value": ev.get("value"), "by": ev.get("by"),
                                                              "at": ev.get("at"), "provenance": "llm"}
     elif kind == "forget":
         it["state"], it["state_reason"] = "tombstoned", ev.get("reason")
+
+
+def _count(n):
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def _used(uses, ev):
+    """1.4.1 know ②: `used` (the sessions that named the item), `since_used` (the givings since the last of them),
+    `last_given` / `last_used` (their Issues) — an item of before has none of them (never counted, not "unused")."""
+    given, used, issue = _count(ev.get("given")), _count(ev.get("used")), ev.get("issue")
+    issue = issue if _count(issue) else None
+    uses["used"] = uses.get("used", 0) + used
+    uses.setdefault("since_used", 0)
+    uses.setdefault("last_used", None)
+    uses.setdefault("last_given", None)
+    if given and issue is not None:
+        uses["last_given"] = issue
+    if used:
+        uses["since_used"], uses["last_used"] = 0, issue if issue is not None else uses["last_used"]
+    else:
+        uses["since_used"] += given
 
 
 def _seen(it, issue, at):
@@ -334,6 +402,22 @@ def load(engine_home, repo):
                                 "incomplete": p1["incomplete"] + p3["incomplete"]})
 
 
+# --- given / used (1.4.1 know ②) ----------------------------------------------------------------------------------------
+
+UNUSED_MIN_GIVEN = 10
+"""A cleanup candidate (`knowledge usage --unused`, evolve's knowledge-unused): its uses counted with
+features.knowledge-usage and given this many times since a session last named it (never named: every giving since)."""
+
+
+def unused(item, min_given=UNUSED_MIN_GIVEN):
+    """Whether an item is a cleanup candidate: not tombstoned / superseded / resolved, its uses counted with the switch
+    (`used` there) and `since_used` ≥ min_given. Time alone never makes one; removing it stays a person's (evolve's PR,
+    or `knowledge forget`)."""
+    u = item.get("uses") or {}
+    return (item.get("state") not in ("tombstoned", "superseded", "resolved") and "used" in u
+            and u.get("since_used", 0) >= min_given)
+
+
 # --- writing ---------------------------------------------------------------------------------------------------------
 
 def now_ts(t=None):
@@ -343,7 +427,8 @@ def now_ts(t=None):
 def record(engine_home, repo, items=(), edges=(), at=None):
     """Add collected items and edges under the lock. An item whose id is new is an `add`; one already there gets a
     `seen` event for an Issue its `seen` does not hold yet, and nothing else (the same Issue collected again, or a ⑥
-    slice whose bytes did not change: no event). Returns {added, seen, unchanged, edges}."""
+    slice whose bytes did not change: no event). 1.4.1: a ⑥ item already there without `applies` that now has one gets
+    its `add` once more (fold fills the field in; counted unchanged). Returns {added, seen, unchanged, edges}."""
     out = {"added": 0, "seen": 0, "unchanged": 0, "edges": 0}
     items, edges = list(items), list(edges)
     if not items and not edges:
@@ -367,6 +452,10 @@ def record(engine_home, repo, items=(), edges=(), at=None):
                 new[it["id"]] = have
                 out["seen"] += 1
             else:
+                if "applies" in it and "applies" not in have:     # 1.4.1: fill the field of an older collection
+                    evs.append({"ev": "add", "item": it})
+                    have = dict(have, applies=it["applies"])
+                    new[it["id"]] = have
                 out["unchanged"] += 1
         known = {edge_key(e) for e in st.edges}
         add_edges = []
@@ -399,8 +488,13 @@ def events(engine_home, repo, evs):
 
 # --- sync.json -------------------------------------------------------------------------------------------------------
 
+FACTS_FORMAT = 2
+"""sync.json `facts_format`: 2 = the ⑥ files were read with their Applies lines (1.4.1) — below it, the next ingest /
+sync reads ⑥ once more even when no blob changed (the same sections give the same ids: nothing new but `applies`)."""
+
+
 def empty_sync():
-    return {"format": FORMAT, "base_sha": None, "facts": {}, "issues": {}, "specs": {}, "uses": []}
+    return {"format": FORMAT, "base_sha": None, "facts": {}, "issues": {}, "specs": {}, "uses": [], "facts_format": 0}
 
 
 def read_sync(engine_home, repo):

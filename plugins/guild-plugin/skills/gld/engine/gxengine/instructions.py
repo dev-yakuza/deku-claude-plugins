@@ -38,6 +38,7 @@ from . import schema
 from .policy import allowance, designdoc, stages
 from .policy import comments as policycomments
 from .policy import knowledge as policyknowledge
+from .policy import lean as policylean
 from .policy import methods as policymethods
 from .policy import limits as limitsmod
 
@@ -173,6 +174,8 @@ COMMENT_FACT = "code comments"
 task's check text names it)."""
 TEMPLATE_SWITCHES = (CODE_COMMENTS, ROLE_TEXT_V2)
 """1.3.0 C1: the switches with a template block, innermost first (each one's list holds the next one's)."""
+REVIEW_LEAN = policylean.SWITCH
+"""1.4.1 lean ③: features.review-lean — the audit task's {{review-lean:audit}} paragraph (policy.lean)."""
 V2_DIR = "v2"
 V2_KINDS = ("tasks", "frames", "roles")
 SWITCHES_DIR = "switches"
@@ -380,9 +383,11 @@ def _read_text(rel, switches=()):
     {{stage-select:<key>}} sentences too (policy.stages.expand — on with stages.SWITCH among `switches`). 1.3.0 C1:
     its {{code-comments:<key>}} sentences too (policy.comments.expand — on with its SWITCH among `switches`; off, the
     tokens are empty: the text of before). 1.3.0 K1: its {{knowledge:<key>}} sentences (policy.knowledge.expand — on
-    when the session got in/knowledge.md, the caller then has `knowledge` among `switches`; off, the text of before)."""
+    when the session got in/knowledge.md, the caller then has `knowledge` among `switches`; off, the text of before).
+    1.4.1 lean ③: its {{review-lean:<key>}} sentences (policy.lean.expand — on with REVIEW_LEAN among `switches`)."""
     text = allowance.expand(_read_data(_edition(rel, switches)), {"switches": tuple(switches or ())})
-    return policyknowledge.expand(policycomments.expand(stages.expand(text, switches), switches), switches)
+    return policylean.expand(policyknowledge.expand(policycomments.expand(stages.expand(text, switches), switches),
+                                                    switches), switches)
 
 
 def _load_template_file(rel):

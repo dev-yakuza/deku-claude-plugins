@@ -11,4 +11,4 @@
 - what to write instead, concretely, and which step can: code and tests are the developer step's, a document is its own step's;
 - whose it is: this change brings it, or it was there before and this change does not make it worse — then name where it lives outside the diff, so it can become a follow-up instead of a fix here.
 
-**Never** report a file under `docs/specs/<issue>/` as a defect of this change, and never present a review of part of the diff as a review of the whole.
+**Never** report a file under `docs/specs/<issue>/` as a defect of this change, and never present a review of part of the diff as a review of the whole.{{review-lean:audit}}

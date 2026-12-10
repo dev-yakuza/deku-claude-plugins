@@ -94,6 +94,24 @@ class World(unittest.TestCase):
         self.assertNotIn("app/topic.py", paths)
         self.assertNotIn("app/loose.py", paths)
 
+    def test_shortcuts_of_the_default_line(self):
+        """1.4.1 lean ②: scan keeps the default line's `shortcut:` comments, an uncommitted one never counts; show
+        lists the ones with no revisit condition first."""
+        r = self.repo
+        r.write("app/cache.py", "def get():\n    return {}  # shortcut: no eviction, a second process\n"
+                                "# shortcut: one user only\n")
+        main = commit_at(r, "feat: cache", "2026-12-02")
+        r.write("app/loose.py", "# shortcut: loose, never\n")                       # not committed
+        snap, _ = HS.scan(r.path, REPO, self.home, dict(r.env))
+        self.assertEqual(snap["sha"], main)
+        self.assertEqual((snap["shortcuts"]["count"], snap["shortcuts"]["no_trigger"]), (2, 1))
+        self.assertEqual({i["path"] for i in snap["shortcuts"]["items"]}, {"app/cache.py"})
+        rc, text = self.cli("health", "show", "--repo", REPO)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("## 지름길(`shortcut:` 주석) 2개 — 다시 볼 조건 없음 1개\n\n"
+                      "- `app/cache.py:3` one user only — **조건 없음**\n"
+                      "- `app/cache.py:2` no eviction — 다시 볼 때: a second process\n", text)
+
     def test_show_trend_and_refusals(self):
         rc, text = self.cli("health", "show", "--repo", REPO)
         self.assertEqual(rc, 4)

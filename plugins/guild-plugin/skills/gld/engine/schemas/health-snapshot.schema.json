@@ -60,6 +60,21 @@
         "rule": {"type": "array", "items": {"$ref": "#/$defs/path"}},
         "barrel": {"type": "array", "items": {"$ref": "#/$defs/path"}}
       }
+    },
+    "shortcuts": {
+      "description": "1.4.1 lean ② (optional — a 1.4.0 snapshot has none): the `shortcut: <limit>, <when to revisit>` comments of the measured code files (health.shortcuts) — the counts of all, the first 200 items in path / line order; revisit null = no condition after the first \", \" (no trigger)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "no_trigger", "items"],
+      "properties": {
+        "count": {"$ref": "#/$defs/count"},
+        "no_trigger": {"$ref": "#/$defs/count"},
+        "items": {"type": "array", "maxItems": 200, "items": {
+          "type": "object", "additionalProperties": false, "required": ["path", "line", "limit", "revisit"],
+          "properties": {"path": {"$ref": "#/$defs/path"}, "line": {"type": "integer", "minimum": 1},
+                         "limit": {"type": "string", "maxLength": 200},
+                         "revisit": {"type": ["string", "null"], "maxLength": 200}}}}
+      }
     }
   },
   "$defs": {

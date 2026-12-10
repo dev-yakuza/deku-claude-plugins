@@ -492,6 +492,12 @@ def show_markdown(snap, top=10):
     lines += ["", f"## 핫스폿 상위 {min(top, len(snap['files']))}", ""] + hotspot_rows(snap["files"], top)
     if snap["cycles"]:
         lines += ["", "## import 순환", ""] + [f"- {' ↔ '.join(f'`{p}`' for p in c)}" for c in snap["cycles"]]
+    sc = snap.get("shortcuts")                       # 1.4.1 lean ②: a 1.4.0 snapshot has none
+    if sc and sc["count"]:
+        lines += ["", f"## 지름길(`shortcut:` 주석) {sc['count']}개 — 다시 볼 조건 없음 {sc['no_trigger']}개", ""]
+        lines += [f"- `{i['path']}:{i['line']}` {i['limit']}" + (f" — 다시 볼 때: {i['revisit']}" if i["revisit"]
+                                                                  else " — **조건 없음**")
+                  for i in sorted(sc["items"], key=lambda i: i["revisit"] is not None)[:top]]
     lines += ["", f"빼고 잰 것: 바이너리 {ex['binary']} · 생성 {ex['generated']} · 코드 아님 {ex['text']} · 데이터 "
               f"{len(ex['data_like'])} · 규칙 제외 {len(ex['rule'])} · 배럴 {len(ex['barrel'])}. 창 {snap['window_days']}일, "
               f"측정 {snap['seconds']}초. 모름(`unknown`)은 점수에서 빠짐.", ""]

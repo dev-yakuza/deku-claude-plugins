@@ -15,7 +15,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py health propose --repo OWNER/REPO --git
 | Action | Options | What it does |
 |---|---|---|
 | `health scan` | `--git DIR` (required, a local clone) · `--ref REF` · `--signals FILE` · `--force` · `--json` | The commit of the default line (`origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, `HEAD` — the line the engine reads the settings of) or `--ref`, measured once: a commit already scanned is `cached` unless `--force`. `--signals` = an `engine.py evolve signals --json` file: its review items counted per path (a local-model kind other than design / naming left out) |
-| `health show` | `--sha SHA` (default the newest) · `--top N` (default 10) · `--json` | Totals, the top hotspots, the import cycles, what was left out |
+| `health show` | `--sha SHA` (default the newest) · `--top N` (default 10) · `--json` | Totals, the top hotspots, the import cycles, the `shortcut: <limit>, <when to revisit>` comments (1.4.1 — the ones with no revisit condition first; the snapshot's `shortcuts`: every code file of the commit, so nothing git ignores), what was left out |
 | `health trend` | `--json` | The newest snapshot's totals against the median of the snapshots 30–90 days older (base window): worse / better when the change is ≥ 5% and ≥ the metric's minimum (`data/health/rule.json` `trend`) |
 | `health candidates` | `--github` or `--state FILE` · `--paths P …` · `--backpressure` · `--records DIR` · `--json` | 1.4.0 H1-4, read only: the refactor / safety-net Issue candidates of the newest snapshot and how many the caps allow now (below). Nothing is created |
 | `health propose` | `--git DIR` (required: the switch of its default line) · `--github` or `--state FILE` (one required) · `--paths P …` · `--backpressure` · `--records DIR` · `--dry-run` · `--json` | 1.4.0 H1-9, `features.health-propose` (off: refused): the Issues the caps allow now as deterministic drafts (below), opened by the proposal-Issue device (the `health` row of `evolve issues`); `--dry-run`: a report, nothing is created |
@@ -42,8 +42,11 @@ A scan takes 2–6 seconds on the two measured repositories.
 **Candidates** (`health candidates`, design §5): the scored files in score order — a file whose folder or path the
 next Issues touch (`--paths`) gets `next_overlap_bonus`; `safety-net` when it has no test, else `refactor`, with goal
 numbers (the longest function under 50 lines and the cycle undone; otherwise nesting 2 less or the duplicated
-lines halved). Left out: a
-language without an import table, a file an open health Issue is about, a file an open pull request changes, a folder
+lines halved). 1.4.1 lean ②: a file of the snapshot whose `shortcut:` comments name no revisit condition and
+that is no such candidate already is a `shortcut` candidate (any language) — its rank is its hotspot score (0 when
+unscored) + `shortcut_bonus`, its goal: write each one's condition or replace the shortcut; its draft
+`refactor(health): <file> — 다시 볼 조건 없는 지름길 <n>개` lists the lines. Left out: a
+language without an import table (not for `shortcut`), a file an open health Issue is about, a file an open pull request changes, a folder
 cooling down (60 days after a health Issue closed as completed, 90 after one closed as not planned). Allowed now
 (`data/health/rule.json` `caps`): at most 1 per cycle, 2 open `guild:health` Issues, 4 created in 30 days, 2 health
 Issues among the last 10 the engine started, 4 open engine proposals of G1 (`guild:proposal`) and H1 together (1.4.0 merge 2: the device table's `total_open_max` in `data/evolve/issues.json` — one number with `evolve issues`), a

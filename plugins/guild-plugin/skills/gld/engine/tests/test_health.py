@@ -41,7 +41,8 @@ class Rule(unittest.TestCase):
         rule = health.load_rule()
         for change in (lambda r: r.update(format=2), lambda r: r.pop("caps"), lambda r: r["weights"].pop("fixes"),
                        lambda r: r["caps"].update(open=-1), lambda r: r.update(exclude=["/abs"]),
-                       lambda r: r["trend"].update(base_to_days=100), lambda r: r["data_like"].update(data_ratio=2)):
+                       lambda r: r["trend"].update(base_to_days=100), lambda r: r["data_like"].update(data_ratio=2),
+                       lambda r: r.update(shortcut_bonus=-1), lambda r: r.pop("shortcut_bonus")):
             bad = copy.deepcopy(rule)
             change(bad)
             with self.subTest(bad=bad):
@@ -189,6 +190,32 @@ class Snapshot(unittest.TestCase):
     def test_deterministic(self):
         self.assertEqual(self.snap(), self.snap())
 
+    def test_shortcuts(self):
+        """1.4.1 lean ②: the `shortcut: <limit>, <when to revisit>` comments of the code files complexity reads —
+        test code too, the rule's exclude, markdown and generated files left out; no condition → revisit null;
+        prose, a URL or a number's comma is no marker / no split."""
+        files = dict(self.tree())
+        files["lib/c.dart"] = ("void c() {\n  // shortcut: whole list in memory, more than 1,000 items -> a query\n"
+                               "  return; /* shortcut: no retry */\n}")
+        files["test/c_test.dart"] += "\n// shortcut: fixed clock"
+        files["src/q.py"] = ("x = 1  # shortcut: one process only, a second worker\ny = 'see http://shortcut:8080'\n"
+                             "z = 2  # a shortcut: is mentioned here\n")
+        files["README.md"] = "# x\n<!-- shortcut: docs, never -->\n// shortcut: in prose"
+        files[".claude/guild/gates/x.py"] += "# shortcut: harness, never\n"
+        files["lib/gen.g.dart"] += "\n// shortcut: generated, never"
+        s = health.snapshot(diff_of(files), rule=health.load_rule(), meta=META, tree=set(files))
+        S.validate(s, "health-snapshot")
+        self.assertEqual(s["shortcuts"], {"count": 4, "no_trigger": 2, "items": [
+            {"path": "lib/c.dart", "line": 2, "limit": "whole list in memory",
+             "revisit": "more than 1,000 items -> a query"},
+            {"path": "lib/c.dart", "line": 3, "limit": "no retry", "revisit": None},
+            {"path": "src/q.py", "line": 1, "limit": "one process only", "revisit": "a second worker"},
+            {"path": "test/c_test.dart", "line": 5, "limit": "fixed clock", "revisit": None}]})
+        self.assertEqual(self.snap()["shortcuts"], {"count": 0, "no_trigger": 0, "items": []})
+        old = self.snap()
+        del old["shortcuts"]
+        S.validate(old, "health-snapshot")                                         # a 1.4.0 snapshot stays valid
+
 
 def row(date, **totals):
     base = {m: 0 for m in health.TREND_METRICS}
@@ -290,6 +317,38 @@ class Candidates(unittest.TestCase):
         none = self.run_(None)
         self.assertEqual((none["allowed"], none["blocked_by"]), (0, ["no-state"]))
         self.assertEqual(len(none["candidates"]), 3)
+
+    def test_shortcut_candidates(self):
+        """1.4.1 lean ②: a file whose `shortcut:` comments name no revisit condition is a `shortcut` candidate (rank =
+        its hotspot score + shortcut_bonus), unless it already is a refactor / safety-net one; the same exclusions,
+        caps and draft device; a 1.4.0 snapshot (no `shortcuts`) gives none."""
+        def mark(path, line, revisit=None):
+            return {"path": path, "line": line, "limit": f"limit {line}", "revisit": revisit}
+        snap = dict(self.SNAP, shortcuts={"count": 5, "no_trigger": 4, "items": [
+            mark("lib/b/y.dart", 3), mark("lib/d/zero.dart", 7), mark("lib/d/zero.dart", 9),
+            mark("lib/e/ok.dart", 1, "a second user"), mark("tool/run.sh", 2)]})
+        bonus = health.load_rule()["shortcut_bonus"]
+        got = self.run_(EMPTY, snap=snap)
+        by = {r["path"]: r for r in got["candidates"]}
+        self.assertEqual(by["lib/b/y.dart"]["kind"], "refactor")                   # a hotspot row already
+        self.assertEqual((by["lib/d/zero.dart"]["kind"], by["lib/d/zero.dart"]["rank_score"],
+                          by["lib/d/zero.dart"]["facts"]),
+                         ("shortcut", bonus, {"shortcuts": [{"line": 7, "limit": "limit 7"},
+                                                            {"line": 9, "limit": "limit 9"}]}))
+        self.assertEqual(by["tool/run.sh"]["rank_score"], bonus)                   # any language
+        self.assertNotIn("lib/e/ok.dart", by)                                     # it has its condition
+        held = self.run_(dict(EMPTY, held_paths=["tool/run.sh"]), snap=snap)
+        self.assertIn({"path": "tool/run.sh", "why": "held"}, held["excluded"])
+        self.assertEqual([r["kind"] for r in self.run_(EMPTY)["candidates"]], ["safety-net", "refactor", "refactor"])
+        d = health.issue_draft(by["lib/d/zero.dart"], got["snapshot"])
+        self.assertEqual(d["title"], "refactor(health): lib/d/zero.dart — 다시 볼 조건 없는 지름길 2개")
+        self.assertTrue(d["body"].startswith("<!-- guild:health path=lib/d/zero.dart -->\n"))
+        self.assertIn("| 7 | limit 7 |\n| 9 | limit 9 |", d["body"])
+        self.assertEqual((d["kind"], d["labels"]), ("shortcut", [health.HEALTH_LABEL, health.TYPE_LABEL]))
+        rule = health.load_rule()
+        rule["shortcut_bonus"] = 9.0                                               # ranks first: the one drafted
+        self.assertEqual(health.drafts(health.candidates(snap, rule, EMPTY, "2026-12-09"))[0]["path"],
+                         "lib/d/zero.dart")
 
     def test_cooling_held_and_open_issue(self):
         state = dict(EMPTY, health_issues=[

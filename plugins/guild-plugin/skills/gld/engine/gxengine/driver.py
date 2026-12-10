@@ -1708,7 +1708,8 @@ def _record_knowledge(env, rc):
         sync = knowledgemod.read_sync(home, repo)
         knowingest.ingest_issue(home, repo, env.issue, sync=sync, analysis=analysis)
         if _knowledge_on(env):                         # 1.3.0 K1-8: what the sessions were given and opened
-            knowingest.count_uses(home, repo, knowingest.issue_uses(env.paths, env.state)[1], sync)
+            knowingest.count_uses(home, repo, knowingest.issue_uses(env.paths, env.state)[1], sync,
+                                  usage=_knowledge_usage_on(env))            # 1.4.1 know ②
         with knowledgemod.locked(home, repo):
             fresh = knowledgemod.read_sync(home, repo)
             fresh.setdefault("issues", {})[str(env.issue)] = sync["issues"].get(str(env.issue))
@@ -2866,16 +2867,17 @@ def _knowledge_search(env, row, head):
                                           kinds=row["kinds"], trust=row["trust"], hops=1, current_issue=env.issue)
 
 
-def _knowledge_md(env, row, head, record_path, work):
+def _knowledge_md(env, row, head, record_path, work, role=False):
     """in/knowledge.md of one session and its record, or None (nothing to give, or a failure: one engine.log line —
-    knowledge never stops a step)."""
+    knowledge never stops a step). 1.4.1 `role`: a role session — with features.knowledge-usage it ends with the line
+    asking for `knowledge_used` (a leader call's answer has no such field)."""
     try:
         res = _knowledge_search(env, row, head)
         if res is None:
             return None
         fsafe.write_json(record_path, res, root=env.paths.engine_home)
         hint = f"engine.py knowledge show <id> --repo {env.paths.repo}" if work else None
-        return knowsearch.brief_md(res, show_hint=hint)
+        return knowsearch.brief_md(res, show_hint=hint, used_hint=_knowledge_used_hint(env) if role else None)
     except Exception as e:  # noqa: BLE001
         try:
             env.out.write(f"knowledge not given: {type(e).__name__}: {e}\n"[:1000])
@@ -2894,7 +2896,104 @@ def _knowledge_text(env, step, attempt, head):
     if row is None:
         return None
     return _knowledge_md(env, row, head, env.paths.attempt_file(step.id, attempt, KNOWLEDGE_RECORD),
-                         step.role_class == codes.RoleClass.WORK.value)
+                         step.role_class == codes.RoleClass.WORK.value, role=True)
+
+
+KNOWLEDGE_TRIGGERS_RECORD = "knowledge-triggers.json"
+"""runs/<step>/<attempt>/knowledge-triggers.json: the knowledge the end of in/failure-summary.md was made from
+(gld-knowledge-triggers v1, knowsearch.triggers) — what was given, for the uses (1.4.1 know ①)."""
+
+
+def _knowledge_triggers_on(env):
+    """1.4.1 know ①: features.knowledge-triggers is in effect (it requires knowledge; stage 3+, the base commit's
+    settings)."""
+    return featuresmod.enabled(env.config, policyknowledge.TRIGGERS_SWITCH) and env.stage >= 3
+
+
+def _failed_commands(env, r):
+    """The command lines of the run steps whose failure sent this step back (a plugin check's name, e.g. ac-format)."""
+    pairs = [(x["step"], x["attempt"]) for x in r.get("sources") or ()] + [(r["from_step"], r["from_attempt"])]
+    out = []
+    for sid, _n in pairs:
+        if sid not in env.proc.step_ids or env.proc.step(sid).kind != RUN:
+            continue
+        try:
+            entry = _command(env, env.proc.step(sid).name)
+        except (KeyError, ValueError, AttributeError):
+            continue
+        cmd = entry.get("cmd") or entry.get("plugin") or env.proc.step(sid).name
+        out.append(" ".join(map(str, cmd)) if isinstance(cmd, (list, tuple)) else str(cmd))
+    return "\n".join(dict.fromkeys(out))
+
+
+def _knowledge_triggers(env, step, attempt, summary):
+    """1.4.1 know ① (v141/know-design.md §1): the section in/failure-summary.md of a role attempt that was sent back
+    ends with — the knowledge items whose Applies triggers (an error string, a command) its failure output and failed
+    run commands hold (knowsearch.triggers, at most 3 under 1,500 bytes), recorded in knowledge-triggers.json. "" (the
+    summary of before, byte for byte) with the switch off, nothing sent it back, no store or nothing matched; a failure
+    is one engine.log line — knowledge never stops a step."""
+    if step.kind != ROLE or not _knowledge_triggers_on(env):
+        return ""
+    try:
+        r = returned_for(env, step.id, attempt)
+        home, repo = env.paths.engine_home, env.paths.repo
+        if not r or not knowledgemod.exists(home, repo):
+            return ""
+        res = knowsearch.triggers(knowledgemod.load(home, repo).items, summary, _failed_commands(env, r))
+        if not res["items"]:
+            return ""
+        fsafe.write_json(env.paths.attempt_file(step.id, attempt, KNOWLEDGE_TRIGGERS_RECORD), res,
+                         root=env.paths.engine_home)
+        return knowsearch.triggers_md(res, used_hint=_knowledge_used_hint(env))
+    except Exception as e:  # noqa: BLE001
+        try:
+            env.out.write(f"knowledge triggers not given: {type(e).__name__}: {e}\n"[:1000])
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+
+def _knowledge_usage_on(env):
+    """1.4.1 know ②: features.knowledge-usage is in effect (it requires knowledge; stage 3+)."""
+    return featuresmod.enabled(env.config, policyknowledge.USAGE_SWITCH) and env.stage >= 3
+
+
+def _knowledge_used_hint(env):
+    """The line in/knowledge.md and the failure's knowledge end with, asking the session to name the knowledge it used
+    (policy.knowledge.USED_HINT) — None with features.knowledge-usage off (the files of before)."""
+    return policyknowledge.USED_HINT if _knowledge_usage_on(env) else None
+
+
+def _knowledge_given(env, step, attempt):
+    """1.4.1 know ②: the ids of the knowledge this role attempt was given (knowledge.json, knowledge-triggers.json), in
+    order — [] with features.knowledge-usage off (the result schema of before)."""
+    if step.kind != ROLE or not _knowledge_usage_on(env):
+        return []
+    out = []
+    for name in (KNOWLEDGE_RECORD, KNOWLEDGE_TRIGGERS_RECORD):
+        try:
+            with open(env.paths.attempt_file(step.id, attempt, name), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        for it in (rec.get("items") if isinstance(rec, dict) else None) or ():
+            if isinstance(it, dict) and isinstance(it.get("id"), str) and it["id"] not in out:
+                out.append(it["id"])
+    return out
+
+
+def _log_knowledge_used(env, step, attempt, given, structured):
+    """1.4.1 know ②: the log's knowledge-used line of a session that named knowledge in `knowledge_used` — the given
+    ids it named, the ones it was not given, how many it was given and its one line for each. Nothing named, nothing
+    logged."""
+    named = [x for x in ((structured or {}).get(resultsmod.KNOWLEDGE_USED_PROPERTY) or ()) if isinstance(x, dict)
+             and isinstance(x.get("id"), str)]
+    if not named:
+        return
+    ids = list(dict.fromkeys(x["id"] for x in named))
+    env.log(codes.LogEvent.KNOWLEDGE_USED.value, step=step.id, attempt=attempt,
+            data={"ids": [i for i in ids if i in given], "unknown": [i for i in ids if i not in given],
+                  "given": len(given), "how": {x["id"]: str(x.get("how") or "")[:200] for x in named}})
 
 
 # --- 1.4.0 H1-8: features.health-facts --------------------------------------------------------------------------------
@@ -3022,6 +3121,7 @@ def _write_in_files(env, step, attempt, head):
             text = lifecycle.read_leader_decision(env.paths)
         elif name == codes.InFile.FAILURE_SUMMARY.value:
             text = _failure_summary(env, step.id, attempt)
+            text += _knowledge_triggers(env, step, attempt, text)  # 1.4.1: "" (off, nothing matched) — as before
         elif name == codes.InFile.REVIEW_DIFF.value:
             text = _review_diff(env, step, gitops.review_diff_text(env.ctx, head))     # 1.2.0 D6s
         elif name == codes.InFile.REPRO_EVIDENCE.value:
@@ -3360,6 +3460,8 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
     switches = _text_switches(env)                                       # 1.2.0 A4, W0 — off: the calls of before
     analysis = _design_analysis(env, step, checks, head, switches)       # 1.2.0 R7: None = the call of before
     notes = {"notes": True} if _work_notes(env) else {}                  # 1.2.0 R5 — off: the calls of before
+    kgiven = _knowledge_given(env, step, attempt)                        # 1.4.1 know ② — off / none: []
+    kused = {"knowledge_used": True} if kgiven else {}                   # … and the calls of before
     contract = _contract_task(env, step.id)                              # 1.4.0 P5 — off: [] (the call of before)
     instruction = instructions.build_instruction(step, fields, toolchain=_toolchain_hint(env) if work else None,
                                              stage=env.stage, **({"outside_checks": outside} if outside else {}),
@@ -3388,9 +3490,9 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
         if any(escalation["raised"].values()) or escalation["capped"]:
             env.log(codes.LogEvent.MODEL_RAISED.value, step=step.id, attempt=attempt, data=escalation)
         s3 = {"stage": env.stage, "catalog_steps": env.units.catalog.requestable_ids(env.catalog),
-              "outside_checks": [e["name"] for e in outside], **declare, **notes}
+              "outside_checks": [e["name"] for e in outside], **declare, **notes, **kused}
         json_schema = u.results.result_schema(result_kind, env.stage, s3["catalog_steps"],     # E16
-                                              s3["outside_checks"], **declare, **notes)
+                                              s3["outside_checks"], **declare, **notes, **kused)
     schema_text = render.json_schema_text(json_schema)     # 1.2.0 M3: what --json-schema gets, for a replay
     brief["result_schema"] = {"name": codes.result_schemas(env.stage)[result_kind],
                               "sha256": render.text_sha256(schema_text), "file": store.RESULT_SCHEMA_FILE}
@@ -3462,6 +3564,8 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
     if outcome.status == "done" and step.is_judge and step.outputs:
         sha = u.results.commit_judge_outputs(env.ctx, env.proc, step, env.issue, facts)
         env.log(codes.LogEvent.COMMIT.value, step=step.id, attempt=attempt, data={"sha": sha, "kind": "judge-outputs"})
+    if kgiven:                   # 1.4.1 know ②: what the session said it used
+        _log_knowledge_used(env, step, attempt, kgiven, structured)
     if notes:                    # 1.2.0 R5: checked at HEAD now (a judge's outputs committed), for later sessions
         why = worknotes.record(env.ctx, env.paths, step.id, attempt, structured)[1]
         if why:
@@ -3604,10 +3708,13 @@ def _text_switches(env):
     """1.2.0 W0: the switches an instruction text of this Issue's role sessions is read with — the ③ rule switches
     (_rule_switches) and, when it is in effect, role-text-v2 (_role_text_v2). Only the texts read it: every other
     caller of _rule_switches is unchanged. 1.2.0 L5: then stage-select when it is in effect (_stage_select). 1.3.0
-    C1: then code-comments when it is in effect (_code_comments — the {{code-comments:…}} sentences)."""
+    C1: then code-comments when it is in effect (_code_comments — the {{code-comments:…}} sentences). 1.4.1 lean ③:
+    then review-lean (stage 3+, the base commit's settings — the audit task's {{review-lean:audit}} paragraph)."""
     return (_rule_switches(env) + ((instructions.ROLE_TEXT_V2,) if _role_text_v2(env) else ())
             + ((stagesmod.SWITCH,) if _stage_select(env) else ())
-            + ((instructions.CODE_COMMENTS,) if _code_comments(env) else ()))
+            + ((instructions.CODE_COMMENTS,) if _code_comments(env) else ())
+            + ((instructions.REVIEW_LEAN,) if env.stage >= 3 and featuresmod.enabled(env.config,
+                                                                                        instructions.REVIEW_LEAN) else ()))
 
 
 def _stage_select(env):

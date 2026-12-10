@@ -1197,6 +1197,8 @@ class LogEvent(_Str):
     REVIEW_REUSED = "review-reused"                   # cost lever 1: a pending review kept its previous pass (reviewreuse)
     # 1.2.0
     STALE_SHADOW = "stale-shadow"                     # S4: a rerun / reuse / reset the input fingerprints judge otherwise
+    # 1.4.1
+    KNOWLEDGE_USED = "knowledge-used"                 # know ②: a session named the knowledge items it used
 
 
 class FileChange(_Str):

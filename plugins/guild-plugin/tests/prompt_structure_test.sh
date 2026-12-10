@@ -137,6 +137,32 @@ case "$OUT" in
 esac
 
 echo ""
+echo "== 2b. 감사자 lean 축 블록 동일성 (1.4.1, features.review-lean) =="
+# The lean axis block is fenced in both copies by `<!-- guild:lean-axis -->` … `<!-- /guild:lean-axis -->`;
+# the leader keeps it in the prompt only with the switch on. Same rule as the core: one pair per file, the
+# body identical after the "  > " prefix.
+LEAN="$("$PY" - "$SPINE" "$REVIEW" <<'PYX'
+import re, sys
+PREFIX = re.compile(r'^  > ?')
+OPEN, CLOSE = '<!-- guild:lean-axis -->', '<!-- /guild:lean-axis -->'
+bodies = []
+for path in sys.argv[1:3]:
+    lines = [PREFIX.sub('', l).rstrip() for l in open(path, encoding='utf-8').read().split('\n')]
+    o = [i for i, l in enumerate(lines) if l.strip() == OPEN]
+    c = [i for i, l in enumerate(lines) if l.strip() == CLOSE]
+    if len(o) != 1 or len(c) != 1 or c[0] < o[0]:
+        print('LEAN_MARKERS_FAIL %s open=%d close=%d' % (path, len(o), len(c)))
+        raise SystemExit
+    bodies.append(lines[o[0] + 1:c[0]])
+print('LEAN_IDENTICAL %d' % len(bodies[0]) if bodies[0] == bodies[1] and bodies[0] else 'LEAN_DIFFERS')
+PYX
+)"
+case "$LEAN" in
+  *LEAN_IDENTICAL*) ok "lean 축 블록이 두 사본에서 같다" ;;
+  *)                bad "lean 축 블록이 두 사본에서 같다" "one identical pair per file" "$(printf '%s' "$LEAN" | tr '\n' ' ')" ;;
+esac
+
+echo ""
 echo "== 3. sprint 서브커맨드 집합의 정합성 =="
 # The router's table, the files on disk, and the claims other files make about them drifted
 # twice during development: `retro` was documented as shipping "in a later version" in five

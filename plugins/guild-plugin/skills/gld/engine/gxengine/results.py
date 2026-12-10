@@ -61,6 +61,7 @@ U8 decisions (fail-closed; see the P3-A report):
     not in `git ls-files -co --exclude-standard` (tracked files always count).
 """
 
+import copy
 import os
 import re
 import stat
@@ -77,9 +78,20 @@ _LINK_MODE = "120000"
 
 EXCEPTIONS_PROPERTY = "exceptions"
 NOTES_PROPERTY = "notes"                 # 1.2.0 R5 (worknotes.PROPERTY)
+KNOWLEDGE_USED_PROPERTY = "knowledge_used"   # 1.4.1 know ② (features.knowledge-usage)
+KNOWLEDGE_USED_SCHEMA = {
+    "type": "array", "maxItems": 20,
+    "description": "1.4.1 (features.knowledge-usage; only in the result of a session given knowledge — in/knowledge.md "
+                   "or the end of in/failure-summary.md): the given knowledge items that changed what this session "
+                   "did, each with one line saying what. Leave it out when none did. The engine logs it "
+                   "(knowledge-used) and counts it per item.",
+    "items": {"type": "object", "additionalProperties": False, "required": ["id", "how"],
+              "properties": {"id": {"type": "string", "pattern": "^k:[0-9a-f]{16}$"},
+                             "how": {"type": "string", "minLength": 1, "maxLength": 200}}}}
 
 
-def result_schema(result_kind, stage=2, catalog_steps=(), outside_checks=(), exceptions=False, notes=False):
+def result_schema(result_kind, stage=2, catalog_steps=(), outside_checks=(), exceptions=False, notes=False,
+                  knowledge_used=False):
     """The `--json-schema` value of a role session (render.RenderInput.json_schema).
 
     Stages 1–2: the schema name. From stage 3 (E16): the enum template filled with
@@ -94,7 +106,9 @@ def result_schema(result_kind, stage=2, catalog_steps=(), outside_checks=(), exc
     _rule_switches): a kind of policy.disclosure.SWITCH_DECLARABLE stays in the kind enum only when its switch is one
     of them; True (or a tuple without it) leaves it out — the schema of before.
     1.2.0 R5: `notes` = features.work-notes is in effect — every result of stage 3+ keeps its optional `notes` property
-    (worknotes); off (the default), the property is removed (ValueError before stage 3)."""
+    (worknotes); off (the default), the property is removed (ValueError before stage 3). 1.4.1 know ②: `knowledge_used`
+    = features.knowledge-usage is in effect and the session was given knowledge — the result gets the optional
+    KNOWLEDGE_USED_PROPERTY; off (the default), the schema of before byte for byte (ValueError before stage 3)."""
     if result_kind not in codes.ResultKind.values():
         raise ValueError(f"bad result kind {result_kind!r}")
     kind = str(getattr(result_kind, "value", result_kind))
@@ -102,6 +116,8 @@ def result_schema(result_kind, stage=2, catalog_steps=(), outside_checks=(), exc
         raise ValueError("only a work result of stage 3+ declares exceptions")
     if notes and stage < 3:
         raise ValueError("work notes exist from stage 3")
+    if knowledge_used and stage < 3:
+        raise ValueError("knowledge exists from stage 3")
     name = codes.result_schemas(stage)[kind]
     if stage < 3:
         return name
@@ -116,10 +132,13 @@ def result_schema(result_kind, stage=2, catalog_steps=(), outside_checks=(), exc
         drop = {k for sw, kinds in disclosure.SWITCH_DECLARABLE.items() if sw not in on for k in kinds}
         enum = out["properties"][EXCEPTIONS_PROPERTY]["items"]["properties"]["kind"]["enum"]
         enum[:] = [k for k in enum if k not in drop]
+    if knowledge_used:
+        out["properties"][KNOWLEDGE_USED_PROPERTY] = copy.deepcopy(KNOWLEDGE_USED_SCHEMA)
     return out
 
 
-def validate_result(result, result_kind, stage=2, catalog_steps=(), outside_checks=(), exceptions=False, notes=False):
+def validate_result(result, result_kind, stage=2, catalog_steps=(), outside_checks=(), exceptions=False, notes=False,
+                    knowledge_used=False):
     """List of schema errors of a role result against the result schema of the stage.
 
     A lone surrogate is refused first, at every stage (review-q0 D9): such a string cannot be
@@ -131,7 +150,8 @@ def validate_result(result, result_kind, stage=2, catalog_steps=(), outside_chec
     errs = schema.surrogate_errors(result)
     if errs:
         return errs
-    sch = result_schema(result_kind, stage, catalog_steps, outside_checks, exceptions, notes=notes)
+    sch = result_schema(result_kind, stage, catalog_steps, outside_checks, exceptions, notes=notes,
+                        knowledge_used=knowledge_used)
     errs = list(schema.errors(result, schema.load_schema(sch) if isinstance(sch, str) else sch))
     if errs:
         return errs
@@ -528,7 +548,7 @@ def _check_results(result):
 
 
 def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage=2, catalog_steps=(),
-               owned=None, outside_checks=(), exceptions=False, switches=(), notes=False):
+               owned=None, outside_checks=(), exceptions=False, switches=(), notes=False, knowledge_used=False):
     """Apply the table above to a role attempt. Returns statemachine.Outcome.
 
     `result`: the structured output (dict) or None. `quota_reset_at`: the session's
@@ -541,7 +561,7 @@ def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage
     with allow-foreign-file, an ownership item of a work step that policy.ownership.foreign_output rules `disclose` is
     no failure (the driver shows it in the disclosure report; R and the done-gate leader judge it). `notes` (1.2.0
     R5): the result schema kept its `notes` property (features.work-notes) — off, a result carrying it is not
-    schema-valid, like `exceptions`."""
+    schema-valid, like `exceptions`. `knowledge_used` (1.4.1 know ②): the schema kept `knowledge_used`."""
     p = procedure.step(step) if isinstance(step, str) else step
     if p.kind != codes.StepKind.ROLE.value:
         raise ValueError(f"judge_role is for role steps, {p.id!r} is {p.kind}")
@@ -564,7 +584,8 @@ def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage
                                                else codes.ResultKind.WORK.value)
     if result is None:
         return _fmt(O.NO_STRUCTURED_OUTPUT.value, ["the session returned no structured output"])
-    errs = validate_result(result, kind, stage, catalog_steps, outside_checks, exceptions, notes=notes)
+    errs = validate_result(result, kind, stage, catalog_steps, outside_checks, exceptions, notes=notes,
+                           knowledge_used=knowledge_used)
     if errs:
         return _fmt(O.RESULT_SCHEMA.value, errs)
     rerrs = _request_errors(result)

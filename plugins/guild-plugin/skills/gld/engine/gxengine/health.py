@@ -27,6 +27,9 @@ same diff and the git output the caller read, into one snapshot (schemas/health-
   score         percentiles inside the repository (0 for a value of 0): complexity (the mean of the percentiles of the
                 longest function, deep lines / 100, duplicated lines / 100 — the ones the file has) x change frequency
                 + fixes + review items + untested, weighted by the rule (data/health/rule.json)
+  shortcuts     1.4.1 lean ②: the `shortcut: <limit>, <when to revisit>` comments of every code file complexity reads
+                (test files too; the rule's `exclude` left out) — the commit's tracked files only, so nothing git
+                ignores; a comment with no condition after the first ", " is counted `no_trigger`
 
 What the engine cannot read is `unknown` / null, never 0, and is left out of the score (counted in the totals).
 `trend(rows, rule)` compares the newest snapshot's totals with the median of the snapshots of its base window. Pure:
@@ -63,7 +66,7 @@ TREND_LABEL = {"long_per_kloc": "긴 함수/천 줄", "deep_per_100": "깊은 �
                "untested_hotspots": "테스트 없는 핫스폿", "import_cycles": "import 순환"}
 RULE_KEYS = ("format", "about", "basis", "window_days", "churn_files_max", "exclude", "data_like", "weights",
              "hotspot_top", "next_overlap_bonus", "trend", "plan_gate", "done_gate", "caps", "retention", "scan_seconds_max",
-             "methods")
+             "methods", "shortcut_bonus")
 WEIGHTS = ("complexity", "fixes", "review_items", "untested")
 METHOD_KEYS = ("window_days", "window_issues", "min_issues", "min_method_issues", "drop_saved_share", "drop_effect_below",
                "add_escapes", "add_same_prefix", "retry_share", "template_candidate", "engine_level_repos",
@@ -105,8 +108,9 @@ def check_rule(rule):
         except ValueError as e:
             raise HealthError(f"health rule: exclude {g!r}: {e}") from None
     dl = rule["data_like"]
-    if not _num(rule["next_overlap_bonus"]):
-        raise HealthError("health rule: next_overlap_bonus is a number >= 0")
+    for k in ("next_overlap_bonus", "shortcut_bonus"):
+        if not _num(rule[k]):
+            raise HealthError(f"health rule: {k} is a number >= 0")
     if not (isinstance(dl, dict) and _int(dl.get("function_lines"), 1) and _num(dl.get("data_ratio"))
             and dl["data_ratio"] <= 1):
         raise HealthError("health rule: data_like needs function_lines >= 1 and data_ratio 0..1")
@@ -496,6 +500,34 @@ def texts_of(diff_text):
             if not fp.binary and fp.status != "deleted" and fp.path}
 
 
+SHORTCUT = re.compile(r"(?:^|\s)(?:#+|//+|/\*+|\*|--|<!--)\s*shortcut:(.*)$")
+"""1.4.1 lean ②: a deliberate shortcut's comment, `shortcut: <limit>, <when to revisit>` (the developer persona's
+convention) — after a comment head at the line start or after a space, so prose or a URL naming the word is not one."""
+SHORTCUT_END = re.compile(r"\s*(?:\*/|-->)\s*$")
+SHORTCUT_SPLIT = re.compile(r",\s+|，\s*")
+SHORTCUT_TEXT_MAX = 200
+SHORTCUTS_KEPT = 200
+
+
+def shortcuts(texts, paths):
+    """1.4.1 lean ②: the shortcut comments of the files `paths` (texts: {path: text}) — {count, no_trigger, items:
+    [{path, line, limit, revisit}]} in path / line order, the first SHORTCUTS_KEPT items kept (the counts are of all).
+    The limit is the text before the first ", " and the revisit condition the rest; none (no ", " or nothing after
+    it) → revisit null: a shortcut with no trigger, the one that rots."""
+    items = []
+    for p in sorted(paths):
+        for n, line in enumerate((texts.get(p) or "").split("\n"), 1):
+            m = SHORTCUT.search(line)
+            if m is None:
+                continue
+            body = SHORTCUT_END.sub("", m.group(1)).strip()
+            limit, revisit = (SHORTCUT_SPLIT.split(body, 1) + [""])[:2]
+            items.append({"path": p, "line": n, "limit": limit.strip()[:SHORTCUT_TEXT_MAX],
+                          "revisit": revisit.strip()[:SHORTCUT_TEXT_MAX] or None})
+    return {"count": len(items), "no_trigger": sum(1 for i in items if i["revisit"] is None),
+            "items": items[:SHORTCUTS_KEPT]}
+
+
 def snapshot(diff_text, *, rule, meta, changes=None, review=None, direct_deps=None, tree=None):
     """The health snapshot (schemas/health-snapshot) of the empty-tree diff of one commit (module text). `meta` =
     {repo, ref, sha, date, scanned_at, seconds}; `changes` = churn(...); `review` = {path: review items};
@@ -560,7 +592,9 @@ def snapshot(diff_text, *, rule, meta, changes=None, review=None, direct_deps=No
             "window_days": rule["window_days"], "rule": {"format": RULE_FORMAT, "source": meta.get("rule_source")
                                                          or "plugin data/health/rule.json"},
             "totals": totals(files, len(tests), cycles, unknown_edges, direct_deps, rule),
-            "files": files, "cycles": cycles, "excluded": excluded}
+            "files": files, "cycles": cycles, "excluded": excluded,
+            "shortcuts": shortcuts(texts, [r["path"] for r in measured["files"]                   # 1.4.1 lean ②
+                                           if not (rule["exclude"] and globs.match_any(rule["exclude"], r["path"]))])}
 
 
 def totals(files, test_files, cycles, unknown_edges, direct_deps, rule):
@@ -626,7 +660,7 @@ HEALTH_LABEL = defaults.LABEL_PREFIX + defaults.HEALTH_LABEL_NAME           # 1.
 HEALTH_MARK = re.compile(r"<!-- guild:health path=(\S+?) -->")
 """The first line of a health Issue's body (H1-9) — the file it is about; its folder is the cooling area. The proposal-
 issue device writes it (evolveissues.HEALTH_MARKER)."""
-SAFETY_NET, REFACTOR = "safety-net", "refactor"
+SAFETY_NET, REFACTOR, SHORTCUT_KIND = "safety-net", "refactor", "shortcut"
 COMPLETED, NOT_PLANNED = "completed", "not_planned"
 SHOWN = 10
 STATE_KEYS = ("health_issues", "proposals_open", "held_paths", "started", "next_paths", "backpressure")
@@ -722,12 +756,39 @@ def candidates(snap, rule, state, today):
                      "targets": targets_of(f), "facts": {k: f[k] for k in (
                          "lines", "function_len_max", "max_depth", "deep_lines", "dup_lines", "changes", "fixes",
                          "review_items", "tested", "fan_in", "cycle")}})
+    rows += _shortcut_rows(snap, rule, {r["path"] for r in rows}, open_paths, held, cooled, nxt, next_areas, excluded)
     rows.sort(key=lambda r: (-r["rank_score"], r["path"]))
     return {"format": FORMAT, "today": today, "snapshot": {"sha": snap["sha"], "date": snap["date"],
                                                           "scanned_at": snap["scanned_at"], "age_days": age},
             "caps": dict(caps), "used": used, "blocked_by": blocked, "allowed": max(allowed, 0),
             "candidates": rows[:SHOWN], "more": max(len(rows) - SHOWN, 0), "excluded": excluded[:SHOWN],
             "cooling": [{"area": a, "days_left": d} for a, d in sorted(cooled.items())]}
+
+
+def _shortcut_rows(snap, rule, taken, open_paths, held, cooled, nxt, next_areas, excluded):
+    """1.4.1 lean ②: a candidate of kind `shortcut` per file of the snapshot's `shortcuts` with one or more markers
+    that name no revisit condition (a 1.4.0 snapshot has none) and no refactor / safety-net row already — its rank is
+    the file's hotspot score (0 when unscored) + rule shortcut_bonus (+ the next-Issues bonus); an open health Issue's
+    file, a held file and a cooling folder are left out as for the others. Its facts: the markers with no condition."""
+    loose = {}
+    for i in (snap.get("shortcuts") or {}).get("items") or ():
+        if i["revisit"] is None and i["path"] not in taken:
+            loose.setdefault(i["path"], []).append({"line": i["line"], "limit": i["limit"]})
+    score = {f["path"]: f["score"] for f in snap["files"]}
+    rows = []
+    for p, marks in sorted(loose.items()):
+        why = ("open-issue" if p in open_paths else "held" if p in held else "cooling" if area_of(p) in cooled
+               else None)
+        if why:
+            excluded.append({"path": p, "why": why, **({"days_left": cooled[area_of(p)]} if why == "cooling" else {})})
+            continue
+        overlap = p in nxt or area_of(p) in next_areas
+        s = score.get(p, 0.0)
+        rows.append({"path": p, "score": s, "next_overlap": overlap, "kind": SHORTCUT_KIND,
+                     "rank_score": round(s + rule["shortcut_bonus"] + (rule["next_overlap_bonus"] if overlap else 0), 4),
+                     "targets": [f"다시 볼 조건 없는 지름길 {len(marks)}개 → 조건을 적거나 걷어내기"],
+                     "facts": {"shortcuts": marks}})
+    return rows
 
 
 # --- 1.4.0 H1-8: the facts of features.health-facts --------------------------------------------------------------------
@@ -842,6 +903,8 @@ def issue_draft(row, snapshot):
     writes the AC): {path, kind, title, labels, body}. The body's first line is HEALTH_MARK (health candidates reads
     it back: the file, the cooling area); the evidence table, the goal numbers, and the behaviour-preserving line."""
     p, f = row["path"], row["facts"]
+    if row["kind"] == SHORTCUT_KIND:                     # 1.4.1 lean ②
+        return _shortcut_draft(row, snapshot)
     if row["kind"] == SAFETY_NET:
         title = f"test(health): safety net for {p}"
         goal = ["이 파일의 공개 동작을 붙잡는 테스트(필요하면 시각 케이스)만 더한다 — **제품 코드는 바꾸지 않는다**.",
@@ -862,6 +925,30 @@ def issue_draft(row, snapshot):
     body += ["", "## 목표", ""] + [f"- {g}" for g in goal]
     body += ["", "## 범위", "", f"- 대상 파일: `{p}` (같은 폴더는 이 이슈가 머지되면 "
              "60일, 머지 없이 닫히면 90일 동안 다시 제안되지 않습니다)",
+             "- 이 이슈는 사람 승인 질문 없이 리더가 흐름·스프린트 refactor slot 의 몫 안에서 시작할 수 있고, 머지는 "
+             "사람이 합니다. 원하지 않으면 머지 없이 닫으세요(거절 신호).", ""]
+    return {"path": p, "kind": row["kind"], "title": title, "labels": [HEALTH_LABEL, TYPE_LABEL],
+            "body": "\n".join(body)}
+
+
+def _shortcut_draft(row, snapshot):
+    """1.4.1 lean ②: the Issue of a `shortcut` candidate — the markers with no revisit condition, and the goal: each
+    one gets its condition or is replaced by the full version (the analyze of the Issue decides which)."""
+    p, marks = row["path"], row["facts"]["shortcuts"]
+    title = f"refactor(health): {p} — 다시 볼 조건 없는 지름길 {len(marks)}개"
+    if len(title) > TITLE_MAX:
+        title = title[:TITLE_MAX - 1] + "…"
+    body = [f"<!-- guild:health path={p} -->",
+            f"엔진의 코드 건강 스냅숏 `{snapshot['sha'][:12]}` ({snapshot['date']}) 이 찾은, 다시 볼 조건이 없는 "
+            "`shortcut:` 주석입니다(features.health-propose). 인수 기준은 이 이슈의 analyze 가 씁니다.", "", "## 근거", "",
+            "| 줄 | 한계 |", "|---|---|"]
+    body += [f"| {m['line']} | {_cell(m['limit'])} |" for m in marks]
+    body += ["", "## 목표", "",
+             "- 지름길마다 둘 중 하나: `shortcut: <한계>, <다시 볼 조건>` 으로 조건을 적거나(언제 다시 볼지 — 데이터 크기, "
+             "사용자 수, 기능이 생길 때), 이제 필요하면 지름길을 제대로 된 구현으로 바꾼다.",
+             "- 조건만 적는 것은 동작이 그대로다. 구현을 바꾸면 그 동작을 붙잡는 테스트가 먼저다.", "",
+             "## 범위", "", f"- 대상 파일: `{p}` (같은 폴더는 이 이슈가 머지되면 60일, 머지 없이 닫히면 90일 동안 다시 "
+             "제안되지 않습니다)",
              "- 이 이슈는 사람 승인 질문 없이 리더가 흐름·스프린트 refactor slot 의 몫 안에서 시작할 수 있고, 머지는 "
              "사람이 합니다. 원하지 않으면 머지 없이 닫으세요(거절 신호).", ""]
     return {"path": p, "kind": row["kind"], "title": title, "labels": [HEALTH_LABEL, TYPE_LABEL],

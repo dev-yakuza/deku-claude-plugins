@@ -1,0 +1,154 @@
+#!/usr/bin/env -S python3 -I
+"""Fake `gh` of the Guild sandbox (tools/sbx/sbx.py puts this folder first on PATH).
+
+Answers reads from the scenario's GitHub state, records every call, and refuses every write — a sandbox run must
+make no GitHub write, so a write is logged (the `gh_writes` invariant counts it) and fails with exit 1.
+
+Environment:
+  GLD_SBX_GH_STATE  JSON file: null (no GitHub repository — every read but `auth status` fails as for a repository
+                    without a GitHub remote) or {"repo": "owner/name", "labels": ["guild:analyze", …]}
+  GLD_SBX_GH_LOG    JSONL file; one line per call {argv, cwd, kind: read|write, answered: bool}
+
+Reads (anything else is a write — the list is closed so a new write command can never pass as a read):
+  --version · version · auth status · repo view · label list · issue list|view · pr list|view|diff|checks ·
+  run list|view · search … · api without -X/--method other than GET and without -f/-F/--field/--raw-field/--input ·
+  api graphql with a `query=` field that is no mutation (and not @file).
+A read the state cannot answer exits 1 (fail-closed) and is logged with answered: false.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+READ = {("auth", "status"), ("repo", "view"), ("label", "list"), ("issue", "list"), ("issue", "view"),
+        ("pr", "list"), ("pr", "view"), ("pr", "diff"), ("pr", "checks"), ("run", "list"), ("run", "view")}
+FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
+
+
+def _value(argv, *flags):
+    for i, a in enumerate(argv):
+        for f in flags:
+            if a == f and i + 1 < len(argv):
+                return argv[i + 1]
+            if f.startswith("--") and a.startswith(f + "="):
+                return a[len(f) + 1:]
+    return None
+
+
+def kind(argv):
+    if not argv or argv[0] in ("--version", "version", "help", "--help"):
+        return "read"
+    if argv[0] == "search":
+        return "read"
+    if argv[0] == "api":
+        method = (_value(argv, "-X", "--method") or "GET").upper()
+        fields = any(a in FIELD_FLAGS or any(a.startswith(f + "=") for f in FIELD_FLAGS if f.startswith("--"))
+                     for a in argv)
+        if _api_path(argv) == "graphql" and method in ("GET", "POST"):
+            # a GraphQL query is a read (POST is its transport); a mutation, or a query the argv does not show
+            # (query=@file, --input), is a write
+            q = [a.split("=", 1)[1] for a in argv if a.startswith("query=")]
+            return "read" if q and not any(x.startswith("@") or "mutation" in x for x in q) and \
+                "--input" not in argv else "write"
+        return "read" if method == "GET" and not fields else "write"
+    return "read" if tuple(argv[:2]) in READ else "write"
+
+
+VALUE_FLAGS = ("-X", "--method", "--jq", "-q", "-H", "--header", "-t", "--template", "-p", "--preview", "--cache",
+               *FIELD_FLAGS)
+
+
+def _api_path(argv):
+    """The endpoint of `gh api …`: the first word that is neither a flag nor a flag's value."""
+    skip = False
+    for a in argv[1:]:
+        if skip:
+            skip = False
+            continue
+        if a in VALUE_FLAGS:
+            skip = True
+            continue
+        if not a.startswith("-"):
+            return a
+    return ""
+
+
+def _jq(data, expr):
+    """`--jq` / `-q`: through jq when it is installed, else a plain .a.b path."""
+    if shutil.which("jq"):
+        p = subprocess.run(["jq", "-r", expr], input=json.dumps(data), capture_output=True, text=True)
+        if p.returncode == 0:
+            return p.stdout
+        return None
+    v = data
+    for part in [x for x in expr.strip().split(".") if x]:
+        v = v.get(part) if isinstance(v, dict) else None
+    return "" if v is None else (v if isinstance(v, str) else json.dumps(v)) + "\n"
+
+
+def answer(argv, state):
+    """(stdout, exit code) of a read, or (None, 1) when the state has no answer."""
+    if not argv or argv[0] in ("--version", "version"):
+        return "gh version 2.0.0 (guild sandbox fake)\n", 0
+    if tuple(argv[:2]) == ("auth", "status"):
+        return "github.com\n  ✓ Logged in to github.com (guild sandbox fake)\n", 0
+    if not state:
+        return None, 1
+    owner, name = state["repo"].split("/", 1)
+    repo = {"nameWithOwner": state["repo"], "name": name, "owner": {"login": owner},
+            "url": f"https://github.com/{state['repo']}", "defaultBranchRef": {"name": "main"},
+            "isPrivate": True, "visibility": "PRIVATE"}
+    labels = [{"name": n, "color": "ededed", "description": ""} for n in state.get("labels", [])]
+    head = tuple(argv[:2])
+    data = None
+    if head == ("repo", "view"):
+        data = repo
+    elif head == ("label", "list"):
+        data = labels
+    elif head in (("issue", "list"), ("pr", "list"), ("run", "list")):
+        data = []
+    elif argv[0] == "api":
+        path = _api_path(argv).lstrip("/").split("?")[0]
+        if path in (f"repos/{state['repo']}", "repos/{owner}/{repo}"):
+            data = {"full_name": state["repo"], "name": name, "owner": {"login": owner}, "default_branch": "main",
+                    "private": True}
+        elif path in (f"repos/{state['repo']}/labels", "repos/{owner}/{repo}/labels"):
+            data = labels
+    if data is None:
+        return None, 1
+    expr = _value(argv, "--jq", "-q")
+    if expr is not None:
+        out = _jq(data, expr)
+        return (out, 0) if out is not None else (None, 1)
+    return json.dumps(data) + "\n", 0
+
+
+def main(argv):
+    state_path, log = os.environ.get("GLD_SBX_GH_STATE"), os.environ.get("GLD_SBX_GH_LOG")
+    state = None
+    if state_path:
+        with open(state_path, encoding="utf-8") as f:
+            state = json.load(f)
+    k = kind(argv)
+    out, code = (None, 1) if k == "write" else answer(argv, state)
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "kind": k, "answered": out is not None},
+                               ensure_ascii=False) + "\n")
+    if k == "write":
+        sys.stderr.write("guild sandbox: GitHub writes are refused here (recorded) — " + " ".join(argv[:3]) + "\n")
+        return 1
+    if out is None:
+        if not state:
+            sys.stderr.write("GraphQL: Could not resolve to a Repository (guild sandbox: no GitHub repository)\n")
+        else:
+            sys.stderr.write("guild sandbox: no answer for this read — " + " ".join(argv[:4]) + "\n")
+        return 1
+    sys.stdout.write(out)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

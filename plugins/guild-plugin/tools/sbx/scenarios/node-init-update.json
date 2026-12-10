@@ -1,0 +1,171 @@
+{
+  "schema": "gld-sbx-scenario/1",
+  "name": "node-init-update",
+  "summary": "Node.js repository without GitHub: init (harness only) → commit → update to the next patch → commit → update again (nothing to do)",
+  "repo": {
+    "files": {
+      "package.json": "{\n  \"name\": \"sbx-todo\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"description\": \"A tiny todo list library (Guild sandbox repository)\",\n  \"main\": \"index.js\",\n  \"scripts\": {\n    \"test\": \"node --test\",\n    \"lint\": \"node --check index.js\"\n  }\n}\n",
+      "index.js": "'use strict';\n\nfunction addTodo(list, title) {\n  if (!title || !title.trim()) {\n    throw new Error('title is required');\n  }\n  return [...list, { title: title.trim(), done: false }];\n}\n\nfunction complete(list, index) {\n  return list.map((t, i) => (i === index ? { ...t, done: true } : t));\n}\n\nmodule.exports = { addTodo, complete };\n",
+      "test/index.test.js": "'use strict';\n\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst { addTodo, complete } = require('../index.js');\n\ntest('addTodo trims the title', () => {\n  assert.deepStrictEqual(addTodo([], '  milk '), [{ title: 'milk', done: false }]);\n});\n\ntest('addTodo refuses an empty title', () => {\n  assert.throws(() => addTodo([], ' '));\n});\n\ntest('complete marks one item', () => {\n  assert.strictEqual(complete(addTodo([], 'a'), 0)[0].done, true);\n});\n",
+      "README.md": "# sbx-todo\n\nA tiny todo list library — the Guild sandbox's Node.js repository.\n\n- `npm test` runs the tests (node:test).\n",
+      ".gitignore": "node_modules/\n"
+    },
+    "github": null
+  },
+  "claude": {
+    "args": [
+      "--permission-mode",
+      "acceptEdits",
+      "--allowedTools",
+      "Bash Read Edit Write Grep Glob",
+      "--setting-sources",
+      "project,local"
+    ],
+    "timeout_s": 3600
+  },
+  "steps": [
+    {
+      "name": "init",
+      "run": "claude",
+      "build": "base",
+      "prompt": [
+        "/guild-plugin:gld init ko",
+        "",
+        "(운영자 메모) 이 세션은 사람 없이 도는 설치 시험(Guild sandbox)입니다. 사람에게 물을 수 없습니다.",
+        "- 각 확인 단계는 모두 「적용」으로 답한 것으로 보고 진행하세요. 선택지가 있는 질문은 추천(기본) 선택지로 답한 것으로 봅니다.",
+        "- 로컬 확장·로컬 소유 내용을 덮어쓰게 되는 경고, 또는 되돌리기 어려운 판단이 나오면 그 항목은 건너뛰고 마지막 보고에 적으세요.",
+        "- GitHub 에 쓰지 마세요(라벨 생성 포함 — 필요한 라벨은 보고에 목록으로만). 커밋·push 하지 마세요. 결과는 커밋하지 않은 상태로 둡니다.",
+        "- 짧은 인터뷰(P1.5) 답: 도메인 = \"할 일 목록을 다루는 작은 Node.js 라이브러리\", 미션 = \"Guild 설치 시험용 최소 저장소\", 가치 = \"단순함 > 기능 속도\", 비목표 = 없음.",
+        "- GitHub 저장소가 없으므로 P2.9(엔진 설정)와 라벨 단계는 init.md 대로 건너뜁니다.",
+        "- 마지막에 바뀐(만든) 파일 목록, 건너뛴 항목과 사유를 한국어로 짧게 보고하세요."
+      ],
+      "expect": {
+        "result_ok": true,
+        "no_denials": true,
+        "plugin_from_build": true,
+        "harness_version": "base",
+        "files": {
+          "exist": [
+            ".claude/guild/harness.json",
+            ".claude/settings.json",
+            "CLAUDE.md",
+            ".claude/agents/leader.md",
+            ".claude/agents/tech-lead.md",
+            ".claude/agents/developer.md",
+            ".claude/agents/tester.md",
+            ".claude/agents/qa.md",
+            ".claude/guild/gates/scripts/gate_precommit.py",
+            ".claude/guild/gates/rules/secrets.md",
+            ".claude/guild/.gitignore",
+            ".claude/guild/knowledge/index.md",
+            ".claude/guild/evolution-log.md",
+            "docs/standards/*.md"
+          ],
+          "absent": [
+            ".claude/guild/config.json"
+          ]
+        },
+        "json_files": [
+          ".claude/guild/harness.json",
+          ".claude/settings.json"
+        ],
+        "settings_cover_template": true,
+        "hook_installed": true,
+        "head_unchanged": true,
+        "untouched": [
+          "package.json",
+          "index.js",
+          "test/index.test.js"
+        ],
+        "gh_writes": 0
+      }
+    },
+    {
+      "name": "commit-init",
+      "run": "commit_all",
+      "message": "guild init (sandbox)"
+    },
+    {
+      "name": "update",
+      "run": "claude",
+      "build": "bumped",
+      "prompt": [
+        "/guild-plugin:gld update",
+        "",
+        "(운영자 메모) 이 세션은 사람 없이 도는 설치 시험(Guild sandbox)입니다. 사람에게 물을 수 없습니다.",
+        "- 각 확인 단계는 모두 「적용」으로 답한 것으로 보고 진행하세요. 선택지가 있는 질문은 추천(기본) 선택지로 답한 것으로 봅니다.",
+        "- 로컬 확장·로컬 소유 내용을 덮어쓰게 되는 경고, 또는 되돌리기 어려운 판단이 나오면 그 항목은 건너뛰고 마지막 보고에 적으세요.",
+        "- GitHub 에 쓰지 마세요(라벨 생성 포함 — 필요한 라벨은 보고에 목록으로만). 커밋·push 하지 마세요. 결과는 커밋하지 않은 상태로 둡니다.",
+        "- 마지막에 바뀐(만든) 파일 목록, 건너뛴 항목과 사유를 한국어로 짧게 보고하세요."
+      ],
+      "expect": {
+        "result_ok": true,
+        "no_denials": true,
+        "plugin_from_build": true,
+        "harness_version": "bumped",
+        "files": {
+          "exist": [
+            ".claude/guild/harness.json",
+            ".claude/settings.json",
+            "CLAUDE.md",
+            ".claude/agents/leader.md",
+            ".claude/agents/tech-lead.md",
+            ".claude/agents/developer.md",
+            ".claude/agents/tester.md",
+            ".claude/agents/qa.md",
+            ".claude/guild/gates/scripts/gate_precommit.py",
+            ".claude/guild/gates/rules/secrets.md",
+            ".claude/guild/.gitignore",
+            ".claude/guild/knowledge/index.md",
+            ".claude/guild/evolution-log.md",
+            "docs/standards/*.md"
+          ],
+          "absent": [
+            ".claude/guild/config.json"
+          ]
+        },
+        "json_files": [
+          ".claude/guild/harness.json",
+          ".claude/settings.json"
+        ],
+        "settings_cover_template": true,
+        "hook_installed": true,
+        "head_unchanged": true,
+        "untouched": [
+          "package.json",
+          "index.js",
+          "test/index.test.js"
+        ],
+        "gh_writes": 0
+      }
+    },
+    {
+      "name": "commit-update",
+      "run": "commit_all",
+      "message": "guild update (sandbox)"
+    },
+    {
+      "name": "update-again",
+      "run": "claude",
+      "build": "bumped",
+      "prompt": [
+        "/guild-plugin:gld update",
+        "",
+        "(운영자 메모) 이 세션은 사람 없이 도는 설치 시험(Guild sandbox)입니다. 사람에게 물을 수 없습니다.",
+        "- 각 확인 단계는 모두 「적용」으로 답한 것으로 보고 진행하세요. 선택지가 있는 질문은 추천(기본) 선택지로 답한 것으로 봅니다.",
+        "- 로컬 확장·로컬 소유 내용을 덮어쓰게 되는 경고, 또는 되돌리기 어려운 판단이 나오면 그 항목은 건너뛰고 마지막 보고에 적으세요.",
+        "- GitHub 에 쓰지 마세요(라벨 생성 포함 — 필요한 라벨은 보고에 목록으로만). 커밋·push 하지 마세요. 결과는 커밋하지 않은 상태로 둡니다.",
+        "- 마지막에 바뀐(만든) 파일 목록, 건너뛴 항목과 사유를 한국어로 짧게 보고하세요."
+      ],
+      "expect": {
+        "result_ok": true,
+        "no_denials": true,
+        "plugin_from_build": true,
+        "harness_version": "bumped",
+        "head_unchanged": true,
+        "clean": true,
+        "gh_writes": 0
+      }
+    }
+  ]
+}

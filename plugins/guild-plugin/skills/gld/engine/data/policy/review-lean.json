@@ -1,0 +1,10 @@
+{
+ "format": 1,
+ "_about": "1.4.1 lean ③ (design/guild/24-redesign/v141/lean-design.md §③): the sentence features.review-lean adds to the engine's independent audit, filled by policy.lean.expand where a text holds {{review-lean:<key>}} — `on` with the switch among the text's switches (in effect — driver._text_switches), else `off` (empty: the text of before, byte for byte). `audit`: the last paragraph of the audit task (data/tasks/review-audit.md and tasks/v2/review-audit.md) — the four shapes and the evidence rule of the conversation copies' `guild:lean-axis` block (commands/review.md Step 2.5, commands/atoms/_execute_spine.md 3.5a), worded for the engine's result (a finding's text starts with its axis; the grades are lower case).",
+ "texts": {
+  "audit": {
+   "on": "\n\n**Lean — a third axis.** Also report code this change ADDS that should not exist or should be smaller, in exactly four shapes: (a) dead code, or an option or setting nothing uses; (b) a new helper doing what this repository already has — name that path; (c) a new dependency for what the standard library, the platform or an already-installed dependency does; (d) near-copies the change adds that must change together. Only what the diff adds — never code it leaves as it was. Each such finding names its evidence: the file and line of the added code and, for (b) and (c), the path or package that already does it; no such evidence, no finding. A shortcut marked `shortcut: <limit>, <when to revisit>` is a decision, not a finding. Its text starts with `[lean]`; it is `minor` — its cost is reading and maintaining it — except (c), `major` when the new dependency ships to users. A lean finding alone never fails `diff-review`.",
+   "off": ""
+  }
+ }
+}

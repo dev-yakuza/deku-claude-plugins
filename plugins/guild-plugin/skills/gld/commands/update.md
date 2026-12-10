@@ -12,6 +12,30 @@
 ## Process
 **0. Preflight** — read `.claude/guild/harness.json` `version` (the repo harness version, stamped at init/last-update) and the **installed plugin version** (`<<SKILL_DIR>>/../../.claude-plugin/plugin.json`, or the marketplace-installed manifest). Guild not initialized → "run `/gld init` first".
 
+**0a. GitHub or not** — the same test as `init.md` P0 step 4 (keep the two in step). Its own Bash call:
+```bash
+gh repo view --json nameWithOwner -q .nameWithOwner
+```
+It prints `<owner>/<repo>` → **GitHub**: hold the literal. It fails → look at the remotes (its own Bash call):
+```bash
+git remote -v
+```
+- **No remote URL on a GitHub host** — no remote at all, or only others (GitLab, a local bare repository …); a
+  GitHub host is `github.com` in any URL form (`https://github.com/…`, `git@github.com:…`, `ssh://git@github.com/…`)
+  or a GitHub Enterprise host that `gh auth status` lists → **no GitHub repository.** Every GitHub step below (the
+  label set) is **`n/a` for this repo — not a partial update: it does not block the `version` bump.** There is
+  nothing to adopt, and re-running `update` could never adopt it either, so holding the version back would make
+  every later run report the same "behind" with nothing to do. Engine commands that take `--repo` get
+  `local/<folder name>` (as `init.md` P2 step 2 does).
+- **A remote on a GitHub host** → **GitHub unreadable** (auth, network, permission, a renamed repository, `gh` not
+  installed): the repository exists and this run cannot see it. Every GitHub step below is **not adopted — a
+  partial update, `version` stays** (the partial-update rule in step 2's `Config` bullet). Report the `gh` error line
+  and that re-running after `gh auth status` is fixed adopts it.
+- ⚠ Unsure which → **unreadable.** Holding the version back costs one re-offer; reporting a GitHub repository as
+  absent bumps past a label set it never got.
+A later GitHub read that fails **after** this test said GitHub (the label read below) is unreadable too — the
+repository is there, the read is what failed. (`--migrate-personas` touches no GitHub step and may skip this.)
+
 **0b. Mode dispatch** — branch on `$1` **before** step 1.
 - `--migrate-personas` → go straight to the `--migrate-personas` section at the end of this file;
   do not run steps 1–5. ⚠ **Version parity is the normal state for this mode, not an exception**:
@@ -142,7 +166,7 @@ Preserving local content throughout:
   ```bash
   python3 -I <<SKILL_DIR>>/engine/engine.py init profiles --repo <owner>/<repo>
   ```
-  Show its lines and confirm (INV1), then run it again with `--apply`. It writes a missing profile and refreshes the
+  (No GitHub repository — step 0a → `--repo local/<folder name>`.) Show its lines and confirm (INV1), then run it again with `--apply`. It writes a missing profile and refreshes the
   plugin's keys of an existing one; `model`, `session_budget_usd`, `instructions` and a profile's own text are LOCAL
   and kept. A file it names `kept` (not a profile, or one that does not parse) is reported, never touched.
 - **Repository contract overrides** (1.4.0 P15, `.claude/guild/contracts/`, `commands/engine/contracts.md`) → **report
@@ -315,13 +339,16 @@ Preserving local content throughout:
      rule**, never inside Scope (rule 1), so one file lands in exactly one counter. That
      skip is `n/a`, not a partial update: it does not block the `version` bump.
 - **`.claude/guild/.gitignore`** → ensure it carries everything `init` writes there (currently `memory/` and `gates/scripts/local/__pycache__/`). Central-owned and additive: add missing lines, never remove a line the repo added.
-- **Labels** → read what exists **before** claiming anything is missing (its own Bash call):
+- **Labels** → **only when step 0a found GitHub.** No GitHub repository → do not run `gh` at all: report the
+  label set as *해당 없음 — GitHub 저장소 없음* (in `config.language`), and it does **not** block the `version` bump.
+  GitHub unreadable → not adopted: report the `gh` error, and the `version` stays (partial update). Otherwise read
+  what exists **before** claiming anything is missing (its own Bash call):
   ```bash
   gh label list --limit 200 --json name --jq '[.[].name] | map(select(startswith("guild:")))'
   ```
   ⚠ **`gh label list --json name` returns a FLAT array of `{"name": …}` objects** — not an object with a `.labels` field. Indexing it as `.labels[]` (the shape `gh issue view` uses, which is easy to reach for here) errors with `jq: error … Cannot index array with string` and exit 5, producing **no output at all** — which then reads as "no labels exist". Same gotcha as `atoms/audit_readiness.md` Group 4, which documents it against the real binary.
-  Create only the names genuinely absent from that list, idempotently with `--force`. **The canonical set is `init.md` P2 §7's `gh label create` block** — read it rather than an enumeration held here, so a label added centrally (e.g. `guild:sprint`) reaches an existing repo through this step without a second edit. **Report the actual count** — "N개 중 M개 누락" from the read, never "전부 누락" inferred from an empty or failed query. Observed: an update run reported every `guild:*` label missing on a repo whose Issues were actively carrying `guild:done`/`guild:child`; a bad query is indistinguishable from an empty repo unless you look.
-- **Config** → `.claude/guild/harness.json` **only** (`init.md` P1 schema). ⚠ Never write `config.json`: it is the engine's settings file, whose schema refuses every `harness.json` key (H13) — one such key stops the engine on every Issue. The engine's settings are brought up to date by a human through `init propose --compare` (`init.md` P2.9 step 0), never by this step (readiness T3 P9). Add any **new** `harness.json` keys with defaults, **preserving existing local values** (language, roles, commands, automation and sprint dials). Bump `version` to the plugin version **only if every central-owned artifact above was actually adopted**.
+  Create only the names genuinely absent from that list, idempotently with `--force`. **The canonical set is `init.md` P2 §7's `gh label create` block** — read it rather than an enumeration held here, so a label added centrally (e.g. `guild:sprint`) reaches an existing repo through this step without a second edit. **Report the actual count** — "N개 중 M개 누락" from the read, never "전부 누락" inferred from an empty or failed query. Observed: an update run reported every `guild:*` label missing on a repo whose Issues were actively carrying `guild:done`/`guild:child`; a bad query is indistinguishable from an empty repo unless you look. A non-zero exit or an error line from this read on a GitHub repository is **unreadable** (step 0a's last line): not adopted, the `version` stays.
+- **Config** → `.claude/guild/harness.json` **only** (`init.md` P1 schema). ⚠ Never write `config.json`: it is the engine's settings file, whose schema refuses every `harness.json` key (H13) — one such key stops the engine on every Issue. The engine's settings are brought up to date by a human through `init propose --compare` (`init.md` P2.9 step 0), never by this step (readiness T3 P9). Add any **new** `harness.json` keys with defaults, **preserving existing local values** (language, roles, commands, automation and sprint dials). Bump `version` to the plugin version **only if every central-owned artifact above was actually adopted** — an artifact that is `n/a` for this repo (the label set when step 0a found no GitHub repository; the persona skips below) is not one that was left behind, and does not hold the bump.
   - **`commands.vrt` absent (repo initialized before 0.88.0)** — detect instead of defaulting: run `atoms/scan_repo.md` **Section 2 step 3b only** (visual regression detection — not the whole scan), show the human the detected command, and write `commands.vrt` **on confirm**. Declined, or nothing detected → write `"vrt": null` so the key exists and the next update does not ask again. A key that is already present — even `null` — is a local value: never re-detect over it. On a confirmed command, also **offer** (one confirm, additive — INV4) to append the one-line visual setup to `.claude/agents/tester.md` and `designer.md` "프로젝트 특화" (`{{VISUAL_TEST_SETUP}}`'s content) and the visual row to `docs/standards/verification.md`: those regions are local, so an update never writes them on its own.
   - ⚠ **Write no `visual` block anywhere.** guild-plugin has none (`init.md` P1, D7): not in `harness.json`, and the engine's settings refuse the key. Step 3b's other findings (baselines, visual tests, matchers, comparison files) are shown to the human only — the engine already knows golden images and comparison files from its own path rules (`init.md` P2.9), and the PR body lists every rewritten image (시각 변경). A rule missing there is added by a human through `init propose --compare`.
   ⚠ **Persona skips are a separate counter, not a partial update.** Whatever the reason — non-`ko`
@@ -427,11 +454,12 @@ On the **managed** path, also confirm the gate is registered in the manager's co
 
 ⚠ **"The plugin updated" ≠ "this repo updated."** These are two different things and conflating them produces a false success report — observed: a run that applied nothing still told the human "Guild 플러그인 업데이트가 적용됐네요", because the *plugin* had indeed reached a new version while the *repo harness* sat untouched at its old one. Step 1 already draws this distinction; the report must keep it. Always name the repo-side version explicitly (`v<old> → v<new>`), never just "updated".
 
-**5. Report** — what updated, what was preserved, the repo-side version transition, the `contracts check` table (1.4.0 — step 2's contract overrides bullet), and any newly-available commands. Reversible (git — the update is uncommitted working-tree changes the human reviews + commits). If step 4 found nothing applied, the report is that finding. **From 1.1.x to 1.2.x** (the transition crosses 1.2.0): add one paragraph — the README's "What changed in 1.2.0" and "Upgrading from 1.1.x" say what runs differently; the new behaviour is behind feature switches in the engine settings (`.claude/guild/config.json` `"features"`), which update never writes — every switch the repository did not write is at the version's default, and one is kept off by writing `false` there and merging it (`/gld config` shows them).
+**5. Report** — what updated, what was preserved, the repo-side version transition, the label set as step 0a decided it (adopted · *해당 없음 — GitHub 저장소 없음*, which did not hold the bump · not adopted — GitHub unreadable, with the `gh` error), the `contracts check` table (1.4.0 — step 2's contract overrides bullet), and any newly-available commands. Reversible (git — the update is uncommitted working-tree changes the human reviews + commits). If step 4 found nothing applied, the report is that finding. **From 1.1.x to 1.2.x** (the transition crosses 1.2.0): add one paragraph — the README's "What changed in 1.2.0" and "Upgrading from 1.1.x" say what runs differently; the new behaviour is behind feature switches in the engine settings (`.claude/guild/config.json` `"features"`), which update never writes — every switch the repository did not write is at the version's default, and one is kept off by writing `false` there and merging it (`/gld config` shows them).
 
 ## Hard rules
 - **Preserve local evolution** (INV4 additive/merge) — agents (**except `name`, and `description`/the marker region when `config.language == "ko"`**) · knowledge · standards · overlay · ledger are LOCAL-owned and never overwritten. Only central-owned *structure* is refreshed.
 - **Confirm structural changes** before applying (INV1); leave them uncommitted for the human to review + commit (reversible, INV3).
+- **A refused write stays refused.** Claude Code protects `.claude/` and the git hooks folder: each write there waits for a person's approval, and a run where nobody can answer (`claude -p`) refuses it. Then skip that item and report it with its path (step 4 finds it not applied) — never retry it another way: no script you write, no copy staged in another folder, no other tool or shell command for the same path. (The engine commands this file names — `engine.py init profiles` — write there by design; that is not a retry.)
 - **Never downgrade** (`harness.json` `version` ≥ plugin → no-op **for repo content**). ⚠ Reinstalling an
   absent git hook is not a downgrade and is not content: `.git/hooks/` is untracked, so a fresh
   clone is current *and* ungated. Step 1's parity branch handles it.

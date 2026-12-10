@@ -70,7 +70,7 @@ gh pr diff <PR_NUM> --repo <owner>/<repo>
 **Central-owned files.** When the changed files include `.claude/guild/gates/scripts/gate_precommit.py`, `.claude/guild/gates/rules/secrets.md` or `.claude/guild/gates/rules/verification.md` (`/gld update` refreshes them from the plugin — `_execute_spine.md` Step 5's `<!-- guild:central-owned -->` section names the same three), mark the change-unit holding it in Step 3's plan as `중앙 관리 파일`, with the line *"다음 /gld update 가 덮어쓸 수 있습니다 — 플러그인 저장소(plugin.json 의 repository)에서 고칠 일인지 확인하세요"*, and say it once more in one line before Step 5's overall decision. Not a blocker — a local change can be legitimate.
 
 ## Step 2.5 — Adversarial pre-scan (M3 — independent 2nd opinion)
-Get a **fresh, adversarial** read of the diff before planning units — the independent/external-auditor layer ("독립/적대 2차 의견", 외부 감사자). Spawn reviewer sub-agent(s) whose job is to find what's **wrong**, on **two axes**:
+Get a **fresh, adversarial** read of the diff before planning units — the independent/external-auditor layer ("독립/적대 2차 의견", 외부 감사자). Spawn reviewer sub-agent(s) whose job is to find what's **wrong**, on **two axes** (three with `features.review-lean`):
 
 > **Relationship to the execute-stage auditor.** `_execute_spine.md` Step 3.5a runs this same auditor *inside* `execute`, so most `BLOCKER`/`MAJOR` findings should already be fixed by the time an agent-authored PR reaches here. Where that run produced findings it did not fix, they are recorded on the **Issue** under `<!-- guild:auditor:execute -->` (the record of account) and copied into the PR body's external-auditor section (anchored by `<!-- guild:auditor:pr -->` — the heading text itself follows `config.language`, so match on the marker, not the words) — when execute found nothing the **PR section is absent** while the Issue record holds only `findings: none` / `scan: none` blocks; a **missing Issue record** means no attempt reached the record write — the auditor did not run, 3.5a stopped first (a mutation violation always leaves a `guild:auditor-violation` comment; other stops may leave nothing on an attended run), or the run predates plugin 0.85.2, which wrote nothing for a clean scan; and a human-authored PR that never ran execute has **neither** (Step 1's second bullet), which is normal, not a gap.
 >
@@ -79,6 +79,7 @@ Get a **fresh, adversarial** read of the diff before planning units — the inde
 > ⚠ **The "is `dev` improving?" comparison is a human judgment over time, not a metric this flow computes.** Findings here are session-only unless the run is `--comment` (Step 5 posts the recap, including unaddressed adversarial findings, under `<!-- guild:review:output -->`); nothing tallies them across PRs, and an unattended run (`/gld sprint run`) does not run this review at all. So the honest instruction is: **run `--comment` if you intend to judge the trend**, which leaves the counts durably on each PR for the human to compare. Do not claim, here or in a recap, that a falling count has been measured — nothing measures it.
 - **Standards axis** — does the diff violate `docs/standards/` (architecture · conventions · quality-bar) or a Guild gate rule? Any real defect that breaks no written rule and no stated AC belongs here too.
 - **Spec axis** — does it satisfy the Issue's AC / design intent (analyze/design output), or miss/contradict a requirement?
+- **Lean axis (1.4.1, repository switch `features.review-lean` — off by default)** — code this diff *adds* that should not exist or should be smaller. Read the switch from the **default branch's settings**, never this checkout's file — one Bash call before spawning: `python3 -I <<SKILL_DIR>>/engine/engine.py taken --repo <owner>/<repo> --json` → `features.known["review-lean"].enabled`. `true` → the auditor prompt below keeps its `guild:lean-axis` block; `false`, `features` null, or the call refused → **leave that block (its two marker lines included) out of the prompt** and the scan has its two axes as before. The same block, word for word, is in the execute-stage copy (`_execute_spine.md` Step 3.5a) — keep them calibrated.
 
 ⚠ **The "READ-ONLY" instruction below is enforced by prompt wording only, not by a hard tool restriction** — `general-purpose` sub-agents have the same tool access as any other role this plugin spawns (including ones that legitimately edit files), so nothing mechanically stops a Step 2.5 sub-agent from calling Edit/Write if it ignored the instruction. If your Claude Code environment offers a dedicated read-only/explore-style agent type (no Edit/Write tool access at all), prefer that for this step instead of `general-purpose` — a real tool restriction is strictly stronger than an instruction. Where it isn't available, the leader should spot-check after Step 2.5 (e.g. `git status --porcelain`) that nothing changed, since the independence this step exists for depends on it never touching the diff it's reviewing.
 
@@ -126,6 +127,21 @@ As the leader, spawn in one parallel message — **then wait for every one of th
   > Why rejected: no concrete consequence and no rule identified. Padding the list
   > with this shape costs a real loop-back.
   >
+  > <!-- guild:lean-axis -->
+  > A third axis, `lean`: code this diff ADDS that should not exist or should be
+  > smaller. Exactly four shapes: (a) dead code, or an option or setting nothing
+  > uses; (b) a new helper doing what this repository already has — name that
+  > path; (c) a new dependency for what the standard library, the platform or an
+  > already-installed dependency does; (d) near-copies the diff adds that must
+  > change together. Only what this diff adds — never code it leaves as it was.
+  > Each finding names its evidence: the file and line of the added code and, for
+  > (b) and (c), the path or package that already does it; no such evidence, no
+  > finding. A shortcut marked `shortcut: <limit>, <when to revisit>` is a
+  > decision, not a finding. Grade it MINOR — its cost is reading and maintaining
+  > it, none of the consequences above — except (c), which is MAJOR when the new
+  > dependency ships to users. Report it with `"axis":"lean"`.
+  > <!-- /guild:lean-axis -->
+  >
   > Your findings never gate — a human decides what to act on. But only two of the
   > three levels ever reach that human: BLOCKER and MAJOR are presented to them, in
   > plain language, as "fix it in this PR" (or, for a MAJOR whose fix lies outside
@@ -172,7 +188,7 @@ For the current unit:
 2. **어디**: the hunk(s), each as a clickable `file:line` ref (e.g. `lib/widgets/check_box.dart:27`). Show the key changed lines briefly (not the whole file).
 3. **무엇을**: what changed, concretely.
 4. **왜 (③ 크래프트 전수 — A · `_learning.md`)**: the rationale — root cause → why this fix — AND **name the underlying principle** so the human learns transferably (not just "we branched the token" but "테마 토큰은 모드별 분기 필수 — WCAG 대비 원칙"). Ground-truth-anchored (a verified outcome / ⑥ fact / confirmed standard), never AI opinion.
-5. **확인할 점 (D 예측-후-공개 옵션)**: for a risky unit, first **invite the human to predict** — *"이 유닛에서 뭐가 위험해 보이세요?"* — then reveal the **Step 2.5 adversarial findings that map to this unit and are `수정 필요`** (by file:line, highest severity first, axis-tagged `[standards]`/`[spec]`) — `MINOR` findings are filtered out before this point and never appear in the walkthrough (the map below). **Present each finding pre-translated, never raw JSON/jargon** — one plain-Korean line explaining what's wrong and why it matters, followed by an explicit **verdict** derived straight from severity:
+5. **확인할 점 (D 예측-후-공개 옵션)**: for a risky unit, first **invite the human to predict** — *"이 유닛에서 뭐가 위험해 보이세요?"* — then reveal the **Step 2.5 adversarial findings that map to this unit and are `수정 필요`** (by file:line, highest severity first, axis-tagged `[standards]`/`[spec]` — or `[lean]` with `features.review-lean`) — `MINOR` findings are filtered out before this point and never appear in the walkthrough (the map below). **Present each finding pre-translated, never raw JSON/jargon** — one plain-Korean line explaining what's wrong and why it matters, followed by an explicit **verdict** derived straight from severity:
    ```
    [standards] lib/x.dart:42 — <평이한 설명: 무엇이 왜 문제인지, 방치하면 어떻게 되는지>
    → 수정 필요 (BLOCKER) — <한 줄 근거: 왜 이번 PR에서 고쳐야 하는지>

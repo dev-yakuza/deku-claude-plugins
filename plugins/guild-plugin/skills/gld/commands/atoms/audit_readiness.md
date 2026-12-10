@@ -11,7 +11,7 @@
 - **Exit-code contract for every `GATE_SCRIPT` call**: `0` = clean · `1` = found · **anything else (2 = could not scan, 64 = no input) = NOT judged**. Not judged → `id: secret-scan-unavailable` (or `gate-hook-undetermined` for the hook check), **MAJOR**, with the stderr line — never "no findings".
 - The five P1 scan findings if available (from `scan_repo.md`), else re-derive by reading the repo directly.
 - `.claude/guild/harness.json` (for `commands`, `language`).
-- Owner/repo (per `_handoff.md` Section F) for the GitHub-workflow checks.
+- Owner/repo (per `_handoff.md` Section F) for the GitHub-workflow checks — or the caller's word that there is **no GitHub repository** (`init.md` P0 step 4; Group 4 says what that changes).
 
 ## Output
 Return one `>>> RESULT <<<` line followed by a findings JSON:
@@ -109,6 +109,7 @@ Guild's work-type routing needs labels; `dev` operates on Issues.
   gh label list --limit 200 --json name --jq '[.[].name]'
   ```
   `gh label list --json name` already returns a flat top-level array of `{"name":...}` objects — indexing it as `.labels[]` (an earlier version of this doc did) errors out (`jq: error ... Cannot index array with string`, exit 5) before the whole command produces any output; verified against the real `jq` binary. Missing `type:feature`/`type:bug`/`type:refactor` → `id: no-type-labels`, MAJOR. why: "작업종류 라우팅(analyze의 재분류)이 라벨에 의존".
+  ⚠ Only a read that **answered** says what is missing. The caller says there is **no GitHub repository** (`init.md` P0 step 4) → skip this query; no label finding (there is no label set to have). The query fails on a GitHub repository → **not judged**: `id: labels-unreadable`, MAJOR ("판정 불가 — 라벨을 읽지 못함", with the `gh` error line), never `no-type-labels`.
 
 ## Group 5 — 위생 (hygiene) — light heuristic (read-only)
 ⚠ This is a **light heuristic**, not a full secret scan (real scanning = gitleaks/trufflehog/Semgrep, offered as an opt-in deep step by the caller — later milestone). State this limitation in findings.

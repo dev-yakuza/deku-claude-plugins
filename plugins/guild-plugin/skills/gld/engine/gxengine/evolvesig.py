@@ -117,6 +117,8 @@ SWITCH = "evolve-aftermath"
 KNOWLEDGE_SOURCE = "knowledge"
 """1.3.0 K1-9: a source only when the repository's settings turn features.knowledge on (off: the report of before)."""
 KNOWLEDGE_REPEAT, REPEAT_MIN = "knowledge-repeat", 3
+KNOWLEDGE_UNUSED, USAGE_SWITCH = "knowledge-unused", "knowledge-usage"
+"""1.4.1 know ②: a ⑥ fact given long and never named (features.knowledge-usage) — a densify candidate."""
 CONTRACTS_SOURCE = "contracts"
 METHOD_SWITCH = "evolve-method"                             # 1.4.0 merge 2 H1-10
 METHOD_SOURCE, HEALTH_SOURCE, HEALTH_REJECTED_SOURCE = "method-stats", "health", "health-rejected"
@@ -376,10 +378,13 @@ def knowledge_on(repo_dir, environ):
     return switch_on(repo_dir, environ, KNOWLEDGE_SOURCE)
 
 
-def knowledge_signals(home, repo, since=None):
+def knowledge_signals(home, repo, since=None, unused=False):
     """`knowledge-repeat`: a live item the engine collected (trust engine or role — never ⑥) seen in REPEAT_MIN Issues or
     more — a candidate for ⑥, a lint or a test (evolve's ladder; the store never writes ⑥). Id
-    `knowledge:<item id>:<last Issue>` (a new Issue makes a new signal)."""
+    `knowledge:<item id>:<last Issue>` (a new Issue makes a new signal). 1.4.1 know ② `unused` (features.knowledge-usage
+    at the base): `knowledge-unused` — a ⑥ fact (curated) given knowledge.UNUSED_MIN_GIVEN times or more since a
+    session last named it in `knowledge_used` (knowledge.unused) — a densify candidate, never a removal by itself. Id
+    `knowledge:<item id>:unused:<last Issue it was given in>`."""
     try:
         st = knowledgemod.load(home, repo)
     except (OSError, ValueError, knowledgemod.KnowledgeError) as e:
@@ -398,6 +403,18 @@ def knowledge_signals(home, repo, since=None):
                            issue=issues[-1], summary=it["title"], links=[issue_url(repo, n) for n in issues],
                            item=i, item_kind=it["kind"], trust=it["trust"], count=len(issues), issues=list(issues),
                            anchors=[a["path"] for a in it["anchors"]]))
+    if unused:
+        for i in sorted(st.items):
+            it = st.items[i]
+            if it["trust"] != "curated" or not knowledgemod.unused(it):
+                continue
+            u = it["uses"]
+            last = u.get("last_given")
+            out.append(_signal(f"knowledge:{i}:unused:{last or 0}", KNOWLEDGE_UNUSED, KNOWLEDGE_SOURCE, ts=None,
+                               issue=last, summary=it["title"], links=[issue_url(repo, last)] if last else [],
+                               item=i, item_kind=it["kind"], trust=it["trust"], count=u.get("since_used"),
+                               given=u.get("given"), used=u.get("used"), last_used=u.get("last_used"),
+                               ref=it["source"]["ref"], anchors=[a["path"] for a in it["anchors"]]))
     return out, {"status": READ, "why": None, "items": len(st.items)}
 
 
@@ -678,7 +695,8 @@ def collect(repo, repo_dir, environ, *, since=None, use_github=True, make_gh=Non
                                                     use_github=use_github)
         sigs += got
     if knowledge_on(repo_dir, environ):                         # 1.3.0 K1-9 — off: no source, the report of before
-        got, sources[KNOWLEDGE_SOURCE] = knowledge_signals(home, repo, since)
+        got, sources[KNOWLEDGE_SOURCE] = knowledge_signals(home, repo, since,       # 1.4.1: + knowledge-unused
+                                                           unused=switch_on(repo_dir, environ, USAGE_SWITCH))
         sigs += got
     if switch_on(repo_dir, environ, overridesmod.SWITCH):       # 1.4.0 P14 — off: no source, the report of before
         got, sources[CONTRACTS_SOURCE] = contracts_signals(repo, repo_dir, records, environ)
@@ -892,7 +910,8 @@ PROBLEM_CODES = ("format", "script", "procedure", "message", "test-file", "not-p
                  "unknown-evidence", "unknown-rule", "target-not-rule", "duplicate-id", "inexact", "scope",
                  "human-authored", "override", "contracts-off", "repo-unknown",           # 1.4.0 P12: these three
                  "goal-evidence", "unknown-goal", "nongoal", "goals-file", "issue-cap",    # 1.4.0 G1 GP4
-                 "method-off", "method-evidence", "one-change")                           # 1.4.0 merge 2 H1-10
+                 "method-off", "method-evidence", "one-change",                           # 1.4.0 merge 2 H1-10
+                 "fact-applies")                                                           # 1.4.1 know ①
 PROPOSAL_MAX_BYTES = 4 * 1024 * 1024
 # A test, a gate or a check of a repository (globs.py dialect, case folded): evolve never deletes one, never takes
 # lines out of one, never weakens one (evolve INV2).
@@ -1290,6 +1309,42 @@ def _method_problems(p, repo):
     return out + _override_problems(p, repo)
 
 
+KNOWLEDGE_TRIGGERS_SWITCH = "knowledge-triggers"     # 1.4.1 know ①: policy.knowledge.TRIGGERS_SWITCH
+FACTS_PREFIX = defaults.KNOWLEDGE_DIR + "/facts/"
+
+
+def _new_sections(added, old_text):
+    """[(heading, body)] of the `## ` sections `added` brings that `old_text` (the lines it replaces) did not hold."""
+    out, cur, buf = [], None, []
+    had = {l.strip() for l in old_text.splitlines() if l.startswith("## ")}
+    for line in added.split("\n") + ["## "]:
+        if line.startswith("## "):
+            if cur is not None and cur not in had:
+                out.append((cur[3:].strip(), "\n".join(buf)))
+            cur, buf = line.strip(), []
+        elif cur is not None:
+            buf.append(line)
+    return out
+
+
+def _fact_problems(p, repo):
+    """1.4.1 know ① (v141/know-design.md §1): with features.knowledge-triggers on at the repository's base (check
+    --repo-dir), every new `## ` section a proposal adds to a ⑥ `facts/*.md` carries one well-formed Applies line
+    (knowledge.parse_applies: when / before / after and a path, command or error trigger) — `fact-applies`. Off, or
+    without --repo-dir: nothing checked (the table of before)."""
+    if not repo or not repo.get("triggers"):
+        return []
+    out = []
+    for where, f in file_entries(p):
+        path = f.get("path") or ""
+        if not (path.startswith(FACTS_PREFIX) and path.endswith(".md")) or f.get("action") == "delete":
+            continue
+        old = "\n".join(r.get("old") or "" for r in f.get("replace") or ())
+        for heading, body in _new_sections(edit_text(f)[0], old):
+            out += [("fact-applies", f"{where} {path} ## {heading}: {x}") for x in knowledgemod.parse_applies(body)[1]]
+    return out
+
+
 def _goal_problems(p, goals):
     """1.4.0 G1 GP4: what of an `issue` proposal, or of a harness proposal resting on a goal, the goal rules refuse.
     `goals` = an `engine.py goals show --json` report, or None (not given). 1.4.0 merge 1: a `refactor` issue (H1's
@@ -1368,6 +1423,7 @@ def proposal_problems(p, signal_ids=None, rules=None, repo=None, goals=None):
         if dr["basis"] == "single-evidence" and not any(ISSUE_REF_RE.search(r) for r in dr["refs"]):
             out.append(("delete-basis", "single-evidence: refs 에 그 한 건(#N, 이슈·PR 링크)이 없음"))
     out += _goal_problems(p, goals)
+    out += _fact_problems(p, repo)                              # 1.4.1 know ①: off / no --repo-dir — nothing
     if signal_ids is not None:
         out += [("unknown-evidence", f"{e}: evolve signals 출력에 없는 id") for e in p["evidence"]
                 if not e.startswith(("rule:",) + SCAN_EVIDENCE_PREFIXES + GOAL_EVIDENCE_PREFIXES)
@@ -1489,7 +1545,8 @@ def run_check_cli(args, environ, out):
         except ValueError:
             cfg = {}
         repo = {"switch": overridesmod.switch_on(cfg), "read": read,
-                "method": featuresmod.enabled(cfg if isinstance(cfg, dict) else None, METHOD_SWITCH)}
+                "method": featuresmod.enabled(cfg if isinstance(cfg, dict) else None, METHOD_SWITCH),
+                "triggers": featuresmod.enabled(cfg if isinstance(cfg, dict) else None, KNOWLEDGE_TRIGGERS_SWITCH)}
         looked_up.append(f"계약서 덮어쓰기 — {args.repo_dir} {rev} {sha[:12]} (features.{overridesmod.SWITCH} "
                          f"{'on' if repo['switch'] else 'off'})")
     goals = None

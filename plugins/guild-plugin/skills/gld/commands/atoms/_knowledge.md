@@ -51,8 +51,11 @@ knowledge/
 - **Fact**: `disabledColor` is a single token, not branched by `isLightMode` → hardcoding a disabled color can fail WCAG contrast in one mode.
 - **Evidence**: #891 · #893 · #894 (recurring low-contrast fix).
 - **Relation** (opt): co-change `app_theme.dart` ↔ widget color use.
+- **Applies** (opt): when hardcoding a disabled color in a widget — path `lib/screen/**` · error `contrast ratio`
 - **Provenance**: init-scan | evolve #<n> (<yyyy-mm-dd>).
 ```
+
+**`Applies`** (optional, one line, 1.4.1) — the moment the fact matters and the triggers a later session would recognise. It starts with `when`, `before` or `after`; then each trigger is a label and a backticked value: `path` (a repository path or glob), `command` (a command as it is typed), `error` (an error string copied from the failure output, at least 4 characters). With `features.knowledge-triggers` on, when an attempt is sent back the engine looks for these `error` / `command` strings in its failure output and puts the matching facts at the end of `in/failure-summary.md`; a fact without the line is matched by its paths only, as before.
 
 ## Section C — Retrieval (runtime read — the crux, "검색이 최난도")
 

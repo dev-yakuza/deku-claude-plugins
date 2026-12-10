@@ -446,7 +446,7 @@ Obtain `<owner>/<repo>` once per command via its own Bash call, then inline the 
 gh repo view --json nameWithOwner -q .nameWithOwner
 ```
 
-Never infer owner/repo from the git user, the system prompt, or path names. If the command fails (non-GitHub remote), Guild's GitHub-backed state is unavailable — report and stop (M1 requires a GitHub repo).
+Never infer owner/repo from the git user, the system prompt, or path names. If the command fails (non-GitHub remote), Guild's GitHub-backed state is unavailable — report and stop (M1 requires a GitHub repo). `init` and `update` are the exception — they also set up a repository without GitHub, and tell **no GitHub repository** (no remote on a GitHub host: the GitHub steps are `n/a`) from **GitHub unreadable** (a GitHub remote `gh` cannot read: the GitHub steps are not done) with `git remote -v` (`init.md` P0 step 4, `update.md` step 0a).
 
 ### Section F — `gh` write failures (any state-mutating call)
 

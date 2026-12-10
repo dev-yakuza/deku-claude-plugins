@@ -22,7 +22,7 @@ only, no bodies). Without `--json -` it prints the counts per kind and each sour
 | `digest` | the engine ledger, through `commands/atoms/scan_engine.py`'s table | `correction` · `escalation` · `loopback` · `friction` |
 | `records` | the engine's Issue logs | `pr-review-rerun` / `comment-rerun` — the leader sent the Issue back after a person's PR review / Issue comment (the leader's note is the summary) · `stop` — every needs_human / needs_leader stop with its class (`metrics`' stop classes) |
 | `github` | each engine PR (gh, read only, at most 400 calls / 600 s) | `review-fix` — code changed after the PR at a person's request (the `metrics --github` rule) · `review-item` — each person's review, review comment or PR comment, with its body and a link to it (1.3.0 L8: with the machine's local model and `features.local-llm` on, also `llm_kind` — the local model's checked kind of the item and the words it rests on, a clue like `evolve rules`' `clue`, never a decision; `{status: requested}` until the local model worker answered it — `commands/engine/llm.md`) |
-| `knowledge` | the engine's knowledge store (`engine.py knowledge`, 1.3.0 K1) — **only when the repository's settings on its default line turn `features.knowledge` on** (as `evolve-aftermath`; the working folder's file does not count); off, no such source | `knowledge-repeat` — an item the engine collected (an engine record or a role's report, never ⑥) seen in 3 Issues or more and still live: a candidate for a ⑥ fact, a lint or a test (the ladder as usual — the store never writes ⑥) |
+| `knowledge` | the engine's knowledge store (`engine.py knowledge`, 1.3.0 K1) — **only when the repository's settings on its default line turn `features.knowledge` on** (as `evolve-aftermath`; the working folder's file does not count); off, no such source | `knowledge-repeat` — an item the engine collected (an engine record or a role's report, never ⑥) seen in 3 Issues or more and still live: a candidate for a ⑥ fact, a lint or a test (the ladder as usual — the store never writes ⑥); 1.4.1, with `features.knowledge-usage` on there too: `knowledge-unused` (id `knowledge:<item>:unused:<N>`, N the last Issue it was given in) — a ⑥ fact given 10 times or more since a session last named it in its result's `knowledge_used` (`engine.py knowledge usage --unused`): a densify candidate, never a removal by itself |
 
 - **Processed** = the id is in `~/.gld/evolve/<owner>/<repo>/consumed.jsonl` (`consumed`), or the memory entry is in
   `consolidated.jsonl` (`consolidated`). Processed signals are counted (`counts.<kind>.processed`) and listed by id in
@@ -204,6 +204,11 @@ Every proposal has `id`, `kind`, `summary` and `evidence` (E1 signal ids, E2 `ru
   among its evidence, or an `unsupported` `drop-step` without a `method:<template>:<step>:drop-candidate` id;
   `one-change` — an `override` of more than one entry, or one that removes (a method change only adds or tightens). Its
   `override` is checked as an `override` proposal's (`override`, `contracts-off`, `weakens`, `human-authored`).
+- `fact-applies` (1.4.1 know ①, with `--repo-dir` only, when that commit's settings have `features.knowledge-triggers`
+  on — it requires `knowledge`): a new `## ` section a file entry adds to a ⑥ `.claude/guild/knowledge/facts/*.md`
+  without one well-formed `- **Applies**:` line — it starts with when / before / after and names at least one
+  `path` / `command` / `error` trigger in backticks, an error of 4 characters or more (`commands/atoms/_knowledge.md`
+  Section B). Off, or without `--repo-dir`: not checked.
 - `duplicate-id` — a second proposal with the same `id`.
 - 1.4.0 G1 — the goal rules (`goal:<8 hex>` ids of `engine.py goals show`; `issue:<n>` an existing issue and
   `web:<url>` a page read in the goal phase are an `issue` proposal's evidence only — on another kind `format`):

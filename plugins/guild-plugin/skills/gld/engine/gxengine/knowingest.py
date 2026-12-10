@@ -408,7 +408,8 @@ def _paths_in(text):
 
 def fact_items(files, at=None):
     """(items, edges) of the curated knowledge ⑥: `files` {repository path: text} of `<knowledge dir>/index.md` and
-    `facts/*.md` — one item per `## ` section of a facts file, one per index.md list line."""
+    `facts/*.md` — one item per `## ` section of a facts file, one per index.md list line. 1.4.1: a section's
+    `- **Applies**:` line becomes the item's `applies` (knowledge.parse_applies)."""
     items = []
     for rel in sorted(files):
         text = files[rel] or ""
@@ -427,8 +428,10 @@ def fact_items(files, at=None):
         for heading, body in _sections(text):
             if not body:
                 continue
+            applies = K.parse_applies(clean(body))[0]          # 1.4.1: None — the item of before
             it = _item("fact", body, title=heading, issue=None, stype="knowledge-md", ref=f"{rel}#{heading}"[:400],
-                       at=at, anchors=_paths_in(heading + "\n" + body), trust="curated", state="live")
+                       at=at, anchors=_paths_in(heading + "\n" + body), trust="curated", state="live",
+                       **({"applies": applies} if applies else {}))
             if it:
                 items.append(it)
     edges = [K.edge("about", it["id"], f"file:{a['path']}", at) for it in _unique(items) for a in it["anchors"]]
@@ -580,17 +583,21 @@ def ingest(engine_home, repo, *, checkout=None, ref=None, backfill=False, issues
 def _ingest_facts(engine_home, repo, checkout, sha, sync):
     blobs = repo_blobs(checkout, sha, defaults.KNOWLEDGE_DIR)
     blobs = {p: b for p, b in blobs.items() if p.endswith(".md")}
-    if blobs == (sync.get("facts") or {}):
+    same = blobs == (sync.get("facts") or {})
+    if same and sync.get("facts_format") == K.FACTS_FORMAT:
         return {"files": len(blobs), "changed": False, "added": 0, "stale": 0}
     texts = {p: repo_text(checkout, b) or "" for p, b in blobs.items()}
     items, edges = fact_items(texts)
     got = K.record(engine_home, repo, items, edges)
+    if same:                     # 1.4.1: the same files read once more for their Applies lines — nothing else
+        sync["facts_format"] = K.FACTS_FORMAT
+        return {"files": len(blobs), "changed": False, "added": got["added"], "stale": 0}
     keep = {it["id"] for it in items}
     st = K.load(engine_home, repo)
     gone = [{"ev": "state", "id": i, "state": "stale", "reason": "fact-removed", "at": K.now_ts()}
             for i, it in st.items.items() if it["kind"] == "fact" and i not in keep and it["state"] == "live"]
     K.events(engine_home, repo, gone)
-    sync["facts"] = blobs
+    sync["facts"], sync["facts_format"] = blobs, K.FACTS_FORMAT
     return {"files": len(blobs), "changed": True, "added": got["added"], "stale": len(gone)}
 
 
@@ -670,6 +677,44 @@ def stats(store):
             "conflict_candidates": sum(1 for t in trusts.values() if len(t) > 1), "problems": store.problems}
 
 
+# --- given / used per item (1.4.1 know ②) ---------------------------------------------------------------------------------
+
+USAGE_FORMAT = 1
+
+
+def usage(store, *, min_given=K.UNUSED_MIN_GIVEN, unused_only=False):
+    """`engine.py knowledge usage` (reads only): {format, min_given, counted, items: [{id, kind, trust, state, title,
+    given, cited, used, since_used, last_given, last_used, candidate}]} — the items given at least once, the
+    candidates first (most givings since used), then by given; `counted` = how many have their uses counted with
+    features.knowledge-usage (`used` null: an item counted before it)."""
+    rows = []
+    for i, it in store.items.items():
+        u = it.get("uses") or {}
+        if not u.get("given"):
+            continue
+        cand = K.unused(it, min_given)
+        if unused_only and not cand:
+            continue
+        rows.append({"id": i, "kind": it["kind"], "trust": it["trust"], "state": it["state"], "title": it["title"],
+                     "given": u.get("given", 0), "cited": u.get("cited", 0), "used": u.get("used"),
+                     "since_used": u.get("since_used"), "last_given": u.get("last_given"),
+                     "last_used": u.get("last_used"), "candidate": cand})
+    rows.sort(key=lambda r: (not r["candidate"], -(r["since_used"] or 0) if r["candidate"] else 0, -r["given"], r["id"]))
+    return {"format": USAGE_FORMAT, "min_given": min_given,
+            "counted": sum(1 for it in store.items.values() if "used" in (it.get("uses") or {})), "items": rows}
+
+
+def usage_text(res):
+    out = [f"knowledge usage: {len(res['items'])} item(s) given · {res['counted']} counted with knowledge-usage · "
+           f"candidate = given {res['min_given']}+ times since last used"]
+    for r in res["items"]:
+        used = "—" if r["used"] is None else f"{r['used']} (last #{r['last_used']})" if r["last_used"] else str(r["used"])
+        out.append(f"{'*' if r['candidate'] else ' '} {r['id']} [{r['kind']}·{r['trust']}·{r['state']}] given "
+                   f"{r['given']} · opened {r['cited']} · used {used}"
+                   + (f" · {r['since_used']} since" if r["since_used"] is not None else "") + f" — {r['title']}")
+    return "\n".join(out) + "\n"
+
+
 # --- engine.py knowledge … ---------------------------------------------------------------------------------------------
 
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED = 0, 2, 4
@@ -724,6 +769,12 @@ def add_parsers(sub, repo_type, issue_type, parser_class):
     x.add_argument("id")
     common(kn.add_parser("stats", allow_abbrev=False, help="items by kind, state and trust; uses; conflict "
                                                            "candidates"))
+    x = common(kn.add_parser("usage", allow_abbrev=False,
+                             help="1.4.1: per item, how often it was given, opened and named as used "
+                                  "(features.knowledge-usage); --unused: the long-unused ones (cleanup candidates)"))
+    x.add_argument("--unused", action="store_true", help="only the cleanup candidates")
+    x.add_argument("--min-given", type=int, default=K.UNUSED_MIN_GIVEN,
+                   help=f"a candidate was given this many times since it was last used (default {K.UNUSED_MIN_GIVEN})")
     x = common(kn.add_parser("forget", allow_abbrev=False, help="tombstone an item (its events stay; never searched)"),
                json_flag=False)
     x.add_argument("id")
@@ -844,6 +895,12 @@ def run_cli(args, environ, out):
             s = stats(st)
             out.write(json.dumps(s, ensure_ascii=False, indent=1, sort_keys=True) + "\n" if args.json else
                       "".join(f"{k}: {v}\n" for k, v in s.items()))
+        elif args.action == "usage":
+            if args.min_given < 1:
+                raise Refused("--min-given must be 1 or more")
+            res = usage(st, min_given=args.min_given, unused_only=args.unused)
+            out.write(json.dumps(res, ensure_ascii=False, indent=1, sort_keys=True) + "\n" if args.json else
+                      usage_text(res))
         elif args.action == "forget":
             _item_of(st, args.id)
             K.events(home, repo, [{"ev": "forget", "id": args.id, "reason": args.reason[:200], "by": args.by[:100],
@@ -1115,6 +1172,7 @@ def paths_in_text(text):
 # --- what the sessions were given and opened (1.3.0 K1-8) ---------------------------------------------------------------
 
 KNOWLEDGE_RECORD, LEADER_RECORD, STREAM = "knowledge.json", "knowledge-leader.json", "stream.jsonl"
+TRIGGERS_RECORD = "knowledge-triggers.json"            # 1.4.1 know ①: driver.KNOWLEDGE_TRIGGERS_RECORD
 READ_TOOLS = {"Read": ("file_path",), "Grep": ("path",), "Glob": ("path",)}
 _SPECS_PATH = re.compile(r"\Adocs/specs/([1-9][0-9]*)(?:/|\Z)")
 
@@ -1149,9 +1207,11 @@ def stream_paths(paths, step, attempt, work_tree):
 
 
 def issue_uses(paths, state):
-    """(summary, uses) of one Issue's sessions that got in/knowledge.md: summary {sessions, given_items, given_tokens,
+    """(summary, uses) of one Issue's sessions that got in/knowledge.md (1.4.1: or knowledge at the end of
+    in/failure-summary.md — knowledge-triggers.json, its items given too): summary {sessions, given_items, given_tokens,
     omitted, cited, missed} (the digest's `knowledge`), uses [(key `N/step/attempt`, given ids, cited ids)] — the
-    store's `use` events. A leader call's record counts as given; a leader session's reads are not followed."""
+    store's `use` events. A leader call's record counts as given; a leader session's reads are not followed. 1.4.1:
+    each use is (key, given, cited, named — the ids its knowledge-used log line names, None without one)."""
     wt = ((state or {}).get("git") or {}).get("work_tree")
     total = {"sessions": 0, "given_items": 0, "given_tokens": 0, "omitted": 0, "cited": 0, "missed": 0}
     uses = []
@@ -1159,11 +1219,18 @@ def issue_uses(paths, state):
     for sid, ns in sorted(_steps(paths).items()):
         for n in ns:
             rec = _json(paths, paths.attempt_file(sid, n, KNOWLEDGE_RECORD))
+            trig = _json(paths, paths.attempt_file(sid, n, TRIGGERS_RECORD))     # 1.4.1: the failure's knowledge
+            if trig and isinstance(trig.get("items"), list):
+                rec = dict(rec or {"items": [], "used_tokens": 0, "omitted": [], "omitted_more": 0})
+                have = {it.get("id") for it in rec.get("items") or () if isinstance(it, dict)}
+                rec["items"] = list(rec.get("items") or ()) + [it for it in trig["items"]
+                                                               if isinstance(it, dict) and it.get("id") not in have]
             if rec:
                 recs.append((f"{paths.issue}/{sid}/{n}", rec, stream_paths(paths, sid, n, wt)))
     lead = _json(paths, os.path.join(paths.issue_dir, LEADER_RECORD))
     if lead:
         recs.append((f"{paths.issue}/leader", lead, []))
+    named = _named(paths)                            # 1.4.1 know ②: the log's knowledge-used lines
     for key, rec, read in recs:
         given = rec.get("items") or []
         ids = [it["id"] for it in given if isinstance(it, dict) and it.get("id")]
@@ -1176,20 +1243,43 @@ def issue_uses(paths, state):
         total["omitted"] += len(rec.get("omitted") or ()) + int(rec.get("omitted_more") or 0)
         total["cited"] += len(hit)
         total["missed"] += len({int(m.group(1)) for m in missed} - {paths.issue} - from_issues)
-        uses.append((key, ids, hit))
+        uses.append((key, ids, hit, named.get(key)))
     return total, uses
 
 
-def count_uses(engine_home, repo, uses, sync):
-    """The `use` events of the sessions not counted yet (sync.json `uses` keeps the keys). Returns how many."""
+def _named(paths):
+    """{`N/step/attempt`: [ids]} of the Issue's knowledge-used log lines (1.4.1 know ②) — the given ids each session
+    named; a session without a line is absent."""
+    out = {}
+    try:
+        lines = list(store.read_log(paths))
+    except Exception:  # noqa: BLE001 — a log that cannot be read counts nothing
+        return out
+    for line in lines:
+        if line.get("event") == "knowledge-used" and line.get("step") and line.get("attempt"):
+            ids = (line.get("data") or {}).get("ids")
+            if isinstance(ids, list):
+                out.setdefault(f"{paths.issue}/{line['step']}/{line['attempt']}", []).extend(
+                    i for i in ids if isinstance(i, str))
+    return out
+
+
+def count_uses(engine_home, repo, uses, sync, *, usage=False):
+    """The `use` events of the sessions not counted yet (sync.json `uses` keeps the keys). Returns how many. 1.4.1
+    `usage` (features.knowledge-usage): each event also says whether the session named the item (`used`) and its
+    Issue — off, the events of before."""
     done = set(sync.get("uses") or ())
     evs = []
-    for key, given, hit in uses:
+    for key, given, hit, *rest in uses:
         if key in done:
             continue
         done.add(key)
+        named = set((rest[0] if rest else None) or ())
         for i in given:
-            evs.append({"ev": "use", "id": i, "given": 1, "cited": 1 if i in hit else 0})
+            ev = {"ev": "use", "id": i, "given": 1, "cited": 1 if i in hit else 0}
+            if usage:
+                ev.update(used=1 if i in named else 0, issue=int(key.split("/", 1)[0]))
+            evs.append(ev)
     st = K.load(engine_home, repo)
     evs = [e for e in evs if e["id"] in st.items]
     K.events(engine_home, repo, evs)
