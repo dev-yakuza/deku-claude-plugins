@@ -1149,7 +1149,9 @@
           "runs/{step}/{attempt}/srt-head-setup-2.json",
           "runs/{step}/{attempt}/srt-repro.json",
           "runs/{step}/{attempt}/srt-head-collect.json",
-          "runs/{step}/{attempt}/srt-prepare-{name}.json"
+          "runs/{step}/{attempt}/srt-prepare-{name}.json",
+          "runs/{step}/{attempt}/browser-{label}.json",
+          "runs/{step}/{attempt}/browser-{label}.log"
         ]
       },
       "made_by": {
@@ -1163,7 +1165,7 @@
         ]
       },
       "fingerprint": "file-sha256",
-      "note": "A run step's command output and srt settings (runner.LOG_* / SRT_*)."
+      "note": "A run step's command output and srt settings (runner.LOG_* / SRT_*); 1.4.2 the e2e browser's (runner._browser)."
     },
     {
       "id": "record.mutation",

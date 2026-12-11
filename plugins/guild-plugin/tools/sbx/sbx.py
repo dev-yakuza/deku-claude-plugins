@@ -8,7 +8,8 @@ version, the settings' permissions and hooks, no refused tool call in the stream
 (a fake `gh` — bin/gh — is first on PATH: it answers reads from the scenario and records and fails every write).
 Claude Code's permission prompts go to a stand-in human (human.py, `--permission-prompt-tool`): it approves what a
 person running `/gld init` approves — a write inside the repository, `.claude/` and `.git/hooks` included — and
-refuses the rest, so a refusal still fails `no_denials`. Each approval is recorded (<step>/prompts.jsonl).
+refuses the rest, so a refusal still fails `no_denials`. Each approval is recorded (<step>/prompts.jsonl); since
+1.4.2 the scenarios expect none (`approvals_max: 0` — init / update write `.claude/` through `engine.py harness`).
 
 Why: after the 1.3.0 release a headless `/gld update` was refused the edit of `.claude/guild/harness.json` in two
 repositories and the version was fixed by hand. Nothing ran init / update against a release build before a release.
@@ -76,6 +77,7 @@ INVARIANTS = {
     "result_ok": bool, "no_denials": bool, "plugin_from_build": bool, "harness_version": str,
     "files": dict, "json_files": list, "settings_cover_template": bool, "hook_installed": bool,
     "head_unchanged": bool, "untouched": list, "clean": bool, "gh_writes": int, "no_push": bool,
+    "approvals_max": int,
 }
 
 
@@ -205,6 +207,8 @@ def check_scenario(data, stem=None, labels=None):
                 probs.append(f"{where}: {k} is a list of relative paths")
             elif k == "untouched" and not set(v) <= set(files):
                 probs.append(f"{where}: untouched names {sorted(set(v) - set(files))} that repo.files does not make")
+            elif k == "approvals_max" and v < 0:
+                probs.append(f"{where}: approvals_max is 0 or more")
             elif k == "harness_version" and v not in BUILDS:
                 probs.append(f"{where}: harness_version is one of {list(BUILDS)}")
             elif k == "harness_version" and v == "bumped" and isinstance(gh, dict) and labels and \
@@ -376,7 +380,8 @@ def _settings_missing(template, settings):
 
 def check_expect(expect, ctx):
     """[{"name", "ok", "detail"}] for each invariant of `expect`. ctx: repo, env, events, build (the step's
-    {dir, version}), builds, head_before, files (repo.files), gh_log, gh_start, trap (the push trap)."""
+    {dir, version}), builds, head_before, files (repo.files), gh_log, gh_start, trap (the push trap), prompts (the
+    stand-in human's summary of the step, human.summary)."""
     repo, out = ctx["repo"], []
 
     def res(name, ok, detail=""):
@@ -454,6 +459,13 @@ def check_expect(expect, ctx):
                 refs = subprocess.run(["git", "-C", ctx["trap"], "for-each-ref", "--format=%(refname)"], env=ctx["env"],
                                       capture_output=True, text=True).stdout.strip()
             res(key, (not refs) == want, ("pushed: " + refs.replace("\n", ", ")) if refs else "nothing pushed")
+        elif key == "approvals_max":
+            # 1.4.2 hwrite: the protected writes of init / update are the engine's (`engine.py harness`), so a run
+            # nobody answers needs no approval — each one the stand-in human gave is a write a headless run is refused
+            pr = ctx.get("prompts") or {}
+            n = int(pr.get("approved") or 0)
+            res(key, n <= want, f"{n} approval(s) by the stand-in human (at most {want})"
+                + (": " + "; ".join(str(a)[:100] for a in (pr.get("approvals") or [])[:5]) if n else ""))
         elif key == "gh_writes":
             writes = [c for c in gh_calls(ctx["gh_log"], ctx["gh_start"]) if c.get("kind") == "write"]
             res(key, len(writes) <= want, f"{len(writes)} write(s)" +
@@ -588,11 +600,11 @@ def run_scenario(scn, builds, work, claude="claude", model=None, timeout=None, d
             head = _git(repo, env, "rev-parse", "HEAD").stdout.strip()
             gh_start = len(gh_calls(gh_log))
             events, info = run_claude(argv, repo, env, out_dir, limit)
+            st["prompts"] = human.summary(os.path.join(out_dir, "prompts.jsonl"))
             ctx = {"repo": repo, "env": env, "events": events, "build": build, "builds": builds,
                    "head_before": head, "files": scn["repo"]["files"], "gh_log": gh_log, "gh_start": gh_start,
-                   "trap": trap}
+                   "trap": trap, "prompts": st["prompts"]}
             st["invariants"] = check_expect(step["expect"], ctx)
-            st["prompts"] = human.summary(os.path.join(out_dir, "prompts.jsonl"))
             cost = streamjson.cost_and_tokens(streamjson.result_event(events))
             st.update(cost_usd=cost["cost_usd"], num_turns=cost["num_turns"], duration_s=info.get("duration_s"),
                       exit_code=info.get("exit_code"))

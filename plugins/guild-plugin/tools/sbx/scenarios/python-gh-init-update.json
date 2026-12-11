@@ -57,6 +57,7 @@
       "expect": {
         "result_ok": true,
         "no_denials": true,
+        "approvals_max": 0,
         "plugin_from_build": true,
         "harness_version": "base",
         "files": {
@@ -117,6 +118,7 @@
       "expect": {
         "result_ok": true,
         "no_denials": true,
+        "approvals_max": 0,
         "plugin_from_build": true,
         "harness_version": "bumped",
         "files": {

@@ -183,6 +183,16 @@ python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --a
 python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --answer plan --allow-test-change PATH --note-file NOTE_FILE
 ```
 
+**The e2e browser** (1.4.2, `sandbox_exceptions.browser` of the repository settings, macOS): the engine starts a
+Chromium beside every run of the `e2e` command — the `e2e` step, a reproduction inside `commands.e2e.collects`
+(`features.e2e-evidence`), the base check — and the command, still in the sandbox, connects to it. Nothing to do in a
+run. A `refused:` line at the start that says `Playwright X.Y.Z is not installed for the engine — run: …` is the human's
+one-time install on this machine: show the command, and run it only with their go-ahead (it downloads a package and a
+browser, outside the sandbox), then `/gld dev N` again. `browserType.connect … 428` in a red e2e log means the
+repository's Playwright is another version than the one in the settings: the human changes
+`sandbox_exceptions.browser` by a pull request. The engine's settings are the human's — never edit the exception
+yourself, and never answer an e2e stop by running the tests outside the sandbox.
+
 **A person's run outside the sandbox** (1.3.0, `features.human-evidence`, off by default — a human-only stop, the
 leader is never asked): `human-evidence` at `repro-red` (expect red) or at `test` (expect green, after the fix) — the
 reproduction is a browser test the sandbox cannot start, so a PERSON runs it with the engine's evidence helper. This is

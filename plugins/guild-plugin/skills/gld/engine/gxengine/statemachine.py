@@ -437,8 +437,8 @@ NOT_RETRIED = {
         "check-failed {detail}: the environment of the evidence run did not start (a server that could not bind its "
         "port, a browser or a device that is not there) — not sent back to `{target}` (on_fail): on this machine and "
         "in this sandbox the same run ends the same way. Ways on: a human approves the sandbox exception the run "
-        "needs (sandbox_exceptions.allow_local_binding of the repository settings) or installs the browser outside "
-        "the engine; or `{target}` writes the evidence for a runner that starts here (a rerun with that direction); "
+        "needs (sandbox_exceptions.allow_local_binding or .browser of the repository settings) or installs the browser "
+        "outside the engine; or `{target}` writes the evidence for a runner that starts here (a rerun with that direction); "
         "or a human decides the evidence otherwise"),
 }
 """1.2.0 DC6 (jli #230): check-failed details on_fail does not send back — the step stops on-fail-exceeded at once

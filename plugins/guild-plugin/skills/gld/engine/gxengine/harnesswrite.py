@@ -1,0 +1,914 @@
+"""harness: the engine writes the protected parts of `/gld init` and `/gld update` (1.4.2 hwrite —
+design/guild/24-redesign/v142/harness-write-design.md, commands/engine/harness.md).
+
+Claude Code protects `.claude/` and the git hooks folder: every Write / Edit / mkdir / cp there waits for a person, and
+a run nobody answers (`claude -p`, a flow, an unattended `/gld update`) is refused it — no allow rule or hook
+pre-approves it (ops/v141-sbxfix-report.md). A program the Bash tool runs is outside that check. So the LLM commands
+never write those paths themselves: they call these commands, which write a closed list of paths after checking what
+they write. What is written is decided by the command documents and their confirm steps (a person, or the operator
+note's "apply"): every writing action is a dry run unless `--apply`, and the dry run shows exactly what `--apply` does.
+
+  version  harness.json `version` → this plugin's version — only when `install --mode update` has nothing left to do
+           and nothing held (a partial update keeps the old version, update.md step 2 Config); never downward.
+  install  the deterministic central artifacts, their content from this plugin's files only (PARTS): the gate script
+           (held when the repository's copy carries a local extension), the skeleton files, the folder's .gitignore,
+           the settings.json merge, the pre-commit hook (D.plan_hook), harness.json's missing keys and the
+           persona region + central frontmatter keys (checked with `persona_migrate.py --mode check` before and on
+           the written text — a file that fails is skipped, never written and rolled back).
+  stage    a fresh folder outside the repository (no `.claude` in its path) for `put`.
+  put      what the model composed (role files, harness.json, the gate's rule texts, the ledger head, the knowledge
+           seed, the readiness report): the stage's `<rel>` → `.claude/<rel>`. Every file must pass the closed list
+           (PUT_RULES) and its structure check, else nothing is written.
+
+Everything is planned and checked before the first write; a write that fails puts back what was written before it.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from . import defaults, fsafe, jsontext
+
+D = None
+"""What this module takes from the edition (initharness.harness_deps(): the commit gate's hook plan, the checkout's
+top, init's role templates, the plugin version, the edition's name). Bound by `bind` — cli.run passes it, so this module
+imports no layer-4 module (1.2.0 S1: no new same-layer edge)."""
+
+
+def bind(deps):
+    global D
+    D = deps
+    return deps
+
+ACTIONS = ("version", "install", "stage", "put")
+MODES = ("init", "update")
+PARTS = ("gate", "skeleton", "gitignore", "settings", "hook", "harness-keys", "personas")
+MODE_PARTS = {"init": ("gate", "skeleton", "gitignore", "settings", "hook"),
+              "update": ("gate", "gitignore", "settings", "hook", "harness-keys", "personas")}
+WRITES = ("write", "update", "merge", "add", "move")
+"""Change actions that write; `keep` (as it is), `skip` (n/a — does not hold the version) and `held` (a person decides
+first — holds the version) write nothing."""
+
+EXIT_OK = 0
+EXIT_REFUSED = 4
+
+GUILD = os.path.dirname(defaults.HARNESS_SETTINGS)              # .claude/guild (= channel.CONFIG_DIR[SELF], tested)
+GATE_REL = f"{GUILD}/gates/scripts/gate_precommit.py"            # = initharness.GATE_REL (tested)
+RULES_DIR = f"{GUILD}/gates/rules"
+LOCAL_DIR = f"{GUILD}/gates/scripts/local"
+CENTRAL_RULES = ("secrets.md", "verification.md", "boundaries.md")
+SETTINGS_REL = ".claude/settings.json"
+HARNESS_REL = defaults.HARNESS_SETTINGS
+AGENTS_DIR = ".claude/agents"                                    # = initharness.AGENTS_DIR (tested)
+PERSONA_START = defaults.MARKER_PREFIX + "persona:start -->"
+PERSONA_END = defaults.MARKER_PREFIX + "persona:end -->"
+PERSONA_HABITS = defaults.MARKER_PREFIX + "persona:habits -->"
+SKILL = os.path.join("skills", "gld")
+SETTINGS_TEMPLATE = os.path.join(SKILL, "templates", "settings.json.tmpl")
+PERSONA_MIGRATE = os.path.join(SKILL, "commands", "atoms", "persona_migrate.py")
+PERSONA_CHECK_PROBLEM = 3
+"""persona_migrate.py's exit code when `--mode check` found a FAIL (its PROBLEM; tested)."""
+SKELETON = ((f"{GUILD}/gates/findings.json", b'{ "open": [] }\n'), (f"{GUILD}/overlay/.gitkeep", b""),
+            (f"{GUILD}/memory/.gitkeep", b""))
+HARNESS_KEYS = ("version", "language", "roles", "commands", "automation", "sprint")
+"""harness.json's keys (init.md P2 step 1, H13) — every other key belongs to no file the LLM commands write."""
+BIN_COMMANDS = ("test", "lint", "typecheck", "build")
+NOT_SIMPLE = re.compile(r"\$\(|`|&&|\|\||[|;&<>\n]")
+"""init.md P2 step 1: a `commands.*` value never carries these (stack_sync.py enforces the same list)."""
+ANCHOR_KO = "## 프로젝트 특화"
+STAGE_MARK = ".gld-harness-stage"
+STAGE_PREFIX = "gld-harness-"
+MAX_FILE = 1024 * 1024
+MAX_STAGE_FILES = 400
+
+
+class Refused(Exception):
+    """Nothing was written."""
+
+
+# --- small helpers ----------------------------------------------------------------------------------------------------
+
+def _read(top, rel, limit=MAX_FILE * 4):
+    """The bytes of `rel` below `top` (links refused), None when there is none."""
+    path = rel if os.path.isabs(rel) else os.path.join(top, rel)
+    try:
+        return fsafe.read_bytes(path, root=top if path.startswith(top + os.sep) else os.path.dirname(path),
+                                max_bytes=limit)
+    except FileNotFoundError:
+        return None
+
+
+def _plugin_bytes(plugin_root, rel):
+    with open(os.path.join(plugin_root, rel), "rb") as f:
+        return f.read()
+
+
+def vkey(v):
+    """A version's sort key: major.minor.patch numerically, a pre-release (`-dev.1`) below its release."""
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$", str(v or ""))
+    if not m:
+        raise Refused(f"{v!r} is not a version (major.minor.patch)")
+    pre = m.group(4)
+    tail = (1,) if pre is None else (0,) + tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split("."))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) + tail
+
+
+def _json_obj(raw, what):
+    try:
+        obj = jsontext.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        return None, f"{what} is not JSON ({e.__class__.__name__}) — a person repairs it"
+    if not isinstance(obj, dict):
+        return None, f"{what} is not a JSON object — a person repairs it"
+    return obj, None
+
+
+def _dump(obj):
+    return (jsontext.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def _lines(text):
+    return [x.rstrip("\r").strip() for x in text.split("\n")]
+
+
+class Plan:
+    """The changes of one call, decided before anything is written."""
+
+    def __init__(self, command, mode, top):
+        self.rep = {"command": command, "mode": mode, "top": top, "applied": False, "changes": [], "held": [],
+                    "notes": []}
+        self.writes = []                                         # (abs path, bytes, mode | None, root)
+        self.moves = []                                          # (src, dst)
+
+    def add(self, part, path, action, line, data=None, mode=None, root=None):
+        self.rep["changes"].append({"part": part, "path": path, "action": action, "line": line})
+        if action == "held":
+            self.rep["held"].append(f"{path}: {line}")
+        if data is not None:
+            full = path if os.path.isabs(path) else os.path.join(self.rep["top"], path)
+            self.writes.append((full, data, mode, root or self.rep["top"]))
+
+    def pending(self):
+        return [c for c in self.rep["changes"] if c["action"] in WRITES or c["action"] == "held"]
+
+    def apply(self):
+        """Write every planned file; on a failure put back what was written before it and refuse."""
+        done = []                                                # (abs path, old bytes | None, old mode | None)
+        try:
+            for src, dst in self.moves:
+                os.rename(src, dst)
+                done.append(("move", src, dst))
+            for full, data, mode, root in self.writes:
+                try:
+                    with open(full, "rb") as f:
+                        old = f.read()
+                    old_mode = os.stat(full).st_mode & 0o777
+                except FileNotFoundError:
+                    old, old_mode = None, None
+                fsafe.make_dirs(os.path.dirname(full), root=root, mode=0o755)
+                fsafe.write_bytes(full, data, root=root, mode=mode if mode is not None else (old_mode or 0o644))
+                done.append(("file", full, old, old_mode))
+        except (OSError, fsafe.UnsafePath) as e:
+            for d in reversed(done):
+                try:
+                    if d[0] == "move":
+                        os.rename(d[2], d[1])
+                    elif d[2] is None:
+                        os.unlink(d[1])
+                    else:
+                        with open(d[1], "wb") as f:
+                            f.write(d[2])
+                        os.chmod(d[1], d[3])
+                except OSError:
+                    pass
+            raise Refused(f"{e} — every file written before it was put back") from e
+        self.rep["applied"] = True
+
+
+# --- install: the parts ------------------------------------------------------------------------------------------------
+
+def local_extension(top, have, want):
+    """What makes the repository's gate script a local extension (update.md step 2 Gate script) — [] = none: `check_*`
+    functions the plugin's script lacks while no `scripts/local/*.py` exists, and rule files the central script does
+    not read with no local module naming them."""
+    out = []
+    mine = set(re.findall(r"(?m)^def (check_\w+)", have.decode("utf-8", "replace")))
+    theirs = set(re.findall(r"(?m)^def (check_\w+)", want.decode("utf-8", "replace")))
+    local_dir = os.path.join(top, LOCAL_DIR)
+    modules = []
+    if os.path.isdir(local_dir) and not os.path.islink(local_dir):
+        for name in sorted(os.listdir(local_dir)):
+            if name.endswith(".py"):
+                modules.append((_read(top, f"{LOCAL_DIR}/{name}") or b"").decode("utf-8", "replace"))
+    extra = sorted(mine - theirs)
+    if extra and not modules:
+        out.append("inline check(s) the plugin's script lacks: " + ", ".join(extra))
+    rules_dir = os.path.join(top, RULES_DIR)
+    if os.path.isdir(rules_dir) and not os.path.islink(rules_dir):
+        for name in sorted(os.listdir(rules_dir)):
+            stem = name[:-3]
+            if name.endswith(".md") and name not in CENTRAL_RULES and not any(stem in m for m in modules):
+                out.append(f"rules/{name} has no reader in gates/scripts/local/")
+    return out
+
+
+def _gate(plan, top, plugin_root, mode, overwrite):
+    want = _plugin_bytes(plugin_root, D.detector)
+    have = _read(top, GATE_REL)
+    if have == want:
+        plan.add("gate", GATE_REL, "keep", "this plugin's commit gate")
+        return
+    if have is None:
+        plan.add("gate", GATE_REL, "write", "this plugin's commit gate", want, 0o644)
+        return
+    ext = local_extension(top, have, want)
+    if ext and not overwrite:
+        plan.add("gate", GATE_REL, "held", "local extension — " + "; ".join(ext) + " — move it to "
+                 f"{LOCAL_DIR}/<name>.py (update.md step 2), then run again with --overwrite-gate; the rule texts "
+                 "secrets.md / verification.md stay as they are too")
+        return
+    plan.add("gate", GATE_REL, "update", "this plugin's commit gate" + (" (--overwrite-gate: the local extension was "
+             "moved, a person said)" if ext else ""), want)
+
+
+def _skeleton(plan, top):
+    for rel, data in SKELETON:
+        if os.path.lexists(os.path.join(top, rel)):
+            plan.add("skeleton", rel, "keep", "exists — runtime / local state, never written over")
+        else:
+            plan.add("skeleton", rel, "write", "empty" if not data else data.decode().strip(), data, 0o644)
+
+
+def _gitignore(plan, top):
+    rel = D.gitignore_rel
+    ign = (_read(top, rel) or b"").decode("utf-8", "replace")
+    have = {x.strip() for x in ign.splitlines()}
+    add = [x for x in D.gitignore_lines if x not in have]
+    if not add:
+        plan.add("gitignore", rel, "keep", "every line init writes is there")
+        return
+    text = ign + ("" if not ign or ign.endswith("\n") else "\n") + "\n".join(add) + "\n"
+    plan.add("gitignore", rel, "add" if ign else "write", ", ".join(add), text.encode("utf-8"), None if ign else 0o644)
+
+
+def read_harness(top):
+    """(raw bytes or None, the object or None, the problem or None) of the repository's harness.json — the one place
+    this module reads it (test_scenario_stage4.Settings). H13 keeps the LLM commands' settings out of every run: no run
+    imports this module (only cli's `harness` subcommands, which /gld init and /gld update call), and what it reads
+    decides only what init / update write — never a step, a hash or a base check."""
+    raw = _read(top, HARNESS_REL)
+    if raw is None:
+        return None, None, f"{HARNESS_REL} is missing"
+    obj, problem = _json_obj(raw, HARNESS_REL)
+    return raw, obj, problem
+
+
+def repo_bins(top):
+    """init.md P2 step 5: the distinct first words of harness.json's test / lint / typecheck / build steps."""
+    _, obj, _ = read_harness(top)
+    cmds = obj.get("commands") if isinstance(obj, dict) and isinstance(obj.get("commands"), dict) else {}
+    out = []
+    for k in BIN_COMMANDS:
+        v = cmds.get(k)
+        for step in ([v] if isinstance(v, str) else v if isinstance(v, list) else []):
+            if isinstance(step, str) and step.split():
+                out.append(step.split()[0])
+    return list(dict.fromkeys(out))
+
+
+def merge_settings(cur, tmpl, bins=()):
+    """(merged settings, [what was added], problem): permissions allow / ask / deny and hooks unioned (an entry already
+    there — a hook by its matcher and command — is not added again); every other key and entry of `cur` kept."""
+    out, added = jsontext.loads(jsontext.dumps(cur)), []
+    perms = out.setdefault("permissions", {})
+    if not isinstance(perms, dict):
+        return None, [], "permissions is not an object"
+    want = {k: list(v) for k, v in (tmpl.get("permissions") or {}).items()}
+    want["allow"] = list(want.get("allow") or []) + [f"Bash({b}:*)" for b in bins]
+    for key, entries in want.items():
+        have = perms.setdefault(key, [])
+        if not isinstance(have, list):
+            return None, [], f"permissions.{key} is not a list"
+        new = [e for e in dict.fromkeys(entries) if e not in have]
+        have += new
+        added += [f"{key} {e}" for e in new]
+    hooks = out.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        return None, [], "hooks is not an object"
+    for event, groups in (tmpl.get("hooks") or {}).items():
+        have = hooks.setdefault(event, [])
+        if not isinstance(have, list):
+            return None, [], f"hooks.{event} is not a list"
+        seen = {(g.get("matcher"), h.get("command")) for g in have if isinstance(g, dict)
+                for h in (g.get("hooks") or []) if isinstance(h, dict)}
+        for g in groups:
+            for h in g.get("hooks") or []:
+                if (g.get("matcher"), h.get("command")) not in seen:
+                    have.append({"matcher": g.get("matcher"), "hooks": [dict(h)]})
+                    seen.add((g.get("matcher"), h.get("command")))
+                    added.append(f"{event}[{g.get('matcher')}] hook")
+    return out, added, None
+
+
+def _settings(plan, top, plugin_root, mode):
+    tmpl = json.loads(_plugin_bytes(plugin_root, SETTINGS_TEMPLATE).decode("utf-8"))
+    bins = repo_bins(top) if mode == "init" else []
+    raw = _read(top, SETTINGS_REL)
+    if raw is None:
+        merged, _, _ = merge_settings({}, tmpl, bins)
+        plan.add("settings", SETTINGS_REL, "write", "the template (permissions, the two gate hooks)"
+                 + (" + " + ", ".join(f"Bash({b}:*)" for b in bins) if bins else ""), _dump(merged), 0o644)
+        return
+    cur, problem = _json_obj(raw, SETTINGS_REL)
+    merged, added = None, []
+    if cur is not None:
+        merged, added, problem = merge_settings(cur, tmpl, bins)
+    if problem:
+        plan.add("settings", SETTINGS_REL, "held", f"{problem} — nothing merged (the gate hooks are not wired)")
+        return
+    if not added:
+        plan.add("settings", SETTINGS_REL, "keep", "every template entry is there")
+        return
+    plan.add("settings", SETTINGS_REL, "merge", "added " + "; ".join(added[:6]) + (" …" if len(added) > 6 else "")
+             + " — every existing key and entry kept", _dump(merged))
+
+
+def _rel_or_abs(top, path):
+    return os.path.relpath(path, top) if path.startswith(top + os.sep) else path
+
+
+def _hook(plan, top, plugin_root, environ):
+    hook = D.plan_hook(top, plugin_root, D.self_name, environ)
+    shown = _rel_or_abs(top, hook["hook"])
+    for path, text, mode, root in hook["write"]:
+        data = text.encode("utf-8")
+        old = None
+        try:
+            with open(path, "rb") as f:
+                old = f.read()
+        except OSError:
+            pass
+        rel = _rel_or_abs(top, path)
+        if old == data and (mode is None or os.access(path, os.X_OK)):
+            plan.add("hook", rel, "keep", f"{hook['kind']}: the gate is wired")
+        else:
+            plan.add("hook", rel, "write" if old is None else "update",
+                     ("the gate shim, executable" if mode else "the registered gate command → this edition's script"),
+                     data, mode, root)
+    if hook["move"]:
+        plan.moves.append(hook["move"])
+        plan.add("hook", _rel_or_abs(top, hook["move"][0]), "move", f"→ {_rel_or_abs(top, hook['move'][1])} "
+                 "(the hand-written hook still runs first)")
+    if hook["manual"]:
+        plan.add("hook", shown, "held", " ".join(n for n in hook["notes"] if n) or "the hook needs a person")
+    elif not hook["write"]:
+        plan.add("hook", shown, "keep", "; ".join(hook["notes"]) or hook["kind"])
+    try:
+        p = subprocess.run(["git", "config", "--get", "core.hooksPath"], cwd=top, capture_output=True, text=True,
+                           timeout=D.timeout, env=dict(environ, GIT_TERMINAL_PROMPT="0"),
+                           stdin=subprocess.DEVNULL)
+        if p.stdout.strip():
+            plan.rep["notes"].append(f"core.hooksPath is {p.stdout.strip()} — the hook above is the one git runs "
+                                     f"({hook['kind']})")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _harness_keys(plan, top, vrt):
+    raw, obj, problem = read_harness(top)
+    if raw is None:
+        plan.add("harness-keys", HARNESS_REL, "held", "missing — `/gld init` writes it")
+        return
+    if problem:
+        plan.add("harness-keys", HARNESS_REL, "held", problem)
+        return
+    new = jsontext.loads(jsontext.dumps(obj))
+    added = []
+    auto = new.setdefault("automation", {})
+    sprint = new.setdefault("sprint", {})
+    cmds = new.get("commands")
+    if not isinstance(auto, dict) or not isinstance(sprint, dict) or not isinstance(cmds, dict):
+        plan.add("harness-keys", HARNESS_REL, "held", "automation / sprint / commands is not an object")
+        return
+    if "evolve_nudge" not in auto:
+        auto["evolve_nudge"] = True
+        added.append("automation.evolve_nudge")
+    for k in D.sprint_keys:
+        if k not in sprint:
+            sprint[k] = D.sprint_defaults[k]
+            added.append(f"sprint.{k}")
+    if "vrt" not in cmds:
+        if vrt and NOT_SIMPLE.search(vrt):
+            raise Refused(f"--vrt {vrt!r} is not one simple command (init.md P2 step 1)")
+        if vrt is None:
+            plan.add("harness-keys", HARNESS_REL, "held", "commands.vrt is absent — detect it (scan_repo.md Section 2 "
+                     "step 3b), confirm, and run again with --vrt CMD, or --no-vrt (declined / nothing found)")
+            return
+        cmds["vrt"] = vrt or None
+        added.append(f"commands.vrt = {json.dumps(cmds['vrt'], ensure_ascii=False)}")
+    if not added:
+        plan.add("harness-keys", HARNESS_REL, "keep", "every key init writes is there (local values kept)")
+        return
+    plan.add("harness-keys", HARNESS_REL, "add", ", ".join(added) + " — existing values kept", _dump(new))
+
+
+# --- personas (update step 2: Role persona frontmatter + Role personas) -----------------------------------------------
+
+def _check_text(plugin_root, text, anchor, phase):
+    """The FAIL lines of `persona_migrate.py --mode check` on `text` (written to a private temporary file). Run as a
+    script, the way update step 2 rule 3b and step 4 run it: only contracts loads a module by path (target-design §1),
+    and a script run as __main__ leaves no __pycache__ beside the plugin's file (persona_migrate C26)."""
+    fd, tmp = tempfile.mkstemp(suffix=".md")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        try:
+            p = subprocess.run([sys.executable, "-I", "-B", os.path.join(plugin_root, PERSONA_MIGRATE), "--mode",
+                                "check", "--file", tmp, "--anchor", anchor, "--phase", phase],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return ["FAIL: the persona check could not run"]
+        if p.returncode not in (0, PERSONA_CHECK_PROBLEM):
+            return ["FAIL: the persona check could not read the file"]
+        lines = [x[len(tmp) + 2:] for x in p.stdout.splitlines() if x.startswith(tmp + ": ")]
+        fails = [x for x in lines if x.startswith("FAIL")]
+        if p.returncode and not fails:
+            return ["FAIL: the persona check failed without a FAIL line"]
+        return fails
+    finally:
+        os.unlink(tmp)
+
+
+def _fence(lines):
+    """Index of the closing frontmatter `---`, None when the file has no closed frontmatter."""
+    if not lines or lines[0].rstrip("\r") != "---":
+        return None
+    for i in range(1, len(lines)):
+        if lines[i].rstrip("\r") == "---":
+            return i
+    return None
+
+
+def refresh_frontmatter(text, template, keys):
+    """(new text, [changed key lines], problem): each of `keys` set to the template's line — a missing key is added
+    before the closing fence; every other line kept byte for byte."""
+    lines, tl = text.split("\n"), template.split("\n")
+    close, tclose = _fence(lines), _fence(tl)
+    if close is None:
+        return text, [], "broken fence (pre-existing) — no closed `---` frontmatter; a person repairs it"
+    want = {}
+    for k in keys:
+        hit = [x for x in tl[1:tclose] if re.match(rf"^{k}:", x)]
+        if hit:
+            want[k] = hit[0]
+    changed = []
+    for k, line in want.items():
+        at = [i for i in range(1, close) if re.match(rf"^{k}:", lines[i])]
+        eol = "\r" if lines[0].endswith("\r") else ""
+        if at:
+            if lines[at[0]].rstrip("\r") != line:
+                changed.append(f"{k}: {lines[at[0]].rstrip(chr(13))[len(k) + 1:].strip()[:50]} → "
+                               f"{line[len(k) + 1:].strip()[:50]}")
+                lines[at[0]] = line + eol
+        else:
+            lines.insert(close, line + eol)
+            close += 1
+            changed.append(f"{k}: added")
+    new = "\n".join(lines)
+    nclose = _fence(new.split("\n"))
+    if nclose is None or nclose < close:
+        return text, [], "the frontmatter would break — nothing written"
+    return new, changed, None
+
+
+def replace_region(text, template):
+    """The text with the region between the persona markers replaced by the template's (the marker lines and
+    everything outside them kept byte for byte)."""
+    lines, tl = text.split("\n"), template.split("\n")
+    s = [i for i, x in enumerate(lines) if x.strip() == PERSONA_START]
+    e = [i for i, x in enumerate(lines) if x.strip() == PERSONA_END]
+    ts = [i for i, x in enumerate(tl) if x.strip() == PERSONA_START]
+    te = [i for i, x in enumerate(tl) if x.strip() == PERSONA_END]
+    if len(s) != 1 or len(e) != 1 or len(ts) != 1 or len(te) != 1 or not s[0] < e[0] or not ts[0] < te[0]:
+        return None
+    eol = "\r" if lines[s[0]].endswith("\r") else ""
+    body = [x.rstrip("\r") + eol for x in tl[ts[0] + 1:te[0]]]
+    return "\n".join(lines[:s[0] + 1] + body + lines[e[0]:])
+
+
+def _below_end(text):
+    """The lines from the persona end marker down (what update promises not to touch)."""
+    lines = text.split("\n")
+    return lines[[x.strip() for x in lines].index(PERSONA_END):]
+
+
+def _dirty_agents(top, environ):
+    p = subprocess.run(["git", "status", "--porcelain", "--", AGENTS_DIR + "/"], cwd=top, capture_output=True,
+                       text=True, timeout=D.timeout, env=dict(environ, GIT_TERMINAL_PROMPT="0"),
+                       stdin=subprocess.DEVNULL)
+    if p.returncode != 0:
+        raise Refused(f"git status failed: {p.stderr.strip()[:200]}")
+    out = set()
+    for line in p.stdout.splitlines():
+        path = line[3:].split(" -> ")[-1].strip().strip('"')
+        out.add(path)
+    return out
+
+
+def _personas(plan, top, plugin_root, environ):
+    _, obj, problem = read_harness(top)
+    if problem:
+        plan.add("personas", AGENTS_DIR, "held", problem)
+        return
+    lang = obj.get("language") or "en"
+    ko = lang == "ko"
+    roles = [r for r in obj.get("roles") or [] if isinstance(r, str) and re.match(r"^[a-z][a-z0-9-]*$", r)]
+    dirty = _dirty_agents(top, environ)
+    if not ko:
+        plan.rep["notes"].append(f"region refresh: n/a, config.language is {lang} (name refreshed, description and "
+                                 "the region are this repository's translation)")
+    for role in roles:
+        rel = f"{AGENTS_DIR}/{role}.md"
+        tpath = os.path.join(plugin_root, D.templates, role + ".md")
+        if not os.path.isfile(tpath):
+            plan.add("personas", rel, "skip", "local-only (no central template)")
+            continue
+        raw = _read(top, rel)
+        if raw is None:
+            plan.add("personas", rel, "skip", "no role file (harness.json names it)")
+            continue
+        if rel in dirty:
+            plan.add("personas", rel, "skip", "pre-run dirty — commit or stash it, then run again")
+            continue
+        text = raw.decode("utf-8")
+        template = D.template_text(plugin_root, role)
+        new, changed, problem = refresh_frontmatter(text, template, ("name", "description") if ko else ("name",))
+        if problem:
+            plan.add("personas", rel, "skip", problem)
+            continue
+        ls = _lines(new)
+        n_start, n_end = ls.count(PERSONA_START), ls.count(PERSONA_END)
+        skipped, refreshed = None, False                          # the region's skip reason (a counter, n/a)
+        if ko and n_start == 0 and n_end == 0:
+            skipped = ("hired (local body, no central region)" if PERSONA_HABITS in ls
+                       else f"migration pending — `/{D.self_name} update --migrate-personas`")
+        elif ko and (n_start != 1 or n_end != 1):
+            skipped = f"marker anomaly (start x{n_start}, end x{n_end}) — a person repairs the pair"
+        elif ko:
+            fails = _check_text(plugin_root, new, ANCHOR_KO, "pre-write")
+            replaced = None if fails else replace_region(new, template)
+            after = [] if fails else (_check_text(plugin_root, replaced, ANCHOR_KO, "post-write") if replaced is not None
+                                      else ["FAIL: the template has no marker pair"])
+            if fails:
+                skipped = "; ".join(f[6:] for f in fails)[:300] + " — a person repairs it (update.md rule 3b)"
+            elif after or _below_end(replaced) != _below_end(new):
+                skipped = ("the replacement would break the file (" + ("; ".join(a[6:] for a in after)
+                           or "below the end marker changed") + ") — the region is not written")
+            else:
+                refreshed, new = replaced != new, replaced
+        data = new.encode("utf-8")
+        if data == raw:
+            plan.add("personas", rel, "skip" if skipped else "keep",
+                     skipped or "central keys and region as the template")
+            continue
+        line = changed + (["region refreshed"] if refreshed else []) + ([f"region skipped: {skipped}"] if skipped else [])
+        plan.add("personas", rel, "update", "; ".join(line), data)
+
+
+# --- the actions -------------------------------------------------------------------------------------------------------
+
+def plan_install(top, plugin_root, environ, mode, only=None, overwrite_gate=False, vrt=None):
+    if mode not in MODES:
+        raise Refused(f"--mode is init or update, not {mode!r}")
+    if not os.path.isfile(os.path.join(top, HARNESS_REL)) and mode == "update":
+        raise Refused(f"{HARNESS_REL} is missing — run /{D.self_name} init first")
+    parts = [p for p in MODE_PARTS[mode] if not only or p in only]
+    for p in only or ():
+        if p not in MODE_PARTS[mode]:
+            raise Refused(f"part {p!r} is not one of --mode {mode}'s: {', '.join(MODE_PARTS[mode])}")
+    plan = Plan("install", mode, top)
+    for part in parts:
+        if part == "gate":
+            _gate(plan, top, plugin_root, mode, overwrite_gate)
+        elif part == "skeleton":
+            _skeleton(plan, top)
+        elif part == "gitignore":
+            _gitignore(plan, top)
+        elif part == "settings":
+            _settings(plan, top, plugin_root, mode)
+        elif part == "hook":
+            _hook(plan, top, plugin_root, environ)
+        elif part == "harness-keys":
+            _harness_keys(plan, top, vrt)
+        elif part == "personas":
+            _personas(plan, top, plugin_root, environ)
+    return plan
+
+
+def plan_version(top, plugin_root, environ):
+    plan = Plan("version", "update", top)
+    raw, obj, problem = read_harness(top)
+    if raw is None:
+        raise Refused(f"{HARNESS_REL} is missing — run /{D.self_name} init first")
+    if problem:
+        raise Refused(problem)
+    cur, want = obj.get("version"), D.plugin_version(plugin_root)
+    plan.rep.update(old=cur, new=want)
+    if cur == want:
+        plan.add("version", HARNESS_REL, "keep", f"version {want} — the plugin's already")
+        return plan
+    if vkey(cur) > vkey(want):
+        raise Refused(f"harness.json is at {cur}, the plugin at {want} — never downward")
+    left = plan_install(top, plugin_root, environ, "update", vrt=None).pending()
+    if left:
+        raise Refused("a partial update keeps the version — `harness install --mode update` still has: "
+                      + "; ".join(f"{c['action']} {c['path']}" for c in left[:8]))
+    text = raw.decode("utf-8")
+    rx = re.compile(r'("version"\s*:\s*)"' + re.escape(str(cur)) + '"')
+    if len(rx.findall(text)) == 1:
+        new = rx.sub(lambda m: m.group(1) + json.dumps(want), text).encode("utf-8")
+        check, _ = _json_obj(new, HARNESS_REL)
+        if check is None or dict(check, version=cur) != obj:
+            new = _dump(dict(obj, version=want))
+    else:
+        new = _dump(dict(obj, version=want))
+    plan.add("version", HARNESS_REL, "update", f"version {cur} → {want}", new)
+    return plan
+
+
+def make_stage(top):
+    base = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+    stage = tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=base)
+    real = os.path.realpath(stage)
+    if ".claude" in real.split(os.sep) or real.startswith(top + os.sep):
+        shutil.rmtree(stage)
+        raise Refused(f"{stage} would be under .claude or the repository")
+    with open(os.path.join(stage, STAGE_MARK), "w", encoding="utf-8") as f:
+        f.write(top + "\n")
+    return {"command": "stage", "stage": stage, "repo": top,
+            "layout": {"agents/<role>.md": f"{AGENTS_DIR}/<role>.md", "guild/<path>": f"{GUILD}/<path>"}}
+
+
+def _stage_files(stage, top):
+    real = os.path.realpath(stage)
+    if not os.path.isdir(real):
+        raise Refused(f"{stage} is not a folder")
+    if real == top or real.startswith(top + os.sep) or ".claude" in real.split(os.sep):
+        raise Refused(f"{stage}: a stage lies outside the repository and has no .claude in its path")
+    try:
+        with open(os.path.join(real, STAGE_MARK), encoding="utf-8") as f:
+            owner = f.read().strip()
+    except OSError:
+        raise Refused(f"{stage} was not made by `harness stage` (no {STAGE_MARK})") from None
+    if owner != top:
+        raise Refused(f"{stage} was made for {owner}, not {top}")
+    out = []
+    for d, dirs, files in os.walk(real):
+        for x in dirs:
+            if os.path.islink(os.path.join(d, x)):
+                raise Refused(f"{os.path.join(d, x)}: a link in the stage")
+        for x in sorted(files):
+            full = os.path.join(d, x)
+            rel = os.path.relpath(full, real).replace(os.sep, "/")
+            if rel == STAGE_MARK:
+                continue
+            if os.path.islink(full) or not os.path.isfile(full):
+                raise Refused(f"{rel}: not a plain file")
+            if os.path.getsize(full) > MAX_FILE:
+                raise Refused(f"{rel}: larger than {MAX_FILE} bytes")
+            with open(full, "rb") as f:
+                out.append((rel, f.read()))
+            if len(out) > MAX_STAGE_FILES:
+                raise Refused(f"more than {MAX_STAGE_FILES} files in the stage")
+    return sorted(out)
+
+
+def _agent_problems(text, template, mode, current):
+    """Why a staged role file may not be written, or None."""
+    if "{{" in text:
+        return "a `{{…}}` placeholder is left"
+    ls = _lines(text)
+    for m in (PERSONA_START, PERSONA_END, PERSONA_HABITS):
+        if ls.count(m) != 1:
+            return f"{m} appears {ls.count(m)} time(s), not once"
+    if mode == "update":
+        cut = text.split("\n")
+        at = [x.strip() for x in cut].index(PERSONA_END)
+        cur = current.split("\n")
+        cat = [x.strip() for x in cur].index(PERSONA_END) if PERSONA_END in \
+            [x.strip() for x in cur] else None
+        if cat is None or cut[:at + 1] != cur[:cat + 1]:
+            return "update writes a role file's local part only — everything down to the persona:end line must stay"
+        return None
+    fm, tfm = D.frontmatter(text), D.frontmatter(template)
+    if not fm:
+        return "no frontmatter (`---` block) at the top"
+    if fm.get("name") != tfm.get("name"):
+        return f"frontmatter name {fm.get('name')!r} is not the template's {tfm.get('name')!r}"
+    raw = text.split("\n")
+    close = _fence(raw)
+    s, e, h = (ls.index(m) for m in (PERSONA_START, PERSONA_END, PERSONA_HABITS))
+    h1 = [i for i, x in enumerate(raw) if x.startswith("# ")]
+    if not (s < e < h):
+        return "the persona markers are out of order (start, end, habits)"
+    if close is None or len(h1) != 1 or not close < h1[0] < s:
+        return "the persona start marker must sit below the frontmatter and the one H1"
+    return None
+
+
+def _harness_problems(text, plugin_root):
+    try:
+        obj = json.loads(text)
+    except ValueError as e:
+        return f"not JSON ({e})"
+    if not isinstance(obj, dict):
+        return "not a JSON object"
+    extra = sorted(set(obj) - set(HARNESS_KEYS))
+    if extra:
+        return f"keys {extra} are not harness.json's (H13 — the engine's settings are config.json, init P2.9)"
+    for k in ("version", "language", "roles", "commands"):
+        if k not in obj:
+            return f"{k} is missing"
+    if obj["version"] != D.plugin_version(plugin_root):
+        return f"version {obj['version']!r} is not this plugin's {D.plugin_version(plugin_root)}"
+    if not isinstance(obj["commands"], dict):
+        return "commands is not an object"
+    for k, v in obj["commands"].items():
+        for step in ([v] if isinstance(v, str) else v if isinstance(v, list) else []):
+            if not isinstance(step, str) or NOT_SIMPLE.search(step):
+                return f"commands.{k} {step!r} is not one simple command (init.md P2 step 1)"
+    return None
+
+
+def _put_rule(rel, data, mode, top, plugin_root, staged):
+    """(target, None) or (target, why it is refused) — the closed list (PUT_RULES in the design)."""
+    if ".." in rel.split("/") or rel.startswith("/") or any(p.startswith(".") for p in rel.split("/")):
+        return rel, "not a path the stage maps (agents/<role>.md, guild/<path>)"
+    target = ".claude/" + rel
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return target, "not UTF-8 text"
+    current = _read(top, target)
+    if current == data:
+        return target, None                                       # as it is: kept, never a refusal (idempotent)
+    exists = current is not None
+    m = re.match(r"^agents/([a-z][a-z0-9-]*)\.md$", rel)
+    if m:
+        tpath = os.path.join(plugin_root, D.templates, m.group(1) + ".md")
+        if not os.path.isfile(tpath):
+            return target, "no central template for this role — a hired role is evolve's"
+        if mode == "init" and exists:
+            return target, "the role file exists — init never writes over one (`init roles` existing)"
+        if mode == "update" and not exists:
+            return target, "update writes an existing role file only"
+        why = _agent_problems(text, D.template_text(plugin_root, m.group(1)), mode,
+                              current.decode("utf-8", "replace") if exists else None)
+        return target, why
+    if rel == "guild/harness.json":
+        if mode != "init":
+            return target, "update changes harness.json through `harness install` (keys) and `harness version`"
+        if exists:
+            return target, "harness.json exists — init never writes over it"
+        return target, _harness_problems(text, plugin_root)
+    if rel in ("guild/gates/rules/secrets.md", "guild/gates/rules/verification.md"):
+        if mode == "init" and exists:
+            return target, "exists — init never writes over it"
+        if mode == "update" and _read(top, GATE_REL) != _plugin_bytes(plugin_root, D.detector):
+            return target, ("the gate script is not this plugin's — the declaration stays with the script it "
+                            "describes (update.md step 2 Universal gate rules)")
+        return target, None
+    if rel in ("guild/gates/rules/boundaries.md", "guild/gates/dismissed.md", "guild/evolution-log.md"):
+        if mode != "init":
+            return target, "local — update never writes it"
+        return target, "exists — init never writes over it" if exists else None
+    if re.match(r"^guild/knowledge/[\w./-]+\.md$", rel):
+        if mode != "init":
+            return target, "the knowledge is local — update never writes it"
+        if exists:
+            return target, "exists — the knowledge is never written over"
+        idx = _read(top, f"{GUILD}/knowledge/index.md")
+        if idx is not None and staged.get("guild/knowledge/index.md") != idx:
+            return target, "the knowledge exists already (index.md) — init seeds it only when there is none"
+        return target, None
+    if rel == "guild/readiness-report.md":
+        return target, None if mode == "init" else "update does not write the readiness report (/gld audit does)"
+    return target, "not on the closed list of what init / update write (commands/engine/harness.md)"
+
+
+def plan_put(top, plugin_root, mode, stage):
+    if mode not in MODES:
+        raise Refused(f"--mode is init or update, not {mode!r}")
+    files = _stage_files(stage, top)
+    if not files:
+        raise Refused(f"{stage} holds no file")
+    plan = Plan("put", mode, top)
+    staged = dict(files)
+    refused = []
+    for rel, data in files:
+        target, why = _put_rule(rel, data, mode, top, plugin_root, staged)
+        if why:
+            refused.append(f"{rel} → {target}: {why}")
+            plan.add("put", target, "refuse", why)
+            continue
+        current = _read(top, target)
+        if current == data:
+            plan.add("put", target, "keep", "as staged already")
+        else:
+            plan.add("put", target, "write" if current is None else "update", f"from the stage ({len(data)} bytes)",
+                     data, 0o644 if current is None else None)
+    plan.rep["stage"] = stage
+    if refused:
+        plan.rep["refused"] = refused
+    return plan
+
+
+# --- the report and the CLI --------------------------------------------------------------------------------------------
+
+def format_report(rep):
+    if rep["command"] == "stage":
+        return (f"stage {rep['stage']}\n  write agents/<role>.md and guild/<path> there (Write tool) — "
+                f"`harness put --stage {rep['stage']}` maps them to .claude/<path>\n")
+    state = "applied" if rep["applied"] else "dry run"
+    lines = [f"harness {rep['command']} ({rep['mode']}) — {state}:"]
+    lines += [f"  {c['action']:<6} {c['path']} — {c['line']}" for c in rep["changes"]]
+    lines += [f"  note   {n}" for n in rep["notes"]]
+    if rep.get("refused"):
+        lines.append(f"refused: {len(rep['refused'])} staged file(s) are not written — nothing was written")
+    elif rep["applied"]:
+        n = sum(1 for c in rep["changes"] if c["action"] in WRITES)
+        lines.append(f"{n} change(s) written" + (f"; held {len(rep['held'])} — a person decides them, the version "
+                                                  "stays until then" if rep["held"] else ""))
+    else:
+        n = sum(1 for c in rep["changes"] if c["action"] in WRITES)
+        lines.append(f"nothing was changed (dry run) — {n} change(s); `--apply` writes them"
+                     + (f"; held {len(rep['held'])}" if rep["held"] else ""))
+    return "\n".join(lines) + "\n"
+
+
+def add_parsers(sub, parser_class):
+    """engine.py harness version|install|stage|put (cli registers; the parsing stays here with the command)."""
+    h = sub.add_parser("harness", help="1.4.2: the engine writes the protected parts of /gld init and /gld update "
+                                       "(.claude/, the git hook) — a dry run unless --apply").add_subparsers(
+        dest="action", required=True, parser_class=parser_class)
+
+    def common(x, apply=True):
+        x.add_argument("--repo-dir", default=None, metavar="DIR", help="the repository's checkout (default: here)")
+        if apply:
+            x.add_argument("--apply", action="store_true", help="write it (default: a dry run)")
+        x.add_argument("--json", action="store_true", help="the report as JSON")
+        return x
+
+    common(h.add_parser("version", allow_abbrev=False, help="harness.json `version` → this plugin's, only when "
+                                                           "install --mode update has nothing left"))
+    x = common(h.add_parser("install", allow_abbrev=False, help="the central artifacts from this plugin's files"))
+    x.add_argument("--mode", required=True, choices=MODES)
+    x.add_argument("--only", nargs="+", choices=PARTS, metavar="PART", help=f"only these parts ({', '.join(PARTS)})")
+    x.add_argument("--overwrite-gate", action="store_true",
+                   help="write the gate script although the repository's copy looks locally extended (a person "
+                        "moved the extension to gates/scripts/local/)")
+    g = x.add_mutually_exclusive_group()
+    g.add_argument("--vrt", metavar="CMD", help="commands.vrt when it is absent (update: the confirmed command)")
+    g.add_argument("--no-vrt", action="store_true", help="commands.vrt null when it is absent (declined, none found)")
+    common(h.add_parser("stage", allow_abbrev=False, help="a fresh folder outside the repository for put"),
+           apply=False)
+    x = common(h.add_parser("put", allow_abbrev=False, help="the staged files → .claude/ (the closed list)"))
+    x.add_argument("--mode", required=True, choices=MODES)
+    x.add_argument("--stage", required=True, metavar="DIR", help="the folder `harness stage` made")
+    return h
+
+
+def run_cli(args, environ, out, plugin_root, deps):
+    """Exit 0 (the report; held items are in it), 4 refused (nothing written). `deps` = initharness.harness_deps()."""
+    bind(deps)
+    where = os.path.realpath(args.repo_dir or os.getcwd())
+    top = D.top_of(where, environ)
+    try:
+        if top is None:
+            raise Refused(f"{args.repo_dir or os.getcwd()} is not a git checkout")
+        if args.action == "stage":
+            rep = make_stage(top)
+        else:
+            if args.action == "version":
+                plan = plan_version(top, plugin_root, environ)
+            elif args.action == "install":
+                vrt = "" if args.no_vrt else args.vrt
+                plan = plan_install(top, plugin_root, environ, args.mode, only=args.only,
+                                    overwrite_gate=args.overwrite_gate, vrt=vrt)
+            else:
+                plan = plan_put(top, plugin_root, args.mode, args.stage)
+            rep = plan.rep
+            if rep.get("refused"):
+                out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n" if args.json else format_report(rep))
+                return EXIT_REFUSED
+            if args.apply:
+                plan.apply()
+    except (Refused, D.ChannelError, fsafe.UnsafePath, OSError, ValueError) as e:
+        out.write(f"refused: {e}\n")
+        return EXIT_REFUSED
+    out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n" if args.json else format_report(rep))
+    return EXIT_OK

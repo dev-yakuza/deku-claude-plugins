@@ -1342,6 +1342,7 @@ LAYERS = {
     "render": 2, "gitops": 2, "outbound": 2, "github": 2, "canary": 2, "instructions": 2,
     "sprinttracker": 2,                                                         # stage 4 (V1)
     "codequery": 2,                                                             # 1.2.0 R4a: gldq (read-only queries)
+    "browserbox": 2,                                                            # 1.4.2: the e2e run's Chromium
     "localllm": 2,                                                              # 1.3.0 L1: the local model (Ollama, loopback)
     "knowledge": 2,                                                             # 1.3.0 K1: the knowledge store
     "knowsearch": 1,                                                            # 1.3.0 K1: knowledge search (pure)
@@ -1364,6 +1365,7 @@ LAYERS = {
     "retention": 4,                                                             # readiness R1
     "channel": 4,                                                               # readiness T1 R4-14, single name
     "initharness": 4,                                                           # readiness T2
+    "harnesswrite": 3,                 # 1.4.2 hwrite: init / update writes (the edition's parts injected by initharness)
     "triage": 4,                                                                # 1.2.0 TR2
     "rollback": 4,                                                              # 1.2.0 RB1
     "memberrun": 4,                                                             # 1.1.0 E3
@@ -1535,6 +1537,7 @@ TARGET_LAYERS = {
     "roles": "infra",                                            # 1.2.0 R1: the role profiles (read, as repoconfig)
     "codequery": "infra",                                        # 1.2.0 R4a: gldq, read-only git queries
     "localllm": "infra",                                         # 1.3.0 L1: the local model client (as github)
+    "browserbox": "infra",                                       # 1.4.2: the e2e run's Chromium (a process, its sandbox)
     "knowledge": "infra",                                        # 1.3.0 K1: the knowledge store (local records)
     "knowsearch": "infra",                                       # 1.3.0 K1: knowledge search (pure)
     "epicgraph": "infra", "sprinttracker": "infra", "ghfacts": "infra", "history": "infra",                # (S1)
@@ -1556,7 +1559,7 @@ TARGET_LAYERS = {
     "knowingest": "apps",                                        # 1.3.0 K1: knowledge collection (records → items)
     # apps
     "cli": "apps", "sprint": "apps", "epic": "apps", "epicinteg": "apps", "memberrun": "apps", "triage": "apps",
-    "initconfig": "apps", "initharness": "apps", "canaryrun": "apps", "rollback": "apps", "retention": "apps",
+    "initconfig": "apps", "initharness": "apps", "harnesswrite": "apps", "canaryrun": "apps", "rollback": "apps", "retention": "apps",
     "channel": "apps", "basecheck": "apps", "digest": "apps", "incidents": "apps",
     "driver": "apps", "measure": "apps",                         # (S1) driver: apps until its loop moves to core
     "replay": "apps", "replay_variants": "apps",                 # 1.2.0 M2: the R0 tool and its variants

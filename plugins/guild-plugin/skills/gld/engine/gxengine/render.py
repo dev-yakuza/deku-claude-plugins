@@ -72,6 +72,11 @@ Approved sandbox exceptions (repo-config `sandbox_exceptions`, §7.10, P3-B):
                             canonical by the caller — required when the token is used). Each
                             root is checked like every other write root and gets the nested
                             `.git` / `.claude` deny (sandbox and permission layer).
+  browser                   1.4.2, the `e2e` command's runs only: `playwright-chromium@X.Y.Z` — the engine starts
+                            that Playwright's Chromium itself, in a boundary of its own: the run's srt settings
+                            narrowed (render_browser_srt) and srt's profile of them + BROWSER_RULES, two fixed lines
+                            (browser_profile). No template changes: the run and the developer keep their boundary, the
+                            run only gets BROWSER_WS_ENV. Needs allow_local_binding (the run connects to 127.0.0.1)
 P5 F2 (coordinator decision, reverses §7.13 "exceptions for runs only"): the developer
 session gets the same toolchain environment as a run — cache env, `run_env` and these three
 exceptions — so it can run the repository's tests itself (red → green, read the failure).
@@ -238,8 +243,18 @@ the driver sets it when the repository's `features.allow-test-change` is in effe
 (gates/gate_precommit.py DISCLOSE_ENV) then records a base test file's deletion, a net assertion drop and a skip
 directive instead of blocking them; a focus directive stays blocked. An inherited value is always dropped and no
 repository setting may name it (ENV_RESERVED): only the engine turns it on, a person's own commit never has it."""
+BROWSER_WS_ENV = "PW_TEST_CONNECT_WS_ENDPOINT"
+"""1.4.2 (v142/e2e-browser-design.md): Playwright's own variable — its test runner connects to the browser server there
+instead of starting a browser. runner.run_named sets it on an `e2e` run that has a browser (browserbox.serve); an inherited
+value is always dropped and no repository setting may name it (ENV_RESERVED)."""
+BROWSER_PREFIX = "playwright-chromium@"
+"""1.4.2: `sandbox_exceptions.browser` = this + the exact Playwright version (schemas/repo-config)."""
+BROWSER_RULES = ('(allow mach-register (global-name-prefix "org.chromium."))',
+                 '(allow mach-lookup (global-name-prefix "org.chromium."))')
+"""1.4.2: all the browser's profile has beyond srt's own (v141/e2e-sandbox.md §4, measured): Chromium registers and looks
+up `org.chromium.…` Mach names for its own child processes. A constant — no setting, no argument adds a line."""
 ENV_RESERVED = ("PATH", "HOME", "TMPDIR", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CONFIG_DIR", ALLOWED_TEST_CHANGES_ENV,
-                DISCLOSE_TEST_CHANGES_ENV)
+                DISCLOSE_TEST_CHANGES_ENV, BROWSER_WS_ENV)
 DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 SRT_TMPDIR_MAX = 40
 """srt puts a unix socket in its TMPDIR (`srt-mux-<pid>-0.sock`); a long path cannot listen (F0)."""
@@ -1074,6 +1089,49 @@ def render_srt(inp):
     return check_srt_settings(_filled(inp, "run")["srt"])
 
 
+def browser_version(config):
+    """1.4.2: the Playwright version of `sandbox_exceptions.browser`, or None (no browser for this repository)."""
+    v = ((config or {}).get("sandbox_exceptions") or {}).get("browser")
+    return v[len(BROWSER_PREFIX):] if v else None
+
+
+def render_browser_srt(inp, tmp):
+    """1.4.2: the srt settings of the browser that serves the run `inp` — the run's own, narrowed: the one write root is
+    `tmp` (the browser's temp folder), no host, no other exception; the read and write denies are the run's. RenderError
+    when the repository did not approve the browser (with allow_local_binding)."""
+    if browser_version(inp.config) is None or not inp.exception_flags().get("allow_local_binding"):
+        raise RenderError("sandbox_exceptions.browser (with allow_local_binding) is not approved for this repository")
+    _check_path("browser tmp", tmp)
+    out = render_srt(inp)
+    out["network"] = {"allowedDomains": [], "deniedDomains": [], "allowLocalBinding": True}
+    out.pop("enableWeakerNetworkIsolation", None)
+    out["filesystem"]["allowWrite"] = [tmp]
+    return check_srt_settings(out)
+
+
+def browser_profile(wrapped):
+    """1.4.2: the seatbelt profile of the browser = srt's, unchanged, + BROWSER_RULES. `wrapped` is the command srt makes
+    of `true` (SandboxManager.wrapWithSandbox): exactly `env … /usr/bin/sandbox-exec -p <profile> <shell> -c true`. Any
+    other shape, a profile that does not deny by default, or one that already has a Mach registration or an unfiltered
+    allow → RenderError: a new srt is read again by a person before a browser runs under it."""
+    try:
+        words = shlex.split(wrapped)
+    except ValueError as e:
+        raise RenderError(f"srt's wrapped command cannot be read: {e}") from e
+    if len(words) < 7 or words[0] != "env" or words.count("/usr/bin/sandbox-exec") != 1 \
+            or words[-6:-4] != ["/usr/bin/sandbox-exec", "-p"] or words[-2:] != ["-c", "true"]:
+        raise RenderError("srt's wrapped command has an unknown shape — the browser's profile cannot be made")
+    profile = words[-4]
+    lines = profile.split("\n")
+    if lines[0] != "(version 1)" or len(lines) < 2 or not lines[1].startswith("(deny default"):
+        raise RenderError("srt's profile does not start with (version 1), (deny default …)")
+    if "mach-register" in profile or any(re.match(r"\(allow (default|file-write\*|network\*|mach-lookup|mach\*)\s*\)", x)
+                                         for x in lines):
+        raise RenderError("srt's profile already allows more than the engine knows (mach-register, or an unfiltered "
+                          "allow)")
+    return profile + "\n" + "\n".join(BROWSER_RULES) + "\n"
+
+
 def role_sandbox_as_srt(settings):
     """The srt settings equivalent of a role's `sandbox` block (Claude Code's sandbox is
     sandbox-runtime): used by the free tests and the srt canary to exercise the role rules.
@@ -1200,7 +1258,7 @@ def render_env(inp, base_env):
     env = {}
     for k, v in base_env.items():
         if _scrubbed(k, keep) or k in defaults.ENV_SESSION_SET or k in (ALLOWED_TEST_CHANGES_ENV,
-                                                                         DISCLOSE_TEST_CHANGES_ENV):
+                                                                         DISCLOSE_TEST_CHANGES_ENV, BROWSER_WS_ENV):
             continue
         if inp.kind == "run" and k == "CLAUDE_CONFIG_DIR":
             continue

@@ -480,7 +480,8 @@ class Records(unittest.TestCase):
     def test_run_logs_are_runner_names(self):
         consts = {v for k, v in vars(runner).items() if (k.startswith("LOG_") or k.startswith("SRT_"))
                   and k not in ("LOG_TAIL_LINES", "LOG_TAIL_BYTES", "SRT_CWD_PREFIX") and isinstance(v, str)}
-        consts |= {"prepare-{name}.log", "srt-prepare-{name}.json", "srt-base-{n}.json"}   # runner f-strings
+        consts |= {"prepare-{name}.log", "srt-prepare-{name}.json", "srt-base-{n}.json",   # runner f-strings
+                   "browser-{label}.json", "browser-{label}.log"}                           # 1.4.2 (runner._browser)
         self.assertEqual(self.names("record.run-log"), consts)
 
     def test_mutation_and_issue_files(self):

@@ -455,6 +455,15 @@ def _load_config(ctx, base_sha, mod=repoconfig, catalog=None):
         raise Refused(f"repository settings refused: {e}") from None
 
 
+def _browser_ready(env):
+    """1.4.2: the repository approved the engine's e2e browser (sandbox_exceptions.browser) and it cannot start on this
+    machine → Refused with what is missing, before any paid session (runner.browser_problem)."""
+    srt = env.units.srt_bin(env.paths, env.environ)
+    why = runnermod.browser_problem(env.config, env.paths.engine_home, srt, env.environ)
+    if why:
+        raise Refused(why, SR.SELF_CHECK_FAILED.value)
+
+
 OVERRIDES_REFUSED = "repository contract overrides refused (features.repo-contracts): "
 
 
@@ -1071,6 +1080,7 @@ def _start(env, checkout):
     _remote_free(env, mctx)
 
     env.config = _load_config(mctx, base_sha, env.units.repoconfig, _env_catalog(env))
+    _browser_ready(env)
     if env.stage >= codes.STAGE4:
         _epic_guard(env, data)              # 1.1.0 E1: after the settings — the base commit's features.epics counts
         if getattr(env, "epic_run", None):
@@ -1425,6 +1435,7 @@ def _reopen(env):
     env.ctx = gitops.GitContext.from_state(st, base_env=env.environ)
     gitops.verify_pins(env.ctx)
     env.config = _load_config(env.ctx, env.ctx.base_sha, env.units.repoconfig, _env_catalog(env))
+    _browser_ready(env)
     if isinstance(st.get("overrides"), dict):                    # 1.4.0 P4: the blob the Issue started with
         _overrides(env, env.ctx, st["overrides"]["commit"], recorded=st["overrides"])
     pinfo = st.get("procedure") or {}
@@ -4140,6 +4151,9 @@ EVIDENCE_HERE_FACT = instructions.EVIDENCE_HERE_FACT
 E2E_DIRECT = (" The engine's evidence run runs `e2e` for a reproduction inside {collects}; when you run it yourself, run "
               "that command as written and do not change its server's port.")
 """1.3.0 E1 (design §2.2): the reproduce brief's sentence with features.e2e-evidence and a runnable `e2e` command."""
+E2E_ENGINE_BROWSER = (" The engine's evidence run runs `e2e` for a reproduction inside {collects}, with a browser it "
+                      "starts for that run; no browser starts in your session, so do not run `e2e` yourself.")
+"""1.4.2: the same sentence when the repository approved the engine's browser (sandbox_exceptions.browser)."""
 
 
 def _evidence_facts(env, step):
@@ -4158,7 +4172,8 @@ def _evidence_facts(env, step):
         ev = _evidence_of(env)
         if ev is not None:
             out[EVIDENCE_HERE_FACT] = ev["line"] + (
-                E2E_DIRECT.format(collects=", ".join(ev["e2e"]["collects"]))
+                (E2E_ENGINE_BROWSER if runnermod.browser_for(env.config, runnermod.E2E_COMMAND) else E2E_DIRECT)
+                .format(collects=", ".join(ev["e2e"]["collects"]))
                 if out and _e2e_evidence_on(env) and ev["e2e"]["state"] == runnermod.E2E_RUNNABLE
                 and ev["e2e"]["collects"] else "")
             notice = runnermod.plan_evidence_notice(_plan_note(env), ev, _e2e_evidence_on(env))
@@ -4304,10 +4319,14 @@ def _run_paths(env, step, attempt):
 def _toolchain_hint(env):
     """What the work frame tells the developer about the repository's toolchain (P5 F2): the
     named shell commands (their text sets PATH / HOME the way the runs do) and the names of
-    the cache / run variables the engine put into its environment."""
+    the cache / run variables the engine put into its environment. 1.4.2: `engine_browser` = the command whose
+    browser the engine starts for its own runs only (sandbox_exceptions.browser)."""
     raw = env.config.raw
-    return {"commands": {n: e["cmd"] for n, e in (raw.get("commands") or {}).items() if e.get("cmd")},
-            "env_names": sorted(set(raw.get("cache_env") or {}) | set(raw.get("run_env") or {}))}
+    cmds = {n: e["cmd"] for n, e in (raw.get("commands") or {}).items() if e.get("cmd")}
+    out = {"commands": cmds, "env_names": sorted(set(raw.get("cache_env") or {}) | set(raw.get("run_env") or {}))}
+    if runnermod.E2E_COMMAND in cmds and runnermod.browser_for(raw, runnermod.E2E_COMMAND):
+        out["engine_browser"] = runnermod.E2E_COMMAND
+    return out
 
 
 def _toolchain(env, step, attempt, srt, paths, attempt_dir=None):
@@ -5639,8 +5658,8 @@ EVIDENCE_ENV_FAILED_LEADER = (
     "the net: neither red nor green, and not \"not reproduced\". The engine did not send it back to `{author}`: on "
     "this machine and in this sandbox the same run ends the same way, so a `rerun` with the same instruction gives the "
     "same result. The ways on: `escalate` (`env-problem`) so a human approves the sandbox exception the run needs "
-    "(`sandbox_exceptions.allow_local_binding` of the repository settings, for a server's port) or installs the "
-    "browser outside the engine, or moves the command to `not_checked_locally` and decides the evidence otherwise; or "
+    "(`sandbox_exceptions.allow_local_binding` of the repository settings, for a server's port; 1.4.2 `browser`, for "
+    "Playwright's Chromium in the `e2e` command) or installs the browser outside the engine, or moves the command to `not_checked_locally` and decides the evidence otherwise; or "
     "`rerun` `{author}` with a `note` that names a runner and a place that start here (a `test`-runner reproduction, "
     "when the behaviour can be shown there).")
 """1.3.0 F11 (E1): the paragraph of a needs_leader failure summary whose stopped run is evidence-env-failed."""

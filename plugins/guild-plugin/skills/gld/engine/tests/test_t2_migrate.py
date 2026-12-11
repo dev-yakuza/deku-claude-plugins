@@ -633,10 +633,11 @@ class History(unittest.TestCase):
         self.assertEqual([m.issue for m in sprintdag.parse_table(body)], list(self.MEMBERS))
 
     def test_the_engine_never_reads_the_harness(self):
-        """H13: no engine module but init's own names harness.json — the carried history cannot change a sprint run."""
+        """H13: no engine module but init's own names harness.json — the carried history cannot change a sprint run.
+        (1.4.2 harnesswrite is init / update's writer — `harness install|put|version` — and no run reads it.)"""
         pkg = os.path.join(ENGINE, "gxengine")
         for f in sorted(os.listdir(pkg)):
-            if f.endswith(".py") and f not in ("initharness.py", "channel.py", "defaults.py"):
+            if f.endswith(".py") and f not in ("initharness.py", "channel.py", "defaults.py", "harnesswrite.py"):
                 with open(os.path.join(pkg, f), encoding="utf-8") as fh:
                     self.assertNotIn("HARNESS_SETTINGS", fh.read(), f)
 

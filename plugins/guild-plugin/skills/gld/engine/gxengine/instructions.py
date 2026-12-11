@@ -971,7 +971,8 @@ def toolchain_section(toolchain):
 
     `toolchain` = {"commands": {name: shell text}, "env_names": [cache / run variable names]}
     from the repository settings (base blob). The command texts are the repository's own
-    (trusted, human-committed), shown so the developer runs tools with the same PATH / HOME."""
+    (trusted, human-committed), shown so the developer runs tools with the same PATH / HOME.
+    1.4.2: an optional `engine_browser` names the command whose browser only the engine's runs have."""
     if not toolchain:
         return ""
     cmds = dict(toolchain.get("commands") or {})
@@ -984,6 +985,9 @@ def toolchain_section(toolchain):
              "leading `export …;` part into the same Bash command."]
     if names:
         lines += ["", "Set in your environment by the engine: " + ", ".join(f"`{n}`" for n in names[:LIST_MAX]) + "."]
+    if toolchain.get("engine_browser") in cmds:
+        lines += ["", f"`{toolchain['engine_browser']}` needs the browser the engine starts for its own runs. No browser "
+                      "starts in your session: leave that command to the engine."]
     for n in list(cmds)[:LIST_MAX]:
         lines += ["", f"`{n}`:", "", "```sh", _clip(cmds[n], TOOLCHAIN_CMD_MAX).replace("```", "` ` `"), "```"]
     return "\n".join(lines)

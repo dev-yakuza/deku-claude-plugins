@@ -232,7 +232,21 @@ class Settings(unittest.TestCase):
         # there (os.path.lexists) — never reads it. (channel.py named it until the single name, 11-28.)
         # 1.2.0 TR2 (triage.md §2.4): triage.harness_capacity parses `sprint.capacity` out of a harness.json TEXT its
         # caller hands it (TR5/TR6, from a checkout) — it names the file, opens nothing. Revisit when TR5 reads it.
-        self.assertEqual(hits, ["defaults.py", "initharness.py", "triage.py"])
+        # 1.4.2 hwrite (v142/harness-write-design.md §1): `engine.py harness` is init / update's writer — version reads
+        # the current version (never downward), settings the commands' binaries, personas the roles and language. H13's
+        # reason (stage4/scope.md: an LLM-settings edit must not change the engine settings' hash, the base check or a
+        # run) holds while no run reaches it: one reader function, and only cli imports the module.
+        self.assertEqual(hits, ["defaults.py", "harnesswrite.py", "initharness.py", "triage.py"])
+        with open(os.path.join(pkg, "harnesswrite.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(len(re.findall(r"_read\(top, HARNESS_REL\)", text)), 1, "harnesswrite reads harness.json once")
+        self.assertEqual(re.findall(r"(?:read\w*|open|load\w*)\([^)]*(?:HARNESS_SETTINGS|harness\.json)", text), [])
+        reader = text[text.index("def read_harness(top):"):]
+        self.assertIn("_read(top, HARNESS_REL)", reader[:reader.index("\ndef ", 1)])
+        from tests import test_contracts as TC
+        importers = sorted(m for m in TC.LAYERS for f in TC.package_files(m)
+                           if "harnesswrite" in TC.internal_imports(f)[0])
+        self.assertEqual(importers, ["cli"], "a run imports harnesswrite")
         with open(os.path.join(pkg, "initharness.py"), encoding="utf-8") as fh:
             text = fh.read()
         self.assertFalse(re.search(r"(read\w*|open|load\w*)\([^)]*HARNESS_SETTINGS", text), "initharness reads harness.json")

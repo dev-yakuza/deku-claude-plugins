@@ -30,7 +30,7 @@ claude /plugin install deku-claude-plugins@guild-plugin
 /gld evolve --dry-run  # Propose how the Guild should grow (no changes)
 ```
 
-**Run `init` and `update` where you can answer.** They write the harness under `.claude/` and the git hook under `.git/hooks/`, which Claude Code protects: each such write asks you, and no allow rule (`permissions.allow`, `--allowedTools "Edit(.claude/**)"`) or hook pre-approves it. In `claude -p` nobody answers, so those writes are refused and the command reports what it could not write. Never turn the check off for it; a script that runs them headless answers the prompts itself with `--permission-prompt-tool`, as the release sandbox `tools/sbx` does.
+**`init` and `update` write `.claude/` through the engine (1.4.2).** Claude Code protects `.claude/` and `.git/hooks/`: a Write or Edit there asks a person, and no allow rule (`permissions.allow`, `--allowedTools "Edit(.claude/**)"`) or hook pre-approves it. So the commands never write there with their own tools: the engine (`engine.py harness install` / `put` / `version` — `skills/gld/commands/engine/harness.md`) writes a closed list of files after checking them, a dry run first and `--apply` after the confirm, and the same commands run in `claude -p`. Two writes still need a person at the prompt — registering the gate in a hook manager's config (lefthook, husky, pre-commit) and moving a local gate extension to `gates/scripts/local/`; where nobody answers they are refused and reported, and `update` keeps the old version. Never turn the check off for it.
 
 ## Commands
 
@@ -190,7 +190,7 @@ A large new capability ships switched off. A repository turns it on in its engin
 | `dashboard` | `off` | — | 1.3.0 — `dev`, `resume` and `sprint run` start the dashboard watcher when none runs and print where its pages are (`engine.py dashboard`) |
 | `review-feed` | `off` | — | 1.3.0 — `/gld review` opens with what the engine verified (evidence runs, mutations, review verdicts, the done gate — `engine.py feed review`) before its walkthrough |
 | `evidence-facts` | `on` | — | 1.3.0 — where evidence runs on this machine (the test runner, and whether the `e2e` command runs here or is not checked locally) told to the plan-gate leader, diagnose and reproduce; it blocks nothing |
-| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — a reproduction inside `commands.e2e.collects` runs with the `e2e` command (Playwright, Cypress, flutter integration_test); off by default: on macOS no browser starts inside the sandbox |
+| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — a reproduction inside `commands.e2e.collects` runs with the `e2e` command (Playwright, Cypress, flutter integration_test); off by default: on macOS no browser starts inside the sandbox — 1.4.2: the `browser` exception gives the `e2e` command one (Sandbox exceptions, below) |
 | `evolve-aftermath` | `off` | — | 1.3.0 — `/gld evolve`'s signals also hold what became of the engine's merged PRs: follow-up fixes that changed their lines, and reverts (`engine.py metrics aftermath`) |
 | `local-llm` | `off` | — | 1.3.0 — this machine's local model (Ollama, loopback only; `engine.py llm setup` must turn it on for the machine too) summarises and classifies this repository's record texts for the dashboard — an Issue's story, why a red run failed — never a judgement, a GitHub write or a role's instruction (`commands/engine/llm.md`) |
 | `knowledge` | `off` | — | 1.3.0 — a writing step and the leader's plan gate get `in/knowledge.md`: what earlier Issues decided and found, and the curated knowledge, matched by the engine within a token budget (`engine.py knowledge`; collected without a switch, locally) |
@@ -208,6 +208,35 @@ A large new capability ships switched off. A repository turns it on in its engin
 | `knowledge-usage` | `off` | `knowledge` | 1.4.1 — a role session given knowledge (`in/knowledge.md`, or the knowledge at the end of `in/failure-summary.md`) may name in its result the items that changed what it did (`knowledge_used`, one line each); the engine logs it (`knowledge-used`) and counts per item how often it was given and used (`engine.py knowledge usage`); `/gld evolve` sees ⑥ facts given 10 times since last used as densify candidates (removal stays your merge) |
 
 **Turning one off.** 1.2.0 turns the eight `on` rows above `code-comments` on by default, 1.3.0 `code-comments`, `test-files-not-irreversible` and `evidence-facts` too; a switch the settings do not name takes its default. Write `false` for one in `.claude/guild/config.json` and commit it through a pull request: `"features": {"delta-review": false}`. The engine reads the default branch's file, so the change counts from the next run after the merge.
+
+### Sandbox exceptions
+
+The engine's runs (the repository's named commands) are sandboxed. A repository opens what its commands need in `.claude/guild/config.json` `sandbox_exceptions` — a person writes them and merges them: the engine reads the base commit's file, so a branch cannot open anything for itself. Absent = closed; a judge role never gets one.
+
+| Exception | What it opens | For |
+|---|---|---|
+| `allow_hosts` | these network hosts, besides `registry_hosts` | runs, the developer |
+| `allow_write` | these folders for writing (`{user_tmp}` = the macOS user temp folder) | runs, the developer |
+| `allow_local_binding` | a server on a local port, and connections to this machine | runs, the developer |
+| `weaker_network_isolation` | the macOS trust service (TLS of some tools) | runs, the developer |
+| `browser` | 1.4.2, macOS — a Chromium for the `e2e` command: `playwright-chromium@<version>`, the exact Playwright version of the repository; needs `allow_local_binding` | runs of `commands.e2e` only |
+
+**The e2e browser (1.4.2).** On macOS Chromium cannot start in the sandbox. With `browser` the engine starts it beside each run of the `e2e` command and ends it with the run; the command itself stays in the same sandbox as every other and Playwright's test runner connects to that browser (`PW_TEST_CONNECT_WS_ENDPOINT` — no repository file changes). The browser has a boundary of its own: the sandbox's profile with no outside host and one writable temp folder, plus two fixed rules for the Mach names Chromium registers. Its Playwright is one **you** install once per machine and version, never the repository's `node_modules`, which a role can change:
+
+```bash
+npm install --prefix ~/.gld/playwright/1.59.1 --ignore-scripts playwright-core@1.59.1
+node ~/.gld/playwright/1.59.1/node_modules/playwright-core/cli.js install chromium-headless-shell
+```
+
+```json
+"commands": {"e2e": {"cmd": "pnpm build:e2e && pnpm test:e2e", "collects": ["e2e/**/*.spec.ts"]}},
+"sandbox_exceptions": {"allow_local_binding": true, "browser": "playwright-chromium@1.59.1"}
+```
+
+- `e2e` is then checked locally: take its entry out of `not_checked_locally`, keep (or add) the `e2e` step in `.claude/guild/procedures/*.yaml`, and make the command green on the default branch first — the base check runs it (`engine.py base-check`). With `e2e-evidence` on, a reproduction inside `collects` is an engine run too.
+- Pages cannot reach outside hosts (web fonts, analytics): a test that asserts "no console error" has to block or stub them, and a failure that depends on one (a layout that moves while a web font arrives) does not show here — green is then no proof.
+- Chromium only. `launchOptions` of the Playwright config (arguments, channel, headed) have no effect on a browser that already runs, and a command that drops its environment (turbo's strict mode) must pass the variable on.
+- When the repository updates Playwright, change the version here in the same pull request. An engine before 1.4.2 refuses the key.
 
 ### Repository contract overrides (1.4.0, `repo-contracts`)
 

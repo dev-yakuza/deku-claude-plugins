@@ -58,6 +58,10 @@ Stage 4 (H22, VB6): every REPOSITORY command (a run, its rerun and base run, the
 a toolchain `cmd`, the mutation and base-check runs) takes the machine-wide flock `heavy_lock` for as long
 as it runs — plugin checks, git facts and role sessions never do. The wait is outside the command's time
 limit and is facts.run.queue_wait_s. The lock belongs to the engine process: it is gone when that dies.
+
+1.4.2 (v142/e2e-browser-design.md): every run of the `e2e` command of a repository that approved
+`sandbox_exceptions.browser` gets a Chromium the engine starts beside it (run_named `browser`, browserbox) — the command
+itself stays in the same srt boundary as every other.
 """
 
 import contextlib
@@ -74,7 +78,7 @@ import subprocess
 import threading
 import time
 
-from . import codes, contracts, defaults, fsafe, gitops, globs, render, repoconfig
+from . import browserbox, codes, contracts, defaults, fsafe, gitops, globs, render, repoconfig
 from . import procedure as procedure_mod
 from .policy import allowance
 from .policy import paths as policypaths
@@ -507,8 +511,67 @@ def _with(inp, command=None, paths=None):
 
 # --- one srt invocation ----------------------------------------------------------------
 
+BROWSER_LOST = ("the engine's browser ended during the run")
+"""1.4.2: the run.log line of a run whose browser server was gone before the command ended (ENV_FAILED_LINES)."""
+
+
+def browser_for(config, name):
+    """1.4.2: the Playwright version of the browser a run of the command `name` gets (run_named `browser`), or None —
+    the `e2e` command of a repository with sandbox_exceptions.browser only."""
+    return render.browser_version(_raw_config(config)) if name == E2E_COMMAND else None
+
+
+def browser_problem(config, engine_home, srt_bin, environ):
+    """1.4.2: why the browser this repository approved cannot start on this machine (browserbox.problem, with the
+    command that installs it), or None — asked at an engine's start and before a base check, not after paid work."""
+    cfg = _repo_config(config)
+    version = browser_for(cfg, E2E_COMMAND)
+    if version is None or E2E_COMMAND not in cfg.command_names():
+        return None
+    return browserbox.problem(engine_home, version, srt_bin, environ.get("PATH"))
+
+
+@contextlib.contextmanager
+def _browser(version, inp, attempt_dir, base_env, path, srt_bin, label):
+    """1.4.2: the browser server of one run (browserbox.serve) with its records in the attempt folder —
+    `browser-<label>.json` (its srt settings) and, when it is over, `browser-<label>.log`. Its temp folder is beside the
+    run's TMPDIR, where the run cannot write. Not started → RunnerError (the command is not run)."""
+    records, home = inp.paths["engine_records"], _engine_home(inp.paths)
+    parent = os.path.dirname(inp.paths["run_tmp"])
+    box = os.path.join(parent, "browser-" + os.urandom(6).hex())
+    settings = os.path.join(attempt_dir, f"browser-{label}.json")
+    _make_dir(box, home)
+    try:
+        fsafe.write_json(settings, render.render_browser_srt(inp, os.path.join(box, "tmp")), root=records)
+        with browserbox.serve(version, engine_home=home, plugin_root=inp.paths["plugin_root"], srt_bin=srt_bin,
+                              settings_path=settings, box=box, tmpdir=inp.paths["srt_tmpdir"],
+                              env=dict(base_env, PATH=path), profile_of=render.browser_profile, kill=kill_group) as b:
+            yield b
+    except browserbox.BrowserError as e:
+        raise RunnerError(f"the e2e browser (sandbox_exceptions.browser): {e}") from e
+    except render.RenderError as e:
+        raise RunnerError(f"render refused the e2e browser: {e}") from e
+    except fsafe.UnsafePath as e:
+        raise RunnerError(f"unsafe path for the e2e browser: {e.path} ({e.why})") from e
+    finally:
+        _keep_browser_log(version, os.path.join(box, browserbox.SERVER_LOG),
+                          os.path.join(attempt_dir, f"browser-{label}.log"), records)
+        shutil.rmtree(box, ignore_errors=True)
+
+
+def _keep_browser_log(version, src, dst, records):
+    try:
+        with open(src, "rb") as f:
+            said = f.read(LOG_SCAN_BYTES)
+        fsafe.write_bytes(dst, (f"[gld engine] {render.BROWSER_PREFIX}{version}, its own boundary: srt's profile of "
+                                f"{os.path.basename(dst)[:-len('.log')]}.json + " + " ".join(render.BROWSER_RULES)
+                                + "\n").encode() + said, root=records, mode=0o600)
+    except (OSError, fsafe.UnsafePath):
+        pass                                     # a log that cannot be kept never changes a run
+
+
 def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN, srt_name=SRT_FILE,
-              label="main", narrow_writes=None, heavy_lock=None):
+              label="main", narrow_writes=None, heavy_lock=None, browser=None):
     """Run one named command under srt; return RunResult.
 
     `heavy_lock` (stage 4, H22): path of the machine-wide flock (or a HeavyQueue) a REPOSITORY command
@@ -520,6 +583,9 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
     folder; srt starts in a fresh empty folder `<run_tmp>/srt-cwd-<label>`. 1.1.7: the `-c` string first sends
     its output to a plain file in the run tmp (output_to_file), appended to the log after the run and removed.
     `narrow_writes` (verify-gate) = the only allowWrite entries kept.
+    `browser` (1.4.2, browser_for) = the Playwright version of a Chromium the engine starts for this run, inside the lock
+    and outside `timeout_s`, and ends with it (_browser); the command's boundary is the same, its environment gets
+    render.BROWSER_WS_ENV. None (every other command) = no browser.
     """
     if not isinstance(inp, render.RenderInput) or inp.kind != "run":
         raise RunnerError("run_named needs a run RenderInput")
@@ -559,8 +625,14 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
             # 1.1.7: the command's output never touches srt's pipe (output_to_file)
             out_fd, out_path = _open_output_file(inp.paths["run_tmp"], home)
             argv = argv[:-1] + [output_to_file(argv[-1], out_path)]
-            rc, timed_out, secs = _spawn_group(argv, cwd, env, timeout_s, os.path.join(attempt_dir, log_name), records,
-                                               output_fd=out_fd)
+            log_path = os.path.join(attempt_dir, log_name)
+            with (contextlib.nullcontext() if browser is None
+                  else _browser(browser, inp, attempt_dir, base_env, env["PATH"], srt_bin, label)) as served:
+                if served is not None:
+                    env = dict(env, **{render.BROWSER_WS_ENV: served.endpoint})
+                rc, timed_out, secs = _spawn_group(argv, cwd, env, timeout_s, log_path, records, output_fd=out_fd)
+                if served is not None and served.lost():
+                    _append_log(log_path, records, f"\n[gld engine] {BROWSER_LOST}\n")
         finally:
             if out_fd is not None:
                 _drop_output_file(out_fd, out_path)
@@ -845,7 +917,7 @@ def _tree_command(cfg, raw, step_id, attempt, issue, tpaths, name, attempt_dir, 
     c = cfg.command(name)
     inp = _run_input(raw, step_id, attempt, issue, tpaths, cmd or c["cmd"], c["timeout_s"])
     return run_named(inp, attempt_dir, base_env, srt_bin, c["timeout_s"], log_name=log_name, srt_name=srt_name,
-                     label=label, heavy_lock=heavy)
+                     label=label, heavy_lock=heavy, browser=browser_for(raw, name))
 
 
 def _tree_setup(cfg, raw, step_id, attempt, issue, tpaths, attempt_dir, base_env, srt_bin, *, log_name, srt_name,
@@ -1073,7 +1145,8 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                                   args=extra)
     else:
         inp = _run_input(raw, st.id, attempt, issue, paths, entry["cmd"], timeout_s)
-        main = run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, heavy_lock=heavy)
+        main = run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, heavy_lock=heavy,
+                         browser=browser_for(raw, st.name))
 
     run = {"name": st.name, "exit_code": main.exit_code, "timed_out": main.timed_out,
            "log_file": os.path.basename(main.log_file), "rerun": None, "base_run": None}
@@ -1082,7 +1155,7 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
 
     if not main.green and end_tree["clean"] and not moved and not entry["plugin"]:
         rerun = run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_RERUN, label="rerun",
-                          heavy_lock=heavy)
+                          heavy_lock=heavy, browser=browser_for(raw, st.name))
         run["rerun"] = rerun.to_facts()
         own, named = _issue_tests_named(ctx, cfg, start_head, main.log_file) if rerun.green else (None, None)
         if rerun.green and own == []:
@@ -1188,7 +1261,7 @@ def _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin,
         raise RunnerError("repro_check: needs the targeted spec of the last repro-red run")
     inp = _run_input(raw, st.id, attempt, issue, paths, spec["command"], timeout_s)
     r = run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_REPRO_CHECK, srt_name=SRT_REPRO_CHECK,
-                  label="repro", heavy_lock=heavy)
+                  label="repro", heavy_lock=heavy, browser=browser_for(raw, _spec_command(spec)))
     out = dict(r.to_facts(), command=spec["command"], files=list(spec.get("files") or ()))
     judged = judge_targeted([(TEST_COMMAND, r)], spec, out["files"], EXPECT_GREEN)       # 1.3.0 E2: one table
     env_line = judged["env_failed"][0][1] if judged["env_failed"] else None
@@ -2325,7 +2398,17 @@ def evidence_facts_at(config, paths, read, e2e_on=False, human_on=False):
         e = {"state": E2E_NOT_CHECKED, "cmd": None, "collects": [], "note": f"{nc['name']}: {nc.get('note') or ''}"}
     else:
         e = {"state": E2E_ABSENT, "cmd": None, "collects": [], "note": None}
-    return {"test": t, "e2e": e, "line": _evidence_line(t, e, e2e_on)}
+    line = _evidence_line(t, e, e2e_on)
+    if e["state"] == E2E_RUNNABLE and browser_for(cfg, E2E_COMMAND):
+        line += ENGINE_BROWSER_LINE
+    return {"test": t, "e2e": e, "line": line}
+
+
+ENGINE_BROWSER_LINE = (" The engine starts the browser of `e2e`; it reaches this machine only, no outside host (web fonts, "
+                       "analytics, a CDN): a behaviour that depends on one does not show here — a reproduction serves "
+                       "that resource itself (a route in the test), or a person makes the evidence.")
+"""1.4.2: measured on jli #276 — a click that hangs in 5% of the runs outside, while web fonts arrive, never did with the
+outside hosts closed (41 of 900 against 0 of 960; ops/v142-e2e-report.md)."""
 
 
 def _evidence_line(t, e, e2e_on):
@@ -2410,6 +2493,8 @@ ENV_FAILED_LINES = re.compile(
     r"|is already used, make sure that nothing is running on the port"   # Playwright webServer, CI=1, port taken (M2)
     r"|\blisten (?:EPERM|EACCES|EADDRINUSE)\b"              # a server could not bind its port (srt: no local binding)
     r"|\bbrowserType\.launch\b"                             # Playwright: the browser did not start (M1, M2)
+    r"|\bbrowserType\.connect\b"                            # 1.4.2: it did not reach the engine's browser (version)
+    r"|^\[gld engine\] the engine's browser ended during the run"                       # 1.4.2: BROWSER_LOST
     r"|\bbrowserContext\.newPage: Cannot read properties of undefined\b"   # Playwright Firefox under srt (M1)
     r"|\bExecutable doesn't exist at\b"                     # Playwright: no browser installed (M2)
     r"|\bbootstrap_check_in\b.*\bPermission denied\b"       # Chromium: a Mach service it may not register (M1)

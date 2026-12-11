@@ -288,6 +288,19 @@ commands/engine/eval.md):
                                                           sessions, the last N Issues, added checks that failed,
                                                           the ones that reached nothing; exit 0, 4 refused
 
+1.4.2 hwrite (v142/harness-write-design.md — commands/engine/harness.md; a dry run unless --apply):
+    engine.py harness version --repo-dir DIR [--apply] [--json]
+                                                          the LLM settings' `version` → this plugin's, only when
+                                                          install --mode update has nothing left (never downward)
+    engine.py harness install --repo-dir DIR --mode init|update [--only PART …] [--overwrite-gate]
+                              [--vrt CMD | --no-vrt] [--apply] [--json]
+                                                          the central artifacts from this plugin's files: gate,
+                                                          skeleton, gitignore, settings, hook, harness-keys, personas
+    engine.py harness stage --repo-dir DIR [--json]       a fresh folder outside the repository for put
+    engine.py harness put --repo-dir DIR --mode init|update --stage DIR [--apply] [--json]
+                                                          the staged files → .claude/ (the closed list); one refused
+                                                          file and nothing is written (exit 4)
+
 `sprint run` detaches like dev (supervisor.log / supervisor.rc in the sprint's records; under `caffeinate -i`
 with a window); `--foreground` is the supervisor itself. Exit: 0 finished / detached, 3 another supervisor of the
 repository, 4 refused or halted. `sprint status --wait S` waits for supervisor.rc like `status`. A window is
@@ -309,7 +322,7 @@ from . import (aftermath as aftermathmod, basecheck, canary, canaryrun, channel 
                digest as digestmod, driver,
                dashboard as dashboardmod, epic as epicmod, epicgraph, feed as feedmod, knowingest,
                features as featuresmod, flow as flowmod, fsafe, github, gitops, goals as goalsmod, healthscan, methodstats, watch as watchmod, watchrun,
-               evalcompare as evalcomparemod, evalrun as evalrunmod, evalset as evalsetmod, experiments as experimentsmod, evidencehelper, evolveissues, evolvepr, humanevidence, evolverules, evolvesig, incidents, overrides as overridesmod, stagesim, initconfig, initharness, lifecycle, llmwork, measure as measuremod,
+               evalcompare as evalcomparemod, evalrun as evalrunmod, evalset as evalsetmod, experiments as experimentsmod, evidencehelper, evolveissues, evolvepr, humanevidence, evolverules, evolvesig, harnesswrite, incidents, overrides as overridesmod, stagesim, initconfig, initharness, lifecycle, llmwork, measure as measuremod,
                paths as pathsmod, repoconfig,
                replay as replaymod, retention,
                rollback as rollbackmod, sprint as sprintmod,
@@ -524,6 +537,7 @@ def build_parser():
     llmwork.add_parsers(sub, _repo, _issue_number, _Parser)                             # 1.3.0 L3: the local model
     knowingest.add_parsers(sub, _repo, _issue_number, _Parser)                          # 1.3.0 K1: knowledge
     overridesmod.add_parsers(sub, _Parser)                                              # 1.4.0 P3: contracts check
+    harnesswrite.add_parsers(sub, _Parser)                                              # 1.4.2: harness writes
     goalsmod.add_parsers(sub, _repo, _Parser)                                           # 1.4.0 G1: goals show
     watchrun.add_parsers(sub, _Parser)                                                  # 1.4.0 G1: watch
     flowmod.add_parsers(sub, _repo, _issue_number, _Parser)                             # 1.4.0 F1: flow
@@ -1981,6 +1995,9 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
             return knowingest.run_cli(args, environ, out)
         if args.command == "contracts":                                          # 1.4.0 P3 (read only)
             return overridesmod.run_cli(args, environ, out)
+        if args.command == "harness":                                            # 1.4.2: init / update writes
+            return harnesswrite.run_cli(args, environ, out, plugin_root=_plugin_root(),
+                                        deps=initharness.harness_deps())
         if args.command == "goals":                                              # 1.4.0 G1 GP2
             return goalsmod.run_cli(args, environ, out)
         if args.command == "watch":                                              # 1.4.0 G1 W2

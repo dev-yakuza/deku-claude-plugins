@@ -216,6 +216,7 @@
         "allow_hosts": {"type": "array", "items": {"type": "string", "pattern": "^(\\*\\.)?[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$"}, "uniqueItems": true},
         "allow_local_binding": {"type": "boolean", "description": "Allow binding local ports (srt network.allowLocalBinding). Absent = false."},
         "weaker_network_isolation": {"type": "boolean", "description": "Open the macOS trust service for TLS (srt enableWeakerNetworkIsolation). Absent = false."},
+        "browser": {"type": "string", "pattern": "^playwright-chromium@[0-9]+\\.[0-9]+\\.[0-9]+$", "description": "1.4.2, the `e2e` command only: the engine starts Playwright's Chromium itself for each run of commands.e2e, in a boundary of its own (srt's profile + two fixed org.chromium. Mach rules), and the command, still in the plain run sandbox, connects to it (PW_TEST_CONNECT_WS_ENDPOINT). The exact version of the repository's Playwright; a person installs it once per machine in <engine home>/playwright/<version>/. Needs allow_local_binding. macOS only. Absent = no browser starts in a run. ⚠ An engine before 1.4.2 refuses the key."},
         "note": {"type": "string"}
       }
     },

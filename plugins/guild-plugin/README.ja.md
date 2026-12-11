@@ -30,7 +30,7 @@ claude /plugin install deku-claude-plugins@guild-plugin
 /gld evolve --dry-run  # Guild の成長提案（変更なし）
 ```
 
-**`init`・`update` は応答できる場所で実行してください。** どちらもハーネスを `.claude/` 配下に、git フックを `.git/hooks/` に書きますが、Claude Code はこれらのパスを保護しています: 書き込みのたびに人に確認し、許可ルール（`permissions.allow`、`--allowedTools "Edit(.claude/**)"`）やフックで事前に許可することはできません。`claude -p` では応答する人がいないためその書き込みは拒否され、コマンドは書けなかった項目を報告します。そのためにチェックを無効にしないでください。ヘッドレスで実行するスクリプトは、リリース用サンドボックス `tools/sbx` のように `--permission-prompt-tool` でプロンプトに自ら応答します。
+**`init`・`update` は `.claude/` をエンジン経由で書きます (1.4.2)。** Claude Code は `.claude/`・`.git/hooks/` を保護しています: そこへの Write・Edit は人に確認し、許可ルール（`permissions.allow`、`--allowedTools "Edit(.claude/**)"`）やフックで事前に許可することはできません。そのため両コマンドは自分のツールでそこに書きません: エンジン（`engine.py harness install` / `put` / `version` — `skills/gld/commands/engine/harness.md`）が閉じたリストのファイルを検査してから書きます — まずドライラン、確認後に `--apply` — そして `claude -p` でも同じコマンドが動きます。人がプロンプトに応答する必要がある書き込みは二つ残ります — フックマネージャ（lefthook、husky、pre-commit）の設定へのゲート登録と、ローカルのゲート拡張を `gates/scripts/local/` へ移すこと。応答する人がいなければ拒否されて報告され、`update` はバージョンを上げません。そのためにチェックを無効にしないでください。
 
 ## コマンド
 
@@ -190,7 +190,7 @@ docs/adr/ , docs/specs/
 | `dashboard` | `off` | — | 1.3.0 — `dev`・`resume`・`sprint run` の開始時にダッシュボードの watcher がなければ起動し、ページの場所を知らせる（`engine.py dashboard`） |
 | `review-feed` | `off` | — | 1.3.0 — `/gld review` がウォークスルーの前に、エンジンが検証したもの（証拠実行・ミューテーション・レビュー判定・done ゲート — `engine.py feed review`）を先に見せる |
 | `evidence-facts` | `on` | — | 1.3.0 — このマシンで証拠が走る場所（test ランナー、`e2e` コマンドがここで走るかローカル未確認か）を plan-gate リーダー・diagnose・reproduce に伝える。何も止めない |
-| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — `commands.e2e.collects` 内の再現を `e2e` コマンド（Playwright、Cypress、flutter integration_test）で走らせる。既定オフ: macOS ではサンドボックス内でブラウザが起動しない |
+| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — `commands.e2e.collects` 内の再現を `e2e` コマンド（Playwright、Cypress、flutter integration_test）で走らせる。既定オフ: macOS ではサンドボックス内でブラウザが起動しない — 1.4.2: `browser` 例外が `e2e` コマンドにブラウザを渡す（下の「サンドボックスの例外」） |
 | `evolve-aftermath` | `off` | — | 1.3.0 — `/gld evolve` のシグナルに、エンジンの PR がマージされた後のこと（その行を直した後続の fix、リバート — `engine.py metrics aftermath`）も入れる |
 | `local-llm` | `off` | — | 1.3.0 — このマシンのローカルモデル（Ollama、ループバックのみ。マシン側も `engine.py llm setup` で有効にする）が、このリポジトリの記録のテキストをダッシュボード向けに要約・分類する — Issue の経緯、赤い実行の失敗の種類。判定・GitHub への書き込み・ロールの指示文には使わない（`commands/engine/llm.md`） |
 | `knowledge` | `off` | — | 1.3.0 — 作成ステップとリーダーの plan ゲートが `in/knowledge.md` を受け取る: 以前の Issue の決定・発見とキュレーション知識を、エンジンがトークン予算内で照合して渡す（`engine.py knowledge`。収集はスイッチなしでローカルに） |
@@ -208,6 +208,35 @@ docs/adr/ , docs/specs/
 | `knowledge-usage` | `off` | `knowledge` | 1.4.1 — 知識を受け取ったロールのセッション（`in/knowledge.md`、または `in/failure-summary.md` 末尾の知識）が、作業を変えた項目を結果に明示（`knowledge_used`、項目ごとに 1 行）。エンジンが記録（`knowledge-used`）し、項目ごとに付与数・使用数を数える（`engine.py knowledge usage`）。`/gld evolve` は最後に使われてから 10 回付与された ⑥ 事実を整理候補として見る（削除は人のマージ） |
 
 **オフにするには。** 1.2.0 は表で `code-comments` より上の `on` の 8 つを、1.3.0 は `code-comments`・`test-files-not-irreversible`・`evidence-facts` も既定でオンにする。設定に書かないスイッチは既定に従う。`.claude/guild/config.json` に `false` を書いて PR でコミットする: `"features": {"delta-review": false}`。エンジンは既定ブランチのファイルを読むので、マージ後の次の実行から効く。
+
+### サンドボックスの例外
+
+エンジンの実行（リポジトリの名前付きコマンド）はサンドボックス内で走る。リポジトリはコマンドに必要なものを `.claude/guild/config.json` の `sandbox_exceptions` で開く — 人が書き、人がマージする。エンジンはベースコミットのファイルだけを読むので、ブランチが自分で開くことはできない。なければ閉じたまま。判定ロールには渡さない。
+
+| 例外 | 開くもの | 対象 |
+|---|---|---|
+| `allow_hosts` | `registry_hosts` 以外のこれらのネットワークホスト | 実行、developer |
+| `allow_write` | これらのフォルダーへの書き込み（`{user_tmp}` = macOS のユーザー一時フォルダー） | 実行、developer |
+| `allow_local_binding` | ローカルポートのサーバーと、このマシンへの接続 | 実行、developer |
+| `weaker_network_isolation` | macOS の信頼サービス（一部ツールの TLS） | 実行、developer |
+| `browser` | 1.4.2、macOS — `e2e` コマンド用の Chromium: `playwright-chromium@<バージョン>`、リポジトリが使う Playwright の正確なバージョン。`allow_local_binding` が必要 | `commands.e2e` の実行のみ |
+
+**e2e ブラウザ（1.4.2）。** macOS ではサンドボックス内で Chromium が起動しない。`browser` を書くと、エンジンが `e2e` コマンドを走らせるたびに横で Chromium を起動し、実行とともに終わらせる。コマンド自体はほかのコマンドと同じサンドボックス内のままで、Playwright のテストランナーがそのブラウザに接続する（`PW_TEST_CONNECT_WS_ENDPOINT` — リポジトリのファイルは変わらない）。ブラウザは専用の境界を持つ: 外部ホストなし、書ける一時フォルダーは一つだけのサンドボックスプロファイルに、Chromium が登録する Mach 名のための固定ルール二行。ブラウザを起動する Playwright は**人が**マシンとバージョンごとに一度インストールしたもので、ロールが変えられるリポジトリの `node_modules` は使わない:
+
+```bash
+npm install --prefix ~/.gld/playwright/1.59.1 --ignore-scripts playwright-core@1.59.1
+node ~/.gld/playwright/1.59.1/node_modules/playwright-core/cli.js install chromium-headless-shell
+```
+
+```json
+"commands": {"e2e": {"cmd": "pnpm build:e2e && pnpm test:e2e", "collects": ["e2e/**/*.spec.ts"]}},
+"sandbox_exceptions": {"allow_local_binding": true, "browser": "playwright-chromium@1.59.1"}
+```
+
+- これで `e2e` はローカルで確認される: `not_checked_locally` からその項目を外し、`.claude/guild/procedures/*.yaml` に `e2e` ステップを置き（なければ足し）、先にデフォルトブランチでそのコマンドを緑にする — ベースチェックが走らせる（`engine.py base-check`）。`e2e-evidence` をオンにすると `collects` 内の再現もエンジンが走らせる。
+- ページは外部ホスト（Web フォント、解析）に届かない。「コンソールエラー 0」を確かめるテストは、その要求を止めるか置き換える。外部ホストに左右される失敗（Web フォントの到着でレイアウトが動く場合）はここでは現れない — そのときの緑は証明にならない。
+- Chromium のみ。Playwright 設定の `launchOptions`（引数、channel、headed）はすでに動いているブラウザには効かない。環境変数を捨てるコマンド（turbo の strict モード）はこの変数を渡す必要がある。
+- リポジトリが Playwright を上げるときは、同じ PR でこのバージョンも変える。1.4.2 より前のエンジンはこのキーを拒否する。
 
 ### リポジトリごとの契約上書き（1.4.0、`repo-contracts`）
 

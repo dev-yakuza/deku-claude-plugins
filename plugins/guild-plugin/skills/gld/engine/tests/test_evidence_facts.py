@@ -270,6 +270,20 @@ class BriefSteps(unittest.TestCase):
                          "Evidence runs here: L." + driver.E2E_DIRECT.format(collects="e2e/**"))
         self.assertEqual(self.facts(on, "diagnose"), {driver.EVIDENCE_HERE_FACT: "Evidence runs here: L."})
 
+    def test_the_engines_browser_is_not_the_developers(self):
+        """1.4.2: with sandbox_exceptions.browser the author is told not to run `e2e` itself (no browser there)."""
+        on = self.env(**{"e2e-evidence": True})
+        on.config.raw["sandbox_exceptions"] = {"allow_local_binding": True, "browser": "playwright-chromium@1.59.1"}
+        self.assertEqual(self.facts(on, "reproduce")[driver.EVIDENCE_HERE_FACT],
+                         "Evidence runs here: L." + driver.E2E_ENGINE_BROWSER.format(collects="e2e/**"))
+
+    def test_the_line_says_what_the_engines_browser_cannot_reach(self):
+        """1.4.2 (jli #276): the leader and the author read it before a reproduction is paid for."""
+        raw = {"format": 1, "commands": {"test": {"cmd": "pytest"}, "e2e": {"cmd": "x", "collects": ["e2e/**"]}}}
+        line = lambda exc: runner.evidence_facts_at(dict(raw, sandbox_exceptions=exc), [], lambda p: None, True)["line"]
+        plain, exc = line({}), {"allow_local_binding": True, "browser": "playwright-chromium@1.59.1"}
+        self.assertEqual(line(exc), plain + runner.ENGINE_BROWSER_LINE)
+
     def test_none(self):
         self.assertEqual(self.facts(self.env(**{"evidence-facts": False}), "diagnose"), {})
         self.assertEqual(self.facts(self.env(stage=2), "diagnose"), {})

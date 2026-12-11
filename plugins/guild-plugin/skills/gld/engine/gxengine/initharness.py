@@ -886,6 +886,20 @@ def format_migrate(rep):
     return "\n".join(lines) + "\n"
 
 
+# --- 1.4.2 hwrite: what harnesswrite (a lower layer — engine.py harness) takes from this edition ------------------------
+
+def harness_deps():
+    """The edition's parts `engine.py harness` uses (gxengine/harnesswrite.py imports no layer-4 module): the commit
+    gate's hook plan and detector, the checkout's top, init's role templates and constants, the plugin version."""
+    import types
+    return types.SimpleNamespace(
+        top_of=channel.top_of, plan_hook=channel.plan_hook, ChannelError=channel.ChannelError,
+        self_name=channel.SELF, config_dir=SELF_DIR, detector=channel.DETECTOR, timeout=channel.TIMEOUT_S,
+        templates=TEMPLATES, template_text=template_text, frontmatter=_frontmatter, plugin_version=plugin_version,
+        gitignore_rel=GITIGNORE_REL, gitignore_lines=GITIGNORE_LINES, sprint_keys=SPRINT_KEYS,
+        sprint_defaults=SPRINT_DEFAULTS)
+
+
 # --- CLI -------------------------------------------------------------------------------------------------------------
 
 ACTIONS = ("roles", "profiles", "migrate")

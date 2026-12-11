@@ -57,8 +57,13 @@ Compare the two versions **semver-numerically** (major.minor.patch, each compone
   ```
   Missing or non-executable → **this is the fresh-clone case and it is the one thing parity does
   not mean is fine.** `.git/hooks/` is not tracked, so a clone has every harness file and no
-  hook: the authoritative gate layer is absent while the version says current. Reinstall it (step
-  2's **Gate script**/**git hook** bullets), report that you did, and continue to the counters.
+  hook: the authoritative gate layer is absent while the version says current. Reinstall it — the
+  engine does (its own Bash call; the hooks folder is protected, never a `cp`/`chmod` of yours):
+  ```bash
+  python3 -I <<SKILL_DIR>>/engine/engine.py harness install --repo-dir <repo-root> --mode update --only hook --apply
+  ```
+  (step 2's **Commit-gate wiring** bullet: a hook manager is `held`, never written over), report
+  what it wrote, and continue to the counters.
   ⚠ Do not read the Hard rule "never downgrade → `harness.json` `version` ≥ plugin is a no-op" as
   covering this: that rule is about **not rewriting repo content backwards**, and reinstalling an
   absent hook writes nothing the repo owns. `_invariants.md`, `help.md` and `audit_readiness.md`
@@ -128,6 +133,18 @@ Compare the two versions **semver-numerically** (major.minor.patch, each compone
 - `harness.json` `version` < plugin → show the gap and what an update brings (new/changed **commands** are already available plugin-side; the **repo-side** update refreshes gate scripts, the git pre-commit hook, settings hooks, the CLAUDE.md guild block, the label set, the config schema, and **role persona frontmatter + the persona marker region**). `--check` → stop here (nudge only). **`--check` reports the missing hook the parity branch above acts on, and stops** — `--check` changes nothing by definition, so it names the gap instead of closing it.
 
 **2. Adopt central-owned repo artifacts (each shown + confirmed — INV1)**
+**The engine writes every `.claude/` and git-hook change of this step** (`commands/engine/harness.md` — Claude Code
+protects those paths, and a run nobody answers refuses a Write there; the engine command is the same path with a person
+or without). Run it once as a **dry run** (its own Bash call) — its lines are the per-artifact changes the bullets below
+describe, and what you show and confirm:
+```bash
+python3 -I <<SKILL_DIR>>/engine/engine.py harness install --repo-dir <repo-root> --mode update
+```
+Then the same with `--apply` (plus `--vrt`/`--no-vrt` — the `Config` bullet), limited with `--only <the parts the human
+confirmed>` when a part was declined. Each line: `write`/`update`/`merge`/`add`/`move` (written), `keep` (current),
+`skip` (n/a — a persona counter, never holds the version), `held` (a person decides first — holds the version). The
+bullets below say what each part decides and what you still do yourself (the `CLAUDE.md` block, the labels, a text you
+compose for `harness put`); never copy, merge or edit a `.claude/` file with your own tools.
 Before touching any persona, snapshot the pre-run dirty set once — its own Bash call:
 ```bash
 git status --porcelain -- .claude/agents/
@@ -138,8 +155,8 @@ just hired is exactly that. Skipping a file the human has uncommitted work in ma
 because a later verification failure rolls a file back — which would take that work with it.
 
 Preserving local content throughout:
-- **Gate script** → copy the latest `<<SKILL_DIR>>/gates/gate_precommit.py` → `.claude/guild/gates/scripts/` (central-owned; overwrite) — **but check for a local extension first.** ⚠ This overwrite destroyed real enforcement once: a repo had hand-extended the script with a `test-naming` check that read its own `gates/rules/test-naming.md` at `status: confirmed`, and it was actively blocking commits. An update replaced the script; the rule file stayed on disk, nothing read it, and it enforced nothing — silently. That is an INV4 violation, and the root cause was that the repo had nowhere else to put the check.
-  1. Before overwriting, compare the two (its own Bash call):
+- **Gate script** (`gate` part) → the engine copies the latest `<<SKILL_DIR>>/gates/gate_precommit.py` → `.claude/guild/gates/scripts/` (central-owned; overwrite) — **but it checks for a local extension first.** ⚠ This overwrite destroyed real enforcement once: a repo had hand-extended the script with a `test-naming` check that read its own `gates/rules/test-naming.md` at `status: confirmed`, and it was actively blocking commits. An update replaced the script; the rule file stayed on disk, nothing read it, and it enforced nothing — silently. That is an INV4 violation, and the root cause was that the repo had nowhere else to put the check.
+  1. The engine's check: a `held` line names what it found — a `check_*` function the plugin's script lacks while no `scripts/local/*.py` exists, or a rule file other than `secrets.md`/`verification.md`/`boundaries.md` that no local module names. To judge it, compare the two yourself (read-only, its own Bash call):
      ```bash
      diff .claude/guild/gates/scripts/gate_precommit.py <<SKILL_DIR>>/gates/gate_precommit.py
      ```
@@ -152,15 +169,15 @@ Preserving local content throughout:
   2. Local extension found → **do not overwrite silently.** Report exactly which check would be lost and that its rule file would go inert. Offer to migrate it to `.claude/guild/gates/scripts/local/<name>.py`, which update **preserves**. A module may define either or both of:
      - **`check(ctx)` → `(block, warn)`** — *add* findings. `ctx` gives `changed_names()`, `changed_diff()`, `is_dismissed(path)`, `rule_file(name)` → `(text, confirmed)`, and `record(rule, action, path)` for the evolve scorecard. Build findings with `{"rule": …, "file": …, "message": …}` (a bare string still works).
      - **`refine(ctx, findings)` → the findings to keep** — *narrow* a central rule under a repo-specific condition. This is what a policy like "deleting a non-entry-point integration test is not a weakening — our architecture has one entry point, so removing the others restores it" needs: it is neither an added finding nor a static path, so neither `check()` nor `dismissed.md` can express it, and without this hook it stays in a maintained fork forever. Guard rails: a **`secret` finding can never be suppressed** (INV5 — `dismissed.md` is the reviewable path for an accepted secret risk); every suppression is logged as a firing (`action: suppressed-by-<module>`) so it reaches evolve and `/gld audit` rather than vanishing; a refiner that raises suppresses nothing.
-     ⚠ One deletion produces **two** findings when the file carried ≥3 assertions — `verification:test-deleted` *and* `verification:assertion-drop`. A refiner that exempts only the first does not actually exempt the deletion. `assertion-drop` is an aggregate over the whole commit, so it carries **`files`**: the list of test files with a net removal (and `file` names the single one when there is exactly one). Exempt it only when that list is *entirely* accounted for by the exemption — `f.get("files") == [EXEMPT]` — so an unrelated file losing assertions in the same commit still blocks. Suppressing every `verification:` finding instead is far broader than any exemption should be. Migrate, verify the check still fires, and only then overwrite the central script. If the human declines the migration, **skip the gate-script update entirely** and say the harness stays behind — a stale gate that still enforces beats a current one that silently stopped.
-  3. No local extension → overwrite normally.
+     ⚠ One deletion produces **two** findings when the file carried ≥3 assertions — `verification:test-deleted` *and* `verification:assertion-drop`. A refiner that exempts only the first does not actually exempt the deletion. `assertion-drop` is an aggregate over the whole commit, so it carries **`files`**: the list of test files with a net removal (and `file` names the single one when there is exactly one). Exempt it only when that list is *entirely* accounted for by the exemption — `f.get("files") == [EXEMPT]` — so an unrelated file losing assertions in the same commit still blocks. Suppressing every `verification:` finding instead is far broader than any exemption should be. Migrate (writing `scripts/local/<name>.py` is a person's step — that folder is protected and no engine command writes a repository's own check; with nobody to approve it, leave the gate `held`), verify the check still fires, and only then overwrite the central script: `harness install --repo-dir <repo-root> --mode update --only gate --overwrite-gate --apply`. If the human declines the migration, **skip the gate-script update entirely** and say the harness stays behind — a stale gate that still enforces beats a current one that silently stopped.
+  3. No local extension → the engine's `update` line (or `keep`); nothing to decide. A `held` line you judged a false alarm (step 1's reader check) is overwritten with `--overwrite-gate` once the human says so.
 - **Local gate extensions** (`.claude/guild/gates/scripts/local/*.py`) → **PRESERVE** (see the preserve list below). Central never writes into that directory.
 - **Commit-gate wiring** → follow `init` step 6 **including its step 2 ownership question**, which decides the whole path. Resolve with `git rev-parse --git-path hooks/pre-commit` (its own Bash call — never hardcode `.git/hooks/`, absent in a worktree), then run the detector with that path as its argument — the plugin's copy, `python3 <<SKILL_DIR>>/gates/gate_precommit.py --detect-hook-manager <resolved-path>` (its own Bash call; never "stdin = the hook's text" — the Bash tool's stdin is `/dev/null`, so that form always answered `none`; never the repo's copy, which may be the old script this very step is about to replace). Non-zero exit or an unknown word → do not touch the hook; report it:
-  - **`absent` / `guild` / `none`** → copy the latest `<<SKILL_DIR>>/gates/pre-commit.sh` to the resolved path and `chmod +x` it (its own Bash call — git silently ignores a non-executable hook). **This is the fresh-clone recovery path**: `.git/hooks/` is not tracked, so a clone has every harness file but no hook until this runs. A hand-written hook is moved aside to `<path>.local` first, exactly as `init` step 2 describes.
-  - **A manager name** (`lefthook`/`husky`/…) → **do not touch the hook file.** Confirm the gate is still registered as one of that manager's commands (`init` step 2b) and re-register it if a config edit dropped it — this is the case where `update` most earns its keep, since a `lefthook install` or a config rewrite can silently remove it. Show the diff and confirm before writing (INV1).
+  - **`absent` / `guild` / `none`** → the engine (`hook` part) copies the latest `<<SKILL_DIR>>/gates/pre-commit.sh` to the resolved path and makes it executable (git silently ignores a non-executable hook) — never a `cp`/`chmod` of yours. **This is the fresh-clone recovery path**: `.git/hooks/` is not tracked, so a clone has every harness file but no hook until this runs. A hand-written hook is moved aside to `<path>.local` first (its `move` line), exactly as `init` step 2 describes.
+  - **A manager name** (`lefthook`/`husky`/…) → **do not touch the hook file.** The engine's line says whether the gate is still registered as one of that manager's commands (`keep`, or `held` when it is not — `init` step 2b) — re-register it if a config edit dropped it — this is the case where `update` most earns its keep, since a `lefthook install` or a config rewrite can silently remove it. Show the diff and confirm before writing (INV1). The manager's config is a protected file no engine command writes — a person approves that edit; with nobody to approve it the gate stays `held` (a partial update).
   Then check `git config --get core.hooksPath` — on the unmanaged path a non-empty value means Guild's hook will never fire, so report it rather than claiming the gate is active; on the managed path it is expected and harmless.
-- **Universal gate rules** → refresh `.claude/guild/gates/rules/secrets.md` and `rules/verification.md` (central-owned; overwrite) — **but only together with the gate script**. ⚠ These files *declare* what the gate enforces; the script *is* the enforcement. Refreshing the declaration while the script stays behind makes it claim protection the repo does not have: a 0.52.0 `secrets.md` lists `.key`/`.p8`/`id_rsa`/`.netrc`/`kubeconfig`/`.tfvars`, and against an older script none of those are actually checked. A human reading it would reasonably stop worrying about exactly the files still going through. **If the gate-script update is skipped (a local extension pending migration), skip these too** and say they stay at the old version for that reason — a declaration that overstates coverage is worse than one that is merely old. These two are the **human-readable declaration** of what the gate enforces, not inputs it parses: the secret and verification checks are hardcoded in `gate_precommit.py` precisely because they are universal and non-hallucinated. Only `rules/boundaries.md` is data-driven (the gate reads its `- forbid:` lines, and its **frontmatter** `status:` decides block vs warn).
-- **settings.json** → union the latest central `PreToolUse` entries — **both** the `Bash` early-warning hook and the `Edit|Write|MultiEdit` `--guard-config` hook — and the `permissions.ask` list (INV1/INV3 made mechanical). **Preserve local `permissions.allow` and any local hooks**; dedupe by full command string, which includes the mode flag (deduping by script path alone would collapse the three modes into one).
+- **Universal gate rules** → refresh `.claude/guild/gates/rules/secrets.md` and `rules/verification.md` (central-owned; overwrite) — **but only together with the gate script**. You compose them (`init.md` P2 step 1, in `config.language`) into a stage (`harness stage`, as `<stage>/guild/gates/rules/<name>.md`) and the engine writes them: `harness put --repo-dir <repo-root> --mode update --stage <stage>` (a dry run, then `--apply`) — it refuses them while the repository's gate script is not this plugin's. ⚠ These files *declare* what the gate enforces; the script *is* the enforcement. Refreshing the declaration while the script stays behind makes it claim protection the repo does not have: a 0.52.0 `secrets.md` lists `.key`/`.p8`/`id_rsa`/`.netrc`/`kubeconfig`/`.tfvars`, and against an older script none of those are actually checked. A human reading it would reasonably stop worrying about exactly the files still going through. **If the gate-script update is skipped (a local extension pending migration), skip these too** and say they stay at the old version for that reason — a declaration that overstates coverage is worse than one that is merely old. These two are the **human-readable declaration** of what the gate enforces, not inputs it parses: the secret and verification checks are hardcoded in `gate_precommit.py` precisely because they are universal and non-hallucinated. Only `rules/boundaries.md` is data-driven (the gate reads its `- forbid:` lines, and its **frontmatter** `status:` decides block vs warn).
+- **settings.json** (`settings` part) → the engine unions the latest central `PreToolUse` entries — **both** the `Bash` early-warning hook and the `Edit|Write|MultiEdit` `--guard-config` hook — and the `permissions.ask` list (INV1/INV3 made mechanical). **Local `permissions.allow` and any local hooks are preserved**; dedupe by matcher and full command string, which includes the mode flag (deduping by script path alone would collapse the three modes into one). A file that is no JSON object is `held` — nothing merged.
 - **Role profiles** (`.claude/guild/roles/<role>.md`, 1.2.0 R3) → the engine decides them — its own Bash call,
   a dry run first:
   ```bash
@@ -186,6 +203,9 @@ Preserving local content throughout:
 - **Role persona frontmatter** (`.claude/agents/*.md`) → refresh the central keys
   `name` and `description` from the role's template; leave `model` and any other key
   untouched (they are LOCAL). Everything below the frontmatter is untouched here.
+  **The engine applies this bullet and the next one** (`personas` part — one line per file: `update` with
+  `name: old → new` and `region refreshed`, `keep`, or `skip` with its counter's reason); the rules below are what it
+  decides and what you report. You show its lines and confirm; you never edit a persona yourself.
   1. **Scope**: only roles that are BOTH in `harness.json`'s `roles` AND have a central
      template under `<<SKILL_DIR>>/templates/agents/`. Report the rest as "local-only" (rendered in
      `config.language`) and skip. That is `n/a` for this repo,
@@ -197,7 +217,7 @@ Preserving local content throughout:
      — report the drift and stop there.
      ⚠ That is **not** a partial update: it is `n/a` for this repo, so it does **not**
      block the `version` bump — see the `Config` bullet's partial-update rule below.
-  4. **Show the drift per file and confirm (INV1)** — one line per changed key, old → new.
+  4. **Show the drift per file and confirm (INV1)** — the engine's line per changed key, old → new.
      A `description` is what Claude Code routes on; a wrong one misroutes silently.
   5. **Skip any persona in the pre-run dirty set** taken at the top of this step. Report
      each skip. That skip is `n/a`, not a partial update: it does not block the
@@ -206,9 +226,9 @@ Preserving local content throughout:
      broken (no closing `---`), skip it and report — this run cannot fix a pre-existing
      break — and that skip is `n/a`, not a partial update: it does not block the
      `version` bump. *After*: the closing `---` is still there, `model` and every other local key
-     survived, and the key count did not shrink. **If the after-check fails, restore that
-     file's frontmatter to its pre-write state and report** — this break *was* caused by
-     this run, so restoring it is the fix, not a discard. A broken YAML fence stops
+     survived, and the key count did not shrink. The engine runs the after-check on the
+     text it is about to write, **and writes nothing when it fails** — that break would have
+     been this run's, so not writing it is the fix. A broken YAML fence stops
      Claude Code from registering the sub-agent at all, so this failure blocks the
      `version` bump and is reported as its own counter.
 - **CLAUDE.md guild block** → update only the content between `<!-- guild:start -->`…`<!-- guild:end -->` to the latest template shape, **preserving everything outside the markers** and any local knowledge-routing lines you can carry forward.
@@ -242,8 +262,10 @@ Preserving local content throughout:
      defence — say so.
   3b. **Structural sanity, before writing** — for every file that got past rule 2 **and is not
      in the pre-run dirty set** (rule 5 owns those; including them here would land one file in two
-     counters, which rule 5 promises does not happen). Run the
-     same script the migration uses, in one Bash call over all of them:
+     counters, which rule 5 promises does not happen). The engine runs the same check
+     (`persona_migrate.check_one`, `--phase pre-write`, anchor `## 프로젝트 특화`) and puts each `FAIL:` text in that
+     file's `skip` line; map them with the table below. The same script, as a Bash call over all of them, when you
+     want to see it yourself (read-only):
      ```bash
      python3 <<SKILL_DIR>>/commands/atoms/persona_migrate.py --mode check --phase pre-write --anchor '## 프로젝트 특화' --file <the personas that passed rule 2 and are not in the pre-run dirty set>
      ```
@@ -258,7 +280,7 @@ Preserving local content throughout:
      at all), and a heading inside the region that the template does not have (local content
      that would be replaced as if it were central). Both passed the prose rules and were
      caught only after the damage, by step 4.
-     **Any file with a `FAIL:` line → skip it and report which check failed.** Do not write
+     **Any file with a `FAIL:` line → skipped (the engine's `skip` line) — report which check failed.** Never write
      and then roll back: these are pre-existing conditions this run cannot fix, and rolling
      back would only discard the update. Every `FAIL:` the script can print, its counter, and
      who fixes it:
@@ -338,7 +360,7 @@ Preserving local content throughout:
      snapshot, and dirty is judged **only here and in the frontmatter bullet's matching
      rule**, never inside Scope (rule 1), so one file lands in exactly one counter. That
      skip is `n/a`, not a partial update: it does not block the `version` bump.
-- **`.claude/guild/.gitignore`** → ensure it carries everything `init` writes there (currently `memory/` and `gates/scripts/local/__pycache__/`). Central-owned and additive: add missing lines, never remove a line the repo added.
+- **`.claude/guild/.gitignore`** (`gitignore` part) → the engine ensures it carries everything `init` writes there (currently `memory/`, the sprint sidecars and `gates/scripts/local/__pycache__/`). Central-owned and additive: missing lines added, never a line the repo added removed.
 - **Labels** → **only when step 0a found GitHub.** No GitHub repository → do not run `gh` at all: report the
   label set as *해당 없음 — GitHub 저장소 없음* (in `config.language`), and it does **not** block the `version` bump.
   GitHub unreadable → not adopted: report the `gh` error, and the `version` stays (partial update). Otherwise read
@@ -348,8 +370,12 @@ Preserving local content throughout:
   ```
   ⚠ **`gh label list --json name` returns a FLAT array of `{"name": …}` objects** — not an object with a `.labels` field. Indexing it as `.labels[]` (the shape `gh issue view` uses, which is easy to reach for here) errors with `jq: error … Cannot index array with string` and exit 5, producing **no output at all** — which then reads as "no labels exist". Same gotcha as `atoms/audit_readiness.md` Group 4, which documents it against the real binary.
   Create only the names genuinely absent from that list, idempotently with `--force`. **The canonical set is `init.md` P2 §7's `gh label create` block** — read it rather than an enumeration held here, so a label added centrally (e.g. `guild:sprint`) reaches an existing repo through this step without a second edit. **Report the actual count** — "N개 중 M개 누락" from the read, never "전부 누락" inferred from an empty or failed query. Observed: an update run reported every `guild:*` label missing on a repo whose Issues were actively carrying `guild:done`/`guild:child`; a bad query is indistinguishable from an empty repo unless you look. A non-zero exit or an error line from this read on a GitHub repository is **unreadable** (step 0a's last line): not adopted, the `version` stays.
-- **Config** → `.claude/guild/harness.json` **only** (`init.md` P1 schema). ⚠ Never write `config.json`: it is the engine's settings file, whose schema refuses every `harness.json` key (H13) — one such key stops the engine on every Issue. The engine's settings are brought up to date by a human through `init propose --compare` (`init.md` P2.9 step 0), never by this step (readiness T3 P9). Add any **new** `harness.json` keys with defaults, **preserving existing local values** (language, roles, commands, automation and sprint dials). Bump `version` to the plugin version **only if every central-owned artifact above was actually adopted** — an artifact that is `n/a` for this repo (the label set when step 0a found no GitHub repository; the persona skips below) is not one that was left behind, and does not hold the bump.
-  - **`commands.vrt` absent (repo initialized before 0.88.0)** — detect instead of defaulting: run `atoms/scan_repo.md` **Section 2 step 3b only** (visual regression detection — not the whole scan), show the human the detected command, and write `commands.vrt` **on confirm**. Declined, or nothing detected → write `"vrt": null` so the key exists and the next update does not ask again. A key that is already present — even `null` — is a local value: never re-detect over it. On a confirmed command, also **offer** (one confirm, additive — INV4) to append the one-line visual setup to `.claude/agents/tester.md` and `designer.md` "프로젝트 특화" (`{{VISUAL_TEST_SETUP}}`'s content) and the visual row to `docs/standards/verification.md`: those regions are local, so an update never writes them on its own.
+- **Config** → `.claude/guild/harness.json` **only** (`init.md` P1 schema). ⚠ Never write `config.json`: it is the engine's settings file, whose schema refuses every `harness.json` key (H13) — one such key stops the engine on every Issue. The engine's settings are brought up to date by a human through `init propose --compare` (`init.md` P2.9 step 0), never by this step (readiness T3 P9). The engine adds any **new** `harness.json` keys with defaults (`harness-keys` part), **preserving existing local values** (language, roles, commands, automation and sprint dials). Bump `version` to the plugin version **only if every central-owned artifact above was actually adopted** — the engine does it, after step 4's checks (its own Bash call; a dry run first when the human has not confirmed yet):
+  ```bash
+  python3 -I <<SKILL_DIR>>/engine/engine.py harness version --repo-dir <repo-root> --apply
+  ```
+  It refuses while `harness install --mode update` would still write something or holds something (the gate behind a local extension, an unregistered hook manager, `commands.vrt` undecided, a settings file that is no JSON) and never goes downward; the labels and the `CLAUDE.md` block are yours to judge before you call it — an artifact that is `n/a` for this repo (the label set when step 0a found no GitHub repository; the persona skips below) is not one that was left behind, and does not hold the bump.
+  - **`commands.vrt` absent (repo initialized before 0.88.0)** — detect instead of defaulting: run `atoms/scan_repo.md` **Section 2 step 3b only** (visual regression detection — not the whole scan), show the human the detected command, and write `commands.vrt` **on confirm** — `harness install … --vrt '<the command>'`. Declined, or nothing detected → `--no-vrt` (`"vrt": null`) so the key exists and the next update does not ask again. A key that is already present — even `null` — is a local value: never re-detect over it. On a confirmed command, also **offer** (one confirm, additive — INV4) to append the one-line visual setup to `.claude/agents/tester.md` and `designer.md` "프로젝트 특화" (`{{VISUAL_TEST_SETUP}}`'s content) and the visual row to `docs/standards/verification.md`: those regions are local, so an update never writes them on its own. On confirm, the two role files go through the engine: copy each file into the stage (`<stage>/agents/tester.md`, `designer.md`) with the line added below `persona:end`, then `harness put --repo-dir <repo-root> --mode update --stage <stage>` (it refuses a change above `persona:end`).
   - ⚠ **Write no `visual` block anywhere.** guild-plugin has none (`init.md` P1, D7): not in `harness.json`, and the engine's settings refuse the key. Step 3b's other findings (baselines, visual tests, matchers, comparison files) are shown to the human only — the engine already knows golden images and comparison files from its own path rules (`init.md` P2.9), and the PR body lists every rewritten image (시각 변경). A rule missing there is added by a human through `init propose --compare`.
   ⚠ **Persona skips are a separate counter, not a partial update.** Whatever the reason — non-`ko`
   (rule 0) · `local-only` (rule 1) · migration pending (rule 2) · **hired (rule 2's carve-out)** ·
@@ -377,7 +403,10 @@ jq -r .version .claude/guild/harness.json
 - **`harness.json` `version` still the old value but files did change** → a partial apply: name which artifacts landed and which did not, and that the version was deliberately not bumped. This is a state to surface, not to smooth over.
 - **`harness.json` `version` == plugin version and the tree shows the expected changes** → applied; report normally.
 
-**Persona marker check — only for files whose marker region this run replaced.** The decisive
+**Persona marker check — only for files whose marker region this run replaced** (the engine's `region refreshed`
+lines). The engine ran these checks on the text before writing it, so a `FAIL:` here means the engine wrote what it
+should not have — restore as the rules below say (`git checkout HEAD -- <file>`, a `git` call) and report it as an
+engine defect. The decisive
 one: the first `^## ` after `persona:end` must still be the project-specialization heading. That
 is the same anchor check rule 3b ran before writing; re-running it after catches a replacement
 that itself mis-placed the markers, and `--scope below-end` adds the one comparison that names
@@ -459,7 +488,8 @@ On the **managed** path, also confirm the gate is registered in the manager's co
 ## Hard rules
 - **Preserve local evolution** (INV4 additive/merge) — agents (**except `name`, and `description`/the marker region when `config.language == "ko"`**) · knowledge · standards · overlay · ledger are LOCAL-owned and never overwritten. Only central-owned *structure* is refreshed.
 - **Confirm structural changes** before applying (INV1); leave them uncommitted for the human to review + commit (reversible, INV3).
-- **A refused write stays refused.** Claude Code protects `.claude/` and the git hooks folder: each write there waits for a person's approval, and a run where nobody can answer (`claude -p`) refuses it. Then skip that item and report it with its path (step 4 finds it not applied) — never retry it another way: no script you write, no copy staged in another folder, no other tool or shell command for the same path. (The engine commands this file names — `engine.py init profiles` — write there by design; that is not a retry.)
+- **Under `.claude/` and the git hooks folder only the engine writes** (`engine.py harness install` / `put` / `version`, `init profiles`) — the same commands with a person or without. Your own tools write only `CLAUDE.md` (the block) and, with a person approving, a hook manager's config or a repository's `gates/scripts/local/` module.
+- **A refused write stays refused.** Claude Code protects `.claude/` and the git hooks folder: each write there waits for a person's approval, and a run where nobody can answer (`claude -p`) refuses it. Then skip that item and report it with its path (step 4 finds it not applied) — never retry it another way: no script you write, no copy staged in another folder, no other tool or shell command for the same path. (The engine commands this file names — `engine.py init profiles`, `engine.py harness …` — write there by design; that is not a retry. A `refuse` line of `harness put` is not a refused write either: fix the staged file it names and put again.)
 - **Never downgrade** (`harness.json` `version` ≥ plugin → no-op **for repo content**). ⚠ Reinstalling an
   absent git hook is not a downgrade and is not content: `.git/hooks/` is untracked, so a fresh
   clone is current *and* ungated. Step 1's parity branch handles it.

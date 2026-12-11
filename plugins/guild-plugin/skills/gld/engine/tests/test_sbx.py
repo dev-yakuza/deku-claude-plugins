@@ -390,6 +390,21 @@ class Pieces(unittest.TestCase):
         self.assertEqual(len(probs), 1, probs)
         self.assertIn("lacks ['x:y']", probs[0])
 
+    def test_approvals_max(self):
+        # 1.4.2 hwrite: init / update write .claude/ through engine.py harness — a headless run needs no approval, and
+        # each one the stand-in human gave is a write the engine does not do yet
+        ctx = {"repo": "/nowhere", "prompts": {"approved": 2, "refused": 0, "approvals": ["Write /r/.claude/x", "Bash chmod"]}}
+        [got] = sbx.check_expect({"approvals_max": 0}, ctx)
+        self.assertFalse(got["ok"])
+        self.assertIn("2 approval(s)", got["detail"])
+        self.assertIn("Write /r/.claude/x", got["detail"])
+        self.assertTrue(sbx.check_expect({"approvals_max": 2}, ctx)[0]["ok"])
+        self.assertTrue(sbx.check_expect({"approvals_max": 0}, {"repo": "/nowhere"})[0]["ok"])     # no prompt at all
+        for bad in (-1, True, "0"):
+            scn = scenario()
+            scn["steps"][0]["expect"]["approvals_max"] = bad
+            self.assertTrue(any("approvals_max" in x for x in sbx.check_scenario(scn)), bad)
+
     def test_bumped_version(self):
         self.assertEqual(sbx._bumped_version("1.4.0-dev.3"), "1.4.1-dev.1")
         with self.assertRaises(sbx.Refused):
@@ -568,6 +583,7 @@ class Shipped(unittest.TestCase):
                     self.assertTrue(e["no_denials"] and e["plugin_from_build"] and e["result_ok"])
                     self.assertEqual(e["harness_version"], st["build"])
                     self.assertEqual(e["gh_writes"], 0)
+                    self.assertEqual(e["approvals_max"], 0)          # 1.4.2: no person approves a write
                     self.assertTrue(e["head_unchanged"])
                 builds.append((st["prompt"][0].split()[1], st["build"]))
             self.assertEqual(builds[:2], [("init", "base"), ("update", "bumped")], fname)

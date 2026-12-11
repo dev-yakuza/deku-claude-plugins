@@ -148,6 +148,10 @@ class RepoConfig:
             why = _bad_allow_write(path, home)
             if why:
                 raise ConfigError(f"sandbox_exceptions.allow_write {path!r} refused: {why} (§7.12 S8)")
+        exc = raw.get("sandbox_exceptions") or {}
+        if exc.get("browser") and exc.get("allow_local_binding") is not True:
+            raise ConfigError("sandbox_exceptions.browser needs allow_local_binding: true — the e2e run connects to the "
+                              "browser on 127.0.0.1 (1.4.2)")
         for kind in ("allowed_models", "allowed_efforts"):
             if kind in raw and not raw[kind]:
                 raise ConfigError(f"{kind} must not be empty when present")
@@ -333,7 +337,8 @@ class RepoConfig:
         return [e["copy"] for e in self.worktree_prepare() if not any(globs.match(e["copy"], r) for r in found)]
 
     def sandbox_exceptions(self):
-        """The approved exceptions ({} when none): allow_write, allow_hosts, allow_local_binding, weaker_network_isolation."""
+        """The approved exceptions ({} when none): allow_write, allow_hosts, allow_local_binding,
+        weaker_network_isolation, browser (1.4.2)."""
         return copy.deepcopy(self.raw.get("sandbox_exceptions") or {})
 
     def not_checked_locally(self):

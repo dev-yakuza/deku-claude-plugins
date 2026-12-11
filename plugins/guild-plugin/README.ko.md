@@ -30,7 +30,7 @@ claude /plugin install deku-claude-plugins@guild-plugin
 /gld evolve --dry-run  # Guild 성장 제안 (변경 없음)
 ```
 
-**`init`·`update` 는 답할 수 있는 곳에서 실행하세요.** 둘은 하네스를 `.claude/` 아래에, git 훅을 `.git/hooks/` 에 쓰는데, Claude Code 는 이 경로를 보호합니다: 쓰기마다 사람에게 묻고, 허용 규칙(`permissions.allow`, `--allowedTools "Edit(.claude/**)"`)이나 훅으로 미리 허용할 수 없습니다. `claude -p` 에서는 답할 사람이 없어 그 쓰기가 거부되고, 명령은 쓰지 못한 항목을 보고합니다. 이를 위해 검사를 끄지 마세요. 헤드리스로 돌리는 스크립트는 릴리스 샌드박스 `tools/sbx` 처럼 `--permission-prompt-tool` 로 프롬프트에 직접 답합니다.
+**`init`·`update` 는 `.claude/` 를 엔진으로 씁니다 (1.4.2).** Claude Code 는 `.claude/`·`.git/hooks/` 를 보호합니다: 그곳의 Write·Edit 는 사람에게 묻고, 허용 규칙(`permissions.allow`, `--allowedTools "Edit(.claude/**)"`)이나 훅으로 미리 허용할 수 없습니다. 그래서 두 명령은 자기 도구로 그곳에 쓰지 않습니다: 엔진(`engine.py harness install` / `put` / `version` — `skills/gld/commands/engine/harness.md`)이 닫힌 목록의 파일을 검사한 뒤 씁니다 — 먼저 드라이런, 확인 뒤 `--apply` — 그리고 `claude -p` 에서도 같은 명령이 돕니다. 사람이 프롬프트에 답해야 하는 쓰기는 둘 남습니다 — 훅 관리자(lefthook, husky, pre-commit) 설정에 게이트를 등록하는 것과 로컬 게이트 확장을 `gates/scripts/local/` 로 옮기는 것. 답할 사람이 없으면 거부되어 보고되고, `update` 는 버전을 올리지 않습니다. 이를 위해 검사를 끄지 마세요.
 
 ## 커맨드
 
@@ -190,7 +190,7 @@ docs/adr/ , docs/specs/
 | `dashboard` | `off` | — | 1.3.0 — `dev`·`resume`·`sprint run` 이 시작할 때 대시보드 watcher 가 없으면 띄우고 페이지 위치를 알림(`engine.py dashboard`) |
 | `review-feed` | `off` | — | 1.3.0 — `/gld review` 가 워크스루 전에 엔진이 검증한 것(증거 실행·뮤테이션·리뷰 판정·done 게이트 — `engine.py feed review`)을 먼저 보여 줌 |
 | `evidence-facts` | `on` | — | 1.3.0 — 이 기계에서 증거가 도는 곳(test 러너, `e2e` 명령이 여기서 도는지·로컬 미확인인지)을 plan-gate 리더·diagnose·reproduce 에 알림. 아무것도 막지 않음 |
-| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — `commands.e2e.collects` 안의 재현을 `e2e` 명령(Playwright, Cypress, flutter integration_test)으로 돌림. 기본 꺼짐: macOS 에서는 샌드박스 안에서 브라우저가 뜨지 않음 |
+| `e2e-evidence` | `off` | `evidence-facts` | 1.3.0 — `commands.e2e.collects` 안의 재현을 `e2e` 명령(Playwright, Cypress, flutter integration_test)으로 돌림. 기본 꺼짐: macOS 에서는 샌드박스 안에서 브라우저가 뜨지 않음 — 1.4.2: `browser` 예외가 `e2e` 명령에 브라우저를 줌(아래 「샌드박스 예외」) |
 | `evolve-aftermath` | `off` | — | 1.3.0 — `/gld evolve` 의 신호에 엔진 PR 이 머지된 뒤 일(그 줄을 고친 후속 fix, 되돌림 — `engine.py metrics aftermath`)도 넣음 |
 | `local-llm` | `off` | — | 1.3.0 — 이 기계의 로컬 모델(Ollama, 루프백만. 기계 쪽도 `engine.py llm setup` 으로 켜야 함)이 이 저장소 기록의 글을 대시보드용으로 요약·분류 — 이슈 경위, 빨간 실행의 실패 종류. 판정·GitHub 쓰기·역할 지시문에는 쓰지 않음(`commands/engine/llm.md`) |
 | `knowledge` | `off` | — | 1.3.0 — 작성 단계와 리더의 plan 게이트가 `in/knowledge.md` 를 받음: 앞선 이슈의 결정·발견과 큐레이션 지식을 엔진이 토큰 예산 안에서 맞춰 줌(`engine.py knowledge`; 수집은 스위치 없이 로컬에서) |
@@ -208,6 +208,35 @@ docs/adr/ , docs/specs/
 | `knowledge-usage` | `off` | `knowledge` | 1.4.1 — 지식을 받은 역할 세션(`in/knowledge.md`, 또는 `in/failure-summary.md` 끝의 지식)이 하는 일을 바꾼 항목을 결과에 밝힘(`knowledge_used`, 항목마다 한 줄). 엔진이 기록(`knowledge-used`)하고 항목마다 붙은 수·쓴 수를 셈(`engine.py knowledge usage`). `/gld evolve` 는 마지막으로 쓰인 뒤 10번 붙은 ⑥ 사실을 정리 후보로 봄(지우기는 사람의 머지) |
 
 **끄는 법.** 1.2.0 은 표에서 `code-comments` 위의 `on` 8개를, 1.3.0 은 `code-comments`·`test-files-not-irreversible`·`evidence-facts` 도 기본으로 켠다. 설정에 적지 않은 스위치는 기본값을 따른다. `.claude/guild/config.json` 에 `false` 를 적어 PR 로 커밋한다: `"features": {"delta-review": false}`. 엔진은 기본 브랜치의 파일을 읽으므로 머지 뒤 다음 실행부터 적용된다.
+
+### 샌드박스 예외
+
+엔진의 실행(저장소의 이름 있는 명령)은 샌드박스 안에서 돈다. 저장소는 명령에 필요한 것을 `.claude/guild/config.json` 의 `sandbox_exceptions` 로 연다 — 사람이 쓰고 사람이 머지한다. 엔진은 베이스 커밋의 파일만 읽으므로 브랜치가 스스로 열 수 없다. 없으면 닫힘. 판정 역할에는 주지 않는다.
+
+| 예외 | 여는 것 | 대상 |
+|---|---|---|
+| `allow_hosts` | `registry_hosts` 외에 이 네트워크 호스트들 | 실행, developer |
+| `allow_write` | 이 폴더들에 쓰기(`{user_tmp}` = macOS 사용자 임시 폴더) | 실행, developer |
+| `allow_local_binding` | 로컬 포트의 서버와 이 기계로의 연결 | 실행, developer |
+| `weaker_network_isolation` | macOS 신뢰 서비스(일부 도구의 TLS) | 실행, developer |
+| `browser` | 1.4.2, macOS — `e2e` 명령용 Chromium: `playwright-chromium@<버전>`, 저장소가 쓰는 Playwright 의 정확한 버전. `allow_local_binding` 필요 | `commands.e2e` 실행만 |
+
+**e2e 브라우저(1.4.2).** macOS 에서는 샌드박스 안에서 Chromium 이 뜨지 않는다. `browser` 를 쓰면 엔진이 `e2e` 명령을 돌릴 때마다 옆에 Chromium 을 띄우고 실행과 함께 끝낸다. 명령 자체는 다른 명령과 똑같은 샌드박스 안에 있고, Playwright 테스트 러너가 그 브라우저에 연결한다(`PW_TEST_CONNECT_WS_ENDPOINT` — 저장소 파일 변경 없음). 브라우저는 자기만의 경계를 가진다: 외부 호스트가 없고 쓸 수 있는 임시 폴더가 하나뿐인 샌드박스 프로필에, Chromium 이 등록하는 Mach 이름용 고정 규칙 두 줄. 브라우저를 띄우는 Playwright 는 **사람이** 기계·버전마다 한 번 설치한 것이고, 역할이 바꿀 수 있는 저장소의 `node_modules` 는 쓰지 않는다:
+
+```bash
+npm install --prefix ~/.gld/playwright/1.59.1 --ignore-scripts playwright-core@1.59.1
+node ~/.gld/playwright/1.59.1/node_modules/playwright-core/cli.js install chromium-headless-shell
+```
+
+```json
+"commands": {"e2e": {"cmd": "pnpm build:e2e && pnpm test:e2e", "collects": ["e2e/**/*.spec.ts"]}},
+"sandbox_exceptions": {"allow_local_binding": true, "browser": "playwright-chromium@1.59.1"}
+```
+
+- 이제 `e2e` 는 로컬에서 확인된다: `not_checked_locally` 에서 그 항목을 빼고, `.claude/guild/procedures/*.yaml` 에 `e2e` 단계를 두고(없으면 더하고), 먼저 기본 브랜치에서 그 명령이 초록이게 한다 — 베이스 점검이 돌린다(`engine.py base-check`). `e2e-evidence` 를 켜면 `collects` 안의 재현도 엔진이 돌린다.
+- 페이지는 외부 호스트(웹 폰트, 분석)에 닿지 못한다. "콘솔 오류 0"을 확인하는 테스트는 그 요청을 막거나 대체해야 하고, 외부 호스트에 달린 실패(웹 폰트가 도착하며 레이아웃이 움직이는 경우)는 여기서 나타나지 않는다 — 그때의 초록은 증명이 아니다.
+- Chromium 만 된다. Playwright 설정의 `launchOptions`(인자, channel, headed)는 이미 떠 있는 브라우저에 먹지 않는다. 환경 변수를 버리는 명령(turbo strict 모드)은 이 변수를 넘겨야 한다.
+- 저장소가 Playwright 를 올리면 같은 PR 에서 이 버전도 바꾼다. 1.4.2 전 엔진은 이 키를 거부한다.
 
 ### 저장소별 계약서 덮어쓰기 (1.4.0, `repo-contracts`)
 

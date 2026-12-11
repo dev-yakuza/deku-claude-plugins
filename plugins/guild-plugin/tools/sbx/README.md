@@ -33,8 +33,9 @@ python3 -I $P/tools/sbx/sbx.py run [NAME …]             # the real run: `claud
   (a staging copy under `/tmp`, `.git/config`, a compound or redirected command, any other tool). A refusal is a
   permission denial, so `no_denials` fails as before. No permission check is turned off.
   Each step's prompts are in `prompts.jsonl` and counted in the report (`stand-in human: N approved, M refused`) —
-  the writes a headless run (a flow, an unattended `/gld update`) would still be refused until the engine writes
-  them (1.4.2 candidate).
+  the writes a headless run (a flow, an unattended `/gld update`) would be refused. Since 1.4.2 init / update write
+  `.claude/` and the hook through the engine (`engine.py harness`), so the scenarios expect `approvals_max: 0`: the
+  stand-in human stays attached only to measure — one approval is a write the engine does not do yet.
 - **Scenario** (`scenarios/*.json`, schema `gld-sbx-scenario/1`): `repo.files`, `repo.github` (null or
   `{repo, labels}`), `claude.args` / `timeout_s`, and `steps` — `run: claude` (`build`, `prompt` lines, `expect`) or
   `run: commit_all` (a commit with the hooks on; a refused commit fails the step).
@@ -44,7 +45,8 @@ python3 -I $P/tools/sbx/sbx.py run [NAME …]             # the real run: `claud
   could not create one and would rightly keep the version (`check` refuses it); with `github: null` the label set is
   `n/a` and `bumped` is right — `update.md` step 0a) · `files` {`exist`, `absent`} ·
   `json_files` · `settings_cover_template` · `hook_installed` · `head_unchanged` · `untouched` · `clean` ·
-  `gh_writes` (at most N) · `no_push`.
+  `gh_writes` (at most N) · `no_push` · `approvals_max` (1.4.2: at most N approvals by the stand-in human — 0 = the
+  step needs no person).
 - **Verdict**: PASS · FAIL (an invariant broke) · INCONCLUSIVE (claude not found, no session, timeout, a usage-limit
   or login error). Exit 0 / 1 / 3 (2 = usage or refused). A scenario stops at its first FAIL / INCONCLUSIVE step.
 - **Records**: `<work>/<scenario>/<step>/{argv.json,stream.jsonl,stderr.txt,verdict.json,prompts.jsonl,human-mcp.json}`,

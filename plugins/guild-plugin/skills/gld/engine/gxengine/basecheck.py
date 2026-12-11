@@ -300,7 +300,8 @@ class _Check:
         inp = runner._run_input(self.cfg.raw, name, n, ISSUE, runner._with_dirs(self.paths(name), self.tctx), c["cmd"],
                                 c["timeout_s"])
         return runner.run_named(inp, self.logs, self.r.environ, self.r.srt, c["timeout_s"], log_name=label + ".log",
-                                srt_name=f"srt-{label}.json", label=label, heavy_lock=self.heavy)
+                                srt_name=f"srt-{label}.json", label=label, heavy_lock=self.heavy,
+                                browser=runner.browser_for(self.cfg, name))
 
     def _dirty(self):
         if gitops.head(self.tctx) != self.r.sha:
@@ -357,6 +358,9 @@ def _run(request, record, prepare_from=None, only=None):
             raise _Problem("srt-canary", "srt is not installed")
         root = store._root(pathsmod.EnginePaths(request.engine_home, request.repo, ISSUE))
         _srt_canary(request, root)
+        why = runner.browser_problem(cfg, request.engine_home, request.srt, request.environ)     # 1.4.2
+        if why:
+            raise _Problem("engine-error", why)
         chk = _Check(request, cfg, ctx, record, prepare_from)
         try:
             chk.open()
