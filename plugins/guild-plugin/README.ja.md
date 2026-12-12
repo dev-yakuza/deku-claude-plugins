@@ -238,6 +238,8 @@ node ~/.gld/playwright/1.59.1/node_modules/playwright-core/cli.js install chromi
 - Chromium のみ。Playwright 設定の `launchOptions`（引数、channel、headed）はすでに動いているブラウザには効かない。環境変数を捨てるコマンド（turbo の strict モード）はこの変数を渡す必要がある。
 - リポジトリが Playwright を上げるときは、同じ PR でこのバージョンも変える。1.4.2 より前のエンジンはこのキーを拒否する。
 
+**サンドボックスにまだできないこと（1.4.3）。** ロールのセッションではブラウザが起動しない: Chrome・Playwright を動かすリポジトリのスクリプト（SVG のラスター化、スクリーンショット、OG 画像）はそこでは走らない。plan-gate のリーダーがこの事実を受け取り、ロールがその作業に出会う前にその部分の行き先を決める — エンジンが走らせる e2e テスト（上の `browser` があるとき）、登録済みの `outside_checks`、または人が行う手動チェックリスト。またレビューはすべての変更ファイルを開けるわけではない: git がバイナリと見なすファイル（画像・フォント）は監査の `reviewed` 必須リストから外れ、開けなかったものは PR 本文の「엔진 밖에서 사람이 확인할 것」に人のチェックボックスとして残る — エンジンはそのために止まらない。
+
 ### リポジトリごとの契約上書き（1.4.0、`repo-contracts`）
 
 リポジトリがエンジンのステップの動かし方を変えるのは **差分一枚** だけ — `.claude/guild/contracts/overrides.json` と

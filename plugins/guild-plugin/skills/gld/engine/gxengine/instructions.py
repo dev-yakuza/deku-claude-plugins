@@ -855,7 +855,39 @@ def evidence_section():
         "A reproduction no evidence run here collects ends `evidence-not-collected`, one whose browser or server "
         "cannot start here `evidence-env-failed` — both after the test-cases, diagnose and reproduce sessions were "
         "paid for. When the bug can be shown only where no evidence run reaches, say so in `note` and `escalate` for "
-        "human evidence, or direct the reproduction to a runner and place `evidence` names."])
+        "human evidence, or direct the reproduction to a runner and place `evidence` names.", "",
+        BROWSER_PLAN_PARAGRAPH])
+
+
+BROWSER_PLAN_PARAGRAPH = (
+    "`evidence.browser` (when present) says what no role session can do here: start a browser. When the Issue or the "
+    "analysis needs one to make or check something — regenerate images from an SVG with a script that drives Chrome, "
+    "capture a screenshot or an OG image, check a page in a browser — decide at this gate where that part goes and "
+    "say it in `note`, so no role meets it halfway and stops `blocked` (env): a check in a browser, with "
+    "`browser.engine` `e2e`, is an e2e test the engine runs (inside `e2e.collects`); a part one of "
+    "`browser.outside_checks` covers, the roles do everything else and report its criteria under that check; any "
+    "other part — above all files a browser makes — no role runs: the developer changes the source (the SVG), "
+    "leaves the made files as they are, and the manual test checklist names the command and the files for a person, "
+    "so the done gate can call that criterion `manual`. Never plan \"run it, and report a block if it does not "
+    "start\". This adds no answer and no question for a human: your answers are those of before.")
+"""1.4.3 (jli #331 / #266 / #276): the plan gate's paragraph on evidence.browser (runner.browser_facts) — the
+leader's judgment, facts only (D5)."""
+
+
+BINARY_DONE_HEADING = "### Binary files no review opened (`binary_unreviewed`)"
+
+
+def binary_done_gate_section():
+    """1.4.3 (jli #331): the done gate's generated section when `done_gate.binary_unreviewed` is present — facts only:
+    the answers are those of before."""
+    return "\n".join([
+        BINARY_DONE_HEADING, "",
+        "`done_gate.binary_unreviewed` lists changed files git calls binary (images, fonts, …) that the review left "
+        "out of `reviewed` because its tools could not open them; the pull request lists each one for a person to "
+        "open. No review judged their content: an acceptance criterion that rests on what such a file shows is not "
+        "`met` on a review's word — it is `manual` when the checklist names it (as always), otherwise say in its "
+        "`evidence` which file a person must open. A file you can open yourself (an image your Read tool shows) you "
+        "may check, and say so. This is no reason to `escalate` or `rerun`: nothing in the sandbox can open them."])
 
 
 HEALTH_HEADING = "## Code health (facts)"
@@ -1393,10 +1425,10 @@ def facts_section(facts):
     return "\n".join(["### Facts the engine collected", ""] + [f"- {k}: {_fact_value(facts[k])}" for k in sorted(facts)])
 
 
-def required_checks_section(checks, rule_checks=(), allowances=False):
+def required_checks_section(checks, rule_checks=(), allowances=False, binary=False):
     """The "Required checks" section of a review instruction: each check id with its catalog summary (check_meta) and
     the rules of its own (rule-added: not n/a; with the Issue's test-change `allowances` the line of ALLOWANCE_CHECKS;
-    covers_diff)."""
+    covers_diff — 1.4.3 `binary`: the brief has `binary_files`, which that rule leaves out, binary_section)."""
     rule = set(rule_checks or [])
     lines = ["### Required checks — your result's `checks` must contain every one of these ids", ""]
     for c in list(checks)[:LIST_MAX]:
@@ -1407,8 +1439,33 @@ def required_checks_section(checks, rule_checks=(), allowances=False):
         if allowances and c in ALLOWANCE_CHECKS:
             text += " — a removal exactly within the Issue's test-change allowances (below) is not a weakening"
         if meta and meta["covers_diff"]:
-            text += " (`reviewed` must cover every changed file)"
+            text += (" (`reviewed` must cover every changed file but the binary files listed below)" if binary
+                     else " (`reviewed` must cover every changed file)")
         lines.append(text)
+    return "\n".join(lines)
+
+
+BINARY_HEADING = "### Changed files the engine reads as binary"
+
+
+def binary_section(paths):
+    """1.4.3 (jli #331): the review instruction's section for the brief's `binary_files` — the changed files git calls
+    binary (the review diff shows each as one "Binary files … differ" line). The rule that `reviewed` covers the diff
+    does not ask for them; the ones the result leaves out of `reviewed` go to the pull request as a person's
+    checkbox (state.binary_unreviewed). '' for none."""
+    paths = [p for p in paths or () if isinstance(p, str) and p]
+    if not paths:
+        return ""
+    lines = [BINARY_HEADING, "",
+             "Git calls these changed files binary: the review diff shows each as one \"Binary files … differ\" line, "
+             "and your tools may not open them (an image format, a font, an archive). They are not required in "
+             "`reviewed`. Open one when your tools can show it (an image your Read tool displays) and judge it like "
+             "any other changed file; list it in `reviewed` only if you opened it — never one you could not open. "
+             "A file you could not open is no reason to return `blocked`: review everything else. The pull request "
+             "lists every binary file your `reviewed` leaves out for a person to open and check.", ""]
+    lines += [f"- `{p}`" for p in paths[:LIST_MAX]]
+    if len(paths) > LIST_MAX:
+        lines.append(f"- … and {len(paths) - LIST_MAX} more")
     return "\n".join(lines)
 
 
@@ -1441,6 +1498,8 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     `notes` (stage 3+, every role, 1.2.0 R5): features.work-notes is in effect — notes_section, the last section;
     off (the default) nothing changes.
     1.2.0 L9: the field `delta` (a delta review, features.delta-review) — delta_section after the inputs.
+    1.4.3: the field `binary_files` (driver._binary_files) — binary_section after the required checks; absent, the
+    instruction of before.
     `contract` (1.4.0 P5, features.repo-contracts): [(entry id, text)] of the repository's `task:<step>` overrides —
     contract_section right after the task text; () (the default) nothing changes."""
     stage = _stage(stage)
@@ -1532,8 +1591,13 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     if allow and (stage < codes.STAGE4 or role_class == codes.RoleClass.WORK.value):
         raise ValueError("test-change allowances go to the judge / review sessions of stage 4 only")
 
+    binary = list(f.get("binary_files") or ())                         # 1.4.3 — none: the instruction of before
+    if binary and (stage < 3 or role_class == codes.RoleClass.WORK.value or not checks):
+        raise ValueError("binary files go to a review session of stage 3+ only")
     if checks:
-        out.append(required_checks_section(checks, f.get("rule_checks"), bool(allow)))
+        out.append(required_checks_section(checks, f.get("rule_checks"), bool(allow), binary=bool(binary)))
+    if binary:
+        out.append(binary_section(binary))
 
     if allow:
         out.append(allowances_section(allow))

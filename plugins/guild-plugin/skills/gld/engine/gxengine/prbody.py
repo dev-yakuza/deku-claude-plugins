@@ -650,6 +650,19 @@ def outside_check_lines(state):
     return out
 
 
+def binary_lines(state):
+    """1.4.3 (jli #331): the changed binary files no review opened (state.binary_unreviewed) — one checkbox each: the
+    path and the review step that left it out. [] when none."""
+    out, seen = [], set()
+    for r in state.get("binary_unreviewed") or []:
+        if not isinstance(r, dict) or not r.get("path") or r["path"] in seen:
+            continue
+        seen.add(r["path"])
+        out.append(f"- [ ] `{_one_line(r['path'])}` — 역할이 열 수 없는 바이너리 파일(git 판정)입니다. 파일을 열어 내용이 "
+                   f"의도와 맞는지 확인해 주세요 ({r.get('step')})")
+    return out
+
+
 def human_work_lines(state):
     """1.0.4 (word_app #2039): the irreversible items a person does by hand after the merge — a role code the role
     marked `human-after-merge`, or one the engine did not ask again because a human already answered continue for
@@ -1659,11 +1672,15 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
             add(P_HUMAN, _section("머지 뒤 사람이 할 작업", ["역할이 알린 되돌리기 어려운 작업 중 이 브랜치가 하지 않고 "
                                                        "머지 뒤 사람이 하는 것입니다. 엔진은 이것 때문에 멈추지 않았습니다.", ""]
                                   + work))
-        outside = outside_check_lines(state)
-        if outside:
-            add(P_OUTSIDE, _section("엔진 밖에서 사람이 확인할 것", [
-                "저장소 설정(`outside_checks`)에 사람이 등록한 확인입니다. 샌드박스에서 돌릴 수 없어 엔진은 증거 없이 "
-                "멈추지 않고 여기에 남겼습니다. 명령을 돌려 확인해 주세요.", ""] + outside))
+        outside, binary = outside_check_lines(state), binary_lines(state)
+        if outside or binary:
+            body = (["저장소 설정(`outside_checks`)에 사람이 등록한 확인입니다. 샌드박스에서 돌릴 수 없어 엔진은 증거 없이 "
+                     "멈추지 않고 여기에 남겼습니다. 명령을 돌려 확인해 주세요.", ""] + outside) if outside else []
+            if binary:                                     # 1.4.3: the binary files no review opened
+                body += ([""] if outside else []) + [
+                    "리뷰 역할이 열지 못한 변경 파일입니다(이미지·폰트 등 바이너리). 엔진은 이것 때문에 멈추지 않았습니다.",
+                    ""] + binary
+            add(P_OUTSIDE, _section("엔진 밖에서 사람이 확인할 것", body))
 
     # 4. not checked locally
     local = cfg.not_checked_locally()

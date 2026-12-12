@@ -448,8 +448,15 @@ class Followups(Base):
         with self.assertRaises(github.GhError):
             self.apply(self.gh(S3_FAILS), [before, item(type_label="type:bug")], on_row=rows.append)
         self.assertEqual([r["key"] for r in rows], ["D2:11111111"])
-        [failed] = self.posts("issues")
-        self.assertEqual(json.loads(failed["stdin"])["labels"], ["guild:followup"], "type:bug does not exist there")
+        # 1.4.3: a 502 is a hiccup — four tries, the marker search before each new one (none landed), then it stops
+        failed = self.posts("issues")
+        self.assertEqual(len(failed), 1 + len(github.RETRY_WAITS_S))
+        self.assertEqual({c["stdin"] for c in failed}, {failed[0]["stdin"]})
+        self.assertEqual(json.loads(failed[0]["stdin"])["labels"], ["guild:followup"], "type:bug does not exist there")
+        argv = [c["argv"] for c in self.calls()]
+        posts = [i for i, a in enumerate(argv) if a[:3] == ["api", "-X", "POST"] and a[3].endswith("/issues")]
+        for i in posts[1:]:
+            self.assertEqual(argv[i - 1][1], "repos/acme/app/issues?labels=guild%3Afollowup&state=all&per_page=100")
 
     def test_tf11_dry_run_records_and_writes_nothing(self):
         rec = os.path.join(self.tmp, defaults.FOLLOWUPS_DRY_RUN_FILE)

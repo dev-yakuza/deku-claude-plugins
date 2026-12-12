@@ -27,7 +27,8 @@ Facts (one dict, every key optional but `issues`):
 
 Result: {"queue": [{"issue", "rank", "action"}], "skipped": [{"issue", "reason", "until"}]} — the queue in order
 (FlowRank, then the number ascending), the skips by number. `action`: dev (a new start) · continue (engine state, no
-answer) · answer (the inbox answer, `resume --answer`).
+answer) · answer (the inbox answer, `resume --answer`). passing(): the skips that pass on their own — the flow waits
+for them, it does not end on them (codes.FLOW_SKIP_PASSES, 1.4.3).
 """
 
 from . import codes, defaults, epicgraph
@@ -156,6 +157,12 @@ def build(facts):
 def depends(issue):
     """The `Depends on:` / `선행:` numbers of a candidate's body (epicgraph.depends_of, the Issue itself dropped)."""
     return epicgraph.depends_of(issue.get("body") or "", issue=issue.get("number"))
+
+
+def passing(result):
+    """The skips of a build() that pass on their own (codes.FLOW_SKIP_PASSES: engine-busy, retry-after) — an empty queue
+    with one of these is 'not now', never drained (1.4.3)."""
+    return [s for s in result["skipped"] if codes.FLOW_SKIP_PASSES.get(s["reason"])]
 
 
 def counts(result):

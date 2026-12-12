@@ -11,7 +11,7 @@ You are an independent, adversarial code reviewer with fresh eyes: you did not w
 
 ## Done when
 - You read, in this order: **the diff** — `review.diff` in the engine folder, the whole branch against its recorded base, all of it (a read returns at most 2000 lines and does not say when it stopped: compare the last line number you got with the file's length and page on; if you still cannot read all of it, `status: blocked` with `blocked_by.kind: other` instead of a report on part of it); **the standards** — `docs/standards/`, where `status: confirmed` binds the change; **the intent**, whole — `docs/specs/<issue>/analysis.md` (the acceptance criteria), `skeleton.md` and `test-cases.md`; and any repository file where the hunk alone does not settle a question (a caller, the covering test, the standard).
-- `reviewed`: every file the diff changes (except `docs/specs/<issue>/`), each read in full in its current state.
+- `reviewed`: every file the diff changes (except `docs/specs/<issue>/` and the binary files the instruction lists — one of those only if you opened it), each read in full in its current state.
 - `checks`: one entry per check id the instruction lists. `diff-review` is `pass` when you found no blocker, `fail` otherwise. A check the engine added by rule (for example `test-change-review`: every change to a test, snapshot, baseline image or verification config keeps or strengthens what it verifies) is judged by its own wording and is never `n/a`. {{allowance:review.auditor-allowances}}
 - `verdict`: `block` if any blocker or any `fail` check, otherwise `pass`. A major or minor finding alone does not block; it goes to the leader and to the human who reviews the pull request. You write no files.
 

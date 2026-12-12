@@ -8,7 +8,8 @@ Order (the first hit decides):
   3. status blocked → stop BLOCKED without looking at verdict (I5-3).
   4. outputs missing or not regular files → output-format.
   5. review: empty `reviewed`, a required check id missing, reviewed ⊉ actual changed files
-     (outside docs/specs/<N>/, I5-1), pass with a blocker finding, a rule-added check n/a
+     (outside docs/specs/<N>/ and, 1.4.3, the brief's `binary_files`, I5-1), pass with a blocker finding, a
+     rule-added check n/a
      → output-format.
   6. review: a required check `fail` (I5-2) or verdict block → check-failed (block wins
      across reviews, §6.3), back_to = the owner step of the findings' files (I3).
@@ -633,12 +634,14 @@ def judge_role(procedure, step, brief, result, facts, quota_reset_at=None, stage
     return Outcome("done")
 
 
-def review_rules(issue, required, rule_checks, result, facts):
+def review_rules(issue, required, rule_checks, result, facts, binary=()):
     """Rules 5–6 of a schema-valid review result: (failure code, detail, errors) — output-format (the session is
     asked again) or check-failed (required-check-fail / verdict-block: the engine's block) — or None (the engine's
     pass). `required`: the brief's checks; `rule_checks`: the ones an engine rule added; `facts`: the attempt's
     facts (changed_files, for a check that covers the diff). The engine's own judgment (judge_role) and the replay /
-    evalset comparers (1.2.0) both read it, so they cannot disagree on what a review result means."""
+    evalset comparers (1.2.0) both read it, so they cannot disagree on what a review result means.
+    `binary` (1.4.3, jli #331): the brief's `binary_files` — changed files git calls binary, which a role's tools may
+    not open; a check that covers the diff does not require them in `reviewed` (one listed there is no error)."""
     O = codes.OutputFormatReason
     fmt, cf = codes.FailureCode.OUTPUT_FORMAT.value, codes.FailureCode.CHECK_FAILED.value
     required = list(required)
@@ -652,7 +655,8 @@ def review_rules(issue, required, rule_checks, result, facts):
         return fmt, O.MISSING_CHECK.value, [f"check {c!r} is missing from `checks`" for c in missing]
     if any((instructions.check_meta(c) or {}).get("covers_diff") for c in required):
         specs = defaults.SPECS_DIR.replace("{issue}", str(issue)) + "/"
-        need = [x for x in F.changed_paths(facts) if not x.startswith(specs)]
+        skip = {x for x in binary or () if isinstance(x, str)}
+        need = [x for x in F.changed_paths(facts) if not x.startswith(specs) and x not in skip]
         uncovered = sorted(set(need) - set(reviewed))
         if uncovered:
             return fmt, O.REVIEWED_NOT_COVERING.value, [f"changed file {x!r} is not in `reviewed`" for x in uncovered]
@@ -674,7 +678,8 @@ def review_rules(issue, required, rule_checks, result, facts):
 
 
 def _judge_review(procedure, p, brief, result, facts, owned=None):
-    got = review_rules(procedure.issue, brief.get("checks") or p.checks, brief.get("rule_checks"), result, facts)
+    got = review_rules(procedure.issue, brief.get("checks") or p.checks, brief.get("rule_checks"), result, facts,
+                       brief.get("binary_files") or ())                 # 1.4.3
     if got is None:
         return None
     code, detail, errors = got

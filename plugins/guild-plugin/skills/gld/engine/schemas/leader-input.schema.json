@@ -283,7 +283,18 @@
                     "note": {"type": ["string", "null"]}
                   }
                 },
-                "line": {"type": "string", "minLength": 1}
+                "line": {"type": "string", "minLength": 1},
+                "browser": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["engine", "outside_checks", "line"],
+                  "description": "1.4.3 (jli #331 / #266 / #276): no role session starts a browser here; `engine` = `e2e` when the engine starts one for the `e2e` command's runs (sandbox_exceptions.browser and a runnable `e2e`), else null; `outside_checks` = the registered checks a person runs (name, what) — where a plan may send a browser's part (runner.browser_facts). Facts only.",
+                  "properties": {
+                    "engine": {"enum": ["e2e", null]},
+                    "outside_checks": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["name", "what"], "properties": {"name": {"type": "string", "minLength": 1}, "what": {"type": "string"}}}},
+                    "line": {"type": "string", "minLength": 1}
+                  }
+                }
               }
             },
             "templates_unusable": {
@@ -343,6 +354,7 @@
               }
             },
             "not_checked_locally": {"type": "array", "items": {"type": "string"}},
+            "binary_unreviewed": {"type": "array", "minItems": 1, "uniqueItems": true, "description": "1.4.3 (jli #331): present (stage 3+) when a review that covers the diff left changed binary files out of its `reviewed` (state.binary_unreviewed) — its tools could not open them; the pull request lists each one for a person.", "items": {"type": "string", "minLength": 1}},
             "outside_checks": {"type": "array", "description": "1.0.4 (D1): present (stage 3+) when roles reported acceptance criteria only a registered check a person runs outside the engine proves (state.outside_checks). Such an AC may be `manual` without a checklist item: the pull request lists the check with its command.", "items": {"type": "object", "additionalProperties": false, "required": ["check", "what", "cmd", "acs", "note", "step"], "properties": {"check": {"$ref": "#/$defs/name"}, "what": {"type": "string"}, "cmd": {"type": "string"}, "acs": {"$ref": "#/$defs/ac_ids"}, "note": {"type": "string"}, "step": {"$ref": "#/$defs/name"}}}},
             "open_findings": {"type": "array", "minItems": 1, "description": "1.2.0 L8 (#2055): present (stage 3+) when a review step before the gate has an open finding — every blocker / major of its latest attempt, and every blocker / major of an earlier attempt the engine accepted with verdict pass that no later attempt of the step reports again (same file within defaults.OPEN_FINDING_LINE_WINDOW lines) and no human dismissed (`superseded`). Numbered O1..On, stable within the Issue; in/open-findings.md shows the same list. The answer disposes of each one (`findings`).", "items": {
               "type": "object",
@@ -666,6 +678,19 @@
                   "removed": {"type": ["integer", "null"], "minimum": 0},
                   "unmoved": {"type": ["integer", "null"], "minimum": 0},
                   "allowed": {"type": "boolean"}
+                }
+              }
+            },
+            "base_deletions": {
+              "type": "array",
+              "description": "1.4.3 (word_app #2149), stage 4, blocked / on-fail-exceeded, only when not empty: the base files under a verification rule the branch deleted (merge-base..HEAD, committed). No allowance covers any of them — an allowance (the leader's or a person's --allow-test-change) is a change of content, testchange refuses one for a deleted file and verification-frozen fails the deletion; disclosed = a ③ rule switch in effect records that deletion instead (allow-test-change: a test file; allow-config-change: a golden, CI, runner or comparison file not fenced).",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "disclosed"],
+                "properties": {
+                  "path": {"type": "string"},
+                  "disclosed": {"type": "boolean"}
                 }
               }
             },

@@ -238,6 +238,8 @@ node ~/.gld/playwright/1.59.1/node_modules/playwright-core/cli.js install chromi
 - Chromium 만 된다. Playwright 설정의 `launchOptions`(인자, channel, headed)는 이미 떠 있는 브라우저에 먹지 않는다. 환경 변수를 버리는 명령(turbo strict 모드)은 이 변수를 넘겨야 한다.
 - 저장소가 Playwright 를 올리면 같은 PR 에서 이 버전도 바꾼다. 1.4.2 전 엔진은 이 키를 거부한다.
 
+**샌드박스가 여전히 못 하는 일 (1.4.3).** 역할 세션에서는 브라우저가 뜨지 않는다: Chrome·Playwright 를 모는 저장소 스크립트(svg 래스터화, 스크린샷, og 이미지)는 거기서 돌지 않는다. plan-gate 리더가 이 사실을 받고, 역할이 그 일을 만나기 전에 그 몫을 어디로 보낼지 정한다 — 엔진이 돌리는 e2e 테스트(위 `browser` 가 있을 때), 등록된 `outside_checks`, 또는 사람이 하는 수동 체크리스트. 또 리뷰는 모든 변경 파일을 열 수 없다: git 이 바이너리로 보는 파일(이미지·폰트)은 감사의 `reviewed` 필수 목록에서 빠지고, 열지 못한 것은 PR 본문 「엔진 밖에서 사람이 확인할 것」에 사람 체크박스로 남는다 — 엔진은 그것 때문에 멈추지 않는다.
+
 ### 저장소별 계약서 덮어쓰기 (1.4.0, `repo-contracts`)
 
 저장소는 엔진이 단계를 돌리는 방식을 **차이 한 장**으로만 바꾼다 — `.claude/guild/contracts/overrides.json` 과 그

@@ -2399,9 +2399,33 @@ def evidence_facts_at(config, paths, read, e2e_on=False, human_on=False):
     else:
         e = {"state": E2E_ABSENT, "cmd": None, "collects": [], "note": None}
     line = _evidence_line(t, e, e2e_on)
-    if e["state"] == E2E_RUNNABLE and browser_for(cfg, E2E_COMMAND):
+    engine_browser = e["state"] == E2E_RUNNABLE and bool(browser_for(cfg, E2E_COMMAND))
+    if engine_browser:
         line += ENGINE_BROWSER_LINE
-    return {"test": t, "e2e": e, "line": line}
+    return {"test": t, "e2e": e, "line": line, "browser": browser_facts(cfg, e, engine_browser)}
+
+
+SESSION_BROWSER_LINE = ("No browser starts in a role session here (the sandbox): a step whose work needs one — a "
+                        "repository script that drives Chrome or Playwright (rasterising an SVG to PNG / AVIF / WebP, a "
+                        "screenshot, an OG image, a PDF) or a check in a browser — stops `blocked` (env) when the "
+                        "session reaches it.")
+"""1.4.3 (jli #331 / #266 / #276): what a role session cannot do, as a fact for the plan gate (evidence.browser)."""
+
+
+def browser_facts(cfg, e2e, engine_browser):
+    """1.4.3 (features.evidence-facts): {"engine": "e2e" | None, "outside_checks": [{"name", "what"}], "line"} — no
+    role session starts a browser; the engine starts one for the `e2e` command's runs only when the repository
+    approved it (sandbox_exceptions.browser) and `e2e` runs here; the outside checks a person runs are where a plan
+    may send a browser's part. Facts only (D5): the plan-gate leader decides where that part goes."""
+    outside = [{"name": c["name"], "what": c.get("what") or ""} for c in cfg.outside_checks()]
+    line = SESSION_BROWSER_LINE
+    if engine_browser:
+        line += (" The engine starts a browser for the `e2e` command's runs only (sandbox_exceptions.browser): a "
+                 "check written as an e2e test" + (f" inside {', '.join(e2e['collects'])}" if e2e["collects"] else "")
+                 + " runs there; a script outside `e2e` gets none.")
+    if outside:
+        line += (" Registered checks a person runs: " + ", ".join(f"`{c['name']}`" for c in outside) + ".")
+    return {"engine": E2E_COMMAND if engine_browser else None, "outside_checks": outside, "line": line}
 
 
 ENGINE_BROWSER_LINE = (" The engine starts the browser of `e2e`; it reaches this machine only, no outside host (web fonts, "

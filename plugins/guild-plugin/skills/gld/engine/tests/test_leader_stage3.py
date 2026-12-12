@@ -1316,6 +1316,79 @@ class TestMoves(unittest.TestCase):
                     self.assertEqual(got.get("test_moves"), [row] if want else None)
         self.assertEqual(tm.call_count, 1)
 
+    def deletions(self, changed, features=None):
+        """leader._base_deletions over a changed_files answer, with the ③ switches `features` turns on."""
+        from gxengine import repoconfig
+        from tests import test_runner_stage3 as S3
+        r = type("R", (), {})()
+        r.config, r.ctx, r.stage = repoconfig.RepoConfig(dict(S3.CONFIG, features=dict(features or {}))), object(), 4
+        rows = [{"path": p, "change": c, "from": None, "where": w} for p, c, w in changed]
+        with mock.patch.object(leader.gitops, "head", return_value="b" * 40), \
+                mock.patch.object(leader.gitops, "changed_files", return_value=rows):
+            return leader._base_deletions(r)
+
+    def test_1_4_3_base_deletions_say_what_no_allowance_covers(self):
+        """1.4.3 (word_app #2149): the four golden PNGs AC #7 deleted — the leader sees them as deleted base files no
+        allowance covers; a switch in effect that records the deletion says `disclosed`."""
+        changed = [("goldens/a.png", "deleted", "committed"), ("test/x_test.sh", "deleted", "committed"),
+                   ("src/gone.ts", "deleted", "committed"), ("goldens/b.png", "modified", "committed"),
+                   ("goldens/c.png", "deleted", "worktree"), ("compare.json", "deleted", "committed")]
+        off = {"allow-test-change": False, "allow-config-change": False}
+        self.assertEqual(self.deletions(changed, off), [{"path": "compare.json", "disclosed": False},
+                                                         {"path": "goldens/a.png", "disclosed": False},
+                                                         {"path": "test/x_test.sh", "disclosed": False}])
+        self.assertEqual(self.deletions(changed, {"allow-test-change": True, "allow-config-change": False}),
+                         [{"path": "compare.json", "disclosed": False}, {"path": "goldens/a.png", "disclosed": False},
+                          {"path": "test/x_test.sh", "disclosed": True}], "#2149: a test file only")
+        self.assertEqual(self.deletions(changed, {"allow-test-change": True, "allow-config-change": True}),
+                         [{"path": "compare.json", "disclosed": True}, {"path": "goldens/a.png", "disclosed": True},
+                          {"path": "test/x_test.sh", "disclosed": True}])
+        self.assertEqual(self.deletions([("src/gone.ts", "deleted", "committed")]), [])
+
+        def boom(ctx, head):
+            raise leader.gitops.GitError("no git")
+        with mock.patch.object(leader.gitops, "head", return_value="b" * 40), \
+                mock.patch.object(leader.gitops, "changed_files", side_effect=boom):
+            r = type("R", (), {"config": self.request({})[0].config, "ctx": object(), "stage": 4})()
+            self.assertEqual(leader._base_deletions(r), [], "a git error leaves the fact out")
+
+    def test_1_4_3_base_deletions_in_the_stopped_section(self):
+        row = {"path": "goldens/a.png", "disclosed": False}
+        sch = schema.load_schema("leader-input")
+        stopped = dict(sch["properties"]["stopped"]["anyOf"][1], **{"$defs": sch["$defs"]})
+        base = {"step": "transform", "kind": "role", "name": "developer", "attempts": 3, "on_fail_count": 1,
+                "on_fail_max": 2, "blocked": None, "format_errors": [], "session": None, "run": None}
+        self.assertEqual(schema.errors(dict(base, base_deletions=[row]), stopped), [])
+        self.assertNotEqual(schema.errors(dict(base, base_deletions=[dict(row, extra=1)]), stopped), [])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w = stopped_world(tmp.name)
+        w.set("test", "failed", on_fail_extra=1)
+        with mock.patch.object(leader, "_base_deletions", return_value=[row]) as bd:
+            for stage, sit, want in ((4, SR.ON_FAIL_EXCEEDED.value, True), (4, SR.SESSION_LIMIT.value, False),
+                                     (3, SR.ON_FAIL_EXCEEDED.value, False)):
+                with self.subTest(stage=stage, situation=sit):
+                    got = leader._stopped_section(stopped_request(w, situation=sit, stage=stage))
+                    self.assertEqual(got.get("base_deletions"), [row] if want else None)
+        self.assertEqual(bd.call_count, 1)
+
+    def test_1_4_3_the_texts_say_a_deletion_has_no_allowance(self):
+        """1.4.3 (word_app #2149): every leader text that offers an allowance says a deletion has none — with
+        allow-test-change on too (it took the sentence away before) — and that the person's resume refuses one."""
+        on = ("allow-test-change",)
+        for sit in (SR.BLOCKED.value, SR.ON_FAIL_EXCEEDED.value, SR.PLAN_GATE.value, SR.DONE_GATE.value):
+            for sw in ((), on):
+                with self.subTest(situation=sit, switches=sw):
+                    text = instructions.leader_task_text(sit, 4, sw)
+                    self.assertIn("the engine refuses one for a file the branch deleted", text)
+                    self.assertIn("stopped.base_deletions", text)
+                    self.assertIn("at the plan gate already", text)
+        for sw in ((), on):
+            text = instructions.leader_task_text(SR.BLOCKED.value, 4, sw)
+            self.assertIn("An allowance covers a change of content only: when such a file", text)
+            self.assertIn("never a recommended `rerun` that counts on `--allow-test-change` for a file the branch "
+                          "deleted", text)
+
     def test_the_texts_say_finish_the_move(self):
         for sit in (SR.BLOCKED.value, SR.ON_FAIL_EXCEEDED.value, SR.PLAN_GATE.value, SR.DONE_GATE.value):
             with self.subTest(situation=sit):

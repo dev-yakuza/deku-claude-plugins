@@ -238,6 +238,8 @@ node ~/.gld/playwright/1.59.1/node_modules/playwright-core/cli.js install chromi
 - Chromium only. `launchOptions` of the Playwright config (arguments, channel, headed) have no effect on a browser that already runs, and a command that drops its environment (turbo's strict mode) must pass the variable on.
 - When the repository updates Playwright, change the version here in the same pull request. An engine before 1.4.2 refuses the key.
 
+**What the sandbox still cannot do (1.4.3).** No browser starts in a role session: a repository script that drives Chrome or Playwright (rasterising an SVG, a screenshot, an OG image) cannot run there. The plan-gate leader is told so and decides where that part goes before any role meets it — an e2e test the engine runs (with `browser` above), a registered `outside_checks` entry, or the manual checklist for a person. And a review cannot open every changed file: files git calls binary (images, fonts) are not required in the audit's `reviewed`; the ones it could not open are listed in the pull request under 「엔진 밖에서 사람이 확인할 것」 as checkboxes for a person — the engine no longer stops for them.
+
 ### Repository contract overrides (1.4.0, `repo-contracts`)
 
 A repository changes how the engine runs its steps only by a **difference** — `.claude/guild/contracts/overrides.json`

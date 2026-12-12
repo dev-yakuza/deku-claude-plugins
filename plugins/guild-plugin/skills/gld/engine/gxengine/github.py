@@ -28,6 +28,14 @@ headings, never `#` headings.
 Stage 3 (scope V8, E19–E21, A4; V13 E31): follow-up Issues (candidates, marker search, create,
 duplicate comment, labels, the dry-run record), the PR body PATCH, the visibility fact, and the PR
 review items of `resume --pr-review`. Section "stage 3" below lists their call shapes.
+
+1.4.3 (jli #335: one `HTTP 504 Gateway Timeout` of `gh issue view` stopped the Issue for a human who only answered
+rerun): a GitHub hiccup (transient(): 5xx, gateway / unavailable text, a connection reset, a time-out, GraphQL's
+"Something went wrong") is tried again after RETRY_WAITS_S — never a 4xx, an auth error, a rate limit, a missing
+Issue. Gh.call does it for a read and for a write that is the same when sent twice (call_kind); a write that would
+make a second comment / Issue / PR is tried again only by its function here, after a look-up finds it did not land
+(_post_comment, create_pr, create_followup, create_marked_issue, create_child). Each retry goes to `Gh.on_retry`
+(the driver logs a warning); the failure that is left says how many tries it had (GhError.attempts).
 """
 
 import base64
@@ -57,19 +65,163 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _REFUSED_RE = re.compile(r"HTTP 4[0-9][0-9]\b")
 
+RETRY_WAITS_S = (2, 4, 8)
+"""1.4.3: the waits before the 2nd, 3rd and 4th try of a call GitHub answered with a hiccup (transient()). Why these:
+the 504 of jli #335 was gone by the human's rerun 11 minutes later and GitHub's own guidance for a 5xx is to retry
+with exponential back-off; 2+4+8 = 14 s of waiting is small next to one step (tens of seconds to minutes) and to a
+human's answer, and four tries cover a blip of up to ~15 s without hiding an outage — that one still stops, as
+before. A time-out costs TIMEOUT_S per try, so the worst case of one call is 4 × TIMEOUT_S + 14 s."""
+RETRY_RECORDS_MAX = 50          # Gh.retried keeps the newest ones
+
+_TRANSIENT_RE = re.compile(
+    r"HTTP 5[0-9][0-9]\b|Gateway Time-?out|Bad Gateway|Service Unavailable|Internal Server Error"
+    r"|connection reset|unexpected EOF|i/o timeout|TLS handshake timeout|context deadline exceeded"
+    r"|Client\.Timeout exceeded|Something went wrong while executing your query"
+    r"|couldn't respond to your request in time", re.IGNORECASE)
+_NEVER_RETRY_RE = re.compile(
+    r"HTTP 4[0-9][0-9]\b|rate limit|abuse detection|gh auth login|Bad credentials|Could not resolve to", re.IGNORECASE)
+
 
 class GhError(Exception):
-    """A gh call failed (rc != 0). → infra (§5.1 `op` failure). `.args_`, `.returncode`, `.stderr`."""
+    """A gh call failed (rc != 0). → infra (§5.1 `op` failure). `.args_`, `.returncode`, `.stderr`.
+    1.4.3: `.attempts` (how many times gh ran for it) and `.waited_s` (the seconds waited between)."""
 
     def __init__(self, message, args_=(), returncode=None, stderr=""):
         super().__init__(message)
         self.args_ = tuple(args_)
         self.returncode = returncode
         self.stderr = stderr
+        self.attempts = 1
+        self.waited_s = 0
 
     @property
     def not_found(self):
         return "HTTP 404" in (self.stderr or "") or "Not Found" in (self.stderr or "")
+
+
+def transient(e):
+    """1.4.3: True when GhError `e` is a GitHub hiccup worth one more try — a 5xx, a gateway / unavailable answer, a
+    reset or timed-out connection, GraphQL's "Something went wrong"; gh killed after TIMEOUT_S. Never a 4xx (refused,
+    not found, unprocessable), an auth error or a rate limit (primary or secondary: waiting seconds does not lift
+    it), nor a gh that could not start."""
+    if not isinstance(e, GhError):
+        return False
+    text = e.stderr or ""
+    if e.returncode is None and text == "timeout":
+        return True
+    if _NEVER_RETRY_RE.search(text):
+        return False
+    return bool(_TRANSIENT_RE.search(text))
+
+
+READ, REPEATABLE, DELETE, CREATE_LABEL, ONCE = "read", "repeatable", "delete", "create-label", "once"
+_READ_COMMANDS = {("issue", "view"), ("issue", "list"), ("pr", "view"), ("pr", "list"), ("repo", "view"),
+                  ("search", "issues"), ("search", "prs")}
+_FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
+_ISSUE_LABELS_RE = re.compile(r"^repos/[^/]+/[^/]+/issues/[0-9]+/labels$")
+_LABELS_RE = re.compile(r"^repos/[^/]+/[^/]+/labels$")
+
+
+def call_kind(args):
+    """1.4.3: what one more try of `gh <args>` does on GitHub —
+      READ          nothing (gh api GET / graphql query, issue|pr|repo view, issue|pr list, search)
+      REPEATABLE    the same again (PATCH / PUT: the same fields; POST issues/<N>/labels: a label it has is kept;
+                    `gh issue close`: a closed Issue stays closed)
+      DELETE        nothing more — a 404 on a later try means an earlier one landed
+      CREATE_LABEL  POST labels — a 422 already_exists on a later try means an earlier one landed
+      ONCE          a second comment / Issue / PR (or anything not known): Gh.call never tries it again."""
+    a = [str(x) for x in args]
+    if a[:1] != ["api"]:
+        if tuple(a[:2]) in _READ_COMMANDS:
+            return READ
+        return REPEATABLE if tuple(a[:2]) == ("issue", "close") else ONCE
+    method, path, query, i = None, None, None, 1
+    while i < len(a):
+        x = a[i]
+        if x in ("-X", "--method") and i + 1 < len(a):
+            method, i = a[i + 1].upper(), i + 2
+            continue
+        if x.startswith("--method="):
+            method = x.split("=", 1)[1].upper()
+        elif x in _FIELD_FLAGS and i + 1 < len(a):
+            if a[i + 1].startswith("query="):
+                query = a[i + 1][len("query="):]
+            i += 2
+            continue
+        elif path is None and not x.startswith("-"):
+            path = x
+        i += 1
+    if path == "graphql":
+        return ONCE if query is None or re.match(r"\s*mutation\b", query) else READ
+    if method is None:
+        method = "POST" if any(x in _FIELD_FLAGS for x in a) else "GET"
+    if method == "GET":
+        return READ
+    if method in ("PATCH", "PUT"):
+        return REPEATABLE
+    if method == "DELETE":
+        return DELETE
+    if method == "POST" and path and _ISSUE_LABELS_RE.match(path):
+        return REPEATABLE
+    if method == "POST" and path and _LABELS_RE.match(path):
+        return CREATE_LABEL
+    return ONCE
+
+
+def _landed_before(kind, e):
+    """A later try of a DELETE / CREATE_LABEL that GitHub answers "it is already so": an earlier try landed."""
+    return (kind == DELETE and e.not_found) or (kind == CREATE_LABEL and "already_exists" in (e.stderr or ""))
+
+
+def _short(e):
+    text = " ".join(str(e.stderr or e).split())
+    return text[:200]
+
+
+def _what(args):
+    """`gh <args>` for a log line: the command and the path, never a body or a query."""
+    a = [str(x) for x in args]
+    keep = []
+    for x in a[:6]:
+        if x.startswith("query=") or x in _FIELD_FLAGS or x == "--paginate":
+            break
+        keep.append(x)
+    return " ".join(keep)[:160]
+
+
+def retry_waits(gh):
+    """The waits `gh` retries with — a github.Gh's own; () for anything else (a test double, a bounded reader)."""
+    w = getattr(gh, "retry_waits", ())
+    return tuple(w) if isinstance(w, (tuple, list)) else ()
+
+
+def note_retry(gh, args, attempt, e, wait_s):
+    """Record one retry on `gh` (gh.retried, newest last, capped) and tell gh.on_retry when set."""
+    rec = {"call": _what(args), "attempt": attempt, "error": _short(e), "wait_s": wait_s}
+    log = getattr(gh, "retried", None)
+    if isinstance(log, list):
+        log.append(rec)
+        del log[:-RETRY_RECORDS_MAX]
+    cb = getattr(gh, "on_retry", None)
+    if callable(cb):
+        cb(rec)
+    return rec
+
+
+def tried(e, attempts, waited_s):
+    """`e` with how many tries it had: `.attempts`, `.waited_s` and its message ends with them. Returns `e`."""
+    if attempts > 1 and getattr(e, "attempts", 1) <= 1:
+        e.attempts, e.waited_s = attempts, waited_s
+        e.args = (f"{e.args[0] if e.args else e} [tried {attempts} times over {waited_s}s]",)
+    return e
+
+
+def failure_data(e):
+    """The log `data` of a stop for GhError `e`: {gh: {attempts, waited_s, last_error}} (1.4.3), None for others."""
+    if not isinstance(e, GhError):
+        return None
+    return {"gh": {"attempts": getattr(e, "attempts", 1), "waited_s": getattr(e, "waited_s", 0),
+                   "last_error": _short(e)}}
 
 
 def _number(n):
@@ -126,10 +278,36 @@ class Gh:
             raise GhError(f"{bin!r} not found on PATH")
         self.bin = resolved
         self.plugin_root = plugin_root
+        self.retry_waits = tuple(RETRY_WAITS_S)     # 1.4.3
+        self.sleep = time.sleep
+        self.retried = []
+        self.on_retry = None
 
     def call(self, *args, input=None, timeout=None):
         """Run `gh <args>`; return stdout (str). Raises GhError. `timeout` (seconds, default TIMEOUT_S) — 1.1.11:
-        the GitHub facts (ghfacts) use a shorter one."""
+        the GitHub facts (ghfacts) use a shorter one.
+
+        1.4.3: a READ / REPEATABLE / DELETE / CREATE_LABEL call (call_kind) that GitHub answers with a hiccup
+        (transient) runs again after each of `retry_waits`; a later try GitHub answers "already so" (_landed_before)
+        is the earlier try's success. ONCE calls run once (their function looks before it tries again). A caller that
+        gives `timeout` bounds its own time (ghfacts / measure: a call and time cap, a failed look-up is written down,
+        never a stop) and gets one try. The error left has `.attempts` / `.waited_s` (tried)."""
+        kind = call_kind(args)
+        waits = () if timeout is not None or kind == ONCE else tuple(self.retry_waits)
+        waited = 0
+        for n in range(len(waits) + 1):
+            try:
+                return self._run(args, input, timeout)
+            except GhError as e:
+                if n and _landed_before(kind, e):
+                    return ""
+                if n >= len(waits) or not transient(e):
+                    raise tried(e, n + 1, waited)
+                note_retry(self, args, n + 1, e, waits[n])
+                self.sleep(waits[n])
+                waited += waits[n]
+
+    def _run(self, args, input, timeout):
         argv = [self.bin, *args]
         try:
             p = subprocess.run(argv, env=self.env, cwd="/", text=True,
@@ -432,7 +610,9 @@ def _post_comment(gh, number, text, known=None):
     1.2.0 H2-R2: `known` (the comment ids the caller recorded as its own; None = no look-up, as before) — the comments
     are read BEFORE the POST and a collaborator's comment that is `text` exactly and not a known one is taken as this
     one (_landed): an engine that died after its POST landed and before it kept the id does not write it again on the
-    next run. A failed read posts as before. The B4 read after a lost answer skips the known ids too."""
+    next run. A failed read posts as before. The B4 read after a lost answer skips the known ids too.
+    1.4.3: a hiccup (transient) whose B4 read finds no such comment is POSTed again after retry_waits(gh) — the read
+    before every new try is what keeps it from being written twice."""
     path = gh.path("issues", number, "comments")
     if known is not None:
         try:
@@ -441,21 +621,56 @@ def _post_comment(gh, number, text, known=None):
             found = None
         if found is not None:
             return found
-    try:
-        return _comment_id(gh.api("POST", path, {"body": text}))
-    except GhError as e:
-        if _REFUSED_RE.search(e.stderr or ""):
-            raise
-        try:
-            rows = gh.api("GET", path, paginate=True) or []
-        except GhError:
-            raise e from None
-        skip = set(known or ())
+    skip = set(known or ())
+
+    def look():
+        rows = gh.api("GET", path, paginate=True) or []
         hits = [c for c in rows if isinstance(c, dict) and _assoc_ok(c) and c.get("id") not in skip
                 and (c.get("body") or "").rstrip() == text.rstrip()] if isinstance(rows, list) else []
-        if not hits:
-            raise
-        return _comment_id(hits[-1])
+        return _comment_id(hits[-1]) if hits else None
+
+    waits, waited = retry_waits(gh), 0
+    for n in range(len(waits) + 1):
+        try:
+            return _comment_id(gh.api("POST", path, {"body": text}))
+        except GhError as e:
+            if _REFUSED_RE.search(e.stderr or ""):
+                raise tried(e, n + 1, waited)
+            again = n < len(waits) and transient(e)
+            if again:
+                note_retry(gh, ("api", "-X", "POST", path), n + 1, e, waits[n])
+                gh.sleep(waits[n])
+                waited += waits[n]
+            try:
+                found = look()
+            except GhError:
+                raise tried(e, n + 1, waited) from None
+            if found is not None:
+                return found
+            if not again:
+                raise tried(e, n + 1, waited)
+
+
+def _create_once(gh, path, post, look):
+    """1.4.3: `post()` — a write that makes something new (an Issue, a PR) — once; when GitHub answers with a hiccup
+    (transient), wait retry_waits(gh)[n], then `look()` (the thing made by this write, or None) and only when it is
+    not there `post()` again. A failed look-up leaves the write's own error (fail-closed: never a second one)."""
+    waits, waited = retry_waits(gh), 0
+    for n in range(len(waits) + 1):
+        try:
+            return post()
+        except GhError as e:
+            if n >= len(waits) or not transient(e):
+                raise tried(e, n + 1, waited)
+            note_retry(gh, ("api", "-X", "POST", path), n + 1, e, waits[n])
+            gh.sleep(waits[n])
+            waited += waits[n]
+            try:
+                found = look()
+            except GhError:
+                raise tried(e, n + 1, waited) from None
+            if found is not None:
+                return found
 
 
 def upsert_summary(gh, number, comment_id, body, known=None):
@@ -646,6 +861,26 @@ def create_pr(gh, branch, base, title, body, closes=None, not_before=None, draft
     tail = ""
     if closes is not None:
         tail = f"\n\nCloses #{_number(closes)}\n"
+    found = _branch_pr(gh, branch, not_before)
+    if found is not None:
+        return found
+    safe_title = _outgoing(gh, title)
+    safe_body = _outgoing(gh, body, tail=tail)
+
+    def post():
+        row = gh.api("POST", gh.path("pulls"), {"title": safe_title, "head": branch, "base": base,
+                                                "body": safe_body, "draft": bool(draft)})
+        if not isinstance(row, dict):
+            raise GhError("PR create: unexpected answer")
+        return {"number": _number(row.get("number")), "url": row.get("html_url")}
+
+    # 1.4.3: a hiccup → the branch's open PR, when the POST made it, is this one (never a second PR)
+    return _create_once(gh, gh.path("pulls"), post, lambda: _branch_pr(gh, branch, not_before))
+
+
+def _branch_pr(gh, branch, not_before):
+    """create_pr's "once": {number, url} of the open PR whose head is `branch`, None when there is none; GhError for a
+    closed / merged one that is not an earlier run's (not_before)."""
     query = "pulls?head=" + _q(gh.owner + ":" + branch) + "&state=all"
     existing = gh.api("GET", gh.path(query)) or []
     if not isinstance(existing, list):
@@ -660,13 +895,7 @@ def create_pr(gh, branch, base, title, body, closes=None, not_before=None, draft
                 and isinstance(created, str) and created < not_before):
             continue
         raise GhError(f"PR #{pr.get('number')} for {branch} exists and is {pr.get('state')}")
-    safe_title = _outgoing(gh, title)
-    safe_body = _outgoing(gh, body, tail=tail)
-    row = gh.api("POST", gh.path("pulls"), {"title": safe_title, "head": branch, "base": base,
-                                            "body": safe_body, "draft": bool(draft)})
-    if not isinstance(row, dict):
-        raise GhError("PR create: unexpected answer")
-    return {"number": _number(row.get("number")), "url": row.get("html_url")}
+    return None
 
 
 def repo_is_private(gh):
@@ -843,10 +1072,23 @@ def create_followup(gh, title, body, labels, marker):
     safe_title = _title(gh, title)
     text = _outgoing(gh, body, head=marker + "\n")
     names = [_need_label(n) for n in labels]
-    row = gh.api("POST", gh.path("issues"), {"title": safe_title, "body": text, "labels": names})
-    if not isinstance(row, dict):
-        raise GhError("issue create: unexpected answer")
-    return {"number": _number(row.get("number")), "url": row.get("html_url"), "created": True}
+    return _create_issue(gh, {"title": safe_title, "body": text, "labels": names}, lambda: find_followup(gh, marker))
+
+
+def _create_issue(gh, fields, find):
+    """POST issues `fields` → {number, url, created: True}; 1.4.3: after a hiccup, `find()` (the marker search — the
+    Issue's number or None) runs before another try (_create_once)."""
+    def post():
+        row = gh.api("POST", gh.path("issues"), fields)
+        if not isinstance(row, dict):
+            raise GhError("issue create: unexpected answer")
+        return {"number": _number(row.get("number")), "url": row.get("html_url"), "created": True}
+
+    def look():
+        n = find()
+        return None if n is None else {"number": n, "url": None, "created": True}
+
+    return _create_once(gh, gh.path("issues"), post, look)
 
 
 def comment_followup(gh, number, body, marker):
@@ -1161,10 +1403,8 @@ def create_marked_issue(gh, title, body, labels, marker, tail=""):
         return {"number": found, "url": None, "created": False}
     safe_title = _title(gh, title)
     text = _outgoing(gh, body, head=marker + "\n", tail=tail)
-    row = gh.api("POST", gh.path("issues"), {"title": safe_title, "body": text, "labels": names})
-    if not isinstance(row, dict):
-        raise GhError("issue create: unexpected answer")
-    return {"number": _number(row.get("number")), "url": row.get("html_url"), "created": True}
+    return _create_issue(gh, {"title": safe_title, "body": text, "labels": names},
+                         lambda: find_marked(gh, names[0], marker))
 
 
 def issue_status(gh, number):
@@ -1398,18 +1638,18 @@ def close_completed(gh, number):
 def create_child(gh, title, body, marker):
     """1.1.0 E5 (Q2): a supplement child (guild:child + guild:analyze) once — a child whose first body line is
     `marker` is returned as it is. Returns its number."""
-    for r in child_issues(gh):
-        if _first_line_is(r.get("body"), marker):
-            return r["number"]
+    def find():
+        return next((r["number"] for r in child_issues(gh) if _first_line_is(r.get("body"), marker)), None)
+
+    found = find()
+    if found is not None:
+        return found
     known = label_names(gh)
     for name in (CHILD_LABEL, ANALYZE_LABEL):
         ensure_label(gh, name, known)
     text = _outgoing(gh, body, head=marker + "\n")
-    row = gh.api("POST", gh.path("issues"), {"title": _title(gh, title), "body": text,
-                                             "labels": [CHILD_LABEL, ANALYZE_LABEL]})
-    if not isinstance(row, dict):
-        raise GhError("issue create: unexpected answer")
-    return _number(row.get("number"))
+    return _create_issue(gh, {"title": _title(gh, title), "body": text, "labels": [CHILD_LABEL, ANALYZE_LABEL]},
+                         find)["number"]
 
 
 ANALYZE_LABEL = defaults.LABEL_PREFIX + "analyze"

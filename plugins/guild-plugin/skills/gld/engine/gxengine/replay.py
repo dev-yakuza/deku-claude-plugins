@@ -2132,7 +2132,7 @@ def effective(kind, result, brief=None, facts=None):
         required = [c.get("id") for c in result.get("checks") or [] if isinstance(c, dict)]
     try:
         got = results.review_rules(b.get("issue"), required, b.get("rule_checks"), result,
-                                   facts if isinstance(facts, dict) else {})
+                                   facts if isinstance(facts, dict) else {}, b.get("binary_files") or ())   # 1.4.3
     except (KeyError, TypeError, AttributeError):       # not schema-valid: the engine's result-schema
         return f"{codes.FailureCode.OUTPUT_FORMAT.value}:{codes.OutputFormatReason.RESULT_SCHEMA.value}"
     if got is None:

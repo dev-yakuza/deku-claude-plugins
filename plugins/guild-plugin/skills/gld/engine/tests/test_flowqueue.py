@@ -94,6 +94,35 @@ class Skips(unittest.TestCase):
         self.assertEqual((got["queue"], got["skipped"]), ([{"issue": 2, "rank": "ready", "action": "dev"}], []))
 
 
+class Passing(unittest.TestCase):
+    """1.4.3 (word_app flow run 2, 12-11: engine-busy skips ended the flow drained): every skip reason is either 'not
+    now' (passes on its own — the flow waits) or 'not for this flow' (a person's act or another run's — drained)."""
+
+    TABLE = {"excluded-kind": False, "in-sprint": False, "taken": False, "needs-human": False, "attended-run": False,
+             "engine-busy": True, "dep-unmerged": False, "unsupported-epic": False, "retry-after": True}
+
+    def test_every_reason_is_sorted(self):
+        self.assertEqual(set(codes.FLOW_SKIP_PASSES), set(codes.FlowSkip.values()), "a new reason must be sorted")
+        self.assertEqual(codes.FLOW_SKIP_PASSES, self.TABLE)
+
+    def test_passing_of_a_build(self):
+        facts = {"issues": [row(1), row(2, "guild:ready", "type:docs"), row(3, body="Depends on: #9"),
+                            row(4, "guild:ready", "guild:done")], "deps": {3: [9]}, "busy": [77], "now": NOW}
+        got = Q.build(facts)
+        self.assertEqual(got["queue"], [])
+        self.assertEqual([(s["issue"], s["reason"]) for s in Q.passing(got)], [(1, "engine-busy")])
+        facts["busy"] = []
+        got = Q.build(facts)
+        self.assertEqual(([q["issue"] for q in got["queue"]], Q.passing(got)), ([1], []))
+        self.assertEqual(Q.passing(Q.build({"issues": [row(2, "guild:ready", "type:docs"), row(4, "guild:ready",
+                                                                                              "guild:done")]})), [])
+
+    def test_retry_after_keeps_its_until(self):
+        got = Q.build({"issues": [row(1)], "local": {1: local(stop=needs_human("infra-stop", "quota", NOW + 60))},
+                       "now": NOW})
+        self.assertEqual(Q.passing(got), [{"issue": 1, "reason": "retry-after", "until": NOW + 60}])
+
+
 class Order(unittest.TestCase):
     def test_continue_answered_triage_number(self):
         """§1.3: this flow's own item first, then an answered stop, then the triage priorities, then by number."""

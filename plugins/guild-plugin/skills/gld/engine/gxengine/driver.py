@@ -1054,6 +1054,7 @@ def _start(env, checkout):
     if not ok:
         raise Refused(f"PreToolUse gate check failed (S9): {why}", SR.SELF_CHECK_FAILED.value)
     env.gh = env.units.make_gh(env.repo, env.environ, env.plugin_root)
+    _watch_gh_retries(env)
     data = github.read_issue(env.gh, env.issue)
     if data.get("state") != "OPEN":
         raise Refused(f"the Issue is {data.get('state')!r}, not open")
@@ -1446,6 +1447,7 @@ def _reopen(env):
     if env.proc.revision != st["revision"] or env.proc.step_ids != [s["id"] for s in st["steps"]]:
         raise Refused("state.json does not follow the committed procedure.yaml")
     env.gh = env.units.make_gh(env.repo, env.environ, env.plugin_root)
+    _watch_gh_retries(env)
     data = github.read_issue(env.gh, env.issue)
     _closed_guard(env, data)
     if env.stage >= codes.STAGE4:
@@ -1514,6 +1516,20 @@ def _refresh_base(env):
 
 
 # --- stops and publishing ---------------------------------------------------------------------
+
+def _watch_gh_retries(env):
+    """1.4.3: every GitHub hiccup the engine's gh tries again (github.Gh.call / the create functions) is a warning
+    line {kind: gh-retry, call, attempt, error, wait_s} in log.jsonl and a line in engine.log — a stop that is left
+    after the tries says how many in its note and data (github.failure_data)."""
+    def note(rec):
+        msg = (f"GitHub hiccup: gh {rec['call']} — try {rec['attempt']} answered {rec['error'][:120]}; "
+               f"again in {rec['wait_s']}s")
+        env.say(msg)
+        if getattr(env, "state", None) is not None:
+            env.log(codes.LogEvent.WARNING.value, note=msg[:1000], data={"kind": "gh-retry", **rec})
+    if env.gh is not None and hasattr(env.gh, "on_retry"):
+        env.gh.on_retry = note
+
 
 def issue_stop(env, reason, step_id=None, note=None, data=None, detail=None, cap=None):
     """A stop recorded between steps (step statuses untouched). `data` goes to the stop log line;
@@ -1811,7 +1827,8 @@ def _pre_step(env, step_id):
         _publish(env, step_id)
         data = github.read_issue(env.gh, env.issue)
     except (github.GhError, outbound.ScanError) as e:
-        issue_stop(env, SR.INFRA_STOP.value, step_id, note=f"GitHub: {e}"[:500], detail=OP_FAILED)
+        issue_stop(env, SR.INFRA_STOP.value, step_id, note=f"GitHub: {e}"[:500], detail=OP_FAILED,
+                   data=github.failure_data(e))
         return True
     except outbound.SecretDetected as e:
         issue_stop(env, SR.SECRET_DETECTED.value, step_id, note=str(e)[:500])
@@ -1957,6 +1974,8 @@ def _role_step_done(env, step, attempt):
     res = _read_result(env, step.id, attempt) or {}
     _detect_codes(env, step, attempt, res.get("irreversible") or [])
     _record_outside_checks(env, step, attempt, res.get("outside_checks") or [])
+    if step.is_review:
+        _record_binary_unreviewed(env, step, attempt, res)              # 1.4.3
     _apply_requests(env, step, attempt, res.get("requests") or [])
     for d in res.get("discoveries") or []:
         if d.get("blocks_current_ac") is True:
@@ -1986,6 +2005,49 @@ def _record_outside_checks(env, step, attempt, items):
         env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
                 note=f"outside check {e['name']} for AC {', '.join(map(str, acs))}: a person runs it after the PR "
                      f"(D1) — {row['note']}"[:1000])
+
+
+def _binary_files(env, step, checks, head):
+    """1.4.3 (jli #331): the changed files git calls binary (gitops.binary_between over the review range, the files the
+    review diff shows as one "Binary files … differ" line) outside docs/specs/<N>/ — for a review step of stage 3+
+    with a check that covers the diff (instructions.CHECK_CATALOG `covers_diff`), else []. They are not required in
+    `reviewed` (results.review_rules `binary`); those the review leaves out go to the pull request for a person
+    (_record_binary_unreviewed). A git failure gives [] — the rule of before, which asks for every file."""
+    if env.stage < 3 or not step.is_review or not any((instructions.check_meta(c) or {}).get("covers_diff")
+                                                      for c in checks or ()):
+        return []
+    specs = defaults.SPECS_DIR.replace("{issue}", str(env.issue)) + "/"
+    try:
+        found = gitops.binary_between(env.ctx, gitops.merge_base(env.ctx, head), head)
+    except gitops.UnsafePath:
+        raise
+    except gitops.GitError:
+        return []
+    return [p for p in found if not p.startswith(specs)]
+
+
+BINARY_ROW_FIELDS = ("path", "step", "attempt")
+
+
+def _record_binary_unreviewed(env, step, attempt, res):
+    """1.4.3: a review step with `binary_files` in its brief that has just become done — the binary files its
+    `reviewed` does not hold → state.binary_unreviewed (one row per path; this step's rows replaced as a whole, so
+    the latest pass is what stands). The pull request lists each one for a person (prbody.binary_lines), the done-gate
+    leader gets them (leader done_gate.binary_unreviewed)."""
+    brief = store.read_brief_or_none(env.paths, step.id, attempt) or {}
+    binary = [p for p in brief.get("binary_files") or () if isinstance(p, str)]
+    rows = [r for r in env.state.get("binary_unreviewed") or () if isinstance(r, dict) and r.get("step") != step.id]
+    reviewed = set(res.get("reviewed") or ())
+    left = [p for p in binary if p not in reviewed]
+    rows += [{"path": p, "step": step.id, "attempt": attempt} for p in left]
+    if rows:
+        env.state["binary_unreviewed"] = rows
+    else:
+        env.state.pop("binary_unreviewed", None)
+    if left:
+        env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
+                note=(f"binary file(s) no role opened: {', '.join(left)} — the pull request lists them for a person "
+                      "(1.4.3)")[:1000])
 
 
 def _outside_checks(env):
@@ -3459,6 +3521,9 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
               "returned": returned, "reentry": brief_reentry}
     if delta:
         fields["delta"] = delta["brief"]
+    binary = _binary_files(env, step, checks, head)                     # 1.4.3 — none: the brief of before
+    if binary:
+        fields["binary_files"] = binary
     if step.optional_outputs:          # 1.1.8: the instruction says when to write them; the write scope has them
         fields["optional_outputs"] = list(step.optional_outputs)
     if env.stage >= codes.STAGE4 and step.role_class != codes.RoleClass.WORK.value:
@@ -5526,7 +5591,8 @@ def step_once(env, step_id):
         env.log(codes.LogEvent.WARNING.value, step=step_id, attempt=attempt, note=f"unsafe path: {e}"[:1000])
         outcome = statemachine.Outcome("stop", stop=SR.UNSAFE_PATH.value)
     except (github.GhError, outbound.ScanError) as e:
-        env.log(codes.LogEvent.WARNING.value, step=step_id, attempt=attempt, note=f"outside call failed: {e}"[:1000])
+        env.log(codes.LogEvent.WARNING.value, step=step_id, attempt=attempt, note=f"outside call failed: {e}"[:1000],
+                data=github.failure_data(e))
         outcome = statemachine.Outcome("failed", code=F.INFRA.value, detail=codes.InfraReason.OP_FAILED.value)
     except outbound.SecretDetected as e:
         env.log(codes.LogEvent.WARNING.value, step=step_id, attempt=attempt, note=str(e)[:1000])
@@ -5927,7 +5993,8 @@ def _after_plan(env, new_proc, who, reason, note, plan=None, added=()):
     try:
         _assumptions_comment(env, items, defaults.REPLAN_TARGET)
     except (github.GhError, outbound.ScanError) as e:
-        issue_stop(env, SR.INFRA_STOP.value, nxt, note=f"assumptions comment not posted — GitHub: {e}"[:500], detail=OP_FAILED)
+        issue_stop(env, SR.INFRA_STOP.value, nxt, note=f"assumptions comment not posted — GitHub: {e}"[:500], detail=OP_FAILED,
+                   data=github.failure_data(e))
         return
     except outbound.SecretDetected as e:
         issue_stop(env, SR.SECRET_DETECTED.value, nxt, note=str(e)[:500])

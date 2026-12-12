@@ -585,6 +585,26 @@ def numstat_since(ctx, old_sha):
     return out
 
 
+def binary_between(ctx, old_sha, new_sha):
+    """1.4.3: the paths git calls binary in the diff old..new — `--numstat` gives `-` for them (a NUL byte in the
+    first bytes, or `.gitattributes` `binary` / `-diff`); `--no-textconv` as in REVIEW_DIFF_ARGS, so this is exactly
+    what the review diff shows as one "Binary files … differ" line. No rename detection (both sides), sorted."""
+    _need_sha(old_sha, "old_sha")
+    _need_sha(new_sha, "new_sha")
+    raw = _decode(_git_bytes(ctx, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "--no-renames",
+                             "--ignore-submodules=none", old_sha, new_sha))
+    out = set()
+    for rec in raw.split("\0"):
+        if not rec:
+            continue
+        parts = rec.split("\t", 2)
+        if len(parts) != 3 or not parts[2]:
+            raise GitError(f"unexpected numstat record {rec!r}")
+        if parts[0] == "-" and parts[1] == "-":
+            out.add(parts[2])
+    return sorted(out)
+
+
 def commits_between(ctx, old_sha, new_sha):
     """[{sha, subject}] of old..new, oldest first."""
     return [{"sha": sha, "subject": msg.split("\n", 1)[0]} for sha, msg in _messages(ctx, old_sha, new_sha)]

@@ -1528,7 +1528,9 @@ class FlowHalt(_Str):
     BASE_RED = "base-red"                # red for FLOW_WAIT_MAX_S, or not readable
     BACKPRESSURE = "backpressure"        # open engine pull requests at the cap for FLOW_WAIT_MAX_S
     HUMAN_QUEUE = "human-queue"          # unanswered stops at the cap for FLOW_WAIT_MAX_S
-    BUDGET = "budget"                    # spent + the next item's absolute cap > --max-usd (never started over it)
+    IDLE_WAIT = "idle-wait"              # 1.4.3: nothing to start but skips that pass on their own (FLOW_SKIP_PASSES)
+                                         # for FLOW_WAIT_MAX_S — a lock or a time that never passed
+    BUDGET = "budget"                   # spent + the next item's absolute cap > --max-usd (never started over it)
     FAILURE_STREAK = "failure-streak"    # FLOW_FAILURE_STREAK engine-caused stops / failures in a row
     BOUNDARY = "boundary"                # canary / srt / self check (as a sprint)
     OTHER_HOST = "other-host"            # another machine's run marker has not ended (--take-over)
@@ -1553,6 +1555,23 @@ class FlowSkip(_Str):
     DEP_UNMERGED = "dep-unmerged"        # a `Depends on:` Issue not merged yet — no stacking (FL-3)
     UNSUPPORTED_EPIC = "unsupported-epic"
     RETRY_AFTER = "retry-after"          # an epic waiting / a quota stop before its reset
+
+
+FLOW_SKIP_PASSES = {
+    FlowSkip.EXCLUDED_KIND.value: False,     # a person changes the labels (or never)
+    FlowSkip.IN_SPRINT.value: False,         # the sprint's item — its own run takes it
+    FlowSkip.TAKEN.value: False,             # a pull request / a branch / guild:done — a person tidies it up
+    FlowSkip.NEEDS_HUMAN.value: False,       # a person's answer (the human-wait cap is a wait of its own)
+    FlowSkip.ATTENDED_RUN.value: False,      # a person's own `/gld dev`
+    FlowSkip.ENGINE_BUSY.value: True,        # the other engine's run ends — nobody has to act (FL-9)
+    FlowSkip.DEP_UNMERGED.value: False,      # a person merges the dependency (no stacking, FL-3)
+    FlowSkip.UNSUPPORTED_EPIC.value: False,  # a person turns features.epics on
+    FlowSkip.RETRY_AFTER.value: True,        # its `until` passes — the clock alone
+}
+"""1.4.3 (word_app flow run 2, 12-11: #2235 / #2239 engine-busy for an hour → finished:drained while a K6 engine ran):
+does the skip pass on its own — the engine or the clock, nobody acting (True: 'not now', the flow waits as idle, at most
+FLOW_WAIT_MAX_S → halted:idle-wait) — or does it take a person's act or another run's (False: 'not for this flow', an
+empty queue of these alone is drained after --idle-exit; the next `flow run` sees them again). Every FlowSkip value."""
 
 
 class FlowRank(_Str):

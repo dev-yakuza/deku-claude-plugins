@@ -46,7 +46,9 @@ open sprint tracker) · `taken` (an open pull request closes it, `gld/<N>` on th
 `guild:needs-human`) · `attended-run` (a person's own `/gld dev`) · `engine-busy` (another engine of this repository
 runs — one Issue at a time) · `dep-unmerged` (a `Depends on:` / `선행:` Issue is not closed as completed — no
 stacking; one that could not be read counts as not merged) · `unsupported-epic` (`guild:children` with `features.epics`
-off) · `retry-after` (a quota stop before its reset, a waiting epic; `until` says when).
+off) · `retry-after` (a quota stop before its reset, a waiting epic; `until` says when). `engine-busy` and
+`retry-after` pass on their own (the other engine ends, the time comes): the flow waits for them; every other reason
+takes a person's act or another run's, and a queue of those alone is drained (1.4.3).
 
 **One item boundary** (in this order — the flow's state while it waits): a stop asked → `halted:signal` · the engine's
 files changed → `halted:engine-error` · outside the window → `waiting-for-window` · the quota resets within 4 h →
@@ -55,7 +57,8 @@ files changed → `halted:engine-error` · outside the window → `waiting-for-w
 `waiting-for-base` (a day: `halted:base-red`) · open engine pull requests ≥ `--max-open-prs` → `waiting-for-merge` (a
 day: `halted:backpressure`) · stops waiting for a person ≥ `--max-human-waits` → `waiting-for-human` (a day:
 `halted:human-queue`) · spent + $36.88 > `--max-usd` → `halted:budget` · `--max-issues` items → `finished:max-issues`
-· the queue is empty → `idle` (`--idle-exit`: `finished:drained`) · else the head of the queue starts (`running`).
+· the queue is empty → `idle` (`--idle-exit`: `finished:drained`); empty but an Issue is skipped `engine-busy` /
+`retry-after` → `idle` without draining (a day: `halted:idle-wait`) · else the head of the queue starts (`running`).
 
 **After an item**: `done` / `closed` reset the failure count; an engine-caused stop (`codes.stop_cause` engine) or a
 `failed` item adds one — two in a row: `halted:failure-streak`; a stop the Issue demands (a person's question) and a

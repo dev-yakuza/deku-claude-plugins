@@ -87,6 +87,7 @@
         "base-red",
         "backpressure",
         "human-queue",
+        "idle-wait",
         "budget",
         "failure-streak",
         "boundary",

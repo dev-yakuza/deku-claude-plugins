@@ -34,7 +34,7 @@ Severity is not a mood and not about how hard the fix is; it is the consequence 
 Every finding is anchored to a file and a line of the new code (`line: null` only when it is about the whole file or about something missing). Start the finding text with its axis in brackets — `[spec]` when it misses or contradicts the acceptance criteria or the design intent, `[standards]` for everything else (a violated standard, a gate rule, plain quality) — then one line of plain language: what is wrong, and the concrete consequence. Spell out any acronym or pattern name the first time you use it.
 
 ## How you finish
-- `reviewed`: every file the diff changes (except `docs/specs/<issue>/`), each one read in full in its current state — the engine compares your list with the real changed files.
+- `reviewed`: every file the diff changes (except `docs/specs/<issue>/` and the binary files the instruction lists — one of those only if you opened it), each one read in full in its current state — the engine compares your list with the real changed files.
 - `checks`: one entry per check id the instruction lists. `diff-review` is `pass` when you found no blocker, `fail` otherwise. A check the engine added by rule (for example `test-change-review`: every change to a test, snapshot, baseline image or verification config keeps or strengthens what it verifies) is judged by its own wording and is never `n/a`. {{allowance:review.auditor-allowances}}
 - `verdict`: `block` if any blocker or any `fail` check, otherwise `pass`. A major or minor finding alone does not block; the engine puts the major ones in front of the human who reviews the pull request.
 - You write no files.

@@ -401,6 +401,63 @@ class Halts(Case):
         self.assertEqual(self.started(), [101])
         self.assertEqual(self.log("queue")[0]["data"]["skipped"], {"101": "engine-busy"})
 
+    def busy_until(self, seconds):
+        def facts(gh, home, repo, *, own, answered, now):
+            got, extra = Case.facts(self, gh, home, repo, own=own, answered=answered, now=now)
+            if seconds is not None and self.t - NOON > seconds:
+                got["busy"] = []
+            return got, extra
+        return facts
+
+    def test_engine_busy_is_not_drained(self):
+        """1.4.3 (word_app flow run 2, 12-11): engine-busy is 'not now' — an empty queue of it alone idles past
+        --idle-exit and the Issue is taken when the other engine ends; drained only after that."""
+        self.busy, self.issues = [55], [ready(101)]
+        at = []
+        self.on_spawn = lambda issue, tail: at.append(self.t - NOON)
+        self.run_flow(units=self.units(facts=self.busy_until(3 * 3600)), idle_exit_s=1200.0)
+        self.ended("finished", "drained")
+        self.assertEqual(self.started(), [101], "taken after three hours of engine-busy (idle-exit 20 min)")
+        self.assertGreater(at[0], 3 * 3600)
+        waits = self.log("wait")
+        self.assertEqual(waits[0]["data"]["for"], "idle", "shown as idle")
+        self.assertIn("#101 engine-busy", waits[0]["note"])
+        self.assertGreaterEqual(self.s["waits"]["idle"], 3 * 3600 + 1200)
+
+    def test_engine_busy_for_a_day_halts(self):
+        """FL-4: the wait for a skip that passes on its own is a wait like the others — a day, then halted:idle-wait."""
+        self.busy, self.issues = [55], [ready(101)]
+        self.run_flow(units=self.units(facts=self.busy_until(None)), idle_exit_s=1200.0)
+        self.ended("halted", "idle-wait")
+        self.assertEqual(self.started(), [])
+        self.assertGreaterEqual(self.t - NOON, defaults.FLOW_WAIT_MAX_S)
+        self.assertLess(self.t - NOON, defaults.FLOW_WAIT_MAX_S + 2 * defaults.FLOW_RECHECK_S)
+
+    def test_only_standing_skips_drain(self):
+        """'Not for this flow' (a kind, a person's act) alone → drained after --idle-exit, as before."""
+        self.issues = [ready(101, "type:docs"), ready(102, "guild:needs-human"), ready(103, body="Depends on: #9")]
+
+        def facts(gh, home, repo, *, own, answered, now):
+            got, extra = Case.facts(self, gh, home, repo, own=own, answered=answered, now=now)
+            got["deps"] = {103: [9]}
+            return got, extra
+        self.run_flow(units=self.units(facts=facts), idle_exit_s=1200.0)
+        self.ended("finished", "drained")
+        self.assertEqual(self.started(), [])
+        self.assertLess(self.t - NOON, 1200 + 2 * defaults.FLOW_RECHECK_S)
+        self.assertEqual(self.log("queue")[0]["data"]["skipped"],
+                         {"101": "excluded-kind", "102": "needs-human", "103": "dep-unmerged"})
+
+    def test_the_drained_clock_starts_after_the_busy_wait(self):
+        """Busy for two hours, then the Issue is taken elsewhere (standing): --idle-exit counts from then, not from
+        the first empty queue."""
+        self.busy = [55]
+        self.issues = lambda case: [ready(101, *(("guild:done",) if case.t - NOON > 7200 else ()))]
+        self.run_flow(units=self.units(facts=self.busy_until(None)), idle_exit_s=1200.0)
+        self.ended("finished", "drained")
+        self.assertEqual(self.started(), [])
+        self.assertGreaterEqual(self.t - NOON, 7200 + 1200)
+
 
 class Answers(Case):
     """F1-5 (§4.2): a person's answer goes to the flow's inbox; the supervisor runs it before every other new item."""

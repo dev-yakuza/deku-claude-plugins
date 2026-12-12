@@ -120,10 +120,15 @@ class HumanState(TR.Base):
         self.assertIsNotNone(runner.plan_evidence_notice("reproduce with pytest", f))
 
     def test_off_or_without_collects_as_before(self):
+        # 1.4.3: `browser` names the registered outside checks (runner.browser_facts) — the evidence facts of before
+        # are the other keys
+        drop = lambda f: {k: v for k, v in f.items() if k != "browser"}
         before = self.facts(JLI, False)
-        self.assertEqual(self.facts(dict(JLI, outside_checks=[self.CHECK]), False), before)
+        self.assertEqual(drop(self.facts(dict(JLI, outside_checks=[self.CHECK]), False)), drop(before))
         no_collects = {k: v for k, v in self.CHECK.items() if k != "collects"}
-        self.assertEqual(self.facts(dict(JLI, outside_checks=[no_collects]), True), before)
+        got = self.facts(dict(JLI, outside_checks=[no_collects]), True)
+        self.assertEqual(drop(got), drop(before))
+        self.assertEqual(got["browser"]["outside_checks"], [{"name": "e2e", "what": "browser e2e"}])
         self.assertEqual(before["e2e"]["state"], "not-checked-locally")
 
 

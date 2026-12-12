@@ -290,7 +290,13 @@ class PlanFact(Base):
         self.assertIn("is a person's run, twice per Issue (red before the fix, green after it)", on["line"])
         off = driver._evidence_of(self.env(config(switch=False)))
         self.assertEqual(off["e2e"]["state"], "not-checked-locally")
-        self.assertEqual(off, driver._evidence_of(self.env(config(switch=None, check=None))))
+        # 1.4.3: `browser` names the registered outside checks with the switch on or off (runner.browser_facts) —
+        # the evidence facts of before are the other keys
+        none = driver._evidence_of(self.env(config(switch=None, check=None)))
+        drop = lambda f: {k: v for k, v in f.items() if k != "browser"}
+        self.assertEqual(drop(off), drop(none))
+        self.assertEqual(none["browser"]["outside_checks"], [])
+        self.assertEqual([c["name"] for c in off["browser"]["outside_checks"]], ["e2e"])
 
 
 class Disclosure(Attach):

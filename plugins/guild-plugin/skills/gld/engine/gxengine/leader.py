@@ -2135,6 +2135,9 @@ def _done_gate_section(r, head, analysis, prior, opened=()):
                    for o in r.state.get("outside_checks") or () if isinstance(o, dict) and o.get("acs")]
         if outside:                                  # 1.0.4 (D1)
             extra["outside_checks"] = outside
+        binary = binary_unreviewed(r.state)
+        if binary:                                   # 1.4.3 (jli #331)
+            extra["binary_unreviewed"] = binary
     if r.stage >= codes.STAGE4:
         extra.update({"mutations": _mutations(r), "commits": [
             {"sha": sha, "message": _clip(msg)} for sha, msg in _fact("commit_messages", gitops.commit_messages,
@@ -2245,6 +2248,9 @@ def _stopped_section(r):
         moves = _test_moves(r)
         if moves:
             out["test_moves"] = moves
+        deleted = _base_deletions(r)
+        if deleted:
+            out["base_deletions"] = deleted         # 1.4.3 (word_app #2149): no allowance covers these
         acs = _stopped_acs(r)
         if acs is not None:
             out["acs"] = acs                    # 1.1.6 (F9 / A6): what an issue-requires allowance may cite
@@ -2323,6 +2329,37 @@ def _test_moves(r):
         row["allowed"] = allowance.ruling(allowance.Change(row["path"], "modified"),
                                           allowance.judge_of(failed=row["detail"]), ctx).verdict == allowance.ALLOW
     return out
+
+
+def _base_deletions(r):
+    """1.4.3 (word_app #2149: AC #7 removed four golden PNGs, the leader recommended a person's `--allow-test-change`
+    for them, and resume refused it — the files were gone): `stopped.base_deletions` — the base files under a
+    `verification` rule the branch deleted (merge-base..HEAD, committed), [{path, disclosed}] by path. No allowance
+    covers one (an allowance is a change of content: testchange refuses it for a deleted file, verification-frozen
+    fails the deletion); `disclosed` = a ③ rule switch in effect records the deletion instead (policy.allowance.switched,
+    judge `frozen`, the categories as runner._switched reads them). A git error leaves the fact out ([])."""
+    cfg = _config(r)
+    try:
+        head = gitops.head(r.ctx)
+        rows = gitops.changed_files(r.ctx, head)
+    except (gitops.GitError, ValueError):
+        return []
+    switches = tuple(s for s in _rule_switches(r) if s in allowance.RULE_SWITCHES)
+    test = codes.VerificationCategory.TEST.value
+    out = {}
+    for c in rows:
+        path = c.get("path")
+        if c.get("where") != "committed" or c.get("change") != "deleted" or not isinstance(path, str):
+            continue
+        cats = [x.get("category") for x in cfg.matches(codes.PathRuleKind.VERIFICATION.value, path)]
+        if not cats:
+            continue
+        category = test if all(x == test for x in cats) else next((x for x in cats if x and x != test), None)
+        kind = allowance.switched("frozen", allowance.Change(path, "deleted"),
+                                  {"switches": switches, "category": category, "categories": tuple(cats),
+                                   "fenced": allowance.fenced(path, cfg.secret_paths())}) if switches else None
+        out[path] = {"path": path, "disclosed": kind is not None}
+    return [out[p] for p in sorted(out)]
 
 
 def _budget_section(r):
@@ -2458,6 +2495,13 @@ def _answer_ids(r, inp):
                 "close_reasons": codes.CloseReason.values() if A.CLOSE_AS_DECIDED.value in al["answers"] else [],
                 **bases}
     return _ids_from_input(sit, inp)
+
+
+def binary_unreviewed(state):
+    """1.4.3 (jli #331): the changed binary files no review opened (state.binary_unreviewed), paths sorted unique —
+    the done gate's `binary_unreviewed`; [] when none."""
+    return sorted({_clip(x["path"]) for x in (state or {}).get("binary_unreviewed") or ()
+                   if isinstance(x, dict) and isinstance(x.get("path"), str) and x["path"]})
 
 
 def manual_refs(r):
@@ -2838,6 +2882,8 @@ def _instruction(r, allowed, in_dir, in_files, docs, n, retry, errors):
     if r.situation in (SR.PLAN_GATE.value, SR.DONE_GATE.value) and r.stage >= 3 \
             and getattr(r, "health", None) is not None:                                                  # 1.4.0 H1
         base = base.rstrip() + "\n\n" + health_section(r.situation)
+    if r.situation == SR.DONE_GATE.value and r.stage >= 3 and binary_unreviewed(r.state):            # 1.4.3
+        base = base.rstrip() + "\n\n" + instructions.binary_done_gate_section()
     where = (f"check step `{r.step}` attempt {n}" if r.kind == _CHECK
              else f"leader call {n} (situation attached to step `{r.step}`)")
     ans = ["## Your answer", "", f"This session: {where}.", "",

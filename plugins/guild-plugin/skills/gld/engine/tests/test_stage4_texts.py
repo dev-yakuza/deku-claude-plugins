@@ -74,7 +74,8 @@ class Texts(unittest.TestCase):
             text = instructions.leader_task_text(sit, 4)
             self.assertIn("a plan gate before any developer step ran offers `issue-requires` only", text)
             self.assertIn("golden, a test or CI configuration or a runner file", text)
-            self.assertIn("No allowance covers deleting a whole base test file", text)
+            self.assertIn("No allowance covers deleting a whole base file — a test, a golden or any other "
+                          "verification file", text)          # 1.4.3 (word_app #2149): not the test file alone
         self.assertIn("At the done gate use it only with `rerun`", instructions.leader_task_text("done-gate", 4))
         an = instructions.task_text("analyze", 4)
         self.assertIn("**Configuration and CI are `feature`** (1.1.6)", an)

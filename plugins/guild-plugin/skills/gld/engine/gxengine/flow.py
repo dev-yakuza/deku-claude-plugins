@@ -6,8 +6,10 @@ MemberRunner, the heartbeat, signals, window, base check) without a member table
 in this order (§2.1), at a stop asked (signal), a changed engine (R8), the window, the quota, the base (checked again
 when the default branch's sha moved — red waits), the open engine pull requests (>= max → waits), the stopped items
 waiting for a person (>= max → waits), the budget (spent + the next item's absolute cap > max → halts, so it never
-spends over it), max-issues, the queue (empty → idle, then finished:drained) — and starts the head of the queue
-(`dev --foreground --mode unattended`, or the continue / answer command). A wait longer than FLOW_WAIT_MAX_S halts.
+spends over it), max-issues, the queue (empty → idle, then finished:drained; 1.4.3: empty with a skip that passes on
+its own — engine-busy, retry-after — idles without draining, FLOW_WAIT_MAX_S → halted:idle-wait) — and starts the head
+of the queue (`dev --foreground --mode unattended`, or the continue / answer command). A wait longer than
+FLOW_WAIT_MAX_S halts.
 After an item (§2.2): done / closed reset the failure streak, an engine-caused stop or a failure adds one (two in a row
 halt), a stop the Issue demands and a refusal or block add none. It holds the repository's supervisor lock (a sprint's
 too: never both), writes flow/flow.json, flow/log.jsonl and the flow tracker's run marker (codes and numbers).
@@ -403,7 +405,11 @@ O, B, ST, HL, FN, EV = (codes.MemberOutcome, codes.MemberBlock, codes.FlowState,
                         codes.FlowEvent)
 WAIT_STATES = {"window": ST.WAITING_FOR_WINDOW, "quota": ST.WAITING_FOR_QUOTA, "base": ST.WAITING_FOR_BASE,
                "merge": ST.WAITING_FOR_MERGE, "human": ST.WAITING_FOR_HUMAN, "idle": ST.IDLE}
-WAIT_HALTS = {"base": HL.BASE_RED, "merge": HL.BACKPRESSURE, "human": HL.HUMAN_QUEUE}
+WAIT_HALTS = {"base": HL.BASE_RED, "merge": HL.BACKPRESSURE, "human": HL.HUMAN_QUEUE, "skip": HL.IDLE_WAIT}
+WAIT_AS = {"skip": "idle"}
+"""1.4.3: a wait with a clock of its own that is shown and counted as another — `skip` (an empty queue with skips that
+pass on their own, flowqueue.passing) is the state idle and waits.idle, but its own FLOW_WAIT_MAX_S, and the drained
+clock (`idle`) starts again after it."""
 UNIT_NAMES = ("spawn_member", "base_check", "tracker", "git", "self_check", "facts", "evolve_open", "health", "now",
               "sleep")
 MARKER_ITEM_KEYS = ("issue", "outcome", "block", "stop_reason", "pr", "draft")
@@ -779,6 +785,7 @@ class _Run(memberrun.Supervisor):
         self.rows = {}
         self.since = {}                  # wait kind → when this wait began (epoch)
         self.passed = set()              # refused / blocked items of this run — not picked again in it
+        self.passing = []                # the last queue's skips that pass on their own (flowqueue.passing)
         self.started_items = 0
         self.epics = set()               # the items run as epics (judged from epic.json)
         self.epics_on, self.epic_numbers = False, set()
@@ -854,24 +861,25 @@ class _Run(memberrun.Supervisor):
     # -- the boundary (§2.1) --
     def hold(self, kind, note, until=None):
         """Wait for `kind` (one recheck) — its state, a wait line the first time, the time counted; past
-        FLOW_WAIT_MAX_S (base / merge / human) → Halt."""
+        FLOW_WAIT_MAX_S (base / merge / human / skip) → Halt."""
         now = self.u.now()
+        shown = WAIT_AS.get(kind, kind)
         for other in [k for k in self.since if k != kind]:
             del self.since[other]
         first = kind not in self.since
         if first:
             self.since[kind] = now
             self.say(f"{note} — waiting")
-            self.log(EV.WAIT, data={"for": kind, "until": None if until is None else store.now_ts(until)}, note=note)
+            self.log(EV.WAIT, data={"for": shown, "until": None if until is None else store.now_ts(until)}, note=note)
             self.s["waiting_since"] = store.now_ts(now)
-            self.set_state(WAIT_STATES[kind])
+            self.set_state(WAIT_STATES[shown])
         halt = WAIT_HALTS.get(kind)
         if halt is not None and now - self.since[kind] >= defaults.FLOW_WAIT_MAX_S:
             raise Halt(halt, f"{note} for {int((now - self.since[kind]) // 3600)} h")
         end = now + defaults.FLOW_RECHECK_S if until is None else min(until, now + defaults.FLOW_RECHECK_S)
         while self.u.now() < end:
             self.sleep()
-        self.s["waits"][kind] = round(self.s["waits"][kind] + (self.u.now() - now), 3)
+        self.s["waits"][shown] = round(self.s["waits"][shown] + (self.u.now() - now), 3)
         self.save()
 
     def unhold(self):
@@ -945,6 +953,7 @@ class _Run(memberrun.Supervisor):
         self.log(EV.QUEUE, data={"items": [q["issue"] for q in got["queue"]][:defaults.FLOW_QUEUE_SHOWN],
                                  "skipped": {s["issue"]: s["reason"] for s in got["skipped"]},
                                  "counts": flowqueue.counts(got), "reads": extra.get("reads")})
+        self.passing = flowqueue.passing(got)
         self.epics_on = bool(facts.get("epics_on"))
         self.epic_numbers = {x["number"] for x in facts["issues"] if flowqueue.EPIC_LABEL in flowqueue._labels(x)}
         return next((q for q in got["queue"] if q["issue"] not in self.passed or q["action"] == "answer"), None)
@@ -991,6 +1000,11 @@ class _Run(memberrun.Supervisor):
         if lim["max_issues"] is not None and self.started_items >= lim["max_issues"]:
             raise _Finish(FN.MAX_ISSUES)
         q = self.next_item()
+        if q is None and self.passing:               # 1.4.3: 'not now' (engine-busy, retry-after) is no drained
+            untils = [s["until"] for s in self.passing if s["until"] is not None]
+            self.hold("skip", "nothing to start now — " + ", ".join(f"#{s['issue']} {s['reason']}" for s in self.passing),
+                      until=min(untils) if untils else None)
+            return None
         if q is None:
             since = self.since.get("idle")
             if since is not None and self.u.now() - since >= lim["idle_exit_s"]:
