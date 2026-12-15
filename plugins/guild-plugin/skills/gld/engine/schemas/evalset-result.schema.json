@@ -40,6 +40,9 @@
     "cost_usd": {"type": ["number", "null"]},
     "turns": {"type": ["integer", "null"]},
     "duration_s": {"type": ["number", "null"]},
+    "resumed": {"description": "1.5.0 oe6 (optional): the case was cut and went on where it was this many times (evalset run --resume); duration_s adds up the segments", "type": "integer", "minimum": 1},
+    "cost_usd_partial": {"description": "1.5.0 oe5 (optional): a case cut short (interrupted, stopped, the usage limit) — the sum of its recorded sessions' costs (facts, else the stream's last result); cost_usd is the larger of it and the engine's totals", "type": "number", "minimum": 0},
+    "done_gate_reruns": {"description": "1.5.0 oe1 (optional): how many accepted done-gate answers were `rerun` (the work sent back)", "type": "integer", "minimum": 0},
     "hidden": {
       "description": "1.3.0 V1 (optional — only for a case with `hidden`): the hidden tests written over the run's branch after the engine ended and run (v130/v1-eval-evolve-design.md §2.1). solved = the behavior files' command exited 0 (null: no behavior file, or not run); api = the api files' run, reported only; overlaid_branch_file = paths the run's branch had changed too (written over)",
       "type": "object",
@@ -90,6 +93,12 @@
       "properties": {"name": {"enum": ["persona-lean", "persona-lean-off"]},
                      "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"}}
     },
+    "seed_knowledge": {
+      "description": "1.5.0 sw3 (optional): the run had `--seed-knowledge` — the case's engine home got its clone's ⑥ facts at the base; from = `--seed-knowledge-from DIR` (null: the base's own facts) and the sha256 of its files",
+      "type": "object", "additionalProperties": false, "required": ["from", "sha256"],
+      "properties": {"from": {"type": ["string", "null"]}, "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+                     "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"}}
+    },
     "fit": {
       "description": "1.3.0 V1 (optional — a case with `hidden`: the merged PR is the reference): codebase-fit, reported and compared with a control, never a score — the complexity numbers of the run's change and of the merged PR's, the paths the run changed that the PR did not (scope), new files, base test files the run deleted, the comment facts (C1)",
       "type": "object",
@@ -99,6 +108,7 @@
         "merged": {"$ref": "#/$defs/numbers"},
         "added_ratio": {"type": ["number", "null"]},
         "outside": {"type": "array", "items": {"type": "string"}},
+        "outside_pr": {"description": "1.5.0 oe1 (a case without hidden): the changed paths outside the case's must_change — tests and docs/specs/ left out", "type": "array", "items": {"type": "string"}},
         "new_files": {"type": "integer", "minimum": 0},
         "tests_removed": {"type": "array", "items": {"type": "string"}},
         "comments": {"oneOf": [{"type": "null"},

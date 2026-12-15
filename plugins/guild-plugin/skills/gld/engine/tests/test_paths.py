@@ -152,6 +152,7 @@ class FlowLayout(unittest.TestCase):
         self.assertNotEqual(f.lock, sp.lock)
         self.assertEqual((f.answer_file(12), f.segment_file(3)),
                          ("/h/records/acme/app/flow/inbox/12.json", "/h/records/acme/app/flow/segments/3.json"))
+        self.assertEqual(f.tune, "/h/records/acme/app/flow/tune.jsonl")
         self.assertIsNone(P.FlowPaths("/h", "acme/app").tracker)
         for bad in (0, "x", -1):
             with self.subTest(bad=bad), self.assertRaises(ValueError):

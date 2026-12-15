@@ -11,9 +11,10 @@ import unittest
 
 from unittest import mock
 
-from gxengine import cli, flow, github, lifecycle, paths as pathsmod, store
+from gxengine import cli, flow, github, lifecycle, paths as pathsmod, store, tune
 from tests import c_world as W
 from tests import test_sprint as TS
+from tests import test_tune as T
 from tests.helpers import fakes
 from tests.test_flowqueue import FakeGh
 
@@ -100,6 +101,90 @@ class Run(unittest.TestCase):
         rc, out = self.main(["flow", "stop", "--repo", "acme/app"], None)
         self.assertEqual(rc, 4)
 
+
+
+class Tune(unittest.TestCase):
+    """1.5.0 item 1: `flow tune` — list, a person's word into the local ledger, the --dry-run replay."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = os.path.realpath(self._tmp.name)
+        self.fp = pathsmod.FlowPaths(self.home, "acme/app", 800)
+        self.gh = []
+
+    def flow(self):
+        with open(fakes.fixture("contracts", "flow-state.example.json"), encoding="utf-8") as f:
+            flow.save(self.fp, json.load(f))
+
+    def adjusted(self):
+        self.flow()
+        with open(fakes.fixture("contracts", "flow-tune-line.example.json"), encoding="utf-8") as f:
+            tune.append(self.fp, [json.load(f)])
+
+    def main(self, *argv):
+        out = io.StringIO()
+
+        class U:
+            def make_gh(_, repo, environ, plugin_root):
+                self.gh.append(repo)
+                return FakeGh({})
+        rc = cli.main(["flow", "tune", *argv, "--repo", "acme/app"], environ={"GLD_ENGINE_HOME": self.home,
+                                                                              "HOME": self.home}, out=out, units=U(), stage=4)
+        return rc, out.getvalue()
+
+    def test_list(self):
+        self.assertEqual(self.main(), (4, "refused: the flow was not run on this machine\n"))
+        self.flow()
+        self.assertEqual(self.main(), (0, "flow tune acme/app: max_open_prs 3 · max_human_waits 3 · every 5 (segment 1 is "
+                                          "open)\n- no checkpoint changed a cap here\n"))
+        self.assertFalse(os.path.exists(self.fp.tune), "looking writes nothing")
+        self.adjusted()
+        self.assertIn("- t:4:max_open_prs: max_open_prs 3→4 applied (2026-12-12T03:10:00Z)\n", self.main("list")[1])
+        obj = json.loads(self.main("--json")[1])
+        self.assertEqual((obj["tune"]["active"][0]["id"], obj["tune"]["frozen"], len(obj["adjustments"])),
+                         ("t:4:max_open_prs", [], 1))
+        self.assertEqual(self.gh, [], "no GitHub")
+
+    def test_a_persons_word(self):
+        self.adjusted()
+        rc, out = self.main("revert", "--id", "t:4:max_open_prs")
+        self.assertEqual((rc, out), (0, "- max_open_prs 4→3 taken back by the human\nthe next `flow run` takes it\n"))
+        self.assertEqual(self.main("revert"), (4, "refused: no adjustment is in force\n"))
+        self.assertEqual(self.main("freeze", "--knob", "every"), (0, "- every frozen by the human\n"))
+        self.assertIn("- frozen: every\n", self.main()[1])
+        self.assertEqual(self.main("unfreeze", "--knob", "every")[0], 0)
+        self.assertEqual(self.main("reset"), (0, "nothing to do: every cap is at its default\n"))
+        self.assertEqual([r["kind"] for r in tune.read(self.fp)], ["applied", "reverted", "frozen", "unfrozen"])
+        self.assertEqual(flow.load(self.fp)["limits"]["max_open_prs"], 3, "flow.json is the supervisor's")
+
+    def test_usage(self):
+        self.adjusted()
+        for argv in (["freeze"], ["reset", "--knob", "every"], ["--id", "t:4:max_open_prs"], ["revert", "--dry-run"],
+                     ["freeze", "--knob", "max_usd"], ["undo"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.main(*argv)[0], 2)
+        self.assertEqual(len(tune.read(self.fp)), 1)
+
+    def test_the_dry_run_replays_and_writes_nothing(self):
+        """Two closed segments, the ledger and the switch untouched: the second would have moved a cap."""
+        self.flow()
+        os.makedirs(self.fp.segments)
+        for k in (1, 2):
+            s = dict(T.seg(k, merge=5, review=9, run=1), closed_at=f"2026-12-12T0{k}:00:00Z")
+            with open(self.fp.segment_file(k), "w", encoding="utf-8") as f:
+                json.dump(s, f)
+        before = sorted(os.listdir(self.fp.dir))
+        obj = json.loads(self.main("--dry-run", "--json")[1])
+        self.assertEqual([[r["id"] for r in s["lines"]] for s in obj["segments"]], [[], ["t:2:max_open_prs"]])
+        self.assertEqual(obj["segments"][1]["measures"]["merge_wait_share"], 0.5)
+        rc, out = self.main("--dry-run")
+        self.assertIn("- segment 2 (max_open_prs 3 · max_human_waits 3 · every 5): max_open_prs 3→4 (", out)
+        self.assertEqual(sorted(os.listdir(self.fp.dir)), before)
+        with open(self.fp.segment_file(1), "w", encoding="utf-8") as f:        # a file of before 1.5.0
+            json.dump({k: v for k, v in dict(T.seg(1), closed_at="2026-12-12T01:00:00Z").items() if k != "facts"}, f)
+        first = json.loads(self.main("--dry-run", "--json")[1])["segments"][0]
+        self.assertEqual((first["facts_from"], first["unread"]), ("now", 2), "both items' PRs: GitHub did not answer")
 
 
 class Answer(unittest.TestCase):

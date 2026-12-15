@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "about": "1.5.0 item 1 (design/guild/24-redesign/v150/1-retro-tune-design.md §1, decision RT-2): the closed list of the flow caps a checkpoint may change by itself (features.retro-tune), in the order they are looked at — one knob, one step a checkpoint. `maintenance_share` (1.5.0 rt7, after item 2): the dependency maintenance Issues among the last FLOW_MAINT_SHARE_LAST new starts (flowqueue.share) — a whole number, as the share is counted; a cap only of a run with features.maintenance on (flow.json limits has it then), left alone otherwise. `default` names the gxengine/defaults.py constant; `min` / `max` are never passed; `predict` is what the change is measured by one segment later (`metric` = a measure of tune.measures, `better` = the way it should go). Not here, on purpose: money (--max-usd, the Issue budgets), the safety limits (the failure streak, the day a wait may last, --idle-exit), what is Ready and its order (codes.FlowRank) — a person's or the coordinator's.",
+ "knobs": [
+  {"name": "max_open_prs", "default": "FLOW_MAX_OPEN_PRS", "min": 1, "max": 5, "step": 1,
+   "predict": {"up": {"metric": "merge_wait_share", "better": "lower"}, "down": {"metric": "review_wait_h", "better": "lower"}}},
+  {"name": "max_human_waits", "default": "FLOW_MAX_HUMAN_WAITS", "min": 1, "max": 5, "step": 1,
+   "predict": {"up": {"metric": "human_wait_share", "better": "lower"}, "down": {"metric": "answer_wait_h", "better": "lower"}}},
+  {"name": "every", "default": "FLOW_EVERY", "min": 3, "max": 10, "step": 1,
+   "predict": {"up": {"metric": "signals_over_threshold", "better": "higher"}, "down": {"metric": "signals_over_threshold", "better": "lower"}}},
+  {"name": "maintenance_share", "default": "FLOW_MAINT_SHARE_MAX", "min": 0, "max": 3, "step": 1,
+   "predict": {"up": {"metric": "share_full", "better": "lower"}, "down": {"metric": "share_full", "better": "lower"}}}
+ ]
+}

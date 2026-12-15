@@ -1,0 +1,321 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/flow-tune-line",
+  "title": "One line of the flow's tune.jsonl (1.5.0 item 1, v150/1-retro-tune-design.md §3)",
+  "description": "Append only, engine-local, records/<owner>/<repo>/flow/tune.jsonl: the caps a checkpoint changed by itself (features.retro-tune), how the next checkpoint judged them, what was taken back. A cap's value is its last applied / reverted / pinned line. `segment` = the checkpoint that wrote it (a person's line: the open segment). Codes and numbers only.",
+  "$defs": {
+    "ts": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "knob": {
+      "enum": [
+        "max_open_prs",
+        "max_human_waits",
+        "every",
+        "maintenance_share"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^t:[1-9][0-9]*:[a-z_]+$"
+    },
+    "by": {
+      "enum": [
+        "engine",
+        "human"
+      ]
+    }
+  },
+  "anyOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "at",
+        "kind",
+        "segment",
+        "knob",
+        "id",
+        "from",
+        "to",
+        "rule",
+        "predict"
+      ],
+      "properties": {
+        "format": {
+          "const": 1
+        },
+        "at": {
+          "$ref": "#/$defs/ts"
+        },
+        "kind": {
+          "enum": [
+            "applied",
+            "suggested"
+          ]
+        },
+        "segment": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "knob": {
+          "$ref": "#/$defs/knob"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "from": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rule": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "description": "The measures of the rule that held, with their values."
+        },
+        "predict": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "metric",
+            "better",
+            "before"
+          ],
+          "properties": {
+            "metric": {
+              "type": "string",
+              "minLength": 1
+            },
+            "better": {
+              "enum": [
+                "lower",
+                "higher"
+              ]
+            },
+            "before": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "at",
+        "kind",
+        "segment",
+        "knob",
+        "id",
+        "verdict",
+        "metric",
+        "before",
+        "after",
+        "why"
+      ],
+      "properties": {
+        "format": {
+          "const": 1
+        },
+        "at": {
+          "$ref": "#/$defs/ts"
+        },
+        "kind": {
+          "enum": [
+            "evaluated"
+          ]
+        },
+        "segment": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "knob": {
+          "$ref": "#/$defs/knob"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "verdict": {
+          "enum": [
+            "kept",
+            "worse",
+            "inconclusive"
+          ]
+        },
+        "metric": {
+          "type": "string",
+          "minLength": 1
+        },
+        "before": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "after": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "why": {
+          "type": "string",
+          "pattern": "^(metric|not-measured|halt:[a-z-]+)$"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "at",
+        "kind",
+        "segment",
+        "knob",
+        "id",
+        "from",
+        "to",
+        "by"
+      ],
+      "properties": {
+        "format": {
+          "const": 1
+        },
+        "at": {
+          "$ref": "#/$defs/ts"
+        },
+        "kind": {
+          "enum": [
+            "reverted"
+          ]
+        },
+        "segment": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "knob": {
+          "$ref": "#/$defs/knob"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/id"
+            }
+          ]
+        },
+        "from": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by": {
+          "$ref": "#/$defs/by"
+        },
+        "reset": {
+          "const": true,
+          "description": "flow tune reset: back to the default, not counted toward freezing."
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "at",
+        "kind",
+        "segment",
+        "knob",
+        "to",
+        "by"
+      ],
+      "properties": {
+        "format": {
+          "const": 1
+        },
+        "at": {
+          "$ref": "#/$defs/ts"
+        },
+        "kind": {
+          "enum": [
+            "pinned"
+          ]
+        },
+        "segment": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "knob": {
+          "$ref": "#/$defs/knob"
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by": {
+          "$ref": "#/$defs/by"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "at",
+        "kind",
+        "segment",
+        "knob",
+        "by"
+      ],
+      "properties": {
+        "format": {
+          "const": 1
+        },
+        "at": {
+          "$ref": "#/$defs/ts"
+        },
+        "kind": {
+          "enum": [
+            "frozen",
+            "unfrozen"
+          ]
+        },
+        "segment": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "knob": {
+          "$ref": "#/$defs/knob"
+        },
+        "by": {
+          "$ref": "#/$defs/by"
+        }
+      }
+    }
+  ]
+}

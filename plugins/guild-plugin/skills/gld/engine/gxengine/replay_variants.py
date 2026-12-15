@@ -191,6 +191,15 @@ own input with today's comments row added) and the disclosure section's comments
 (REBUILT); control `rebuilt`. Not applicable (VariantError): no ok comments row (nothing to show), another session, a
 role session without the check.
 
+1.5.0 sw1 (v150/4-switch-defaults-ab-design.md §3): the 1.4.1 switches. `review-lean` — a recorded judge / review role
+session of stage 3+ with the audit task's {{review-lean:audit}} paragraph on (policy.lean; only the audit's task has
+it — every other session is not applicable), on the rebuilt instruction; control `rebuilt`. `knowledge-triggers` — a
+recorded role session sent back (in/failure-summary.md) as `knowledge` gives it, its failure summary ending with the
+triggers section the engine adds (replay.triggers_of → TRIGGERS_FILE: knowsearch.triggers over the store as of the
+session's start; nothing matched → not applicable); control `knowledge`. `knowledge-usage` — `knowledge` with
+in/knowledge.md ending in USED_HINT and the result schema's `knowledge_used` (replay.Runner: replay.with_knowledge_used);
+control `knowledge`. Plan A (SW-1): knowledge is on in both arms — each measures its own switch only.
+
 Layer: L3 by its imports (instructions for the section, policy.disclosure for the paths; 1.3.0 C1 comments for the
 fact text); engine modules never import
 it (replay does).
@@ -211,6 +220,7 @@ import re
 from . import codes, comments as commentsmod, instructions, knowsearch, roles, schema
 from .policy import allowance, disclosure, judgment, reviewdiff, stages
 from .policy import knowledge as policyknowledge
+from .policy import lean as policylean
 
 NONE = "none"
 
@@ -746,7 +756,8 @@ REBUILT = frozenset({REBUILT_CONTROL, ROLE_TEXT_V2, STAGE_SELECT, DISCLOSURE_ON,
                      LEADER_LIMITS, DELTA_REVIEW, STAGE_SELECT_PLAN, CODE_COMMENTS, "evidence-facts",   # 1.3.0 E1 (EVIDENCE_FACTS, below)
                      KNOWLEDGE,                                                                      # 1.3.0 K1-10
                      OVERRIDE,                                                                       # 1.4.0 P10
-                     "health"})                                                                      # 1.4.0 H1-12 (HEALTH)
+                     "health",                                                                       # 1.4.0 H1-12 (HEALTH)
+                     "review-lean", "knowledge-triggers", "knowledge-usage"})                       # 1.5.0 sw1
 """1.2.0 RV1: the variants whose session gets the instruction this engine writes again from the record's inputs
 (replay.rebuilt_instruction) before the transform; their control is REBUILT_CONTROL. Every variant that edits the
 instruction text: each finds today's text in it (role-text-v2 / stage-select the whole frame and task, explain_on the
@@ -756,37 +767,122 @@ allowance sentences, open-findings the done-gate task, the others "## This call"
 risk-to-leader's). Not here: slim-review-diff (an in/ file only) and model: / effort: (session fields)."""
 
 
-def knowledge(brief, in_dir):
-    """1.3.0 K1-10: a recorded writing role session (analyze, design, test-cases — the replay leaves the developer out)
-    or plan-gate / stopped leader session of stage 3+ as the engine calls it with features.knowledge on: in/knowledge.md
-    from the result beside in/ (knowsearch.brief_md), `knowledge.md` among the brief's in_files, and the frame's sentence
-    turned on (a role's common frame: the off sentence once; the leader frame: its rule 5 sentence once, then the on
-    sentence). The instruction's list of engine files is not rewritten — the frame's sentence names the file. Not
-    applicable (VariantError): no result (a review, qa, the done gate, a role without a row, no store) or a text without
-    the sentence once."""
+def _knowledge_result(in_dir, name):
     try:
         with open(os.path.join(os.path.dirname(in_dir), KNOWLEDGE_FILE), encoding="utf-8") as f:
             res = json.load(f)
     except (OSError, ValueError):
         res = None
     if not isinstance(res, dict):
-        raise VariantError("knowledge: no knowledge for this session (a review, the done gate, no row, no store)")
+        raise VariantError(f"{name}: no knowledge for this session (a review, the done gate, no row, no store)")
+    return res
+
+
+def knowledge(brief, in_dir, name=KNOWLEDGE, used_hint=None):
+    """1.3.0 K1-10: a recorded writing role session (analyze, design, test-cases — the replay leaves the developer out)
+    or plan-gate / stopped leader session of stage 3+ as the engine calls it with features.knowledge on: in/knowledge.md
+    from the result beside in/ (knowsearch.brief_md), `knowledge.md` among the brief's in_files, and the frame's sentence
+    turned on (a role's common frame: the off sentence once; the leader frame: its rule 5 sentence once, then the on
+    sentence). The instruction's list of engine files is not rewritten — the frame's sentence names the file. Not
+    applicable (VariantError): no result (a review, qa, the done gate, a role without a row, no store) or a text without
+    the sentence once. 1.5.0 sw1: `name` the variant that calls it (its errors), `used_hint` the line in/knowledge.md
+    ends with (knowledge-usage)."""
+    res = _knowledge_result(in_dir, name)
     text = brief.get("instruction") or ""
     if os.path.isfile(os.path.join(in_dir, LEADER_INPUT)):          # a leader call (its input is in in/)
         at = _LEADER_KNOWLEDGE_AT
         if text.count(at) != 1:
-            raise VariantError("knowledge: the leader frame's rule 5 sentence is not in the instruction once")
+            raise VariantError(f"{name}: the leader frame's rule 5 sentence is not in the instruction once")
         text = text.replace(at, at + policyknowledge.text(policyknowledge.CALL_TEXT, True), 1)
     else:
         off = policyknowledge.text("frame", False)
         if text.count(off) != 1:
-            raise VariantError("knowledge: the common frame's sentence is not in the instruction once")
+            raise VariantError(f"{name}: the common frame's sentence is not in the instruction once")
         text = text.replace(off, policyknowledge.text("frame", True), 1)
     with open(os.path.join(in_dir, codes.InFile.KNOWLEDGE.value), "w", encoding="utf-8") as f:
-        f.write(knowsearch.brief_md(res))
+        f.write(knowsearch.brief_md(res, used_hint=used_hint))
     brief["instruction"] = text
     brief["in_files"] = list(brief.get("in_files") or []) + [codes.InFile.KNOWLEDGE.value]
     return brief, in_dir
+
+
+# --- 1.5.0 sw1: the 1.4.1 switches (v150/4-switch-defaults-ab-design.md §3) ---------------------------------------------
+
+REVIEW_LEAN = policylean.SWITCH
+KNOWLEDGE_TRIGGERS = policyknowledge.TRIGGERS_SWITCH
+KNOWLEDGE_USAGE = policyknowledge.USAGE_SWITCH
+TRIGGERS_FILE = "knowledge-triggers.json"
+"""1.5.0 sw1: beside the replayed session's in/ — the triggers result the engine with features.knowledge-triggers would
+have put at the end of its in/failure-summary.md (replay.triggers_of: knowsearch.triggers over the store as of the
+session's start and the recorded failure summary; null with no failure summary or no store)."""
+NEEDS_TRIGGERS = frozenset({KNOWLEDGE_TRIGGERS})
+NEEDS_KNOWLEDGE_USED = frozenset({KNOWLEDGE_USAGE})
+"""1.5.0 sw1: the variants whose result schema gets `knowledge_used` (replay.with_knowledge_used — replay has results'
+property; this module does not import results)."""
+NEEDS_KNOWLEDGE = NEEDS_KNOWLEDGE | {KNOWLEDGE_TRIGGERS, KNOWLEDGE_USAGE}
+FAILURE_SUMMARY = codes.InFile.FAILURE_SUMMARY.value
+
+
+def review_lean(brief, in_dir):
+    """1.5.0 sw1: a recorded judge / review role session of stage 3+ as the engine calls it with features.review-lean on
+    — the rebuilt frame and task (REBUILT; control `rebuilt`) read again with the switch: the audit task's
+    {{review-lean:audit}} paragraph (policy.lean) filled, every other text and the checks as they were. Not applicable
+    (VariantError): a writer or the developer, a stage 1-2 session, a frame and task that are not today's texts of stage
+    3 or 4 without a switch, or a task without the paragraph (every step but the audit)."""
+    if brief.get("kind") != codes.StepKind.ROLE.value or brief.get("role_class") != codes.RoleClass.JUDGE.value:
+        raise VariantError(f"{REVIEW_LEAN}: a judge or review role session only")
+    text = brief.get("instruction") or ""
+    if STAGE3_MARK not in text:
+        raise VariantError(f"{REVIEW_LEAN}: a role session of stage 3+ only")
+    step, role, rc, outputs = brief.get("step"), brief.get("role"), brief.get("role_class"), brief.get("outputs")
+    checks = list(brief.get("checks") or ())
+    analysis = _analysis_beside(in_dir)
+    for stage in (codes.STAGE4, 3):
+        old = instructions.instruction_head(step, role, rc, checks, outputs, stage, (), analysis)
+        if text.startswith(old + ATTEMPT_HEAD):
+            break
+    else:
+        raise VariantError(f"{REVIEW_LEAN}: the recorded frame and task are not today's texts of stage 3 or 4 without "
+                           "a switch")
+    new = instructions.instruction_head(step, role, rc, checks, outputs, stage, (REVIEW_LEAN,), analysis)
+    if new == old:
+        raise VariantError(f"{REVIEW_LEAN}: the switch leaves this session's task as it is (not the audit)")
+    brief["instruction"] = new + text[len(old):]
+    return brief, in_dir
+
+
+def knowledge_triggers(brief, in_dir):
+    """1.5.0 sw1 (plan A, SW-1: knowledge on in both arms): a recorded role session sent back with a failure summary, as
+    the engine calls it with features.knowledge and knowledge-triggers on — `knowledge`'s transform, then the triggers
+    section (knowsearch.triggers_md of TRIGGERS_FILE) at the end of in/failure-summary.md, as driver._knowledge_triggers
+    puts it. Its control is `knowledge`. Not applicable (VariantError): what `knowledge` does not apply to, no failure
+    summary, or no item matched (the summary would be the control's, byte for byte)."""
+    path = os.path.join(in_dir, FAILURE_SUMMARY)
+    try:
+        with open(os.path.join(os.path.dirname(in_dir), TRIGGERS_FILE), encoding="utf-8") as f:
+            res = json.load(f)
+    except (OSError, ValueError):
+        res = None
+    if not os.path.isfile(path):
+        raise VariantError(f"{KNOWLEDGE_TRIGGERS}: no in/{FAILURE_SUMMARY} (the session was not sent back)")
+    section = knowsearch.triggers_md(res) if isinstance(res, dict) else ""
+    if not section:
+        raise VariantError(f"{KNOWLEDGE_TRIGGERS}: no knowledge item's Applies matches the failure (the control's input)")
+    brief, in_dir = knowledge(brief, in_dir, name=KNOWLEDGE_TRIGGERS)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(section)
+    return brief, in_dir
+
+
+def knowledge_usage(brief, in_dir):
+    """1.5.0 sw1 (plan A): a session given knowledge, as the engine calls it with features.knowledge and knowledge-usage
+    on — `knowledge`'s transform with in/knowledge.md ending in policy.knowledge.USED_HINT, and replay.Runner gives the
+    result schema `knowledge_used` (NEEDS_KNOWLEDGE_USED: replay.with_knowledge_used). Its control is `knowledge`. Not
+    applicable: a leader session (the engine gives a leader's knowledge no such line), what `knowledge` does not apply
+    to."""
+    if os.path.isfile(os.path.join(in_dir, LEADER_INPUT)):
+        raise VariantError(f"{KNOWLEDGE_USAGE}: a role session only (a leader's knowledge has no knowledge_used)")
+    return knowledge(brief, in_dir, name=KNOWLEDGE_USAGE, used_hint=policyknowledge.USED_HINT)
 
 
 def _plan_drop_text(side):
@@ -1146,7 +1242,8 @@ NAMED = {NONE: none, DISCLOSURE_ON: disclosure_on, SLIM_REVIEW_DIFF: slim_review
          ALLOW_CONFIG_CHANGE: allow_config_change, ROLE_TEXT_V2: role_text_v2, STAGE_SELECT: stage_select,
          REBUILT_CONTROL: rebuilt, WORK_NOTES: work_notes, METHODS: methods, CODE_MODE: code_mode,
          LEADER_LIMITS: leader_limits, DELTA_REVIEW: delta_review, STAGE_SELECT_PLAN: stage_select_plan,
-         CODE_COMMENTS: code_comments, KNOWLEDGE: knowledge}
+         CODE_COMMENTS: code_comments, KNOWLEDGE: knowledge,
+         REVIEW_LEAN: review_lean, KNOWLEDGE_TRIGGERS: knowledge_triggers, KNOWLEDGE_USAGE: knowledge_usage}   # 1.5.0 sw1
 EVIDENCE_FACTS = "evidence-facts"
 EVIDENCE_FILE = "evidence-facts.json"
 """1.3.0 E1: beside the replayed session's in/ — runner.evidence_facts_at of the record's base (replay.evidence_of),

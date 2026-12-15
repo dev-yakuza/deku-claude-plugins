@@ -138,6 +138,133 @@ class Verdicts(Base):
         self.assertEqual((rep["solved_cases"], rep["verdict"]), (0, C.INCONCLUSIVE))
 
 
+def fit_result(cid, repeat, run_id, prod=10, new=2, minutes=20, changed=("src/greet.py",), outcome="done",
+               stop=None, dg=0, cost=4.0, hidden=False):
+    """1.5.0 oe2: a result without hidden tests (the 26 cases' kind) carrying the fit and ending numbers."""
+    r = result(cid, repeat, run_id, cost=cost, changed=list(changed))
+    if not hidden:
+        r.pop("hidden")
+        r["fit"].pop("outside", None)
+        r["fit"]["outside_pr"] = [p for p in changed if p.startswith("extra/")]
+    r["fit"]["run"] = dict(r["fit"].get("run") or {}, prod_added=prod)
+    r["fit"]["new_files"] = new
+    r.update(outcome=outcome, stop_step=stop, duration_s=minutes * 60)
+    if dg is not None:
+        r["done_gate_reruns"] = dg
+    return evalset.check_result(r, "fit result")
+
+
+class FitTable(Base):
+    """1.5.0 oe2 (O1): the 적합·결말 table — its values, the control's range and ↑/↓, never the verdict."""
+
+    def arms(self, control, variant):
+        """control / variant = {case: [fit_result kwargs, …]} → the two runs."""
+        mk = lambda rid, spec: self.run_dir(rid, [fit_result(c, i, rid, **kw) for c, rows in spec.items()
+                                                  for i, kw in enumerate(rows, 1)])
+        return mk("A", control), mk("V", variant)
+
+    def test_values_ranges_and_marks(self):
+        a, v = self.arms({"app-1": [dict(prod=10, minutes=10, dg=1), dict(prod=30, minutes=20, outcome="needs_human",
+                                                                          stop="done-gate", dg=2)]},
+                         {"app-1": [dict(prod=50, minutes=15, changed=("src/greet.py", "extra/x.py"), dg=0),
+                                    dict(prod=40, minutes=16, dg=1)]})
+        rep = C.compare(a, v, self.cases)
+        row = rep["fit_rows"][0]
+        self.assertEqual(row["control"]["ending"], {"done": 1, "runs": 2, "stops": ["done-gate"]})
+        self.assertEqual(row["variant"]["ending"], {"done": 2, "runs": 2, "stops": []})
+        self.assertEqual(row["control"]["prod_added"], {"value": 20, "mean": 20, "range": [10, 30]})
+        self.assertEqual((row["variant"]["prod_added"]["value"], row["marks"]["prod_added"]), (45, "↑"))
+        self.assertEqual((row["variant"]["duration_min"]["value"], row["marks"]["duration_min"]), (15.5, ""))
+        self.assertEqual((row["control"]["dg_reruns"]["value"], row["variant"]["dg_reruns"]["value"]), (3, 1))
+        self.assertEqual(row["marks"]["dg_reruns"], "↓", "the variant's mean 0.5 is below the control's 1~2")
+        md = C.to_markdown(rep)
+        self.assertIn("## 적합·결말 (표시만 — 판정에 들어가지 않음)", md)
+        self.assertIn("| app-1 | 1/2 (done-gate) → 2/2 | 15 (10~20) → 15.5 | 20 (10~30) → 45 ↑ |", md)
+        self.assertEqual((row["control"]["outside"]["value"], row["variant"]["outside"]["value"]), (0, 0.5))
+
+    def test_a_cost_with_a_cut_part_is_marked(self):
+        """1.5.0 oe5: a result whose cost holds a cut attempt's sessions (cost_usd_partial) — the arm's cost is A* / V*."""
+        a, v = self.arms({"app-1": [dict()]}, {"app-1": [dict()]})
+        v["results"][0]["cost_usd_partial"] = 1.5
+        md = C.to_markdown(C.compare(a, v, self.cases))
+        self.assertIn("| $4.00 → $4.00 V* |", md)
+        self.assertNotIn(" A* |", md)
+        v["results"][0]["resumed"] = 1                                       # 1.5.0 oe6: went on after a cut
+        self.assertIn("| app-1 | 1/1 → 1/1 ↻1 |", C.to_markdown(C.compare(a, v, self.cases)))
+
+    def test_the_verdict_does_not_read_the_table(self):
+        """The same Solved and costs with wildly other fit numbers: the report without the table is byte for byte the
+        same (OE-1)."""
+        base = {"app-1": [dict(), dict()], "app-2": [dict(), dict()]}
+        a, v = self.arms(base, base)
+        one = C.compare(a, v, self.cases)
+        for r in v["results"]:
+            r["fit"]["run"]["prod_added"], r["fit"]["new_files"], r["duration_s"] = 999, 99, 99999
+            r["done_gate_reruns"] = 7
+        two = C.compare(a, v, self.cases)
+        strip = lambda rep: json.dumps({k: x for k, x in rep.items() if not k.startswith("fit_")}, sort_keys=True)
+        self.assertEqual(strip(one), strip(two))
+        self.assertNotEqual(one["fit_rows"], two["fit_rows"])
+
+    def test_an_older_result_reads_dg_from_its_case_folder_and_outside_from_the_case(self):
+        a, v = self.arms({"app-1": [dict(dg=None, changed=("src/greet.py", "README.md"))]},
+                         {"app-1": [dict(dg=None)]})
+        for r in a["results"] + v["results"]:
+            r["fit"].pop("outside_pr")
+        rep = os.path.join(a["dir"], "run.json")
+        with open(rep, encoding="utf-8") as f:
+            obj = json.load(f)
+        obj["rows"] = [{"n": 1, "case": "app-1", "status": "ran", "dir": "cases/1-app-1"}]
+        with open(rep, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+        issue = os.path.join(a["dir"], "cases", "1-app-1", "gld", "records", "acme", "app", "1")
+        for n, answer in ((1, "rerun"), (2, "rerun"), (3, "approve")):
+            d = os.path.join(issue, "runs", "done-gate", str(n))
+            os.makedirs(d)
+            with open(os.path.join(d, "result.json"), "w", encoding="utf-8") as f:
+                json.dump({"answer": answer, "ac_verdicts": []}, f)
+        a = C.load_run("A", self.env)
+        a["results"][0]["fit"].pop("outside_pr")
+        row = C.compare(a, v, self.cases)["fit_rows"][0]
+        self.assertEqual((row["control"]["dg_reruns"]["value"], row["variant"]["dg_reruns"]["value"]), (2, None))
+        self.assertEqual(row["control"]["outside"]["value"], 1, "README.md is outside must_change")
+
+
+class Arms(Base):
+    """1.5.0 oe3: an arm of several runs — pooled, the repeats numbered again, a mixed condition refused."""
+
+    def test_runs_pooled_and_repeats_numbered_again(self):
+        self.run_dir("A-r1", [result("app-1", 1, "A-r1", cost=2.0), result("app-2", 1, "A-r1")], repeat=1)
+        self.run_dir("A-r2", [result("app-1", 1, "A-r2", solved=False, cost=6.0)], repeat=1)
+        self.run_dir("V", [result(c, i, "V") for c in ("app-1", "app-2") for i in (1, 2)])
+        arm = C.load_arm("A-r1,A-r2", self.env)
+        self.assertEqual(sorted((r["case"], r["repeat"], r["run_id"]) for r in arm["results"]),
+                         [("app-1", 1, "A-r1"), ("app-1", 2, "A-r2"), ("app-2", 1, "A-r1")])
+        rep = C.compare(arm, C.load_arm("V", self.env), self.cases)
+        self.assertEqual((rep["control"]["run"], rep["f"], rep["flips"], rep["repeats"]), ("A-r1,A-r2", 1, ["app-1"], [2, 2]))
+        self.assertEqual(rep["rows"][0]["cost_mean"][0], 4.0)
+        buf = io.StringIO()
+        rc = cli.main(["evalset", "compare", "A-r1,A-r2", "V", "--cases", self.cases_dir], environ=self.env, out=buf)
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertIn("대조군 A-r1,A-r2 vs 변형 V", buf.getvalue())
+
+    def test_a_mixed_condition_is_refused(self):
+        self.run_dir("A-r1", [result("app-1", 1, "A-r1")], engine_commit="a" * 40)
+        self.run_dir("A-r2", [result("app-1", 1, "A-r2")], engine_commit="b" * 40)
+        self.run_dir("A-p", [result("app-1", 1, "A-p")], engine_commit="a" * 40, config_patch={"sha256": "p" * 64})
+        self.run_dir("A-v", [result("app-1", 1, "A-v")], engine_commit="a" * 40, variant="persona-lean")
+        for spec, what in (("A-r1,A-r2", "engine_commit"), ("A-r1,A-p", "config_patch"), ("A-r1,A-v", "variant")):
+            with self.subTest(spec=spec):
+                with self.assertRaisesRegex(C.CompareError, f"differ in {what} .* one arm must be one condition"):
+                    C.load_arm(spec, self.env)
+        with self.assertRaisesRegex(C.CompareError, "named twice"):
+            C.load_arm("A-r1,A-r1", self.env)
+        buf = io.StringIO()
+        self.assertEqual(cli.main(["evalset", "compare", "A-r1,A-r2", "A-p", "--cases", self.cases_dir],
+                                  environ=self.env, out=buf), cli.EXIT_REFUSED)
+        self.assertIn("one arm must be one condition", buf.getvalue())
+
+
 class Command(Base):
     def test_cli_and_markdown(self):
         self.runs(Verdicts.BASE, {k: [(True, 4.0)] * 2 for k in CASES})

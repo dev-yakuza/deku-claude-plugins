@@ -27,17 +27,24 @@ python3 -I <<SKILL_DIR>>/engine/engine.py flow facts --repo OWNER/REPO
 python3 -I <<SKILL_DIR>>/engine/engine.py flow facts --repo OWNER/REPO --json --segment K
 python3 -I <<SKILL_DIR>>/engine/engine.py flow answer --repo OWNER/REPO --issue N --answer ANSWER --step STEP --note TEXT
 python3 -I <<SKILL_DIR>>/engine/engine.py flow answer --repo OWNER/REPO --issue N --answer close-as-decided --close-reason completed --note TEXT
+python3 -I <<SKILL_DIR>>/engine/engine.py flow tune --repo OWNER/REPO
+python3 -I <<SKILL_DIR>>/engine/engine.py flow tune --repo OWNER/REPO --dry-run --json
+python3 -I <<SKILL_DIR>>/engine/engine.py flow tune revert --repo OWNER/REPO --id t:4:max_open_prs
+python3 -I <<SKILL_DIR>>/engine/engine.py flow tune freeze --repo OWNER/REPO --knob max_open_prs
+python3 -I <<SKILL_DIR>>/engine/engine.py flow tune unfreeze --repo OWNER/REPO --knob max_open_prs
+python3 -I <<SKILL_DIR>>/engine/engine.py flow tune reset --repo OWNER/REPO
 ```
 
 | Command | What | Exit |
 |---|---|---|
 | `flow run` | **`features.flow` on the default branch's settings** (off: refused, exit 4, before anything starts). `--tracker` the flow tracking Issue (open, `guild:flow`, one per repository); `--checkout` the main checkout; `--window` `HH:MM-HH:MM` or `none`; the caps `--max-open-prs` (default 3: open engine pull requests `gld/<N>` / `gld/evolve-<n>`, drafts and a person's `dev` too), `--max-human-waits` (default 3: this flow's stops waiting for a person), `--max-usd` (default 100: never started over it — spent + the next item's absolute cap $36.88), `--max-issues` (default none), `--every` (default 5: done items per checkpoint), `--idle-exit` MINUTES (default 60: an empty queue this long ends it); `--unattended` (nobody answers in a conversation), `--retro` (the attended conversation runs `/gld flow retro` at a checkpoint), `--take-over` (a person's word: another machine's flow is gone). A cap not given is the earlier run's, else the default. Detaches (supervisor.log / supervisor.rc under the flow's records; `caffeinate -i` with a window) | 0 started · 3 a supervisor of this repository runs (a sprint's too) · 4 refused · 2 usage |
-| `flow status` | `--json`, `--wait` SECONDS (until the supervisor ended): state (and halt / finish), the caps against their counts, the checkpoint segment, the last items, the last queue | 0 running / finished · 3 · 4 halted or died |
+| `flow status` | `--json`, `--wait` SECONDS (until the supervisor ended): state (and halt / finish), the caps against their counts, the checkpoint segment, the caps the checkpoints changed (1.5.0: `tune` {active, frozen, last}, null when none ever was), the last items, the last queue | 0 running / finished · 3 · 4 halted or died |
 | `flow stop` | asks the flow to end after the running item (a waiting one ends within a minute) | 0 · 4 none running |
-| `flow report` | F1-7, `--json` (required), `--segment` K (only that checkpoint segment's items): each item row (run, action, rank, outcome, block, stop reason / detail, `stop_cause` engine / issue / label, PR, cost, the leader's decisions, its record paths), counts, cost, stop causes, the segments written, flow.json without its items — the flow retro's and a watcher's input. Read only, no switch | 0 · 4 not run here |
+| `flow report` | F1-7, `--json` (required), `--segment` K (only that checkpoint segment's items): each item row (run, action, rank, outcome, block, stop reason / detail, `stop_cause` engine / issue / label, PR, cost, the leader's decisions, its record paths), counts, cost, stop causes, the segments written, flow.json without its items, 1.5.0 `tune` and the last ten `adjustments` {id, knob, from, to, state, at} — the flow retro's and a watcher's input. Read only, no switch | 0 · 4 not run here |
 | `flow facts` | F1-7, `--json`, `--segment` K: per item (its last row) cycle (start → merge), review wait (sprint facts' definition), human wait (a stop → the next start of the same Issue), the waits by reason; GitHub reads capped (150 — an item past it has no PR facts and is named). Read only, no switch | 0 |
 | `flow answer` | F1-5: a person's answer to a stop of **the flow's own item** (its last row in flow.json is `stopped`) — `--answer` (the stop's `answers:`), `--step`, `--note` (the note text), `--close-reason` (close-as-decided). `resume`'s own checks run first; then the answer waits in the flow's inbox (`flow/inbox/<N>.json`) and the supervisor runs `resume --answer` with it at its next item boundary, before every other new item (queue rank `answered`). Starts nothing itself. `/gld resume N --answer …` of such a stop while the flow runs goes to the same inbox (`resume` says so) — one Issue at a time | 0 in the inbox · 4 not the flow's stopped item / the answer refused |
-| `flow queue` | `--json`: the queue as the flow would take it now — Ready Issues in order (`continue` this flow's own interrupted item, `answered` a stop answered through the flow, `triage-p1`…`triage-p3`, `ready`; then by number) with the action (`dev`, `continue`, `answer`), the skipped ones with their reason, the open engine pull requests (`gld/<N>`, `gld/evolve-<n>`, drafts too), the switches it read and the GitHub reads it made (at most 40). Read only, no switch | 0 · 4 GitHub did not answer · 4 before stage 4 |
+| `flow tune` | 1.5.0: the caps the checkpoints changed by themselves (below, "Small adjustments"). `list` (the default): the caps, each adjustment `t:<segment>:<knob>` with its state, what is frozen; `--json`. `--dry-run`: the closed segments replayed with the rules — what `features.retro-tune` would have changed and the measures it looked at; writes nothing, needs no switch (a segment file of before 1.5.0 gets its review waits from GitHub, read only). A person's word, one line of the local ledger each: `revert` (`--id`, default the last one in force), `reset` (every adjusted cap back to its default), `freeze` / `unfreeze` `--knob` `max_open_prs` \| `max_human_waits` \| `every` | 0 · 4 not run here / nothing in force / the ledger does not read · 2 usage |
+| `flow queue` | `--json`: the queue as the flow would take it now — Ready Issues in order (`continue` this flow's own interrupted item, `answered` a stop answered through the flow, `triage-p1`…`triage-p3`, `ready`; then by number) with the action (`dev`, `continue`, `answer`; 1.5.0 item 2, `features.maintenance`: `security` after `answered`), the skipped ones with their reason, the open engine pull requests (`gld/<N>`, `gld/evolve-<n>`, drafts too), the switches it read and the GitHub reads it made (at most 40). Read only, no switch | 0 · 4 GitHub did not answer · 4 before stage 4 |
 
 **Skip reasons** (the Issue stays in the queue, not started): `excluded-kind` (`type:docs`, `type:chore`, a tracker
 `guild:sprint` / `guild:flow`, a goal proposal `guild:proposal`, a lone `guild:child`) · `in-sprint` (a member of an
@@ -46,9 +53,13 @@ open sprint tracker) · `taken` (an open pull request closes it, `gld/<N>` on th
 `guild:needs-human`) · `attended-run` (a person's own `/gld dev`) · `engine-busy` (another engine of this repository
 runs — one Issue at a time) · `dep-unmerged` (a `Depends on:` / `선행:` Issue is not closed as completed — no
 stacking; one that could not be read counts as not merged) · `unsupported-epic` (`guild:children` with `features.epics`
-off) · `retry-after` (a quota stop before its reset, a waiting epic; `until` says when). `engine-busy` and
-`retry-after` pass on their own (the other engine ends, the time comes): the flow waits for them; every other reason
-takes a person's act or another run's, and a queue of those alone is drained (1.4.3).
+off) · `retry-after` (a quota stop before its reset, a waiting epic; `until` says when) · `share-full` (1.5.0 item 2,
+`features.maintenance`: a dependency maintenance Issue while 2 of the last 10 new starts were one — the next boundary
+looks again) · `maintenance-off` (1.5.0 M2b-D1: a maintenance Issue the collector made — `guild:maintenance` and the
+engine's first line, filed by a person's `maintenance file --once` — while `features.maintenance` is off: the flow does
+not start it, a person's `/gld dev` runs it). `engine-busy` and `retry-after` pass on their own (the other engine ends, the time comes): the flow waits
+for them; every other reason — `share-full` too, which only another new start frees — takes a person's act or another
+run's, and a queue of those alone is drained (1.4.3).
 
 **One item boundary** (in this order — the flow's state while it waits): a stop asked → `halted:signal` · the engine's
 files changed → `halted:engine-error` · outside the window → `waiting-for-window` · the quota resets within 4 h →
@@ -67,11 +78,33 @@ day: `halted:backpressure`) · stops waiting for a person ≥ `--max-human-waits
 
 **Checkpoints** (F1-6): every `--every` done / closed items (default 5) close a segment — nobody is asked and the flow
 goes on: `flow/segments/<k>.json` (the segment's items as `sprint report`'s members, its waits by reason, the most open
-engine pull requests counted, cost), one comment on the flow tracker (`<!-- guild:flow:checkpoint -->`: numbers and
+engine pull requests counted, cost; 1.5.0 `facts`: the median review wait and the median wait for a person's answer of
+its items, with how many ended and how many pull requests were not read — at most 40 GitHub reads), one comment on the flow tracker (`<!-- guild:flow:checkpoint -->`: numbers and
 codes only, this repository's engine incidents as a list, `engine.py records stale` named — nothing removed), and
 `evolve_due` in flow.json: true when `engine.py evolve signals` has at least 5 unprocessed signals and no
 `gld/evolve-<n>` pull request is open. With `features.flow-evolve` off (the default) the flow only shows it (status,
 the comment, the feed); `/gld evolve` stays a person's (or the attended conversation's with `--retro`).
+
+**Small adjustments** (1.5.0, `features.retro-tune` — it requires `features.flow`, read from the base's settings; off by
+default): a closing checkpoint changes **at most one** cap by one step, by fixed rules over the segment's own numbers
+(no model) — `max_open_prs` (1–5), `max_human_waits` (1–5), `every` (3–10), `maintenance_share` (0–3, only with
+`features.maintenance` on — below), the first of them whose rule holds: up when
+the flow waited much for merges (or answers) and they came quickly, down when reviews (or answers) took days; `every` up
+after two checkpoints without enough evolve signals, down when an evolve ran and they still pile up;
+`maintenance_share` up after two checkpoints in a row that held a dependency Issue back `share-full`, down when a
+whole window of 10 new starts left the share unused and held nothing back (it has no flag of `flow run`; `flow tune
+revert` / `reset` / `freeze` reach it). The next checkpoint
+compares the number the change was for: better → `kept`, worse by more than 20 % or a halt of the flow since (not a
+person's stop, the quota, the budget, `idle-wait`) → taken back at once, else it stays (`inconclusive`). Taken back
+twice → `frozen` until a person's `flow tune unfreeze`. A cap is left alone for two checkpoints after a change; a value
+farther than two from its default is only said (`suggested`). **A flag of `flow run` always wins** — that cap is not
+touched in that run, and the flag replaces an earlier adjustment for the next runs too. Money (`--max-usd`),
+`--idle-exit`, the failure and wait limits and the queue's order are never changed. It writes this machine's flow
+records only: `flow/tune.jsonl` (one line each, never edited — a cap's value is its last line) and flow.json's `limits`
+with `limits.source` (`flag`, `default`, `earlier`, `tune:<id>`); the checkpoint comment gets one `- tune:` line, the
+segment file and the `checkpoint` log line a `tune` list. The flow reads the ledger at every item boundary, so a
+person's `flow tune revert` counts while it runs. Switching it off stops new changes; the caps stay as they are until
+`flow tune reset` or a flag.
 
 **The flow's evolve** (F1-11, `features.flow-evolve` — it requires `features.flow`, both read from the base's settings;
 off by default, a repository turns it on): with `evolve_due` and no `--retro` conversation to run it, the next item
@@ -95,3 +128,26 @@ health module); the flow does not wait on them beyond a 10-minute timeout each a
 result is the segment's `health` {scan, action, allowed, blocked_by, made, error, backpressure}, the `checkpoint` log
 line's `data.health` and one `- health:` line of the checkpoint comment. Off: nothing is called, and the segment, the
 log line and the comment are as before. A health Issue enters the queue like any other: when it is Ready.
+
+**The maintenance slot** (1.5.0 item 2, `features.maintenance` — it requires `features.flow`, both read from the base's
+settings; off by default): before the run's first item and at every checkpoint (after the code health), `engine.py
+maintenance file --repo R --checkout <checkout> --json` as a child process (`commands/engine/maintenance.md`; at most
+30 minutes, the flow goes on whatever it answers; never `--once` / `--only` / `--max-create` — those are a person's
+call, the flow files the whole plan and only with the switch on): the security Issues (a high / critical alert with a fixed version —
+`guild:maintenance`, `type:bug`, `guild:ready`), the rolling dependency Issue (patch / minor of the open Dependabot pull
+requests and `commands.outdated` — `type:feature`, `guild:ready`) and the person's list (majors, ecosystems the sandbox
+cannot reach, alerts without a fix — no `guild:ready`). One `maintenance` log line {at: start | checkpoint, made,
+updated, security_open, deps_issue, human_issue, counts, error}, the segment's `maintenance` and one `- maintenance:`
+line of the checkpoint comment. In the queue (`flow queue` too): a security maintenance Issue gets the rank `security`
+(after `continue` / `answered`, before every other start — outside the share); a dependency one (the bundle, the
+person's list a person made Ready, a `guild:maintenance` Issue without the engine's first line) that would be a new
+start while 2 of the last 10 new starts (flow.json, action `dev`) were one is skipped `share-full` (the 2 is
+flow.json's `limits.maintenance_share`: set to 2 by the first run with the switch on, inherited by the next runs, moved
+only by `features.retro-tune` above). At a checkpoint the segment's `maintenance` gets `share` {used, max, starts,
+skipped — the Issues held back `share-full` at the segment's queue reads in this run} and the comment line says it;
+flow.json's `maintenance` {share_used, share_max, security_open, deps_issue} keeps the last numbers (the feed's
+`flows[].maintenance`). Nothing is reserved:
+without maintenance Issues the queue is as before. Open Dependabot pull requests never count against `--max-open-prs`
+(they are a person's, and the flow would wait on Dependabot's cycle); the maintenance Issue's own pull request is an
+engine one (`gld/<N>`) and counts. Off: nothing is called, no rank and no share — and a new start of a maintenance
+Issue the collector made (`file --once`) is skipped `maintenance-off`; without such an Issue the queue is as before.

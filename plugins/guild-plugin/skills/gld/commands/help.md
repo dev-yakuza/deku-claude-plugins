@@ -60,7 +60,7 @@ Develop (spine: analyze → design → execute → test → qa — the engine ru
   /gld sprint retro       Metrics, capacity calibration, evolve, close the sprint, clean up its worktrees and branches (--cleanup <tracker> = cleanup alone for a closed sprint)
   /gld sprint board       Set up / inspect / reset the GitHub Projects kanban (optional)
   /gld flow run           1.4.0 (features.flow): one Ready Issue (guild:ready) after the other, unattended, one at a time — waits when 3 engine PRs are open or 3 stops wait for you, never spends over --max-usd; asks once before it starts (--unattended, --retro, --window)
-  /gld flow [status]      The flow's state, caps, running item, recent items and queue (read only; also where a bare `/gld flow` goes) · queue · stop · answer <issue> · retro (a checkpoint's metrics, then evolve when due)
+  /gld flow [status]      The flow's state, caps, running item, recent items and queue (read only; also where a bare `/gld flow` goes) · queue · stop · answer <issue> · retro (a checkpoint's metrics, then evolve when due) · tune (the caps the checkpoints changed by themselves: look, take back)
 
 Diagnose & grow (Outer Loop)
   /gld audit [dim]        Read-only health check — grades harness+team+codebase, routes to evolve (dev weakness) / refactor (codebase). Makes no changes. dim = harness | team | knowledge | standards | evolution | codebase (empty = all)

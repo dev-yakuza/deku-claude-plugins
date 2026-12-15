@@ -931,7 +931,8 @@ def build_leader_instruction(situation, fields, stage=None, disclosure=False, te
     byte for byte. `test_change` (1.2.0 A3, with `disclosure`: features.allow-test-change in effect):
     test_change_review_section after it. `switches` (1.2.0 A4, any situation): the ③ rule switches in effect — the
     task text's allowance sentences as policy.allowance.explain gives them then; () = the text of before. 1.2.0 B2:
-    with `disclosure` and allow-config-change among them, CONFIG_CHANGE_REVIEW_SECTION last. 1.3.0 C1: `comments`
+    with `disclosure` and allow-config-change among them, CONFIG_CHANGE_REVIEW_SECTION last (1.5.0: then
+    ORPHAN_GOLDENS_REVIEW_SECTION with delete-orphan-goldens among them). 1.3.0 C1: `comments`
     (with `disclosure`: features.code-comments in effect) — the disclosure section ends with its comments paragraph."""
     f = fields or {}
     task = leader_task_text(situation, stage, switches).rstrip()
@@ -944,6 +945,9 @@ def build_leader_instruction(situation, fields, stage=None, disclosure=False, te
         config = allowance.explain(CONFIG_CHANGE_REVIEW_SECTION, {"switches": tuple(switches or ())})
         if config:                                       # 1.2.0 B2 — off: "" (nothing added)
             task += "\n\n" + config
+        orphan = allowance.explain(ORPHAN_GOLDENS_REVIEW_SECTION, {"switches": tuple(switches or ())})
+        if orphan:                                       # 1.5.0 — off: "" (nothing added)
+            task += "\n\n" + orphan
     elif test_change:
         raise ValueError("the test-change paragraph goes with the disclosure section")
     elif comments:
@@ -1231,6 +1235,10 @@ CONFIG_CHANGE_SECTION = "work.config-change"
 CONFIG_CHANGE_REVIEW_SECTION = "leader.config-change-done-gate"
 """1.2.0 B2 (plan-e-3 §2.2 ③-b): the policy.allowance explain rules (`section`) of the developer's and the done-gate
 leader's paragraph with features.allow-config-change in effect — generated from the table, "" without the switch."""
+ORPHAN_GOLDENS_SECTION = "work.orphan-goldens"
+ORPHAN_GOLDENS_REVIEW_SECTION = "leader.orphan-goldens-done-gate"
+"""1.5.0 (features.delete-orphan-goldens): the same two places for an orphaned golden — after the config section,
+"" without the switch."""
 
 
 def test_change_section():
@@ -1490,7 +1498,8 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     `switches` (1.2.0 A4, every role): the ③ rule switches in effect — the frame's and the task's allowance sentences
     as policy.allowance.explain gives them then; () (the default) = the texts of before. 1.2.0 B2: with `exceptions`
     and allow-config-change among them, the section CONFIG_CHANGE_SECTION (the table's text) after the exceptions
-    section (and A3's test-change one). 1.2.0 W0: with ROLE_TEXT_V2 among them (stage 3+), the second edition of the
+    section (and A3's test-change one); 1.5.0: with delete-orphan-goldens among them, ORPHAN_GOLDENS_SECTION after it.
+    1.2.0 W0: with ROLE_TEXT_V2 among them (stage 3+), the second edition of the
     frame and the task (instruction_head) and the switched checks' summaries (check_meta). 1.2.0 R7: `analysis` (the
     Issue's parsed analysis, when wants_analysis) fills the task's {{design-sections}}; None = no conditional section.
     1.2.0 R4b: `code_mode` (stage 3+, a judge or writer role) — code_query_section after the outputs; off (the default)
@@ -1584,6 +1593,9 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
         config = allowance.explain(CONFIG_CHANGE_SECTION, {"switches": tuple(switches or ())})
         if config:                                       # 1.2.0 B2 — off: "" (nothing added)
             out.append(config)
+        orphan = allowance.explain(ORPHAN_GOLDENS_SECTION, {"switches": tuple(switches or ())})
+        if orphan:                                       # 1.5.0 — off: "" (nothing added)
+            out.append(orphan)
     elif test_change:
         raise ValueError("the test-change section goes with the exceptions section (features.disclosure)")
 

@@ -259,7 +259,8 @@
         "by_outcome",
         "stop_reasons",
         "cost",
-        "automated"
+        "automated",
+        "human_runs"
       ],
       "properties": {
         "count": {
@@ -285,6 +286,9 @@
           "$ref": "#/$defs/DigestCost"
         },
         "automated": {
+          "type": "integer"
+        },
+        "human_runs": {
           "type": "integer"
         }
       }
@@ -519,6 +523,46 @@
         }
       }
     },
+    "FlowAdjustment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "knob",
+        "from",
+        "to",
+        "state",
+        "at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "knob": {
+          "type": "string"
+        },
+        "from": {
+          "type": "integer"
+        },
+        "to": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+            }
+          ]
+        }
+      }
+    },
     "FlowCounts": {
       "type": "object",
       "additionalProperties": false,
@@ -573,6 +617,58 @@
             },
             {
               "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    "FlowMaintenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "share_used",
+        "share_max",
+        "security_open",
+        "deps_issue"
+      ],
+      "properties": {
+        "share_used": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "share_max": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "security_open": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "deps_issue": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
             }
           ]
         }
@@ -653,7 +749,9 @@
         "waits",
         "queue",
         "skipped",
-        "queue_at"
+        "queue_at",
+        "adjustments",
+        "maintenance"
       ],
       "properties": {
         "repo": {
@@ -838,6 +936,22 @@
             {
               "type": "string",
               "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+            }
+          ]
+        },
+        "adjustments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FlowAdjustment"
+          }
+        },
+        "maintenance": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/FlowMaintenance"
             }
           ]
         }
@@ -1134,7 +1248,8 @@
         "created_at",
         "updated_at",
         "plugin_version",
-        "llm_story"
+        "llm_story",
+        "human_runs"
       ],
       "properties": {
         "repo": {
@@ -1308,6 +1423,16 @@
             {
               "type": "string",
               "maxLength": 360
+            }
+          ]
+        },
+        "human_runs": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
             }
           ]
         }

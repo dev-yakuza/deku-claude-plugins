@@ -5,6 +5,9 @@ more than the set's own noise (design/guild/24-redesign/v130/v1-eval-evolve-desi
 
 CONTROL and VARIANT are evaluation runs (`evalset run --repeat 2`): a run id under <engine home>/evalset/runs/, or a
 run folder. Each run's results are paired by case and repeat; only cases that have results in both runs count.
+1.5.0 oe3: an arm may be several runs, comma-separated (`A-r1,A-r2,A-2117`: a long case run apart) — pooled, each
+case's repeats numbered again in the order given; runs of one arm that differ in engine, patch, overrides or variant
+are refused (load_arm).
 
   Solved     per result: 1 when the hidden behavior tests passed (the result's hidden: ran, F2P-verified, a behavior
              file), 0 when they failed, none otherwise; per case the mean over its repeats
@@ -19,6 +22,13 @@ run folder. Each run's results are paired by case and repeat; only cases that ha
              per-case cost decrease (A − V) / A above c
   otherwise  inconclusive — the normal result of a small change on a small set (design §2.2 '정직한 한계'): one more
              repeat of each (V3 · A3) only when the expected gain is large, else recorded and dropped
+
+1.5.0 oe2 (O1, v150/6-eval-tools-design.md §1): beside the verdict a second table, 적합·결말 — per case control → variant:
+the ending (done runs / runs and the stop steps of the others), minutes, production lines added, new files, changed
+paths, paths outside the PR (fit.outside, else fit.outside_pr, else worked out from the case), the done-gate's reruns
+(else read from the kept case folder) and cost; the control's range between its repeats beside, ↑ / ↓ when the
+variant's mean is outside it. Shown only — the verdict, f and c never read it (OE-1). The header names each run's
+variant and config patch file.
 
 verdict: adopt (better) · adopt-cost (cost only) · discard (worse) · inconclusive — none when the cases or the rule
 differ from the freeze (1.3.0 V10, evalset.frozen_changes: 평가 바뀜 at the top). A run with fewer repeats than
@@ -103,13 +113,63 @@ def _read(path):
 
 
 def load_run(ref, environ=None):
-    """{"id", "dir", "report" (run.json or {}), "results": [result]} of a run id or a run folder."""
+    """{"id", "dir", "report" (run.json or {}), "results": [result], "dirs": [the result's case folder or None]} of a
+    run id or a run folder. 1.5.0 oe2: `dirs` (parallel to results) — the case folder run.json's row names for the
+    result's (case, repeat), kept so an older result's done-gate reruns can be read from its records."""
     d = ref if os.path.isdir(os.path.join(ref, RESULTS)) else os.path.join(runs_root(environ), ref)
     if not os.path.isdir(os.path.join(d, RESULTS)):
         raise CompareError(f"no evaluation run {ref} (a run id under {runs_root(environ)}, or a run folder)")
     rep = _read(os.path.join(d, RUN_FILE)) or {}
+    results = evalsetmod.load_results([os.path.join(d, RESULTS)])
+    where = {(r.get("case"), r.get("repeat") or 1): r.get("dir") for r in rep.get("rows") or ()
+             if isinstance(r, dict) and isinstance(r.get("dir"), str)}
+    dirs = [where.get((res["case"], res.get("repeat") or 1)) for res in results]
     return {"id": rep.get("run_id") or os.path.basename(os.path.normpath(d)), "dir": os.path.realpath(d),
-            "report": rep, "results": evalsetmod.load_results([os.path.join(d, RESULTS)])}
+            "report": rep, "results": results,
+            "dirs": [os.path.join(os.path.realpath(d), x) if x and ".." not in x.split("/") else None for x in dirs]}
+
+
+ARM_SAME = (("engine_commit", lambda rep: rep.get("engine_commit")),
+            ("engine_version", lambda rep: rep.get("engine_version")),
+            ("config_patch", lambda rep: (rep.get("config_patch") or {}).get("sha256")),
+            ("overrides", lambda rep: (rep.get("overrides") or {}).get("sha256")),
+            ("variant", lambda rep: rep.get("variant")))
+"""1.5.0 oe3: what every run of one arm must share — one arm is one condition."""
+
+
+def load_arm(spec, environ=None):
+    """1.5.0 oe3 (v150/6-eval-tools-design.md §3): an arm = one run, or several (`A-r1,A-r2,A-2117` — a case or a
+    repeat run apart, e.g. a long case in a run of its own). The runs' results are pooled and each case's repeats
+    numbered again in the order given (run by run, repeat by repeat: a case that is repeat 1 in two runs becomes 1 and
+    2). Runs that differ in engine commit or version, config patch, overrides or variant are refused (CompareError,
+    the difference named)."""
+    refs = [r.strip() for r in spec.split(",")]
+    if not all(refs):
+        raise CompareError(f"arm {spec!r}: an empty run id")
+    runs = [load_run(r, environ) for r in refs]
+    if len(runs) == 1:
+        return runs[0]
+    if len({r["dir"] for r in runs}) != len(runs):
+        raise CompareError(f"arm {spec!r}: a run is named twice")
+    for name, get in ARM_SAME:
+        got = {get(r["report"]) for r in runs}
+        if len(got) > 1:
+            raise CompareError(f"arm {spec!r}: the runs differ in {name} ("
+                               + ", ".join(f"{r['id']} {str(get(r['report']))[:12]}" for r in runs)
+                               + ") — one arm must be one condition")
+    results, dirs, seen = [], [], {}
+    for run in runs:
+        pairs = sorted(zip(run["results"], run["dirs"]), key=lambda p: (p[0].get("repeat") or 1, p[0]["case"]))
+        for res, folder in pairs:
+            seen[res["case"]] = seen.get(res["case"], 0) + 1
+            results.append(dict(res, repeat=seen[res["case"]]))
+            dirs.append(folder)
+    first = runs[0]["report"]
+    keys = {r["report"].get("control_key") for r in runs}
+    report = dict(first, run_id=",".join(r["id"] for r in runs),
+                  control_key=keys.pop() if len(keys) == 1 else None, runs=[r["id"] for r in runs])
+    return {"id": report["run_id"], "dir": runs[0]["dir"], "report": report, "results": results, "dirs": dirs,
+            "runs": [r["id"] for r in runs]}
 
 
 def solved_value(res):
@@ -208,7 +268,101 @@ def compare(control_run, variant_run, cases, dev=None):
             "f": f, "c": c, "flips": flips, "solved_sum": [round(sa, 4), round(sv, 4)],
             "merge_ready_red": [red_a, red_v], "forbidden": forbidden, "tests_removed": removed,
             "cost_decrease_median": cost_drop, "rule": {k: dev[k] for k in ("solved_margin", "cost_floor", "repeats")},
-            "verdict": verdict, "rows": rows}
+            "verdict": verdict, "rows": rows,
+            "fit_columns": list(FIT_COLUMNS), "fit_rows": fit_rows(control_run, variant_run, cases)}    # 1.5.0 oe2
+
+
+# --- 1.5.0 oe2: the fit and ending table (shown only — the verdict above never reads it, OE-1) -------------------------
+
+FIT_COLUMNS = ("duration_min", "prod_added", "new_files", "changed", "outside", "dg_reruns", "cost")
+"""The 적합·결말 table's numeric columns (beside 결말): minutes, production lines added (fit.run.prod_added, tests
+out), new files (fit.new_files — docs/specs/ out), changed paths, paths outside the PR (fit.outside with hidden tests,
+else fit.outside_pr), the done-gate's reruns (a sum per arm), cost."""
+FIT_LABEL = {"duration_min": "시간(분)", "prod_added": "prod+", "new_files": "새 파일", "changed": "바뀐 경로",
+             "outside": "범위 밖", "dg_reruns": "dg 되돌림", "cost": "비용"}
+SUMMED = ("dg_reruns",)
+
+
+def _dg_from_folder(case, folder):
+    """An older result's done-gate reruns, read from its kept case folder's records (None: no folder, no records)."""
+    if not folder or case is None:
+        return None
+    repo, n = case["repo"], case["issue"]["number"]
+    issue_dir = pathsmod.EnginePaths(os.path.join(folder, "gld"), repo, n).issue_dir
+    if not os.path.isdir(issue_dir):
+        return None
+    return evalsetmod.done_gate_reruns(evalsetmod._sessions(issue_dir))
+
+
+def _outside_of(res, case):
+    ft = res.get("fit") or {}
+    for k in ("outside", "outside_pr"):
+        if isinstance(ft.get(k), list):
+            return len(ft[k])
+    return len(evalsetmod.outside_pr(case, res.get("changed_paths") or ())) if case is not None else None
+
+
+def _fit_per_case(run, cases):
+    """{case: [{repeat, outcome, stop_step, <FIT_COLUMNS>}]} of the ran results (old results: dg from the folder,
+    outside_pr from the case)."""
+    out = {}
+    dirs = run.get("dirs") or [None] * len(run["results"])
+    for res, folder in zip(run["results"], dirs):
+        if res.get("status") != evalsetmod.RAN:
+            continue
+        case = cases.get(res["case"])
+        dur = res.get("duration_s")
+        dg = res.get("done_gate_reruns")
+        out.setdefault(res["case"], []).append({
+            "repeat": res.get("repeat") or 1, "outcome": res.get("outcome"), "stop_step": res.get("stop_step"),
+            "duration_min": round(dur / 60, 1) if isinstance(dur, (int, float)) else None,
+            "prod_added": ((res.get("fit") or {}).get("run") or {}).get("prod_added"),
+            "new_files": (res.get("fit") or {}).get("new_files"),
+            "changed": len(res.get("changed_paths") or ()), "outside": _outside_of(res, case),
+            "dg_reruns": dg if isinstance(dg, int) else _dg_from_folder(case, folder),
+            "cost": res.get("cost_usd"),
+            "partial": isinstance(res.get("cost_usd_partial"), (int, float)),           # 1.5.0 oe5
+            "resumed": int(res.get("resumed") or 0)})                                   # 1.5.0 oe6
+    for v in out.values():
+        v.sort(key=lambda r: r["repeat"])
+    return out
+
+
+def _nums(rows, col):
+    return [r[col] for r in rows if isinstance(r[col], (int, float)) and not isinstance(r[col], bool)]
+
+
+def _ending(rows):
+    """{done, runs, stops: [the not-done runs' stop step, else outcome]}."""
+    return {"done": sum(1 for r in rows if r["outcome"] == "done"), "runs": len(rows),
+            "stops": [r["stop_step"] or r["outcome"] or "?" for r in rows if r["outcome"] != "done"]}
+
+
+def _arm(rows):
+    arm = {"ending": _ending(rows), "partial": sum(1 for r in rows if r["partial"]),
+           "resumed": sum(1 for r in rows if r["resumed"])}
+    for col in FIT_COLUMNS:
+        xs = _nums(rows, col)
+        arm[col] = {"value": (round(sum(xs), 4) if col in SUMMED else round(_mean(xs), 4)) if xs else None,
+                    "mean": round(_mean(xs), 4) if xs else None,
+                    "range": [min(xs), max(xs)] if len(xs) >= 2 else None}
+    return arm
+
+
+def fit_rows(control_run, variant_run, cases):
+    """1.5.0 oe2 (O1): per case the control's and the variant's ending and fit numbers, and per column a mark — ↑ / ↓
+    when the variant's mean is outside the control's range between its repeats (min~max; v141 lean §3 by hand).
+    Shown only: nothing here goes into the verdict (OE-1)."""
+    a, v = _fit_per_case(control_run, cases), _fit_per_case(variant_run, cases)
+    rows = []
+    for cid in sorted(set(a) & set(v)):
+        ca, cv = _arm(a[cid]), _arm(v[cid])
+        marks = {}
+        for col in FIT_COLUMNS:
+            rng, mv = ca[col]["range"], cv[col]["mean"]
+            marks[col] = "" if rng is None or mv is None else ("↑" if mv > rng[1] else "↓" if mv < rng[0] else "")
+        rows.append({"case": cid, "control": ca, "variant": cv, "marks": marks})
+    return rows
 
 
 def _repeats(run):
@@ -219,7 +373,9 @@ def _repeats(run):
 def _who(run):
     rep = run["report"]
     return {"run": run["id"], "engine_version": rep.get("engine_version"), "engine_commit": rep.get("engine_commit"),
-            "config_patch": (rep.get("config_patch") or {}).get("sha256"), "control_key": rep.get("control_key")}
+            "config_patch": (rep.get("config_patch") or {}).get("sha256"), "control_key": rep.get("control_key"),
+            "config_patch_file": (rep.get("config_patch") or {}).get("file"),           # 1.5.0 oe2
+            "variant": rep.get("variant")}
 
 
 # --- output ------------------------------------------------------------------------------------------------------------
@@ -237,9 +393,10 @@ def to_markdown(rep):
     verdict = "—" if rep["verdict"] is None else VERDICT_LABEL[rep["verdict"]]
     lines += [f"- 판정: **{verdict}**" + (" (반복이 기준보다 적음)" if rep["repeats_short"] else ""),
               f"- 대조군: 엔진 {a['engine_version']} · 커밋 {(a['engine_commit'] or '없음')[:12]} · 패치 "
-              f"{(a['config_patch'] or '없음')[:12]} · 반복 {rep['repeats'][0]} · 캐시 키 {(a['control_key'] or '없음')[:12]}",
+              f"{(a['config_patch'] or '없음')[:12]}{_patch_file(a)} · 반복 {rep['repeats'][0]} · 캐시 키 "
+              f"{(a['control_key'] or '없음')[:12]}{_variant(a)}",
               f"- 변형: 엔진 {v['engine_version']} · 커밋 {(v['engine_commit'] or '없음')[:12]} · 패치 "
-              f"{(v['config_patch'] or '없음')[:12]} · 반복 {rep['repeats'][1]}",
+              f"{(v['config_patch'] or '없음')[:12]}{_patch_file(v)} · 반복 {rep['repeats'][1]}{_variant(v)}",
               f"- 짝지은 사례 {rep['cases']} (Solved 셈 {rep['solved_cases']}) · 흔들림 f = {rep['f']}"
               + (f" ({', '.join(rep['flips'])})" if rep["flips"] else "") + f" · 비용 흔들림 c = {rep['c']:.0%}",
               f"- Σ Solved 평균: 대조군 {rep['solved_sum'][0]:g} → 변형 {rep['solved_sum'][1]:g} "
@@ -261,14 +418,60 @@ def to_markdown(rep):
     lines += ["", "기준(data/evalset/deviation.json): 좋아짐 = ΣV ≥ ΣA + f + 1 이고 ⓐ 위반·must_not_change 위반 0 · "
               "나빠짐 = ΣV ≤ ΣA − f − 1 또는 절대 선 위반 1건 · 비용만 = 나빠짐 아님 + 비용 감소 중앙 > c · 그 밖 결론 없음 "
               "(기대 이득이 클 때만 V3·A3 한 번 더).", ""]
+    lines += fit_markdown(rep.get("fit_rows") or [])
     return "\n".join(lines)
+
+
+def _patch_file(who):
+    return f" ({os.path.basename(who['config_patch_file'])})" if who.get("config_patch_file") else ""
+
+
+def _variant(who):
+    return f" · variant {who['variant']}" if who.get("variant") else ""
+
+
+def _ending_cell(e, resumed=0):
+    stops = sorted(set(e["stops"]))
+    return f"{e['done']}/{e['runs']}" + (f" ({', '.join(stops)})" if stops else "") + (f" ↻{resumed}" if resumed else "")
+
+
+def _fmt(col, x):
+    return f"${x:.2f}" if col == "cost" else f"{round(x, 1):g}"
+
+
+def _fit_cell(ca, cv, mark, col):
+    a, v = ca["value"], cv["value"]
+    rng = ca["range"] if col not in SUMMED else None
+    left = "—" if a is None else _fmt(col, a) + (f" ({_fmt(col, rng[0])}~{_fmt(col, rng[1])})"
+                                                 if rng and rng[0] != rng[1] else "")
+    return f"{left} → {'—' if v is None else _fmt(col, v)}" + (f" {mark}" if mark else "")
+
+
+def fit_markdown(rows):
+    """1.5.0 oe2: the 적합·결말 table — each column control (its range between repeats) → variant, ↑/↓ outside it."""
+    if not rows:
+        return []
+    lines = ["## 적합·결말 (표시만 — 판정에 들어가지 않음)", "",
+             "| 사례 | 결말 done | " + " | ".join(FIT_LABEL[c] for c in FIT_COLUMNS) + " |",
+             "|" + "---|" * (len(FIT_COLUMNS) + 2)]
+    for r in rows:
+        cells = [_fit_cell(r["control"][c], r["variant"][c], r["marks"][c], c) for c in FIT_COLUMNS]
+        cells[-1] += "".join(f" {side}*" for side, arm in (("A", r["control"]), ("V", r["variant"])) if arm["partial"])
+        lines.append(f"| {r['case']} | {_ending_cell(r['control']['ending'], r['control']['resumed'])} → "
+                     f"{_ending_cell(r['variant']['ending'], r['variant']['resumed'])} | "
+                     + " | ".join(cells) + " |")
+    lines += ["", "칸마다 대조군 → 변형(평균; dg 되돌림은 합), 괄호 = 대조군 반복 사이 범위. 변형 평균이 그 범위 밖이면 ↑/↓ — "
+              "편차 참고일 뿐 판정(Solved·비용·f·c)은 바꾸지 않는다. 범위 밖 = 숨긴 테스트가 있으면 머지 PR 대비, 없으면 "
+              "사례 must_change 대비(테스트·docs/specs 제외). 비용 옆 A*·V* = 끊겼던 회의 세션 비용(cost_usd_partial)이 들어감. "
+              "결말 옆 ↻k = 끊긴 뒤 이어서 끝난 회 k 개(시간은 실행 구간 합 — OE-5: 비교에 그대로 넣음).", ""]
+    return lines
 
 
 def run_cli(args, environ, out):
     """engine.py evalset compare CONTROL VARIANT → exit 0 (EvalsetError → refused)."""
     folder = evalsetmod._cases_arg(args.cases, environ)
     cases = evalsetmod.load_cases(folder)
-    rep = compare(load_run(args.control, environ), load_run(args.variant, environ), cases)
+    rep = compare(load_arm(args.control, environ), load_arm(args.variant, environ), cases)       # 1.5.0 oe3
     changed = evalsetmod.frozen_changes(folder, cases, environ)            # 1.3.0 V10
     if changed:
         rep["eval_changed"], rep["verdict"] = "; ".join(changed[:5]), None
@@ -290,8 +493,10 @@ def add_parsers(ep):
     """engine.py evalset compare (ep = the evalset subparsers)."""
     x = ep.add_parser("compare", allow_abbrev=False,
                       help="1.3.0 V8: a variant run against a control run — adopt only a change above the set's noise")
-    x.add_argument("control", metavar="CONTROL", help="the control run (a run id, or a run folder)")
-    x.add_argument("variant", metavar="VARIANT", help="the variant run (a run id, or a run folder)")
+    x.add_argument("control", metavar="CONTROL",
+                   help="the control run (a run id, or a run folder); 1.5.0: several, comma-separated — one arm run "
+                        "apart (the same engine, patch, overrides and variant)")
+    x.add_argument("variant", metavar="VARIANT", help="the variant run(s), as CONTROL")
     x.add_argument("--cases", metavar="DIR", help="the cases folder (default: <engine home>/evalset/cases)")
     x.add_argument("--md", metavar="OUT")
     x.add_argument("--json", metavar="OUT")

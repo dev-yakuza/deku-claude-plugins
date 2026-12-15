@@ -21,6 +21,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py knowledge usage --repo OWNER/REPO --un
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge forget ID --repo OWNER/REPO --reason WHY
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge items --repo OWNER/REPO --needs-hook --json
 python3 -I <<SKILL_DIR>>/engine/engine.py knowledge annotate ID --repo OWNER/REPO --hook TEXT --by MODEL
+python3 -I <<SKILL_DIR>>/engine/engine.py knowledge applies-mine --repo OWNER/REPO --checkout REPO_ROOT --replay-match --json
 ```
 
 | Command | Arguments | What it does |
@@ -35,6 +36,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py knowledge annotate ID --repo OWNER/REP
 | `knowledge usage` | `--repo OWNER/REPO` `[--unused]` `[--min-given N]` (default 10) `[--json]` | 1.4.1, reads only: each item given at least once — how often it was given, opened (an anchor read) and named as used (`knowledge_used`, counted with `features.knowledge-usage`; `—` for an item counted before), the givings since it was last named and the Issues of the last giving / use; `*` marks a cleanup candidate (counted with the switch and given N times or more since last named — evolve's `knowledge-unused`); `--unused` lists only those. Removing one stays a person's (`forget`, or evolve's PR) |
 | `knowledge forget` | `ID --repo OWNER/REPO --reason WHY` `[--by NAME]` | tombstones an item: never searched again, its events stay |
 | `knowledge items` | `--repo OWNER/REPO --needs-hook` `[--json]` | for a local model (L1): the items without a hook yet, each with the deterministic one (its first sentence, 80 characters) |
+| `knowledge applies-mine` | `--repo OWNER/REPO --checkout REPO_ROOT` `[--ref REF]` (default HEAD) `[--replay-match]` `[--json]` | 1.5.0, reads only, deterministic: for each ⑥ `facts/*.md` section at `REF`, the recorded retries (a role attempt sent back: its `in/failure-summary.md` and the tail of the failed run step's `run.log`) whose failure names one of the section's paths, and from them **Applies candidates** — `error` lines (normalized, 4–200 characters; a line in more than half of all retries is the summary's own words and left out; the lines of more Issues first), the failed run's `command`, the section's `path`s — each with its Issues. A section that has an Applies line already is listed, not mined. The `when …` sentence and the PR that adds the lines are a person's (or the coordinator's; the merge is a person's). `--replay-match` (after such a PR): how many recorded retries the sections' Applies lines would have matched, a retry of an Issue the section was mined from left out — the knowledge-triggers measurement's first gate |
 | `knowledge annotate` | `ID --repo OWNER/REPO` (`--hook TEXT` \| `--keywords K…`) `--by MODEL` | keeps a local model's hook (one line, ≤ 80 characters) or keywords (≤ 8, each in the item's text or paths) on the item, marked `provenance: llm` — shown by `show`, never used in a score; the item's text stays as collected |
 
 - **The switch** `features.knowledge` (off by default; the collection above needs none): with it, a writing step of

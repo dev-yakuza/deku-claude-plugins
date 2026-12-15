@@ -334,6 +334,23 @@ class ProposeCli(unittest.TestCase):
         self.assertEqual(rc, 4)
         self.assertIn("health-propose has no effect without health-facts", text)
 
+    def test_dry_run_is_the_preview_before_the_switch(self):
+        """1.5.0 (M2m-D1's kind): --dry-run writes nothing, so it runs with the switch off — the report's `switch` and
+        one 「스위치 꺼짐」 line say so; without --dry-run it is refused (above)."""
+        self.settings({"features": {}})
+        before = self.repo.status()
+        rc, text = self.cli("--state", self.state, "--json", "--dry-run")
+        self.assertEqual(rc, 0, text)
+        rep = json.loads(text)
+        self.assertEqual(rep["switch"]["on"], False)
+        self.assertIn("health-propose are switched off", rep["switch"]["why"])
+        self.assertTrue(rep["dry_run"])
+        self.assertTrue(all(c["status"] == "dry-run" for c in rep["created"]))
+        self.assertEqual(self.repo.status(), before)
+        rc, text = self.cli("--state", self.state, "--dry-run")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("스위치 꺼짐 — health-propose are switched off", text)
+
     def test_the_working_folder_never_counts(self):
         self.settings({"features": {}})
         self.settings(self.ON, commit=False)

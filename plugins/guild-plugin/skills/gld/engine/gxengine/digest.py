@@ -449,10 +449,12 @@ def select(lines, *, since=None, issues=None, kind=None):
 
 
 def summary(lines):
-    """{issues: {count, lines, by_outcome, stop_reasons: [[reason, n]] top 5, cost: {total, role, leader}, automated},
-    triage: {meetings, held, cost_usd}, rollback: {rolled_back, reverted}}. The outcome and the cost are the latest
-    line's per Issue (a run's cost only grows); every stop line counts for the stop reasons. automated = done with a
-    pull request and no human answer (the N10 rate's numerator)."""
+    """{issues: {count, lines, by_outcome, stop_reasons: [[reason, n]] top 5, cost: {total, role, leader}, automated,
+    human_runs}, triage: {meetings, held, cost_usd}, rollback: {rolled_back, reverted}}. The outcome, the cost and the
+    human runs are the latest line's per Issue (a run's cost and its count of human runs only grow — _human_runs
+    counts the whole log); every stop line counts for the stop reasons. automated = done with a pull request and no
+    human answer (the N10 rate's numerator). human_runs (1.5.0): the person's evidence runs, apart from the human
+    answers; a line without the key has none."""
     latest, reasons = {}, {}
     for l in lines:
         if l["kind"] != KIND_ISSUE:
@@ -461,7 +463,7 @@ def summary(lines):
         reason = (l.get("stop") or {}).get("reason")
         if reason:
             reasons[reason] = reasons.get(reason, 0) + 1
-    by, automated = {}, 0
+    by, automated, human_runs = {}, 0, 0
     cost = {"total": 0.0, "role": 0.0, "leader": 0.0}
     for l in latest.values():
         by[l["outcome"]] = by.get(l["outcome"], 0) + 1
@@ -469,12 +471,14 @@ def summary(lines):
             cost[k] += _num(l["cost"].get(k))
         if l["outcome"] == OUTCOME_DONE and l.get("pr") and not l.get("human_answers"):
             automated += 1
+        n = l.get("human_runs")
+        human_runs += n if isinstance(n, int) and not isinstance(n, bool) else 0
     tri = [l for l in lines if l["kind"] == KIND_TRIAGE]
     rb = [l for l in lines if l["kind"] == KIND_ROLLBACK]
     top = sorted(([r, n] for r, n in reasons.items()), key=lambda x: (-x[1], x[0]))[:5]
     return {"issues": {"count": len(latest), "lines": sum(1 for l in lines if l["kind"] == KIND_ISSUE),
                        "by_outcome": by, "stop_reasons": top, "cost": {k: round(v, 2) for k, v in cost.items()},
-                       "automated": automated},
+                       "automated": automated, "human_runs": human_runs},
             "triage": {"meetings": len(tri), "held": sum(1 for l in tri if l["held"]),
                        "cost_usd": round(sum(_num(l["cost_usd"]) for l in tri), 2)},
             "rollback": {"rolled_back": sum(1 for l in rb if l["action"] == ROLLED_BACK),

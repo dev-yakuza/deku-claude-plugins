@@ -13,7 +13,7 @@ import re
 import tempfile
 import unittest
 
-from gxengine import cli, feed, features, schema as S
+from gxengine import cli, codes, comments, feed, features, paths as pathsmod, schema as S
 from tests import feed_world as W
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -155,7 +155,7 @@ class Golden(unittest.TestCase):
                 self.check(f"review-{n}.json", normal(doc))
         d = self.feed("review", "--repo", W.REPO, "--issue", "4")["data"]
         self.assertEqual((d["mutations"]["killed"], d["mutations"]["survived"], d["disclosure"]),
-                         (2, 1, {"declared": 1, "undeclared": 1}))
+                         (2, 1, {"declared": 1, "undeclared": 1, "comments": None}))
         self.assertEqual([e["command"] for e in d["evidence"]], ["test"])
 
     def test_sprint(self):
@@ -247,6 +247,117 @@ class Overrides(unittest.TestCase):
                                                 "skipped": [{"id": "ov-3", "reason": "unknown-target"}]})
         self.assertEqual(feed._overrides(dict(rec, stale=None))["stale"], [], "a record of before P9")
         self.assertIsNone(feed._overrides(None))
+
+
+class MinorThree(unittest.TestCase):
+    """1.5.0 (minor 3): Disclosure.comments, Evidence.outcome, RunFacts.source and human_runs — read from what the
+    engine already records."""
+
+    def setUp(self):
+        self.root, self.home = world()
+        self.at = os.path.join(self.home, "records", "acme", "app")
+
+    def edit(self, *parts, change):
+        path = os.path.join(self.at, *parts)
+        with open(path, encoding="utf-8") as f:
+            obj = json.load(f)
+        change(obj)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+
+    def data(self, kind, *argv):
+        rc, out = run(self.home, ["feed", kind, *argv, "--now", W.NOW])
+        self.assertEqual(rc, 0, out)
+        doc = json.loads(out)
+        S.validate(doc, f"feed-v1-{kind}")
+        return doc["data"]
+
+    def of(self, kind, n=4):
+        return self.data(kind, "--repo", W.REPO, "--issue", str(n))
+
+    def digest(self, issue, at, **more):
+        """One more issue line of `issue` — a copy of #4's."""
+        path = pathsmod.digest_file(self.home, W.REPO)
+        with open(path, encoding="utf-8") as f:
+            line = next(l for l in map(json.loads, f) if l["issue"] == 4)
+        line.update({"issue": issue, "at": at, "key": f"needs_human@{at}", **more})
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, sort_keys=True) + "\n")
+
+    def test_disclosure_comments_are_counts_only(self):
+        diff = ("diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,5 @@\n const a = 1;\n"
+                "+// see #4321\n+// TODO: tidy\n+// eslint-disable-next-line no-console\n+// const old = call(a);\n")
+        row = comments.row(diff, lambda p: False, W.REPO)                      # the row the engine writes
+        self.assertEqual(row["status"], "ok", row)
+        disc = ("4", "runs", "implement", "1", "disclosure.json")
+        self.edit(*disc, change=lambda d: d.update(comments=row))
+        got = self.of("review")["disclosure"]["comments"]
+        zero = dict.fromkeys(got["test"], 0)
+        self.assertEqual(got, {"status": "ok", "test": zero, "prod": {
+            "tracking_strong": 1, "tracking_weak": 0, "commented_out": 1, "suppressions": 1,
+            "suppressions_without_reason": 0, "todo": 1, "todo_unlinked": 1}})
+        self.assertNotIn("4321", json.dumps(self.of("review")))                # no line, no place
+        self.edit(*disc, change=lambda d: d.update(comments={"kind": "comments", "status": "failed", "error": "E"}))
+        self.assertEqual(self.of("review")["disclosure"]["comments"], {"status": "failed", "prod": None, "test": None})
+        self.edit(*disc, change=lambda d: d.pop("comments"))
+        self.assertIsNone(self.of("review")["disclosure"]["comments"])
+        os.remove(os.path.join(self.at, *disc))
+        self.assertIsNone(self.of("review")["disclosure"])
+
+    def test_evidence_outcome(self):
+        cf = codes.FailureCode.CHECK_FAILED.value
+        for outcome, rc, timed_out, want in (
+                ((cf, "evidence-env-failed"), 1, False, "evidence-env-failed"),
+                ((cf, "evidence-not-collected"), 1, False, "evidence-not-collected"),
+                ((cf, "repro-not-red"), 1, False, "repro-not-red"),
+                ((cf, "run-dirty-tree"), 0, False, "run-dirty-tree"),              # the reason before the exit code
+                ((cf, "run-nonzero"), 1, False, "red"), ((cf, "run-timeout"), None, True, "timed-out"),
+                ((cf, "some free text"), 1, False, "red"), (("infra", "sandbox"), None, False, "infra"),
+                ((None, None), 0, False, "green"), ((None, None), 2, False, "red"),
+                ((None, None), None, True, "timed-out"), ((None, None), None, False, None)):
+            with self.subTest(outcome=outcome, rc=rc, timed_out=timed_out):
+                def change(f):
+                    f["outcome"].update(code=outcome[0], detail=outcome[1])
+                    f["run"].update(exit_code=rc, timed_out=timed_out)
+                self.edit("4", "runs", "test", "1", "facts.json", change=change)
+                self.assertEqual([e["outcome"] for e in self.of("review")["evidence"]], [want])
+        os.remove(os.path.join(self.at, "4", "runs", "test", "1", "facts.json"))
+        self.assertEqual([e["outcome"] for e in self.of("review")["evidence"]], [None])
+
+    def test_run_source(self):
+        def source():
+            return next(s for s in self.of("issue")["steps"] if s["id"] == "test")["latest"]["run"]["source"]
+        self.assertEqual(source(), "engine")                                    # the facts do not say
+        human = {"request": "r1", "machine": "MACHINE-NAME"}
+        self.edit("4", "runs", "test", "1", "facts.json", change=lambda f: f["run"].update(source="human", human=human))
+        self.assertEqual(source(), "human")
+        self.assertNotIn("MACHINE-NAME", json.dumps(self.of("issue")))          # who and where stay in the records
+
+    def test_human_runs(self):
+        def snap(*argv):
+            d = self.data("snapshot", *argv)
+            return d["engine"]["digest"][W.REPO]["issues"]["human_runs"], {
+                (i["issue"], i["archived"]): i["human_runs"] for i in d["issues"]}
+        total, per = snap()
+        self.assertEqual((total, set(per.values())), (0, {None}))
+        self.digest(4, "2026-12-08T13:10:00Z", human_runs=1)
+        self.digest(4, "2026-12-08T13:20:00Z", human_runs=2)                    # the whole log's count: not added up
+        self.digest(2, "2026-12-08T13:30:00Z", human_runs=0)
+        self.digest(3, "2026-12-07T01:00:00Z", human_runs=5)                    # an earlier run of #3
+        self.digest(6, "2026-11-30T00:00:00Z", human_runs=7)                    # an archived folder's Issue
+        total, per = snap()
+        self.assertEqual(total, 2 + 0 + 5 + 7)
+        self.assertEqual(per, {(1, None): None, (2, None): 0, (3, None): None, (4, None): 2, (5, None): None,
+                               (6, "20261201T000000Z"): None})
+        self.assertEqual((self.of("issue")["human_runs"], self.of("issue", 5)["human_runs"]), (2, None))
+
+    def test_a_digest_line_after_the_state_is_a_change(self):
+        snapshot = feed.Snapshot(self.home, W.env(self.home))
+        doc, _ = snapshot.build(W.NOW_EPOCH)
+        self.digest(4, "2026-12-08T13:20:00Z", human_runs=1)
+        doc, details = snapshot.build(W.NOW_EPOCH, doc["cursor"])                # the watcher's own cache
+        self.assertEqual([(i["issue"], i["human_runs"]) for i in doc["data"]["issues"]], [(4, 1), (1, None)])
+        self.assertTrue(details[f"{W.REPO}#4"]["changed"])
 
 
 if __name__ == "__main__":

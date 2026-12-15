@@ -363,17 +363,21 @@ class Loosening(unittest.TestCase):
         self.assertEqual([r for r, _, _ in t["numbers"]], ["minimum-lowered", "tolerance-raised", "threshold-moved"])
         self.assertEqual({lo for _, _, lo in t["numbers"]}, {"lower", "higher", "any"})
         self.assertIn(D.CONFIG_LOOSENING, D.HIGH_KINDS)
-        self.assertEqual(D.SWITCH_DECLARABLE, {"allow-config-change": (D.CONFIG_LOOSENING,)})
+        self.assertEqual(D.SWITCH_DECLARABLE, {"allow-config-change": (D.CONFIG_LOOSENING,),
+                                               "delete-orphan-goldens": (D.GOLDEN_ORPHANED,)})   # 1.5.0
 
     def test_the_result_schema_offers_it_with_the_switch_only(self):
         from gxengine import results
         def enum(x):
             sch = results.result_schema("work", 3, (), (), x)
             return sch["properties"]["exceptions"]["items"]["properties"]["kind"]["enum"]
-        before = [k for k in D.DECLARABLE if k != D.CONFIG_LOOSENING]
+        before = [k for k in D.DECLARABLE if k not in (D.CONFIG_LOOSENING, D.GOLDEN_ORPHANED)]
         self.assertEqual(enum(True), before)
         self.assertEqual(enum(("allow-test-change",)), before)
-        self.assertEqual(enum(("allow-test-change", "allow-config-change")), list(D.DECLARABLE))
+        self.assertEqual(enum(("allow-test-change", "allow-config-change")),
+                         [k for k in D.DECLARABLE if k != D.GOLDEN_ORPHANED])
+        self.assertEqual(enum(("allow-test-change", "allow-config-change", "delete-orphan-goldens")),
+                         list(D.DECLARABLE))                                  # 1.5.0: golden-orphaned with its switch
         self.assertEqual(enum(True), before)                                  # the cached schema is untouched
         self.assertNotIn("exceptions", results.result_schema("work", 3, (), (), False)["properties"])
 
@@ -872,7 +876,8 @@ class SwitchKinds(unittest.TestCase):
         from gxengine import features
         self.assertEqual(set(D.SWITCH_KINDS),
                          {n for n, s in features.KNOWN.items() if s.get("requires") == ("disclosure",)}
-                         - {"role-text-v2"})        # 1.2.0 W0: an instruction edition, no rule switch — no kinds
+                         - {"role-text-v2"}         # 1.2.0 W0: an instruction edition, no rule switch — no kinds
+                         | {"delete-orphan-goldens"})  # 1.5.0: needs allow-test-change too
         every = [k for ks in D.SWITCH_KINDS.values() for k in ks]
         self.assertEqual(len(every), len(set(every)), "a kind belongs to one switch")
         for k in every:
@@ -982,6 +987,7 @@ class Record(unittest.TestCase):
                          fc("test/b_test.dart", removed=["expect(a);"], added=["test('x', () {}, skip: true);"]),
                          fc("test/c_test.dart", "renamed", src="test/old_test.dart"),
                          D.FileChange("test/x/goldens/a.png", "added", None, None, None),
+                         D.FileChange("test/x/goldens/b.png", "deleted", None, None, None),       # 1.5.0
                          fc(".github/workflows/ci.yml"), fc("dart_test.yaml"), fc("CLAUDE.md", added=["TODO"]),
                          fc("lib/a.dart", added=["// TODO"]), fc("lib/controller/iap_controller.dart"),
                          fc("bin/release_app.dart"), fc("test/bin/x_safety_net_test.dart"),
@@ -989,7 +995,9 @@ class Record(unittest.TestCase):
                          fc("analysis_options.yaml", added=["  exclude:", "    - lib/gen/**"])],
                         bugfix=True, reproduced=False, cost={"spent": 20.0, "soft": 18.44},
                         owners={"test/bin/x_safety_net_test.dart": "safety-net"}, attempt_paths={"lib/a.dart"},
-                        extended=True, loosening=True)
+                        extended=True, loosening=True,
+                        orphaned={"test/x/goldens/b.png": {"names": ["b.png"], "base_refs": [
+                            {"path": "test/a_test.dart", "change": "deleted"}]}})
         self.assertEqual(set(r["counts"]) - {D.VERIFICATION_CHANGE}, set(D.KINDS) - {D.VERIFICATION_CHANGE})
         schema.validate(r, "disclosure")
         store.write_disclosure(self.ep, "implement", 1, r)

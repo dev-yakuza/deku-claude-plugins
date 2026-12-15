@@ -1,9 +1,9 @@
 {
   "format": 1,
-  "about": "1.3.0 D1 (v130/d1-dashboard-design.md §1.2–§1.5): the fields of `engine.py feed …` (feed v1) — the one source of schemas/feed-v1-*.schema.json (tools/gen_feed_schemas.py writes them; tests/test_feed_schema keeps them equal and keeps every v1 field, its type and the closed value lists of tests/fixtures/feed/v1-frozen.json). A field spec is a type name (str int num bool ts date any, or a type below) or {t, null, of, closed, text, max, const, artifact, src}: t list / map take `of`; `null` = the value may be null; `text` = a text field — redacted, cut to `max` characters and null under --no-text (always nullable); `closed` = one of the closed value lists below (adding a value is a breaking change: version + 1); `artifact` = the data/artifacts.json id the value is read from. Every field is always present (null when absent); an object carries no field outside its list. Open value lists (step ids, reason codes, roles, events, templates) are plain strings: a consumer shows a value it does not know as it is. 1.3.0 L4 (v130/l1-local-llm-design.md §5): minor 1 — the local model's fields, all added: IssueSummary / IssueDetail.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm, and (L9, the same minor — the 1.3.0 dev version) Sprint.head / llm (an answer only with the repository's features.local-llm on and the machine's local model on). 1.4.0 merge 3 (coordinator decision of 12-09, FL-12): minor 2 — all added: IssueDetail.overrides and IssueOverrides (OverrideSkip) (P9: the repository contract overrides the Issue runs with — null when it started with features.repo-contracts off) and Snapshot.flows and FlowSummary (FlowCurrent, FlowCounts, FlowWaits, FlowQueueItem, FlowSkipped) (F1-8, v140/f1-flow-mode-design.md §6: each repository's flow from its flow.json — an empty list without one).",
+  "about": "1.3.0 D1 (v130/d1-dashboard-design.md §1.2–§1.5): the fields of `engine.py feed …` (feed v1) — the one source of schemas/feed-v1-*.schema.json (tools/gen_feed_schemas.py writes them; tests/test_feed_schema keeps them equal and keeps every v1 field, its type and the closed value lists of tests/fixtures/feed/v1-frozen.json). A field spec is a type name (str int num bool ts date any, or a type below) or {t, null, of, closed, text, max, const, artifact, src}: t list / map take `of`; `null` = the value may be null; `text` = a text field — redacted, cut to `max` characters and null under --no-text (always nullable); `closed` = one of the closed value lists below (adding a value is a breaking change: version + 1); `artifact` = the data/artifacts.json id the value is read from. Every field is always present (null when absent); an object carries no field outside its list. Open value lists (step ids, reason codes, roles, events, templates) are plain strings: a consumer shows a value it does not know as it is. 1.3.0 L4 (v130/l1-local-llm-design.md §5): minor 1 — the local model's fields, all added: IssueSummary / IssueDetail.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm, and (L9, the same minor — the 1.3.0 dev version) Sprint.head / llm (an answer only with the repository's features.local-llm on and the machine's local model on). 1.4.0 merge 3 (coordinator decision of 12-09, FL-12): minor 2 — all added: IssueDetail.overrides and IssueOverrides (OverrideSkip) (P9: the repository contract overrides the Issue runs with — null when it started with features.repo-contracts off) and Snapshot.flows and FlowSummary (FlowCurrent, FlowCounts, FlowWaits, FlowQueueItem, FlowSkipped) (F1-8, v140/f1-flow-mode-design.md §6: each repository's flow from its flow.json — an empty list without one). 1.5.0 (v150/3-feed-minor3-design.md): minor 3 — one number for the whole version, all added: Disclosure.comments and CommentFacts (CommentPart) (1.3.0 C1's counts, never the lines), Evidence.outcome (an open string: the engine's own reason first, derived from the exit code only without one — known values in its src), RunFacts.source (1.3.0 E2), DigestIssues.human_runs and IssueSummary / IssueDetail.human_runs (the person's evidence runs, apart from human answers); item 1 FlowSummary.adjustments (FlowAdjustment) (features.retro-tune: the changes the checkpoints made to the flow's caps); item 2 FlowSummary.maintenance (FlowMaintenance) (features.maintenance: the dependency share and the collector's numbers — null with it off).",
   "schema": "gld-feed",
   "version": 1,
-  "minor": 2,
+  "minor": 3,
   "closed": {
     "kind": ["snapshot", "snapshot-delta", "issue", "review", "sprint"],
     "column": ["running", "needs-leader", "needs-human", "crashed", "closed", "rolled-back", "in-review", "done", "stopped", "idle"],
@@ -133,7 +133,8 @@
         "created_at": {"t": "ts", "null": true},
         "updated_at": {"t": "ts", "null": true},
         "plugin_version": {"t": "str", "null": true},
-        "llm_story": {"t": "str", "text": true, "max": 360, "src": "the local model's checked issue-story answer of this Issue's input now (1.3.0 L4) — null with features.local-llm off, the machine's local model off (llm.json, GLD_LLM=off) or no checked answer"}
+        "llm_story": {"t": "str", "text": true, "max": 360, "src": "the local model's checked issue-story answer of this Issue's input now (1.3.0 L4) — null with features.local-llm off, the machine's local model off (llm.json, GLD_LLM=off) or no checked answer"},
+        "human_runs": {"t": "int", "null": true, "src": "1.5.0: the person's evidence runs of this run's last digest line (1.3.0 E2) — null: none, no line yet, or an archived folder"}
       }
     },
     "Stop": {
@@ -236,7 +237,27 @@
         "waits": "FlowWaits",
         "queue": {"t": "list", "of": "FlowQueueItem", "src": "the queue the supervisor last computed (its first ten)"},
         "skipped": {"t": "list", "of": "FlowSkipped"},
-        "queue_at": {"t": "ts", "null": true}
+        "queue_at": {"t": "ts", "null": true},
+        "adjustments": {"t": "list", "of": "FlowAdjustment", "src": "1.5.0 (minor 3): the last ten changes the checkpoints made to the caps (features.retro-tune; flow/tune.jsonl), oldest first — empty without one, or when the ledger does not read (`problems` says so)"},
+        "maintenance": {"t": "FlowMaintenance", "null": true, "src": "1.5.0 (minor 3): flow.json's maintenance — the dependency share and the maintenance collector's last numbers (features.maintenance); null with the switch off or before a run had it"}
+      }
+    },
+    "FlowAdjustment": {
+      "fields": {
+        "id": {"t": "str", "src": "t:<segment>:<knob>"},
+        "knob": {"t": "str", "src": "max_open_prs | max_human_waits | every | maintenance_share (an open list)"},
+        "from": "int",
+        "to": "int",
+        "state": {"t": "str", "src": "an open list: applied (not measured yet), kept, inconclusive, reverted, pinned (a person's flag replaced it), suggested (not applied)"},
+        "at": {"t": "ts", "null": true, "src": "when that state came"}
+      }
+    },
+    "FlowMaintenance": {
+      "fields": {
+        "share_used": {"t": "int", "null": true, "src": "the dependency maintenance Issues among the last 10 new starts (flowqueue.share) at the last queue read or checkpoint; null before one"},
+        "share_max": {"t": "int", "null": true, "src": "how many of them the share allows (limits.maintenance_share, default 2; features.retro-tune may move it 0–3) — full at share_used >= share_max: a dependency Issue is skipped share-full"},
+        "security_open": {"t": "int", "null": true, "src": "the open security maintenance Issues at the collector's last answer (null: none answered yet)"},
+        "deps_issue": {"t": "int", "null": true, "src": "the rolling dependency maintenance Issue at the collector's last answer (null: none)"}
       }
     },
     "FlowCurrent": {
@@ -307,7 +328,8 @@
         "by_outcome": {"t": "map", "of": "int"},
         "stop_reasons": {"t": "list", "of": {"t": "list", "of": "any"}, "src": "[[reason, n]], the top 5"},
         "cost": "DigestCost",
-        "automated": "int"
+        "automated": "int",
+        "human_runs": {"t": "int", "src": "1.5.0: the person's evidence runs (1.3.0 E2), the sum of each Issue's latest line in the period — apart from human answers"}
       }
     },
     "DigestCost": {
@@ -421,6 +443,7 @@
         "features": {"t": "map", "of": "Switch", "null": true},
         "features_unknown": {"t": "list", "of": "str"},
         "llm_story": {"t": "str", "text": true, "max": 360, "src": "the local model's checked issue-story answer of this Issue's input now (1.3.0 L4) — null with features.local-llm off, the machine's local model off (llm.json, GLD_LLM=off) or no checked answer"},
+        "human_runs": {"t": "int", "null": true, "src": "1.5.0: the person's evidence runs of this run's last digest line (1.3.0 E2) — null: none, no line yet, or an archived folder"},
         "head": {"t": "str", "text": true, "max": 200, "src": "llmtasks.issue_head: `#N · column · PR #n · $cost · duration · 되돌아감 n회` — deterministic, no model, always (1.3.0 L4)"},
         "llm": {"t": "IssueLlm", "null": true, "src": "the local model's answers (1.3.0 L4) — null with features.local-llm off (this Issue's base commit settings) or the machine's local model off"},
         "overrides": {"t": "IssueOverrides", "null": true, "src": "state.overrides (1.4.0 P9) — the repository contract overrides the Issue runs with; null when it started with features.repo-contracts off"}
@@ -557,7 +580,8 @@
       "fields": {
         "name": {"t": "str", "null": true},
         "exit_code": {"t": "int", "null": true},
-        "timed_out": {"t": "bool", "null": true}
+        "timed_out": {"t": "bool", "null": true},
+        "source": {"t": "str", "src": "1.5.0: facts run.source — engine, or human (an open list): a person ran the commands with the engine's evidence helper and the engine judged the logs (1.3.0 E2). engine when the facts do not say"}
       }
     },
     "LeaderCall": {
@@ -662,7 +686,8 @@
         "command": {"t": "str", "null": true, "src": "the run's name"},
         "cmd": {"t": "str", "text": true, "max": 200, "src": "the command line the settings give it"},
         "exit_code": {"t": "int", "null": true},
-        "timed_out": {"t": "bool", "null": true}
+        "timed_out": {"t": "bool", "null": true},
+        "outcome": {"t": "str", "null": true, "src": "1.5.0, an open list: what the engine made of the run — the reason in the attempt's facts first (no verdict: evidence-env-failed, evidence-not-collected; failed: repro-not-red, repro-not-green, net-red-on-base, repro-scope, net-scope, run-dirty-tree, verification-changed, production-changed, …; a failure code such as infra), and only without one green / red / timed-out from exit_code and timed_out (facts run-nonzero = red, run-timeout = timed-out). null: no facts yet"}
       }
     },
     "Mutations": {
@@ -695,7 +720,27 @@
     "Disclosure": {
       "fields": {
         "declared": "int",
-        "undeclared": "int"
+        "undeclared": "int",
+        "comments": {"t": "CommentFacts", "null": true, "src": "1.5.0: the report's `comments` row (1.3.0 C1) — null in a report without it"}
+      }
+    },
+    "CommentFacts": {
+      "about": "1.5.0: the comments the branch adds, counted (1.3.0 C1, gxengine/comments.py) — never which lines",
+      "fields": {
+        "status": {"t": "str", "src": "ok | failed (an open list) — failed: the measurement failed, no parts"},
+        "prod": {"t": "CommentPart", "null": true},
+        "test": {"t": "CommentPart", "null": true}
+      }
+    },
+    "CommentPart": {
+      "fields": {
+        "tracking_strong": {"t": "int", "src": "lines naming an Issue, a pull request or a ticket — expected 0"},
+        "tracking_weak": {"t": "int", "src": "lines that look like a change history"},
+        "commented_out": {"t": "int", "src": "lines of commented-out code — expected 0"},
+        "suppressions": {"t": "int", "src": "lint / type check suppressions"},
+        "suppressions_without_reason": "int",
+        "todo": "int",
+        "todo_unlinked": {"t": "int", "src": "TODOs without a linked Issue"}
       }
     },
     "ChangedFile": {

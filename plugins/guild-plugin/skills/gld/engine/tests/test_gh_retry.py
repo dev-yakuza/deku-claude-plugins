@@ -225,6 +225,23 @@ class RepeatableWrites(Base):
         self.assertEqual(len(sent), 2)
         self.assertEqual(sent[0], sent[1])
 
+    def test_a_maintenance_issue_body_patch_is_sent_again_and_an_unchanged_one_not_at_all(self):
+        """1.5.0: maintscan's body rewrite goes through github.update_marked_issue — Gh.call's tries (REPEATABLE)."""
+        patch = ["api", "-X", "PATCH", R + "issues/101", "--input", "-"]
+        marker = "<!-- guild:maintenance kind=deps key=bundle -->"
+        g = self.gh([fail(patch, H502, times=1), ok(patch, {"number": 101})])
+        self.assertTrue(github.update_marked_issue(g, 101, "new body", marker, tail="\nDependabot: #2\n",
+                                                   current=marker + "\nold body\n"))
+        sent = [c["stdin"] for c in fakes.gh_calls(self.log)]
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0], sent[1])
+        self.assertTrue(json.loads(sent[0])["body"].startswith(marker + "\nnew body"))
+        self.assertEqual(self.slept, [2])
+        g = self.gh([])
+        self.assertFalse(github.update_marked_issue(g, 101, "new body", marker, tail="\nDependabot: #2\n",
+                                                    current=json.loads(sent[0])["body"].replace("\n", "\r\n")))
+        self.assertEqual(len(fakes.gh_calls(self.log)), 2)
+
     def test_issue_close_and_a_label_put_are_sent_again(self):
         close = ["issue", "close", "42", "--repo", "acme/app", "--reason", "completed"]
         put = ["api", "-X", "POST", R + "issues/42/labels", "--input", "-"]

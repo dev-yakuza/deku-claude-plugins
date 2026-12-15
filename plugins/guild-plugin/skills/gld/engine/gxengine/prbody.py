@@ -1083,6 +1083,7 @@ DISCLOSURE_KIND_KO = {
     "fix-without-repro": "재현 없는 버그 수정", "test-deleted": "테스트 파일 삭제", "assertion-decrease": "단언 감소",
     "skip-added": "skip·only 추가", "test-modified": "기존 테스트 수정",
     "test-extended": "기존 테스트에 추가만", "golden-change": "골든(기준 이미지) 변경",
+    "golden-orphaned": "고아 골든 삭제",
     "ci-change": "CI 설정 변경", "config-change": "테스트·비교 설정 변경", "config-loosening": "검증을 느슨하게 하는 설정 변경",
     "verification-change": "검증 경로 변경",
     "other-role-file": "다른 단계 소유 파일 수정", "rule-doc": "규칙·지시 문서 변경", "exception-comment": "예외 표지 주석",
@@ -1135,6 +1136,8 @@ BASIS_KO = {
     "not-code": "문서·규칙 문서·이슈 specs 라 줄을 읽지 않음",
     "loosening-off": "allow-config-change 가 꺼져 계산하지 않음",
     "not-loosening-file": "느슨함을 보는 설정 파일이 아님",
+    "not-orphaned": "엔진이 고아 골든인지 보았고 아님 — 아직 그 이름을 담은 파일이 있거나 base 에서 담던 파일이 이 Issue 가 "
+                    "지우거나 고친 테스트만이 아님(delete-orphan-goldens)",
     "path-unknown": "경로를 판정하지 못함",
     "fact-unknown": "엔진이 그 사실(재현 여부·비용)을 모름",
 }
@@ -1176,6 +1179,29 @@ def _item_rank(it):
     return DISCLOSURE_RANK["disclosure-declared-high" if it["kind"] in disclosure.HIGH_KINDS else "disclosure-declared"]
 
 
+ORPHANS_SHOWN = 20
+"""1.5.0: the deleted goldens a golden-orphaned line names (every one, up to this many) — the PR keeps the list."""
+ORPHAN_CHANGE_KO = {"deleted": "삭제", "modified": "수정", "unchanged": "그대로"}
+
+
+def _orphan_evidence(rows):
+    """1.5.0 (features.delete-orphan-goldens): the golden-orphaned line's evidence from the summary items' `orphan` —
+    the names looked up and the base files that held them (the same file once). "" when no item carries it."""
+    names, refs = [], {}
+    for it in rows:
+        o = it.get("orphan") if isinstance(it.get("orphan"), dict) else {}
+        names += [n for n in o.get("names") or () if isinstance(n, str) and n not in names]
+        for r in o.get("base_refs") or ():
+            if isinstance(r, dict) and isinstance(r.get("path"), str):
+                refs.setdefault(r["path"], r.get("change"))
+    if not names and not refs:
+        return ""
+    shown = ", ".join(f"`{_one_line(p)}`({ORPHAN_CHANGE_KO.get(c, c)})" for p, c in list(refs.items())[:ORPHANS_SHOWN])
+    return (" — 고아 판별: HEAD 의 어떤 추적 파일도 이름(" + ", ".join(f"`{_one_line(n)}`" for n in names[:ORPHANS_SHOWN])
+            + ")을 담지 않음(엔진 작업 문서 docs/specs/ 제외), base 에서 담던 파일은 이 Issue 가 지우거나 고친 테스트뿐: "
+            + shown + (f" 외 {len(refs) - ORPHANS_SHOWN}개" if len(refs) > ORPHANS_SHOWN else ""))
+
+
 def _disclosure_items(summ, taken=frozenset()):
     """1.2.0 D4: the Disclosures of the disclosure summary (policy.disclosure.summary, status ok) — one per (status,
     kind): undeclared, declared of a high kind, other declared (with the role's reason), then the declared entries of
@@ -1199,9 +1225,12 @@ def _disclosure_items(summ, taken=frozenset()):
         rows = groups[(status, kind)]
         shown = [it["path"] for it in rows if it["path"]]
         what = f"{DISCLOSURE_KIND_KO.get(kind, kind)} {len(rows)}건"
+        cap = ORPHANS_SHOWN if kind == disclosure.GOLDEN_ORPHANED else DISCLOSURE_PATHS_SHOWN
         if shown:
-            what += " — " + ", ".join(f"`{_one_line(p)}`" for p in shown[:DISCLOSURE_PATHS_SHOWN])
-            what += f" 외 {len(shown) - DISCLOSURE_PATHS_SHOWN}개" if len(shown) > DISCLOSURE_PATHS_SHOWN else ""
+            what += " — " + ", ".join(f"`{_one_line(p)}`" for p in shown[:cap])
+            what += f" 외 {len(shown) - cap}개" if len(shown) > cap else ""
+        if kind == disclosure.GOLDEN_ORPHANED:                       # 1.5.0: why the engine took them for orphans
+            what += _orphan_evidence(rows)
         paths = tuple(p for it in rows for p in disclosure.item_paths(it))
         if status == disclosure.UNDECLARED:
             line = f"- 신고 없는 예외 (엔진이 변경에서 찾음): {what}"
@@ -1569,6 +1598,8 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                      1.2.0 R8b: stage4["methods"] = leader.method_rows (features.methods on) → the work log's
                      「방법」 fold after 「모델·effort」; absent (off) — the work log of before. 1.4.0 H1:
                      stage4["health"] = the done gate's health facts (features.health-facts) → 「코드 건강」 after it.
+                     1.5.0 item 2: stage4["maintenance"] = {kind, supersedes} (a guild:maintenance Issue with the
+                     engine's marker, M2b-D1: the switch on or off) → the maintenance head line and the Supersedes line on top of the body; absent: as before.
     Raises PrBodyError (fail-closed). The closing line is added by github.create_pr / update_pr.
     """
     leader = leader or {}
@@ -1767,6 +1798,7 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                                               _model_lines(proc, facts_by_step),
                                               _method_lines(s4.get("methods")),
                                               _health_lines(s4.get("health")))) + "\n"
+        out += _maintenance_lines(s4.get("maintenance"))                                 # 1.5.0 item 2
         out += _stage4_body(parts, _summary_lines(res, an, changed, verification, proc, state, facts_by_step),
                             _review_top(items), _ac_line(res, an))
     return "\n".join(out) + "\n"
@@ -1979,6 +2011,28 @@ def _empty_part(lines):
     return [x for x in lines if x and not x.startswith("**")] in ([], [NONE_LINE])
 
 
+def _maintenance_lines(m):
+    """1.5.0 item 2 (a guild:maintenance Issue with the engine's marker — driver gives stage4["maintenance"] = {kind,
+    supersedes}; M2b-D1: not behind features.maintenance): the head line of a dependency / security pull request and the Dependabot pull requests it supersedes
+    (Dependabot closes its own once the default branch has the version — the engine writes nothing on them, MT-8).
+    1.5.0 (user decision 12-12): `dependabot_hint` — the line on how a person turns Dependabot on, given when the
+    collector's last scan found no Dependabot configuration or could not read its alerts (the driver's text,
+    maintenance.DEPENDABOT_HINT_KO) → that line.
+    None / absent: nothing (every other pull request's body as before)."""
+    if not m:
+        return []
+    what = "보안 경고 수정" if m.get("kind") == codes.MaintKind.SECURITY.value else "의존성 갱신"
+    lines = [f"**유지보수 PR — {what}** (guild:maintenance, features.maintenance): manifest·lockfile 변경과 그에 "
+             "따른 `human-executed` 경로 알림은 예상된 것입니다 — 설치·배포는 사람이 실행합니다."]
+    sup = [n for n in m.get("supersedes") or () if isinstance(n, int) and not isinstance(n, bool)]
+    if sup:
+        lines.append("Supersedes: Dependabot " + ", ".join(f"#{n}" for n in sup)
+                     + " — 이 PR 이 머지되면 Dependabot 이 같은 버전을 보고 자기 PR 을 스스로 닫습니다.")
+    if isinstance(m.get("dependabot_hint"), str) and m["dependabot_hint"].strip():      # 1.5.0 (12-12)
+        lines.append(_one_line(m["dependabot_hint"]))
+    return lines + [""]
+
+
 def _stage4_body(parts, summary, top, ac_line):
     """1.1.6: the reviewer's PR body (about 30 lines) — 「리뷰어가 볼 것」 first, what changed and why with one AC line,
     the checklist, the work a person does around the merge, what the PR leaves out (findings, follow-up Issues, fixes it
@@ -1997,6 +2051,18 @@ def _stage4_body(parts, summary, top, ac_line):
     return out + [WORK_LOG_LINK]
 
 
+def leader_count_text(state):
+    """1.5.0 M2b (word_app #2320: 「리더 호출 0」 under three gate calls, $2.14): the work log's leader count — every
+    leader call of state.leader_calls (the plan / done gates' checks and the needs_leader calls), and when they differ
+    the counted ones (totals.leader_calls: the situations of codes.LEADER_CALL_COUNTED, the `leader-calls` cap's
+    counter — a gate is never counted)."""
+    calls = sum(1 for c in state.get("leader_calls") or () if isinstance(c, dict))
+    counted = (state.get("totals") or {}).get("leader_calls", 0)
+    counted = counted if isinstance(counted, int) and not isinstance(counted, bool) else 0
+    calls = max(calls, counted)                     # a record of before the list: its counter
+    return f"리더 호출 {calls}" + (f" (상한에 셈 {counted})" if counted != calls else "")
+
+
 def _history_lines(proc, state, facts_by_step):
     """1.1.6: 「단계 이력」 of the work log — per step: status, attempts, failures of the current round, returns, the
     sessions' cost; then the Issue's totals."""
@@ -2013,7 +2079,7 @@ def _history_lines(proc, state, facts_by_step):
                     f"{s.get('on_fail_count', 0)} | {s.get('returns', 0)} | " + (f"${cost:.2f}" if cost else "—") + " |")
     t = state.get("totals") or {}
     cost = t.get("cost_usd")
-    rows += ["", f"- 합계: 시도 {t.get('attempts', 0)} · 리더 호출 {t.get('leader_calls', 0)}"
+    rows += ["", f"- 합계: 시도 {t.get('attempts', 0)} · {leader_count_text(state)}"
              + (f" · 비용 ${float(cost):.2f}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "")
              + (f" · PR 리뷰 회차 {(state.get('pr_review') or {}).get('rounds')}"
                 if (state.get("pr_review") or {}).get("rounds") else "")]

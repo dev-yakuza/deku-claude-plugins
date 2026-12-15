@@ -17,7 +17,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py feed watch --no-text
 |---|---|---|
 | `feed snapshot` | `[--repo OWNER/REPO]…` (default every repository) `[--since YYYY-MM-DD]` (default the last 90 days; a running Issue always) `[--changed-since CURSOR]` `[--no-text]` | `repos` (Issues, running, private, the base commit's switches), `issues` (one summary per Issue folder, a rolled-back run's too — `archived`; newest first), `active` (running engines: step, attempt, role, since, last event), `review_inbox` (`needs-human`, `needs-leader`, `irreversible-waiting`, `pr-open`), `sprints`, `flows` (1.4.0 F1-8: each repository's flow from its flow.json — state, halt / finish, what it waits for, the running item and step, this run's counts, the caps against their counts, spend, segment, `evolve_due`, waits by reason, the last queue and its skips; never GitHub), `engine` (the digest per repository, incidents, usage per day for 30 days, the running cost, a quota wait, the heavy-run lock, the known switches) |
 | `feed issue` | `--repo OWNER/REPO --issue N` `[--attempts latest\|all]` (default latest) `[--no-text]` | one Issue: its column, stop, question, cost, procedure, every step with its latest attempt (`--attempts all`: every attempt in `all`), the leader calls, the last 30 events, irreversible changes, follow-ups, included fixes, requests, the security findings' **count**, the switches of its base commit |
-| `feed review` | `--repo OWNER/REPO --issue N` `[--no-text]` | what the engine checked, first: `evidence` (every `run` step's latest exit code and command), `mutations` (killed / survived at the last head), `reviews` (each review-* / security-review / qa step's latest verdict, checks and note), `done_gate` (answer, reason, note), irreversible changes, included fixes, follow-ups, test changes allowed, `disclosure` (declared / undeclared), the security findings' count, `changed_files` (the latest developer attempt's) — `/gld review` opens with it when `features.review-feed` is on |
+| `feed review` | `--repo OWNER/REPO --issue N` `[--no-text]` | what the engine checked, first: `evidence` (every `run` step's latest exit code, command and `outcome`), `mutations` (killed / survived at the last head), `reviews` (each review-* / security-review / qa step's latest verdict, checks and note), `done_gate` (answer, reason, note), irreversible changes, included fixes, follow-ups, test changes allowed, `disclosure` (declared / undeclared, the added `comments` counted), the security findings' count, `changed_files` (the latest developer attempt's) — `/gld review` opens with it when `features.review-feed` is on |
 | `feed sprint` | `--repo OWNER/REPO --tracker T` | one sprint: the supervisor (running, pid, rc), `sprint` (run, state, halt, started / ended, window, base check, quota reset, order) and each member with its engine's step, stop and cost split — `sprint status --json` without paths |
 | `feed watch` | `[--interval S]` (default 5) `[--repo OWNER/REPO]…` `[--no-text]` | JSON lines on standard output for a pipe: the first line is the whole snapshot, then a `snapshot-delta` line whenever an Issue summary, a sprint, the running engines or the review inbox change (only the changed Issues and sprints in it). It stats the records every interval and reads only what changed; it ends when the pipe closes |
 
@@ -51,5 +51,19 @@ python3 -I <<SKILL_DIR>>/engine/engine.py feed watch --no-text
 - **Minor 2** (1.4.0, fields added — the v1 promise holds): `issue.overrides` (`{manifest_blob, applied, stale,
   skipped}` — the repository contract overrides the Issue runs with, from its state; null when it started with
   `features.repo-contracts` off) and the snapshot's `flows` (above; an empty list when no repository has a flow).
+- **Minor 3** (1.5.0, fields added — the v1 promise holds): `disclosure.comments` of `feed review` (`{status, prod, test}`,
+  each part `{tracking_strong, tracking_weak, commented_out, suppressions, suppressions_without_reason, todo,
+  todo_unlinked}` — the comments the branch adds, counted, never which lines; null in a report without them, both parts
+  null when `status` is `failed`); `evidence[].outcome` (an open value: the engine's own reason first —
+  `evidence-env-failed` and `evidence-not-collected` are **no verdict**, not a failure; `repro-not-red`,
+  `run-dirty-tree`, … — and without one `green` / `red` / `timed-out`; null before the run has facts);
+  `attempt.run.source` (`engine`, or `human`: a person ran it with the evidence helper and the engine judged the logs);
+  `human_runs` of `issue` and `issues[]` (the person's evidence runs in this run's last digest line; null: none) and
+  `engine.digest.<repo>.issues.human_runs` (their sum in the period) — apart from human answers; the snapshot's
+  `flows[].adjustments` (item 1: the last ten changes the checkpoints made to the flow's caps — `features.retro-tune`,
+  `commands/engine/flow.md` "Small adjustments": `{id, knob, from, to, state, at}`, oldest first; empty without one)
+  and `flows[].maintenance` (item 2: `{share_used, share_max, security_open, deps_issue}` — the dependency share and
+  the maintenance collector's last numbers from flow.json, `commands/engine/flow.md` "The maintenance slot"; null with
+  `features.maintenance` off).
 - A running engine's files are read as they are: a log line still being written is left out (one problem), the
   stream's last line comes from its last 64 KB.

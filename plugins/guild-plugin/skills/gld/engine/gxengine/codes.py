@@ -1555,6 +1555,10 @@ class FlowSkip(_Str):
     DEP_UNMERGED = "dep-unmerged"        # a `Depends on:` Issue not merged yet — no stacking (FL-3)
     UNSUPPORTED_EPIC = "unsupported-epic"
     RETRY_AFTER = "retry-after"          # an epic waiting / a quota stop before its reset
+    SHARE_FULL = "share-full"            # 1.5.0 item 2 (features.maintenance): a dependency maintenance Issue while
+                                         # the recent starts hold its share already — looked at again next boundary
+    MAINTENANCE_OFF = "maintenance-off"  # 1.5.0 M2b-D1: a maintenance Issue the collector made (`file --once`) while
+                                         # features.maintenance is off — the flow does not start it (a person's dev does)
 
 
 FLOW_SKIP_PASSES = {
@@ -1567,6 +1571,8 @@ FLOW_SKIP_PASSES = {
     FlowSkip.DEP_UNMERGED.value: False,      # a person merges the dependency (no stacking, FL-3)
     FlowSkip.UNSUPPORTED_EPIC.value: False,  # a person turns features.epics on
     FlowSkip.RETRY_AFTER.value: True,        # its `until` passes — the clock alone
+    FlowSkip.SHARE_FULL.value: False,        # 1.5.0 item 2: another new start frees the share — never the clock
+    FlowSkip.MAINTENANCE_OFF.value: False,   # 1.5.0 M2b-D1: a person turns the switch on (or runs the Issue)
 }
 """1.4.3 (word_app flow run 2, 12-11: #2235 / #2239 engine-busy for an hour → finished:drained while a K6 engine ran):
 does the skip pass on its own — the engine or the clock, nobody acting (True: 'not now', the flow waits as idle, at most
@@ -1578,10 +1584,33 @@ class FlowRank(_Str):
     """§1.3: the order of the queue (then the Issue number, ascending)."""
     CONTINUE = "continue"                # this flow's own interrupted item (a crash, a quota reset passed)
     ANSWERED = "answered"                # a stop answered through the flow inbox (§4.2)
+    SECURITY = "security"                # 1.5.0 item 2 (features.maintenance): a high / critical security alert's
+                                         # maintenance Issue — before every new start, outside the share
     TRIAGE_P1 = "triage-p1"
     TRIAGE_P2 = "triage-p2"
     TRIAGE_P3 = "triage-p3"
     READY = "ready"
+
+
+class MaintKind(_Str):
+    """1.5.0 item 2 (v150/2-maintenance-slot-design.md §1): the kind of a maintenance Issue — the `kind=` of its first
+    body line (defaults.MAINT_MARKER)."""
+    SECURITY = "security"                # one per package with a high / critical alert that has a fixed version
+                                         # (type:bug, guild:ready) — the flow's SECURITY rank
+    DEPS = "deps"                        # the repository's one rolling bundle of patch / minor updates (type:feature,
+                                         # guild:ready) — the flow's share
+    HUMAN = "human"                      # the one rolling list for a person: majors, ecosystems the sandbox cannot
+                                         # reach, alerts without a fix (no guild:ready — a person adds it)
+
+
+class MaintRow(_Str):
+    """1.5.0 item 2 (§1, §1.2): where one package's update goes (maintenance.classify)."""
+    SECURITY = "security"                # a high / critical alert with a fixed version, the ecosystem reachable
+    DEPS = "deps"                        # a patch / minor update (a low / moderate alert's fix too)
+    MAJOR = "major"                      # a major update — a person's (major-dependency-upgrade is hard-to-revert)
+    OUTSIDE = "outside"                  # the ecosystem's registry is not in registry_hosts / allow_hosts
+    NO_FIX = "no-fix"                    # a high / critical alert without a fixed version
+    UNPARSED = "unparsed"                # the versions could not be read (a grouped title, a non-semver tag)
 
 
 class FlowEvent(_Str):
@@ -1598,6 +1627,27 @@ class FlowEvent(_Str):
     CHECKPOINT = "checkpoint"
     ANSWER = "answer"
     EVOLVE = "evolve"                    # F1-11: the unattended checkpoint's evolve item
+    MAINTENANCE = "maintenance"          # 1.5.0 item 2 (features.maintenance): the flow start's / a checkpoint's
+                                         # `engine.py maintenance file`
     HALT = "halt"
     FLOW_END = "flow-end"
     WARNING = "warning"
+
+
+class TuneKind(_Str):
+    """1.5.0 item 1 (v150/1-retro-tune-design.md §3): `kind` of a line of the flow's tune ledger (flow/tune.jsonl, schema
+    flow-tune-line)."""
+    APPLIED = "applied"                  # a checkpoint changed one cap by one step
+    EVALUATED = "evaluated"              # the next checkpoint measured it (TuneVerdict)
+    REVERTED = "reverted"                # taken back — by the engine (worse) or a person (flow tune revert / reset)
+    FROZEN = "frozen"                    # taken back twice, or a person's word — not changed until unfrozen
+    UNFROZEN = "unfrozen"
+    SUGGESTED = "suggested"              # farther from the default than a small adjustment goes — only said
+    PINNED = "pinned"                    # a person's flag of `flow run` replaced the value the ledger held
+
+
+class TuneVerdict(_Str):
+    """What the checkpoint after an adjustment says of it (§3)."""
+    KEPT = "kept"                        # its metric went the way it should
+    WORSE = "worse"                      # worse by more than the rule's ratio, or the flow halted → taken back
+    INCONCLUSIVE = "inconclusive"        # neither, or not measurable — it stays

@@ -134,6 +134,15 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
     engine.py health candidates --repo O/N [--github | --state FILE] [--paths P …] [--backpressure] [--records DIR]
                                 [--json]                  H1-4: refactor / safety-net candidates under the caps
 
+1.5.0 item 2 (v150/2-maintenance-slot-design.md §5 — commands/engine/maintenance.md):
+
+    engine.py maintenance scan --repo O/N [--checkout DIR] [--json]
+                                                          read only, no switch: Dependabot alerts / pull requests,
+                                                          commands.audit / outdated → security · deps · the person's
+                                                          rows and what `file` would do (last-scan.json)
+    engine.py maintenance file --repo O/N [--checkout DIR] [--json]
+                                                          features.maintenance: the guild:maintenance Issues it plans
+
 1.2.0 M2 (plan-1-2.md §4; R0 replay — `run` is a dry run unless --yes, sessions are paid):
 
     engine.py replay plan [--repo O/N …] [--issue N …] [--step S …] [--kind judge|writer|leader …] [--since D]
@@ -161,6 +170,8 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
                                                           Issue (commands/engine/eval.md)
     engine.py evalset run [--cases DIR] [--case ID …] [--checkout O/N=PATH …] [--engine DIR] [--max-total-usd USD]
                           [--yes] [--run-id ID [--resume]] [--config-patch FILE] [--repeat K]
+                          [--case-wall-min N] [--detach] [--seed-knowledge] [--seed-knowledge-from [O/N=]DIR …]
+                          [--override [O/N=]FILE …]
                                                           1.2.0 M10b: each case end to end with an engine tree on a
                                                           local clone pinned at its base, against a fake GitHub
                                                           (evalgh) — dry run unless --yes and --max-total-usd;
@@ -174,7 +185,12 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
                                                           compare then judge nothing when it differs (평가 바뀜)
     engine.py evalset compare CONTROL VARIANT [--cases DIR] [--md OUT] [--json OUT]
                                                           1.3.0 V8: a variant run against a control run — adopt /
-                                                          adopt-cost / discard / inconclusive by the set's noise
+                                                          adopt-cost / discard / inconclusive by the set's noise;
+                                                          1.5.0: an arm of runs `A-r1,A-r2`, the 적합·결말 table
+    engine.py evalset wait --run-id ID [--until case|done] [--timeout-min 100]
+    engine.py evalset stop --run-id ID
+                                                          1.5.0 oe7: an `evalset run … --detach` runner — wait
+                                                          (exit 0 ended, 3 timed out, 4 gone unfinished), SIGTERM
     engine.py evalset hidden verify [--cases DIR] [--case ID …] [--checkout O/N=PATH …] [--runs 3] [--write]
                                                           1.3.0 V4: F2P — the hidden behavior tests fail on the base
                                                           and pass on the merged commit every run (srt; no session);
@@ -212,6 +228,11 @@ commands/engine/eval.md):
                                                           F1-5: a flow item's stop answered into the flow's inbox
                                                           (resume's checks first); `resume --answer` of such a stop
                                                           while the flow runs goes there too
+    engine.py flow tune [list|revert|freeze|unfreeze|reset] --repo O/N [--id ID] [--knob KNOB] [--dry-run] [--json]
+                                                          1.5.0: the caps the checkpoints changed by themselves
+                                                          (features.retro-tune); a person takes one back or freezes it
+                                                          (the local ledger only); --dry-run: what the rules would have
+                                                          changed at the closed segments (read only, no switch)
 
 1.2.0 E1 (v120/plan-e-3.md §1.2; read only — commands/engine/evolve.md):
 
@@ -322,6 +343,7 @@ from . import (aftermath as aftermathmod, basecheck, canary, canaryrun, channel 
                digest as digestmod, driver,
                dashboard as dashboardmod, epic as epicmod, epicgraph, feed as feedmod, knowingest,
                features as featuresmod, flow as flowmod, fsafe, github, gitops, goals as goalsmod, healthscan, methodstats, watch as watchmod, watchrun,
+               maintscan,
                evalcompare as evalcomparemod, evalrun as evalrunmod, evalset as evalsetmod, experiments as experimentsmod, evidencehelper, evolveissues, evolvepr, humanevidence, evolverules, evolvesig, harnesswrite, incidents, overrides as overridesmod, stagesim, initconfig, initharness, lifecycle, llmwork, measure as measuremod,
                paths as pathsmod, repoconfig,
                replay as replaymod, retention,
@@ -542,6 +564,7 @@ def build_parser():
     watchrun.add_parsers(sub, _Parser)                                                  # 1.4.0 G1: watch
     flowmod.add_parsers(sub, _repo, _issue_number, _Parser)                             # 1.4.0 F1: flow
     healthscan.add_parsers(sub, _repo, _Parser)                                         # 1.4.0 H1: health
+    maintscan.add_parsers(sub, _repo, _Parser)                                          # 1.5.0 item 2: maintenance
     return p
 
 
@@ -1620,6 +1643,9 @@ def _flow(args, environ, out, stage, units=None):
         return _flow_answer(args, environ, out, stage, home)
     if args.action == "report":                                                       # 1.4.0 F1-7
         return flowmod.report(pathsmod.FlowPaths(home, args.repo), out, args.segment)
+    if args.action == "tune":                                                         # 1.5.0 item 1
+        return flowmod.tune_cli(pathsmod.FlowPaths(home, args.repo), args, out,
+                                lambda: (units or driver.Units()).make_gh(args.repo, environ, _plugin_root()))
     gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
     if args.action == "queue":
         return flowmod.queue_cli(gh, home, args.repo, out, args.json, time.time())
@@ -1980,6 +2006,8 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
                 return evalrunmod.verify_cli(args, environ, out)
             if args.action == "compare":                                     # 1.3.0 V8: evalset compare
                 return evalcomparemod.run_cli(args, environ, out)
+            if args.action in ("wait", "stop"):                              # 1.5.0 oe7: a detached runner
+                return (evalrunmod.wait_cli if args.action == "wait" else evalrunmod.stop_cli)(args, environ, out)
             return (evalrunmod.run_cli if args.action == "run" else evalsetmod.run_cli)(args, environ, out)
         if args.command == "stages":
             return stagesim.run_cli(args, environ, out)
@@ -2006,6 +2034,11 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
             return _flow(args, environ, out, defaults.ENGINE_STAGE if stage is None else stage, units)
         if args.command == "health":                                             # 1.4.0 H1
             return healthscan.run_cli(args, environ, out, plugin_root=_plugin_root())
+        if args.command == "maintenance":                                        # 1.5.0 item 2
+            srt, user_tmp = _outside(environ)
+            return maintscan.run_cli(args, environ, out, plugin_root=_plugin_root(), srt=srt, user_tmp=user_tmp,
+                                     make_gh=lambda: (units or driver.Units()).make_gh(args.repo, environ,
+                                                                                       _plugin_root()))
         if args.command == "evolve":
             if args.action in ("worktree", "apply", "commit", "pr"):                 # 1.2.0 E5 · E5c: the PR path
                 return evolvepr.run_cli(args, environ, out, plugin_root=_plugin_root())

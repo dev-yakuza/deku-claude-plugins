@@ -392,28 +392,34 @@ class SrtRun:
     heavy-run lock). `work` = a folder of its own: the render's records, run temp and cache live there; `home` = the
     user's engine home (its heavy-run lock); `plugin_root` = this plugin (the render's gate path)."""
 
-    def __init__(self, environ, home, work, repo, srt_bin, plugin_root, timeout_s=HIDDEN_TIMEOUT_S, issue=1):
+    def __init__(self, environ, home, work, repo, srt_bin, plugin_root, timeout_s=HIDDEN_TIMEOUT_S, issue=1,
+                 user_tmp=None):
         if not srt_bin:
             raise HiddenError("srt is not installed (GLD_SRT_BIN, <engine home>/srt) — the hidden tests run in it")
         self.environ, self.repo, self.srt, self.plugin_root = dict(environ), repo, srt_bin, plugin_root
+        self.user_tmp = user_tmp or runnermod.user_tmp      # 1.5.0 M2-D2: () → paths.user_tmp (tests give one)
         self.timeout_s, self.issue = timeout_s, issue
         self.work = os.path.realpath(work)
         self.ep = pathsmod.EnginePaths(os.path.join(self.work, "gld"), repo, issue)
         self.heavy = pathsmod.heavy_run_lock(home)
         self.n = 0
 
-    def paths(self, tctx, label):
+    def paths(self, tctx, label, raw=None):
+        """The run render's paths. 1.5.0 M2-D2: with `user_tmp` when the settings (`raw`) name {user_tmp} in
+        sandbox_exceptions.allow_write, as the driver gives its runs (runner.with_user_tmp) — without it the render
+        refuses every command of such a repository."""
         home = os.path.realpath(self.environ.get("HOME") or os.path.expanduser("~"))
         ccd = self.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
         run_tmp = os.path.join(self.ep.engine_home, "tmp", label)
         for d in (self.ep.records, self.ep.cache, run_tmp):
             fsafe.make_dirs(d, root=self.ep.engine_home)
-        return {"home": home, "claude_config_dir": os.path.realpath(ccd), "worktree": tctx.work_tree,
-                "main_checkout": tctx.main_checkout, "git_common_dir": tctx.common_dir, "own_worktree": tctx.git_dir,
-                "engine_records": self.ep.records, "run_tmp": run_tmp, "cache": self.ep.cache,
-                "plugin_root": self.plugin_root, "issue": self.issue,
-                "srt_tmpdir": pathsmod.srt_tmpdir(f"hid-{os.getpid()}-{self.n}"[:24]),
-                "other_worktrees": [], "other_repo_roots": []}
+        return runnermod.with_user_tmp(raw, {
+            "home": home, "claude_config_dir": os.path.realpath(ccd), "worktree": tctx.work_tree,
+            "main_checkout": tctx.main_checkout, "git_common_dir": tctx.common_dir, "own_worktree": tctx.git_dir,
+            "engine_records": self.ep.records, "run_tmp": run_tmp, "cache": self.ep.cache,
+            "plugin_root": self.plugin_root, "issue": self.issue,
+            "srt_tmpdir": pathsmod.srt_tmpdir(f"hid-{os.getpid()}-{self.n}"[:24]),
+            "other_worktrees": [], "other_repo_roots": []}, resolve=self.user_tmp)
 
     def __call__(self, tctx, cfg, cmd, label):
         self.n += 1
@@ -421,7 +427,7 @@ class SrtRun:
         fsafe.make_dirs(self.ep.engine_home, root=self.work)
         attempt = os.path.join(self.ep.issue_dir, "runs", HIDDEN_STEP, str(self.n))
         inp = runnermod._run_input(cfg.raw, HIDDEN_STEP, self.n, self.issue,
-                                   runnermod._with_dirs(self.paths(tctx, label), tctx), cmd, self.timeout_s)
+                                   runnermod._with_dirs(self.paths(tctx, label, cfg.raw), tctx), cmd, self.timeout_s)
         res = runnermod.run_named(inp, attempt, self.environ, self.srt, self.timeout_s, log_name=label + ".log",
                                   srt_name=f"srt-{label}.json", label=label, heavy_lock=self.heavy)
         return {"exit_code": res.exit_code, "timed_out": res.timed_out, "duration_s": res.duration_s,

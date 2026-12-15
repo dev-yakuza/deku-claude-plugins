@@ -791,6 +791,14 @@ def add_parsers(sub, repo_type, issue_type, parser_class):
     a.add_argument("--hook", help=f"one line, at most {HOOK_MAX} characters")
     a.add_argument("--keywords", nargs="+", help=f"at most {KEYWORDS_MAX}, each in the item's text or paths")
     x.add_argument("--by", required=True, help="the model id")
+    x = common(kn.add_parser("applies-mine", allow_abbrev=False,
+                             help="1.5.0 sw2: Applies candidates for the ⑥ facts sections from the recorded retries "
+                                  "whose failure names a section's paths (read only, deterministic)"))
+    x.add_argument("--checkout", required=True, help="the repository's main checkout (read with git, never written)")
+    x.add_argument("--ref", help="the commit the facts are read at (default HEAD)")
+    x.add_argument("--replay-match", action="store_true",
+                   help="also count the recorded retries the sections' Applies lines would match (an Issue's own "
+                        "evidence left out) — after an Applies PR is merged")
     return sub
 
 
@@ -854,6 +862,15 @@ def run_cli(args, environ, out):
                           f"{sum(r['added'] for r in done)} item(s) added, {sum(r['seen'] for r in done)} seen again"
                           + (f"; facts {res['facts']}" if res["facts"] else "")
                           + (f"; specs {res['specs']}" if res["specs"] else "") + "\n")
+            return EXIT_OK
+        if args.action == "applies-mine":                                     # 1.5.0 sw2: read only
+            _need_records(home, repo)
+            if not os.path.isdir(args.checkout):
+                raise Refused(f"no checkout at {args.checkout}")
+            mined = applies_mine(home, repo, os.path.abspath(args.checkout), ref=args.ref)
+            match = replay_match(mined, home, repo) if args.replay_match else None
+            out.write(json.dumps(dict(mined, replay_match=match), ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+                      if args.json else mine_markdown(mined, match))
             return EXIT_OK
         st = _need_store(home, repo)
         if args.action in ("sync", "compact"):
@@ -1391,6 +1408,295 @@ def evaluate_repo(engine_home, repo, records_home=None):
     one["deterministic"] = json.dumps(one, sort_keys=True) == json.dumps(two, sort_keys=True)
     one["pass"]["deterministic"] = one["deterministic"]
     return one
+
+
+# --- 1.5.0 sw2: Applies candidates from the records (v150/4-switch-defaults-ab-design.md §2) ---------------------------
+
+FACTS_DIR = defaults.KNOWLEDGE_DIR + "/facts"
+MINE_ERROR_MIN, MINE_ERROR_MAX = 4, 200
+MINE_TOP = 5
+MINE_RUN_TAIL = 40
+MINE_RUN_BYTES = 512 * 1024
+"""1.5.0 M1-D1: how much of a failed run step's run.log (its end) the error candidates are read from — the failing test's
+lines are often above the 40-line tail the matching reads (flutter prints them before its summary)."""
+_MINE_NOISE = re.compile(r"\A(?:#|\||-{3,}|={3,}|`{3,}|>|\{|\}|\[|\]|\*\*?[^*]+\*\*?:?\Z)")
+_MINE_WORD = (r"\b(?:fail(?:s|ed|ure|ures|ing)?|errors?|exceptions?|assert\w*|expected|panic(?:s|ked)?|traceback|fatal"
+              r"|not ok|no such|cannot|could not|unable to|denied|missing|undefined)\b")
+_MINE_FAIL = re.compile(r"(?i:" + _MINE_WORD + r")|[a-z](?:Error|Exception|Failure)\b|\bERR_[A-Z0-9_]+|\[E\]"
+                        r"|[✗✕✘×]|\A\d+\) ")
+"""A failure mark (1.5.0 M1-D1): a line of run output an Applies `error` may be cut from — words and runner marks
+(vitest `×` / `FAIL`, playwright `1) [chromium] › …`, pnpm `ERR_PNPM_…`, flutter `[E]`, `Expected: …`, an exception
+name), not a framework's grammar."""
+_MINE_COUNT = re.compile(r"(?i)\b\d+\s+(?:tests?\s+|files?\s+)?(?:fail(?:ed|ures?|ing)?|errors?|exceptions?|passed|"
+                         r"pass(?:ing|es)?|skipped|pending|todo|warnings?|flaky|broken|interrupted)\b")
+"""A count (`1 failed | 20 passed`, `0 errors`) — a summary line whose only failure mark is a count is no candidate."""
+_MINE_WRAP = re.compile(r"(?i)\bexit(?:ed)?(?:\s+with)?(?:\s+(?:code|status))?\s*[:(]?\s*\d+\b")
+"""A wrapper's line (`ELIFECYCLE Command failed with exit code 1.`, `ERROR run failed: command exited (1)`): it says a
+command failed, not why — every red run of the repository has it."""
+_MINE_RULE = r"[─-╿⎯]"
+_MINE_BANNER = re.compile(r"\A" + _MINE_RULE + r"{2,}")
+"""A runner's banner (`⎯⎯⎯ Failed Tests 1 ⎯⎯⎯`, `══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞══`): a frame, not
+the failure. A rule at a line's end only (playwright's `1) [chromium] › a.spec.ts:3:5 › title ────`) is cut, the line
+kept (_MINE_RULE_TAIL)."""
+_MINE_RULE_TAIL = re.compile(r"\s*" + _MINE_RULE + r"{2,}\Z")
+_MINE_MATCHER = re.compile(r"\A(?:Actual|Which):")
+"""package:matcher's `Actual:` / `Which:` lines: the line below them is the test's own reason (`expect(…, reason: …)`)."""
+_MINE_CONTENT_MIN = 6
+"""What a candidate must say besides its failure words (`Expected: false`, `- Expected` say nothing of this failure)."""
+_MINE_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[@-Z\\-_]")
+_MINE_HEAD = re.compile(r"\A(?:(?:@[\w.-]+/)?[\w.-]+[:#][A-Za-z][\w-]*:\s+|\d+:\d+ \+\d+(?: ~\d+)?(?: -\d+)?: "
+                        r"|\d+:\d+(?::\d+)?\s+)")
+"""A runner's line head that is not the failure: turbo's `<package>:<task>: ` / `<package>#<task>: `, flutter's
+`mm:ss +n ~n -n: ` progress, a linter's `line:col ` position."""
+_MINE_TAIL = re.compile(r"\s+\(?\d+(?:\.\d+)?\s?m?s\)?\Z")
+_MINE_TREE = re.compile(r"(?:/[^/\s'\"`()]+)*/\.gld-[^/\s'\"`()]+-\d+/")
+"""An Issue worktree's absolute prefix (paths.issue_worktree `<parent>/.gld-<repo>-<N>/`) — cut: the path is the repo's."""
+_SECTION = re.compile(r"^## (.+)$", re.M)
+
+
+def fact_sections(checkout, ref=None):
+    """[{file, heading, anchors, applies}] of the ⑥ facts files (.claude/guild/knowledge/facts/*.md) at `ref` (default
+    HEAD) of the checkout — read with git, never written. anchors = the repository paths the heading and body name
+    (paths_in_text); applies = the section's Applies line as K.parse_applies reads it (None: no line)."""
+    rev = ref or "HEAD"
+    try:
+        names = gitops.read_only(checkout, ["ls-tree", "--name-only", rev, "--", FACTS_DIR + "/"]).decode(
+            "utf-8", "replace").split("\n")
+    except gitops.GitError as e:
+        raise Refused(f"{checkout} at {rev}: {e}") from None
+    out = []
+    for path in sorted(n for n in names if n.endswith(".md")):
+        try:
+            text = gitops.read_only(checkout, ["show", f"{rev}:{path}"]).decode("utf-8", "replace")
+        except gitops.GitError:
+            continue
+        heads = list(_SECTION.finditer(text))
+        for i, m in enumerate(heads):
+            body = text[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+            out.append({"file": path, "heading": m.group(1).strip(), "anchors": paths_in_text(m.group(0) + body),
+                        "applies": K.parse_applies(body)[0]})
+    return out
+
+
+def _tail(path, n):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "\n".join(f.read().splitlines()[-n:])
+    except OSError:
+        return ""
+
+
+def _cmd_of(cmd):
+    """The command a run step ran, as a trigger reads it: the last statement of its line (its exports dropped)."""
+    if not isinstance(cmd, str):
+        return None
+    last = [p.strip() for p in re.split(r";|&&", cmd) if p.strip()]
+    return K.normalize(last[-1])[:K.APPLIES_VALUE_MAX] if last else None
+
+
+def retries(engine_home, repo):
+    """[{issue, step, attempt, text, errors, commands}] of every recorded role attempt that was sent back
+    (in/failure-summary.md) — its text that summary and the tail of the failed run steps' run.log it names (`from
+    step:`), what the matching reads; errors (1.5.0 M1-D1) the error candidates of the runs' own output only
+    (_error_lines of the summary's `````text` lines — knowsearch.output_lines — and of those run.logs' end,
+    MINE_RUN_BYTES): no role's result.json, no engine words; commands those run steps' command lines (_cmd_of).
+    Read only, sorted."""
+    owner, name = repo.split("/")
+    root = os.path.join(engine_home, "records", owner, name)
+    out = []
+    for issue in sorted((x for x in os.listdir(root) if x.isdigit()), key=int) if os.path.isdir(root) else ():
+        runs = os.path.join(root, issue, "runs")
+        for step in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
+            sd = os.path.join(runs, step)
+            for n in sorted((x for x in os.listdir(sd) if x.isdigit()), key=int) if os.path.isdir(sd) else ():
+                fs = os.path.join(sd, n, "in", codes.InFile.FAILURE_SUMMARY.value)
+                if not os.path.isfile(fs) or os.path.islink(fs):
+                    continue
+                text = _tail(fs, 10 ** 6)
+                cmds, extra, errors = [], [], _error_lines(knowsearch.output_lines(text))
+                for m in re.finditer(r"^- from step: ([a-z0-9][a-z0-9-]*) \(attempt (\d+)\)", text, re.M):
+                    ad = os.path.join(runs, m.group(1), m.group(2))
+                    brief = _read_json(os.path.join(ad, "brief.json"))
+                    c = _cmd_of(((brief or {}).get("run") or {}).get("cmd")) if isinstance(brief, dict) else None
+                    if c:
+                        cmds.append(c)
+                        extra.append(_tail(os.path.join(ad, "run.log"), MINE_RUN_TAIL))
+                        errors += [v for v in _error_lines(_end(os.path.join(ad, "run.log"), MINE_RUN_BYTES)
+                                                           .split("\n")) if v not in errors]
+                out.append({"issue": int(issue), "step": step, "attempt": int(n), "text": "\n".join([text] + extra),
+                            "errors": errors, "commands": cmds})
+    return out
+
+
+def _end(path, n):
+    """The last `n` bytes of a file as text (its cut first line dropped), "" when it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - n))
+            data = f.read()
+    except OSError:
+        return ""
+    text = data.decode("utf-8", errors="replace")
+    return text.split("\n", 1)[1] if size > n and "\n" in text else text
+
+
+def _clean(line):
+    """A line of run output as a candidate reads it: colours and carriage-return redraws dropped, whitespace normalized,
+    a bullet, a runner's head (_MINE_HEAD) and a trailing duration cut, an Issue worktree's absolute prefix cut (the
+    repo's path stays)."""
+    s = _MINE_ANSI.sub("", line or "").rsplit("\r", 1)[-1]
+    s = _MINE_TREE.sub("", K.normalize(s).lstrip("-*• ").strip())
+    for _ in range(3):
+        s, n = _MINE_HEAD.subn("", s, count=1)
+        if not n:
+            break
+    return _MINE_TAIL.sub("", _MINE_RULE_TAIL.sub("", s)).strip()
+
+
+def _marked(s):
+    return bool(_MINE_FAIL.search(_MINE_COUNT.sub(" ", s)))
+
+
+def failure_line(line, after_head=False):
+    """1.5.0 M1-D1: the Applies `error` candidate a line of run output is (_clean), or None — kept only when it has a
+    failure mark (_MINE_FAIL) besides a count (`Tests  1 failed | 723 passed` is every red run's line, not this
+    failure's) or comes right `after_head` (the message below `The following assertion was thrown running a test:`),
+    is no wrapper's exit line (_MINE_WRAP), no banner (_MINE_BANNER), no head itself (ends with `:`) and says at least
+    _MINE_CONTENT_MIN characters besides its failure words."""
+    s = _clean(line)
+    if not s or _MINE_NOISE.match(s) or s.endswith(":") or _MINE_WRAP.search(s) or _MINE_BANNER.search(s):
+        return None
+    if not after_head and not _marked(s):
+        return None
+    said = re.sub(r"[\W_]+", "", re.sub(r"(?i)" + _MINE_WORD, " ", _MINE_COUNT.sub(" ", s)))
+    if len(said) < _MINE_CONTENT_MIN:
+        return None
+    return s if MINE_ERROR_MIN <= len(s) <= MINE_ERROR_MAX else None
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _error_lines(lines):
+    """The distinct error candidates (failure_line) of lines of run output, in order — the first line below a head
+    that has a failure mark and ends with `:` (flutter's `The following TestFailure was thrown running a test:`) or
+    below a matcher's `Actual:` / `Which:` line (an `expect`'s reason) counts as marked."""
+    out, head = [], False
+    for line in lines:
+        v = failure_line(line, after_head=head)
+        if v and v not in out:
+            out.append(v)
+        s = _clean(line)
+        if s:
+            head = (s.endswith(":") and _marked(s)) or bool(_MINE_MATCHER.match(s))
+    return out
+
+
+def applies_mine(engine_home, repo, checkout, ref=None):
+    """1.5.0 sw2 (§2.1 ①, read only, deterministic): for each ⑥ facts section, the recorded retries whose failure text
+    names one of its anchor paths, and from them Applies candidates — `error` lines (1.5.0 M1-D1: only the failed
+    runs' own output — the retry's `errors` (retries), never a role's result.json or the engine's words; a line
+    in more than half of the Issues with any such line left out as the runner's own words; the lines of more Issues
+    first, then the lines fewer other Issues show), the failed run `command`s, the anchor `path`s — with the evidence
+    (issue, step, attempt).
+    A section with an Applies line already is listed with its matched retries (replay_match's evidence), not mined."""
+    sections = fact_sections(checkout, ref)
+    tries = retries(engine_home, repo)
+    common = {}
+    for t in tries:
+        for v in t["errors"]:
+            common.setdefault(v, set()).add(t["issue"])
+    red = len({t["issue"] for t in tries if t["errors"]})
+    boiler = {v for v, i in common.items() if red >= 3 and len(i) * 2 > red}
+    out = []
+    for sec in sections:
+        row = dict(sec, matched=[], candidates={"errors": [], "commands": [], "paths": []})
+        hits = [t for t in tries if any(a in t["text"] for a in sec["anchors"])] if sec["anchors"] else []
+        row["matched"] = [{"issue": t["issue"], "step": t["step"], "attempt": t["attempt"]} for t in hits]
+        if sec["applies"] is None and hits:
+            by = {}
+            for t in hits:
+                for v in t["errors"]:
+                    if v not in boiler:
+                        by.setdefault(v, set()).add(t["issue"])
+            row["candidates"]["errors"] = [{"error": v, "issues": sorted(i)} for v, i in sorted(
+                by.items(), key=lambda kv: (-len(kv[1]), len(common[kv[0]]), kv[0]))[:MINE_TOP]]
+            cmds = {}
+            for t in hits:
+                for c in t["commands"]:
+                    cmds.setdefault(c, set()).add(t["issue"])
+            row["candidates"]["commands"] = [{"command": c, "issues": sorted(i)} for c, i in
+                                             sorted(cmds.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:MINE_TOP]]
+            row["candidates"]["paths"] = [a for a in sec["anchors"] if any(a in t["text"] for t in hits)]
+        out.append(row)
+    return {"repo": repo, "ref": ref or "HEAD", "sections": out, "retries": len(tries)}
+
+
+def replay_match(mined, engine_home, repo):
+    """1.5.0 sw2 (§2.2, the shadow): with the Applies lines the sections have (a merged Applies PR), how many recorded
+    retries knowsearch.trigger_hits would have matched — a retry of an Issue the section was mined from (its `matched`:
+    the retries whose failure names its paths) is not counted (no answering its own question). → {matched_retries, by_section {file ## heading: n}, retries}."""
+    tries = retries(engine_home, repo)
+    items = {}
+    for k, sec in enumerate(mined["sections"]):
+        if sec["applies"] is not None:
+            items[f"s{k}"] = {"state": "live", "trust": "curated", "applies": sec["applies"], "id": f"s{k}",
+                              "evidence": sorted({m["issue"] for m in sec.get("matched") or ()})}
+    matched, by = 0, {}
+    for t in tries:
+        own = {i for i, it in items.items() if t["issue"] in it["evidence"]}
+        res = knowsearch.trigger_hits
+        hit = [i for i, it in items.items() if i not in own
+               and (lambda h: h and (h["errors"] or h["commands"]))(res(it, t["text"], " ".join(t["commands"])))]
+        if hit:
+            matched += 1
+            for i in hit:
+                sec = mined["sections"][int(i[1:])]
+                key = f"{sec['file']} ## {sec['heading']}"
+                by[key] = by.get(key, 0) + 1
+    return {"matched_retries": matched, "by_section": dict(sorted(by.items())), "retries": len(tries)}
+
+
+def mine_markdown(mined, match=None):
+    lines = [f"# knowledge applies-mine — {mined['repo']} @ {mined['ref']}", "",
+             f"⑥ 절 {len(mined['sections'])} · 기록된 재시도 {mined['retries']}", "",
+             "| 파일 ## 절 | Applies | 일치 재시도 | error 후보 | command 후보 | path |", "|---|---|---|---|---|---|"]
+    for s in mined["sections"]:
+        c = s["candidates"]
+        cell = lambda xs, k: "<br>".join(f"`{x[k]}` ({len(x['issues'])})" for x in xs) or "—"
+        lines.append(f"| {s['file']} ## {s['heading']} | {'있음' if s['applies'] else '—'} | {len(s['matched'])} "
+                     f"| {cell(c['errors'], 'error')} | {cell(c['commands'], 'command')} "
+                     f"| {', '.join(f'`{p}`' for p in c['paths']) or '—'} |")
+    lines += ["", "후보는 근거일 뿐 — `when …` 문장은 사람(또는 조율자)이 쓰고 저장소 PR 로 더한다(머지는 사람). 후보가 없는 절은 "
+              "비워 둔다(Applies 는 선택).", ""]
+    if match is not None:
+        lines += [f"## 일치율 (그림자) — 다른 이슈 재시도 {match['matched_retries']} / {match['retries']}", ""]
+        lines += [f"- {k}: {v}" for k, v in match["by_section"].items()] or ["- 없음"]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def replay_triggers(engine_home, repo, issue, brief, failure_text, command=None):
+    """1.5.0 sw1: the knowledge-triggers result the engine with today's Applies lines would have given a recorded role
+    session sent back with `failure_text` (its in/failure-summary.md) — knowsearch.triggers over the store as of the
+    session's `created_at` (as_of: no later Issue, not its own) and today's ⑥ items that have an Applies line (as_of
+    leaves every ⑥ item out — its text has no time — but the Applies lines are what the measurement adds: v150/4 §2·§3;
+    an item mined from this very Issue's failure is the caller's to leave out of its sample). None: no store."""
+    if not K.exists(engine_home, repo):
+        return None
+    st = K.load(engine_home, repo)
+    items, _ = as_of(st, brief.get("created_at") or "", issue)
+    for i, it in st.items.items():
+        if it["issue"] is None and isinstance(it.get("applies"), dict) and it["state"] != "tombstoned":
+            items[i] = dict(json.loads(json.dumps(it)), state="live")
+    return knowsearch.triggers(items, failure_text, command)
 
 
 def replay_result(engine_home, repo, issue, brief, read_doc, situation=None):

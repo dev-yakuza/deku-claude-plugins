@@ -945,6 +945,48 @@ class Stage4Sections(unittest.TestCase):
         self.assertNotIn("draft", ready[:ready.index(defaults.SPRINT_STACK_MARKER_END)])
         self.assertNotIn("스프린트 #", ready)
 
+    def test_the_maintenance_lines_only_for_a_maintenance_issue(self):
+        """1.5.0 item 2 (mt5): stage4["maintenance"] (features.maintenance, a guild:maintenance Issue) puts the head
+        line and the Supersedes line on top; absent / None — the body as before, byte for byte."""
+        from gxengine import maintenance
+        plain = self.body({})
+        self.assertEqual(self.body({"maintenance": None}), plain)
+        self.assertNotIn("Supersedes", plain)
+        b = self.body({"maintenance": {"kind": "deps", "supersedes": [2191, 2194]}})
+        self.assertTrue(b.startswith("**유지보수 PR — 의존성 갱신** (guild:maintenance, features.maintenance)"))
+        self.assertIn("\nSupersedes: Dependabot #2191, #2194 — 이 PR 이 머지되면 Dependabot 이", b)
+        self.assertTrue(b.endswith(plain), "only lines on top")
+        sec = self.body({"maintenance": {"kind": "security", "supersedes": []}})
+        self.assertIn("**유지보수 PR — 보안 경고 수정**", sec)
+        self.assertNotIn("Supersedes", sec)
+        issue = {"labels": ["guild:maintenance", "type:feature"],
+                 "body": maintenance.marker("deps", "bundle") + "\ntext\nDependabot: #2194, #2191\n"}
+        self.assertEqual(maintenance.pr_facts(issue), {"kind": "deps", "supersedes": [2191, 2194]})
+        self.assertIsNone(maintenance.pr_facts({"labels": ["guild:ready"], "body": issue["body"]}))
+        self.assertIsNone(maintenance.pr_facts(None))
+        self.assertIsNone(maintenance.pr_facts({"labels": ["guild:maintenance"], "body": "a person's\nDependabot: #1\n"}),
+                          "1.5.0 M2b-D1: the engine's marker says it is one, not the label alone")
+
+    def test_the_work_log_counts_every_leader_call(self):
+        """1.5.0 M2b (word_app #2320: three gate calls, $2.14, the work log said 「리더 호출 0」): the work log's
+        count is every call of state.leader_calls; the counted ones (totals.leader_calls — the leader-calls cap's,
+        a gate never counts) follow in brackets when they differ; a record without the list keeps its counter."""
+        def call(situation, counted):
+            return {"kind": "check" if situation.endswith("gate") else "leader", "situation": situation,
+                    "counted": counted, "k": 1, "sessions": [1]}
+        gates = [call("plan-gate", False), call("done-gate", False), call("done-gate", False)]
+        self.assertEqual(prbody.leader_count_text({"leader_calls": gates, "totals": {"leader_calls": 0}}),
+                         "리더 호출 3 (상한에 셈 0)")
+        both = gates + [call("blocked", True)]
+        self.assertEqual(prbody.leader_count_text({"leader_calls": both, "totals": {"leader_calls": 1}}),
+                         "리더 호출 4 (상한에 셈 1)")
+        self.assertEqual(prbody.leader_count_text({"leader_calls": [call("blocked", True)],
+                                                   "totals": {"leader_calls": 1}}), "리더 호출 1")
+        self.assertEqual(prbody.leader_count_text({"totals": {"leader_calls": 2}}), "리더 호출 2")
+        self.assertEqual(prbody.leader_count_text({}), "리더 호출 0")
+        self.assertEqual(prbody.leader_count_text({"leader_calls": gates, "totals": {"leader_calls": True}}),
+                         "리더 호출 3 (상한에 셈 0)")
+
     def test_the_markers_survive_the_neutraliser(self):
         """stack_sync.py finds the block in the PR body GitHub has; the Issue number is full width there."""
         b = outbound.neutralise(self.body({"stack": self.STACK}), "acme/app")

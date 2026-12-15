@@ -841,6 +841,10 @@ def add_parsers(sub, repo_type, parser_class):
     c.add_argument("--goals", metavar="FILE", help="1.4.0 G1: an `engine.py goals show --json` output — an issue "
                                                    "proposal's goal ids in it, every non-goal compared (needed by an "
                                                    "issue proposal)")
+    c.add_argument("--all-sections", action="store_true",
+                   help="1.5.0 sw2: check the Applies line of every ⑥ facts section the proposal's files leave, not "
+                        "only of new sections, whatever features.knowledge-triggers says (an Applies PR over the "
+                        "sections a person wrote; with --repo-dir the files are read at --rev)")
     return ev
 
 
@@ -1327,12 +1331,30 @@ def _new_sections(added, old_text):
     return out
 
 
-def _fact_problems(p, repo):
+def _after_edit(f, repo):
+    """1.5.0 sw2: the text a facts file entry leaves — its content (create), else the file at --repo-dir's --rev with its
+    exact replaces and append applied; the entry's own text when the file cannot be read or a replace does not hold."""
+    if f.get("action") != "edit":
+        return f.get("content") or edit_text(f)[0]
+    base = repo["read"](f.get("path")) if repo and repo.get("read") else None
+    if not isinstance(base, str):
+        return edit_text(f)[0]
+    for r in f.get("replace") or ():
+        if base.count(r.get("old") or "\0") != 1:
+            return edit_text(f)[0]
+        base = base.replace(r["old"], r["new"], 1)
+    return base + (f.get("append") or "")
+
+
+def _fact_problems(p, repo, all_sections=False):
     """1.4.1 know ① (v141/know-design.md §1): with features.knowledge-triggers on at the repository's base (check
     --repo-dir), every new `## ` section a proposal adds to a ⑥ `facts/*.md` carries one well-formed Applies line
     (knowledge.parse_applies: when / before / after and a path, command or error trigger) — `fact-applies`. Off, or
-    without --repo-dir: nothing checked (the table of before)."""
-    if not repo or not repo.get("triggers"):
+    without --repo-dir: nothing checked (the table of before). 1.5.0 sw2 `all_sections` (check-proposal
+    --all-sections — an Applies PR that adds lines to the sections a person wrote): whatever the switch, every section
+    of the file as the entry leaves it (_after_edit) whose body has an Applies line is checked too (an old section
+    without one is fine: Applies is optional there)."""
+    if not all_sections and (not repo or not repo.get("triggers")):
         return []
     out = []
     for where, f in file_entries(p):
@@ -1340,8 +1362,16 @@ def _fact_problems(p, repo):
         if not (path.startswith(FACTS_PREFIX) and path.endswith(".md")) or f.get("action") == "delete":
             continue
         old = "\n".join(r.get("old") or "" for r in f.get("replace") or ())
-        for heading, body in _new_sections(edit_text(f)[0], old):
+        new = _new_sections(edit_text(f)[0], old) if (repo or {}).get("triggers") else []
+        for heading, body in new:
             out += [("fact-applies", f"{where} {path} ## {heading}: {x}") for x in knowledgemod.parse_applies(body)[1]]
+        if all_sections:
+            seen = {h for h, _ in new}
+            for heading, body in _new_sections(_after_edit(f, repo), ""):
+                if heading in seen or "**Applies**" not in body:
+                    continue
+                out += [("fact-applies", f"{where} {path} ## {heading}: {x}")
+                        for x in knowledgemod.parse_applies(body)[1]]
     return out
 
 
@@ -1388,7 +1418,7 @@ def _goal_problems(p, goals):
     return out
 
 
-def proposal_problems(p, signal_ids=None, rules=None, repo=None, goals=None):
+def proposal_problems(p, signal_ids=None, rules=None, repo=None, goals=None, all_sections=False):
     """[(code, text)] of one proposal — empty = it passes. `signal_ids` (a set) / `rules` ({id: rule}) are the
     `evolve signals` / `evolve rules` outputs to look its ids up in (None = not looked up). The semantic rules run
     only on a proposal the schema accepts. 1.4.0 P12: `repo` ({"switch", "read"} of the repository's base — check
@@ -1423,7 +1453,7 @@ def proposal_problems(p, signal_ids=None, rules=None, repo=None, goals=None):
         if dr["basis"] == "single-evidence" and not any(ISSUE_REF_RE.search(r) for r in dr["refs"]):
             out.append(("delete-basis", "single-evidence: refs 에 그 한 건(#N, 이슈·PR 링크)이 없음"))
     out += _goal_problems(p, goals)
-    out += _fact_problems(p, repo)                              # 1.4.1 know ①: off / no --repo-dir — nothing
+    out += _fact_problems(p, repo, all_sections)                # 1.4.1 know ①: off / no --repo-dir — nothing
     if signal_ids is not None:
         out += [("unknown-evidence", f"{e}: evolve signals 출력에 없는 id") for e in p["evidence"]
                 if not e.startswith(("rule:",) + SCAN_EVIDENCE_PREFIXES + GOAL_EVIDENCE_PREFIXES)
@@ -1468,7 +1498,7 @@ def _report_ids(rep, path, key, what):
     return rep
 
 
-def check_proposals(proposals, signal_ids=None, rules=None, repo=None, goals=None):
+def check_proposals(proposals, signal_ids=None, rules=None, repo=None, goals=None, all_sections=False):
     """[{id, kind, problems}] in file order; a repeated id is a problem of the later one. 1.4.0 G1: an `issue`
     proposal past ISSUES_PER_RUN (ISSUES_PER_RUN_DRAFT when the goals report's document is a draft) is refused — a
     goal one: a `refactor` issue (1.4.0 merge 1) is not counted, its guild:health row caps it."""
@@ -1477,7 +1507,7 @@ def check_proposals(proposals, signal_ids=None, rules=None, repo=None, goals=Non
     issues = 0
     for i, p in enumerate(proposals):
         pid = p.get("id") if isinstance(p, dict) and isinstance(p.get("id"), str) else f"#{i + 1}"
-        problems = proposal_problems(p, signal_ids, rules, repo=repo, goals=goals)
+        problems = proposal_problems(p, signal_ids, rules, repo=repo, goals=goals, all_sections=all_sections)
         if isinstance(p, dict) and p.get("kind") == ISSUE_KIND and p.get("work_kind") != defaults.HEALTH_WORK_KIND:
             issues += 1                       # 1.4.0 merge 1: a refactor (H1) has its row's own run_max
             if issues > cap:
@@ -1554,6 +1584,9 @@ def run_check_cli(args, environ, out):
         goals = read_goals(args.goals)
         looked_up.append(f"목표 — {args.goals} ({len(goals.get('items') or [])}개"
                          + (", 초안" if goals.get("status") == "draft" else "") + ")")
-    rows = check_proposals(proposals, signal_ids, rules, repo=repo, goals=goals)
+    all_sections = bool(getattr(args, "all_sections", False))            # 1.5.0 sw2
+    if all_sections:
+        looked_up.append("⑥ facts 절 — 기존 절의 Applies 줄도 검사 (--all-sections)")
+    rows = check_proposals(proposals, signal_ids, rules, repo=repo, goals=goals, all_sections=all_sections)
     out.write(proposals_table(args.file, rows, looked_up))
     return EXIT_REJECTED if any(r["problems"] for r in rows) else 0

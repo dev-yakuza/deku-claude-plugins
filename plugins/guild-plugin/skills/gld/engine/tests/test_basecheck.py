@@ -277,6 +277,38 @@ class Measure(Base):
         self.assertNoTrace()
 
 
+class Collect(Base):
+    def test_the_collector_commands_once_each_never_red_nothing_recorded(self):
+        """1.5.0 item 2: basecheck.collect runs commands.audit / commands.outdated once each after `setup` (the real
+        srt) and gives their exit code and output — a non-zero audit is a fact, not red; any other name is not run;
+        no base-green record."""
+        raw = self.config(audit="echo '{\"advisories\": {}}'; exit 1",
+                          outdated="echo '{\"zod\": {\"current\": \"3.22.0\", \"latest\": \"3.23.8\"}}'")
+        got, problem = basecheck.collect(self.request(raw), ["audit", "outdated", "test"])
+        self.assertIsNone(problem, self.out.getvalue())
+        self.assertEqual(sorted(got), ["audit", "outdated"])
+        self.assertEqual((got["audit"]["exit_code"], got["outdated"]["exit_code"]), (1, 0))
+        self.assertIn('{"advisories": {}}', got["audit"]["output"])
+        self.assertIn('"latest": "3.23.8"', got["outdated"]["output"])
+        self.assertEqual(self.order(), ["setup"], "setup first, nothing else of the base check")
+        folder = os.path.join(self.home, "records", "acme", "app", "base-green")
+        self.assertEqual([n for n in os.listdir(folder) if n.endswith(".json")], [])
+        self.assertNoTrace()
+
+
+class CollectorCommands(unittest.TestCase):
+    def test_the_maintenance_commands_are_never_a_base_checks(self):
+        """1.5.0 item 2 (§6): commands.audit / commands.outdated are the maintenance collector's — the base check
+        never runs them (the network, and an audit is red exactly when it finds something); the others keep their
+        order."""
+        raw = copy.deepcopy(CONFIG)
+        raw["commands"]["audit"] = {"cmd": "pnpm audit --prod --json"}
+        raw["commands"]["outdated"] = {"cmd": "pnpm outdated --format json"}
+        cfg = repoconfig.RepoConfig(raw)
+        self.assertEqual(basecheck.command_order(cfg), ["setup", "lint", "test"])
+        self.assertEqual(defaults.MAINT_COMMANDS, ("audit", "outdated"))
+
+
 class Cli(Base):
     def run_cli(self, **over):
         ns = argparse.Namespace(**dict(dict(repo=REPO, checkout=self.repo.path, sha=None, config=None, force=False, json=True), **over))

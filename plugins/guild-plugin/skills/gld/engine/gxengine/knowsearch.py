@@ -286,9 +286,34 @@ def _glob_hit(path, pattern):
     return path == pattern or path.startswith(pattern + "/")
 
 
+OUTPUT_FENCE = "text"
+"""The info string of the fence driver._failure_summary puts a run's own output in (`````text`); a role's result is in a
+`````json` fence, the engine's heads and `- code:` bullets in no fence."""
+
+
+def output_lines(text):
+    """1.5.0 M1-D1: the lines of a failure text (in/failure-summary.md) that are a run's own output — the lines inside
+    its `````text` fences (the failed run step's run.log, the red output), not the engine's own words (heads, `- from
+    step:` / `- code:` bullets) nor a role's result.json (`````json`: `"checks": [`, `"severity": "major",` …) nor
+    the knowledge section at its end (outside any fence). [] for a text without such a fence."""
+    out, kind = [], None
+    for line in (text or "").split("\n"):
+        bare = line.rstrip("\r")
+        if kind is None:
+            if bare.startswith("````") and bare.strip("`").strip():
+                kind = bare.strip("`").strip()
+            continue
+        if bare.startswith("````") and not bare.strip("`").strip():
+            kind = None
+        elif kind == OUTPUT_FENCE:
+            out.append(bare)
+    return out
+
+
 def _error_line(lines, needle):
     """The first line of the failure text holding `needle` (folded), cut at TRIGGER_LINE_MAX, or None (it is only in
-    the text as a whole — across a line break)."""
+    the text as a whole — across a line break). trigger_hits puts the run output's lines (output_lines) first: the
+    line shown is the failure's own, not a reviewer's JSON line naming the same string."""
     for line in lines:
         if needle in _fold(line):
             line = " ".join(line.split())
@@ -304,7 +329,7 @@ def trigger_hits(item, failure_text, command=None):
     if not isinstance(ap, dict):
         return None
     text = _fold(failure_text)
-    lines = (failure_text or "").split("\n")
+    lines = output_lines(failure_text) + (failure_text or "").split("\n")
     cmd = _fold(command)
     named = set(_PATH_TOKEN.findall(failure_text or ""))
     errors = [(e, _error_line(lines, _fold(e))) for e in ap.get("errors") or () if _fold(e) and _fold(e) in text]

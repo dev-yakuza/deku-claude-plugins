@@ -19,7 +19,7 @@ import re
 import subprocess
 import time
 
-from . import feed as feedmod, features as featuresmod, fsafe, lifecycle, llmtasks, paths as pathsmod, repoconfig
+from . import codes, feed as feedmod, features as featuresmod, fsafe, lifecycle, llmtasks, paths as pathsmod, repoconfig
 
 REFRESH_S = 10
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
@@ -232,6 +232,8 @@ def _attempt_cells(a, offset):
     badge = ""
     if fk.get("kind") and fk["kind"] != "unknown":                     # 1.3.0 L5: why a red run failed
         badge = " " + status("fail", f"실패: {fk['kind']}" + (" (추정)" if fk.get("source") == "llm" else ""))
+    if (a.get("run") or {}).get("source") == "human":                      # 1.5.0: a person ran it (1.3.0 E2)
+        badge += " " + status("human", "사람 실행")
     return [status(a["state"]) + f" #{a['attempt']}" + badge, esc(agent), usd(a["cost_usd"]),
             f'<pre class="line">{last}</pre>' if last else "", f'<div class="note">{text(a["note"])}</div>']
 
@@ -313,6 +315,22 @@ def issue(doc, offset):
     return page(title, "\n".join(body), rel, d["running"], gen, offset)
 
 
+NO_VERDICT = (codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value, codes.CheckFailedReason.EVIDENCE_NOT_COLLECTED.value)
+"""The Evidence.outcome values that judge nothing: the environment did not start, the files were not collected."""
+
+
+def _evidence_mark(e):
+    """1.5.0: the exit cell of an evidence row from its `outcome` — pass, fail, or the neutral `env` for a run that gave
+    no verdict (it was drawn as a failure); the engine's own reason stands beside the exit code. No outcome (no facts
+    yet): the exit code alone, as before."""
+    o, label = e["outcome"], str(e["exit_code"])
+    if o is None:
+        return status("pass" if e["exit_code"] == 0 else "fail", label)
+    if o not in ("green", "red", "timed-out"):
+        label += f" · {o}"
+    return status("pass" if o == "green" else "env" if o in NO_VERDICT else "fail", label)
+
+
 def review(doc, offset):
     d, gen = doc["data"], doc["generated_at"]
     rel = review_page(d["repo"], d["issue"])
@@ -322,7 +340,7 @@ def review(doc, offset):
             + f' · 결과 {esc(d["outcome"] or "진행 중")} · 비용 {usd(d["cost"]["total"])} (추정)</p>']
     body.append("<h2>증거 실행</h2>" + table(["단계", "시도", "명령", "명령줄", "exit", "시간 초과"], [
         [esc(e["step"]), esc(e["attempt"]), esc(e["command"]), f"<code>{text(e['cmd'])}</code>" if e["cmd"] else "",
-         status("pass" if e["exit_code"] == 0 else "fail", str(e["exit_code"])), "예" if e["timed_out"] else ""]
+         _evidence_mark(e), "예" if e["timed_out"] else ""]
         for e in d["evidence"]]))
     m = d["mutations"]
     body.append("<h2>뮤테이션</h2>" + (table(["HEAD", "죽음", "살아남음", "그 밖"], [
@@ -371,10 +389,10 @@ def engine(snap, offset):
     body.append(f'<p>할당량 대기: {esc(when(q["until"], offset)) + " 까지 (" + esc(q["source"]) + ")" if q else "없음"} · '
                 f'무거운 작업 잠금: {"잡힘" if e["heavy_run"]["held"] else "없음" if e["heavy_run"]["held"] is False else "모름"}</p>')
     body.append(f"<p>{local_llm_line(e.get('local_llm'))}</p>")
-    body.append("<h2>요약 장부 (digest)</h2>" + table(["저장소", "이슈", "결과별", "자동", "멈춤 이유 상위", "비용", "깨진 줄"], [
+    body.append("<h2>요약 장부 (digest)</h2>" + table(["저장소", "이슈", "결과별", "자동", "사람 실행", "멈춤 이유 상위", "비용", "깨진 줄"], [
         [esc(r), esc(s["issues"]["count"]), esc(", ".join(f"{k} {v}" for k, v in sorted(s["issues"]["by_outcome"].items()))),
-         esc(s["issues"]["automated"]), esc(", ".join(f"{a} {b}" for a, b in s["issues"]["stop_reasons"])),
-         usd(s["issues"]["cost"]["total"]), esc(s["broken"])] for r, s in sorted(e["digest"].items())], nums=(1, 3, 5, 6)))
+         esc(s["issues"]["automated"]), esc(s["issues"]["human_runs"]), esc(", ".join(f"{a} {b}" for a, b in s["issues"]["stop_reasons"])),
+         usd(s["issues"]["cost"]["total"]), esc(s["broken"])] for r, s in sorted(e["digest"].items())], nums=(1, 3, 4, 6, 7)))
     body.append("<h2>엔진 사고 (incidents)</h2>" + table(["서명", "종류", "횟수", "마지막", "어디", "고침"], [
         [esc(i["signature"]), esc(i["kind"]), esc(i["count"]), esc(when(i["last_seen"], offset)),
          esc(f"{i['last']['repo'] or ''}#{i['last']['issue'] or i['last']['tracker'] or ''} {i['last']['step'] or ''}"),
@@ -468,6 +486,18 @@ def _flow_rows(flows):
          usd(f["spent_usd"])] for f in flows], nums=(6,))
 
 
+ADJUST_WORDS = {"applied": "적용 (재는 중)", "kept": "유지", "inconclusive": "유지 (판단 못 함)", "reverted": "되돌림",
+                "pinned": "사람이 정한 값으로", "suggested": "제안만"}
+KNOB_WORDS = {"max_open_prs": "머지 대기 PR 상한", "max_human_waits": "사람 답 대기 상한", "every": "체크포인트 간격",
+              "maintenance_share": "유지보수 몫"}
+
+
+def _auto(f, knob):
+    """1.5.0 item 1: " 자동" beside a cap whose value now is a checkpoint's adjustment."""
+    last = next((a for a in reversed(f["adjustments"]) if a["knob"] == knob and a["state"] != "suggested"), None)
+    return " · 자동" if last and last["state"] in ("applied", "kept", "inconclusive") else ""
+
+
 def _gauge(label, n, cap, fmt=str):
     """One cap as a bar beside its numbers (never colour alone): n / cap."""
     if n is None or not cap:
@@ -492,8 +522,8 @@ def flow(snap, extras, offset):
                     + f' · 체크포인트 {esc(f["segment"])} (남은 {esc(f["until_checkpoint"])})'
                     + (" · evolve 할 때 됨" if f["evolve_due"] else "")
                     + (f' · 할당량 리셋 {esc(when(f["quota_reset_at"], offset))}' if f["quota_reset_at"] else "") + "</p>")
-        body.append('<div class="tiles">' + _gauge("머지 대기 PR", f["open_prs"], f["max_open_prs"])
-                    + _gauge("사람 답 대기", f["human_waits"], f["max_human_waits"])
+        body.append('<div class="tiles">' + _gauge("머지 대기 PR" + _auto(f, "max_open_prs"), f["open_prs"], f["max_open_prs"])
+                    + _gauge("사람 답 대기" + _auto(f, "max_human_waits"), f["human_waits"], f["max_human_waits"])
                     + _gauge("예산", f["spent_usd"], f["max_usd"], usd) + "</div>")
         body.append(f"<h3>줄 ({esc(when(f['queue_at'], offset))})</h3>")
         body.append(table(["순서", "이슈", "순위", "할 일"], [
@@ -516,6 +546,12 @@ def flow(snap, extras, offset):
             [esc(c["segment"]), esc(when(c["closed_at"], offset)),
              esc(" · ".join(f"{k} {v}" for k, v in c["counts"].items())), usd(c["cost_usd"]),
              "할 때 됨" if c["evolve_due"] else ""] for c in x["checkpoints"]], nums=(3,)))
+        if f["adjustments"]:                                                # 1.5.0 item 1 (features.retro-tune)
+            body.append("<h3>엔진이 바꾼 상한</h3>")
+            body.append(table(["무엇", "바꿈", "지금", "언제"], [
+                [esc(KNOB_WORDS.get(a["knob"], a["knob"])), esc(f"{a['from']} → {a['to']}"),
+                 esc(ADJUST_WORDS.get(a["state"], a["state"])), esc(when(a["at"], offset))]
+                for a in reversed(f["adjustments"])]))
         body.append("<h3>대기 사유별 시간</h3>")
         body.append(table(["사유", "분"], [[esc(FLOW_WAIT_WORDS.get(k, k)), esc(int(v // 60))]
                                          for k, v in f["waits"].items()], nums=(1,)))

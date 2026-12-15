@@ -300,6 +300,18 @@ class Cli(unittest.TestCase):
         self.assertFalse(os.path.exists(pathsmod.digest_file(self.home, APP)))      # reading writes nothing
 
 
+class HumanRuns(unittest.TestCase):
+    """1.5.0: summary.issues.human_runs — each Issue's latest line (the line counts its whole log), summed."""
+
+    def test_sum_of_the_latest_lines(self):
+        def line(issue, **more):
+            return {"kind": digest.KIND_ISSUE, "issue": issue, "outcome": "done", "cost": {}, **more}
+        lines = [line(1, human_runs=1), line(1, human_runs=2), line(2, human_runs=3), line(3)]   # #3: of before E2
+        self.assertEqual(digest.summary(lines)["issues"]["human_runs"], 5)
+        self.assertEqual(digest.summary(lines)["issues"]["automated"], 0)
+        self.assertEqual(digest.summary([])["issues"]["human_runs"], 0)
+
+
 class Overrides(unittest.TestCase):
     """1.4.0 P9: the line's `ov` — the first 12 of the contract overrides' manifest blob; none without one."""
 

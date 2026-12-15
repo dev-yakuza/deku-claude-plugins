@@ -231,6 +231,31 @@ class Verify(unittest.TestCase):
         self.assertEqual(rc, 0, buf.getvalue())
         self.assertTrue(evalset.load_cases(cases)["app-42"]["hidden"]["verified"]["base_fail"])
 
+    def test_m2d2_the_run_render_gets_user_tmp_as_the_drivers_runs_do(self):
+        """1.5.0 M2-D2 (word_app: sandbox_exceptions.allow_write {user_tmp}): SrtRun's render paths had no user_tmp, so
+        render refused every after-run check and hidden test of such a repository (RunnerError — which then ended the
+        runner). Now: user_tmp when the settings name the token (runner.with_user_tmp, the driver's rule), absent
+        otherwise."""
+        from gxengine import render, runner
+        ut = os.path.realpath(tempfile.mkdtemp(prefix="gx-ut-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, ut, True)
+        tctx = H.work_tree(self.repo.path, self.base, os.path.join(self.tmp, "tree"), self.env)
+        self.addCleanup(self.repo.git, "worktree", "remove", "--force", tctx.work_tree)
+        os.makedirs(os.path.join(self.tmp, "work", "gld"))                     # (SrtRun.__call__ makes it first)
+        raw = {"format": 1, "commands": {H.HIDDEN_STEP: {"cmd": "true"}},
+               "sandbox_exceptions": {"allow_write": ["{user_tmp}"]}}
+        run = H.SrtRun(self.env, os.path.join(self.tmp, "gld"), os.path.join(self.tmp, "work"), "acme/app", "/bin/true",
+                       evalset.PLUGIN_ROOT, user_tmp=lambda: ut)
+        inp = lambda paths: runner._run_input(raw, H.HIDDEN_STEP, 1, 1, runner._with_dirs(paths, tctx), "true", 60)
+        with self.assertRaisesRegex(runner.RunnerError, r"uses \{user_tmp\} but paths.user_tmp is not given"):
+            inp(run.paths(tctx, "before"))                                   # what 1.5.0-dev rendered (m2-S runner.log)
+        paths = run.paths(tctx, "after", raw)
+        self.assertEqual(paths["user_tmp"], ut)
+        self.assertIn(ut, render.render_srt(inp(paths))["filesystem"]["allowWrite"])
+        plain = dict(raw, sandbox_exceptions={})
+        self.assertNotIn("user_tmp", run.paths(tctx, "plain", plain), "only when the settings name the token")
+        self.assertEqual(runner.with_user_tmp(raw, {}, resolve=lambda: ut), {"user_tmp": ut})
+
     @unittest.skipUnless(find_srt(), "srt not found (GLD_TEST_SRT / ~/.gld/srt / PATH)")
     def test_through_the_run_boundary(self):
         """The real srt (evalhidden.SrtRun: runner.run_named) — cli.main, no injected runner."""

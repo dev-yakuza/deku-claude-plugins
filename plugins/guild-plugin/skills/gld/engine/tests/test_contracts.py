@@ -12,7 +12,7 @@ import os
 import sys
 import unittest
 
-from gxengine import codes, defaults, render, roles
+from gxengine import codes, defaults, render, roles, tune
 from gxengine import schema as S
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -101,7 +101,9 @@ class SchemaFiles(unittest.TestCase):
                 # 1.4.0 F1-4
                 "flow-state", "flow-log-line",
                 # 1.4.0 H1
-                "health-snapshot"}
+                "health-snapshot",
+                # 1.5.0 item 1
+                "flow-tune-line"}
 
     def test_every_schema_present_and_keyword_checked(self):
         self.assertEqual(set(S.schema_names()), self.EXPECTED)
@@ -802,6 +804,7 @@ class Stage4Tables(unittest.TestCase):
         self.assertEqual(m["block"]["enum"], codes.MemberBlock.values() + [None])
         self.assertEqual(set(m["stop_reason"]["enum"]), set(codes.StopReason.values()) | {None})
         self.assertEqual(set(p["waits"]["properties"]), set(codes.FLOW_WAITING_FOR.values()) | {"window"})
+        self.assertEqual(list(p["limits"]["properties"]["source"]["properties"]), tune.knob_names())
         g = S.load_schema("flow-log-line")["properties"]
         self.assertEqual(g["event"]["enum"], codes.FlowEvent.values())
         for key, e in (("outcome", codes.MemberOutcome), ("block", codes.MemberBlock), ("halt", codes.FlowHalt),
@@ -1396,7 +1399,11 @@ LAYERS = {
     "evolveissues": 4,                                                          # 1.4.0 G1: engine.py evolve issues
     "flowqueue": 3,                                                             # 1.4.0 F1-3: the flow's queue (pure)
     "flow": 4,                                                                  # 1.4.0 F1: engine.py flow
+    "tune": 3,                                                                  # 1.5.0: the flow's small adjustments
     "healthscan": 4,                                                            # 1.4.0 H1: engine.py health
+    "maintenance": 1,                                                           # 1.5.0 item 2: the maintenance slot
+                                                                                # (pure: codes, defaults only)
+    "maintscan": 4,                                                             # 1.5.0 item 2: engine.py maintenance
     "methodstats": 4,                                                           # 1.4.0 H1: method statistics
     "replay_variants": 3,       # 1.2.0 M2: the named variants; D4: L3 by its imports (instructions, policy.disclosure)
     "overrides": 3,             # 1.4.0 P1: repository contract overrides (reads instructions' texts, policy tables)
@@ -1482,6 +1489,8 @@ SAME_LAYER = {
                                                                                 # requests — imported late, never a call)
     ("llmwork", "lifecycle"),                                                   # 1.3.0 L6: llm worker --detach
                                                                                 # (spawn_detached, engine_argv — as dashboard)
+    ("evalrun", "lifecycle"),                                                   # 1.5.0 oe7: evalset run --detach
+                                                                                # (spawn_detached, process_start — as llmwork)
     ("knowingest", "incidents"),                                                # 1.3.0 K1: redact_text on every item text
     ("cli", "evidencehelper"), ("evidencehelper", "humanevidence"),             # 1.3.0 E2: engine.py evidence run; the
                                                                                 # request, key, plan and envelope
@@ -1520,6 +1529,9 @@ SAME_LAYER = {
                                                                                 # sources (late imports)
     ("evolvepr", "methodstats"),                                                # 1.4.0 merge 2 H1-11: evolve pr's
                                                                                 # method-ledger line
+    ("cli", "maintscan"), ("maintscan", "basecheck"),                           # 1.5.0 item 2: engine.py maintenance;
+                                                                                # commands.audit / outdated run as a
+                                                                                # base check runs a command (collect)
 }
 
 # 1.2.0 S1: the second table — the target layer of every module (design target-design §1.1). Report only: nothing
@@ -1590,9 +1602,12 @@ TARGET_LAYERS = {
     "evolveissues": "apps",                                      # 1.4.0 G1: engine.py evolve issues (proposal issues)
     "flowqueue": "apps",                                         # 1.4.0 F1-3: the flow's queue (pure, its rules)
     "flow": "apps",                                              # 1.4.0 F1: engine.py flow (the supervisor, its views)
+    "tune": "apps",                                              # 1.5.0 item 1: the flow's small adjustments (pure, its ledger)
     "health": "apps",                                            # 1.4.0 H1: code health of a tree (pure, as llmtasks)
     "healthscan": "apps",                                        # 1.4.0 H1: engine.py health (snapshots, engine home)
     "methodstats": "apps",                                       # 1.4.0 H1: template x step statistics (records)
+    "maintenance": "apps",                                       # 1.5.0 item 2: the maintenance slot (pure, its rules)
+    "maintscan": "apps",                                         # 1.5.0 item 2: engine.py maintenance (the collector)
 }
 
 

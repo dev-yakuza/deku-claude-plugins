@@ -22,6 +22,9 @@ and the driver passes them as `declared`; off, nothing is declared and every ite
                        removed — so no assertion removed either); it replaces
                        test-modified and is `exempt` — nothing to declare
   golden-change        a file under a verification rule of category golden         category
+  golden-orphaned      Context.orphaned (features.delete-orphan-goldens in effect)    category golden; the
+                       only: a deleted golden no file names any more (the caller's  caller's git facts
+                       facts) — it replaces that file's golden-change item
   ci-change            … category ci                                               category
   config-change        … category runner or comparison-config                      category
   config-loosening     ctx.loosening (features.allow-config-change in effect) only: category ci / runner /
@@ -131,6 +134,7 @@ SKIP_ADDED = "skip-added"
 TEST_MODIFIED = "test-modified"
 TEST_EXTENDED = "test-extended"
 GOLDEN_CHANGE = "golden-change"
+GOLDEN_ORPHANED = "golden-orphaned"
 CI_CHANGE = "ci-change"
 CONFIG_CHANGE = "config-change"
 CONFIG_LOOSENING = "config-loosening"
@@ -142,7 +146,7 @@ HIGH_RISK = "high-risk"
 IRREVERSIBLE = "irreversible"
 SOFT_COST_CAP = "soft-cost-cap"
 KINDS = (FIX_WITHOUT_REPRO, TEST_DELETED, ASSERTION_DECREASE, SKIP_ADDED, TEST_MODIFIED, TEST_EXTENDED, GOLDEN_CHANGE,
-         CI_CHANGE, CONFIG_CHANGE, CONFIG_LOOSENING, VERIFICATION_CHANGE, OTHER_ROLE_FILE, RULE_DOC, EXCEPTION_COMMENT,
+         GOLDEN_ORPHANED, CI_CHANGE, CONFIG_CHANGE, CONFIG_LOOSENING, VERIFICATION_CHANGE, OTHER_ROLE_FILE, RULE_DOC, EXCEPTION_COMMENT,
          HIGH_RISK, IRREVERSIBLE, SOFT_COST_CAP)
 """Every kind, in report order (schemas/disclosure keeps the same list)."""
 
@@ -170,7 +174,8 @@ BASIS_RULES = {
     NOT_FOUND_BY_ENGINE: ("net-assertions", "new-file", "deleted-file", "not-deleted", "no-skip-line", "no-marker",
                           "no-loosening-line", "not-bugfix", "reproduced", "under-soft-cap", "no-item"),
     NO_RULE: ("no-path-rule", "test-file-exempt", "settings-unknown", "no-owner", "owners-unknown", "not-test-file",
-              "lines-unread", "not-code", "loosening-off", "not-loosening-file", "path-unknown", "fact-unknown",
+              "lines-unread", "not-code", "loosening-off", "not-loosening-file", "not-orphaned", "path-unknown",
+              "fact-unknown",
               "no-item"),
 }
 """DC2: the `basis.rule` of a `not_computed` entry (not_computed_basis) by its reason — what the engine computed and
@@ -180,9 +185,10 @@ lost; not-deleted; no-skip-line / no-marker / no-loosening-line: no added line o
 under-soft-cap: spent < soft) or why it did not compare (no-path-rule: no rule of this repository's settings puts the
 path in that kind; test-file-exempt (1.3.0 C2): an irreversible rule covers the path, but it is a test file the
 rule exempts, Context.test_files_exempt; no-owner: no other step owns it; not-test-file; lines-unread; not-code: prose, a rule document or
-the Issue's specs; loosening-off / not-loosening-file; settings-, owners-, path-, fact-unknown). schemas/disclosure and
+the Issue's specs; loosening-off / not-loosening-file; not-orphaned (1.5.0: golden-orphaned declared on a path the
+engine, with features.delete-orphan-goldens in effect, did not find orphaned); settings-, owners-, path-, fact-unknown). schemas/disclosure and
 leader-input keep the same values."""
-RULE_KINDS = (GOLDEN_CHANGE, CI_CHANGE, CONFIG_CHANGE, VERIFICATION_CHANGE, OTHER_ROLE_FILE, RULE_DOC, HIGH_RISK,
+RULE_KINDS = (GOLDEN_CHANGE, GOLDEN_ORPHANED, CI_CHANGE, CONFIG_CHANGE, VERIFICATION_CHANGE, OTHER_ROLE_FILE, RULE_DOC, HIGH_RISK,
               IRREVERSIBLE)
 """DC1b: the kinds that exist only where the repository's path rules (or the procedure's owners) put one — an item of
 them is written for every file such a rule covers, so a declaration of one with no item is always NO_RULE (jli #279:
@@ -201,9 +207,9 @@ computed kind but the EXEMPT_KINDS, `design-deviation` (an implementation that d
 computes it) and `other`. A declared kind outside KINDS is recorded, never compared (never `not_found`).
 1.2.0 B2: config-loosening is one of them, but a result schema offers it only with allow-config-change in effect
 (results.result_schema, SWITCH_DECLARABLE)."""
-SWITCH_DECLARABLE = {"allow-config-change": (CONFIG_LOOSENING,)}
+SWITCH_DECLARABLE = {"allow-config-change": (CONFIG_LOOSENING,), "delete-orphan-goldens": (GOLDEN_ORPHANED,)}
 """1.2.0 B2: declarable kinds a result schema offers only with that ③ rule switch in effect — nothing computes them
-otherwise, and the schema of before stays byte for byte."""
+otherwise, and the schema of before stays byte for byte. 1.5.0: golden-orphaned (delete-orphan-goldens)."""
 
 DECLARED, UNDECLARED, EXEMPT = "declared", "undeclared", "exempt"
 """An item's status: the role declared it, did not, or it is of an EXEMPT_KINDS kind — nothing to declare, counted
@@ -217,10 +223,12 @@ SWITCH_KINDS = {
     "allow-config-change": (GOLDEN_CHANGE, CI_CHANGE, CONFIG_CHANGE, CONFIG_LOOSENING),
     "allow-foreign-file": (OTHER_ROLE_FILE,),
     "risk-to-leader": (HIGH_RISK, FIX_WITHOUT_REPRO),
+    "delete-orphan-goldens": (GOLDEN_ORPHANED,),
 }
 """1.2.0 A2 (plan-e-3 §2.1–§2.2): the ③ rule switch (features.KNOWN) → the computed kinds it is about — ③-a the test
 changes (B1 / B2 / B3, frozen test files, net-scope `existed`), ③-b the frozen golden / ci / runner /
-comparison-config categories (1.2.0 B2: and config-loosening, the leader's), ③-c foreign-output, ③-d RISK_HIGH (not level 3) and BUG_WITHOUT_REPRO. With a switch in
+comparison-config categories (1.2.0 B2: and config-loosening, the leader's; 1.5.0: delete-orphan-goldens a deleted
+golden nothing names any more, golden-orphaned), ③-c foreign-output, ③-d RISK_HIGH (not level 3) and BUG_WITHOUT_REPRO. With a switch in
 effect, an UNDECLARED item of its kinds sends the developer step back once (R, driver._disclosure_return). Not here:
 verification-change (a verification rule without a category — §2.2 names no switch for it), rule-doc,
 exception-comment, irreversible (level 3 — the human's), soft-cost-cap (⑤), test-extended (exempt)."""
@@ -282,8 +290,8 @@ FileChange = namedtuple("FileChange", "path change from_path added removed")
 patch does not show the file (binary, unparsed)."""
 
 Context = namedtuple("Context", "settings issue owners bugfix reproduced cost attempt_paths extended loosening "
-                                "test_files_exempt")
-Context.__new__.__defaults__ = (None,) * 10
+                                "test_files_exempt orphaned")
+Context.__new__.__defaults__ = (None,) * 11
 Context.__doc__ = """What sensitive() needs beside the change. settings = repoconfig.RepoConfig or None; issue = the
 Issue number; owners = {path: the step whose output it is} for paths owned by ANOTHER step than the one judged
 (None = unknown);
@@ -293,7 +301,10 @@ on): a base test file the change only adds lines to is `test-extended`, not `tes
 before; loosening = True (1.2.0 B2, features.allow-config-change in effect): a CI / runner / comparison-config file whose
 lines loosen a check is `config-loosening` — falsy, never computed; test_files_exempt = True (1.3.0 C2,
 features.test-files-not-irreversible in effect): a test file every matching `irreversible` rule exempts
-(policy.judgment.test_file_exempt) gets no irreversible item — falsy, the items of before."""
+(policy.judgment.test_file_exempt) gets no irreversible item — falsy, the items of before; orphaned = {path: {names,
+base_refs}} (1.5.0, features.delete-orphan-goldens in effect — the caller's git facts, gitops.orphan_facts judged by
+policy.allowance.orphaned): a DELETED golden of it is `golden-orphaned` (detail `orphan`) instead of golden-change —
+falsy, the items of before."""
 
 
 # --- parsing ----------------------------------------------------------------------------------------------------
@@ -631,6 +642,11 @@ def _scan(changes, ctx=None):
             kind = CATEGORY_KIND.get(side.category, VERIFICATION_CHANGE)
             basis = ["category:" + side.category] if side.category else ["rule:" + codes.PathRuleKind.VERIFICATION.value]
             detail = {"change": fc.change}
+            orphan = (ctx.orphaned or {}).get(fc.path) if fc.change == "deleted" else None
+            if kind == GOLDEN_CHANGE and isinstance(orphan, dict):           # 1.5.0 — off: never computed
+                kind, basis = GOLDEN_ORPHANED, basis + ["orphan"]
+                detail["orphan"] = {"names": list(orphan.get("names") or ()),
+                                    "base_refs": [dict(r) for r in orphan.get("base_refs") or ()]}
             if ctx.loosening and lines_known and side.category in loosening_table()["categories"]:
                 hits = loosening(fc.added, fc.removed)            # 1.2.0 B2 — off: never computed
                 if hits:
@@ -742,6 +758,8 @@ def not_computed_basis(kind, path, judged, ctx=None, unknown=(), facts=None):
         c = _classify(path, ctx)
         if c is not None and c.has(codes.PathRuleKind.IRREVERSIBLE.value) and _exempt_side(path, c, ctx):
             return {"rule": "test-file-exempt"}
+    if kind == GOLDEN_ORPHANED and ctx.orphaned is not None and path and (facts or {}).get(path) is not None:
+        return {"rule": "not-orphaned"}                       # 1.5.0: judged, and no orphan (its golden-change item)
     if kind in RULE_KINDS:
         return {"rule": "settings-unknown" if "settings" in unknown else "no-path-rule"}
     fact = (facts or {}).get(path) if path else None
@@ -894,7 +912,8 @@ def summary(report, *, step=None, attempt=None, status=MISSING, error=None, comm
     not_found, exempt (only when there is one — EXEMPT_KINDS items, never declared nor undeclared)}, kinds [{kind,
     items, declared, undeclared}] (KINDS order, kinds with items only), items [{kind, path, from?, status,
     in_attempt}] (undeclared first, exempt last, then KINDS order; at most SUMMARY_ITEMS_MAX), declared (the role's
-    entries, texts clipped), not_found, unknown, truncated (items left out here or by the report); 1.2.0 D5: the
+    entries, texts clipped), not_found, unknown, truncated (items left out here or by the report); 1.5.0: an item of
+    golden-orphaned also carries its detail's `orphan` {names, base_refs}; 1.2.0 D5: the
     report's `complexity` as it is, when it has one; DC1: the report's `not_computed` and its count
     (counts.not_computed) only when there is one — a report without them gives the summary of before. 1.3.0 C1:
     with `comments` (features.code-comments in effect — the caller's) the report's `comments` as it is, when it has
@@ -923,7 +942,10 @@ def summary(report, *, step=None, attempt=None, status=MISSING, error=None, comm
         it = {"kind": r["kind"], "path": r["path"]}
         if r.get("from"):
             it["from"] = r["from"]
-        items.append(dict(it, status=r["status"], in_attempt=r["in_attempt"]))
+        it = dict(it, status=r["status"], in_attempt=r["in_attempt"])
+        if r["kind"] == GOLDEN_ORPHANED and isinstance((r.get("detail") or {}).get("orphan"), dict):
+            it["orphan"] = r["detail"]["orphan"]                   # 1.5.0: why the engine took it for an orphan
+        items.append(it)
     declared = []
     for d in report["declared"]:
         if isinstance(d, dict) and isinstance(d.get("kind"), str):

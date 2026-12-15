@@ -717,6 +717,70 @@ def is_regular_mode(mode):
     return mode in _REGULAR_MODES
 
 
+ORPHAN_PREFIX_MIN = 6
+"""1.5.0 features.delete-orphan-goldens: the shortest stem prefix orphan_facts looks a computed name up by (`stats_`)."""
+
+
+def files_naming(ctx, rev, needle, skip=()):
+    """1.5.0 (features.delete-orphan-goldens): the tracked text files at `rev` whose content holds `needle` (a fixed
+    string, case kept; `git grep -l -I -F`, binary files skipped), sorted — the paths under a `skip` prefix left out
+    (the engine's own working documents). GitError when git fails (rc other than 0 / 1 — 1 is "none")."""
+    _need_sha(rev, "rev")
+    p = _run(ctx, ("grep", "-l", "-z", "-I", "-F", "--no-textconv", "--no-color", "-e", needle, rev), check=False)
+    if p.returncode == 1:
+        return []
+    if p.returncode != 0:
+        err = _decode(p.stderr).strip()
+        raise GitError(f"git grep {rev[:12]}: rc={p.returncode}: {err[:500]}", ("grep",), p.returncode, err)
+    out = set()
+    for row in _decode(p.stdout).split("\0"):
+        path = row[len(rev) + 1:] if row.startswith(rev + ":") else row
+        if path and not any(path.startswith(x) for x in skip):
+            out.add(path)
+    return sorted(out)
+
+
+def _tree_entries(ctx, rev, paths):
+    """{path: (mode, sha)} of the given paths at `rev` (absent ones left out) — one ls-tree."""
+    if not paths:
+        return {}
+    raw = _decode(_git_bytes(ctx, "ls-tree", "-z", "--full-tree", rev, "--", *paths))
+    out = {}
+    for e in raw.split("\0"):
+        meta, _, name = e.partition("\t")
+        if name:
+            mode, _typ, sha = meta.split()
+            out[name] = (mode, sha)
+    return out
+
+
+def orphan_facts(ctx, base_sha, head_sha, path, skip=()):
+    """1.5.0 (features.delete-orphan-goldens, design v143/delete-dead-tests-design.md §3 A): who names the file `path`
+    by its file name, at the recorded base and at `head_sha` — git facts only, the judgment is policy.allowance.orphaned.
+
+    `names`: the file name (`stats_mixed.png`); when no file of the base names it, also its stem cut at the last `_` /
+    `-` (`stats_times_` of `stats_times_dark.png`, at least ORPHAN_PREFIX_MIN long) — a name a test computes
+    (`'stats_times_${mode}.png'`). `head_refs`: the files at `head_sha` that hold any of the names; `base_refs`:
+    [{path, change}] the files at the base that held them, `change` what `head_sha` did to that file (deleted /
+    modified / unchanged). The path itself and the paths under a `skip` prefix (the engine's working documents
+    docs/specs/: an Issue's analysis names the files it deletes) are no reference. GitError propagates (the caller
+    fails closed)."""
+    name = path.rsplit("/", 1)[-1]
+    names = [name]
+    base = [p for p in files_naming(ctx, base_sha, name, skip) if p != path]
+    if not base:
+        stem = name.rsplit(".", 1)[0] if "." in name[1:] else name
+        cut = max(stem.rfind("_"), stem.rfind("-"))
+        if cut > 0 and cut + 1 >= ORPHAN_PREFIX_MIN:
+            names.append(stem[:cut + 1])
+            base = [p for p in files_naming(ctx, base_sha, names[1], skip) if p != path]
+    head = sorted({p for n in names for p in files_naming(ctx, head_sha, n, skip) if p != path})
+    at_base, at_head = _tree_entries(ctx, base_sha, base), _tree_entries(ctx, head_sha, base)
+    refs = [{"path": p, "change": "deleted" if p not in at_head else
+             ("unchanged" if at_head[p] == at_base.get(p) else "modified")} for p in base]
+    return {"path": path, "names": names, "head_refs": head, "base_refs": refs}
+
+
 IMPORT_LINE_RE = re.compile(rb"^\s*(?:import\b|from\s+[\w.]+\s+import\b|export\b[^\n]*\bfrom\b|export\s+['\"])")
 """1.1.6 (F10): a module import / re-export line (JS / TS `import …`, `export … from`, Dart `import '…'` /
 `export '…'`, Python `import …` / `from x import …`) — no assertion, no behaviour of a test."""

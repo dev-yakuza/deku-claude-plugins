@@ -37,7 +37,12 @@ person, `--max-usd` — it never starts an item that could pass it), the window,
 how to stop it (`/gld flow stop`, or `/gld flow status` to look), and that every PR waits for the human's review and
 merge. When `features.known["flow-evolve"].enabled` (the preflight's `taken` output) is true and `--retro` was not
 given, say also that at a checkpoint where evolve is due the engine runs `/gld evolve` itself up to its PR (at most
-$20, counted in `--max-usd`). Ask **"시작할까요?"** (in `config.language`). Anything but a yes → stop. This is not a decision question of the
+$20, counted in `--max-usd`). When `features.known.maintenance.enabled` is true, say also that at the start and at
+every checkpoint the engine files the maintenance Issues itself (`engine.py maintenance file` — security alerts at the
+head of the queue, one dependency Issue within 2 of 10 starts, a list of majors for the human; it writes nothing on
+Dependabot's pull requests — `commands/engine/maintenance.md`); to see what it would file first, read only:
+`python3 -I <<SKILL_DIR>>/engine/engine.py maintenance scan --repo OWNER/REPO`. When `features.known["retro-tune"].enabled` is true, say also that a checkpoint may move one
+of the caps not given as a flag by one step (`/gld flow tune` shows and takes back). Ask **"시작할까요?"** (in `config.language`). Anything but a yes → stop. This is not a decision question of the
 engine: an unattended run only starts on a person's word.
 
 ## Phase 2 — Start

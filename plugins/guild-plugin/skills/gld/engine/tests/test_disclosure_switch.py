@@ -94,7 +94,8 @@ class ResultSchema(unittest.TestCase):
         item = on["properties"]["exceptions"]["items"]
         self.assertEqual(item["required"], ["kind", "what", "why", "evidence", "paths"])
         self.assertEqual(item["properties"]["kind"]["enum"],                  # 1.2.0 B2: not the switch-only kinds
-                         [k for k in disclosure.DECLARABLE if k != disclosure.CONFIG_LOOSENING])
+                         [k for k in disclosure.DECLARABLE                    # 1.5.0: golden-orphaned too
+                          if k not in (disclosure.CONFIG_LOOSENING, disclosure.GOLDEN_ORPHANED)])
         self.assertIn("design-deviation", item["properties"]["kind"]["enum"])
 
     def test_only_a_work_result_of_stage_3(self):

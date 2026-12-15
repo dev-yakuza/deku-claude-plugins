@@ -131,6 +131,8 @@ WRITES = (
     ("follow-up Issue", lambda gh: github.create_followup(gh, "t", "@a #1", [github.FOLLOWUP_LABEL],
                                                           github.followup_marker(42, "D1:11111111"))),
     ("epic child", lambda gh: github.create_child(gh, "t", "@a #1", "<!-- guild:epic-child p=1 k=a -->")),
+    ("maintenance Issue body", lambda gh: github.update_marked_issue(gh, 42, "@a #1", "<!-- guild:maintenance x -->",
+                                                                     current="old")),
     ("stage label", lambda gh: github.set_stage_label(gh, 42, "analyze", ("analyze",))),
     ("label", lambda gh: github.add_label(gh, 42, github.NEEDS_HUMAN_LABEL)),
     ("sprint run marker", lambda gh: sprinttracker.write_marker(gh, 700, None, Writes.sprint())),

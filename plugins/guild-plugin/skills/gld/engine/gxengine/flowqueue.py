@@ -24,6 +24,9 @@ Facts (one dict, every key optional but `issues`):
   deps            {N: [D]} — the `Depends on:` / `선행:` numbers of N (epicgraph.depends_of)
   dep_merged      numbers (of the deps) closed as completed — every other dependency is not merged yet
   now             epoch seconds (a quota reset / an epic's retry time against it)
+  maintenance     1.5.0 item 2 (features.maintenance): {on, kinds: {N: MaintKind} (the collector's issues.json),
+                  recent: [N] (the last new starts, oldest first), share_max (optional)} — absent / off: no rank, no
+                  share; a new start of a maintenance Issue the collector made is skipped `maintenance-off` (M2b-D1)
 
 Result: {"queue": [{"issue", "rank", "action"}], "skipped": [{"issue", "reason", "until"}]} — the queue in order
 (FlowRank, then the number ascending), the skips by number. `action`: dev (a new start) · continue (engine state, no
@@ -31,7 +34,7 @@ answer) · answer (the inbox answer, `resume --answer`). passing(): the skips th
 for them, it does not end on them (codes.FLOW_SKIP_PASSES, 1.4.3).
 """
 
-from . import codes, defaults, epicgraph
+from . import codes, defaults, epicgraph, maintenance
 
 K, R = codes.FlowSkip, codes.FlowRank
 RANK_ORDER = R.values()
@@ -151,7 +154,78 @@ def build(facts):
         queue.append({"issue": n, "rank": r, "action": action})
     queue.sort(key=lambda q: (RANK_ORDER.index(q["rank"]), q["issue"]))
     skipped.sort(key=lambda s: s["issue"])
+    return maintain({"queue": queue, "skipped": skipped}, facts)
+
+
+def maintain(result, facts):
+    """1.5.0 item 2 (v150/2-maintenance-slot-design.md §2, MT-4) — with facts["maintenance"] on: a security
+    maintenance Issue gets the SECURITY rank (after continue / answered, before every other start — outside the
+    share); a dependency one (maintenance.SHARE_KINDS) that would be a new start while the last
+    FLOW_MAINT_SHARE_LAST new starts hold the share's max of them already (share()) is skipped `share-full` (the next
+    boundary looks again). Nothing is reserved: with no maintenance Issue the queue is as before. Off: off_hold()."""
+    sh = share(facts)
+    if sh is None:
+        return off_hold(result, facts)
+    kinds, full = _kinds(facts), sh["used"] >= sh["max"]
+    queue, skipped = [], list(result["skipped"])
+    for q in result["queue"]:
+        k = kinds.get(q["issue"])
+        if q["rank"] in (R.CONTINUE.value, R.ANSWERED.value) or k is None:
+            queue.append(q)
+        elif k == codes.MaintKind.SECURITY.value:
+            queue.append(dict(q, rank=R.SECURITY.value))
+        elif full and q["action"] == "dev" and k in maintenance.SHARE_KINDS:
+            skipped.append({"issue": q["issue"], "reason": K.SHARE_FULL.value, "until": None})
+        else:
+            queue.append(q)
+    queue.sort(key=lambda q: (RANK_ORDER.index(q["rank"]), q["issue"]))
+    skipped.sort(key=lambda s: s["issue"])
     return {"queue": queue, "skipped": skipped}
+
+
+def off_hold(result, facts):
+    """1.5.0 M2b-D1 — features.maintenance off: a maintenance Issue the collector made (maintenance.engine_kind: its
+    label and marker — made by a person's `maintenance file --once`) that would be a new start is skipped
+    `maintenance-off`; the switch decides what the flow starts, a person's `/gld dev` runs it. One that goes on (engine
+    state here, an answer) and every other Issue — a person's guild:maintenance one without the marker too — are as
+    before: with no such Issue the queue is `result` itself."""
+    made = {x["number"] for x in facts.get("issues") or ()
+            if isinstance(x, dict) and isinstance(x.get("number"), int) and maintenance.engine_kind(x) is not None}
+    hold = [q for q in result["queue"] if q["issue"] in made and q["action"] == "dev"
+            and q["rank"] not in (R.CONTINUE.value, R.ANSWERED.value)]
+    if not hold:
+        return result
+    held = {q["issue"] for q in hold}
+    skipped = list(result["skipped"]) + [{"issue": n, "reason": K.MAINTENANCE_OFF.value, "until": None} for n in held]
+    skipped.sort(key=lambda s: s["issue"])
+    return {"queue": [q for q in result["queue"] if q["issue"] not in held], "skipped": skipped}
+
+
+def _kinds(facts):
+    """{N: MaintKind value} — the collector's issues.json, then the candidates' own marker / label."""
+    m = facts.get("maintenance") or {}
+    kinds = {n: k for n, k in (m.get("kinds") or {}).items() if isinstance(n, int)}
+    for x in facts.get("issues") or ():
+        k = maintenance.issue_kind(x) if isinstance(x, dict) else None
+        if k is not None and isinstance(x.get("number"), int):
+            kinds[x["number"]] = k
+    return kinds
+
+
+def share(facts):
+    """1.5.0 item 2 / item 1 rt7: the dependency share maintain() holds the queue to — {used (the share kinds among
+    the last FLOW_MAINT_SHARE_LAST new starts), max (facts["maintenance"]["share_max"], the cap flow.json's
+    limits.maintenance_share carries; else FLOW_MAINT_SHARE_MAX), starts (how many new starts were counted)}, or None
+    with features.maintenance off. Full when used >= max."""
+    m = facts.get("maintenance") or {}
+    if not m.get("on"):
+        return None
+    kinds = _kinds(facts)
+    recent = [n for n in m.get("recent") or ()][-defaults.FLOW_MAINT_SHARE_LAST:]
+    cap = m.get("share_max")
+    cap = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap >= 0 else defaults.FLOW_MAINT_SHARE_MAX
+    return {"used": sum(1 for n in recent if kinds.get(n) in maintenance.SHARE_KINDS), "max": cap,
+            "starts": len(recent)}
 
 
 def depends(issue):

@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "at": "2026-12-12T03:10:00Z",
+ "kind": "applied",
+ "segment": 4,
+ "knob": "max_open_prs",
+ "id": "t:4:max_open_prs",
+ "from": 3,
+ "to": 4,
+ "rule": {
+  "merge_wait_share": 0.41,
+  "review_closed": 4,
+  "review_wait_h": 9.2
+ },
+ "predict": {
+  "metric": "merge_wait_share",
+  "better": "lower",
+  "before": 0.41
+ }
+}

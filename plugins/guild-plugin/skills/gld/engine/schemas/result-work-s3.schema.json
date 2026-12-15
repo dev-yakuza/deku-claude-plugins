@@ -272,6 +272,7 @@
               "skip-added",
               "test-modified",
               "golden-change",
+              "golden-orphaned",
               "ci-change",
               "config-change",
               "config-loosening",

@@ -2337,7 +2337,8 @@ def _base_deletions(r):
     `verification` rule the branch deleted (merge-base..HEAD, committed), [{path, disclosed}] by path. No allowance
     covers one (an allowance is a change of content: testchange refuses it for a deleted file, verification-frozen
     fails the deletion); `disclosed` = a ③ rule switch in effect records the deletion instead (policy.allowance.switched,
-    judge `frozen`, the categories as runner._switched reads them). A git error leaves the fact out ([])."""
+    judge `frozen`, the categories as runner._switched reads them; 1.5.0: delete-orphan-goldens — a golden the engine
+    finds orphaned, _orphan). A git error leaves the fact out ([])."""
     cfg = _config(r)
     try:
         head = gitops.head(r.ctx)
@@ -2355,11 +2356,31 @@ def _base_deletions(r):
         if not cats:
             continue
         category = test if all(x == test for x in cats) else next((x for x in cats if x and x != test), None)
-        kind = allowance.switched("frozen", allowance.Change(path, "deleted"),
-                                  {"switches": switches, "category": category, "categories": tuple(cats),
-                                   "fenced": allowance.fenced(path, cfg.secret_paths())}) if switches else None
+        ctx = {"switches": switches, "category": category, "categories": tuple(cats),
+               "fenced": allowance.fenced(path, cfg.secret_paths())}
+        kind = allowance.switched("frozen", allowance.Change(path, "deleted"), ctx) if switches else None
+        if kind is None and allowance.ORPHAN_GOLDENS in switches and allowance.golden_only(cats):
+            ctx["orphan"] = _orphan(r, cfg, head, path)                       # 1.5.0: delete-orphan-goldens
+            kind = allowance.switched("frozen", allowance.Change(path, "deleted"), ctx)
         out[path] = {"path": path, "disclosed": kind is not None}
     return [out[p] for p in sorted(out)]
+
+
+def _orphan(r, cfg, head, path):
+    """1.5.0 (features.delete-orphan-goldens): the deleted golden `path` is orphaned at `head` — gitops.orphan_facts
+    (the engine's docs/specs/ documents no reference) judged by policy.allowance.orphaned, a test file one under
+    verification rules of category test only (as runner.test_category). A git error: False (fail closed)."""
+    test = codes.VerificationCategory.TEST.value
+    try:
+        facts = gitops.orphan_facts(r.ctx, r.ctx.base_sha, head, path,
+                                    skip=(defaults.SPECS_DIR.split("{issue}")[0],))
+    except (gitops.GitError, ValueError):
+        return False
+
+    def is_test(p):
+        cats = [x.get("category") for x in cfg.matches(codes.PathRuleKind.VERIFICATION.value, p)]
+        return bool(cats) and all(x == test for x in cats)
+    return allowance.orphaned(facts, is_test)
 
 
 def _budget_section(r):

@@ -38,6 +38,7 @@ WORK_DIR = "base-check"         # <home>/tmp/<owner>/<repo>/base-check/<pid>/ (a
 TREE = "tree"
 PREPARE_STEP = "prepare"
 CANARY_TIMEOUT_S = 1800
+COLLECT_MAX_BYTES = 8 * 1024 * 1024     # 1.5.0 item 2: the output of one collector command kept for its parser
 
 
 class BaseCheckRequest:
@@ -104,8 +105,10 @@ def _load_config(text):
 
 
 def command_order(cfg):
-    """The repository commands in run order: `setup` first, then file order (plugin checks are not run)."""
-    names = [n for n in cfg.command_names() if cfg.command(n)["cmd"]]
+    """The repository commands in run order: `setup` first, then file order (plugin checks are not run). 1.5.0 item 2:
+    the maintenance collector's commands (defaults.MAINT_COMMANDS — `audit`, `outdated`: the network, and an audit
+    is non-zero exactly when it finds something) are never a base check's."""
+    names = [n for n in cfg.command_names() if cfg.command(n)["cmd"] and n not in defaults.MAINT_COMMANDS]
     return [n for n in names if n == runner.SETUP_COMMAND] + [n for n in names if n != runner.SETUP_COMMAND]
 
 
@@ -221,6 +224,7 @@ class _Check:
         self.work = os.path.join(self.parent, str(os.getpid()))
         self.tctx = None
         self.prepare_missing = []
+        self.collected = {}
 
     def say(self, text):
         if self.r.out is not None:
@@ -337,6 +341,24 @@ class _Check:
                  + (f" (left changes: {', '.join(sorted(dirty)[:5])})" if dirty else ""))
         return green
 
+    def collect(self, names):
+        """1.5.0 item 2: each of `names` once (after `setup`), its exit code and output — a fact, never red."""
+        self.toolchain()
+        if runner.SETUP_COMMAND in command_order(self.cfg) and not self.command(runner.SETUP_COMMAND):
+            raise _Problem("prepare", "setup was red on the base")
+        got = {}
+        for name in names:
+            res = self._once(name, 1)
+            try:
+                data = fsafe.read_bytes(res.log_file, root=self.home, max_bytes=COLLECT_MAX_BYTES)
+            except (OSError, ValueError, fsafe.UnsafePath):
+                data = b""
+            got[name] = {"exit_code": res.exit_code, "timed_out": res.timed_out,
+                         "output": data.decode("utf-8", "replace")}
+            if self._dirty():
+                self._restore()
+        return got
+
     def run(self, only=None):
         self.toolchain()
         order = [n for n in command_order(self.cfg) if only is None or n in only or n == runner.SETUP_COMMAND]
@@ -348,8 +370,9 @@ class _Check:
                 stopped = True
 
 
-def _run(request, record, prepare_from=None, only=None):
-    """(_Check or None, problem code or None). Never raises for a red or uncollectable base."""
+def _run(request, record, prepare_from=None, only=None, collect=None):
+    """(_Check or None, problem code or None). Never raises for a red or uncollectable base. `collect` (1.5.0 item 2):
+    the collector's command names — run with _Check.collect, their output on `chk.collected`."""
     chk, problem, note = None, None, None
     try:
         cfg = _load_config(request.config_text)
@@ -364,7 +387,10 @@ def _run(request, record, prepare_from=None, only=None):
         chk = _Check(request, cfg, ctx, record, prepare_from)
         try:
             chk.open()
-            chk.run(only)
+            if collect is not None:
+                chk.collected = chk.collect(collect)
+            else:
+                chk.run(only)
         finally:
             chk.close()
     except _Problem as e:
@@ -427,6 +453,21 @@ def measure(request, names):
     if problem is not None or chk is None:
         return []
     return [c["name"] for c in chk.commands if c["ok"] and c["name"] in names]
+
+
+def collect(request, names):
+    """1.5.0 item 2 (v150/2-maintenance-slot-design.md §5): the maintenance collector's commands `names`
+    (defaults.MAINT_COMMANDS the settings name) on a fresh worktree of the base, run the way a base check runs one
+    (the srt canary, worktree_prepare, toolchain prepare, `setup` first, srt with the repository's network, the
+    heavy-run lock) — each once: an audit is non-zero exactly when it finds something, so its exit code is a fact,
+    never red. → ({name: {exit_code, timed_out, output}}, problem code or None); nothing is recorded."""
+    names = [n for n in names if n in defaults.MAINT_COMMANDS]
+    ep = pathsmod.EnginePaths(request.engine_home, request.repo, ISSUE)
+    record = pathsmod.base_green_record(ep.engine_home, request.repo, request.sha, config_sha256(request.config_text))
+    chk, problem = _run(request, record[:-len(".json")] + "-collect.json", collect=names)
+    if problem is not None or chk is None:
+        return {}, problem or "engine-error"
+    return chk.collected, None
 
 
 # --- engine.py base-check ---------------------------------------------------------------------------

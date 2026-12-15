@@ -58,6 +58,14 @@ directive (change kind `focus-added`, absolute line 3), a safety net's change ou
 (absolute line 10), a type change. The commit gate cannot import this module (GateStandsAlone): it carries the same
 rule itself (GLD_DISCLOSE_TEST_CHANGES) and test_policy_allowance.GateSwitched holds the two equal.
 
+1.5.0 (design v143/delete-dead-tests-design.md §3 A, user decision 12-12): `delete-orphan-goldens` (requires
+allow-test-change) switches the judge `frozen` for a base file the branch DELETED whose verification categories are
+golden and test only (need `category-golden`, golden_only) and that is orphaned (need `orphan`: ctx["orphan"] is True —
+the runner asks gitops.orphan_facts and `orphaned`: no file at HEAD names it, and at the base only test files the
+branch deleted or changed did) → `golden-orphaned`; need `not-fenced` as for B2. A modified or renamed golden, a
+golden something still names and every other category keep their verdict. No allowance kind is added: an allowance
+is still a change of content (testchange refuses one for a deleted file).
+
 1.2.0 B2 (plan-e-3 §2.2 ③-b): `allow-config-change` switches the judge `frozen` for a base file every verification
 rule of which has a category of golden / ci / runner / comparison-config (ctx["categories"], need `category-config`):
 modified / renamed / deleted → golden-change / ci-change / config-change by the first category (`by-category`). Need
@@ -90,6 +98,8 @@ A judge's facts come in `ctx` (a dict); a judge reads only the keys it needs:
   categories     1.2.0 B2: the categories of every verification rule over the path, in rule order (None for an
                  uncategorised one — switched need `category-config`)
   fenced         1.2.0 B2: fenced(path, secrets) — False is required by need `not-fenced` (absent = fenced)
+  orphan         1.5.0: the deleted golden is orphaned (orphaned(gitops.orphan_facts …)) — True is required by need
+                 `orphan` (absent = not orphaned)
 
 1.2.0 A4 (migration-plan ③-a 4, target-design §4.3): the sentences an instruction says about this allowance come from
 the table too — `explain` section, one `off` text per rule with placeholders filled from the values above (the
@@ -118,9 +128,16 @@ TEST_CHANGE = "allow-test-change"
 """1.2.0 A3: the ③-a rule switch (features.KNOWN) — the name a caller puts in ctx["switches"] when it is in effect."""
 CONFIG_CHANGE = "allow-config-change"
 """1.2.0 B2: the ③-b rule switch (features.KNOWN) — CI, configuration and golden files."""
-RULE_SWITCHES = (TEST_CHANGE, CONFIG_CHANGE)
+ORPHAN_GOLDENS = "delete-orphan-goldens"
+"""1.5.0 (design v143/delete-dead-tests-design.md §3 A, user decision 12-12): a golden the branch deleted that nothing
+names any more (orphaned) is disclosed `golden-orphaned` — features.delete-orphan-goldens, requires allow-test-change."""
+RULE_SWITCHES = (TEST_CHANGE, CONFIG_CHANGE, ORPHAN_GOLDENS)
 """1.2.0 B2: the ③ rule switches whose rules this table holds, in table order — what a caller asks features.enabled
-for when it passes ctx["switches"] (the others, C1 / D1, are not this table's)."""
+for when it passes ctx["switches"] (the others, C1 / D1, are not this table's). 1.5.0: delete-orphan-goldens."""
+GOLDEN_CATEGORIES = ("golden", "test")
+"""1.5.0: a path every verification rule of which says one of these, one of them golden, is in the golden category
+for delete-orphan-goldens (word_app's `test/**/goldens/**` is under its `test/**` rule too); any other category or an
+uncategorised rule over it keeps it out (CI, runner and comparison files stay allow-config-change's)."""
 BY_CATEGORY = "by-category"
 ENGINE_LEVEL, LEADER_LEVEL, HUMAN_LEVEL = 0, 2, 3
 
@@ -435,7 +452,28 @@ _SWITCH_NEEDS = {
     "category-config": lambda ctx, row: bool(ctx.get("categories"))
     and all(c in row.get("by_category", {}) for c in ctx["categories"]),
     "not-fenced": lambda ctx, row: ctx.get("fenced") is False,
+    "category-golden": lambda ctx, row: golden_only(ctx.get("categories")),
+    "orphan": lambda ctx, row: ctx.get("orphan") is True,
 }
+
+
+def golden_only(categories):
+    """1.5.0: True when the verification categories of a path (runner.verification_categories, rule order) hold golden
+    and nothing but golden / test (GOLDEN_CATEGORIES) — an uncategorised rule (None) or another category: False."""
+    cats = tuple(categories or ())
+    return "golden" in cats and all(c in GOLDEN_CATEGORIES for c in cats)
+
+
+def orphaned(facts, is_test):
+    """1.5.0 (features.delete-orphan-goldens, design v143/delete-dead-tests-design.md §3 A ①②): is the deleted golden
+    of gitops.orphan_facts `facts` an orphan of this Issue — ① no file at HEAD names it (`head_refs` empty), ② the base
+    had at least one file naming it and every one of them is a test file (`is_test(path)`) the branch deleted or
+    changed. No base reference at all is an old orphan, not this Issue's (False); None facts (git failed): False —
+    fail closed. ③ (each of those test changes passes on its own) is the frozen judge's (runner)."""
+    if not isinstance(facts, dict) or facts.get("head_refs"):
+        return False
+    refs = facts.get("base_refs") or ()
+    return bool(refs) and all(is_test(r["path"]) and r["change"] in ("deleted", "modified") for r in refs)
 
 
 def fenced(path, secrets=()):

@@ -102,7 +102,7 @@ from . import (acparse, artifacts, budget, canary, canaryrun, catalog as catalog
                features as featuresmod, fsafe, ghfacts,
                github, gitops, globs, history, humanevidence, incidents as incidentsmod, instructions,
                ladder as laddermod,
-               leader as leadermod, lifecycle,
+               leader as leadermod, lifecycle, maintenance as maintenancemod,
                mutation as mutationmod, outbound, paths as pathsmod, prbody as prbodymod, procedure as procmod,
                render, repoconfig, results as resultsmod, reviewreuse, roles, rules, runner as runnermod,
                session as sessionmod, statemachine, store, testchange as testchangemod)
@@ -3983,6 +3983,9 @@ def _run_kw(env, step, entry):
     if (allowance.CONFIG_CHANGE in _rule_switches(env)
             and entry.get("plugin") in allowance.switched_checks(allowance.CONFIG_CHANGE)):
         kw["disclose_config_changes"] = True      # 1.2.0 B2: a golden / CI / runner / comparison file is disclosed
+    if (allowance.ORPHAN_GOLDENS in _rule_switches(env)
+            and entry.get("plugin") in allowance.switched_checks(allowance.ORPHAN_GOLDENS)):
+        kw["disclose_orphan_goldens"] = True      # 1.5.0: a deleted golden nothing names any more is disclosed
     if _evidence_entry(entry):
         try:
             author = env.proc.step(env.units.runner.evidence_author(env.proc, step.id))
@@ -4355,25 +4358,14 @@ def _heavy_kw(env):
 
 
 def _user_tmp():
-    """macOS `getconf DARWIN_USER_TEMP_DIR` (realpath) — render paths.user_tmp, or None."""
-    try:
-        p = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True,
-                           timeout=30, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    v = p.stdout.strip()
-    return os.path.realpath(v) if p.returncode == 0 and v and os.path.isabs(v) else None
+    """macOS `getconf DARWIN_USER_TEMP_DIR` (realpath) — render paths.user_tmp, or None (runner.user_tmp)."""
+    return runnermod.user_tmp()
 
 
 def _with_user_tmp(env, p):
     """`paths.user_tmp` only when an allow_write exception names the token (unresolvable →
-    absent → render refuses the run / developer session, fail-closed)."""
-    exc = env.config.sandbox_exceptions()
-    if defaults.USER_TMP_TOKEN in (exc.get("allow_write") or []):
-        ut = _user_tmp()
-        if ut is not None:
-            p["user_tmp"] = ut
-    return p
+    absent → render refuses the run / developer session, fail-closed) — runner.with_user_tmp."""
+    return runnermod.with_user_tmp({"sandbox_exceptions": env.config.sandbox_exceptions()}, p, resolve=_user_tmp)
 
 
 def _run_paths(env, step, attempt):
@@ -4698,11 +4690,38 @@ def _pr_body(env, head, followups=None, log=False):
             extra["stage4"]["methods"] = _method_rows(env, head) or []                     # 1.2.0 R8b: 「방법」
         if log and _health_on(env) and _health_done_record(env) is not None:
             extra["stage4"]["health"] = _health_done_record(env)                           # 1.4.0 H1: 「코드 건강」
+        maint = _maintenance_pr(env)
+        if maint is not None:
+            extra["stage4"]["maintenance"] = maint                                         # 1.5.0 item 2
     if _disclosure_shown(env):
         extra["disclosure_summary"] = _disclosure_summary(env)                             # 1.2.0 D4
     fn = env.units.prbody.work_log if log else env.units.prbody.build
     return fn(env.proc, env.state, _latest_facts(env), _latest_results(env), env.config,
               _qa_checklist(env, head), _analysis(env, head), **extra)
+
+
+def _maintenance_pr(env):
+    """1.5.0 item 2: prbody's stage4["maintenance"] — the Issue one the collector made (maintenance.pr_facts of the
+    Issue read at the start: guild:maintenance and the engine's marker); else None. 1.5.0 M2b-D1: no switch — an Issue
+    `maintenance file --once` made while features.maintenance is off gets the same head and Supersedes lines (the switch
+    decides what is made and what the flow starts, not what an existing maintenance Issue is). 1.5.0 (user
+    decision 12-12): `dependabot_hint` = maintenance.DEPENDABOT_HINT_KO when this machine's last collector scan of the
+    repository (maintenance/last-scan.json) says `dependabot.hint` — absent otherwise (no scan, unreadable: the facts of
+    before)."""
+    got = maintenancemod.pr_facts(env.issue_data)
+    if got is not None and maintenancemod.scan_hint(_maintenance_last_scan(env)):
+        got["dependabot_hint"] = maintenancemod.DEPENDABOT_HINT_KO
+    return got
+
+
+def _maintenance_last_scan(env):
+    """1.5.0 (12-12): the collector's last-scan.json of this repository on this machine, or None (none, unreadable)."""
+    try:
+        home = env.paths.engine_home
+        path = os.path.join(pathsmod.maintenance_dir(home, env.repo), maintenancemod.LAST_SCAN_FILE)
+        return json.loads(fsafe.read_bytes(path, root=home, max_bytes=4 * 1024 * 1024).decode("utf-8"))
+    except (AttributeError, OSError, ValueError, fsafe.UnsafePath):
+        return None
 
 
 def _write_work_log(env, step_id, attempt, head, followups=None):
@@ -5163,7 +5182,8 @@ def _disclosure_report(env, step, attempt, facts):
     the path.
     1.2.0 B2: with allow-config-change in effect too, a CI / runner / comparison file whose lines loosen a check is
     `config-loosening` (Context.loosening); and the developer's result schema offers that kind (`exceptions` = the
-    switches in effect, results.result_schema)."""
+    switches in effect, results.result_schema). 1.5.0: with delete-orphan-goldens in effect, a deleted golden the
+    engine finds orphaned is `golden-orphaned` (Context.orphaned, _orphaned_goldens)."""
     head = facts.get("end_head") or gitops.head(env.ctx)
     base = gitops.merge_base(env.ctx, head)
     diff = gitops.git(env.ctx, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "--ignore-submodules=none",
@@ -5182,7 +5202,8 @@ def _disclosure_report(env, step, attempt, facts):
                              bugfix=bugfix, reproduced=reproduced, cost=_disclosure_cost(env),
                              attempt_paths=attempt_paths, extended=on,
                              loosening=on and allowance.CONFIG_CHANGE in _rule_switches(env),       # 1.2.0 B2
-                             test_files_exempt=bool(_irreversible_switches(env)))                    # 1.3.0 C2
+                             test_files_exempt=bool(_irreversible_switches(env)),                    # 1.3.0 C2
+                             orphaned=_orphaned_goldens(env, changes, head) if on else None)         # 1.5.0
     declared = resultsmod.exceptions(_read_result(env, step.id, attempt)) if on else ()
     cx = complexitymod.row(diff, lambda p: disclosure.is_test(p, ctx), env.repo,                    # 1.2.0 D5
                            hits=lambda names: codequery.word_hits(env.ctx.work_tree, head, names, env.environ)) \
@@ -5190,6 +5211,23 @@ def _disclosure_report(env, step, attempt, facts):
     cm = commentsmod.row(diff, lambda p: disclosure.is_test(p, ctx), env.repo) if on else None        # 1.3.0 C1
     return disclosure.report(changes, ctx, issue=env.issue, step=step.id, attempt=attempt, base=base, head=head,
                              declared=declared, complexity=cx, comments=cm)
+
+
+def _orphaned_goldens(env, changes, head):
+    """1.5.0 (features.delete-orphan-goldens in effect — else None): {path: {names, base_refs}} of the base goldens the
+    change deletes (categories golden / test only) that runner.golden_orphan finds orphaned at `head` — the disclosure
+    report's Context.orphaned, the facts the frozen check judges with. A git error leaves that path out."""
+    if allowance.ORPHAN_GOLDENS not in _rule_switches(env):
+        return None
+    rc = env.config
+    out = {}
+    for fc in changes:
+        if fc.change != "deleted" or not allowance.golden_only(runnermod.verification_categories(rc, fc.path)):
+            continue
+        facts = runnermod.golden_orphan(env.ctx, rc, head, fc.path)
+        if facts is not None:
+            out[fc.path] = {"names": facts["names"], "base_refs": facts["base_refs"]}
+    return out
 
 
 def _disclosure_owners(env, step, attempt_paths):

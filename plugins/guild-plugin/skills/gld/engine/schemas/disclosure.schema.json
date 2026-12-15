@@ -232,6 +232,7 @@
                       "not-code",
                       "loosening-off",
                       "not-loosening-file",
+                      "not-orphaned",
                       "path-unknown",
                       "fact-unknown"
                     ]
@@ -329,6 +330,7 @@
         "test-modified",
         "test-extended",
         "golden-change",
+        "golden-orphaned",
         "ci-change",
         "config-change",
         "config-loosening",

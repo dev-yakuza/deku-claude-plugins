@@ -83,6 +83,16 @@ class FlowPage(unittest.TestCase):
             self.assertEqual(norm(got["flow.html"]), f.read())
         self.assertIn('<h2>흐름 <a href="flow.html">(자세히)</a></h2>', got["index.html"])
 
+    def test_the_caps_the_engine_changed(self):
+        """1.5.0 item 1: 「자동」 beside the gauge of an adjusted cap and the table; taken back → the table only."""
+        html = flow_pages()["flow.html"]
+        self.assertIn('<span class="k">머지 대기 PR · 자동</span>', html)
+        self.assertIn('<span class="k">사람 답 대기</span>', html)
+        self.assertIn("<h3>엔진이 바꾼 상한</h3>", html)
+        flow = {"adjustments": [{"knob": "max_open_prs", "state": "reverted"}]}
+        self.assertEqual(D._auto(flow, "max_open_prs"), "")
+        self.assertEqual(set(D.ADJUST_WORDS), {"applied", "kept", "inconclusive", "reverted", "pinned", "suggested"})
+
     def test_no_flow_no_page(self):
         self.assertNotIn("flow.html", pages())
         self.assertNotIn("flow.html", pages()["index.html"])
@@ -91,6 +101,41 @@ class FlowPage(unittest.TestCase):
         html = flow_pages()["flow.html"]
         self.assertNotIn("<script", html.lower())
         self.assertNotRegex(html, r"(?i)\s(src|srcset|action)=")
+
+
+class MinorThree(unittest.TestCase):
+    """1.5.0: the evidence row's outcome, the person's run and the digest's human runs."""
+
+    def review(self, outcome, exit_code):
+        doc = golden_feed("review-4.json")
+        doc["data"]["evidence"][0].update(outcome=outcome, exit_code=exit_code)
+        return D.review(doc, 0)
+
+    def test_a_run_without_a_verdict_is_no_failure(self):
+        for outcome, exit_code, want in (
+                ("evidence-env-failed", 1, '<span class="st st-env">1 · evidence-env-failed</span>'),
+                ("evidence-not-collected", 1, '<span class="st st-env">1 · evidence-not-collected</span>'),
+                ("repro-not-red", 1, '<span class="st st-fail">1 · repro-not-red</span>'),
+                ("run-dirty-tree", 0, '<span class="st st-fail">0 · run-dirty-tree</span>'),
+                ("green", 0, '<span class="st st-pass">0</span>'), ("red", 2, '<span class="st st-fail">2</span>'),
+                ("timed-out", None, '<span class="st st-fail">None</span>'),
+                (None, 0, '<span class="st st-pass">0</span>'), (None, None, '<span class="st st-fail">None</span>')):
+            with self.subTest(outcome=outcome, exit_code=exit_code):
+                self.assertIn(f"<td>{want}</td>", self.review(outcome, exit_code))
+
+    def test_a_person_s_run_has_a_badge(self):
+        doc = golden_feed("issue-4.json")
+        badge = '<span class="st st-human">사람 실행</span>'
+        self.assertNotIn(badge, D.issue(doc, 0))
+        next(s for s in doc["data"]["steps"] if s["id"] == "test")["latest"]["run"]["source"] = "human"
+        self.assertEqual(D.issue(doc, 0).count(badge), 1)
+
+    def test_the_digest_has_the_human_runs(self):
+        snap = golden_feed("snapshot.json")
+        snap["data"]["engine"]["digest"][W.REPO]["issues"]["human_runs"] = 37
+        html = D.engine(snap, 0)
+        self.assertIn('<th class="num">사람 실행</th>', html)
+        self.assertIn('<td class="num">37</td>', html)
 
 
 class Safety(unittest.TestCase):

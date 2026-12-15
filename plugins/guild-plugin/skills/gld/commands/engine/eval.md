@@ -72,10 +72,20 @@ not run is run once after it, `setup` first) and (b) the run's own review judgme
 step, the last done-gate answer; no new session) — and **codebase-fit**, reported only: the complexity numbers of the
 run's change, its new files, the base test files it deleted, the comment facts, and with hidden tests the merged PR's
 numbers, the ratio of production lines added and the paths the run changed that the PR did not. The names and
-numbers are `data/evalset/score.json`.
+numbers are `data/evalset/score.json`. 1.5.0: a case without hidden tests gets `fit.outside_pr` instead — the changed
+paths outside the case's `must_change`, test paths and `docs/specs/` left out — and every ran case
+`done_gate_reruns`, how many times the done-gate answered `rerun` (an older result has neither: `evalset compare`
+works them out from the case and the kept case folder).
 
-`evalset score` adds a table of its own for them — Solved counts only F2P-verified cases; merge-ready (a) is absolute,
-(b) and fit are for a comparison with a control. A report of results without them is the 1.2.0 report byte for byte.
+`evalset score` (`--cases DIR`, `--control VERSION`, `--md OUT`, `--json OUT`) adds a table of its own for them — Solved counts only F2P-verified cases; merge-ready (a) is absolute,
+(b) and fit are for a comparison with a control. A report of results without them has no such table.
+
+1.5.0: `evalset score` gives one row per **engine version and run** — two arms of one engine version (a control and
+a variant) are two rows, `VERSION (RUN)` (a version with one run keeps its plain name); `--by version` mixes the runs
+of a version in one row as before. `--control` takes a run id or such a row name too. The case rows are
+`case #repeat (run)` with the minutes and the arm's variant (`--variant` name, else `patch <sha>` / `override <sha>`).
+The AC cell adds `채점 n/m · 미채점 k`: how many results the AC agreement judged, and how many it could not (no
+done-gate in the case, or AC numbers that differ) — those still pass as before; the count only shows it.
 
 ## Trying a switch — `evalset run --config-patch FILE` (1.3.0 V7)
 
@@ -103,6 +113,13 @@ The file, its texts and `features.repo-contracts` on go into the same one commit
 manifest's git blob, as the Issue's state records it}; the control key holds it (a run with other overrides is no
 control of one without); `--resume` with another file is refused.
 
+The file is one repository's, and a run's cases may be of several (1.5.0 M1-D2): `--override [O/N=]FILE` goes over the
+bases of its repository's cases only — `O/N=` names the repository, else it is the origin of the checkout the file is
+in, else (all cases of one repository) that one. Cases of several repositories need one each (`--override
+O/N=FILE --override O2/N2=FILE2`); a file whose repository cannot be told, an `O/N` its checkout's origin
+contradicts, one of no case and a repository with none are refused before anything runs. run.json `overrides` of
+several repositories: file null, sha256 of all, `repos` {O/N: {sha256, file}}; a result carries its repository's.
+
 ## Trying a persona — `evalset run --variant persona-lean` (1.4.1 lean ④)
 
 ```
@@ -116,6 +133,31 @@ persona does not hold the lines it replaces exactly once (it has them already, o
 refused for that case. The files go into the same one commit over each base as `--config-patch` (with either, one
 commit); run.json `variant`, every result `variant` {name, commit}; the control key holds the name;
 `--resume` with another variant is refused. The control is the same cases without `--variant`.
+
+## Knowledge in a case — `evalset run --seed-knowledge [--seed-knowledge-from DIR]` (1.5.0)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --config-patch PATCH_FILE --seed-knowledge-from FACTS_DIR --repeat 2 --max-total-usd 80 --yes
+```
+
+A case's engine home is new, so the knowledge switches (`knowledge`, `knowledge-triggers`, `knowledge-usage`) have no
+store there and do nothing. `--seed-knowledge` puts the base's ⑥ facts into each case's engine home before its
+engine runs — `knowledge ingest --checkout <the clone> --ref <the base>` with the engine tree under evaluation; a
+refused ingest is the case's infra failure (a knowledge arm without its store would measure nothing).
+`--seed-knowledge-from DIR` (implies it) writes the `*.md` of DIR — a repository's facts folder today, with the
+Applies lines a merged PR added — over the base's `.claude/guild/knowledge/facts/` in the same one commit over each
+base as `--config-patch` (both arms the same commit), so a case's old base still gets today's Applies lines. Turn the
+switches on with `--config-patch` (`{"features": {"knowledge": true, …}}`), in both arms when only the switches on
+top of knowledge are measured. run.json and every result carry `seed_knowledge` {from, sha256} (a result also the
+commit); the control key holds it; `--resume` with another seed is refused.
+
+A facts folder is one repository's (1.5.0 M1-D2 — one folder written over every case's base wrote one repository's
+facts over another's): `--seed-knowledge-from [O/N=]DIR` is for its repository's cases only, its repository told as
+`--override`'s (`O/N=`, else the origin of the checkout DIR is in, else the cases' one repository), one for each
+repository of the cases (`--seed-knowledge-from acme/app=DIR1 --seed-knowledge-from acme/web=DIR2`). Refused before
+anything runs, besides `--override`'s refusals: a base that has facts files none of whose names is a file of DIR
+(another repository's facts). A result carries its repository's `seed_knowledge`; run.json's of several
+repositories has from null, the sha256 of all and `repos` {O/N: {from, sha256}}.
 
 ## Control and variant — `evalset run --repeat 2`, `evalset compare` (1.3.0 V8)
 
@@ -137,10 +179,97 @@ CONTROL VARIANT` (run ids or run folders; `--cases DIR`, `--md OUT`, `--json OUT
   is lower by more than c; otherwise **inconclusive** — the normal answer for a small change (run a third repeat of
   each only when the expected gain is large).
 
+**An arm of several runs** (1.5.0): `evalset compare A-r1,A-r2,A-2117 V-r1,V-r2,V-2117` — each arm a comma-separated
+list of runs (a long case or a repeat run apart, e.g. to stay inside a two-hour background limit). The runs' results
+are pooled and each case's repeats numbered again in the order given; runs of one arm that differ in engine commit or
+version, config patch, overrides or variant are refused (one arm is one condition).
+
+**적합·결말** (1.5.0): below the verdict a second table, shown only — the verdict, f and c never read it. Per case,
+control → variant: the ending (done runs / runs, the stop steps of the others), minutes, production lines added
+(`fit.run.prod_added`), new files (`fit.new_files`), changed paths, paths outside the PR (`fit.outside` with hidden
+tests, else `fit.outside_pr`), the done-gate's reruns (a sum) and cost; beside the control's value its range between
+repeats, and ↑ / ↓ when the variant's mean is outside that range. `--json` has the same rows (`fit_rows`). The header
+names each run's `--variant` and `--config-patch` file.
+
 The rule's numbers are `data/evalset/deviation.json` (a person changes them). Solved counts only F2P-verified hidden
 tests. **Control cache**: a run from a committed engine tree records its engine commit and a control key (engine
 commit + config patch + case ids) in run.json; the dry run of a run with the same key names the finished runs that
 have it — compare against one of them instead of paying for the control again.
+
+## Long runs — cut cases and their cost (1.5.0)
+
+A case cut short — the runner stopped (`kill <pid>`: SIGTERM), killed, or the usage limit — keeps what its sessions
+spent: the runner sums every recorded session of the case's engine home (its facts, else its stream's last result —
+the engine's totals are written only when a session ends) into `cost_usd_partial` on the case's row in run.json and
+on its result, and the case's cost is the larger of that and the engine's totals. A runner that was killed outright
+gets the same sum when `--resume` starts (`killed_cost_usd`). The run's spend and so the `--max-total-usd` cap hold
+it; `evalset compare` marks such a cost `A*` / `V*`.
+
+`--resume` (1.5.0) goes on with a cut case **where it was** — an interrupted case, or one a killed runner left
+`running` — when its folders are still there: the case folder (the engine's state, the fake GitHub) and the run's
+temp folder (the clone and its bare origin; an interrupted case's is kept for this). The engine is started on it
+again (`dev` continues an Issue with state), the human answers go on from where they were, the result's minutes add
+up the segments and its cost holds every session; the row and the result say `resumed`, the run's resume entry
+`continued`, and `evalset compare` marks the ending `↻`. A case without its folders runs from the start as before
+(its folder set aside as `.attempt-k`; `restarted` with the reason). `--case-wall-min N` bounds one case's engine
+calls (minutes, default 480).
+
+## A runner that outlives the conversation — `--detach`, `evalset wait`, `evalset stop` (1.5.0)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --run-id RUN_ID --max-total-usd 80 --yes --detach
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset wait --run-id RUN_ID --until case --timeout-min 110
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset stop --run-id RUN_ID
+```
+
+A run of several hours does not fit a two-hour background command, and the conversation may not start one with a
+shell `&`. `evalset run … --detach` has the engine start the runner in a session of its own — the same detached
+supervisor `sprint run` and `flow run` use — and returns at once with the run id, the pid and the log
+(`<run dir>/runner.log`; the exit code in `runner.rc`). Every runner writes `<run dir>/runner.pid` (its pid and start
+time). A runner of the same run id that still lives is refused (exit 3). It holds the heavy-run lock per case as
+before. A dry run (`--detach` without `--yes` / `--max-total-usd`) starts nothing.
+
+- `evalset wait --run-id ID` reads run.json and the runner every minute — no session, no token: exit 0 when the run
+  ended (`--until done`, the default) or a case ended (`--until case`, one line per case), 3 after `--timeout-min`
+  (default 100), 4 when the runner is gone and the run has not ended (continue it with `--resume --detach`). The
+  conversation waits with it as a background command and wakes per case.
+- `evalset stop --run-id ID` sends SIGTERM to that one pid (never a process group or a name match): the runner stops
+  cleanly, the running case is cut and `--resume` goes on with it. Exit 3 when no runner lives.
+
+The dry run also gives each case's expected minutes (the original's × 1.2) and their sum, marks a case expected past
+half of `--case-wall-min` (⚠: it may be cut), and suggests `--detach` for a run past two hours.
+
+## The machine, not the engine — one run per cases folder, a full disk, a failed collect (1.5.0 M2)
+
+```
+python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --run-id RUN_ID --max-total-usd 80 --yes --min-free-gb 20
+```
+
+A case can fail for the machine it runs on rather than for the engine under evaluation. Such a case is infra-failed
+with `env` {kind} on its run.json row — never a scored ending — and `--resume` runs it again:
+
+- **One run per cases folder.** A run holds the cases folder's lease (`<folder>.gld-run`, a lock released when its
+  process ends however it ends) from before it writes anything to its end; a second `evalset run` of the same folder
+  (`--detach` too) — or `evalset hidden verify --write` — is refused before it starts, naming the run that holds it
+  (wait for it with `evalset wait`); the dry run says so (⚠). The per-case lock (mode 0 while an engine runs) never
+  takes over another live run's lock and never gives a folder back a mode its owner cannot list. A case that still
+  meets a locked folder is `cases-locked`; the run stops there and the rest are `not-started: cases-locked`.
+- **A full disk.** The run is refused, and before each case the rest are `not-started: disk-full`, when the run's disk
+  has less than `--min-free-gb` free (default 10; 0: no check). An engine that stopped on `No space left on device`
+  (its engine error is recorded as a needs_human stop) is `disk-full`, not that stop; the run stops there. When a case
+  ends, its engine caches (`<case>/gld/cache`, `<case>/hidden/gld/cache` — toolchain copies, a flutter SDK ≈4.7 GB)
+  are removed; its records, engine output and fake GitHub stay (`caches_removed` on the row). A cut case keeps them
+  to go on.
+- **A failed collect.** An exception while the result is read after the engine ended is `collect-failed`: the case's
+  temp folder (its clone) is kept and `--resume` collects the result again from its folders — no engine call
+  (`recollected` on the row). An ImportError there (the runner's python changed under it — no `brew upgrade` during a
+  run) is `runner-broken` and stops the run. An exception in the after-run checks or the hidden tests (a refused run
+  render) leaves that check out (`after_run_error` on the row) and never ends the run; neither does any one case's
+  exception.
+
+A run that stops for one of these exits 4 with the `--resume` line. `--resume` also reads the rows an earlier runner
+wrote this way: an infra-failed row whose PermissionError is in the cases folder, a `ran` row with no outcome, a `ran`
+row whose engine stopped on a full disk.
 
 ## The experiment ledger — `engine.py experiment` (1.3.0 V9)
 

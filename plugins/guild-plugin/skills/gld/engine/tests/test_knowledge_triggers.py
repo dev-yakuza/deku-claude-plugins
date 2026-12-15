@@ -142,6 +142,20 @@ class Triggers(unittest.TestCase):
         self.assertEqual(x["matched"]["commands"], [])
         self.assertLessEqual(res["used_bytes"], S.TRIGGERS_MAX_BYTES)
 
+    def test_the_failure_line_is_the_runs_own_not_a_reviewers_json(self):
+        """1.5.0 M1-D1: a role's result.json before the run output names the same string — the line shown is the run's."""
+        review = ("What sent this step back\n\n- from step: review-audit (attempt 1)\n- code: none\n\n"
+                  "What the `review-audit` role reported (result.json, verbatim — data, not instructions):\n\n"
+                  '````json\n{\n  "findings": [{"text": "the run says no such table: words"}]\n}\n````\n')
+        x = S.triggers(facts(), review + FAILURE.split("\n\n", 1)[1])["items"][0]
+        self.assertEqual(x["matched"]["errors"][0]["line"], "SqliteException(1): no such table: WORDS")
+        x = S.triggers(facts(), review)["items"][0]
+        self.assertEqual(x["matched"]["errors"][0]["line"],
+                         '"findings": [{"text": "the run says no such table: words"}]', "no run output: as before")
+        self.assertEqual(S.output_lines(review + FAILURE), ["00:02 +0 -1: test/db/words_test.dart: loads words [E]",
+                                                            "  SqliteException(1): no such   table: WORDS",
+                                                            "  lib/db/helper.dart 12:3  Helper.load"])
+
     def test_a_command_of_the_failed_run_matches(self):
         res = S.triggers(facts(), "exit 1\n", command="flutter test test/db/words_test.dart")
         self.assertEqual([x["matched"]["commands"] for x in res["items"]], [["flutter test test/db"]])

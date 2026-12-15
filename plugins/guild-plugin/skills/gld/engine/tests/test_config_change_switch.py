@@ -198,7 +198,8 @@ class DeveloperSession(_Developer):
         def kinds(sch):
             sch = json.loads(sch) if isinstance(sch, str) else sch
             return sch["properties"]["exceptions"]["items"]["properties"]["kind"]["enum"]
-        self.assertEqual(kinds(got["json_schema"]), list(disclosure.DECLARABLE))
+        self.assertEqual(kinds(got["json_schema"]),                     # 1.5.0: golden-orphaned only with its switch
+                         [k for k in disclosure.DECLARABLE if k != disclosure.GOLDEN_ORPHANED])
         self.assertEqual([k for k in kinds(got["json_schema"]) if k != disclosure.CONFIG_LOOSENING],
                          kinds(want["json_schema"]))
         on = "\n".join(want["instruction"]).replace(instructions.exceptions_section(), instructions.exceptions_section()

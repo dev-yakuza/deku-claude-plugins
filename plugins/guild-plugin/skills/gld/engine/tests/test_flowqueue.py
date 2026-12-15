@@ -55,6 +55,10 @@ class Skips(unittest.TestCase):
             K.RETRY_AFTER: [dict(issue=row(1), local={1: local(stop=needs_human("infra-stop", "quota", NOW + 60))}),
                             dict(issue=row(1, "guild:ready", "guild:children"), epics_on=True,
                                  local={1: local(epic_waiting_until=NOW + 600)})],
+            K.SHARE_FULL: [dict(issue=row(1, "guild:ready", "guild:maintenance"),      # 1.5.0 item 2
+                                maintenance={"on": True, "kinds": {7: "deps", 8: "deps"}, "recent": [7, 8]})],
+            K.MAINTENANCE_OFF: [dict(issue=maint(1, "deps")), dict(issue=maint(1, "security"), maintenance=None),
+                                dict(issue=maint(1, "deps"), maintenance={"on": False})],     # 1.5.0 M2b-D1
         }
         self.assertEqual(set(cases), set(K), "every reason has a case")
         for reason, rows in cases.items():
@@ -99,7 +103,9 @@ class Passing(unittest.TestCase):
     now' (passes on its own — the flow waits) or 'not for this flow' (a person's act or another run's — drained)."""
 
     TABLE = {"excluded-kind": False, "in-sprint": False, "taken": False, "needs-human": False, "attended-run": False,
-             "engine-busy": True, "dep-unmerged": False, "unsupported-epic": False, "retry-after": True}
+             "engine-busy": True, "dep-unmerged": False, "unsupported-epic": False, "retry-after": True,
+             "share-full": False,                                 # 1.5.0 item 2: only another new start frees it
+             "maintenance-off": False}                            # 1.5.0 M2b-D1: a person turns the switch on
 
     def test_every_reason_is_sorted(self):
         self.assertEqual(set(codes.FLOW_SKIP_PASSES), set(codes.FlowSkip.values()), "a new reason must be sorted")
@@ -152,6 +158,113 @@ class Order(unittest.TestCase):
     def test_depends_reads_the_body(self):
         self.assertEqual(Q.depends(row(4, body="- 선행: #2, #3. #9 는 아님\n")), [2, 3])
         self.assertEqual(Q.depends(row(4, body="Depends on: none")), [])
+
+
+def maint(n, kind, *labels):
+    """A maintenance Issue the collector made (1.5.0 item 2): its marker line, guild:maintenance, guild:ready."""
+    return row(n, "guild:ready", "guild:maintenance", *labels, body=f"<!-- guild:maintenance kind={kind} key=k -->\nx")
+
+
+class Maintenance(unittest.TestCase):
+    """1.5.0 item 2 (v150/2-maintenance-slot-design.md §2, MT-4): the SECURITY rank and the dependency share."""
+
+    def facts(self, issues, on=True, recent=(), kinds=None, **kw):
+        return dict({"issues": issues, "now": NOW, "triage_on": True,
+                     "maintenance": {"on": on, "kinds": kinds or {}, "recent": list(recent)}}, **kw)
+
+    def test_security_after_continue_and_answered_before_triage_p1(self):
+        facts = self.facts([row(9), row(8, "guild:next-sprint"), maint(20, "security", "type:bug"), row(5), row(4)],
+                           priorities={8: "P1"}, own=[5], answered=[4],
+                           local={5: local(), 4: local(stop=needs_human())})
+        self.assertEqual([(q["issue"], q["rank"]) for q in Q.build(facts)["queue"]],
+                         [(5, "continue"), (4, "answered"), (20, "security"), (8, "triage-p1"), (9, "ready")])
+        self.assertEqual(Q.RANK_ORDER[:4], ["continue", "answered", "security", "triage-p1"])
+
+    def test_the_share_two_of_the_last_ten_new_starts(self):
+        """Two dependency starts among the last ten → the third waits `share-full`; a security Issue is outside the
+        share; the eleventh start back no longer counts."""
+        kinds = {101: "deps", 102: "deps"}
+        issues = [row(3), maint(30, "deps", "type:feature"), maint(31, "security", "type:bug")]
+        got = Q.build(self.facts(issues, recent=[101, 1, 2, 102], kinds=kinds))
+        self.assertEqual([q["issue"] for q in got["queue"]], [31, 3])
+        self.assertEqual(got["skipped"], [{"issue": 30, "reason": "share-full", "until": None}])
+        got = Q.build(self.facts(issues, recent=[101, 1, 102], kinds={101: "deps"}))
+        self.assertEqual([q["issue"] for q in got["queue"]], [31, 3, 30], "one of two used: it may start")
+        got = Q.build(self.facts(issues, recent=[101, 102] + list(range(1, 10)), kinds=kinds))
+        self.assertEqual([q["issue"] for q in got["queue"]], [31, 3, 30], "101 is the eleventh start back")
+        got = Q.build(self.facts(issues, recent=[101, 102], kinds=kinds, maintenance=None))
+        self.assertEqual(got, Q.build({"issues": issues, "now": NOW, "triage_on": True}))
+
+    def test_nothing_is_reserved_and_off_changes_nothing(self):
+        """Off: no rank, no share — and without a maintenance Issue the collector made, the queue is as before (a
+        person's guild:maintenance Issue without the marker is an ordinary Ready one)."""
+        issues = [row(4), row(2), row(30, "guild:ready", "guild:maintenance")]
+        self.assertEqual([q["issue"] for q in Q.build(self.facts([row(4), row(2)]))["queue"]], [2, 4])
+        off = Q.build(self.facts(issues, on=False, recent=[30, 30], kinds={30: "deps"}))
+        self.assertEqual(off, Q.build({"issues": issues, "now": NOW, "triage_on": True}))
+        self.assertEqual([q["rank"] for q in off["queue"]], ["ready"] * 3)
+        self.assertEqual(off["skipped"], [])
+
+    def test_off_the_flow_does_not_start_what_file_once_made(self):
+        """1.5.0 M2b-D1 (word_app #2319: `file --once` made the bundle with guild:ready while the switch is off and
+        word_app's flow is on): the switch decides what the flow starts — a new start of an Issue with the label and
+        the engine's marker is skipped `maintenance-off` (a person's `/gld dev` runs it); one that goes on (engine
+        state here, an answer) is not held; on, the same Issue starts within the share."""
+        issues = [row(4), maint(30, "deps", "type:feature"), maint(31, "security", "type:bug"), maint(32, "human")]
+        for off in (None, {"on": False}):
+            with self.subTest(off=off):
+                got = Q.build({"issues": issues, "now": NOW, "maintenance": off})
+                self.assertEqual([q["issue"] for q in got["queue"]], [4])
+                self.assertEqual(got["skipped"], [{"issue": n, "reason": "maintenance-off", "until": None}
+                                                  for n in (30, 31, 32)])
+                self.assertEqual(Q.passing(got), [], "a person's act: drained, never waited for")
+        got = Q.build({"issues": issues, "now": NOW, "own": [30], "answered": [31],
+                       "local": {30: local(), 31: local(stop=needs_human()), 32: local()}})
+        self.assertEqual([(q["issue"], q["action"]) for q in got["queue"]],
+                         [(30, "continue"), (31, "answer"), (4, "dev"), (32, "continue")])
+        got = Q.build(self.facts(issues))
+        self.assertEqual([q["issue"] for q in got["queue"]], [31, 4, 30, 32])
+        self.assertEqual(got["skipped"], [])
+
+    def test_a_maintenance_issue_with_an_open_pr_is_taken(self):
+        """M2 observation (#2319 keeps guild:ready after its PR #2320): the engine never takes guild:ready off — the
+        queue does not start it again: an open pull request that closes it, its run here finished with a PR, or gld/N
+        on the remote without records here are `taken`, the switch on or off."""
+        for facts in ({"closing": {30: [2320]}}, {"local": {30: local(finished=True)}}, {"branches": [30]}):
+            for m in (None, {"on": True, "kinds": {}, "recent": []}):
+                with self.subTest(facts=facts, m=m):
+                    got = Q.build(dict(facts, issues=[maint(30, "deps", "type:feature")], now=NOW, maintenance=m))
+                    self.assertEqual((got["queue"], got["skipped"]),
+                                     ([], [{"issue": 30, "reason": "taken", "until": None}]))
+
+    def test_a_started_one_goes_on_and_a_persons_label_counts(self):
+        """A dependency Issue with engine state here (continue) is no new start — the share does not hold it; a
+        guild:maintenance Issue a person made (no marker) counts as `deps`; the person's list (kind human) a person
+        made ready is in the share too."""
+        kinds = {101: "deps", 102: "human"}
+        got = Q.build(self.facts([maint(30, "deps")], recent=[101, 102], kinds=kinds, local={30: local()}))
+        self.assertEqual([(q["issue"], q["action"]) for q in got["queue"]], [(30, "continue")])
+        got = Q.build(self.facts([row(40, "guild:ready", "guild:maintenance"), maint(41, "human")],
+                                 recent=[101, 102], kinds=kinds))
+        self.assertEqual([x["reason"] for x in got["skipped"]], ["share-full", "share-full"])
+
+    def test_the_share_and_its_cap(self):
+        """1.5.0 rt7: share() is what maintain() holds the queue to — used / max / starts; share_max (flow.json's
+        limits.maintenance_share) moves it, 0 holds every dependency start back; off: None."""
+        kinds = {101: "deps", 102: "deps"}
+        issues = [row(3), maint(30, "deps", "type:feature")]
+        facts = self.facts(issues, recent=[101, 1, 102], kinds=kinds)
+        self.assertEqual(Q.share(facts), {"used": 2, "max": 2, "starts": 3})
+        facts["maintenance"]["share_max"] = 3
+        self.assertEqual(Q.share(facts)["max"], 3)
+        self.assertEqual([q["issue"] for q in Q.build(facts)["queue"]], [3, 30], "three allowed: it may start")
+        facts["maintenance"].update(share_max=0, recent=[])
+        self.assertEqual(Q.build(facts)["skipped"], [{"issue": 30, "reason": "share-full", "until": None}])
+        for bad in (True, -1, "2", None):
+            facts["maintenance"]["share_max"] = bad
+            self.assertEqual(Q.share(facts)["max"], 2, bad)
+        self.assertIsNone(Q.share(self.facts(issues, on=False)))
+        self.assertIsNone(Q.share({"issues": issues}))
 
 
 class FakeGh:
@@ -225,6 +338,35 @@ class Gather(unittest.TestCase):
         rep = flow.queue_report(FakeGh(routes), self.home, "acme/app", now=NOW)
         self.assertIn({"issue": 12, "reason": "dep-unmerged", "until": None}, rep["skipped"])
         self.assertTrue(any("dependency #11: not read" in w for w in rep["warnings"]))
+
+    def test_the_maintenance_facts(self):
+        """1.5.0 item 2: with features.maintenance (and flow) on the default branch, the facts carry the collector's
+        issues.json and the last new starts of flow.json — the security Issue gets its rank; off: None."""
+        import base64
+        from unittest import mock
+        from gxengine import maintenance, paths as pathsmod
+        cfg = {"format": 1, "features": {"flow": True, "maintenance": True}}
+        content = {"type": "file", "encoding": "base64", "content": base64.b64encode(json.dumps(cfg).encode()).decode()}
+        sec = gh_issue(20, "guild:ready", "guild:maintenance", "type:bug",
+                       body="<!-- guild:maintenance kind=security key=npm:a -->\nx")
+        routes = self.routes(**{"contents/.claude/guild/config.json": content})
+        routes["issues?labels=guild%3Aready&state=open&per_page=100"].append(sec)
+        folder = pathsmod.maintenance_dir(self.home, "acme/app")
+        os.makedirs(folder)
+        with open(os.path.join(folder, maintenance.LEDGER_FILE), "w") as f:
+            json.dump({"format": 1, "issues": {"7": "deps", "8": "security", "x": "deps"}}, f)
+        items = [{"issue": n, "action": a, "started": st} for n, a, st in
+                 ((5, "dev", "t"), (7, "dev", "t"), (7, "continue", "t"), (9, "dev", None))]
+        with mock.patch.object(flow, "load", return_value={"items": items}):
+            facts, _extra = flow.gather(FakeGh(routes), self.home, "acme/app", now=NOW)
+        self.assertEqual(facts["maintenance"], {"on": True, "kinds": {7: "deps", 8: "security"}, "recent": [5, 7]})
+        with mock.patch.object(flow, "load", return_value={"items": items, "limits": {"maintenance_share": 3}}):
+            facts, _extra = flow.gather(FakeGh(routes), self.home, "acme/app", now=NOW)
+        self.assertEqual(facts["maintenance"]["share_max"], 3, "rt7: the cap flow.json's limits carry")
+        rep = flow.queue_report(FakeGh(routes), self.home, "acme/app", now=NOW)
+        self.assertEqual([(q["issue"], q["rank"]) for q in rep["queue"]], [(20, "security"), (12, "ready"), (14, "ready")])
+        facts, _extra = flow.gather(FakeGh(self.routes()), self.home, "acme/app", now=NOW)
+        self.assertIsNone(facts["maintenance"], "no settings: off")
 
     def test_read_limit(self):
         gh = FakeGh(self.routes())

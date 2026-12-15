@@ -237,7 +237,7 @@ class FlowPaths:
     Attributes: repo, owner, name, tracker (the flow tracking Issue, guild:flow), engine_home, records, dir (flow/),
     state (flow.json), log, supervisor_log, supervisor_rc, lock (flow/lock), repo_lock (the repository's sprint.lock —
     the same lock as a sprint's: one supervisor per repository, H4), stop_asked, inbox (answers, §4.2), segments
-    (checkpoints, §3). The same attribute names as SprintPaths, so lifecycle's supervisor lock and the store helpers
+    (checkpoints, §3), tune (tune.jsonl, 1.5.0: the caps a checkpoint changed). The same attribute names as SprintPaths, so lifecycle's supervisor lock and the store helpers
     take it. `flow` is not a number, so it never clashes with an Issue folder. `tracker` None: the folder only (status,
     stop, answer, the feed read flow.json, which names it)."""
 
@@ -257,6 +257,7 @@ class FlowPaths:
         self.stop_asked = os.path.join(self.dir, "stop-asked")
         self.inbox = os.path.join(self.dir, "inbox")
         self.segments = os.path.join(self.dir, "segments")
+        self.tune = os.path.join(self.dir, "tune.jsonl")
 
     def answer_file(self, issue):
         """flow/inbox/<N>.json — a human's answer to the flow's stopped item N (§4.2)."""
@@ -394,6 +395,13 @@ def base_green_record(engine_home, repo, sha, config_sha256):
         raise ValueError(f"bad config sha256: {config_sha256!r}")
     return os.path.join(p.records, p.owner, p.name, "base-green",
                         f"{_sha(sha)}-{config_sha256[:BASE_GREEN_CONFIG_LEN]}.json")
+
+
+def maintenance_dir(engine_home, repo):
+    """records/<owner>/<repo>/maintenance/ — 1.5.0 item 2: `maintenance scan`'s last-scan.json and the Issues
+    `maintenance file` made (issues.json, the flow's share reads it)."""
+    p = EnginePaths(engine_home, repo, 1)
+    return os.path.join(p.records, p.owner, p.name, "maintenance")
 
 
 def init_dir(engine_home, repo):

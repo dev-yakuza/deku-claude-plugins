@@ -228,6 +228,34 @@ class Records(unittest.TestCase):
         with self.assertRaises(replay.ReplayError):
             replay.Runner({"HOME": self._tmp.name}, variant=V.NONE, override=path)
 
+    def test_an_override_file_is_for_its_repositorys_sessions(self):
+        """1.5.0 M1-D2: a replay sample of several repositories (`--repo` each) and one repository's contracts file —
+        `--override [O/N=]FILE`, one per repository, each session its repository's; the run.json record of several."""
+        from gxengine import overrides as O
+        paths = {}
+        for repo in ("acme/app", "acme/web"):
+            root = os.path.join(os.path.realpath(self._tmp.name), repo.replace("/", "-"), "contracts")
+            os.makedirs(root)
+            paths[repo] = os.path.join(root, "overrides.json")
+            with open(paths[repo], "w", encoding="utf-8") as fh:
+                json.dump({"format": 1, "entries": [{
+                    "id": f"ov-{repo[-3:]}", "target": "step:design.reads", "op": "add", "value": ["docs/a.md"],
+                    "against": {"plugin": "1.4.0", "sha256": O.plugin_sha("step:design.reads")}, "why": "w",
+                    "by": "human"}]}, fh)
+        repos = sorted(paths)
+        with self.assertRaisesRegex(replay.ReplayError, "which repository's"):
+            replay.per_repo("--override", [paths["acme/app"]], repos, replay.read_override_file)
+        with self.assertRaisesRegex(replay.ReplayError, "none for acme/web"):
+            replay.per_repo("--override", [f"acme/app={paths['acme/app']}"], repos, replay.read_override_file)
+        got = replay.per_repo("--override", [f"{r}={p}" for r, p in paths.items()], repos, replay.read_override_file)
+        runner = replay.Runner({"HOME": self._tmp.name}, variant=V.OVERRIDE, override=got)
+        self.assertEqual(runner.override_for({"repo": "acme/web"})["path"], paths["acme/web"])
+        rec = runner.override_record()
+        self.assertEqual((rec["file"], sorted(rec["repos"]), rec["applied"]), (None, repos, ["ov-app", "ov-web"]))
+        one = replay.Runner({"HOME": self._tmp.name}, variant=V.OVERRIDE, override=paths["acme/app"])
+        self.assertEqual(one.override_record()["file"], paths["acme/app"], "one file: every session's, as before")
+        self.assertEqual(one.override_for({"repo": "acme/web"})["path"], paths["acme/app"])
+
     def test_the_registry(self):
         self.assertIs(V.get("rebuilt"), V.rebuilt)
         self.assertEqual(V.rebuilt({"a": 1}, "/x/in"), ({"a": 1}, "/x/in"))
@@ -246,6 +274,8 @@ class Records(unittest.TestCase):
                 V.KNOWLEDGE,                       # 1.3.0 K1-10: the frame's knowledge sentence
                 V.HEALTH}                          # 1.4.0 H1-12: the plan / done gate's health section
         text |= {V.OVERRIDE}                     # 1.4.0 P10: the repository's section, reads and checks
+        text |= {V.REVIEW_LEAN, V.KNOWLEDGE_TRIGGERS, V.KNOWLEDGE_USAGE}   # 1.5.0 sw1: the audit paragraph, the
+                                                                         # knowledge sentence (with knowledge's)
         self.assertEqual(set(V.REBUILT), text | {V.REBUILT_CONTROL})
         self.assertEqual(set(V.NAMED) - set(V.REBUILT), {V.NONE, V.SLIM_REVIEW_DIFF},
                          "a new named variant says whether it edits the text")

@@ -68,7 +68,7 @@
         "cost_usd": {"type": "number", "minimum": 0},
         "cost_role_usd": {"type": "number", "minimum": 0, "description": "EV1: the role sessions' part of cost_usd (absent in an older record)."},
         "cost_leader_usd": {"type": "number", "minimum": 0, "description": "EV1: the leader sessions' part of cost_usd — plan-gate / done-gate check sessions and leader/<k> calls."},
-        "leader_calls": {"type": "integer", "minimum": 0},
+        "leader_calls": {"type": "integer", "minimum": 0, "description": "The counted leader calls (codes.LEADER_CALL_COUNTED situations) — the leader-calls cap's counter (D14). A plan-gate / done-gate check is never counted: every call, counted or not, is a row of state.leader_calls (1.5.0 M2b)."},
         "warnings": {"type": "integer", "minimum": 0, "description": "Measurement-fact warnings so far (§9.3); always shown in the run result."}
       }
     },

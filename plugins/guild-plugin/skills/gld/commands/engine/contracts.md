@@ -52,6 +52,12 @@ and that had none, is not applicable. run.json `overrides` names the file, its s
 session row has `overrides` {recorded: the manifest blob it had, file_sha256}. A cap (`limit:`) or a method is no
 session's text: the file's entries of those change nothing in a replay.
 
+The file is one repository's (1.5.0 M1-D2): with a sample of several repositories (`--repo` each, or a plan of them)
+give `--override O/N=FILE` once per repository — each session gets its repository's file. A bare `FILE` is the
+repository of the checkout it is in (its origin), else the sample's one repository; a file whose repository cannot be
+told, one its origin contradicts, one of no sampled repository and a sampled repository with none are refused before
+anything runs. run.json `overrides` of several: file null, the sha256 of all, the entries any applies, `repos`.
+
 ## Verdicts (`contracts check` and the engine's start: the same function)
 
 | Verdict | When | The engine |

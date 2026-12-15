@@ -1,7 +1,7 @@
 {
   "schema": "gld-feed",
   "version": 1,
-  "minor": 2,
+  "minor": 3,
   "kind": "snapshot",
   "generated_at": "2026-12-08T00:00:00Z",
   "engine": {
@@ -75,7 +75,23 @@
             "until": null
           }
         ],
-        "queue_at": "2026-12-09T03:10:00Z"
+        "queue_at": "2026-12-09T03:10:00Z",
+        "adjustments": [
+          {
+            "id": "t:1:max_open_prs",
+            "knob": "max_open_prs",
+            "from": 2,
+            "to": 3,
+            "state": "applied",
+            "at": "2026-12-08T20:00:00Z"
+          }
+        ],
+        "maintenance": {
+          "share_used": 1,
+          "share_max": 2,
+          "security_open": 0,
+          "deps_issue": 140
+        }
       }
     ],
     "engine": {

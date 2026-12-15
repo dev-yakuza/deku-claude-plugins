@@ -1,7 +1,7 @@
 {
   "schema": "gld-feed",
   "version": 1,
-  "minor": 2,
+  "minor": 3,
   "kind": "issue",
   "generated_at": "2026-12-08T00:00:00Z",
   "engine": {
@@ -49,6 +49,7 @@
     "features": null,
     "features_unknown": [],
     "llm_story": null,
+    "human_runs": null,
     "head": null,
     "llm": null,
     "overrides": null

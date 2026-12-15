@@ -26,6 +26,21 @@ allow, through the proposal-issue device), else `health candidates --github` (re
 merge queue at that checkpoint (open engine pull requests >= --max-open-prs) passes `--backpressure`: nothing is made.
 Off: nothing is called, the segment, the log and the comment are as before. The flow never waits for it.
 
+1.5.0 item 2 (features.maintenance, requires flow — v150/2-maintenance-slot-design.md §2, §5): at the run's first
+boundary and at every checkpoint, `engine.py maintenance file --checkout` as a child process (the flow imports no
+collector) — the security Issues, the rolling dependency bundle, the person's list; its numbers are a `maintenance`
+log line and the checkpoint's maintenance line. The queue's facts carry the switch, the collector's issues.json and
+the last new starts (flow.json), so flowqueue ranks a security Issue SECURITY and holds a dependency one `share-full`
+past its share. Off: nothing is called, nothing changes. rt7 / mt7: the share's cap is limits.maintenance_share (a cap
+of a run with the switch on, default FLOW_MAINT_SHARE_MAX; features.retro-tune may move it), the segment file's
+`maintenance.share` says how much of it was used and which Issues it held back, flow.json's `maintenance` keeps the
+last share and collector numbers (the feed's FlowSummary.maintenance).
+
+1.5.0 item 1 (v150/1-retro-tune-design.md; features.retro-tune, requires flow, off by default): a checkpoint moves at
+most one cap (data/tune/knobs.json) by one step and judges it at the next one (tune.checkpoint); the change is a line of
+flow/tune.jsonl and flow.json's limits — local records, nothing of the repository or GitHub but a line of the checkpoint
+comment. Every boundary reads the ledger (tune_sync), so a person's `flow tune revert` counts while the flow runs.
+
 F1-3: the queue's facts and `engine.py flow queue --repo R [--json]` (read only, no switch — §7.1). GitHub reads per
 item boundary are bounded (defaults.FLOW_GH_READS): over it, what was not read counts against starting (a dependency
 not read is not merged, a skip is never turned into a start).
@@ -48,7 +63,8 @@ import traceback
 import subprocess
 
 from . import (basecheck, codes, defaults, features as featuresmod, flowqueue, fsafe, github, gitops, incidents,
-               lifecycle, memberrun, paths as pathsmod, repoconfig, schema, sprintdag, sprintfacts, sprinttracker, store)
+               lifecycle, maintenance, memberrun, paths as pathsmod, repoconfig, schema, sprintdag, sprintfacts,
+               sprinttracker, store, tune)
 
 EXIT_OK, EXIT_LOCKED, EXIT_REFUSED = 0, 3, 4
 ENGINE_HEAD = re.compile(r"\Agld/(?:evolve-)?[1-9][0-9]*\Z")
@@ -281,10 +297,45 @@ def gather(gh, home, repo, *, own=(), answered=(), now, limit=defaults.FLOW_GH_R
              "sprint_members": members, "closing": closing_of(prs, repo), "branches": branches, "local": local,
              "busy": busy(home, repo), "priorities": priorities(home, repo) if triage_on else {}, "own": sorted(own),
              "answered": sorted(answered), "deps": {n: d for n, d in deps.items() if d},
-             "dep_merged": sorted(merged), "now": now}
+             "dep_merged": sorted(merged), "now": now, "maintenance": maintenance_facts(config, home, repo)}
     return facts, {"open_prs": engine_prs(prs), "features": {"triage_on": triage_on, "epics_on": epics_on,
                                                               "read": read_ok},
                    "warnings": warnings, "reads": r.count}
+
+
+MAINT_SWITCH = "maintenance"
+
+
+def maintenance_facts(config, home, repo):
+    """1.5.0 item 2: flowqueue's `maintenance` fact — None when features.maintenance is off for these settings; else
+    {on, kinds (the collector's issues.json), recent (the last FLOW_MAINT_SHARE_LAST new starts of this repository's
+    flow.json, oldest first), share_max (rt7: flow.json's limits.maintenance_share, when it has one)}. An unreadable
+    file counts as empty (the share then holds nothing back)."""
+    if not featuresmod.enabled(config, MAINT_SWITCH):
+        return None
+    fp = pathsmod.FlowPaths(home, repo)
+    try:
+        raw = fsafe.read_bytes(os.path.join(pathsmod.maintenance_dir(home, repo), maintenance.LEDGER_FILE),
+                               root=store._root(fp), max_bytes=1024 * 1024)
+        kinds = maintenance.parse_ledger(json.loads(raw.decode("utf-8")))
+    except (OSError, ValueError, fsafe.UnsafePath):
+        kinds = {}
+    try:
+        flow = load(fp)
+    except (UNREADABLE + (OSError, ValueError)):
+        flow = None
+    out = {"on": True, "kinds": kinds, "recent": new_starts((flow or {}).get("items"))}
+    cap = ((flow or {}).get("limits") or {}).get("maintenance_share")
+    if isinstance(cap, int) and not isinstance(cap, bool):
+        out["share_max"] = cap
+    return out
+
+
+def new_starts(items):
+    """The last FLOW_MAINT_SHARE_LAST new starts (action dev, started) of flow.json's items, oldest first — the share's
+    window (an item going on or answered is no new start)."""
+    new = [r["issue"] for r in items or () if r.get("action") == "dev" and r.get("started")]
+    return new[-defaults.FLOW_MAINT_SHARE_LAST:]
 
 
 def queue_report(gh, home, repo, *, own=(), answered=(), now):
@@ -322,6 +373,9 @@ def queue_cli(gh, home, repo, out, as_json, now):
         return EXIT_REFUSED
     out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n" if as_json else queue_text(rep))
     return EXIT_OK
+
+
+TUNE_ACTIONS = ("list", "revert", "freeze", "unfreeze", "reset")
 
 
 def add_parsers(sub, repo_type, issue_type, parser_class):
@@ -373,6 +427,16 @@ def add_parsers(sub, repo_type, issue_type, parser_class):
     x.add_argument("--step", help="as resume --step")
     x.add_argument("--note", help="a short note (leader-decision.md) — as resume --note-file's text")
     x.add_argument("--close-reason", choices=codes.CloseReason.values(), help="close-as-decided only")
+    x = fl.add_parser("tune", allow_abbrev=False, help="1.5.0: the caps the checkpoints changed by themselves "
+                                                       "(features.retro-tune) — list, take back, freeze; --dry-run: what "
+                                                       "they would have changed")
+    x.add_argument("what", nargs="?", choices=TUNE_ACTIONS, default="list")
+    x.add_argument("--repo", required=True, type=repo_type, help="owner/name")
+    x.add_argument("--id", help="revert: the adjustment t:<segment>:<knob> (default: the last one in force)")
+    x.add_argument("--knob", choices=tune.knob_names(), help="freeze / unfreeze: the cap")
+    x.add_argument("--dry-run", action="store_true", help="list: replay the closed segments with the rules (writes "
+                                                          "nothing, no switch)")
+    x.add_argument("--json", action="store_true")
     return fl
 
 
@@ -401,6 +465,8 @@ def _usd(v):
 # --- F1-4: the supervisor (§2, §4, §5) — features.flow --------------------------------------------------------------
 SWITCH = "flow"
 EVOLVE_SWITCH = "flow-evolve"
+TUNE_SWITCH = "retro-tune"
+TUNE_ERRORS = (ValueError, KeyError, TypeError, OSError, schema.ValidationError, fsafe.UnsafePath)
 O, B, ST, HL, FN, EV = (codes.MemberOutcome, codes.MemberBlock, codes.FlowState, codes.FlowHalt, codes.FlowFinish,
                         codes.FlowEvent)
 WAIT_STATES = {"window": ST.WAITING_FOR_WINDOW, "quota": ST.WAITING_FOR_QUOTA, "base": ST.WAITING_FOR_BASE,
@@ -411,7 +477,7 @@ WAIT_AS = {"skip": "idle"}
 pass on their own, flowqueue.passing) is the state idle and waits.idle, but its own FLOW_WAIT_MAX_S, and the drained
 clock (`idle`) starts again after it."""
 UNIT_NAMES = ("spawn_member", "base_check", "tracker", "git", "self_check", "facts", "evolve_open", "health", "now",
-              "sleep")
+              "sleep", "maintenance")
 MARKER_ITEM_KEYS = ("issue", "outcome", "block", "stop_reason", "pr", "draft")
 
 
@@ -436,7 +502,8 @@ class FlowUnits:
     engine_prs / checkpoint (FlowTracker); facts(gh, home, repo, *, own, answered, now) → (facts, extra) (gather);
     evolve_open(repo, checkout, environ, plugin_root) → the unprocessed evolve signals or None (F1-6, evolve_open);
     health(repo, checkout, environ, plugin_root, *, propose, backpressure) → the checkpoint's health facts (1.4.0
-    merge 2, health_checkpoint)."""
+    merge 2, health_checkpoint); maintenance(repo, checkout, environ, plugin_root) → the collector's numbers (1.5.0
+    item 2, maintenance_file)."""
 
     def __init__(self, **units):
         if set(units) != set(UNIT_NAMES):
@@ -489,6 +556,14 @@ class FlowTracker:
         text = github._outgoing(gh, body, head=defaults.FLOW_CHECKPOINT_MARKER + "\n")
         return github._post_comment(gh, tracker, text, known=())
 
+    @staticmethod
+    def segment_facts(gh, fp, k):
+        """1.5.0 item 1: the review and answer waits of segment k's items (tune.wait_facts over `flow facts`' items) —
+        read only, at most FLOW_GH_READS reads; `unread` = the items whose pull requests GitHub did not give: their
+        review wait is missing, not short."""
+        got = facts_object(gh, fp, segment=k, reads=defaults.FLOW_GH_READS)
+        return dict(tune.wait_facts(got["items"]), unread=len(got["github"]["errors"] + got["github"]["skipped"]))
+
 
 def marker_object(flow, heartbeat):
     """The flow run marker's JSON object — codes and numbers only (R11)."""
@@ -518,6 +593,8 @@ def checkpoint_text(seg, evolve_by_flow=False):
              "- evolve: " + (due if seg["evolve_due"] else "not due")
              + (f" — {seg['evolve_signals']} open signals" if seg["evolve_signals"] is not None else ""),
              *(_health_line(seg["health"]) if "health" in seg else ()),
+             *(_maintenance_line(seg["maintenance"]) if "maintenance" in seg else ()),
+             *(["- tune: " + (" · ".join(map(tune.line_text, seg["tune"])) or "no change")] if "tune" in seg else ()),
              "- engine incidents: " + (", ".join(f"`{x}`" for x in seg["incidents"][:10]) or "none")
              + (f" (+{len(seg['incidents']) - 10})" if len(seg["incidents"]) > 10 else ""),
              "- old records: `engine.py records stale` lists them (nothing removed)"]
@@ -596,6 +673,36 @@ def health_checkpoint(repo, checkout, environ, plugin_root, *, propose, backpres
     return out
 
 
+def maintenance_file(repo, checkout, environ, plugin_root):
+    """1.5.0 item 2 (features.maintenance): `engine.py maintenance file --checkout --json` as a child process (as
+    health_checkpoint — the flow imports no collector) → maintenance.summary of its report, or {error: refused |
+    no-answer} (the flow never waits for it nor stops on it)."""
+    argv = lifecycle.engine_argv(plugin_root, ["maintenance", "file", "--repo", repo, "--checkout", checkout, "--json"])
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=defaults.FLOW_MAINT_TIMEOUT_S,
+                           env=dict(environ), cwd=checkout, stdin=subprocess.DEVNULL)
+        got = json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {"error": "no-answer"}
+    if not isinstance(got, dict):
+        return {"error": "refused" if p.stdout.startswith("refused:") else "no-answer"}
+    return maintenance.summary(got)
+
+
+def _maintenance_line(m):
+    """1.5.0 item 2: the checkpoint comment's maintenance line (features.maintenance) — codes and numbers."""
+    sh = m.get("share")
+    share = "" if not sh else (f" · deps share {sh['used']}/{sh['max']} of the last {sh['starts']} new starts"
+                               + (f", held back {', '.join(f'#{n}' for n in sh['skipped'])}" if sh["skipped"] else ""))
+    if m.get("error"):
+        return [f"- maintenance: `{m['error']}`" + share]
+    nums = ", ".join(f"#{n}" for n in m.get("made") or ())
+    return [f"- maintenance: security open {m.get('security_open')}"
+            + (f" · deps #{m['deps_issue']}" if m.get("deps_issue") else "")
+            + (f" · person's list #{m['human_issue']}" if m.get("human_issue") else "")
+            + (f" · made {nums}" if nums else "") + share]
+
+
 def evolve_argv(cap_usd=defaults.FLOW_EVOLVE_MAX_USD):
     """F1-11 (§3 C4b): the headless evolve session — the human's `/gld evolve` as `claude -p`, its JSON result for
     the cost, the permission mode pinned to `default` (whatever the user's settings say, nothing is bypassed: in a
@@ -631,7 +738,7 @@ def default_units(self_check):
     return FlowUnits(spawn_member=memberrun.spawn_member, base_check=basecheck.check, tracker=FlowTracker,
                      git=gitops, self_check=self_check, facts=gather, evolve_open=evolve_open,
                      health=health_checkpoint, now=time.time,
-                     sleep=time.sleep)
+                     sleep=time.sleep, maintenance=maintenance_file)
 
 
 # -- the ledger --
@@ -792,6 +899,11 @@ class _Run(memberrun.Supervisor):
         self.seg_waits = None            # F1-6: the waits when this run's segment began
         self.seg_max_prs = 0             # F1-6: the most open engine PRs counted in this segment
         self.evolve_prs = 0              # F1-6: open gld/evolve-<n> pull requests last counted
+        self.maint_started = False       # 1.5.0 item 2: the run's first collector call made
+        self.maint_facts = None          # rt7: the last queue read's facts (the share's kinds), features.maintenance
+        self.seg_share_full = set()      # rt7: the Issues skipped share-full at this segment's queue reads (this run)
+        self.pinned = {k: getattr(options, k) for k in tune.knob_names() if getattr(options, k, None) is not None}
+        self.pin_said = False            # 1.5.0 item 1: the person's flags of this run are in the tune ledger
 
     # -- records (memberrun.Supervisor's hooks) --
     def log(self, event, **fields):
@@ -829,6 +941,8 @@ class _Run(memberrun.Supervisor):
                   "max_issues": pick(o.max_issues, "max_issues", None),
                   "every": pick(o.every, "every", defaults.FLOW_EVERY),
                   "idle_exit_s": float(pick(o.idle_exit_s, "idle_exit_s", defaults.FLOW_IDLE_EXIT_S))}
+        if isinstance(lim.get("maintenance_share"), int):     # 1.5.0 rt7: inherited, no flag (tune_sync sets it)
+            limits["maintenance_share"] = lim["maintenance_share"]
         window = given if o.window is not None else (prev or {}).get("window")
         try:
             os.unlink(self.sp.stop_asked)
@@ -942,9 +1056,11 @@ class _Run(memberrun.Supervisor):
 
     def next_item(self):
         """The head of the queue (a fresh read) that this run did not pass already, or None (empty)."""
+        self.maintenance_start()
         facts, extra = self.u.facts(self.gh, self.o.engine_home, self.o.repo, own=self.own(),
                                     answered=answered(self.sp), now=self.u.now())
         got = flowqueue.build(facts)
+        self.share_seen(facts, got)
         for w in extra.get("warnings") or ():
             self.warn(w)
         self.s["queue"] = {"at": store.now_ts(self.u.now()), "items": got["queue"][:defaults.FLOW_QUEUE_SHOWN],
@@ -978,6 +1094,7 @@ class _Run(memberrun.Supervisor):
             return None
         if not self.base_ok():
             return None
+        self.tune_sync()
         lim = self.s["limits"]
         n = self.open_engine_prs()
         self.log(EV.BACKPRESSURE, data={"open": n, "max": lim["max_open_prs"]})
@@ -1160,7 +1277,8 @@ class _Run(memberrun.Supervisor):
 
     def checkpoint(self):
         """§3 C1–C3 — no person is asked, the flow goes on: C1 the segment file (its items as sprint report's members,
-        the waits by reason since the segment began in this run, the most open engine PRs counted), C2 one comment on
+        the waits by reason since the segment began in this run, the most open engine PRs counted; 1.5.0 `facts`: the
+        median review wait and answer wait of its items), C2 one comment on
         the flow tracker (numbers and codes only; this repository's engine incidents as a list), C3 evolve_due
         (unprocessed evolve signals >= FLOW_EVOLVE_SIGNALS and no gld/evolve-<n> PR open)."""
         k = self.s["segment"]
@@ -1178,10 +1296,17 @@ class _Run(memberrun.Supervisor):
                "closed_at": store.now_ts(), "runs": sorted({r["run"] for r in items}), "counts": counts(items),
                "cost_usd": round(sum(r["cost_usd"] or 0.0 for r in items), 6), "waits": waits,
                "max_open_prs": self.seg_max_prs, "evolve_signals": signals, "evolve_due": due, "incidents": inc,
-               "members": items}
+               "facts": self.checkpoint_facts(k), "members": items}
         health = self.checkpoint_health()
         if health is not None:                       # 1.4.0 merge 2: only with features.health-facts
             seg["health"] = health
+        maint = self.maintenance("checkpoint")
+        if maint is not None:                        # 1.5.0 item 2: only with features.maintenance
+            share = self.share_now()
+            seg["maintenance"] = maint if share is None else dict(maint, share=share)   # rt7: tune.measures reads it
+        tuned = self.tune_checkpoint(seg)
+        if tuned is not None:                        # 1.5.0 item 1: only with features.retro-tune
+            seg["tune"] = tuned
         root = store._root(self.sp)
         fsafe.make_dirs(self.sp.segments, root=root)
         fsafe.write_text(self.sp.segment_file(k), json.dumps(seg, ensure_ascii=False, indent=2) + "\n", root=root,
@@ -1189,11 +1314,14 @@ class _Run(memberrun.Supervisor):
         self.s["evolve_due"] = due
         self.s["segment"], self.s["until_checkpoint"] = k + 1, self.s["limits"]["every"]
         self.seg_waits, self.seg_max_prs = dict(self.s["waits"]), 0
+        self.seg_share_full = set()
         self.save()
         data = {"segment": k, "done": seg["counts"].get(O.DONE.value, 0),
                 "closed": seg["counts"].get(O.CLOSED.value, 0), "evolve_due": due, "evolve_signals": signals}
         if health is not None:
             data["health"] = health
+        if tuned is not None:
+            data["tune"] = [{f: r[f] for f in ("kind", "id", "knob", "from", "to", "verdict") if f in r} for r in tuned]
         self.log(EV.CHECKPOINT, data=data)
         self.say(f"checkpoint {k}: " + ", ".join(f"{a} {b}" for a, b in seg["counts"].items())
                  + f" — ${seg['cost_usd']:.2f}" + (" — evolve due" if due else ""))
@@ -1201,6 +1329,14 @@ class _Run(memberrun.Supervisor):
             self.u.tracker.checkpoint(self.gh, self.o.tracker, checkpoint_text(seg, due and self.evolve_by_flow()))
         except memberrun.MARKER_ERRORS as e:
             self.warn(f"checkpoint comment not posted: {e}")
+
+    def checkpoint_facts(self, k):
+        """1.5.0 item 1: the segment file's `facts` (tune.wait_facts); not readable → nulls, the flow goes on."""
+        try:
+            return self.u.tracker.segment_facts(self.gh, self.sp, k)
+        except (github.GhError, ReadLimit, ValueError, OSError, *UNREADABLE) as e:
+            self.warn(f"segment {k}: the review and answer waits were not read: {e}")
+            return dict(tune.NO_FACTS)
 
     def checkpoint_health(self):
         """1.4.0 merge 2 (wiring c): health_checkpoint with the base's switches — None when features.health-facts is
@@ -1217,6 +1353,116 @@ class _Run(memberrun.Supervisor):
                  + (f", made {', '.join('#%d' % n for n in got.get('made') or ())}" if got.get("made") else "")
                  + (f" — {got['error']} did not answer" if got.get("error") else ""))
         return got
+
+    # -- 1.5.0 item 2: features.maintenance --
+    def maintenance(self, at):
+        """The collector (maintenance_file) with the base's switches — None when features.maintenance is off (nothing
+        called); else its numbers, logged (`maintenance`, at start | checkpoint) and said."""
+        if not featuresmod.enabled(self.feature_config, MAINT_SWITCH):
+            return None
+        got = dict(self.u.maintenance(self.o.repo, self.o.checkout, self.o.environ, self.o.plugin_root) or {},
+                   at=at)
+        if not got.get("error"):                     # mt7: flow.json's maintenance (saved with the next record)
+            self.s["maintenance"] = dict(self.maint_state(), security_open=got.get("security_open"),
+                                         deps_issue=got.get("deps_issue"))
+        self.log(EV.MAINTENANCE, data=got)
+        self.say("maintenance: " + (f"{got['error']}" if got.get("error") else
+                                    f"security open {got.get('security_open')}"
+                                    + (f", made {', '.join('#%d' % n for n in got.get('made') or ())}"
+                                       if got.get("made") else "")))
+        return got
+
+    def maintenance_start(self):
+        """At the run's first queue read (§10: an alert does not wait for the first checkpoint)."""
+        if not self.maint_started:
+            self.maint_started = True
+            self.maintenance("start")
+
+    def maint_state(self):
+        return self.s.get("maintenance") or {"share_used": None, "share_max": None, "security_open": None,
+                                             "deps_issue": None}
+
+    def share_seen(self, facts, got):
+        """rt7 / mt7, features.maintenance only: the share at this queue read (flowqueue.share) in flow.json's
+        maintenance, and the Issues it held back share-full counted for the segment."""
+        sh = flowqueue.share(facts)
+        if sh is None:
+            return
+        self.maint_facts = facts
+        self.seg_share_full |= {x["issue"] for x in got["skipped"] if x["reason"] == codes.FlowSkip.SHARE_FULL.value}
+        self.s["maintenance"] = dict(self.maint_state(), share_used=sh["used"], share_max=sh["max"])
+
+    def share_now(self):
+        """rt7: the segment's `maintenance.share` {used, max, starts, skipped} at its checkpoint — the last queue read's
+        kinds, the new starts and the cap as they are now; None before this run read the queue with the switch on."""
+        if self.maint_facts is None:
+            return None
+        m = dict(self.maint_facts["maintenance"], recent=new_starts(self.s["items"]))
+        if isinstance(self.s["limits"].get("maintenance_share"), int):
+            m["share_max"] = self.s["limits"]["maintenance_share"]
+        sh = flowqueue.share(dict(self.maint_facts, maintenance=m))
+        self.s["maintenance"] = dict(self.maint_state(), share_used=sh["used"], share_max=sh["max"])
+        return dict(sh, skipped=sorted(self.seg_share_full))
+
+    # -- 1.5.0 item 1 (v150/1-retro-tune-design.md §3): features.retro-tune --
+    def tune_on(self):
+        return featuresmod.enabled(self.feature_config, TUNE_SWITCH)
+
+    def tune_sync(self):
+        """The caps as the tune ledger has them (a person may have taken one back since): flag of this run > ledger >
+        the earlier run's > default. A flag of a cap the ledger holds is written there once (tune.pin), so the
+        adjustment does not come back after this run. With the switch on limits.source names where each comes from. The
+        switch off and no ledger: nothing is touched (but rt7: with features.maintenance on, limits gets
+        maintenance_share once — the default share when no run had one). Returns the ledger's lines, None when it does not read (the caps
+        stay as they are)."""
+        lim, on = self.s["limits"], self.tune_on()
+        before = json.dumps(lim, sort_keys=True)
+        if featuresmod.enabled(self.feature_config, MAINT_SWITCH):    # rt7: the share is a cap of this run
+            lim.setdefault("maintenance_share", defaults.FLOW_MAINT_SHARE_MAX)
+        try:
+            rows = tune.read(self.sp)
+            if rows and not self.pin_said:
+                new = tune.pin(rows, self.pinned, at=store.now_ts(), segment=self.s["segment"])
+                tune.append(self.sp, new)
+                rows += new
+            self.pin_said = True
+        except TUNE_ERRORS as e:
+            self.warn(f"the tune ledger was not used: {e}")
+            return None
+        held = tune.values(rows)
+        for knob, v in held.items():
+            if knob not in self.pinned and lim.get(knob) != v["value"]:
+                self.say(f"tune: {knob} {lim.get(knob)} → {v['value']}")
+                lim[knob] = v["value"]
+        if on:
+            lim["source"] = {k["name"]: "flag" if k["name"] in self.pinned else
+                             f"tune:{held[k['name']]['id']}" if (held.get(k["name"]) or {}).get("id") else
+                             "default" if lim[k["name"]] == k["default"] else "earlier" for k in tune.load_tables()["knobs"]
+                             if k["name"] in lim}
+        else:
+            lim.pop("source", None)
+        if json.dumps(lim, sort_keys=True) != before:
+            self.save()
+        return rows
+
+    def tune_checkpoint(self, seg):
+        """At a checkpoint with the switch on: tune.checkpoint's lines for the closing segment, in the ledger and in
+        force from the next boundary — at most one cap by one step, local records only. None with it off; [] when
+        something of it does not read (the flow goes on with the caps it has)."""
+        if not self.tune_on():
+            return None
+        rows = self.tune_sync()
+        if rows is None:
+            return []
+        try:
+            new = tune.checkpoint(seg, closed_segments(self.sp, seg["segment"]), self.s["limits"], rows,
+                                  at=seg["closed_at"], halts=halts_of(read_log(self.sp)), pinned=tuple(self.pinned))
+            tune.append(self.sp, new)
+        except TUNE_ERRORS as e:
+            self.warn(f"segment {seg['segment']}: no adjustment: {type(e).__name__}: {e}")
+            return []
+        self.tune_sync()
+        return new
 
     # -- F1-11 (§3 C4b): features.flow-evolve --
     def evolve_by_flow(self):
@@ -1382,12 +1628,20 @@ def running(fp):
     return holder if holder is not None and holder.get("path") == fp.lock else None
 
 
+def tune_rows(fp):
+    """The tune ledger's lines for a view — [] when it does not read (`flow tune` says why)."""
+    try:
+        return tune.read(fp)
+    except tune.TuneError:
+        return []
+
+
 def status_report(fp):
-    """{repo, running, pid, rc, flow (flow.json or None), records}."""
+    """{repo, running, pid, rc, flow (flow.json or None), tune (tune.summary, 1.5.0), records}."""
     flow = load(fp)
     holder = running(fp)
     return {"repo": fp.repo, "records": fp.dir, "running": holder is not None,
-            "pid": (holder or {}).get("pid"), "rc": read_rc(fp), "flow": flow}
+            "pid": (holder or {}).get("pid"), "rc": read_rc(fp), "flow": flow, "tune": tune.summary(tune_rows(fp))}
 
 
 def status_text(rep):
@@ -1412,6 +1666,11 @@ def status_text(rep):
                  + (f" · items {lim['max_issues']} at most" if lim["max_issues"] else ""))
     lines.append(f"- segment {f['segment']}: {f['until_checkpoint']} more done until the checkpoint"
                  + (" · evolve due" if f["evolve_due"] else ""))
+    t = rep["tune"]
+    if t is not None and (t["active"] or t["frozen"]):
+        lines.append("- adjusted by the engine: " + (", ".join(
+            f"{a['knob']} {a['from']}→{a['to']} ({a['id']}, {a['state']})" for a in t["active"]) or "nothing now")
+            + (f" · frozen: {', '.join(t['frozen'])}" if t["frozen"] else ""))
     if f["current"]:
         lines.append(f"- running #{f['current']}")
     for r in f["items"][-10:]:
@@ -1504,7 +1763,9 @@ def report_object(fp, segment=None):
         segs = sorted(int(n[:-5]) for n in os.listdir(fp.segments) if n.endswith(".json") and n[:-5].isdigit())
     except FileNotFoundError:
         pass
-    return {"repo": fp.repo, "tracker": flow["tracker"], "segment": segment,
+    rows = tune_rows(fp)
+    return {"repo": fp.repo, "tracker": flow["tracker"], "segment": segment, "tune": tune.summary(rows),
+            "adjustments": tune.adjustments(rows),
             "flow": {k: v for k, v in flow.items() if k not in ("items", "queue")}, "log": fp.log,
             "segments": segs, "counts": counts(_items(flow, segment)), "cost_usd": round(total, 6),
             "stop_causes": causes, "members": members}
@@ -1538,15 +1799,15 @@ def _human_wait(lines, issue, now):
     return round(total + (sprintfacts._span(opened, now) or 0.0), 3), True
 
 
-def facts_object(gh, fp, *, segment=None, now=None):
+def facts_object(gh, fp, *, segment=None, now=None, reads=FACTS_READS):
     """`flow facts`: per item (its last row) cycle, review wait (sprint facts' definitions), human wait; the waits by
-    reason; GitHub reads capped at FACTS_READS (an item past it has its PR facts null and is named in `skipped`)."""
+    reason; GitHub reads capped at `reads` (an item past it has its PR facts null and is named in `skipped`)."""
     flow = load(fp)
     now = now or store.now_ts()
     if flow is None:
         return {"repo": fp.repo, "now": now, "flow": None, "items": [], "definitions": FACTS_DEFINITIONS}
     lines = read_log(fp)
-    r = Reads(gh, FACTS_READS)
+    r = Reads(gh, reads)
     rows, skipped, errors = [], [], []
     for n, row in sorted(latest(_items(flow, segment)).items()):
         start = next((ln.get("ts") for ln in lines if ln.get("issue") == n
@@ -1569,7 +1830,7 @@ def facts_object(gh, fp, *, segment=None, now=None):
                      "human_wait_s": human, "human_ongoing": human_open, "cost_usd": row["cost_usd"]})
     return {"repo": fp.repo, "now": now, "segment": segment, "flow": {k: flow[k] for k in (
                 "tracker", "run", "state", "halt", "finish", "segment", "waits", "spent_usd", "limits")},
-            "items": rows, "github": {"reads": r.count, "reads_max": FACTS_READS, "skipped": skipped,
+            "items": rows, "github": {"reads": r.count, "reads_max": reads, "skipped": skipped,
                                       "errors": errors},
             "definitions": FACTS_DEFINITIONS}
 
@@ -1593,3 +1854,128 @@ def facts_text(obj):
     lines.append(f"- github reads {g['reads']} of {g['reads_max']}" + (f", not read: {', '.join('#%d' % n for n in g['skipped'])}"
                                                                       if g["skipped"] else ""))
     return "\n".join(lines) + "\n"
+
+
+# --- 1.5.0 item 1: flow tune (v150/1-retro-tune-design.md §3, §5) ----------------------------------------------------
+
+def closed_segments(fp, before=None):
+    """The segment files in order (`before`: only the ones under that number); one that does not read is left out."""
+    out = []
+    try:
+        names = sorted(int(n[:-5]) for n in os.listdir(fp.segments) if n.endswith(".json") and n[:-5].isdigit())
+    except FileNotFoundError:
+        return out
+    for k in names:
+        if before is not None and k >= before:
+            break
+        try:
+            seg = json.loads(fsafe.read_bytes(fp.segment_file(k), root=store._root(fp), max_bytes=store.MAX_RECORD_BYTES))
+        except (OSError, ValueError, fsafe.UnsafePath):
+            continue
+        if isinstance(seg, dict) and seg.get("segment") == k:
+            out.append(seg)
+    return out
+
+
+def halts_of(lines):
+    """[(ts, FlowHalt)] of the flow log — what tune.judge looks at (an uncaught exception is halted:engine-error)."""
+    return [(ln["ts"], ln["halt"]) for ln in lines if ln["event"] == EV.HALT.value and ln.get("halt")]
+
+
+def tune_shadow(gh, fp):
+    """`flow tune --dry-run`: the closed segments replayed through tune.checkpoint with an empty ledger — what
+    features.retro-tune would have changed. The caps start at each run's own (the log's flow-start line), with the
+    replay's own changes on top; which of them a person gave as a flag is not recorded (nothing is pinned). A segment
+    file without `facts` (before 1.5.0) gets them from GitHub as they are now (read only, `facts_from` now; `unread`: the
+    items whose pull requests GitHub did not give — their review wait is missing, not zero)."""
+    lines, rows, seen, out = read_log(fp), [], [], []
+    starts = {ln["run"]: (ln.get("data") or {}).get("limits") for ln in lines if ln["event"] == EV.FLOW_START.value}
+    last = (load(fp) or {}).get("limits") or {}
+    for seg in closed_segments(fp):
+        source = "file" if "facts" in seg else "now"
+        if source == "now":
+            seg = dict(seg, facts=FlowTracker.segment_facts(gh, fp, seg["segment"]))
+        mine = starts.get(max(seg.get("runs") or [0])) or last
+        limits = {k["name"]: k["default"] for k in tune.load_tables()["knobs"]
+                  if k["name"] != "maintenance_share" or k["name"] in mine}   # rt7: a cap only of a run that had it
+        limits.update({k: mine[k] for k in limits if k in mine})
+        limits.update({k: v["value"] for k, v in tune.values(rows).items()})
+        new = tune.checkpoint(seg, seen, limits, rows, at=seg["closed_at"],
+                              halts=[h for h in halts_of(lines) if h[0] <= seg["closed_at"]])
+        out.append({"segment": seg["segment"], "closed_at": seg["closed_at"], "limits": limits, "facts_from": source, "unread": seg["facts"].get("unread"),
+                    "measures": tune.measures(seg, seen), "lines": new})
+        rows += new
+        seen.append(seg)
+    return {"repo": fp.repo, "dry_run": True, "segments": out}
+
+
+def tune_shadow_text(obj):
+    lines = [f"flow tune {obj['repo']} --dry-run: {len(obj['segments'])} closed segments (nothing written)"]
+    for s in obj["segments"]:
+        m = s["measures"]
+        lines.append(f"- segment {s['segment']} ({' · '.join(f'{k} {v}' for k, v in s['limits'].items())}): "
+                     + ("; ".join(tune.line_text(r) for r in s["lines"]) or "no change"))
+        lines.append("    " + ", ".join(f"{k} {tune._num(v)}" for k, v in m.items())
+                     + (" (people's waits as they are now)" if s["facts_from"] == "now" else "")
+                     + (f" — {s['unread']} items' pull requests not read" if s["unread"] else ""))
+    return "\n".join(lines) + "\n"
+
+
+def tune_object(fp, flow, rows):
+    """`flow tune --json`: the caps, and what the ledger says of them."""
+    return {"repo": fp.repo, "segment": flow["segment"], "limits": flow["limits"], "tune": tune.summary(rows),
+            "adjustments": tune.adjustments(rows)}
+
+
+def tune_text(obj):
+    lim, t = obj["limits"], obj["tune"]
+    lines = [f"flow tune {obj['repo']}: " + " · ".join(f"{k} {lim[k]}" for k in tune.knob_names() if k in lim)
+             + f" (segment {obj['segment']} is open)"]
+    lines += [f"- {a['id']}: {a['knob']} {a['from']}→{a['to']} {a['state']} ({a['at']})" for a in obj["adjustments"]]
+    if t is None or not obj["adjustments"]:
+        lines.append("- no checkpoint changed a cap here")
+    if t and t["frozen"]:
+        lines.append(f"- frozen: {', '.join(t['frozen'])}")
+    return "\n".join(lines) + "\n"
+
+
+def tune_cli(fp, args, out, make_gh):
+    """`engine.py flow tune …`: list (the default) and --dry-run read only; revert / reset / freeze / unfreeze are a
+    person's word — lines of the ledger, which the flow reads at its next item boundary. Exit 0, 4 refused, 2 usage."""
+    what = args.what
+    if (args.id and what != "revert") or (args.dry_run and what != "list") \
+            or bool(args.knob) != (what in ("freeze", "unfreeze")):
+        out.write("usage: flow tune [list] [--dry-run] | revert [--id ID] | reset | freeze --knob KNOB | unfreeze --knob "
+                  "KNOB\n")
+        return 2
+    try:
+        flow, rows = load(fp), tune.read(fp)
+        if flow is None:
+            raise tune.TuneError("the flow was not run on this machine")
+        if args.dry_run:
+            obj = tune_shadow(make_gh(), fp)
+            out.write(json.dumps(obj, ensure_ascii=False, indent=1) + "\n" if args.json else tune_shadow_text(obj))
+            return EXIT_OK
+        new, when = [], {"at": store.now_ts(), "segment": flow["segment"]}
+        if what == "revert":
+            new = tune.human_revert(rows, args.id, **when)
+        elif what == "reset":
+            new = tune.human_reset(rows, **when)
+        elif what in ("freeze", "unfreeze"):
+            new = getattr(tune, f"human_{what}")(rows, args.knob, **when)
+        tune.append(fp, new)
+    except (tune.TuneError, *UNREADABLE) as e:
+        out.write(f"refused: {e}\n")
+        return EXIT_REFUSED
+    if what == "list":
+        obj = tune_object(fp, flow, rows)
+        out.write(json.dumps(obj, ensure_ascii=False, indent=1) + "\n" if args.json else tune_text(obj))
+        return EXIT_OK
+    if args.json:
+        out.write(json.dumps({"repo": fp.repo, "lines": new}, ensure_ascii=False, indent=1) + "\n")
+        return EXIT_OK
+    out.write("".join(f"- {tune.line_text(r)}\n" for r in new) or "nothing to do: every cap is at its default\n")
+    if new and what in ("revert", "reset"):
+        out.write("the running flow takes it at its next item boundary\n" if running(fp) else
+                  "the next `flow run` takes it\n")
+    return EXIT_OK

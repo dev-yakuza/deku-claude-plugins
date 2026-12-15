@@ -144,7 +144,8 @@ it) · `--rules FILE` (an `evolve rules --json` output — every `rule:` id must
 at the target's file:line) · `--repo-dir DIR` with `--rev REV` (1.4.0 P12 — the repository's checkout, read at REV,
 default the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, `HEAD` that resolves: an
 `override` proposal is checked on its contract overrides and settings there) · `--goals FILE` (1.4.0 G1: an
-`engine.py goals show --json` output — needed by an `issue` proposal). It prints one row per proposal — id, kind,
+`engine.py goals show --json` output — needed by an `issue` proposal) · `--all-sections` (1.5.0: the Applies line of
+every ⑥ facts section the proposal's files leave, not only of new ones — `fact-applies` below). It prints one row per proposal — id, kind,
 통과 / 거부, the reasons as `code` text — and exits **0** when every proposal passes, **1** when one is rejected, **4** (refused) when the file cannot be checked.
 
 | Kind | Must carry |
@@ -208,7 +209,10 @@ Every proposal has `id`, `kind`, `summary` and `evidence` (E1 signal ids, E2 `ru
   on — it requires `knowledge`): a new `## ` section a file entry adds to a ⑥ `.claude/guild/knowledge/facts/*.md`
   without one well-formed `- **Applies**:` line — it starts with when / before / after and names at least one
   `path` / `command` / `error` trigger in backticks, an error of 4 characters or more (`commands/atoms/_knowledge.md`
-  Section B). Off, or without `--repo-dir`: not checked.
+  Section B). Off, or without `--repo-dir`: not checked. 1.5.0 `--all-sections` (an Applies PR over the sections a
+  person wrote): whatever the switch, every section of the file as the entry leaves it — with `--repo-dir` the file
+  at `--rev` with the entry's replaces applied, else the entry's own text — whose body has an Applies line is
+  checked the same way; an old section without one is fine (Applies is optional there).
 - `duplicate-id` — a second proposal with the same `id`.
 - 1.4.0 G1 — the goal rules (`goal:<8 hex>` ids of `engine.py goals show`; `issue:<n>` an existing issue and
   `web:<url>` a page read in the goal phase are an `issue` proposal's evidence only — on another kind `format`):

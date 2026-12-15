@@ -1,7 +1,7 @@
 {
  "schema": "gld-feed",
  "version": 1,
- "minor": 2,
+ "minor": 3,
  "kind": "review",
  "generated_at": "2026-12-08T12:00:00Z",
  "engine": {
@@ -34,7 +34,8 @@
     "command": "test",
     "cmd": "npm test -- --token=[REDACTED:env:OTHER_API_KEY]",
     "exit_code": 0,
-    "timed_out": false
+    "timed_out": false,
+    "outcome": "green"
    }
   ],
   "mutations": {
@@ -88,7 +89,8 @@
   "tests_changed_allowed": 0,
   "disclosure": {
    "declared": 1,
-   "undeclared": 1
+   "undeclared": 1,
+   "comments": null
   },
   "security_findings": null,
   "changed_files": [

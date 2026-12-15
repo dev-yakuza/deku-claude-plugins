@@ -13,7 +13,7 @@ own file or one engine call.
 > **Output language**: all human-readable output in `config.language` (`_handoff.md` Section K). Machine tokens
 > (`guild:*` labels, states, skip reasons, answers) stay ASCII.
 > **Switch**: `flow run` needs `features.flow` in the engine settings (`.claude/guild/config.json`) of the default branch (off by default —
-> the engine refuses and says so). `queue`, `status`, `stop`, `answer`, `retro` read or answer only.
+> the engine refuses and says so). `queue`, `status`, `stop`, `answer`, `retro`, `tune` read or answer only.
 
 ---
 
@@ -27,6 +27,7 @@ own file or one engine call.
 | `stop` | one call: `python3 -I <<SKILL_DIR>>/engine/engine.py flow stop --repo OWNER/REPO` — the running item ends first |
 | `answer` | `$2` = the Issue: read its stop with `python3 -I <<SKILL_DIR>>/engine/engine.py status --repo OWNER/REPO --issue N`, ask the human exactly as `commands/engine/dev.md` section 3 describes, then pass the answer with `python3 -I <<SKILL_DIR>>/engine/engine.py flow answer --repo OWNER/REPO --issue N --answer ANSWER --note TEXT` — the flow runs it at its next item boundary (`/gld resume N` of such a stop does the same) |
 | `retro` | `commands/flow/retro.md` — a checkpoint's metrics and, when evolve is due, `/gld evolve` |
+| `tune` | the caps the checkpoints changed by themselves (1.5.0, `features.retro-tune`) — one call. `$2` empty: `python3 -I <<SKILL_DIR>>/engine/engine.py flow tune --repo OWNER/REPO` (read only; what the rules would have done so far: the same with `--dry-run`). `$2` = `revert` (`$3` = the adjustment `t:<segment>:<cap>`, default the last), `reset`, `freeze` or `unfreeze` (`$3` = the cap): the human's own word — run it as given (`commands/engine/flow.md`: `--id`, `--knob`), never suggest or add it |
 | *(empty)* | route to **`status`** — read only. A bare invocation never starts anything |
 | anything else | report the unknown subcommand and print the valid list above |
 

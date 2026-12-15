@@ -29,7 +29,7 @@ import time
 import zlib
 
 from . import (codes, defaults, digest as digestmod, driver, features as featuresmod, fsafe, incidents, lifecycle,
-               llmtasks, paths as pathsmod, store)
+               llmtasks, paths as pathsmod, store, tune)
 
 STREAM_TAIL = 64 * 1024
 """The bytes of stream.jsonl read for its last line (§1.3 Attempt.last_line)."""
@@ -361,11 +361,14 @@ def folder_paths(home, repo, issue, folder):
 
 SCHEMA = "gld-feed"
 VERSION = 1
-MINOR = 2
+MINOR = 3
 """feed v1 (data/feed/v1-fields.json): `version` goes up for a breaking change only, `minor` for a field added
 (1.3.0 D-10: the promise starts with the 1.3.0 release — until then a field may change without a minor). 1.3.0 L4:
 minor 1 — IssueSummary.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm. 1.4.0 merge 3
-(coordinator decision of 12-09, FL-12): minor 2 — IssueDetail.overrides (P9) and Snapshot.flows (F1-8)."""
+(coordinator decision of 12-09, FL-12): minor 2 — IssueDetail.overrides (P9) and Snapshot.flows (F1-8). 1.5.0:
+minor 3, once for the whole version (later lanes add fields, not a number) — Disclosure.comments, Evidence.outcome,
+RunFacts.source, DigestIssues.human_runs, IssueSummary / IssueDetail.human_runs; item 1 FlowSummary.adjustments
+(FlowAdjustment); item 2 FlowSummary.maintenance (FlowMaintenance)."""
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED = 0, 2, 4
 """The exit codes feed v1 promises (§1.1): 0 done (a file that could not be read is a `problems[]` entry), 2 bad
 arguments, 4 refused (no such repository / Issue / sprint in the records, an unsafe path)."""
@@ -401,6 +404,54 @@ def _str(x):
     return x if isinstance(x, str) else None
 
 
+def run_source(run):
+    """1.5.0: who ran a run attempt's commands — facts run.source (1.3.0 E2: `human` = a person, with the engine's
+    evidence helper), `engine` when the facts do not say."""
+    return _str(run.get("source")) or "engine"
+
+
+_SAME_AS_EXIT = (codes.CheckFailedReason.RUN_NONZERO.value, codes.CheckFailedReason.RUN_TIMEOUT.value)
+"""The check-failed reasons that say no more than the exit code does: `red` and `timed-out` in Evidence.outcome."""
+_EVIDENCE_REASONS = frozenset(r.value for r in codes.CheckFailedReason) - frozenset(_SAME_AS_EXIT)
+
+
+def evidence_outcome(facts):
+    """1.5.0 Evidence.outcome of one run attempt's facts.json ({} = none): the engine's own reason first — the detail
+    of a check-failed outcome (evidence-env-failed, repro-not-red, …), or another failure code (infra, …) — and only
+    without one `timed-out` / `green` / `red` from the run. None: no facts, or a run without an exit code."""
+    out = facts.get("outcome") if isinstance(facts.get("outcome"), dict) else {}
+    run = facts.get("run") if isinstance(facts.get("run"), dict) else {}
+    code, detail = _str(out.get("code")), _str(out.get("detail"))
+    if code == codes.FailureCode.CHECK_FAILED.value:
+        if detail in _EVIDENCE_REASONS:
+            return detail
+    elif code:
+        return code
+    if run.get("timed_out") is True:
+        return "timed-out"
+    rc = _int(run.get("exit_code"))
+    return None if rc is None else "green" if rc == 0 else "red"
+
+
+def comment_facts(row):
+    """1.5.0 CommentFacts of a disclosure report's `comments` row (1.3.0 C1), counts only — where the lines are stays in
+    the pull request and the work log. None without the row (a report of before C1); status failed (the measurement
+    failed) has no parts."""
+    if not isinstance(row, dict) or not _str(row.get("status")):
+        return None
+
+    def part(p):
+        if not isinstance(p, dict):
+            return None
+        def n(group, key):
+            return _int((p.get(group) or {}).get(key)) or 0
+        return {"tracking_strong": n("tracking", "strong"), "tracking_weak": n("tracking", "weak"),
+                "commented_out": _int(p.get("commented_out")) or 0, "suppressions": n("suppressions", "count"),
+                "suppressions_without_reason": n("suppressions", "without_reason"), "todo": n("todo", "count"),
+                "todo_unlinked": n("todo", "unlinked")}
+    return {"status": row["status"], "prod": part(row.get("prod")), "test": part(row.get("test"))}
+
+
 def _pick(obj, keys, conv=_str):
     obj = obj if isinstance(obj, dict) else {}
     return {k: conv(obj.get(k)) for k in keys}
@@ -410,13 +461,13 @@ class IssueView:
     """One Issue folder read once: state.json (store.load_state — the engine writes it atomically), the lock, the
     stop's question. `state` None = no readable state (a problem says why, unless the folder was just made)."""
 
-    def __init__(self, r, repo, issue, folder=None, archived=None, stage=None, rollbacks=(), llm=None):
+    def __init__(self, r, repo, issue, folder=None, archived=None, stage=None, digest=(), llm=None):
         self.r, self.repo, self.issue, self.archived = r, repo, issue, archived
         self.llm = llm                                   # LlmContext when this machine uses the local model
         self.llm_active = False                          # … and the Issue's settings turn features.local-llm on
         self.stage = defaults.ENGINE_STAGE if stage is None else stage
         self.paths = folder_paths(r.home, repo, issue, folder or pathsmod.EnginePaths(r.home, repo, issue).issue_dir)
-        self.rollbacks = list(rollbacks)
+        self.digest = list(digest)                       # the Issue's digest lines (digest_lines)
         self.state = None
         try:
             self.state = store.load_state(self.paths)
@@ -460,7 +511,17 @@ class IssueView:
     def reverted(self):
         """A digest rollback line of this Issue at or after this run's start (a merged PR reverted)."""
         start = (self.state or {}).get("created_at") or ""
-        return any(l.get("action") == digestmod.REVERTED and (l.get("at") or "") >= start for l in self.rollbacks)
+        return any(l.get("action") == digestmod.REVERTED and (l.get("at") or "") >= start for l in self.digest)
+
+    def human_runs(self):
+        """1.5.0: human_runs of this run's last digest line (1.3.0 E2) — None without such a line, with a line that
+        has none, and for an archived folder (its Issue's lines do not say which run they are of)."""
+        if self.archived is not None or self.state is None:
+            return None
+        start = self.state.get("created_at") or ""
+        last = next((l for l in reversed(self.digest) if l.get("kind") == digestmod.KIND_ISSUE
+                     and (l.get("at") or "") >= start), {})
+        return _int(last.get("human_runs"))
 
     def column(self):
         """The board column (§2.4, a closed list): the first rule that holds."""
@@ -526,7 +587,7 @@ class IssueView:
             "template": ({"name": _str(proc.get("template")), "version": _str(proc.get("template_version")),
                           "revision": _int(st.get("revision"))} if st else None),
             "created_at": norm_ts(st.get("created_at")), "updated_at": norm_ts(st.get("updated_at")),
-            "plugin_version": _str(st.get("plugin_version")), "llm_story": None,
+            "plugin_version": _str(st.get("plugin_version")), "llm_story": None, "human_runs": self.human_runs(),
         }
 
     # the detail
@@ -581,7 +642,7 @@ class IssueView:
             "last_line": r.last_stream_line(os.path.join(d, "stream.jsonl")) if r.text else None,
             "run": _pick(run, ("name",)) | {"exit_code": _int(run.get("exit_code")),
                                             "timed_out": run.get("timed_out") if isinstance(run.get("timed_out"), bool)
-                                            else None} if run else None,
+                                            else None, "source": run_source(run)} if run else None,
             "changed_files": len(changed) if isinstance(changed, list) else None,
             "failure_kind": self.failure_kind(step, n, facts) if facts is not None else None,
         }
@@ -686,7 +747,7 @@ class IssueView:
         if self.llm is None or self.state is None:
             return None
         view = IssueView(llm_reader(self.r.home, self.r.environ), self.repo, self.issue, self.paths.issue_dir,
-                         self.archived, self.stage, self.rollbacks)
+                         self.archived, self.stage, self.digest)
         return self.llm.key("issue-story", llmtasks.issue_input(story_source(view)))
 
     def llm_fields(self):
@@ -853,14 +914,15 @@ def switch_map(st):
     return out
 
 
-def rollback_lines(home, repo):
-    """{issue: [rollback lines]} of a repository's digest (only when its records folder exists)."""
+def digest_lines(home, repo):
+    """{issue: [its issue and rollback lines, in file order]} of a repository's digest (only when its records folder
+    exists)."""
     if not os.path.isdir(pathsmod.repo_records(home, repo)):
         return {}
     lines, _ = digestmod.read(home, repo)
     out = {}
     for l in lines:
-        if l.get("kind") == digestmod.KIND_ROLLBACK:
+        if l.get("kind") in (digestmod.KIND_ISSUE, digestmod.KIND_ROLLBACK):
             out.setdefault(l.get("issue"), []).append(l)
     return out
 
@@ -883,7 +945,7 @@ def issue_doc(home, repo, issue, environ=None, text=True, attempts="latest", now
     p = pathsmod.EnginePaths(home, repo, issue)
     if not os.path.isdir(p.issue_dir) or os.path.islink(p.issue_dir):
         raise Refused(f"no engine records of {repo}#{issue}")
-    view = IssueView(r, repo, issue, stage=stage, rollbacks=rollback_lines(home, repo).get(issue, ()),
+    view = IssueView(r, repo, issue, stage=stage, digest=digest_lines(home, repo).get(issue, ()),
                      llm=LlmContext.of(home, environ))
     return envelope(r, "issue", view.detail(all_attempts=attempts == "all"), now, plugin_root)
 
@@ -925,7 +987,8 @@ def review_data(view):
             spec = brief.get("run") if isinstance(brief.get("run"), dict) else {}
             evidence.append({"step": s["id"], "attempt": n, "command": _str(run.get("name")) or _str(spec.get("name")),
                              "cmd": r.clip(spec.get("cmd"), DETAIL_MAX), "exit_code": _int(run.get("exit_code")),
-                             "timed_out": run.get("timed_out") if isinstance(run.get("timed_out"), bool) else None})
+                             "timed_out": run.get("timed_out") if isinstance(run.get("timed_out"), bool) else None,
+                             "outcome": evidence_outcome(facts)})
         if brief.get("result_kind") == codes.ResultKind.REVIEW.value:     # the engine's review steps (review-*, qa …)
             res = r.json(os.path.join(d, "result.json"))
             if res is not None:
@@ -953,7 +1016,8 @@ def review_data(view):
             "irreversible": view.irreversible(), "included_fixes": view.included_fixes(),
             "followups": view.followups(), "tests_changed_allowed": len(allowed) if isinstance(allowed, list) else 0,
             "disclosure": ({"declared": len(disc[2]["declared"]) if isinstance(disc[2].get("declared"), list)
-                            else (_int(disc[2].get("declared")) or 0), "undeclared": _int(disc[2].get("undeclared")) or 0}
+                            else (_int(disc[2].get("declared")) or 0), "undeclared": _int(disc[2].get("undeclared")) or 0,
+                            "comments": comment_facts(disc[2].get("comments"))}
                            if disc else None),
             "security_findings": view.security_findings(), "changed_files": changed}
 
@@ -987,7 +1051,7 @@ def review_doc(home, repo, issue, environ=None, text=True, now=None, plugin_root
     p = pathsmod.EnginePaths(home, repo, issue)
     if not os.path.isdir(p.issue_dir) or os.path.islink(p.issue_dir):
         raise Refused(f"no engine records of {repo}#{issue}")
-    view = IssueView(r, repo, issue, stage=stage, rollbacks=rollback_lines(home, repo).get(issue, ()))
+    view = IssueView(r, repo, issue, stage=stage, digest=digest_lines(home, repo).get(issue, ()))
     return envelope(r, "review", review_data(view), now, plugin_root)
 
 
@@ -1134,11 +1198,15 @@ class Snapshot:
         quota = []
         llm = LlmContext.of(self.home, self.environ)
         for repo in names:
-            rollbacks = rollback_lines(self.home, repo)
+            lines = digest_lines(self.home, repo)
             rows, latest, seen = [], None, []
             for folder, n, archived in issue_folders(self.home, repo):
                 key = _key(repo, n, archived)
                 fp = folder_fingerprint(folder)
+                runs = None if archived is not None else next(
+                    (l.get("human_runs") for l in reversed(lines.get(n, ())) if l.get("kind") == digestmod.KIND_ISSUE), None)
+                if runs is not None:                         # 1.5.0: the digest line may come after the state's write
+                    fp = fp + [runs]
                 lock_there = fp[2] is not None and archived is None
                 st_m = fp[0][0] / 1e9 if fp[0] else None
                 if not lock_there and st_m is not None and st_m < cut:
@@ -1147,7 +1215,7 @@ class Snapshot:
                 if cached and cached[0] == fp and not cached[2]["running"]:
                     summ, facts, reread = cached[1], cached[2], False
                 else:
-                    view = IssueView(r, repo, n, folder, archived, self.stage, rollbacks.get(n, ()), llm)
+                    view = IssueView(r, repo, n, folder, archived, self.stage, lines.get(n, ()), llm)
                     summ = view.summary()
                     facts = {"running": view.running, "waiting": bool(view.waiting()), "view": view,
                              "private": ((view.state or {}).get("github") or {}).get("is_private")}
@@ -1158,7 +1226,7 @@ class Snapshot:
                     reread = True
                 if llm is not None and archived is None and not facts["running"] and "story_input" not in facts:
                     sv = IssueView(llm_reader(self.home, self.environ), repo, n, folder, archived, self.stage,
-                                   rollbacks.get(n, ()))
+                                   lines.get(n, ()))
                     facts["story_input"] = llmtasks.issue_input(story_source(sv)) if sv.state else None
                 seen.append((key, n, archived, fp, summ, facts, reread))
                 rows.append(summ)
@@ -1305,7 +1373,8 @@ class Snapshot:
         """1.4.0 F1-8 (§6): [(key, FlowSummary, quota wait or None)] of the repository's flow.json (none: [])."""
         fp = pathsmod.FlowPaths(self.home, repo)
         key = repo
-        cursor["f"][key] = _hash([_stat(fp.state), _stat(fp.lock), _stat(fp.supervisor_rc)])
+        files = [fp.state, fp.lock, fp.supervisor_rc] + ([fp.tune] if os.path.lexists(fp.tune) else [])
+        cursor["f"][key] = _hash([_stat(p) for p in files])     # 1.5.0: a person's `flow tune` writes the ledger only
         fj = r.json(fp.state)
         if not isinstance(fj, dict):
             return []
@@ -1347,11 +1416,20 @@ class Snapshot:
                "skipped": [{"issue": _int(x.get("issue")), "reason": _str(x.get("reason")),
                             "until": store.now_ts(x["until"]) if _num(x.get("until")) is not None else None}
                            for x in skipped],
-               "queue_at": norm_ts(q.get("at"))}
+               "queue_at": norm_ts(q.get("at")), "adjustments": self._adjustments(r, fp),
+               "maintenance": _flow_maintenance(fj.get("maintenance"))}
         if row["tracker"] is None:
             return []
         return [(key, row, {"until": store.now_ts(reset), "source": f"flow {repo}#{row['tracker']}"}
                  if running and reset is not None and reset > now else None)]
+
+    def _adjustments(self, r, fp):
+        """1.5.0 item 1: tune.adjustments of the flow's tune ledger ([] without one; a problem when it does not read)."""
+        try:
+            return [dict(a, at=norm_ts(a["at"])) for a in tune.adjustments(tune.read(fp))]
+        except tune.TuneError:
+            r.problem(fp.tune, "unreadable", "TuneError")
+            return []
 
     def _engine(self, r, repos_, since, now, running_cost, quota):
         digest, days = {}, {}
@@ -1395,6 +1473,15 @@ class Snapshot:
                 "heavy_run": heavy_run(self.home), "local_llm": local_llm_state(self.home, self.environ, now),
                 "switches_known": [{"name": n, "default": bool(spec["default"]), "built": bool(spec["built"])}
                                    for n, spec in featuresmod.KNOWN.items()]}
+
+
+def _flow_maintenance(m):
+    """1.5.0 item 2 (mt7): FlowSummary.maintenance of flow.json's `maintenance` — null without one (features.maintenance
+    off, or a run before it)."""
+    if not isinstance(m, dict):
+        return None
+    return {"share_used": _int(m.get("share_used")), "share_max": _int(m.get("share_max")),
+            "security_open": _int(m.get("security_open")), "deps_issue": _int(m.get("deps_issue"))}
 
 
 def flow_extra(home, repo, environ=None, recent=10):

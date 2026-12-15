@@ -219,6 +219,9 @@ lists every answer). They change which stops reach a human, never how one is ans
 - `disclosure` with `allow-test-change` / `allow-config-change` / `allow-foreign-file`: a declared change of that kind
   is no stop — the done-gate leader judges it and the PR lists it; an undeclared one goes back to the developer once.
   The human-only `--allow-test-change` above stays for the refusals the switches do not cover.
+- `delete-orphan-goldens` (1.5.0, with `allow-test-change`): a golden only the deleted / changed tests of the Issue
+  named goes with them as a declared `golden-orphaned` item — no stop, no `--allow-test-change` (an allowance still
+  never covers a deleted file). A golden something else still names stops as before.
 
 After the pull request (stage 3), only when the human asks for it:
 - **PR reviews**: `--pr-review` (no answer) — the engine fast-forwards to commits people pushed on

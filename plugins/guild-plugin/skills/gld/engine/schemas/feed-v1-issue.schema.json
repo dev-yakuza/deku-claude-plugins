@@ -799,6 +799,7 @@
         "features",
         "features_unknown",
         "llm_story",
+        "human_runs",
         "head",
         "llm",
         "overrides"
@@ -1060,6 +1061,16 @@
             {
               "type": "string",
               "maxLength": 360
+            }
+          ]
+        },
+        "human_runs": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
             }
           ]
         },
@@ -1696,7 +1707,8 @@
       "required": [
         "name",
         "exit_code",
-        "timed_out"
+        "timed_out",
+        "source"
       ],
       "properties": {
         "name": {
@@ -1728,6 +1740,9 @@
               "type": "boolean"
             }
           ]
+        },
+        "source": {
+          "type": "string"
         }
       }
     },

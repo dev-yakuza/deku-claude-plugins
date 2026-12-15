@@ -1,7 +1,7 @@
 {
  "schema": "gld-feed",
  "version": 1,
- "minor": 2,
+ "minor": 3,
  "kind": "issue",
  "generated_at": "2026-12-08T12:00:00Z",
  "engine": {
@@ -45,6 +45,7 @@
   "updated_at": "2026-12-08T13:30:00Z",
   "plugin_version": "1.3.0-dev.1",
   "llm_story": null,
+  "human_runs": null,
   "procedure": {
    "path": "docs/specs/4/procedure.yaml",
    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -248,7 +249,8 @@
      "run": {
       "name": "test",
       "exit_code": 0,
-      "timed_out": false
+      "timed_out": false,
+      "source": "engine"
      },
      "changed_files": 0,
      "failure_kind": null

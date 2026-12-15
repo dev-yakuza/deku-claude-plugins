@@ -1377,6 +1377,7 @@ def triage_pending(gh):
 #   read   issues?labels=<label>&state=open&per_page=100 --paginate        (a resume finds the issue it created)
 #          issues/<n>                                                       (state, state_reason, labels of a proposal)
 #   write  POST issues                                                      (title, body with the marker, labels)
+#          PATCH issues/<n>                                                 (1.5.0: a maintenance Issue's body again)
 
 def find_marked(gh, label, prefix, state="open"):
     """1.4.0 G1: the lowest Issue labelled `label` (`state` open / all) whose first body line starts with `prefix`, or
@@ -1405,6 +1406,22 @@ def create_marked_issue(gh, title, body, labels, marker, tail=""):
     text = _outgoing(gh, body, head=marker + "\n", tail=tail)
     return _create_issue(gh, {"title": safe_title, "body": text, "labels": names},
                          lambda: find_marked(gh, names[0], marker))
+
+
+def update_marked_issue(gh, number, body, marker, tail="", current=None):
+    """1.5.0 item 2: write the body of marked Issue `number` again — the text as create_marked_issue sends it (`marker`
+    as the first line, `body` neutralised, `tail` after it; scanned as sent). `current`: the body GitHub has now —
+    when it is the same text (line ends and the space around it aside), nothing is written. True when written, False
+    when unchanged. PATCH issues/<n> is the same when sent twice (call_kind REPEATABLE: Gh.call tries a hiccup
+    again). (maintscan's maintenance file — the rolling dependency bundle, the person's list.)"""
+    _number(number)
+    text = _outgoing(gh, body, head=marker + "\n", tail=tail)
+    if current is not None and text.strip() == current.replace("\r\n", "\n").strip():
+        return False
+    row = gh.api("PATCH", gh.path("issues", number), {"body": text})
+    if not isinstance(row, dict) or row.get("number") != number:
+        raise GhError(f"issue update: answered for {row.get('number') if isinstance(row, dict) else row!r}")
+    return True
 
 
 def issue_status(gh, number):

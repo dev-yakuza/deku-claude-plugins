@@ -126,7 +126,8 @@ class HiddenFields(unittest.TestCase):
 
 class V130Columns(unittest.TestCase):
     """1.3.0 V6: Solved (verified hidden tests only), merge-ready, codebase-fit — columns of their own; a report of
-    results without them is byte for byte the 1.2.0 one."""
+    results without them has no such table (golden score-1.2.md; 1.5.0 oe4 added the run id, minutes, variant and
+    AC 채점 / 미채점 to every report)."""
 
     def res(self, solved=True, verified=True, checks_ok=True, run_id="r", **kw):
         r = _example("evalset-result.hidden")
@@ -140,7 +141,7 @@ class V130Columns(unittest.TestCase):
     def test_rows_and_aggregate(self):
         rows = [self.res(), self.res(solved=False, run_id="b", repeat=2), self.res(verified=False, run_id="c", repeat=3,
                                                                                 checks_ok=False)]
-        rep = evalset.score({"app-42": make_case()}, rows)
+        rep = evalset.score({"app-42": make_case()}, rows, by=evalset.BY_VERSION)     # three runs, one row (1.2.0)
         a = rep["versions"]["1.2.0-dev.1"]["aggregate"]
         self.assertEqual((a["solved"], a["hidden_unverified"]), ([1, 2], 1))
         self.assertEqual(a["merge_ready"], {"checks_ok": [2, 3], "review_pass": [3, 3], "done_gate_approve": [3, 3]})
@@ -149,8 +150,11 @@ class V130Columns(unittest.TestCase):
         md = evalset.to_markdown(rep)
         self.assertIn("## 숨긴 테스트 · merge-ready · 적합 (1.3.0)", md)
         self.assertIn("| 1.2.0-dev.1 | 1/2 (50%) | 1 | 2/3 | 3/3 | 3/3 | 1.2 | 0 | 3 | 0 | 0 |", md)
-        self.assertIn("| app-42 #1 | 예 | 1 | 1 | 예 | 예 | 예 | 1.2 | 0 | 1 | 0 | 0 |", md)
-        self.assertIn("| app-42 #3 | 검증 안 됨 | 1 | 1 | 아니오 |", md)
+        self.assertIn("| app-42 #1 (r) | 예 | 1 | 1 | 예 | 예 | 예 | 1.2 | 0 | 1 | 0 | 0 |", md)
+        self.assertIn("| app-42 #3 (c) | 검증 안 됨 | 1 | 1 | 아니오 |", md)
+        by_run = evalset.score({"app-42": make_case()}, rows)                     # 1.5.0 oe4: a row per run
+        self.assertEqual(list(by_run["versions"]), ["1.2.0-dev.1 (b)", "1.2.0-dev.1 (c)", "1.2.0-dev.1 (r)"])
+        self.assertEqual(by_run["versions"]["1.2.0-dev.1 (b)"]["run_id"], "b")
 
     def test_a_report_without_them_is_the_1_2_one(self):
         plain = make_result()
@@ -160,6 +164,47 @@ class V130Columns(unittest.TestCase):
         golden = os.path.join(HERE, "golden", "evalset", "score-1.2.md")
         with open(golden, encoding="utf-8") as f:
             self.assertEqual(evalset.to_markdown(rep), f.read())
+
+
+class ByRun(unittest.TestCase):
+    """1.5.0 oe4 (O2 · O3): two arms of one engine version stay apart, the case rows name the run, the variant and the
+    minutes, the AC cell says how many results it judged — the pass count unchanged (OE-3)."""
+
+    def arms(self):
+        a = [make_result(run_id="A", repeat=k) for k in (1, 2)]
+        v = [make_result(run_id="V", repeat=k, variant={"name": "persona-lean", "commit": "c" * 40}) for k in (1, 2)]
+        v[1]["writer_outputs"] = dict(v[1]["writer_outputs"], **{"docs/specs/42/analysis.md": "- AC #7: other\n"})
+        return a + v
+
+    def test_two_runs_of_one_version_are_two_rows(self):
+        rep = evalset.score({"app-42": make_case()}, self.arms())
+        self.assertEqual(list(rep["versions"]), ["1.2.0-dev.1 (A)", "1.2.0-dev.1 (V)"])
+        va = rep["versions"]["1.2.0-dev.1 (V)"]["aggregate"]
+        self.assertEqual((va["ac_scored"], va["pass"]), ([1, 2], [2, 2]), "the not-judged result still passes")
+        md = evalset.to_markdown(rep)
+        self.assertIn("· 채점 1/2 · 미채점 1 (AC 번호 다름 1건)", md)
+        self.assertIn("| app-42 #2 (V) | ran |", md)
+        self.assertIn("| 35.0 | persona-lean |", md)
+        old = evalset.score({"app-42": make_case()}, self.arms(), by=evalset.BY_VERSION)
+        self.assertEqual(list(old["versions"]), ["1.2.0-dev.1"])
+        self.assertEqual(old["versions"]["1.2.0-dev.1"]["aggregate"]["results"], 4)
+
+    def test_control_by_run_id_label_or_a_version_of_one_run(self):
+        arms = self.arms()
+        rep = evalset.score({"app-42": make_case()}, arms, control="A")
+        self.assertEqual(rep["control"], "1.2.0-dev.1 (A)")
+        self.assertIsNone(rep["versions"]["1.2.0-dev.1 (A)"]["aggregate"]["writer_vs_control"])
+        self.assertEqual(evalset.score({"app-42": make_case()}, arms, control="1.2.0-dev.1 (V)")["control"],
+                         "1.2.0-dev.1 (V)")
+        with self.assertRaisesRegex(evalset.EvalsetError, "names 2 runs"):
+            evalset.score({"app-42": make_case()}, arms, control="1.2.0-dev.1")
+        self.assertEqual(evalset.score({"app-42": make_case()}, arms[:2], control="1.2.0-dev.1")["control"],
+                         "1.2.0-dev.1")
+
+    def test_variant_of(self):
+        self.assertEqual(evalset.variant_of({"config_patch": {"sha256": "ab" * 32}}), "patch abababab")
+        self.assertEqual(evalset.variant_of({"overrides": {"sha256": "cd" * 32}}), "override cdcdcdcd")
+        self.assertIsNone(evalset.variant_of({}))
 
 
 class ScoreCase(unittest.TestCase):
@@ -315,7 +360,7 @@ class Versions(unittest.TestCase):
         md = evalset.to_markdown(evalset.score({"app-42": make_case()}, self.results(), control="1.1.13"))
         self.assertIn("| 1.2.0 | 1/2 | 1 | 1/1 (100%) |", md)
         self.assertIn("AC 통과 · Jaccard 미달", md)
-        self.assertIn("| app-42 #2 | quota |", md)
+        self.assertIn("| app-42 #2 (c) | quota |", md)
         self.assertIn("- gone-7 (1.1.13, a)", md)
 
     def test_version_key(self):
@@ -858,8 +903,71 @@ class Freeze(unittest.TestCase):
         with open(self.cases + evalset.LOCK_SUFFIX, "w", encoding="utf-8") as f:
             json.dump({"pid": os.getppid(), "mode": mode}, f)           # a live process holds it
         self.addCleanup(evalset.unlock_cases, self.cases, mode)
+        self.addCleanup(os.unlink, self.cases + evalset.LOCK_SUFFIX)    # 1.5.0 M2-D1: that process's to give back
         with self.assertRaisesRegex(evalset.EvalsetError, "an evaluation run holds it"):
             evalset.load_cases(self.cases)
+
+    def marker(self, pid, mode):
+        with open(self.cases + evalset.LOCK_SUFFIX, "w", encoding="utf-8") as f:
+            json.dump({"pid": pid, "mode": mode}, f)
+
+    def test_m2d1_a_live_marker_is_never_taken_over(self):
+        """1.5.0 M2-D1 (m2-C / m2-S at once): lock_cases over another live process's marker refused — before, it wrote
+        over it with the 0 of that lock as the old mode, and the folder could stay 000; unlock_cases leaves another
+        live process's lock alone."""
+        before = os.stat(self.cases).st_mode & 0o7777
+        self.marker(os.getppid(), before)
+        with self.assertRaisesRegex(evalset.CasesBusy, f"locked by process {os.getppid()}"):
+            evalset.lock_cases(self.cases)
+        self.assertEqual(os.stat(self.cases).st_mode & 0o7777, before, "not touched")
+        evalset.unlock_cases(self.cases, 0o700)
+        with open(self.cases + evalset.LOCK_SUFFIX, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["pid"], os.getppid(), "another live process's marker stays")
+        os.unlink(self.cases + evalset.LOCK_SUFFIX)
+
+    def test_m2d1_a_stale_marker_gives_the_true_mode_and_never_000(self):
+        """A stale marker (its process gone) over a folder at 0: the lock keeps the marker's mode, not the 0 it finds;
+        a marker that recorded 0 (the old defect) still gives the owner a listable folder; a folder at 0 with no marker
+        is refused (its mode is unknown)."""
+        import subprocess
+        self.addCleanup(os.chmod, self.cases, 0o755)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        os.chmod(self.cases, 0)
+        self.marker(dead.pid, 0o750)
+        self.assertEqual(evalset.lock_cases(self.cases), 0o750)
+        evalset.unlock_cases(self.cases, 0o750)
+        self.assertEqual(os.stat(self.cases).st_mode & 0o7777, 0o750)
+        self.assertFalse(os.path.exists(self.cases + evalset.LOCK_SUFFIX))
+        os.chmod(self.cases, 0)
+        self.marker(dead.pid, 0)                                          # what the old lock could record
+        self.assertEqual(sorted(evalset.load_cases(self.cases)), ["app-42"], "unlock_stale: listable again")
+        self.assertEqual(os.stat(self.cases).st_mode & 0o700, 0o700)
+        os.chmod(self.cases, 0)
+        with self.assertRaisesRegex(evalset.EvalsetError, "is mode 000 and no .gld-lock marker"):
+            evalset.lock_cases(self.cases)
+
+    def test_m2d1_one_run_lease_per_cases_folder(self):
+        """lease_cases: a second holder (another process — flock is per open file) refused with the first one's name;
+        cases_busy reads it without taking it; released on close."""
+        import subprocess
+        import sys
+        self.assertIsNone(evalset.cases_busy(self.cases))
+        fd = evalset.lease_cases(self.cases, "evaluation run m2-C")
+        try:
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); from gxengine import evalset\n"
+                    "try:\n    evalset.lease_cases(sys.argv[2], 'evaluation run m2-S')\nexcept evalset.CasesBusy as e:\n"
+                    "    print(e)\n    sys.exit(3)\n")
+            p = subprocess.run([sys.executable, "-I", "-B", "-c", code, os.path.dirname(HERE), self.cases],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 3, p.stderr)
+            self.assertIn(f"is in use by evaluation run m2-C (pid {os.getpid()}", p.stdout)
+            self.assertIn("one evaluation run per cases folder at a time", p.stdout)
+            self.assertIn("evaluation run m2-C", evalset.cases_busy(self.cases))
+        finally:
+            os.close(fd)
+        self.assertIsNone(evalset.cases_busy(self.cases))
+        os.close(evalset.lease_cases(self.cases, "again"))
 
 
 class EvalDoc(unittest.TestCase):
@@ -868,12 +976,12 @@ class EvalDoc(unittest.TestCase):
 
     DOC = os.path.join(os.path.dirname(os.path.dirname(HERE)), "commands", "engine", "eval.md")
     COMMANDS = (("evalset", "propose"), ("evalset", "hidden", "verify"), ("evalset", "run"), ("evalset", "compare"),
-                ("evalset", "freeze"),
+                ("evalset", "freeze"), ("evalset", "score"), ("evalset", "wait"), ("evalset", "stop"),
                 ("experiment", "new"), ("experiment", "record"), ("experiment", "list"), ("experiment", "show"))
     FILL = {"OWNER/REPO": "o/n", "REPO_ROOT": "/x", "DRAFT_DIR": "/d", "CASE_ID": "app-1",
             "OWNER/REPO=REPO_ROOT": "o/n=/x", "PATCH_FILE": "/p.json", "CONTROL_ID": "a", "VARIANT_ID": "b",
             "COMPARE_MD": "/c.md", "HYPOTHESIS": "h", "PATCH_FILE": "/p.diff", "EVIDENCE_ID": "e",
-            "EXPERIMENT_ID": "exp-20261208-1", "COMPARE_JSON": "/c.json", "NAME": "n", "REASON": "r"}
+            "EXPERIMENT_ID": "exp-20261208-1", "COMPARE_JSON": "/c.json", "NAME": "n", "REASON": "r", "RUN_ID": "r1", "FACTS_DIR": "/f"}
 
     def text(self):
         with open(self.DOC, encoding="utf-8") as f:

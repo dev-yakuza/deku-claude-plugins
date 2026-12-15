@@ -549,6 +549,21 @@ FLOW_RECHECK_S = 600                        # back-pressure, human, base and emp
 FLOW_IDLE_EXIT_S = 3600                     # an empty queue this long → finished:drained
 FLOW_GH_READS = 40                          # GitHub reads per item boundary (the queue)
 FLOW_QUEUE_SHOWN = 10                       # flow.json keeps the first items of the queue (+ every skip reason)
+# 1.5.0 item 2 (v150/2-maintenance-slot-design.md §2, MT-4; features.maintenance): the maintenance slot
+FLOW_MAINT_SHARE_LAST = 10                  # the share is counted over the last new starts (flow.json items, action dev)
+FLOW_MAINT_SHARE_MAX = 2                    # … of which at most this many are dependency maintenance Issues (20%)
+MAINT_SECURITY_OPEN = 3                     # open security maintenance Issues at most — more stay rows of the list
+MAINT_SEVERITIES = ("high", "critical")     # an alert of these with a fixed version is a security Issue (12-01)
+MAINT_GH_READS = 20                         # GitHub reads of one `maintenance scan` (alerts, pull requests, issues)
+MAINT_BUNDLE_ROWS = 20                      # rows of the dependency bundle — more wait for the next bundle
+MAINT_LABEL_NAME = "maintenance"            # LABEL_PREFIX + name: every maintenance Issue (MT-3)
+MAINT_MARKER = "<!-- guild:maintenance kind={kind} key={key} -->"   # the first body line (codes.MaintKind)
+MAINT_COMMANDS = ("audit", "outdated")      # commands.<name> only the collector runs — never the base check (§6)
+MAINT_DEPENDABOT_CONFIGS = (".github/dependabot.yml", ".github/dependabot.yaml")   # 1.5.0: GitHub reads either
+MAINT_DEPENDABOT_DOCS = "https://docs.github.com/en/code-security/getting-started/dependabot-quickstart-guide"
+# ↑ 1.5.0 (user decision 12-12): where a person reads how to turn Dependabot on — the scan and the maintenance PR
+#   name it when the repository has no Dependabot configuration or its alerts do not read (the engine never turns it on)
+FLOW_MAINT_TIMEOUT_S = 1800                 # the flow's `maintenance file` child (setup + audit / outdated) at most
 FLOW_EVOLVE_SIGNALS = 5                     # unprocessed evolve signals → evolve_due (§3 C3)
 FLOW_EVOLVE_MAX_USD = 20.0                  # F1-11 (features.flow-evolve): the headless evolve session's own cap
                                             # (--max-budget-usd; counted in the run's spend, §9 "따로 상한")

@@ -122,7 +122,7 @@ class EndToEnd(unittest.TestCase):
         # scored like any result: the case passes
         rc, out2 = run_cli(["evalset", "score", "--cases", self.cases, os.path.join(run_dir, "results")], env)
         self.assertEqual(rc, 0, out2)
-        self.assertIn("| app-42 #1 | ran | done → done | 1/1 | 0 | 1/1 | — | — | 예 | $3.00 → $4.00 |", out2)
+        self.assertIn("| app-42 #1 (e2e) | ran | done → done | 1/1 | 0 | 1/1 | — | — | 예 | $3.00 → $4.00 |", out2)
         # the run's report: the fake GitHub got the PR and the summary, nothing unanswered
         with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as f:
             row = json.load(f)["rows"][0]
@@ -208,6 +208,15 @@ with open(os.path.join(here, "calls.jsonl"), "a") as f:
                         "config": open(os.path.join(co, ".claude/guild/config.json")).read()
                         if co and os.path.isfile(os.path.join(co, ".claude/guild/config.json")) else None,
                         "tokens": sorted(k for k in os.environ if k.startswith(("GH_", "GITHUB_")))}) + "\n")
+if args[0] == "knowledge":             # 1.5.0 sw3: `knowledge ingest --checkout CLONE --ref REF` (the seed)
+    import subprocess
+    ref = args[args.index("--ref") + 1]
+    got = subprocess.run(["git", "show", ref + ":.claude/guild/knowledge/facts/db.md"], cwd=co, capture_output=True,
+                         text=True)
+    with open(os.path.join(here, "seed.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": args, "home": os.environ["GLD_ENGINE_HOME"], "facts": got.stdout if
+                            got.returncode == 0 else None}) + "\n")
+    sys.exit(0)
 mode = open(os.path.join(here, "mode")).read().strip()
 repo, issue = args[args.index("--repo") + 1], args[args.index("--issue") + 1]
 d = os.path.join(os.environ["GLD_ENGINE_HOME"], "records", *repo.split("/"), issue)
@@ -251,10 +260,37 @@ if mode == "quota":
     log({"event": "wait", "step": "implement", "code": "infra", "data": {"wait_s": 3600, "reset_at": 1764900000}})
     time.sleep(120)
     sys.exit(0)
+def sessions():                        # 1.5.0 oe5: recorded sessions the totals (0.5) do not hold yet
+    for n, facts, stream in ((1, {"session": {"cost_usd": 1.0}}, None),
+                             (2, None, {"type": "result", "total_cost_usd": 0.75}),
+                             (3, None, {"type": "assistant", "message": {"content": []}})):
+        sd = os.path.join(d, "runs", "implement", str(n))
+        os.makedirs(sd, exist_ok=True)
+        if facts:
+            json.dump(facts, open(os.path.join(sd, "facts.json"), "w"))
+        if stream:
+            open(os.path.join(sd, "stream.jsonl"), "w").write(json.dumps(stream) + "\n")
 if mode == "slow":
     state(cost=0.5)
+    sessions()
     time.sleep(120)
     sys.exit(0)
+if mode == "nospace" and args[0] == "dev":   # 1.5.0 M2-D4: the engine error on a full disk, recorded as needs_human
+    print("engine error: RunnerError: toolchain sync /fvm/3.47.7 → /x/gld/cache/acme/app/flutter-sdk failed: "
+          "[Errno 28] No space left on device")
+    state(stop={"status": "needs_human", "reason": "engine-error", "step": "ac-format", "at": "x",
+                "note": "RunnerError: toolchain sync /fvm/3.47.7 → /x/gld/cache/acme/app/flutter-sdk failed: "
+                        "[Errno 28] No space left on device"}, cost=0.5)
+    sys.exit(10)
+if mode == "cache":                    # 1.5.0 M2-D4: a toolchain copy in the case's engine cache
+    c = os.path.join(os.environ["GLD_ENGINE_HOME"], "cache", *repo.split("/"), "flutter-sdk", "bin")
+    os.makedirs(c, exist_ok=True)
+    open(os.path.join(c, "dart"), "wb").write(b"x" * 4096)
+    os.chmod(os.path.join(c, "dart"), 0o555)
+    os.chmod(c, 0o555)
+if mode == "steal":                    # 1.5.0 M2-D1: another live run's lock marker over the cases folder (pid 1)
+    cases = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(here)))), "cases")
+    open(os.path.realpath(cases) + ".gld-lock", "w").write(json.dumps({"pid": 1, "mode": 493}))
 if mode == "human" and args[0] == "dev":
     state(stop={"status": "needs_human", "step": "review", "reason": "blocked", "at": "x"})
     sys.exit(10)
@@ -364,7 +400,9 @@ class WithAStubEngine(unittest.TestCase):
                       out)
         self.assertIn("| 2 | app-43 | acme/app | ffffffffffff |", out)
         self.assertIn("| 아니오 |", out)
-        self.assertIn("| | 합 | | | | | | | $42.00 |", out)
+        self.assertIn("| | 합 | | | | | | | $42.00 | 96 |", out)        # 1.5.0 oe7: 2 × 2400 s × 1.2
+        self.assertIn("| $12.00 | 48 |", out)
+        self.assertNotIn("--detach 권장", out)
         rc, out = run_cli(self.argv(), self.env)                     # --yes alone: still a dry run
         self.assertIn("add --max-total-usd to run", out)
         self.assertFalse(os.path.lexists(os.path.join(self.home, "evalset")))
@@ -462,15 +500,22 @@ class WithAStubEngine(unittest.TestCase):
         self.assertIn("2 case(s) of 2 (resume)", out)
         self.assertEqual([self.result(c)["status"] for c in ("app-42", "app-43")], ["ran", "ran"])
         rep = self.run_json()
+        self.assertEqual(rep["rows"][0].get("killed_cost_usd"), None, "the row ran again: its new row")
         self.assertEqual([r["status"] for r in rep["rows"]], ["ran", "ran"])
-        self.assertAlmostEqual(rep["spent_usd"], 2.5, msg="0.5 of the killed attempt + 1.0 + 1.0")
+        # 1.5.0 oe5 · oe6: the killed attempt's $1.75 (its sessions, not the totals' 0.5) went into the spend when
+        # --resume started; case 1 went on in its own folders (no attempt-1) and ended at $1.75 — nothing more — then
+        # case 2 $1.00
+        self.assertAlmostEqual(rep["spent_usd"], 2.75)
+        self.assertEqual(rep["resumes"][-1]["continued"], [1])
+        self.assertEqual((self.result("app-42")["resumed"], self.result("app-42")["cost_usd"]), (1, 1.75))
         self.assertEqual(len(stub_calls(self.eng)), 3)
-        self.assertTrue(os.path.isdir(os.path.join(self.run_dir, "cases", "1-app-42.attempt-1")))
+        self.assertFalse(os.path.lexists(os.path.join(self.run_dir, "cases", "1-app-42.attempt-1")))
         self.assertFalse(os.path.lexists(os.path.join(self.home, "tmp", "evalset", "r1")))
 
     def test_sigterm_stops_the_engine_and_the_run_cleanly(self):
         """1.2.0 RR1: `kill <pid>` (SIGTERM) of the runner while case 1's engine runs: the engine is stopped, the case
-        `interrupted` with its $0.50, run.json written, exit 128 + 15; --resume runs case 1 and 2."""
+        `interrupted` with its $0.50, run.json written, exit 128 + 15; --resume runs case 1 and 2. 1.5.0 oe6: the cut
+        case's temp folder (its clone) is kept and --resume goes on with it; without it the case would start over."""
         write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
         with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
             f.write("slow")
@@ -498,18 +543,56 @@ class WithAStubEngine(unittest.TestCase):
                 p.wait()
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, out)
         self.assertFalse(evalrun.engine_alive(pid), "the engine was stopped")
-        self.assertIn("interrupted (signal 15) — 2 case(s) not run, spent $0.50", out)
+        self.assertIn("interrupted (signal 15) — 2 case(s) not run, spent $1.75", out)
         rep = self.run_json()
         self.assertEqual([r["status"] for r in rep["rows"]], ["interrupted", "not-started: pending"])
         self.assertEqual(rep["stopped"], {"reason": "interrupted", "case": 1, "signal": 15})
         self.assertEqual(self.result("app-42")["status"], "infra-failed")
-        self.assertFalse(os.path.lexists(os.path.join(self.home, "tmp", "evalset", "r1")))
+        # 1.5.0 oe5: the cut case's cost is its sessions' (facts 1.0 + a stream's result 0.75; one unpriced), not the
+        # totals' 0.5
+        self.assertEqual((self.result("app-42")["cost_usd"], self.result("app-42")["cost_usd_partial"]), (1.75, 1.75))
+        self.assertEqual((rep["rows"][0]["cost_usd"], rep["rows"][0]["cost_usd_partial"]), (1.75, 1.75))
+        tmp = os.path.join(self.home, "tmp", "evalset", "r1")
+        self.assertEqual(os.listdir(tmp), ["1"], "1.5.0 oe6: the cut case's clone is kept to continue")
+        self.assertEqual(rep["rows"][0]["tmp_removed"], False)
+        # without its clone the case would start over (the reason said); with it, it goes on
+        cases = list(evalset.load_cases(self.cases).values())
+        runner = evalrun.Runner(self.env, self.cases, cases, 50, engine_dir=self.eng, run_id="r1",
+                                checkouts={"acme/app": self.repo.path})
+        os.rename(os.path.join(tmp, "1", "app"), os.path.join(tmp, "1", "away"))
+        self.assertEqual(runner.remaining()[0]["rows"][0]["restart_reason"], "no the clone left — run again from the start")
+        os.rename(os.path.join(tmp, "1", "away"), os.path.join(tmp, "1", "app"))
+        self.assertEqual(runner.remaining()[0]["rows"][0]["continue"], {"counted": 1.75})
         with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
             f.write("done")
         rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume"), self.env)
         self.assertEqual(rc, 0, out)
-        self.assertEqual([r["status"] for r in self.run_json()["rows"]], ["ran", "ran"])
-        self.assertAlmostEqual(self.run_json()["spent_usd"], 2.5)
+        self.assertIn("[1] app-42: continuing the cut attempt in its own folders (resume 1)", out)
+        rep = self.run_json()
+        self.assertEqual([r["status"] for r in rep["rows"]], ["ran", "ran"])
+        self.assertAlmostEqual(rep["spent_usd"], 2.75, msg="1.75 counted at the cut + nothing more + case 2's 1.00")
+        r1 = self.result("app-42")
+        self.assertEqual((r1["resumed"], r1["cost_usd"], r1["cost_usd_partial"]), (1, 1.75, 1.75))
+        self.assertGreater(r1["duration_s"], 0.5, "the cut segment's minutes are added")
+        calls = stub_calls(self.eng)
+        self.assertEqual([c["argv"][0] for c in calls], ["dev", "dev", "dev"])
+        self.assertEqual(calls[0]["argv"][calls[0]["argv"].index("--checkout") + 1],
+                         calls[1]["argv"][calls[1]["argv"].index("--checkout") + 1], "the same clone")
+        self.assertFalse(os.path.lexists(os.path.join(self.run_dir, "cases", "1-app-42.attempt-1")))
+        self.assertFalse(os.path.lexists(tmp))
+
+    def test_case_wall_min_stops_a_long_case(self):
+        """1.5.0 oe6: --case-wall-min N bounds one case (minutes); the stopped case keeps its sessions' cost (oe5)."""
+        write_cases(self.cases, make_case(self.repo.head()))
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("slow")
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--case-wall-min", "0.03"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("stopped: the case ran past 2s", out)
+        r = self.result("app-42")
+        self.assertEqual((r["status"], r["cost_usd"], r["cost_usd_partial"]), ("infra-failed", 1.75, 1.75))
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--case-wall-min", "0", "--run-id", "r2"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
 
     def test_a_run_with_no_run_json_resumes_from_its_rows(self):
         """1.2.0 RR1: a run killed before it wrote run.json (an engine before RR1): rebuilt from cases/*/row.json."""
@@ -731,6 +814,28 @@ class WithAStubEngine(unittest.TestCase):
         self.assertEqual(got, {"checks": {"lint": {"exit_code": 2, "from": "run-step"}}, "checks_ok": False,
                                "review_pass": True, "reviews": {"review-design": "pass"}, "done_gate_approve": True})
 
+    def test_done_gate_reruns_and_outside_pr(self):
+        """1.5.0 oe1: the done-gate's accepted `rerun` answers are counted (an escalate or approve ends the gate, a
+        rejected answer is no answer); a case without hidden gets fit.outside_pr — the changed paths outside its
+        must_change, tests and docs/specs/ left out."""
+        rejected = {"outcome": {"status": "failed", "code": "output-format"}}
+        dg = lambda n, answer, fx=None: ("t", f"runs/done-gate/{n}", "/x", fx or {}, {"step": "done-gate"},
+                                         {"answer": answer, "ac_verdicts": []})
+        self.assertEqual(evalset.done_gate_reruns([dg(1, "rerun"), dg(2, "rerun", rejected), dg(3, "rerun"),
+                                                  dg(4, "escalate"), ("t", "leader/1", "/x", {}, {}, {"answer": "rerun"})]),
+                         2)
+        write_cases(self.cases, make_case(self.repo.head(), must_change=("src/*.py",)))
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("commit")
+        self.runner(list(evalset.load_cases(self.cases).values())).run()
+        r = self.result("app-42")
+        self.assertEqual((r["fit"]["outside_pr"], r["done_gate_reruns"]), ([], 0))
+        self.assertNotIn("outside", r["fit"])
+        case = {"expected": {"must_change": ["src/app.py"]}}
+        self.assertEqual(evalset.outside_pr(case, ["src/app.py", "src/extra.py", "tests/app_test.py",
+                                                   "docs/specs/42/design.md", "README.md"]),
+                         ["README.md", "src/extra.py"])
+
     def test_config_patch_is_one_commit_in_the_clone_only(self):
         """1.3.0 V7: --config-patch merges a JSON object into the base's settings as one commit in the clone's origin
         — the engine starts from it, the changed paths do not hold it, the user's checkout gets no ref or object."""
@@ -756,7 +861,8 @@ class WithAStubEngine(unittest.TestCase):
             self.assertEqual(r["config_patch"]["sha256"], hashlib.sha256(f.read()).hexdigest())
         self.assertNotIn(".claude/guild/config.json", r["changed_paths"])
         self.assertIn("src/app.py", r["changed_paths"])
-        self.assertEqual(self.run_json()["config_patch"], {"sha256": r["config_patch"]["sha256"]})
+        self.assertEqual(self.run_json()["config_patch"], {"sha256": r["config_patch"]["sha256"], "file": patch},
+                         "1.5.0 oe2: the file as given, for compare's header")
         self.assertEqual(self.run_json()["rows"][0]["config_patch"]["commit"], r["config_patch"]["commit"])
         self.assertEqual(repo_facts(self.repo.path, self.repo.env), facts, "no ref, no object in the user's checkout")
         # the same patch over the same base: the same commit (fixed author and date)
@@ -889,6 +995,156 @@ class WithAStubEngine(unittest.TestCase):
         self.assertIsNone(runner.patch_key())
         self.assertNotEqual(lean.patch_key(), runner.patch_key())
 
+    def seeds(self):
+        try:
+            with open(os.path.join(self.eng, "seed.jsonl"), encoding="utf-8") as f:
+                return [json.loads(x) for x in f if x.strip()]
+        except FileNotFoundError:
+            return []
+
+    def test_seed_knowledge_from_a_folder_is_one_commit_and_an_ingest_before_the_engine(self):
+        """1.5.0 sw3: --seed-knowledge-from DIR writes DIR's facts over the base's in the one commit over it, and the
+        case's engine home gets them (`knowledge ingest --checkout CLONE --ref <that commit>`) before the engine runs;
+        the same folder gives the same commit in another run (both arms); --resume with another seed is refused."""
+        self.repo.write(".claude/guild/knowledge/facts/db.md", "# Facts: db\n\n## old\n- **Fact**: x\n")
+        self.repo.commit("facts")
+        write_cases(self.cases, make_case(self.repo.head()))
+        seed = os.path.join(self.tmp, "seed")
+        os.makedirs(seed)
+        text = "# Facts: db\n\n## old\n- **Fact**: x\n- **Applies**: when the DB test fails — error `no such table`\n"
+        with open(os.path.join(seed, "db.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("commit")
+        facts = repo_facts(self.repo.path, self.repo.env)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--seed-knowledge-from", seed), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("knowledge seed:", out)
+        self.assertIn("[1] app-42: knowledge seeded from the clone at", out)
+        r = self.result("app-42")
+        sk = r["seed_knowledge"]
+        self.assertEqual((sk["from"], len(sk["sha256"]), len(sk["commit"])), (os.path.realpath(seed), 64, 40))
+        self.assertEqual(self.run_json()["seed_knowledge"], {"from": os.path.realpath(seed), "sha256": sk["sha256"]})
+        (one,) = self.seeds()
+        self.assertEqual(one["argv"][:2], ["knowledge", "ingest"])
+        self.assertEqual(one["argv"][one["argv"].index("--ref") + 1], sk["commit"])
+        self.assertEqual(one["facts"], text, "the seed folder's facts at that commit")
+        self.assertEqual(one["home"], os.path.join(self.run_dir, "cases", "1-app-42", "gld"))
+        self.assertEqual(stub_calls(self.eng)[0]["argv"][0], "knowledge")
+        self.assertEqual(stub_calls(self.eng)[1]["argv"][0], "dev", "the seed before the engine")
+        self.assertNotIn(".claude/guild/knowledge/facts/db.md", r["changed_paths"])
+        self.assertEqual(repo_facts(self.repo.path, self.repo.env), facts, "the user's checkout is only read")
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--seed-knowledge-from", seed, "--run-id", "r2"), self.env)
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(self.home, "evalset", "runs", "r2", "results", "app-42.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["seed_knowledge"]["commit"], sk["commit"], "the same commit in both arms")
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume", "--seed-knowledge"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("not the same --seed-knowledge", out)
+
+    def test_seed_knowledge_of_the_base_and_a_refused_ingest(self):
+        write_cases(self.cases, make_case(self.repo.head()))
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--seed-knowledge"), self.env)
+        self.assertEqual(rc, 0, out)
+        (one,) = self.seeds()
+        self.assertEqual(one["argv"][one["argv"].index("--ref") + 1], self.repo.head(), "no seed folder: the base")
+        self.assertEqual(self.result("app-42")["seed_knowledge"], {"from": None, "sha256": None})
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--seed-knowledge-from", empty, "--run-id", "r3"),
+                          self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("no *.md file", out)
+
+    def two_repositories(self):
+        """acme/app (facts db.md) and acme/web (facts ui.md, its checkout's origin an ssh URL of acme/web), a case of
+        each, and a seed folder of each outside any checkout."""
+        self.repo.write(".claude/guild/knowledge/facts/db.md", "# Facts: db\n\n## old\n- **Fact**: x\n")
+        self.repo.commit("facts")
+        web = GitRepo.create(self.tmp, name="web", files={"README.md": "web\n", "src/app.py": "x = 1\n",
+                                                           ".claude/guild/knowledge/facts/ui.md": "# Facts: ui\n"})
+        subprocess.run(["git", "-C", web.path, "remote", "set-url", "origin", "git@personal:acme/web.git"],
+                       check=True, env=web.env)
+        c, snap = make_case(web.head(), cid="web-7", number=7)
+        c["repo"], c["source"] = "acme/web", dict(c["source"], records="acme/web/7")
+        write_cases(self.cases, make_case(self.repo.head()), (c, snap))
+        seeds = {}
+        for name, fname in (("seed-app", "db.md"), ("seed-web", "ui.md")):
+            seeds[name] = os.path.join(self.tmp, name)
+            os.makedirs(seeds[name])
+            with open(os.path.join(seeds[name], fname), "w", encoding="utf-8") as f:
+                f.write(f"# Facts: {name}\n\n## old\n- **Fact**: x\n- **Applies**: when it fails — error `{name} broke`\n")
+        return web, seeds
+
+    def test_a_seed_is_for_its_repositorys_cases_only(self):
+        """1.5.0 M1-D2: --seed-knowledge-from [O/N=]DIR, one per repository of the cases — the M1 run wrote one
+        repository's facts over every case's base. Refused: a folder whose repository cannot be told, a repository with
+        none, one named against its checkout's origin, one of no case, another repository's facts (no file name of the
+        base's facts folder); each case gets its own repository's folder."""
+        web, seeds = self.two_repositories()
+        app, wseed = seeds["seed-app"], seeds["seed-web"]
+        argv = lambda *x: self.argv("--checkout", f"acme/web={web.path}", *x, run=False)
+        for extra, why in (((app,), "which repository's?"),
+                           ((f"acme/app={app}",), "none for acme/web"),
+                           ((f"acme/app={app}", f"acme/app={wseed}"), "two for acme/app"),
+                           ((f"acme/app={app}", f"acme/web={app}"), "no file of the seed (db.md) is a facts file"),
+                           ((f"acme/app={app}", f"acme/api={wseed}"), "of acme/api, and the run is not"),
+                           ((f"acme/app={app}", f"acme/app={web.path}/.claude/guild/knowledge/facts"),
+                            "is in a checkout of acme/web, not of acme/app")):
+            rc, out = run_cli(argv(*[x for v in extra for x in ("--seed-knowledge-from", v)]), self.env)
+            self.assertEqual(rc, cli.EXIT_REFUSED, (extra, out))
+            self.assertIn(why, out, extra)
+        over = os.path.join(self.tmp, "contracts", "overrides.json")
+        rc, out = run_cli(argv("--override", over), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn(f"--override {over}: which repository's?", out, "a contracts file the same way")
+        rc, out = run_cli(argv("--seed-knowledge-from", f"acme/app={app}", "--seed-knowledge-from",
+                               f"{web.path}/.claude/guild/knowledge/facts"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("written over the base's of acme/web", out, "a bare folder: its checkout's origin")
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write("commit")
+        rc, out = run_cli(self.argv("--checkout", f"acme/web={web.path}", "--max-total-usd", "50",
+                                    "--seed-knowledge-from", f"acme/app={app}", "--seed-knowledge-from",
+                                    f"acme/web={wseed}"), self.env)
+        self.assertEqual(rc, 0, out)
+        got = {cid: self.result(cid)["seed_knowledge"] for cid in ("app-42", "web-7")}
+        self.assertEqual({cid: g["from"] for cid, g in got.items()}, {"app-42": app, "web-7": wseed})
+        rj = self.run_json()["seed_knowledge"]
+        self.assertEqual((rj["from"], sorted(rj["repos"])), (None, ["acme/app", "acme/web"]))
+        self.assertEqual(rj["sha256"], evalrun._one_sha({r: g["sha256"] for r, g in
+                                                   zip(("acme/app", "acme/web"), got.values())}))
+        facts = [s["facts"] for s in self.seeds()]
+        self.assertIn("app broke", facts[0])
+        self.assertIsNone(facts[1], "web's clone has no db.md: its seed is ui.md, not app's db.md")
+
+    def test_per_repo(self):
+        repos = ["acme/app", "acme/web"]
+        load = lambda full: full
+        self.assertEqual(evalrun.per_repo("--x", None, repos, load), {})
+        self.assertEqual(evalrun.per_repo("--x", ["/a"], ["acme/app"], load), {"acme/app": "/a"}, "one repository: it")
+        self.assertEqual(evalrun.per_repo("--x", ["acme/app=/a", "ACME/WEB=/b"], repos, load),
+                         {"acme/app": "/a", "acme/web": "/b"})
+        with self.assertRaisesRegex(evalrun.EvalRunError, "give one O/N=PATH for each"):
+            evalrun.Runner(self.env, self.cases, [{"id": "a", "repo": r} for r in repos], None, engine_dir=self.eng,
+                     override={"sha256": "x", "path": "/o"})
+
+    def test_seed_knowledge_with_this_engines_ingest(self):
+        """1.5.0 sw3: the real `knowledge ingest` of this engine tree puts the clone's ⑥ facts at the ref into a fresh
+        case home (no records there yet)."""
+        from gxengine import knowledge as K
+        self.repo.write(".claude/guild/knowledge/facts/db.md",
+                        "# Facts: db\n\n## migrations need the schema\n- **Fact**: `lib/db/schema.g.dart` is generated.\n")
+        head = self.repo.commit("facts")
+        home = os.path.join(self.tmp, "case", "gld")
+        env = evalrun.engine_environ(self.env, os.path.join(self.tmp, "nobin"), home, os.path.join(self.tmp, "ghc"),
+                                     self.home)
+        evalrun.seed_knowledge(evalrun.THIS_ENGINE, None, home, "acme/app", self.repo.path, head, env)
+        self.assertTrue(K.exists(home, "acme/app"))
+        self.assertIn("migrations need the schema", [it.get("title") for it in K.load(home, "acme/app").items.values()])
+        with self.assertRaisesRegex(evalrun.EvalRunError, "knowledge ingest exit"):
+            evalrun.seed_knowledge(evalrun.THIS_ENGINE, None, home, "acme/app", self.repo.path, "f" * 40, env)
+
     def test_repeat_runs_every_case_k_times(self):
         """1.3.0 V8: --repeat 2 runs the cases repeat by repeat (42, 43, 42, 43); the second repeat's results are
         <id>.r2.json; run.json says repeat, the engine commit (none: the stub tree is no git tree) and no control key;
@@ -951,8 +1207,9 @@ class WithAStubEngine(unittest.TestCase):
         h = self.result("app-42")["hidden"]
         self.assertEqual((h["status"], h["reason"], h["solved"]), ("not-run", "the run left no branch head", None))
         self.assertNotIn("hidden", self.result("app-43"))
-        # 1.3.0 V6: merge_ready beside the 1.2.0 keys (no head: no fit)
-        self.assertEqual(sorted(self.result("app-43")), sorted(_example_result_keys() + ["merge_ready"]))
+        # 1.3.0 V6: merge_ready beside the 1.2.0 keys (no head: no fit); 1.5.0 oe1: done_gate_reruns
+        self.assertEqual(sorted(self.result("app-43")), sorted(_example_result_keys() + ["merge_ready",
+                                                                                         "done_gate_reruns"]))
         self.assertEqual(self.result("app-43")["merge_ready"], {"checks": {}, "checks_ok": None, "review_pass": None,
                                                                 "reviews": {}, "done_gate_approve": None})
 
@@ -964,6 +1221,266 @@ class WithAStubEngine(unittest.TestCase):
             self.assertIn("a tree of this plugin", out)
         self.assertFalse(os.path.lexists(os.path.join(self.home, "evalset")))
 
+
+    # -- 1.5.0 M2: the machine's failures (ops/v150-measure2-report.md §5) ------------------------------------------
+
+    def mode(self, m):
+        with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
+            f.write(m)
+
+    def write_run_json(self, rep):
+        with open(os.path.join(self.run_dir, "run.json"), "w", encoding="utf-8") as f:
+            json.dump(rep, f)
+
+    def test_m2d1_a_second_run_of_the_same_cases_folder_is_refused(self):
+        """M2-D1 (m2-C and m2-S started together): the second run of a cases folder is refused before it writes or
+        starts anything — `--detach` too, before it spawns a runner; the dry run warns; the lease goes with the run."""
+        write_cases(self.cases, make_case(self.repo.head()))
+        fd = evalset.lease_cases(self.cases, "evaluation run m2-C")
+        try:
+            for extra in ((), ("--detach",)):
+                rc, out = run_cli(self.argv("--max-total-usd", "50", *extra), self.env)
+                self.assertEqual(rc, cli.EXIT_REFUSED, out)
+                self.assertIn("is in use by evaluation run m2-C", out)
+            self.assertFalse(os.path.lexists(self.run_dir), "nothing written")
+            self.assertEqual(stub_calls(self.eng), [])
+            rc, out = run_cli(self.argv("--max-total-usd", "50", run=False), self.env)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("⚠ the cases folder", out)
+        finally:
+            os.close(fd)
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIsNone(evalset.cases_busy(self.cases), "released when the run ended")
+
+    def test_m2d1_a_folder_locked_mid_run_stops_and_resume_runs_the_rest(self):
+        """M2-D1: case 1's engine leaves the cases folder locked by another live process (its marker, pid 1): the
+        runner does not take that lock over (it is that process's to give back); case 2 meets the locked folder —
+        infra-failed `cases-locked`, the run stops (before: every later case infra-failed within seconds and
+        --resume ran none of them); case 3 not-started. Once the other lock is gone --resume runs 2 and 3."""
+        write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43),
+                    make_case(self.repo.head(), cid="app-44", number=44))
+        marker = self.cases + evalset.LOCK_SUFFIX
+        self.addCleanup(lambda: os.path.lexists(marker) and os.unlink(marker))
+        self.addCleanup(os.chmod, self.cases, 0o755)
+        self.mode("steal")
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("stopped: cases-locked at case 2", out)
+        rep = self.run_json()
+        self.assertEqual([r["status"] for r in rep["rows"]], ["ran", "infra-failed", "not-started: cases-locked"])
+        self.assertEqual(rep["rows"][1]["env"], {"kind": "cases-locked"})
+        self.assertIn("PermissionError", rep["rows"][1]["reason"])
+        self.assertEqual(rep["stopped"]["reason"], "cases-locked")
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        with open(marker, "w", encoding="utf-8") as f:                    # the other run ended (its process gone)
+            json.dump({"pid": dead.pid, "mode": 0o755}, f)
+        self.mode("done")
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2 case(s) of 3 (resume)", out)
+        self.assertEqual([r["status"] for r in self.run_json()["rows"]], ["ran", "ran", "ran"])
+        self.assertEqual(len(stub_calls(self.eng)), 3)
+        self.assertEqual(os.stat(self.cases).st_mode & 0o777, 0o755)
+
+    def test_m2d1_an_earlier_runners_lock_conflict_row_is_run_again(self):
+        """The m2-C rows (written before M2): infra-failed with a PermissionError on a file of the cases folder and no
+        `env` — --resume reads them as cases-locked and runs them."""
+        write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, 0, out)
+        rep = self.run_json()
+        rep["rows"][1] = {"n": 2, "case": "app-43", "status": "infra-failed", "outcome": None, "cost_usd": None,
+                          "reason": f"PermissionError: [Errno 13] Permission denied: '{self.cases}/app-43.issue.md'"}
+        self.write_run_json(rep)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 case(s) of 2 (resume)", out)
+        self.assertEqual(self.result("app-43")["status"], "ran")
+        self.assertEqual(len(stub_calls(self.eng)), 3)
+
+    def test_m2d2_an_after_run_check_that_raises_never_ends_the_run(self):
+        """M2-D2 (word_app: the run render refused — RunnerError — the after-run lint of a case stopped before lint):
+        the check is left out and said, the hidden tests not-run with the reason, the case ran, the next case runs."""
+        from gxengine import runner as R
+        self.repo.write(".claude/guild/config.json", json.dumps({"format": 1, "commands": {
+            "lint": {"cmd": "true"}, "test": {"cmd": "true"}}}))
+        self.repo.commit("settings")
+        hidden, hsnap = self.hidden_case()
+        write_cases(self.cases, (hidden, hsnap), make_case(self.repo.head(), cid="app-43", number=43))
+        self.mode("commit")
+
+        def refused(tctx, cfg, cmd, label):
+            raise R.RunnerError("render refused the run input: sandbox_exceptions.allow_write uses {user_tmp} but "
+                                "paths.user_tmp is not given (getconf DARWIN_USER_TEMP_DIR) — refused")
+        r = evalrun.Runner(self.env, self.cases, [evalset.load_cases(self.cases)[c] for c in ("app-42", "app-43")], 50,
+                           engine_dir=self.eng, run_id="r1", poll_s=0.1, checkouts={"acme/app": self.repo.path},
+                           hidden_run=lambda w, c: refused)
+        rep = r.run()
+        self.assertEqual([x["status"] for x in rep["rows"]], ["ran", "ran"])
+        res = self.result("app-42")
+        self.assertEqual(res["merge_ready"]["checks"], {}, "lint left out, not a failure")
+        self.assertEqual((res["hidden"]["status"], res["hidden"]["reason"][:11]), ("not-run", "RunnerError"))
+        self.assertTrue(rep["rows"][0]["after_run_error"].startswith("RunnerError: render refused"))
+        self.assertIn("fit", res)
+
+    def flaky_collect(self, exc):
+        orig = evalrun.collect
+        self.addCleanup(setattr, evalrun, "collect", orig)
+        calls = []
+
+        def collect(*a, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise exc
+            return orig(*a, **kw)
+        evalrun.collect = collect
+        return orig
+
+    def test_m2d3_a_failed_collect_keeps_the_case_and_resume_collects_it(self):
+        """M2-D3 (m2-C3: the engine ended `all steps done`, the runner died collecting — the case `ran` with no
+        outcome, taken as ended): the case is infra-failed `collect-failed` with its clone kept, the run goes on; --resume
+        collects it again from its folders — no engine call, its cost counted once."""
+        write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
+        orig = self.flaky_collect(ValueError("a record the collector did not expect"))
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 case(s) failed for the machine (collect-failed) — run again", out)
+        row = self.run_json()["rows"][0]
+        self.assertEqual((row["status"], row["env"], row["recollect"], row["tmp_removed"]),
+                         ("infra-failed", {"kind": "collect-failed"}, True, False))
+        self.assertTrue(os.path.isdir(os.path.join(self.home, "tmp", "evalset", "r1", "1", "app", ".git")))
+        self.assertEqual(self.result("app-43")["status"], "ran", "the run went on")
+        evalrun.collect = orig
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("[1] app-42: collecting its result again", out)
+        self.assertEqual(len(stub_calls(self.eng)), 2, "no engine call")
+        rep = self.run_json()
+        self.assertEqual((rep["rows"][0]["status"], rep["rows"][0]["recollected"]), ("ran", 1))
+        self.assertEqual((self.result("app-42")["status"], self.result("app-42")["outcome"]), ("ran", "done"))
+        self.assertAlmostEqual(rep["spent_usd"], 2.0, msg="case 1's $1 once")
+        self.assertFalse(os.path.lexists(os.path.join(self.home, "tmp", "evalset", "r1")))
+
+    def test_m2d3_a_broken_python_stops_the_run(self):
+        """An ImportError collecting (m2-C3: Homebrew python replaced under the runner) is runner-broken: the run stops
+        (every later case would fail alike), exit 4; --resume collects case 1 and runs case 2."""
+        write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
+        orig = self.flaky_collect(ModuleNotFoundError("No module named '_strptime'"))
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("stopped: runner-broken at case 1", out)
+        self.assertEqual([r["status"] for r in self.run_json()["rows"]], ["infra-failed", "not-started: runner-broken"])
+        evalrun.collect = orig
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([r["status"] for r in self.run_json()["rows"]], ["ran", "ran"])
+        self.assertEqual(len(stub_calls(self.eng)), 2)
+
+    def test_m2d3_an_earlier_runners_ran_row_with_no_outcome_runs_again(self):
+        """The m2-C3 shape: run.json says running, the case's row.json `ran` with no outcome, its clone gone — --resume
+        runs it again from the start (before: taken as ended)."""
+        write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, 0, out)
+        rep = self.run_json()
+        rep["rows"][0] = {"n": 1, "case": "app-42", "status": "running", "pid": 1}
+        rep.pop("ended_at")
+        self.write_run_json(rep)
+        rj = os.path.join(self.run_dir, "cases", "1-app-42", "row.json")
+        with open(rj, encoding="utf-8") as f:
+            row = json.load(f)
+        with open(rj, "w", encoding="utf-8") as f:
+            json.dump(dict(row, outcome=None), f)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 case(s) of 2 (resume)", out)
+        self.assertEqual(self.run_json()["rows"][0]["outcome"], "done")
+        self.assertTrue(os.path.isdir(os.path.join(self.run_dir, "cases", "1-app-42.attempt-1")))
+        self.assertEqual(len(stub_calls(self.eng)), 3)
+
+    def test_m2d4_an_engine_stopped_on_a_full_disk_is_the_machines(self):
+        """M2-D4 (m2-C2: the toolchain sync failed with ENOSPC, the engine recorded needs_human, the result said
+        ran / needs_human — a normal ending to compare): infra-failed `disk-full`, the run stops, the rest not started;
+        an earlier runner's such `ran` row is read the same way; --resume runs them."""
+        write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
+        self.mode("nospace")
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("stopped: disk-full at case 1", out)
+        rep = self.run_json()
+        self.assertEqual([r["status"] for r in rep["rows"]], ["infra-failed", "not-started: disk-full"])
+        self.assertEqual(rep["rows"][0]["env"], {"kind": "disk-full"})
+        self.assertIn("No space left on device", rep["rows"][0]["reason"])
+        r = self.result("app-42")
+        self.assertEqual((r["status"], r["outcome"], r["cost_usd"]), ("infra-failed", None, 0.5))
+        rep["rows"][0] = {k: v for k, v in rep["rows"][0].items() if k != "env"}   # as a runner before M2 wrote it
+        rep["rows"][0].update(status="ran", outcome="needs_human", reason=None)
+        self.write_run_json(rep)
+        self.mode("done")
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--resume"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2 case(s) of 2 (resume)", out)
+        self.assertEqual([r["status"] for r in self.run_json()["rows"]], ["ran", "ran"])
+
+    def test_m2d4_the_engine_caches_go_with_the_case(self):
+        """M2-D4: a case's engine cache (a read-only toolchain copy) is removed when it ends; its records stay."""
+        write_cases(self.cases, make_case(self.repo.head()))
+        self.mode("cache")
+        rc, out = run_cli(self.argv("--max-total-usd", "50"), self.env)
+        self.assertEqual(rc, 0, out)
+        cdir = os.path.join(self.run_dir, "cases", "1-app-42")
+        self.assertFalse(os.path.lexists(os.path.join(cdir, "gld", "cache")))
+        self.assertTrue(os.path.isfile(os.path.join(cdir, "gld", "records", "acme", "app", "42", "state.json")))
+        self.assertEqual(self.run_json()["rows"][0]["caches_removed"], ["gld/cache"])
+        self.assertEqual(self.result("app-42")["outcome"], "done")
+
+    def test_m2d4_too_little_free_disk(self):
+        """M2-D4: --min-free-gb (default 10) — a run refused before it writes anything; before each case the rest not
+        started (disk-full, the run stopped, exit 4) and --resume runs them when there is room."""
+        self.assertEqual(evalrun.Runner(self.env, self.cases, [], None, engine_dir=self.eng).min_free_gb, 10.0)
+        write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--min-free-gb", "1e9", run=False), self.env)
+        self.assertIn("less than --min-free-gb 1e+09 — the run is refused", out)
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--min-free-gb", "1e9"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertFalse(os.path.lexists(self.run_dir))
+        old = evalrun.free_gb
+        self.addCleanup(setattr, evalrun, "free_gb", old)
+        ended = os.path.join(self.run_dir, "cases", "1-app-42", "row.json")
+        evalrun.free_gb = lambda p: 2.0 if os.path.exists(ended) else 50.0       # case 1 filled the disk
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--min-free-gb", "10"), self.env)
+        self.assertEqual(rc, cli.EXIT_REFUSED, out)
+        self.assertIn("[2] app-43: not started — 2.0 GB free on the disk of", out)
+        self.assertEqual([r["status"] for r in self.run_json()["rows"]], ["ran", "not-started: disk-full"])
+        evalrun.free_gb = old
+        rc, out = run_cli(self.argv("--max-total-usd", "50", "--min-free-gb", "0", "--resume"), self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([r["status"] for r in self.run_json()["rows"]], ["ran", "ran"])
+
+    def test_m2_resumable_and_env_of_rows(self):
+        cases = "/c/cases"
+        self.assertTrue(evalrun.resumable({"status": "infra-failed", "env": {"kind": "disk-full"}}))
+        self.assertFalse(evalrun.resumable({"status": "infra-failed", "reason": "engine exit 1: boom"}))
+        self.assertTrue(evalrun.resumable({"status": "not-started: cases-locked"}))
+        e = lambda **r: evalrun.env_of_row(r, cases)
+        self.assertEqual(e(status="infra-failed", reason="PermissionError: [Errno 13] Permission denied: "
+                                                         "'/c/cases/x.issue.md'"), "cases-locked")
+        self.assertIsNone(e(status="infra-failed", reason="PermissionError: [Errno 13] Permission denied: '/elsewhere/x'"))
+        self.assertEqual(e(status="infra-failed", reason="GitError: fatal: write error: No space left on device"),
+                         "disk-full")
+        self.assertEqual(e(status="infra-failed", reason="ModuleNotFoundError: No module named '_strptime'"),
+                         "runner-broken")
+        self.assertEqual(e(status="ran", outcome=None), "collect-failed")
+        self.assertIsNone(e(status="ran", outcome="done"))
+        self.assertEqual(evalrun.env_of_row({"status": "ran", "outcome": "needs_human"}, cases,
+                                            {"stop": {"reason": "engine-error", "note": "[Errno 28] No space left"}}),
+                         "disk-full")
+        self.assertEqual(evalrun.env_failure(OSError(28, "No space left on device"), cases), "disk-full")
+        self.assertEqual(evalrun.env_failure(PermissionError(13, "denied", "/c/cases/a.json"), cases), "cases-locked")
+        self.assertIsNone(evalrun.env_failure(PermissionError(13, "denied", "/x/a.json"), cases))
+        self.assertIsNone(evalrun.env_failure(ValueError("x"), cases))
 
 def _example_result_keys():
     """The keys a 1.2.0 runner result has (the M10b runner's, before 1.3.0)."""

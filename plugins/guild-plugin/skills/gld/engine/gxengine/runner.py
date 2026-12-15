@@ -889,6 +889,29 @@ def _with_dirs(paths, tctx):
     return p
 
 
+def user_tmp():
+    """macOS `getconf DARWIN_USER_TEMP_DIR` (realpath) — render paths.user_tmp, or None."""
+    try:
+        p = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    v = p.stdout.strip()
+    return os.path.realpath(v) if p.returncode == 0 and v and os.path.isabs(v) else None
+
+
+def with_user_tmp(raw, paths, resolve=None):
+    """`paths.user_tmp` only when the settings' (`raw`, a config dict) sandbox_exceptions.allow_write names the token
+    (unresolvable → absent → render refuses the run / developer session, fail-closed). 1.5.0 M2-D2: every run render
+    built outside the driver (the evaluation runner's after-run checks and hidden tests) gets it the driver's way."""
+    exc = (raw or {}).get("sandbox_exceptions") or {}
+    if defaults.USER_TMP_TOKEN in (exc.get("allow_write") or []):
+        ut = (resolve or user_tmp)()
+        if ut is not None:
+            paths["user_tmp"] = ut
+    return paths
+
+
 def _temp_paths(paths, tctx, issue_worktree, tmp):
     """Render paths for a temporary tree: worktree / own admin dir / TMPDIR replaced, the Issue
     worktree listed as another worktree (its repository secrets stay read-denied)."""
@@ -1025,7 +1048,7 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
              issue, attempt, paths, prepare_tree=None, control_check=None, stage=2, step_files=None,
              path_globs=None, plugin_args=(), heavy_lock=None, allowed_test_changes=(), repro_check=None,
              human_paths=(), replaced_paths=None, allowed_test_removals=(), disclose_test_changes=False,
-             disclose_config_changes=False, e2e_evidence=False, human_check=None):
+             disclose_config_changes=False, e2e_evidence=False, human_check=None, disclose_orphan_goldens=False):
     """The full run step: command, tree check, I8 extras → StepRun (facts.json `run` object + Outcome).
 
     ctx            gitops.GitContext of the Issue worktree
@@ -1078,6 +1101,11 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                    switch (a base file every verification rule of which says golden / ci / runner /
                    comparison-config, not fenced — a control file, the gate wiring, a secret path stay: modified /
                    renamed / deleted) — named in the run log under DISCLOSED_CONFIG_LINE
+    disclose_orphan_goldens  1.5.0: features.delete-orphan-goldens is in effect (the driver asks — _rule_switches),
+                   verification-frozen only: a deleted base golden (categories golden / test only, not fenced) the
+                   engine finds orphaned (gitops.orphan_facts, policy.allowance.orphaned — no file at HEAD names it, at
+                   the base only test files the branch deleted or changed did — and none of those test changes is a
+                   violation itself) is disclosed golden-orphaned — named under DISCLOSED_ORPHAN_LINE with that evidence
     replaced_paths 1.0.5, no-production-change only: {path: step id} of facts.replaced_step_files — a violation
                    on such a path is still one; its log line says which replaced step left it and that the
                    authoring step may restore it to the base (facts.release_replaced)
@@ -1127,7 +1155,8 @@ def run_step(ctx, config, procedure, step, attempt_dir, base_env, srt_bin, plugi
                              start_tree, notes, allowed_test_changes, human_paths, replaced_paths,
                              allowed_test_removals=allowed_test_removals,
                              disclose_test_changes=disclose_test_changes,
-                             disclose_config_changes=disclose_config_changes)
+                             disclose_config_changes=disclose_config_changes,
+                             disclose_orphan_goldens=disclose_orphan_goldens)
     if entry["plugin"] == codes.PluginCommand.VERIFY_GATE.value:
         if control_check is None:
             raise RunnerError("verify-gate needs the control-file check first (§2.1, F5) — no control_check given")
@@ -3037,6 +3066,14 @@ DISCLOSED_CONFIG_LINE = ("disclosed, not counted — golden, CI, runner or compa
                          "features.allow-config-change in effect (the developer declares each in `exceptions`; a line "
                          "that loosens a check is the done-gate leader's to judge):")
 """1.2.0 B2: the run-log heading of what verification-frozen left out for allow-config-change."""
+DISCLOSED_ORPHAN_LINE = ("disclosed, not counted — orphaned goldens deleted with features.delete-orphan-goldens in "
+                         "effect (no tracked file at HEAD names them; at the base only test files this Issue deleted or "
+                         "changed did — the developer declares each in `exceptions`; the done-gate leader judges its "
+                         "basis):")
+"""1.5.0: the run-log heading of what verification-frozen left out for delete-orphan-goldens, each with its evidence."""
+SPECS_ROOT = defaults.SPECS_DIR.split("{issue}")[0]
+"""1.5.0: the engine's working documents of every Issue (docs/specs/) — no reference to a golden (orphan_facts skip):
+an Issue's analysis names the files it deletes, an older Issue's evidence the images it made."""
 
 
 def test_category(rc, path):
@@ -3057,15 +3094,31 @@ def verification_categories(rc, path):
     return tuple(r.get("category") for r in rc.matches(codes.PathRuleKind.VERIFICATION.value, path))
 
 
-def _switched(rc, judge, path, change, origin=None, switches=(allowance.TEST_CHANGE,)):
+def _switched(rc, judge, path, change, origin=None, switches=(allowance.TEST_CHANGE,), orphan=None):
     """1.2.0 A3: the disclosure kind the ③ rule switches in effect give this change (policy.allowance.switched), or
     None — allow-test-change by default (A3's callers). 1.2.0 B2: also `categories` (verification_categories of the
-    base path) and `fenced` (allowance.fenced of the path or its origin, with the settings' secret paths)."""
+    base path) and `fenced` (allowance.fenced of the path or its origin, with the settings' secret paths). 1.5.0:
+    `orphan` (need `orphan` of delete-orphan-goldens — absent: not orphaned)."""
     base = origin or path
     return allowance.switched(judge, allowance.Change(path, change),
                               {"switches": tuple(switches), "category": test_category(rc, base),
                                "categories": verification_categories(rc, base),
-                               "fenced": any(allowance.fenced(p, rc.secret_paths()) for p in {path, base})})
+                               "fenced": any(allowance.fenced(p, rc.secret_paths()) for p in {path, base}),
+                               "orphan": orphan})
+
+
+def golden_orphan(ctx, rc, head_sha, path):
+    """1.5.0 (features.delete-orphan-goldens): gitops.orphan_facts of the deleted base golden `path` (docs/specs/ no
+    reference) when policy.allowance.orphaned holds for it — a test file is one under verification rules of category
+    test only (test_category) —, else None; a git error is None too (fail closed: no orphan)."""
+    try:
+        facts = gitops.orphan_facts(ctx, ctx.base_sha, head_sha, path, skip=(SPECS_ROOT,))
+    except gitops.UnsafePath:
+        raise
+    except gitops.GitError:
+        return None
+    test = codes.VerificationCategory.TEST.value
+    return facts if allowance.orphaned(facts, lambda p: test_category(rc, p) == test) else None
 
 
 def frozen_violations(ctx, config, head_sha, allowed=(), human=(), disclosed=None,
@@ -3083,7 +3136,11 @@ def frozen_violations(ctx, config, head_sha, allowed=(), human=(), disclosed=Non
     discloses (judge `frozen`: a category-test file modified / renamed / deleted) is appended to it with its `kind`
     instead of being returned. None (the default): every violation is returned, as before.
     `switches` (1.2.0 B2): the ③ rule switches `disclosed` is for — allow-test-change by default (A3's callers);
-    allow-config-change discloses a golden / ci / runner / comparison-config file that is not fenced.
+    allow-config-change discloses a golden / ci / runner / comparison-config file that is not fenced. 1.5.0:
+    delete-orphan-goldens among them — a DELETED golden (categories golden / test only) no other switch discloses is
+    judged after the others: disclosed golden-orphaned with its `orphan` evidence {names, base_refs} when golden_orphan
+    holds and none of its base references is a violation itself (③: the test changes that made it an orphan pass on
+    their own); else a violation as before.
     Raises RunnerError without any verification rule — there would be nothing to prove."""
     rc = _repo_config(config)
     rules = [r["globs"] for r in rc.path_rules(codes.PathRuleKind.VERIFICATION.value)]
@@ -3099,11 +3156,15 @@ def frozen_violations(ctx, config, head_sha, allowed=(), human=(), disclosed=Non
     new_paths = {}
     for p in sorted(set(head) - set(base)):
         new_paths.setdefault(head[p], []).append(p)
-    out = []
+    out, later = [], []
+    orphans = disclosed is not None and allowance.ORPHAN_GOLDENS in switches
 
     def add(v, origin):
         kind = _switched(rc, "frozen", v["path"], v["change"], origin, switches) if disclosed is not None else None
-        if kind is None:
+        if kind is None and orphans and v["change"] == "deleted" \
+                and allowance.golden_only(verification_categories(rc, origin)):
+            later.append(v)                    # 1.5.0: judged once every other path is (③)
+        elif kind is None:
             out.append(v)
         else:
             disclosed.append(dict(v, kind=kind))
@@ -3126,7 +3187,25 @@ def frozen_violations(ctx, config, head_sha, allowed=(), human=(), disclosed=Non
             add({"path": renamed[p], "change": "renamed", "from": p}, p)
         else:
             add({"path": p, "change": "deleted", "from": None}, p)
+    bad = {v["path"] for v in out} | {v["from"] for v in out if v["from"]}
+    for v in later:
+        facts = golden_orphan(ctx, rc, head_sha, v["path"])
+        ok = facts is not None and not any(r["path"] in bad for r in facts["base_refs"])
+        kind = _switched(rc, "frozen", v["path"], v["change"], v["path"], switches, orphan=ok) if ok else None
+        if kind is None:
+            out.append(v)
+        else:
+            disclosed.append(dict(v, kind=kind, orphan={"names": facts["names"], "base_refs": facts["base_refs"]}))
+    if later:
+        out.sort(key=lambda v: v["from"] or v["path"])
     return out
+
+
+def orphan_line(orphan):
+    """1.5.0: one line of why a golden was taken for an orphan — the run log's and the PR's evidence."""
+    refs = ", ".join(f"{r['path']} ({r['change']})" for r in orphan.get("base_refs") or ())
+    names = ", ".join(f"`{n}`" for n in orphan.get("names") or ())
+    return f"no file at HEAD names {names}; at the base only: {refs}"
 
 
 def _removed_only(ctx, path, head_sha):
@@ -3204,18 +3283,21 @@ def _checker_run(ctx, st, module, procedure, attempt_dir, paths, *, issue, attem
 
 def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, start_head, start_tree, notes,
                   allowed_test_changes=(), human_paths=(), replaced_paths=None, allowed_test_removals=(),
-                  disclose_test_changes=False, disclose_config_changes=False):
+                  disclose_test_changes=False, disclose_config_changes=False, disclose_orphan_goldens=False):
     """verification-frozen / no-production-change → StepRun (facts.run.paths_check, exit code 0 / 1).
     1.2.0 A3: with `disclose_test_changes` verification-frozen leaves out what frozen_violations discloses — listed in
     the log, not in paths_check.violations; no-production-change is absolute line 10 and takes nothing of it.
-    1.2.0 B2: `disclose_config_changes` the same for allow-config-change (its own log heading)."""
+    1.2.0 B2: `disclose_config_changes` the same for allow-config-change (its own log heading). 1.5.0:
+    `disclose_orphan_goldens` for delete-orphan-goldens (its own heading, each golden with the names looked up and the
+    base files that held them)."""
     C = codes.CheckFailedReason
     t0 = time.monotonic()
     frozen = command == codes.PluginCommand.VERIFICATION_FROZEN.value
     patterns = None if frozen else _kind_globs(cfg, command, path_globs)
     excused = []
     switches = ((allowance.TEST_CHANGE,) if disclose_test_changes else ()) + \
-        ((allowance.CONFIG_CHANGE,) if disclose_config_changes else ())
+        ((allowance.CONFIG_CHANGE,) if disclose_config_changes else ()) + \
+        ((allowance.ORPHAN_GOLDENS,) if disclose_orphan_goldens else ())
     disclosed = [] if frozen and switches else None
     try:
         bad = frozen_violations(ctx, cfg, start_head, allowed=allowed_test_changes, human=human_paths,
@@ -3242,10 +3324,13 @@ def _git_fact_run(ctx, cfg, st, command, issue, paths, attempt_dir, path_globs, 
     if frozen and allowed_test_changes:
         lines += ["content changes a human allowed (E9-2):"] + _listed(sorted(allowed_test_changes))
     config_kinds = set(allowance.switch_kinds(allowance.CONFIG_CHANGE))
-    for head, part in ((DISCLOSED_LINE, [d for d in disclosed or () if d["kind"] not in config_kinds]),
-                       (DISCLOSED_CONFIG_LINE, [d for d in disclosed or () if d["kind"] in config_kinds])):
+    orphan_kinds = set(allowance.switch_kinds(allowance.ORPHAN_GOLDENS))
+    for head, part in ((DISCLOSED_LINE, [d for d in disclosed or () if d["kind"] not in config_kinds | orphan_kinds]),
+                       (DISCLOSED_CONFIG_LINE, [d for d in disclosed or () if d["kind"] in config_kinds]),
+                       (DISCLOSED_ORPHAN_LINE, [d for d in disclosed or () if d["kind"] in orphan_kinds])):
         if part:
             lines += [head] + _listed(f"{d['kind']}: {d['path']}" + (f" (from {d['from']})" if d["from"] else "")
+                                      + (f" — {orphan_line(d['orphan'])}" if d.get("orphan") else "")
                                       for d in part)
     if excused:
         lines += ["not counted — lines only removed from base test files a leader allowance of this Issue covers "

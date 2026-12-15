@@ -2,8 +2,8 @@
 
 **A short retro for a flow checkpoint.** It does not change `commands/sprint/retro.md`: it takes that retro's metric
 definitions (Phase 2) to one checkpoint segment and hands to `commands/evolve.md` the way its Phase 5 does. There is no
-capacity calibration (a flow has no capacity — its caps are run flags, nothing to ask), no tracker to close and no
-records prune to approve.
+capacity calibration (a flow has no capacity — its caps are run flags, and with `features.retro-tune` the engine's own
+small adjustments, shown in Phase 1: nothing to ask), no tracker to close and no records prune to approve.
 
 `$1` = the segment `K` (default: the last one the flow closed).
 
@@ -22,6 +22,12 @@ records prune to approve.
    causes (engine-caused stops are engine work, not the Issue's), cost per item, cycle and review wait (median), the
    human waits, the waits by reason (merge and human waits say the caps bound the flow), the engine incidents the
    checkpoint comment named. Numbers from the two outputs only — never a guess.
+4. **The engine's own adjustments** — `flow report`'s `adjustments` is not empty: end the summary with a table of every
+   one of them — what (`knob`), from → to, its `state` (`applied` not measured yet · `kept` · `inconclusive` it stays ·
+   `reverted` taken back · `pinned` the human's flag replaced it · `suggested` too far from the default, not applied),
+   when — and what is `frozen` (`tune.frozen`). Empty → no table. Nothing is asked: say once that
+   `/gld flow tune revert` takes the last one back and `/gld flow tune freeze <cap>` keeps the engine off it. The
+   human's own call — never run either without their word.
 
 ## Phase 2 — Evolve when it is due
 

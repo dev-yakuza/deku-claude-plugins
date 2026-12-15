@@ -3,8 +3,10 @@
 guard of evolution and autonomy, a score for every engine version).
 
     engine.py evalset check [DIR]                        every case file of DIR valid (schema, snapshot sha256, ids)
-    engine.py evalset score [--cases DIR] RESULT … [--control VERSION] [--md OUT] [--json OUT]
+    engine.py evalset score [--cases DIR] RESULT … [--control VERSION] [--by run|version] [--md OUT] [--json OUT]
                                                          runner results (files, or folders of them) against the cases
+                                                         (1.5.0 oe4: a row per engine version and run, run ids,
+                                                         variants and minutes in the case rows, AC 채점 / 미채점)
     engine.py evalset propose --out DIR [--records DIR] [--repo O/N …] [--count 25] [--checkout O/N=PATH …]
                                                          drafts from the records (read only), for a person to review
     engine.py evalset freeze --reason TEXT [--cases DIR]  1.3.0 V10: fix the set by sha256 (freeze.json)
@@ -43,6 +45,11 @@ differs; `score` (and evalcompare) with a difference say 평가 바뀜 at the to
 control judgment; compare no verdict). lock_cases / unlock_cases / unlock_stale: the cases folder at mode 0 while an
 evaluation run's engine runs, with a `<folder>.gld-lock` marker {pid, mode}; load_cases gives a folder its mode back
 when that process is gone, and says who holds it when it lives.
+1.5.0 M2-D1: one evaluation run per cases folder at a time — lease_cases holds `<folder>.gld-run` (flock, released
+when the process ends however it ends; {pid, who, at} in it) for the whole run (evalset run, evalset hidden verify
+--write); a second one is refused before it starts (CasesBusy, naming the holder). lock_cases never takes over a
+marker of another live process (CasesBusy) and keeps the mode a stale marker recorded (not the 0 that marker's lock
+left); unlock_cases never gives a folder back a mode its owner cannot list.
 
 A case (schemas/evalset-case.schema.json) is `<id>.json` + its frozen `<id>.issue.md`. 1.2.0 M10b: the cases live
 outside every repository, in <engine home>/evalset/cases (default_cases; DIR / --cases another folder) — the
@@ -83,6 +90,8 @@ Layer: apps (L4): replay (the comparer, the recorded-session readers), measure (
 evalhidden (the hidden tests), github (read only: an Issue, a PR's closing references). No engine module imports it.
 """
 
+import datetime
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -92,6 +101,7 @@ import statistics
 
 from . import acparse, codes, evalhidden, github, measure as measuremod, paths as pathsmod, replay as replaymod, \
     schema as schemamod
+from .policy import paths as policypaths
 
 FORMAT = 1
 CASE_SCHEMA = "evalset-case"
@@ -107,6 +117,11 @@ _VERSION = re.compile(r"\A(\d+)\.(\d+)\.(\d+)(?:-(?:dev|exp)\.(\d+))?")
 
 class EvalsetError(Exception):
     pass
+
+
+class CasesBusy(EvalsetError):
+    """1.5.0 M2-D1: the cases folder is another live process's — its run lease (lease_cases) or its lock marker
+    (lock_cases)."""
 
 
 # --- files -------------------------------------------------------------------------------------------------------------
@@ -315,19 +330,56 @@ def _alive(pid):
         return True
 
 
+OWNER_RX = 0o500
+
+
+def _marker(folder):
+    """(pid, mode) of the folder's lock marker, or None (none, or unreadable)."""
+    marker = os.path.realpath(folder) + LOCK_SUFFIX
+    if not os.path.isfile(marker):
+        return None
+    try:
+        got = json.loads(_read(marker).decode("utf-8"))
+        return int(got["pid"]), int(got["mode"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _listable(mode):
+    """1.5.0 M2-D1: a mode to give the cases folder back — never one its owner cannot list (a marker that recorded the
+    0 of another run's lock)."""
+    return mode | 0o700 if mode & OWNER_RX != OWNER_RX else mode
+
+
 def lock_cases(folder):
     """1.3.0 V10: make the cases folder unreadable (mode 0) while an evaluation run's engine runs → its old mode. The
-    marker beside it lets a later command undo a lock a killed run left (unlock_stale)."""
+    marker beside it lets a later command undo a lock a killed run left (unlock_stale). 1.5.0 M2-D1: CasesBusy when
+    the marker is another live process's (never written over: the folder would get that lock's 0 back); a stale
+    marker's mode is the old mode (the folder is at 0 then); a folder its owner cannot list with no marker is refused
+    (its old mode is unknown)."""
     folder = os.path.realpath(folder)
-    mode = os.stat(folder).st_mode & 0o7777
+    held = _marker(folder)
+    if held is not None and held[0] != os.getpid() and _alive(held[0]):
+        raise CasesBusy(f"the cases folder {folder} is locked by process {held[0]} ({os.path.basename(folder)}"
+                        f"{LOCK_SUFFIX}) — another evaluation run's engine runs; one run per cases folder at a time")
+    now = os.stat(folder).st_mode & 0o7777
+    if held is None and now & OWNER_RX != OWNER_RX:
+        raise EvalsetError(f"the cases folder {folder} is mode {now:03o} and no {LOCK_SUFFIX} marker says its mode — "
+                           "give it its mode back (chmod 755) when no evaluation run holds it")
+    mode = _listable(held[1]) if held is not None else now
     _write(folder + LOCK_SUFFIX, json.dumps({"pid": os.getpid(), "mode": mode}) + "\n")
     os.chmod(folder, 0)
     return mode
 
 
 def unlock_cases(folder, mode):
+    """The folder at `mode` again (1.5.0 M2-D1: one its owner can list) and the marker removed — unless the marker is
+    another live process's (then the folder is that process's to give back)."""
     folder = os.path.realpath(folder)
-    os.chmod(folder, mode)
+    held = _marker(folder)
+    if held is not None and held[0] != os.getpid() and _alive(held[0]):
+        return
+    os.chmod(folder, _listable(mode))
     try:
         os.unlink(folder + LOCK_SUFFIX)
     except FileNotFoundError:
@@ -336,17 +388,66 @@ def unlock_cases(folder, mode):
 
 def unlock_stale(folder):
     """A lock whose process is gone (or this one's): the folder gets its mode back."""
-    marker = os.path.realpath(folder) + LOCK_SUFFIX
-    if not os.path.isfile(marker):
+    held = _marker(folder)
+    if held is None:
         return
-    try:
-        got = json.loads(_read(marker).decode("utf-8"))
-        pid, mode = int(got["pid"]), int(got["mode"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return
+    pid, mode = held
     if pid != os.getpid() and _alive(pid):
         return
     unlock_cases(folder, mode)
+
+
+RUN_LEASE_SUFFIX = ".gld-run"
+"""1.5.0 M2-D1: `<cases folder>.gld-run` beside a cases folder — the flock of the one evaluation run that uses the
+folder ({pid, who, at} in it). Held for the whole run, released when its process ends however it ends."""
+
+
+def _lease_text(folder, path):
+    try:
+        got = json.loads(_read(path).decode("utf-8"))
+    except (OSError, ValueError):
+        got = {}
+    got = got if isinstance(got, dict) else {}
+    return (f"the cases folder {os.path.realpath(folder)} is in use by {got.get('who') or 'another evaluation run'}"
+            + (f" (pid {got['pid']}, since {got.get('at')})" if got.get("pid") else "")
+            + f" — one evaluation run per cases folder at a time ({os.path.basename(path)} held): wait for it to end "
+              "(engine.py evalset wait --run-id ID), then start this one")
+
+
+def lease_cases(folder, who):
+    """1.5.0 M2-D1: hold the cases folder's run lease (flock of <folder>.gld-run, non-blocking) → the fd to close at
+    the end. CasesBusy when another process holds it — the text names it (`who`, pid, since). The fd is not inherited
+    (PEP 446): the engines a run starts do not hold it."""
+    path = os.path.realpath(folder) + RUN_LEASE_SUFFIX
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise CasesBusy(_lease_text(folder, path)) from None
+    at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, (json.dumps({"pid": os.getpid(), "who": who, "at": at}) + "\n").encode("utf-8"), 0)
+    return fd
+
+
+def cases_busy(folder):
+    """1.5.0 M2-D1: None when no process holds the cases folder's run lease, else why (the holder) — read only (a probe
+    flock released at once). For a command about to start a run (--detach, the dry run)."""
+    path = os.path.realpath(folder) + RUN_LEASE_SUFFIX
+    if not os.path.isfile(path):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return _lease_text(folder, path)
+    finally:
+        os.close(fd)
+    return None
 
 
 # --- one case ----------------------------------------------------------------------------------------------------------
@@ -370,6 +471,8 @@ def score_case(case, result):
     """The score of one result against its case (see the module text)."""
     row = {"case": case["id"], "repo": case["repo"], "template": case["template"], "status": result["status"],
            "repeat": result.get("repeat"), "scored": result["status"] == RAN,
+           "run_id": result.get("run_id"), "variant": variant_of(result),                    # 1.5.0 oe4 (O2)
+           "duration_s": result.get("duration_s"),
            "cost": [case["baseline"]["cost_usd"], result.get("cost_usd")],
            "turns": [case["baseline"]["turns"], result.get("turns")],
            "human_answers": result.get("human_answers")}
@@ -404,6 +507,19 @@ def score_case(case, result):
                    and row["must_pass"][0] == row["must_pass"][1] and ac_ok)
     _v130_columns(row, result)
     return row
+
+
+def variant_of(result):
+    """1.5.0 oe4: what the result's arm changed — the --variant name, else `patch <sha256[:8]>` (--config-patch),
+    else `override <sha256[:8]>`, else None."""
+    v = result.get("variant")
+    if isinstance(v, dict) and v.get("name"):
+        return v["name"]
+    for key, word in (("config_patch", "patch"), ("overrides", "override")):
+        sha = (result.get(key) or {}).get("sha256")
+        if sha:
+            return f"{word} {sha[:8]}"
+    return None
 
 
 def _v130_columns(row, result):
@@ -481,6 +597,7 @@ def aggregate(rows, n_cases):
         "done_gate_same": [sum(1 for d in dgs if d["same"]), len(dgs)] if dgs else None,
         "ac": _sum2(r["done_gate"]["ac"] for r in scored if "done_gate" in r and r["ac_comparable"]),
         "ac_not_comparable": sum(1 for r in scored if "done_gate" in r and not r["ac_comparable"]),
+        "ac_scored": [sum(1 for r in scored if "done_gate" in r and r["ac_comparable"]), len(scored)],   # 1.5.0 oe4
         "pass": _count(scored, "pass"),
         "writer": {"ac_set_same": [sum(ac_same), len(ac_same)] if ac_same else None,
                    "jaccard_mean": round(sum(jac) / len(jac), 4) if jac else None, "jaccard_n": len(jac)},
@@ -530,30 +647,67 @@ def judge_writers(agg, control):
     return out
 
 
-def score(cases, results, control=None, eval_changed=None):
-    """The per-version report of `results` against `cases`. 1.3.0 V10: `eval_changed` = what differs from the freeze
-    (frozen_changes; non-empty → the table says 평가 바뀜 and judges nothing against the control)."""
-    by_version, unknown = {}, []
+BY_RUN, BY_VERSION = "run", "version"
+
+
+def _groups(results, cases, by):
+    """1.5.0 oe4 (O2): {(engine version, run id or None): [row]} and the unknown results. By run (the default) the
+    results of two runs of one engine version — a control and a variant arm — are two groups; by version, the 1.2.0
+    grouping."""
+    groups, unknown = {}, []
     for res in results:
         case = cases.get(res["case"])
         if case is None:
             unknown.append({"case": res["case"], "engine_version": res["engine_version"], "run_id": res["run_id"]})
             continue
-        by_version.setdefault(res["engine_version"], []).append(score_case(case, res))
-    if control is not None and control not in by_version:
-        raise EvalsetError(f"--control {control}: no result of that engine version")
+        key = (res["engine_version"], res["run_id"] if by == BY_RUN else None)
+        groups.setdefault(key, []).append(score_case(case, res))
+    return groups, unknown
+
+
+def _labels(groups):
+    """{(version, run): label} — the version alone when it has one group (the 1.2.0 table), else `version (run)`."""
+    per = {}
+    for v, rid in groups:
+        per.setdefault(v, []).append(rid)
+    return {(v, rid): v if len(per[v]) == 1 or rid is None else f"{v} ({rid})" for v, rid in groups}
+
+
+def _control_label(control, labels):
+    if control is None or control in labels.values():
+        return control
+    hits = sorted({lab for (v, rid), lab in labels.items() if control in (v, rid)})
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        raise EvalsetError(f"--control {control}: names {len(hits)} runs — give one of {', '.join(hits)}")
+    raise EvalsetError(f"--control {control}: no result of that engine version")
+
+
+def score(cases, results, control=None, eval_changed=None, by=BY_RUN):
+    """The per-version report of `results` against `cases`. 1.3.0 V10: `eval_changed` = what differs from the freeze
+    (frozen_changes; non-empty → the table says 평가 바뀜 and judges nothing against the control). 1.5.0 oe4: grouped
+    by (engine version, run id) — `by` BY_VERSION for the 1.2.0 grouping; `control` a group label, a version or a run id
+    that names one group."""
+    groups, unknown = _groups(results, cases, by)
+    labels = _labels(groups)
+    control = _control_label(control, labels)
     versions = {}
-    for v in sorted(by_version, key=version_key):
-        rows = sorted(by_version[v], key=lambda r: (r["case"], r.get("repeat") or 0))
+    for key in sorted(groups, key=lambda k: (version_key(k[0]), k[1] or "")):
+        rows = sorted(groups[key], key=lambda r: (r["case"], r.get("repeat") or 0, r.get("run_id") or ""))
         agg = aggregate(rows, len(cases))
         agg["not_run"] = sorted(set(cases) - {r["case"] for r in rows})
-        versions[v] = {"aggregate": agg, "rows": rows}
+        versions[labels[key]] = {"aggregate": agg, "rows": rows, "engine_version": key[0],
+                                 "run_id": key[1] if key[1] is not None else
+                                 (sorted({r.get("run_id") or "" for r in rows})[0] if len({r.get("run_id") for r in rows})
+                                  == 1 else None)}
     ctrl = versions[control]["aggregate"] if control is not None and not eval_changed else None
     for v, rep in versions.items():
         rep["aggregate"]["writer_vs_control"] = None if v == control else judge_writers(rep["aggregate"], ctrl)
         a = rep["aggregate"]["ac"]
         rep["aggregate"]["ac_pass"] = None if not a or not a[1] or eval_changed else a[0] / a[1] >= replaymod.PASS_AC
-    out = {"format": FORMAT, "cases": len(cases), "control": control, "versions": versions, "unknown": unknown}
+    out = {"format": FORMAT, "cases": len(cases), "control": control, "versions": versions, "unknown": unknown,
+           "by": by}
     if eval_changed:
         out["eval_changed"] = list(eval_changed)
     return out
@@ -592,9 +746,24 @@ def _writer_cell(agg, control):
 
 
 def _ac_cell(a):
+    """1.5.0 oe4 (O3, OE-3 — shown only): how many results the AC agreement judged and how many it did not (no
+    done-gate in the case, or AC numbers that differ) — a not-judged result still passes as before."""
     cell = _frac(a["ac"]) + ("" if a["ac_pass"] is None else " " + _yn(a["ac_pass"]))
     n = a["ac_not_comparable"]
+    sc = a.get("ac_scored")
+    if sc:
+        cell += f" · 채점 {sc[0]}/{sc[1]} · 미채점 {sc[1] - sc[0]}"
     return cell + (f" (AC 번호 다름 {n}건)" if n else "")
+
+
+def row_name(row):
+    """1.5.0 oe4 (O2): `case #repeat (run)`."""
+    return row["case"] + (f" #{row['repeat']}" if row.get("repeat") else "") \
+        + (f" ({row['run_id']})" if row.get("run_id") else "")
+
+
+def _minutes(x):
+    return "—" if not isinstance(x, (int, float)) else f"{x / 60:.1f}"
 
 
 def to_markdown(rep):
@@ -620,16 +789,19 @@ def to_markdown(rep):
             f"| {a['human_answers']} |")
     lines += ["", "기준: 결말·경로·테스트·AC 는 절대 기준(AC 판정 일치 ≥ 95%, M2 비교기). 작성 역할은 M4 흔들림 기준에 따라 "
               f"대조군 대비만 판정(AC 집합 = 대조군 비율 − 1건, Jaccard ≥ 대조군 평균 − {WRITER_JACCARD_SLACK}). "
-              "AC 판정은 AC 번호로 맞추므로 실행의 analysis AC 집합이 원본과 다르면(AC 번호 다름) 판정하지 않는다. "
+              "AC 판정은 AC 번호로 맞추므로 실행의 analysis AC 집합이 원본과 다르면(AC 번호 다름) 판정하지 않는다 — "
+              "채점 n/m 은 AC 를 판정한 결과 수, 미채점은 판정 없이 통과로 센 수(규칙은 그대로, 수만 보임). "
+              "엔진 버전 하나에 run 이 여럿이면 run 마다 한 줄(`버전 (run)`; --by version 이면 1.2.0 처럼 한 줄). "
               "비용·턴은 보고만. 안 돈 것(인프라 실패·사용량 한도·시작 안 함·결과 없음)은 채점하지 않는다.", ""]
     for v, r in rep["versions"].items():
         lines += [f"## {v}", "", "| 사례 | 상태 | 결말 (기대 → 실행) | 바뀌어야 할 경로 | 바뀌면 안 될 경로 | 테스트 "
-                  "| done-gate (기대 → 실행) | AC | 통과 | 비용 (원본 → 실행) | 턴 |", "|" + "---|" * 11]
+                  "| done-gate (기대 → 실행) | AC | 통과 | 비용 (원본 → 실행) | 턴 | 시간(분) | 변형 |", "|" + "---|" * 13]
         for row in r["rows"]:
-            name = row["case"] + (f" #{row['repeat']}" if row.get("repeat") else "")
+            name = row_name(row)
+            tail = f" {_minutes(row.get('duration_s'))} | {row.get('variant') or '—'} |"
             if not row["scored"]:
                 lines.append(f"| {name} | {row['status']} | — | — | — | — | — | — | — "
-                             f"| {_usd(row['cost'][0])} → {_usd(row['cost'][1])} | — |")
+                             f"| {_usd(row['cost'][0])} → {_usd(row['cost'][1])} | — |" + tail)
                 continue
             dg = row.get("done_gate")
             lines.append(
@@ -641,7 +813,8 @@ def to_markdown(rep):
                 + f" | {(dg['decision'][0] + ' → ' + str(dg['decision'][1])) if dg else '—'} "
                 f"| {(_frac(dg['ac']) if row['ac_comparable'] else 'AC 번호 다름') if dg else '—'} "
                 f"| {'예' if row['pass'] else '아니오'} "
-                f"| {_usd(row['cost'][0])} → {_usd(row['cost'][1])} | {_num(row['turns'][0])} → {_num(row['turns'][1])} |")
+                f"| {_usd(row['cost'][0])} → {_usd(row['cost'][1])} | {_num(row['turns'][0])} → {_num(row['turns'][1])} |"
+                + tail)
         if r["aggregate"]["not_run"]:
             lines.append(f"\n결과 없음: {', '.join(r['aggregate']['not_run'])}")
         lines.append("")
@@ -687,7 +860,7 @@ def _v130_markdown(rep):
                   "| 범위 밖 | 새 파일 | 지운 테스트 | 주석 |", "|" + "---|" * 12]
         for row in rows:
             h, mr, ft = row.get("hidden") or {}, row.get("merge_ready") or {}, row.get("fit") or {}
-            name = row["case"] + (f" #{row['repeat']}" if row.get("repeat") else "")
+            name = row_name(row)
             sv = solved_of(row)
             cell = "—" if not h else (_tf(sv) if sv is not None else
                                       ("검증 안 됨" if h["status"] == "ran" else "안 돎"))
@@ -849,6 +1022,28 @@ def last_done_gate(sessions):
                   "ac_verdicts": [{"ac": v["ac"], "status": v.get("status")} for v in r["ac_verdicts"]
                                   if isinstance(v, dict) and isinstance(v.get("ac"), int) and isinstance(v.get("status"), str)]}
     return dg
+
+
+def done_gate_reruns(sessions):
+    """1.5.0 oe1: how many times the done-gate sent the work back — the accepted done-gate answers (last_done_gate's
+    filter) that are `rerun` (an escalate or an approve ends the gate; v141/lean-ab-results.md §2 counts the reruns:
+    rerun · rerun · escalate = 2)."""
+    return sum(1 for s in sessions
+               if s[1].startswith("runs/") and isinstance(s[5], dict) and isinstance(s[5].get("ac_verdicts"), list)
+               and s[5].get("answer") == codes.LeaderAnswer.RERUN.value and _accepted(s[3]))
+
+
+SPECS_PREFIX = "docs/specs/"
+
+
+def outside_pr(case, changed_paths):
+    """1.5.0 oe1 (OE-2): the changed paths outside what the case's merged PR had to change, for a case without hidden
+    tests (fit.outside needs them) — changed − expected.must_change (paths / globs) − test paths (policy.paths: the
+    engine's own test classification, as fit_of counts them) − docs/specs/. Deterministic, read only."""
+    must = (case.get("expected") or {}).get("must_change") or ()
+    return sorted(p for p in changed_paths
+                  if not p.startswith(SPECS_PREFIX) and not any(path_matches(p, g) for g in must)
+                  and not policypaths.classify(p).name_test)
 
 
 def _draft(records, f, overrides, environ):
@@ -1401,7 +1596,7 @@ def run_cli(args, environ, out, make_gh=None):
         folder = _cases_arg(args.cases, environ)
         cases = load_cases(folder)
         rep = score(cases, load_results(args.result), control=args.control,
-                    eval_changed=frozen_changes(folder, cases, environ))
+                    eval_changed=frozen_changes(folder, cases, environ), by=args.by)
         md = to_markdown(rep)
         if args.json:
             _write(args.json, json.dumps(rep, ensure_ascii=False, indent=1) + "\n")
@@ -1450,7 +1645,11 @@ def add_parsers(sub, repo_type, parser_class):
     x.add_argument("--cases", metavar="DIR", help="the cases folder (default: <engine home>/evalset/cases)")
     x.add_argument("result", nargs="+", metavar="RESULT", help="a result file, or a folder of them")
     x.add_argument("--control", metavar="VERSION",
-                   help="the engine version whose results are the control of the writing roles (M4)")
+                   help="the engine version whose results are the control of the writing roles (M4); 1.5.0: a run id, "
+                        "or `VERSION (RUN)`, when a version has several runs")
+    x.add_argument("--by", choices=(BY_RUN, BY_VERSION), default=BY_RUN,
+                   help="1.5.0 oe4: one table row per (engine version, run) — the default — or per engine version "
+                        "(1.2.0: two runs of one version mixed)")
     x.add_argument("--md", metavar="OUT")
     x.add_argument("--json", metavar="OUT")
     return ep

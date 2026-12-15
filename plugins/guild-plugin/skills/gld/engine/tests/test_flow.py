@@ -11,7 +11,7 @@ import tempfile
 import time
 import unittest
 
-from gxengine import basecheck, cli, codes, defaults, flow, lifecycle, paths as pathsmod, sprinttracker, store
+from gxengine import basecheck, cli, codes, defaults, flow, lifecycle, paths as pathsmod, sprinttracker, store, tune
 from tests import test_sprint as TS
 from tests.helpers import fakes
 
@@ -54,6 +54,13 @@ class Tracker:
         self.comments.append(body)
         return 9000 + len(self.comments)
 
+    seg_facts = None                                     # 1.5.0 item 1: {segment: its facts} or an exception
+
+    def segment_facts(self, gh, fp, k):
+        if isinstance(self.seg_facts, Exception):
+            raise self.seg_facts
+        return dict(tune.NO_FACTS, **(self.seg_facts or {}).get(k, {}))
+
 
 class Case(unittest.TestCase):
     def setUp(self):
@@ -80,6 +87,7 @@ class Case(unittest.TestCase):
         self.signals = None
         self.evolves, self.evolve_output, self.evolve_rc = [], None, 0
         self.healths, self.health_answer = [], None     # 1.4.0 merge 2: the checkpoint's health calls
+        self.maints, self.maint_answer = [], None       # 1.5.0 item 2: the collector's calls
 
     def write_plugin(self, text):
         with open(os.path.join(self.plugin, "skills", "gld", "engine", "engine.py"), "w") as f:
@@ -116,6 +124,11 @@ class Case(unittest.TestCase):
                                       "blocked_by": ["backpressure"] if backpressure else [],
                                       "made": [501] if propose and not backpressure else [], "error": None}
 
+    def maintenance(self, repo, checkout, environ, plugin_root):
+        self.maints.append({"repo": repo, "checkout": checkout, "started": len(self.spawned)})
+        return self.maint_answer or {"made": [601], "updated": [], "security_open": 1, "deps_issue": 602,
+                                     "human_issue": None, "counts": None, "error": None}
+
     def sleep(self, seconds):
         self.slept.append(seconds)
         self.t += seconds
@@ -136,7 +149,7 @@ class Case(unittest.TestCase):
         kw = dict(spawn_member=self.spawn, base_check=base_check, tracker=self.tracker, git=self.git,
                   self_check=lambda: self.check_ok, facts=self.facts,
                   evolve_open=lambda repo, checkout, environ, plugin_root: self.signals, health=self.health,
-                  now=lambda: self.t, sleep=self.sleep)
+                  now=lambda: self.t, sleep=self.sleep, maintenance=self.maintenance)
         kw.update(over)
         return flow.FlowUnits(**kw)
 
@@ -527,6 +540,32 @@ class Checkpoints(Case):
         self.assertEqual(self.started(), list(range(101, 108)), "the flow went on after the checkpoint")
         self.assertEqual([r["segment"] for r in s["items"]], [1] * 6 + [2])
 
+    def test_the_segments_waits_of_people(self):
+        """1.5.0 item 1 (rt2): the file's `facts` are flow facts' medians of the segment's items, read within the
+        boundary's read limit; GitHub not answering is nulls and a warning, never a stop."""
+        from tests.test_flowqueue import FakeGh
+
+        def pulls(n, merged):
+            return [{"number": 900 + n, "state": "closed" if merged else "open", "merged_at": merged,
+                     "closed_at": merged, "created_at": "2026-12-09T04:00:00Z", "draft": False,
+                     "head": {"ref": f"gld/{n}", "sha": "a" * 40}, "base": {"ref": "main"}}]
+        ends = {101: "2026-12-09T05:00:00Z", 102: "2026-12-09T07:00:00Z", 103: None}
+        gh = FakeGh({f"pulls?head=acme%3Agld%2F{n}&state=all": pulls(n, end) for n, end in ends.items()})
+        self.tracker.segment_facts = lambda _, fp, k: flow.FlowTracker.segment_facts(gh, fp, k)
+        self.run_flow(every=3)
+        with open(self.fp.segment_file(1), encoding="utf-8") as f:
+            seg = json.load(f)
+        self.assertEqual({k: seg["facts"][k] for k in ("review_closed", "answer_wait_median_s", "answer_closed", "unread")},
+                         {"review_closed": 2, "answer_wait_median_s": None, "answer_closed": 0, "unread": 0})
+        self.assertGreaterEqual(seg["facts"]["review_wait_median_s"], 7200.0)
+        self.setUp()
+        self.tracker.seg_facts = ValueError("no answer")
+        self.run_flow(every=3)
+        self.ended("finished", "drained")
+        with open(self.fp.segment_file(1), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["facts"], tune.NO_FACTS)
+        self.assertIn("the review and answer waits were not read", self.log("warning")[0]["note"])
+
     def test_not_due(self):
         self.issues = [ready(n) for n in range(101, 106)]
         for signals, prs, due in ((4, [], False), (5, [9], False), (None, [], False), (5, [], True)):
@@ -637,6 +676,168 @@ class FlowEvolve(Case):
         for bad in render.FORBIDDEN_FLAGS + ("--allowed-tools",):
             self.assertNotIn(bad, argv)
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "default")
+
+
+class Tune(Case):
+    """1.5.0 item 1 (v150/1-retro-tune-design.md §3, §8): with features.retro-tune (and flow) on the base's settings a
+    checkpoint moves one cap by one step, the next one judges it; the ledger, flow.json's limits, the comment. Here the
+    reviews are slow (72 h and more), so max_open_prs goes down."""
+
+    TUNE_ON = {"format": 1, "features": {"flow": True, "retro-tune": True}}
+
+    def setUp(self):
+        super().setUp()
+        self.issues = [ready(n) for n in range(101, 107)]
+        self.settings(self.TUNE_ON)
+        self.reviews(None, 80, 60)
+
+    def settings(self, obj):
+        self.git.config = ("100644", "x", (json.dumps(obj) + "\n").encode())
+
+    def reviews(self, *hours):
+        self.tracker.seg_facts = {k: {"review_wait_median_s": None if h is None else h * 3600.0, "review_closed": 2}
+                                  for k, h in enumerate(hours, 1)}
+
+    def segment(self, k):
+        with open(self.fp.segment_file(k), encoding="utf-8") as f:
+            return json.load(f)
+
+    def caps(self):
+        """The open-PR cap at each item start."""
+        return [x["data"]["max"] for x in self.log("backpressure")][:len(self.started())]
+
+    def ledger(self):
+        return [(r["kind"], r["knob"], r.get("to")) for r in tune.read(self.fp)]
+
+    def test_off_nothing_changes(self):
+        """The switch off (the default): the caps are byte for byte what they were, no ledger, no word of it anywhere."""
+        self.settings(ON)
+        self.run_flow(every=2)
+        self.ended("finished", "drained")
+        self.assertEqual(self.s["limits"], {"max_open_prs": 3, "max_human_waits": 3, "max_usd": 100.0, "max_issues": None,
+                                            "every": 2, "idle_exit_s": 1200.0})
+        self.assertFalse(os.path.exists(self.fp.tune))
+        self.assertNotIn("tune", self.segment(2))
+        self.assertNotIn("tune", self.log("checkpoint")[1]["data"])
+        self.assertNotIn("- tune:", self.tracker.comments[1])
+
+    def test_it_needs_flow_on_the_base(self):
+        self.settings({"format": 1, "features": {"retro-tune": True}})
+        self.run_flow(every=2)
+        self.assertFalse(os.path.exists(self.fp.tune))
+
+    def test_a_change_holds_from_the_next_item_and_is_kept(self):
+        self.run_flow(every=2)
+        self.ended("finished", "drained")
+        self.assertEqual(self.caps(), [3, 3, 3, 3, 2, 2], "the first segment has nothing to compare with")
+        self.assertEqual(self.ledger(), [("applied", "max_open_prs", 2), ("evaluated", "max_open_prs", None)])
+        self.assertEqual(tune.read(self.fp)[1]["verdict"], "kept")
+        lim = self.s["limits"]
+        self.assertEqual((lim["max_open_prs"], lim["source"]), (2, {
+            "max_open_prs": "tune:t:2:max_open_prs", "max_human_waits": "default", "every": "flag"}))
+        self.assertIn("- tune: no change\n", self.tracker.comments[0])
+        self.assertIn("- tune: max_open_prs 3→2 (review_wait_h 80)\n", self.tracker.comments[1])
+        self.assertIn("- tune: eval t:2:max_open_prs kept (review_wait_h 80→60)\n", self.tracker.comments[2])
+        self.assertEqual(self.segment(2)["tune"][0]["id"], "t:2:max_open_prs")
+        self.assertEqual(self.log("checkpoint")[1]["data"]["tune"],
+                         [{"kind": "applied", "id": "t:2:max_open_prs", "knob": "max_open_prs", "from": 3, "to": 2}])
+        self.issues = [ready(107)]
+        self.spawned.clear()
+        self.run_flow()
+        self.assertEqual(self.s["limits"]["max_open_prs"], 2, "the next run goes on with it")
+
+    def test_worse_is_taken_back_by_the_engine(self):
+        self.reviews(None, 80, 100)
+        self.issues = [ready(n) for n in range(101, 109)]
+        self.run_flow(every=2)
+        self.assertEqual(self.caps(), [3, 3, 3, 3, 2, 2, 3, 3])
+        self.assertEqual(self.ledger(), [("applied", "max_open_prs", 2), ("evaluated", "max_open_prs", None),
+                                         ("reverted", "max_open_prs", 3)])
+        self.assertEqual(self.s["limits"]["source"]["max_open_prs"], "default")
+        self.assertIn("- tune: eval t:2:max_open_prs worse (review_wait_h 80→100) · max_open_prs 2→3 taken back by the "
+                      "engine\n", self.tracker.comments[2])
+
+    def test_status_and_report_show_it(self):
+        """§4: every automatic change is in the status and the report (the flow retro's table), nothing without one."""
+        self.settings(ON)
+        self.run_flow(every=2)
+        rep = flow.status_report(self.fp)
+        self.assertIsNone(rep["tune"])
+        self.assertNotIn("adjusted", flow.status_text(rep))
+        self.assertEqual((flow.report_object(self.fp)["tune"], flow.report_object(self.fp)["adjustments"]), (None, []))
+        self.setUp()
+        self.run_flow(every=2)
+        tune.append(self.fp, tune.human_freeze(tune.read(self.fp), "every", at=store.now_ts(), segment=4))
+        rep = flow.status_report(self.fp)
+        self.assertEqual(([a["state"] for a in rep["tune"]["active"]], rep["tune"]["frozen"]), (["kept"], ["every"]))
+        self.assertIn("- adjusted by the engine: max_open_prs 3→2 (t:2:max_open_prs, kept) · frozen: every\n",
+                      flow.status_text(rep))
+        got = flow.report_object(self.fp)
+        self.assertEqual([(a["knob"], a["from"], a["to"], a["state"]) for a in got["adjustments"]],
+                         [("max_open_prs", 3, 2, "kept")])
+        with open(self.fp.tune, "a", encoding="utf-8") as f:
+            f.write("{\n")
+        self.assertIsNone(flow.status_report(self.fp)["tune"], "a broken ledger does not break the view")
+
+    def test_a_halt_since_takes_it_back(self):
+        """The flow ended halted:failure-streak after the change: the next checkpoint (a later run's) blames it."""
+        for n in (105, 106):
+            self.script[n] = [(1, None)]
+        self.run_flow(every=2)
+        self.ended("halted", "failure-streak")
+        self.script.clear()
+        self.issues = [ready(107), ready(108)]
+        self.run_flow()
+        self.assertEqual(self.ledger()[-2:], [("evaluated", "max_open_prs", None), ("reverted", "max_open_prs", 3)])
+        self.assertEqual(tune.read(self.fp)[-2]["why"], "halt:failure-streak")
+
+    def test_a_persons_flag_wins(self):
+        self.run_flow(every=2, max_open_prs=3)
+        self.assertEqual(self.ledger(), [], "the flagged cap is not touched in this run")
+        self.setUp()
+        self.run_flow(every=2)
+        self.assertEqual(self.s["limits"]["max_open_prs"], 2)
+        self.issues = [ready(107)]
+        self.run_flow(max_open_prs=4)
+        self.assertEqual((self.s["limits"]["max_open_prs"], self.s["limits"]["source"]["max_open_prs"]), (4, "flag"))
+        self.assertEqual(self.ledger()[-1], ("pinned", "max_open_prs", 4))
+        self.issues = [ready(108)]
+        self.run_flow()
+        self.assertEqual((self.s["limits"]["max_open_prs"], self.s["limits"]["source"]["max_open_prs"]), (4, "earlier"),
+                         "and the adjustment of before it does not come back")
+
+    def test_a_person_takes_it_back_while_the_flow_runs(self):
+        def revert(issue, tail):
+            if issue == 105:
+                tune.append(self.fp, tune.human_revert(tune.read(self.fp), at=store.now_ts(), segment=3))
+        self.on_spawn = revert
+        self.run_flow(every=2)
+        self.assertEqual(self.caps(), [3, 3, 3, 3, 2, 3], "from the next item boundary")
+        self.assertEqual(self.ledger(), [("applied", "max_open_prs", 2), ("reverted", "max_open_prs", 3)],
+                         "and nothing is judged any more")
+
+    def test_switched_off_the_caps_stay_until_a_reset(self):
+        self.run_flow(every=2)
+        self.settings(ON)
+        self.issues = [ready(107)]
+        self.run_flow()
+        self.assertEqual(self.s["limits"]["max_open_prs"], 2)
+        self.assertNotIn("source", self.s["limits"])
+        tune.append(self.fp, tune.human_reset(tune.read(self.fp), at=store.now_ts(), segment=4))
+        self.issues = [ready(108)]
+        self.run_flow()
+        self.assertEqual(self.s["limits"]["max_open_prs"], 3)
+
+    def test_a_ledger_that_does_not_read_changes_nothing(self):
+        os.makedirs(self.fp.dir)
+        with open(self.fp.tune, "w", encoding="utf-8") as f:
+            f.write("{\n")
+        self.run_flow(every=2)
+        self.ended("finished", "drained")
+        self.assertEqual(self.s["limits"]["max_open_prs"], 3)
+        self.assertIn("the tune ledger was not used", self.log("warning")[0]["note"])
+        with open(self.fp.tune, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{\n")
 
 
 class Health(Case):
@@ -750,6 +951,142 @@ class Health(Case):
         self.assertIn("- health: scan did not answer\n", self.tracker.comments[0])
 
 
+class Maintenance(Case):
+    """1.5.0 item 2 (v150/2-maintenance-slot-design.md §5): with features.maintenance (and flow) on the base's
+    settings, the collector runs before the first item and at every checkpoint; off, it is never called."""
+
+    def setUp(self):
+        super().setUp()
+        self.issues = [ready(n) for n in range(101, 107)]
+
+    def base_settings(self, features):
+        self.git.config = ("100644", "x", (json.dumps({"format": 1, "features": dict(features, flow=True)})
+                                           + "\n").encode())
+
+    def segment(self, k=1):
+        with open(self.fp.segment_file(k), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_off_nothing_is_called(self):
+        self.base_settings({})
+        self.run_flow()
+        self.ended("finished", "drained")
+        self.assertEqual(self.maints, [])
+        self.assertEqual(self.log("maintenance"), [])
+        self.assertNotIn("maintenance", self.segment())
+        self.assertNotIn("- maintenance:", self.tracker.comments[0])
+        self.assertNotIn("maintenance", self.s, "mt7: flow.json as before")
+        self.assertNotIn("maintenance_share", self.s["limits"], "rt7: no share cap")
+
+    def test_at_the_start_and_every_checkpoint(self):
+        self.base_settings({"maintenance": True})
+        self.run_flow()
+        self.ended("finished", "drained")
+        self.assertEqual(self.maints, [{"repo": REPO, "checkout": self.tmp, "started": 0},
+                                       {"repo": REPO, "checkout": self.tmp, "started": 5}],
+                         "once before the first item, once at the checkpoint after the fifth")
+        self.assertEqual([x["data"]["at"] for x in self.log("maintenance")], ["start", "checkpoint"])
+        self.assertEqual(self.segment()["maintenance"]["deps_issue"], 602)
+        self.assertIn("- maintenance: security open 1 · deps #602 · made #601\n", self.tracker.comments[0])
+        self.assertEqual(self.started(), list(range(101, 107)), "the flow went on")
+
+    def test_an_error_is_a_line_never_a_stop(self):
+        self.base_settings({"maintenance": True})
+        self.maint_answer = {"error": "refused"}
+        self.run_flow()
+        self.ended("finished", "drained")
+        self.assertIn("- maintenance: `refused`\n", self.tracker.comments[0])
+
+    # -- 1.5.0 rt7 / mt7: the share in the segment, flow.json's limits and maintenance --
+    def share_facts(self, kinds, features=None):
+        """The real facts of the share (flow.maintenance_facts over issues.json and flow.json) on the fake queue."""
+        from gxengine import maintenance
+        folder = pathsmod.maintenance_dir(self.home, REPO)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, maintenance.LEDGER_FILE), "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "issues": {str(n): k for n, k in kinds.items()}}, f)
+        plain = self.facts
+        cfg = {"format": 1, "features": dict(features or {}, flow=True, maintenance=True)}
+
+        def facts(gh, home, repo, **kw):
+            got, extra = plain(gh, home, repo, **kw)
+            return dict(got, maintenance=flow.maintenance_facts(cfg, home, repo)), extra
+        self.base_settings(cfg["features"])
+        return self.units(facts=facts)
+
+    def test_the_share_in_the_segment_and_flow_json(self):
+        """Two dependency starts of two allowed: #103 waits share-full; the segment says so, the comment line too,
+        flow.json keeps the cap (limits.maintenance_share, the default) and the last numbers (the feed's)."""
+        units = self.share_facts({101: "deps", 102: "deps", 103: "deps"})
+        self.run_flow(units)
+        self.ended("finished", "drained")
+        self.assertEqual(self.started(), [101, 102, 104, 105, 106])
+        self.assertEqual(self.segment()["maintenance"]["share"], {"used": 2, "max": 2, "starts": 5, "skipped": [103]})
+        self.assertIn("- maintenance: security open 1 · deps #602 · made #601 · deps share 2/2 of the last 5 new starts, "
+                      "held back #103\n", self.tracker.comments[0])
+        self.assertEqual(self.s["limits"]["maintenance_share"], 2)
+        self.assertEqual(self.s["maintenance"], {"share_used": 2, "share_max": 2, "security_open": 1, "deps_issue": 602})
+        self.assertFalse(os.path.exists(self.fp.tune), "retro-tune off: no ledger")
+        self.assertIn({"issue": 103, "reason": "share-full", "until": None}, self.s["queue"]["skipped"])
+        from gxengine import feed, schema
+        doc, _ = feed.Snapshot(self.home, environ=self.env).build(now=self.t)
+        schema.validate(doc, "feed-v1-snapshot")
+        self.assertEqual(doc["data"]["flows"][0]["maintenance"],
+                         {"share_used": 2, "share_max": 2, "security_open": 1, "deps_issue": 602}, "mt7")
+
+    def test_the_cap_of_the_ledger_counts(self):
+        """A share the ledger holds at 3 (a checkpoint of before; the switch since off) is the cap: #103 starts too."""
+        tune.append(self.fp, [{"format": 1, "at": "2026-12-09T03:00:00Z", "kind": "applied", "segment": 2,
+                               "knob": "maintenance_share", "id": "t:2:maintenance_share", "from": 2, "to": 3,
+                               "rule": {"share_full_streak": 2},
+                               "predict": {"metric": "share_full", "better": "lower", "before": 1}}])
+        units = self.share_facts({101: "deps", 102: "deps", 103: "deps"})
+        self.run_flow(units)
+        self.assertEqual(self.started(), [101, 102, 103, 104, 105, 106])
+        self.assertEqual(self.s["limits"]["maintenance_share"], 3)
+        self.assertEqual(self.segment()["maintenance"]["share"], {"used": 3, "max": 3, "starts": 5, "skipped": []})
+
+    def test_retro_tune_raises_the_share_and_keeps_it(self):
+        """features.retro-tune on: held back at two checkpoints in a row → 2→3 at the second; the next checkpoint holds
+        fewer back → kept; flow.json's limits.source names the adjustment."""
+        self.issues = [ready(n) for n in (101, 102, 103, 104, 110, 111, 112, 113, 114, 115, 116)]
+        units = self.share_facts({n: "deps" for n in (101, 102, 103, 104)}, {"retro-tune": True})
+        self.run_flow(units, every=3)
+        self.ended("finished", "drained")
+        led = [(r["kind"], r["knob"], r.get("to"), r.get("verdict")) for r in tune.read(self.fp)]
+        self.assertEqual(led, [("applied", "maintenance_share", 3, None), ("evaluated", "maintenance_share", None, "kept")])
+        self.assertEqual([self.segment(k)["maintenance"]["share"]["skipped"] for k in (1, 2, 3)],
+                         [[103, 104], [103, 104], [104]])
+        self.assertEqual(self.started(), [101, 102, 110, 111, 112, 113, 103, 114, 115, 116])
+        self.assertEqual((self.s["limits"]["maintenance_share"], self.s["limits"]["source"]["maintenance_share"]),
+                         (3, "tune:t:2:maintenance_share"))
+        self.assertEqual(self.s["maintenance"]["share_max"], 3)
+
+    def test_written_false_is_off(self):
+        """features.maintenance false on the base's settings (flow on): nothing is called."""
+        self.base_settings({"maintenance": False})
+        self.run_flow()
+        self.assertEqual(self.maints, [])
+
+    def test_the_unit_runs_maintenance_file(self):
+        """maintenance_file itself: one `engine.py maintenance file` child in the checkout (a fake engine.py)."""
+        calls = os.path.join(self.tmp, "calls.jsonl")
+        self.write_plugin("import json, sys\n"
+                          f"open({calls!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                          "print(json.dumps({'security_open': 2, 'counts': {'deps': 3}, 'done': ["
+                          "{'op': 'create', 'kind': 'security', 'key': 'npm:a', 'number': 11, 'status': 'created'},"
+                          "{'op': 'update', 'kind': 'deps', 'key': 'bundle', 'number': 12, 'status': 'updated'}]}))\n")
+        got = flow.maintenance_file(REPO, self.tmp, self.env, self.plugin)
+        self.assertEqual(got, {"made": [11], "updated": [12], "security_open": 2, "deps_issue": 12,
+                               "human_issue": None, "counts": {"deps": 3}, "error": None})
+        with open(calls, encoding="utf-8") as f:
+            argvs = [json.loads(x) for x in f]
+        self.assertEqual(argvs, [["maintenance", "file", "--repo", REPO, "--checkout", self.tmp, "--json"]])
+        cli.build_parser().parse_args(argvs[0])
+        self.write_plugin("import sys\nprint('refused: maintenance are switched off')\nsys.exit(4)\n")
+        self.assertEqual(flow.maintenance_file(REPO, self.tmp, self.env, self.plugin), {"error": "refused"})
+
+
 class ReportFacts(Case):
     """F1-7: `flow report --json [--segment K]` and `flow facts` (sprint facts' definitions, GitHub reads capped)."""
 
@@ -810,6 +1147,33 @@ class Feed(Case):
                                           {"issue": 102, "reason": "needs-human", "until": None},
                                           {"issue": 103, "reason": "taken", "until": None}])
         self.assertEqual((row["segment"], row["until_checkpoint"], row["evolve_due"]), (1, 3, False))
+        self.assertIsNone(row["maintenance"], "1.5.0 mt7: features.maintenance off")
+
+    def test_adjustments(self):
+        """1.5.0 item 1 (rt6): the tune ledger's adjustments; a person's `flow tune` alone moves the cursor; a ledger
+        that does not read is a problem, not a crash."""
+        from gxengine import feed, schema
+        self.run_flow()
+
+        def snap():
+            doc, _ = feed.Snapshot(self.home, environ=self.env).build(now=self.t)
+            schema.validate(doc, "feed-v1-snapshot")
+            return doc, doc["data"]["flows"][0]["adjustments"]
+        first, got = snap()
+        self.assertEqual(got, [])
+        line = {"format": 1, "at": "2026-12-09T03:00:00Z", "kind": "applied", "segment": 2, "knob": "every",
+                "id": "t:2:every", "from": 5, "to": 6, "rule": {"not_due_streak": 2},
+                "predict": {"metric": "signals_over_threshold", "better": "higher", "before": 0.4}}
+        tune.append(self.fp, [line])
+        second, got = snap()
+        self.assertEqual(got, [{"id": "t:2:every", "knob": "every", "from": 5, "to": 6, "state": "applied",
+                                "at": "2026-12-09T03:00:00Z"}])
+        self.assertNotEqual(first["cursor"], second["cursor"])
+        with open(self.fp.tune, "a", encoding="utf-8") as f:
+            f.write("{\n")
+        doc, got = snap()
+        self.assertEqual(got, [])
+        self.assertTrue(any("tune.jsonl" in p["where"] for p in doc["problems"]))
 
     def test_the_dashboard_draws_flow_html(self):
         from gxengine import dashboard

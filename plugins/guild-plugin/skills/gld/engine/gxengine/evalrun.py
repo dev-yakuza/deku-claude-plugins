@@ -4,7 +4,7 @@ M10, §9-5).
 
     engine.py evalset run [--cases DIR] [--case ID …] [--checkout O/N=PATH …] [--records DIR] [--engine DIR]
                           [--max-total-usd USD] [--yes] [--run-id ID [--resume]] [--config-patch FILE] [--repeat K]
-                          [--override FILE]
+                          [--override [O/N=]FILE …] [--seed-knowledge [--seed-knowledge-from [O/N=]DIR …]]
 
 Without both --yes and --max-total-usd it is a dry run: the cases, where their repository is read from, whether the
 base SHA is there, the expected cost (the original's × replay.COST_FACTOR; DEFAULT_CASE_USD when the original has
@@ -64,12 +64,27 @@ none) — nothing written, no session. The cases run one after another (never tw
     worktree, setup first; the last verdict of every review step and the last done-gate answer) and `fit` (fit_of:
     complexity numbers of base..head and, with hidden, of the merged PR; new files, base tests removed, outside the
     PR, comment facts).
+ 1.5.0 oe6: a case cut short — interrupted (SIGTERM …) or left `running` by a killed runner — goes on where it was
+    on `--resume` when its folders are there (Runner.continuable: the case folder with the engine's state and the fake
+    GitHub, the temp folder with the clone and the bare origin — an interrupted case's temp folder is kept for it):
+    the engine is started on it again (`dev` continues an Issue with state), the human answers from where they were,
+    the minutes of the segments added up, the cost the larger of the totals and the sessions' sum; row and result
+    `resumed: k`, run.json's resume entry `continued`. Without its folders it runs from the start as before
+    (`restarted` with the reason). `--case-wall-min N` (default 480 = CASE_WALL_S) bounds one case's engine calls.
  5. stops: the account's usage limit (a `wait` log line with a reset time, or an infra-stop for quota) → the
     engine is stopped, the case is `quota`, the cases after it `not-started: quota`, exit 4 with the --resume
     line; a case whose expected cost would pass --max-total-usd is `not-started: max-total-usd` (and so are the
     rest); a running case whose cost passes it is stopped (`infra-failed`). `--run-id ID --resume` runs again the
     run's `quota` and `not-started` cases only (the same cases in the same order), the earlier attempt's folder
     kept as `<n>-<id>.attempt-<k>`.
+
+1.5.0 oe7 — `--detach` (OE-4): the runner started by the engine in a session of its own (lifecycle.spawn_detached, the
+supervisor sprint run / flow run use; log runs/<id>/runner.log, exit code runner.rc) and this command back at once;
+every runner writes runs/<id>/runner.pid {pid, its start time}. `evalset wait --run-id X [--until case|done]
+[--timeout-min 100]` reads run.json and the runner every minute (no session): 0 a case / the run ended, 3 timed out,
+4 the runner is gone and the run unfinished (→ --resume --detach). `evalset stop --run-id X` sends SIGTERM to that one
+pid. The dry run adds each case's expected minutes (the original's × 1.2), ⚠ past half the case wall, and says
+--detach for a run past two hours.
 
 <run dir> = <engine home>/evalset/runs/<run-id>/ (run.json: the rows, spent, stops, resumes). The clone and the
 engine's worktree are removed after each case; the case folder (fake GitHub state and calls, the engine's
@@ -101,6 +116,7 @@ module imports it.
 """
 
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -114,7 +130,7 @@ import time
 from . import codes, comments as commentsmod, complexity as complexitymod, digest as digestmod, evalcompare, evalgh, \
     evalhidden, \
     evalset as evalsetmod, fsafe, gitops, measure as measuremod, overrides as overridesmod, paths as pathsmod, \
-    replay as replaymod, repoconfig, runner as runnermod
+    lifecycle, replay as replaymod, repoconfig, runner as runnermod, streamjson
 from . import defaults, instructions
 from .policy import paths as policypaths
 
@@ -147,6 +163,19 @@ RUNNING = "running"
 Left by a run that died: --resume refuses while that engine still runs, else runs the case again — its row.json,
 when there, is its row (the case ended, the run died before run.json); the dead attempt's spend (its engine home's
 state.json) stays in the run's spend."""
+ENV_CASES_LOCKED, ENV_DISK_FULL, ENV_RUNNER, ENV_COLLECT = "cases-locked", "disk-full", "runner-broken", \
+    "collect-failed"
+"""1.5.0 M2: a row's `env` {kind} — the case failed for the machine, not for the engine under evaluation: the cases
+folder held by another run (M2-D1), a full disk (M2-D4), the runner's own python broken (M2-D3: a module gone), the
+result not collected (M2-D3). The result says infra-failed; --resume runs the case again (resumable) — a collect
+failure whose folders are there is collected again (no engine call)."""
+ENV_STOPS = (ENV_CASES_LOCKED, ENV_DISK_FULL, ENV_RUNNER)
+"""The env kinds that stop the run (report `stopped` {reason: kind}): every later case would fail the same way within
+seconds (the m2-C run: ten cases infra-failed in a minute). The rest are `not-started: <kind>` (resumable)."""
+DISK_FULL = re.compile(r"No space left on device|\[Errno 28\]|ENOSPC|Disk quota exceeded", re.I)
+MIN_FREE_GB = 10.0
+"""1.5.0 M2-D4: the free space a case needs on the run's disk (a word_app case left ≈4.7 GB of engine cache) — checked
+before the run and before each case (`--min-free-gb`; 0: no check)."""
 OUTCOMES = tuple(o for o in evalsetmod.OUTCOMES)
 SCRUB_PREFIXES = ("GH_", "GITHUB_")
 _RUN_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -197,6 +226,12 @@ def _git(cwd, *args, environ=None, check=True):
 
 def _out(p):
     return p.stdout.decode("utf-8", "replace").strip()
+
+
+def expected_s(case):
+    """1.5.0 oe7: the original's duration_s × DURATION_FACTOR, or None."""
+    d = (case.get("baseline") or {}).get("duration_s")
+    return round(d * DURATION_FACTOR, 1) if isinstance(d, (int, float)) else None
 
 
 def expected_usd(case):
@@ -415,13 +450,15 @@ def commit_config_patch(origin, base_sha, patch, environ, files=None, message=No
             os.unlink(index)
 
 
-def prepare_repository(checkout, base_sha, name, tmp, environ, patch=None, override=None, variant=None):
+def prepare_repository(checkout, base_sha, name, tmp, environ, patch=None, override=None, variant=None,
+                       seed_files=None):
     """(1) → (main checkout, bare origin, default branch, the base the engine starts from). Read only over `checkout`
     (rev-parse, for-each-ref, cat-file; its objects borrowed through alternates). 1.3.0 V7: with `patch` the default
     branch is pinned at one config commit over the base (commit_config_patch) — that commit is the run's base. 1.4.0
     P11: `override` (replay.read_override_file) — its files and features.repo-contracts on go into that commit too.
     1.4.1 lean ④: `variant` (VARIANTS) — its persona files (variant_files) go into that commit too (alone: a commit of
-    those files only)."""
+    those files only). 1.5.0 sw3: `seed_files` ({repository path: text} — --seed-knowledge-from DIR's facts) go into
+    that commit too."""
     if not replaymod._reachable(checkout, base_sha, environ):
         raise EvalRunError(f"base {base_sha} is not a commit of {checkout}")
     branch = default_branch(checkout, environ)
@@ -436,9 +473,11 @@ def prepare_repository(checkout, base_sha, name, tmp, environ, patch=None, overr
     files = dict((override or {}).get("files") or {})
     if variant:                                                                  # 1.4.1 lean ④
         files.update(variant_files(origin, base_sha, variant, environ))
+    files.update(seed_files or {})                                               # 1.5.0 sw3
     start = commit_config_patch(origin, base_sha, patch, environ, files=files,
-                                message=None if patch else f"chore: evalset variant {variant} (1.4.1)") \
-        if patch or variant else base_sha
+                                message=None if patch else (f"chore: evalset variant {variant} (1.4.1)" if variant
+                                                            else "chore: evalset knowledge seed (1.5.0)")) \
+        if patch or variant or seed_files else base_sha
     _git(origin, "update-ref", f"refs/heads/{branch}", start, environ=environ)
     _git(origin, "symbolic-ref", "HEAD", f"refs/heads/{branch}", environ=environ)
     tags = _out(_git(checkout, "for-each-ref", "--merged", base_sha, "--format=%(refname) %(objectname)",
@@ -490,6 +529,118 @@ def _rmtree(path):
     return not os.path.lexists(path)
 
 
+# --- 1.5.0 M2: failures of the machine, not of the engine ---------------------------------------------------------------
+
+def env_failure(e, cases_dir):
+    """1.5.0 M2: the ENV_* kind of an exception the runner met in a case, or None (a failure of that case): the cases
+    folder held by another process (CasesBusy, or a PermissionError on a path in it — M2-D1), a full disk (ENOSPC, or
+    a git / engine message saying it — M2-D4), the runner's python broken (an ImportError — M2-D3)."""
+    if isinstance(e, evalsetmod.CasesBusy):
+        return ENV_CASES_LOCKED
+    if isinstance(e, PermissionError) and isinstance(e.filename, str) and _under(e.filename, cases_dir):
+        return ENV_CASES_LOCKED
+    if isinstance(e, OSError) and e.errno == errno.ENOSPC or DISK_FULL.search(str(e)):
+        return ENV_DISK_FULL
+    if isinstance(e, ImportError):
+        return ENV_RUNNER
+    return None
+
+
+def _under(path, root):
+    """`path` is `root` or in it — as given and resolved (a path in a mode-0 folder does not resolve)."""
+    r = [os.path.abspath(root), os.path.realpath(root)]
+    p = os.path.abspath(path)
+    return any(p == x or p.startswith(x.rstrip(os.sep) + os.sep) for x in r)
+
+
+def env_of_row(row, cases_dir, state=None):
+    """1.5.0 M2: the ENV_* kind of a row an earlier runner wrote, or None — its `env`, else read from what it left
+    (rows before M2): infra-failed for a PermissionError in the cases folder (the m2-C rows), a full disk or an
+    ImportError named in its reason; `ran` with no outcome (the runner died collecting it — m2-C3); `ran` whose engine
+    stopped on a full disk (`state`, its engine's state.json: the stop note — m2-C2: an engine error recorded as
+    needs_human)."""
+    env = row.get("env")
+    if isinstance(env, dict) and env.get("kind"):
+        return env["kind"]
+    st, why = row.get("status"), str(row.get("reason") or "")
+    if st == INFRA:
+        m = re.match(r"PermissionError: \[Errno 13\] [^:]*: '([^']+)'", why)
+        if m and _under(m.group(1), cases_dir):
+            return ENV_CASES_LOCKED
+        if DISK_FULL.search(why):
+            return ENV_DISK_FULL
+        if why.startswith(("ModuleNotFoundError", "ImportError")):
+            return ENV_RUNNER
+        return None
+    if st == RAN and row.get("outcome") is None:
+        return ENV_COLLECT
+    if st == RAN and disk_full_stop(state):
+        return ENV_DISK_FULL
+    return None
+
+
+def disk_full_stop(state):
+    """1.5.0 M2-D4: the engine's stop names a full disk (an engine error's note: `[Errno 28] No space left on device` —
+    the engine records it as needs_human / engine-error, which is no answer of the engine under evaluation)."""
+    stop = (state or {}).get("stop") or {}
+    return isinstance(stop, dict) and bool(DISK_FULL.search(" ".join(str(stop.get(k) or "") for k in
+                                                                     ("note", "detail", "reason"))))
+
+
+def _read_from(path, offset, limit=1 << 20):
+    """The text of `path` from `offset` (at most the last `limit` bytes of it), '' when unreadable."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            end = f.tell()
+            f.seek(max(offset, end - limit))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def free_gb(path):
+    """The free space (GB) of the disk `path` is on (its nearest existing folder)."""
+    p = os.path.abspath(path)
+    while not os.path.exists(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    return shutil.disk_usage(p).free / 1e9
+
+
+def disk_short(paths, need_gb):
+    """1.5.0 M2-D4: None, or why the disk of one of `paths` has less than `need_gb` free (0: no check)."""
+    if not need_gb:
+        return None
+    for p in paths:
+        free = free_gb(p)
+        if free < need_gb:
+            return f"{free:.1f} GB free on the disk of {p}, less than --min-free-gb {need_gb:g}"
+    return None
+
+
+CACHE_DIRS = (("gld", "cache"), ("hidden", "gld", "cache"))
+"""1.5.0 M2-D4: the engine caches of a case folder — the engine home's (toolchain copies: a flutter SDK ≈4.7 GB) and
+the after-run checks' — removed when the case ends; its records, engine output and fake GitHub (what is measured)
+stay."""
+
+
+def remove_caches(cdir):
+    """1.5.0 M2-D4: the case folder's engine caches removed → [the ones removed, relative]."""
+    out = []
+    for parts in CACHE_DIRS:
+        d = os.path.join(cdir, *parts)
+        if os.path.lexists(d) and _rmtree(d):
+            out.append("/".join(parts))
+    return out
+
+
 # --- the engine's environment ------------------------------------------------------------------------------------------
 
 def engine_environ(environ, bin_dir, case_home, gh_config, user_home):
@@ -502,6 +653,89 @@ def engine_environ(environ, bin_dir, case_home, gh_config, user_home):
         if os.path.isfile(srt):
             env["GLD_SRT_BIN"] = srt
     return env
+
+
+SEED_FACTS_DIR = defaults.KNOWLEDGE_DIR + "/facts"
+
+
+def load_seed_facts(folder):
+    """1.5.0 sw3: ({repository path: text}, sha256) of `--seed-knowledge-from DIR` — every regular `*.md` of DIR (a
+    repository's ⑥ facts folder today, with its Applies lines) as `.claude/guild/knowledge/facts/<name>.md`."""
+    d = os.path.realpath(os.path.expanduser(folder))
+    names = sorted(n for n in os.listdir(d) if n.endswith(".md") and os.path.isfile(os.path.join(d, n))
+                   and not os.path.islink(os.path.join(d, n))) if os.path.isdir(d) else []
+    if not names:
+        raise EvalRunError(f"--seed-knowledge-from {folder}: no *.md file (a ⑥ facts folder)")
+    files, h = {}, hashlib.sha256()
+    for n in names:
+        with open(os.path.join(d, n), encoding="utf-8") as f:
+            text = f.read()
+        files[f"{SEED_FACTS_DIR}/{n}"] = text
+        h.update(f"{n}\0{text}\0".encode("utf-8"))
+    return files, h.hexdigest()
+
+
+# --- 1.5.0 M1-D2: a repository's file for the cases of that repository only (replay.per_repo) ---------------------------
+
+origin_repo, _split_repo_value, _repo_values = replaymod.origin_repo, replaymod._split_repo_value, replaymod._repo_values
+
+
+def per_repo(flag, values, repos, load, environ=None):
+    """replay.per_repo — its refusal an EvalRunError."""
+    try:
+        return replaymod.per_repo(flag, values, repos, load, environ)
+    except replaymod.ReplayError as e:
+        raise EvalRunError(str(e)) from None
+
+
+def _by_repo(flag, value, repos, is_one):
+    """A Runner's {repository: value} of `value` — None ({}), {repository: value} (per_repo's) or one value (`is_one`:
+    the cases' one repository's; refused when they are of several)."""
+    if not value:
+        return {}
+    if is_one(value):
+        if len(repos) > 1:
+            raise EvalRunError(f"{flag}: the cases are of {', '.join(repos)} — give one O/N=PATH for each")
+        return {r: value for r in repos}
+    return dict(value)
+
+
+def _one_sha(shas):
+    """{repository: sha256} → one sha256: None (none), the one (one repository — the key of before), else the sha256 of
+    every `repository=sha256` in order."""
+    if len(shas) < 2:
+        return next(iter(shas.values()), None)
+    return hashlib.sha256(";".join(f"{r}={s}" for r, s in sorted(shas.items())).encode("utf-8")).hexdigest()
+
+
+def seed_mismatch(checkout, base_sha, files, environ=None):
+    """1.5.0 M1-D2: why seed facts (load_seed_facts' files) are not the case's repository's, or None — the base has a
+    facts folder and no file of the seed is named as one of it (another repository's facts). A base with no facts
+    folder tells nothing (the seed is how an old base gets today's facts). Read only."""
+    p = _git(checkout, "ls-tree", "--name-only", f"{base_sha}:{SEED_FACTS_DIR}", environ=environ, check=False)
+    have = {n for n in _out(p).split("\n") if n.endswith(".md")} if p.returncode == 0 else set()
+    seed = {f.rsplit("/", 1)[-1] for f in files}
+    if not have or have & seed:
+        return None
+    return (f"no file of the seed ({', '.join(sorted(seed))[:200]}) is a facts file of the base "
+            f"{base_sha[:12]} ({', '.join(sorted(have))[:200]}) — another repository's facts?")
+
+
+def seed_knowledge(engine, stage, case_home, repo, clone, ref, env):
+    """1.5.0 sw3 (S8: a case's engine home is new, so the knowledge switches had no store): the ⑥ facts of the case's
+    clone at `ref` (its base — with --seed-knowledge-from, the seed commit) put into the case's engine home with the
+    engine tree under evaluation (`knowledge ingest --checkout CLONE --ref REF`) once, before the engine runs. Its
+    output goes to <case>/knowledge-seed.out; a refusal is the case's infra failure (EvalRunError) — a knowledge arm
+    without its store would measure nothing."""
+    os.makedirs(pathsmod.repo_records(case_home, repo), exist_ok=True)
+    out_path = os.path.join(os.path.dirname(case_home), "knowledge-seed.out")
+    argv = engine_argv(engine, stage, "knowledge", "ingest", "--repo", repo, "--checkout", clone, "--ref", ref)
+    with open(out_path, "wb") as out:
+        p = subprocess.run(argv, cwd=clone, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                           timeout=600)
+    if p.returncode != 0:
+        raise EvalRunError(f"--seed-knowledge: knowledge ingest exit {p.returncode}: {_tail(out_path, 300)}")
+    return _tail(out_path, 300)
 
 
 def seed_engine_home(case_home, user_home):
@@ -559,7 +793,8 @@ def quota_wait(lines):
 
 
 def quota_stop(state):
-    stop = (state or {}).get("stop") or {}
+    stop = (state or {}).get("stop")
+    stop = stop if isinstance(stop, dict) else {}
     if stop.get("reason") == codes.StopReason.INFRA_STOP.value and stop.get("detail") == codes.InfraReason.QUOTA.value:
         return stop.get("reset_at") or True
     return None
@@ -573,7 +808,8 @@ def collect(case, case_home, clone, environ):
     f = measuremod.issue_facts(paths.issue_dir, repo, n, measuremod.load_classes()) if state else None
     sessions = evalsetmod._sessions(paths.issue_dir) if os.path.isdir(paths.issue_dir) else []
     head = None
-    wt = (state.get("git") or {}).get("work_tree")
+    git = state.get("git") if isinstance(state.get("git"), dict) else {}    # 1.5.0 M2-D2: a stop before git is set
+    wt = git.get("work_tree")
     if isinstance(wt, str) and os.path.isdir(wt):
         p = _git(wt, "rev-parse", "HEAD", environ=environ, check=False)
         head = _out(p) if p.returncode == 0 else None
@@ -596,12 +832,13 @@ def collect(case, case_home, clone, environ):
                 if text is not None:
                     writers[o["path"]] = text
     outcome = (f or {}).get("outcome")
-    stop = state.get("stop") or {}
+    stop = state.get("stop") if isinstance(state.get("stop"), dict) else {}
     dg = evalsetmod.last_done_gate(sessions)
     return {"outcome": outcome if outcome in OUTCOMES else None, "head": head,
             "merge_ready": merge_ready_of(runs, sessions, dg),             # 1.3.0 V6
             "stop_step": stop.get("step") if outcome != digestmod.OUTCOME_DONE else None,
             "changed_paths": changed, "runs": runs, "done_gate": dg,
+            "done_gate_reruns": evalsetmod.done_gate_reruns(sessions),      # 1.5.0 oe1
             "writer_outputs": writers,
             "cost_usd": ((f or {}).get("cost") or {}).get("total") if f else None,
             "turns": sum(t for _, t in f["turns"]) if f and f["turns"] else None}
@@ -657,7 +894,8 @@ def fit_of(case, clone, got, environ):
     (base..head, the Issue's docs/specs/<N>/ left out of the paths), its new files, the base test files it deleted,
     the comment facts (C1: tracking metadata, commented-out code); with `hidden`, the merged PR's numbers (merged^1..
     merged — its own change as merged), the ratio of production lines added, the paths the run changed that the PR
-    did not (scope)."""
+    did not (scope); 1.5.0 oe1: without `hidden`, `outside_pr` — the changed paths outside the case's must_change,
+    tests and docs/specs/ left out (evalset.outside_pr)."""
     head, base = got.get("head"), case["base_sha"]
     if not head:
         return None
@@ -682,6 +920,8 @@ def fit_of(case, clone, got, environ):
         out["added_ratio"] = round(a / b, 4) if isinstance(a, int) and b else None
         pr = {p for _, p in evalhidden.pr_changes(clone, h["merged_sha"] + "^1", h["merged_sha"], environ)}
         out["outside"] = sorted(p for _, p in own if p not in pr)
+    else:                                       # 1.5.0 oe1 (OE-2): no hidden — against the case's must_change
+        out["outside_pr"] = evalsetmod.outside_pr(case, got.get("changed_paths") or ())
     return out
 
 
@@ -691,6 +931,54 @@ def _spent(case_home, repo, issue):
     return float(c) if isinstance(c, (int, float)) else 0.0
 
 
+STREAM_FILE, FACTS_FILE = "stream.jsonl", "facts.json"
+
+
+def _session_cost(folder):
+    """One recorded session's cost: its facts.json session.cost_usd, else the last `result` event of its stream (a
+    resumed call: model_usage_since_last_result — streamjson.call_cost), else None (cut before any result: unpriced)."""
+    fx = replaymod._read_json(os.path.join(folder, FACTS_FILE))
+    c = ((fx or {}).get("session") or {}).get("cost_usd") if isinstance(fx, dict) else None
+    if isinstance(c, (int, float)) and not isinstance(c, bool):
+        return float(c)
+    path = os.path.join(folder, STREAM_FILE)
+    if not os.path.isfile(path) or os.path.islink(path):
+        return None
+    try:
+        res = streamjson.result_event(streamjson.read_file(path))
+    except OSError:
+        return None
+    if not isinstance(res, dict):
+        return None
+    got = streamjson.call_cost(res, resumed=isinstance(res.get("model_usage_since_last_result"), dict))
+    return float(got) if got is not None else None
+
+
+def partial_cost(case_home):
+    """1.5.0 oe5 (O4): (USD, sessions unpriced) of every session recorded under the case's engine home — what a cut
+    case spent though state.json totals (written at a session's end) do not hold it yet. Read only."""
+    root = os.path.join(case_home, "records")
+    total, unpriced = 0.0, 0
+    for d, dirs, files in os.walk(root) if os.path.isdir(root) else ():
+        dirs[:] = sorted(x for x in dirs if not os.path.islink(os.path.join(d, x)))
+        if STREAM_FILE in files or FACTS_FILE in files:
+            c = _session_cost(d)
+            if c is None:
+                unpriced += STREAM_FILE in files
+            else:
+                total += c
+    return round(total, 6), unpriced
+
+
+def cut_cost(case_home, repo, issue):
+    """1.5.0 oe5: (cost, partial) of a case cut short — partial = partial_cost's sum, cost = the larger of it and
+    state.json totals (None, None: no engine home)."""
+    if not os.path.isdir(case_home):
+        return None, None
+    partial = partial_cost(case_home)[0]
+    return max(_spent(case_home, repo, issue), partial), partial
+
+
 # --- one run -----------------------------------------------------------------------------------------------------------
 
 class Runner:
@@ -698,18 +986,26 @@ class Runner:
 
     def __init__(self, environ, cases_dir, cases, max_total_usd, engine_dir=None, stage=None, run_id=None,
                  checkouts=None, records=None, out=None, poll_s=POLL_S, wall_s=CASE_WALL_S, hidden_run=None,
-                 config_patch=None, repeat=1, override=None, variant=None):
+                 config_patch=None, repeat=1, override=None, variant=None, seed_knowledge=False, seed_from=None,
+                 min_free_gb=None):
         self.environ = dict(environ)
+        self.min_free_gb = MIN_FREE_GB if min_free_gb is None else float(min_free_gb)     # 1.5.0 M2-D4
         if repeat < 1:
             raise EvalRunError("--repeat must be 1 or more")
         self.repeat = repeat                 # 1.3.0 V8: every case `repeat` times, repeat by repeat (A1 then A2)
         self.repeats = [r for r in range(1, repeat + 1) for _ in cases]
         cases = [c for _ in range(repeat) for c in cases]
-        self.patch, self.patch_sha256 = config_patch if config_patch else (None, None)    # 1.3.0 V7
-        self.override = override             # 1.4.0 P11: replay.read_override_file of --override FILE, or None
+        self.patch, self.patch_sha256 = config_patch[:2] if config_patch else (None, None)    # 1.3.0 V7
+        self.patch_file = config_patch[2] if config_patch and len(config_patch) > 2 else None   # 1.5.0 oe2
+        repos = sorted({c["repo"] for c in cases})
+        # 1.4.0 P11: replay.read_override_file of --override FILE; 1.5.0 M1-D2: {repository: it} (per_repo)
+        self.overrides = _by_repo("--override", override, repos, lambda x: "sha256" in x)
         if variant is not None and variant not in VARIANTS:
             raise EvalRunError(f"--variant {variant}: not one of {', '.join(VARIANTS)}")
         self.variant = variant               # 1.4.1 lean ④: --variant NAME, or None
+        # 1.5.0 sw3: (files, sha256, folder) of --seed-knowledge-from; 1.5.0 M1-D2: {repository: it} (per_repo)
+        self.seeds = _by_repo("--seed-knowledge-from", seed_from, repos, lambda x: isinstance(x, tuple))
+        self.seed_knowledge = bool(seed_knowledge or self.seeds)
         self.hidden_run = hidden_run         # 1.3.0 V5: (work folder, case) → a runner (default evalhidden.SrtRun)
         self.user_home = pathsmod.engine_home(self.environ)
         self.cases_dir, self.cases = cases_dir, cases
@@ -740,11 +1036,48 @@ class Runner:
         """The control key's patch: --config-patch's sha256 (1.3.0 V7), with --override FILE's too (1.4.0 P11 — a run
         with other contracts is no control of one without). 1.4.1 lean ④: with --variant's name too."""
         key = self.patch_sha256
-        if self.override:
-            key = hashlib.sha256(f"{key}:{self.override['sha256']}".encode("utf-8")).hexdigest()
+        if self.overrides:
+            key = hashlib.sha256(f"{key}:{self.override_sha()}".encode("utf-8")).hexdigest()
         if self.variant:
             key = hashlib.sha256(f"{key}:variant:{self.variant}".encode("utf-8")).hexdigest()
+        if self.seed_knowledge:                                              # 1.5.0 sw3
+            key = hashlib.sha256(f"{key}:seed:{self.seed_sha()}".encode("utf-8")).hexdigest()
         return key
+
+    def override_sha(self):
+        """1.5.0 M1-D2: the sha256 of the --override files (_one_sha: one repository's — the key of before), or None."""
+        return _one_sha({r: o["sha256"] for r, o in self.overrides.items()})
+
+    def seed_sha(self):
+        """1.5.0 M1-D2: the sha256 of the --seed-knowledge-from folders (_one_sha), or None."""
+        return _one_sha({r: s[1] for r, s in self.seeds.items()})
+
+    def override_report(self):
+        """run.json `overrides` {sha256, file} (1.4.0 P11); 1.5.0 M1-D2: of several repositories file null and
+        `repos` {repository: {sha256, file}}."""
+        one = len(self.overrides) == 1
+        return dict({"sha256": self.override_sha(), "file": next(iter(self.overrides.values()))["path"] if one else None},
+                    **({} if one else {"repos": {r: {"sha256": o["sha256"], "file": o["path"]}
+                                                 for r, o in sorted(self.overrides.items())}}))
+
+    def seed_mismatch(self, case, checkout):
+        """1.5.0 M1-D2: seed_mismatch of the case's seed over its base in `checkout`, or None (no seed, no base)."""
+        seed = self.seeds.get(case["repo"])
+        if not seed or not checkout or not replaymod._reachable(checkout, case["base_sha"], self.environ):
+            return None
+        why = seed_mismatch(checkout, case["base_sha"], seed[0], self.environ)
+        return f"--seed-knowledge-from {seed[2]} for {case['id']} ({case['repo']}): {why}" if why else None
+
+    def seed_report(self, repo=None):
+        """1.5.0 sw3: run.json / result `seed_knowledge` — {from: the folder, sha256} (from null: the base's own ⑥); a
+        result with --seed-knowledge-from adds `commit` (the one commit over the base its facts were written in).
+        1.5.0 M1-D2: a result's is its repository's (`repo`); run.json's of several repositories has from null, the
+        sha256 of all (seed_sha) and `repos` {repository: {from, sha256}}."""
+        if repo is not None or len(self.seeds) < 2:
+            seed = self.seeds.get(repo) if repo is not None else next(iter(self.seeds.values()), None)
+            return {"from": seed[2] if seed else None, "sha256": seed[1] if seed else None}
+        return {"from": None, "sha256": self.seed_sha(),
+                "repos": {r: {"from": s[2], "sha256": s[1]} for r, s in sorted(self.seeds.items())}}
 
     def say(self, text):
         if self.out is not None:
@@ -759,7 +1092,8 @@ class Runner:
             rows.append({"n": n, "case": case["id"], "repo": case["repo"], "base_sha": case["base_sha"],
                          "checkout": co, "base_there": replaymod._reachable(co, case["base_sha"], self.environ)
                          if co else None, "human_answers": len(case.get("human_answers") or ()),
-                         "review": (case.get("review") or {}).get("status"), "expected_usd": expected_usd(case)})
+                         "review": (case.get("review") or {}).get("status"), "expected_usd": expected_usd(case),
+                         "expected_s": expected_s(case)})                                       # 1.5.0 oe7
         return rows
 
     # -- run ------------------------------------------------------------------------------------------------------
@@ -777,13 +1111,19 @@ class Runner:
                                "--cases / --case)")
         if (rep.get("config_patch") or {}).get("sha256") != self.patch_sha256 and not rep.get("rebuilt"):   # 1.3.0 V7
             raise EvalRunError(f"evaluation run {self.run_id}: not the same --config-patch (give the same file)")
-        if (rep.get("overrides") or {}).get("sha256") != (self.override or {}).get("sha256") \
+        if (rep.get("overrides") or {}).get("sha256") != self.override_sha() \
                 and not rep.get("rebuilt"):                                                                 # 1.4.0 P11
             raise EvalRunError(f"evaluation run {self.run_id}: not the same --override (give the same file)")
         if rep.get("variant") != self.variant and not rep.get("rebuilt"):                                 # 1.4.1 lean ④
             raise EvalRunError(f"evaluation run {self.run_id}: not the same --variant (give the same name)")
+        if ((rep.get("seed_knowledge") or {}).get("sha256"), bool(rep.get("seed_knowledge"))) != \
+                (self.seed_sha(), self.seed_knowledge) and not rep.get("rebuilt"):                     # 1.5.0 sw3
+            raise EvalRunError(f"evaluation run {self.run_id}: not the same --seed-knowledge / --seed-knowledge-from")
         taken, lost = [], 0.0
         for i, r in enumerate(rep["rows"]):
+            if r.get("status") == INTERRUPTED:                                  # 1.5.0 oe6
+                rep["rows"][i] = self._mark_continue(r, self.cases[r["n"] - 1], r.get("cost_usd") or 0.0)
+                continue
             if r.get("status") not in (NOT_STARTED_PENDING, RUNNING):
                 continue
             case = self.cases[r["n"] - 1]
@@ -792,22 +1132,84 @@ class Runner:
                 rep["rows"][i] = got
                 lost += got.get("cost_usd") or 0.0
                 taken.append(r["n"])
+                if got.get("status") == INTERRUPTED:                             # 1.5.0 oe6
+                    rep["rows"][i] = self._mark_continue(got, case, got.get("cost_usd") or 0.0)
             elif r.get("status") == RUNNING or os.path.isdir(self._case_dir(r["n"], case)):
                 pid = r.get("engine_pid")                # (a rebuilt run's started case has no pid: not checked)
                 if engine_alive(pid):
                     raise EvalRunError(f"evaluation run {self.run_id}: case {r['n']}'s engine (process group {pid}) "
                                        f"still runs — wait for it or stop it (kill -TERM -{pid}), then --resume")
                 home = os.path.join(self._case_dir(r["n"], case), "gld")
-                c = _spent(home, case["repo"], case["issue"]["number"]) if os.path.isdir(home) else 0.0
+                c, partial = cut_cost(home, case["repo"], case["issue"]["number"])          # 1.5.0 oe5
                 if c:
                     lost += c
-                    rep["rows"][i] = dict(r, killed_cost_usd=c)
+                    rep["rows"][i] = dict(r, killed_cost_usd=c, cost_usd_partial=partial)
+                rep["rows"][i] = self._mark_continue(rep["rows"][i], case, c or 0.0)      # 1.5.0 oe6
         if taken or lost:
             rep["spent_usd"] = round(float(rep.get("spent_usd") or 0.0) + lost, 6)
         if taken:
             rep.setdefault("recovered", []).append({"at": _now(), "cases": taken, "from": "cases/<n>-<id>/row.json"})
+        for i, r in enumerate(rep["rows"]):                                    # 1.5.0 M2: the machine's failures
+            rep["rows"][i] = self._mark_env(r, self.cases[r["n"] - 1], rep.get("cases_dir") or self.cases_dir)
         todo = {r["n"] for r in rep["rows"] if resumable(r)}
         return rep, [(n, c) for n, c in enumerate(self.cases, 1) if n in todo]
+
+    def tmp_of(self, n):
+        return os.path.join(self.tmp, str(n))
+
+    def continuable(self, n, case):
+        """1.5.0 oe6: None when case n's attempt can go on where it was cut — its case folder (engine home with the
+        Issue's state, the fake GitHub) and its temp folder (the clone and the bare origin) are there — else why not."""
+        cdir, name = self._case_dir(n, case), case["repo"].split("/")[1]
+        need = (("the engine's state", pathsmod.EnginePaths(os.path.join(cdir, "gld"), case["repo"],
+                                                             case["issue"]["number"]).state),
+                ("the fake GitHub", os.path.join(cdir, "bin", "gh")),
+                ("the clone", os.path.join(self.tmp_of(n), name, ".git")),
+                ("the bare origin", os.path.join(self.tmp_of(n), name + ".git")))
+        gone = [what for what, path in need if not os.path.exists(path)]
+        return f"no {', '.join(gone)} left — run again from the start" if gone else None
+
+    def recollectable(self, n, case):
+        """1.5.0 M2-D3: None when case n's result can be collected again — its engine's state and its clone are there
+        (a collect failure keeps the temp folder) — else why not."""
+        cdir, name = self._case_dir(n, case), case["repo"].split("/")[1]
+        need = (("the engine's state", pathsmod.EnginePaths(os.path.join(cdir, "gld"), case["repo"],
+                                                             case["issue"]["number"]).state),
+                ("the clone", os.path.join(self.tmp_of(n), name, ".git")))
+        gone = [what for what, path in need if not os.path.exists(path)]
+        return f"no {', '.join(gone)} left to collect from — run again from the start" if gone else None
+
+    def _mark_env(self, row, case, cases_dir):
+        """1.5.0 M2: an ended row that failed for the machine (env_of_row — also a row an earlier runner wrote) gets
+        `env` and is resumable; a collect failure (or a `ran` row with no outcome) whose folders are there is planned
+        to be collected again — `continue` {counted, recollect} — else it runs from the start (`restart_reason`)."""
+        if row.get("status") not in (INFRA, RAN) or row.get("continue"):
+            return row
+        st = _state(os.path.join(self._case_dir(row["n"], case), "gld"), case["repo"], case["issue"]["number"]) \
+            if row.get("status") == RAN and row.get("outcome") not in (None, digestmod.OUTCOME_DONE) else None
+        kind = env_of_row(row, cases_dir, st)
+        if kind is None:
+            return row
+        row = dict({k: v for k, v in row.items() if k != "restart_reason"},
+                   env=row["env"] if isinstance(row.get("env"), dict) else {"kind": kind, "from": "the earlier row"})
+        if row.get("recollect") or kind == ENV_COLLECT:
+            why = self.recollectable(row["n"], case)
+            if why is None:
+                row["continue"] = {"counted": round(row.get("cost_usd") or 0.0, 6), "recollect": True}
+            else:
+                row["restart_reason"] = why
+        return row
+
+    def _mark_continue(self, row, case, counted):
+        """1.5.0 oe6 (OE-5): a cut row's plan for --resume — `continue` {counted: its cost already in the spend} when
+        continuable, else `restart_reason` (it runs from the start, its folder set aside, as before)."""
+        row = {k: v for k, v in row.items() if k not in ("continue", "restart_reason")}
+        why = self.continuable(row["n"], case)
+        if why is None:
+            row["continue"] = {"counted": round(counted, 6)}
+        else:
+            row["restart_reason"] = why
+        return row
 
     def rebuild_report(self):
         """1.2.0 RR1: the run.json of a run that died before it wrote one — every case pending (remaining then takes
@@ -845,25 +1247,40 @@ class Runner:
     def run(self, resume=False):
         """Every case in order → the run report (also run.json). 1.2.0 RR1: run.json is written at the start (every
         row pending), before each case (`running`, then its engine's process group) and after; the run holds
-        replay's run.lock while it runs; a dead run's temp folder (its clones) is removed first."""
+        replay's run.lock while it runs; a dead run's temp folder (its clones) is removed first. 1.5.0 M2-D1: the run
+        holds the cases folder's run lease (evalset.lease_cases) from before it writes anything to its end — a second
+        run of the same folder is refused (CasesBusy). 1.5.0 M2-D4: refused when the disk has less than --min-free-gb."""
         if self.cap is None:
             raise EvalRunError("a run needs --max-total-usd")
-        lock = None
+        lock = lease = None
         try:
+            lease = evalsetmod.lease_cases(self.cases_dir, f"evaluation run {self.run_id}")
+            short = disk_short((self.run_dir, self.tmp), self.min_free_gb)
+            if short:
+                raise EvalRunError(f"evaluation run {self.run_id}: {short} — a case's engine caches take several GB "
+                                   "(free some, or give a lower --min-free-gb)")
             if resume:
                 if os.path.isdir(self.run_dir):
                     lock = _lock(self.run_dir, self.run_id)
                 report, todo = self.remaining()
                 rows = {r["n"]: r for r in report["rows"]}
-                report.setdefault("resumes", []).append({"at": _now(), "cases": [n for n, _ in todo],
-                                                         "max_total_usd": self.cap})
+                cont = sorted(r["n"] for r in report["rows"] if r.get("continue") and r["n"] in {n for n, _ in todo})
+                report.setdefault("resumes", []).append(dict({"at": _now(), "cases": [n for n, _ in todo],
+                                                              "max_total_usd": self.cap},
+                                                             **({"continued": cont} if cont else {}),
+                                                             **({"restarted": {str(r["n"]): r["restart_reason"]
+                                                                               for r in report["rows"]
+                                                                               if r.get("restart_reason")}}
+                                                                if any(r.get("restart_reason") for r in report["rows"])
+                                                                else {})))
                 for n, case in todo:
-                    _set_aside(self._case_dir(n, case))
-            elif os.path.lexists(self.run_dir):
+                    if n not in cont:                                  # 1.5.0 oe6: a continued case keeps its folder
+                        _set_aside(self._case_dir(n, case))
+            elif os.path.lexists(self.run_dir) and set(os.listdir(self.run_dir)) - set(DETACH_FILES):
                 raise EvalRunError(f"evaluation run {self.run_id} exists already")
-            else:
+            else:                                  # (1.5.0 oe7: --detach made the folder for its log)
                 todo = list(enumerate(self.cases, 1))
-                os.makedirs(self.run_dir)
+                os.makedirs(self.run_dir, exist_ok=True)
                 lock = _lock(self.run_dir, self.run_id)
                 rows = {n: dict({"n": n, "case": c["id"], "status": NOT_STARTED_PENDING},
                                 **({"repeat": self.repeats[n - 1]} if self.repeat > 1 else {})) for n, c in todo}
@@ -871,22 +1288,26 @@ class Runner:
                           "engine_stage": self.stage, "cases_dir": self.cases_dir,
                           "cases": [c["id"] for c in self.cases], "max_total_usd": self.cap, "created_at": _now(),
                           "rows": []}
-                if self.patch_sha256:                                  # 1.3.0 V7
-                    report["config_patch"] = {"sha256": self.patch_sha256}
-                if self.override:                                      # 1.4.0 P11
-                    report["overrides"] = {"sha256": self.override["sha256"], "file": self.override["path"]}
+                if self.patch_sha256:                                  # 1.3.0 V7 (1.5.0 oe2: its file, shown)
+                    report["config_patch"] = dict({"sha256": self.patch_sha256},
+                                                  **({"file": self.patch_file} if self.patch_file else {}))
+                if self.overrides:                                     # 1.4.0 P11
+                    report["overrides"] = self.override_report()
                 if self.variant:                                       # 1.4.1 lean ④
                     report["variant"] = self.variant
+                if self.seed_knowledge:                                # 1.5.0 sw3
+                    report["seed_knowledge"] = self.seed_report()
                 if self.repeat > 1 or self.commit:                     # 1.3.0 V8
                     report.update(self.v8_report())
             os.makedirs(os.path.join(self.run_dir, RESULTS), exist_ok=True)
             report["max_total_usd"] = self.cap
             report.pop("stopped", None)
             report.pop("ended_at", None)
+            write_runner_pid(self.run_dir)                     # 1.5.0 oe7: evalset wait / stop find this runner
             self._report, self._rows, self._running = report, rows, None
             self._spent = float(report.get("spent_usd") or 0.0)
             self._save()
-            _rmtree(self.tmp)                                  # 1.2.0 RR1: a dead run's clones (this run's own)
+            self._clean_tmp(keep={n for n, r in rows.items() if r.get("continue")})     # 1.2.0 RR1 · 1.5.0 oe6
             cases_canary(self.cases_dir)                       # 1.3.0 V10: refused when the lock does not hold
             try:
                 with replaymod.interruptible():
@@ -898,19 +1319,41 @@ class Runner:
                 self._running = None
                 report["ended_at"] = _now()
                 self._save()
-                shutil.rmtree(self.tmp, ignore_errors=True)
+                self._clean_tmp(keep={n for n, r in rows.items()
+                                      if r.get("status") == INTERRUPTED or r.get("recollect")})   # oe6 · M2-D3
+                evalsetmod.unlock_stale(self.cases_dir)        # 1.5.0 M2-D1: never left at mode 0 by this run
             return report
         finally:
             if lock is not None:
                 os.close(lock)
+            if lease is not None:
+                os.close(lease)
+
+    def _clean_tmp(self, keep=()):
+        """The run's temp folder (clones, worktrees) removed — 1.5.0 oe6: but the folders of the cases in `keep` (an
+        interrupted case to continue, a continued one to go on), so --resume finds its clone."""
+        names = {str(n) for n in keep}
+        if not names:
+            _rmtree(self.tmp)
+            return
+        for x in os.listdir(self.tmp) if os.path.isdir(self.tmp) else ():
+            if x not in names:
+                _rmtree(os.path.join(self.tmp, x))
 
     def _cases(self, todo):
         report, rows = self._report, self._rows
         capped = False
         for n, case in todo:
             spent = self._spent
-            if report.get("stopped"):
-                rows[n] = self._not_started(n, case, NOT_STARTED_QUOTA)
+            prev = rows.get(n) if (rows.get(n) or {}).get("continue") else None     # 1.5.0 oe6 · M2-D3
+            short = None if report.get("stopped") or (prev and prev["continue"].get("recollect")) else \
+                disk_short((self.run_dir, self.tmp), self.min_free_gb)                  # 1.5.0 M2-D4
+            if short:
+                report["stopped"] = {"reason": ENV_DISK_FULL, "case": n, "detail": short}
+                self.say(f"[{n}] {case['id']}: not started — {short}")
+            if report.get("stopped"):                  # quota · 1.5.0 M2: the machine (the rest would fail alike)
+                why = report["stopped"]["reason"]
+                rows[n] = self._not_started(n, case, NOT_STARTED_QUOTA if why == QUOTA else f"{NOT_STARTED}: {why}")
                 self._save()
                 continue
             if checkout_of(case, self.checkouts, self.records) is None:      # 1.2.0 DC4: not started, said why
@@ -925,27 +1368,41 @@ class Runner:
                 self.say(f"[{n}] {case['id']}: {NOT_STARTED_CAP} (spent ${spent:.2f} of ${self.cap:.2f})")
                 self._save()
                 continue
-            self.say(f"[{n}] {case['id']}: running ({case['repo']} #{case['issue']['number']}, "
-                     f"expected ${expected_usd(case):.2f})")
-            rows[n] = {"n": n, "case": case["id"], "status": RUNNING, "started_at": _now(), "pid": os.getpid()}
+            recollect = bool(prev and prev["continue"].get("recollect"))
+            self.say(f"[{n}] {case['id']}: " + ("collecting its result again" if recollect else
+                                               f"running ({case['repo']} #{case['issue']['number']}, "
+                                               f"expected ${expected_usd(case):.2f})"))
+            counted = prev["continue"]["counted"] if prev else 0.0
+            rows[n] = dict({"n": n, "case": case["id"], "status": RUNNING, "started_at": _now(), "pid": os.getpid()},
+                           **({"continue": prev["continue"]} if prev else {}))
             self._running = n
             self._save()
             try:
-                row = self.one(n, case, spent)
+                row = self.one(n, case, spent - counted, cont=prev is not None and not recollect, recollect=recollect)
             except replaymod.Interrupted:
                 got = replaymod._read_json(os.path.join(self._case_dir(n, case), "row.json"))
                 if isinstance(got, dict) and got.get("case") == case["id"]:
                     rows[n] = got
-                    self._spent = spent + (got.get("cost_usd") or 0.0)
+                    self._spent = spent + max(0.0, (got.get("cost_usd") or 0.0) - counted)
                 raise
+            except Exception as e:                   # 1.5.0 M2-D3: one case's exception never ends the run
+                kind = env_failure(e, self.cases_dir) or ENV_RUNNER
+                row = dict({"n": n, "case": case["id"], "status": INFRA, "reason": f"{type(e).__name__}: {e}"[:800],
+                            "outcome": None, "cost_usd": cut_cost(os.path.join(self._case_dir(n, case), "gld"),
+                                                                  case["repo"], case["issue"]["number"])[0],
+                            "ended_at": _now(), "env": {"kind": kind}},
+                           **({"repeat": self.repeats[n - 1]} if self.repeat > 1 else {}))
             self._running = None
             rows[n] = row
-            self._spent = spent + (row.get("cost_usd") or 0.0)
+            self._spent = spent + max(0.0, (row.get("cost_usd") or 0.0) - counted)
             self.say(f"[{n}] {case['id']}: {row['status']}" + (f" {row['outcome']}" if row.get("outcome") else "")
                      + (f" ${row['cost_usd']:.2f}" if row.get("cost_usd") is not None else "")
                      + (f" — {row['reason']}" if row.get("reason") else ""))
             if row["status"] == QUOTA:
                 report["stopped"] = {"reason": QUOTA, "case": n, "reset_at": row.get("quota_reset_at")}
+            kind = (row.get("env") or {}).get("kind")
+            if kind in ENV_STOPS:                                                 # 1.5.0 M2
+                report["stopped"] = {"reason": kind, "case": n, "detail": row.get("reason")}
             self._save()
 
     def _case_dir(self, n, case):
@@ -975,6 +1432,8 @@ class Runner:
                "human_answers": human, "cost_usd": got.get("cost_usd", cost) if got else cost,
                "turns": got.get("turns") if got else None,
                "duration_s": round(duration, 3) if duration is not None else None}
+        if status == RAN and got.get("done_gate_reruns") is not None:      # 1.5.0 oe1
+            res["done_gate_reruns"] = got["done_gate_reruns"]
         if status == RAN and got.get("hidden") is not None:                # 1.3.0 V5: only a case with hidden
             res["hidden"] = got["hidden"]
         for k in ("merge_ready", "fit"):                                   # 1.3.0 V6
@@ -982,72 +1441,168 @@ class Runner:
                 res[k] = got[k]
         if self.patch_sha256:                                              # 1.3.0 V7
             res["config_patch"] = {"sha256": self.patch_sha256, "commit": (got or {}).get("patch_commit")}
-        if self.override:                                                  # 1.4.0 P11
-            res["overrides"] = {"sha256": self.override["sha256"], "commit": (got or {}).get("patch_commit"),
-                                "blob": git_blob_sha(self.override["files"][overridesmod.MANIFEST_PATH])}
+        ov = self.overrides.get(case["repo"])                              # 1.5.0 M1-D2: its repository's
+        if ov:                                                             # 1.4.0 P11
+            res["overrides"] = {"sha256": ov["sha256"], "commit": (got or {}).get("patch_commit"),
+                                "blob": git_blob_sha(ov["files"][overridesmod.MANIFEST_PATH])}
         if self.variant:                                                   # 1.4.1 lean ④
             res["variant"] = {"name": self.variant, "commit": (got or {}).get("patch_commit")}
+        if self.seed_knowledge:                                            # 1.5.0 sw3
+            res["seed_knowledge"] = dict(self.seed_report(case["repo"]),
+                                         **({"commit": (got or {}).get("patch_commit")}
+                                            if case["repo"] in self.seeds else {}))
         return evalsetmod.check_result(res, f"result of {case['id']}")
 
-    def one(self, n, case, spent_before):
+    def one(self, n, case, spent_before, cont=False, recollect=False):
+        """One case. 1.5.0 oe6: `cont` — the attempt a cut left goes on in its own folders (the engine's state, the
+        clone, the fake GitHub): no new clone, the engine started on it again (`dev` continues an Issue with state, as
+        a sprint's member runner continues a crashed one), the human answers from where they were, the segments'
+        minutes added up; the row and the result say `resumed`. 1.5.0 M2-D3: `recollect` — an attempt whose engine
+        ended but whose result was not collected (an exception collecting it; its temp folder kept): no engine call,
+        the result collected again from its folders (row `recollected`). Any exception is the case's (infra-failed,
+        `env` when the machine's — env_failure), never the run's; a collect failure keeps the temp folder and sets
+        `recollect`. 1.5.0 M2-D4: an engine stopped on a full disk is infra-failed (env disk-full), not its stop; the
+        case's engine caches are removed when it ends (remove_caches — not while it can go on)."""
         cdir = self._case_dir(n, case)
-        tmp = os.path.join(self.tmp, str(n))
-        os.makedirs(cdir)
-        os.makedirs(tmp)
+        tmp = self.tmp_of(n)
+        again = cont or recollect
+        prev = (replaymod._read_json(os.path.join(cdir, "row.json")) or {}) if again else {}
+        prev = prev if isinstance(prev, dict) else {}
+        if not again:
+            os.makedirs(cdir)
+            os.makedirs(tmp)
         row = {"n": n, "case": case["id"], "dir": os.path.relpath(cdir, self.run_dir), "started_at": _now()}
         start = time.monotonic()
         repo, num = case["repo"], case["issue"]["number"]
         case_home = os.path.join(cdir, "gld")
         clone = None
         got, status, reason, human, quota_at = None, INFRA, None, {"given": 0, "skipped": [], "left": None}, None
+        env_kind = None
+        before_s = 0.0
+        if again:
+            ph = prev.get("human_answers") if isinstance(prev.get("human_answers"), dict) else {}
+            human = {"given": int(ph.get("given") or 0), "skipped": list(ph.get("skipped") or ()),
+                     "left": ph.get("left") if recollect else None}
+            res0 = replaymod._read_json(self._result_path(case, n)) or {}
+            before_s = float((res0 if res0.get("status") != NOT_STARTED else {}).get("duration_s") or 0.0)
+            if recollect:                                                              # 1.5.0 M2-D3
+                row["recollected"] = int(prev.get("recollected") or 0) + 1
+                if prev.get("resumed"):
+                    row["resumed"] = prev["resumed"]
+            else:
+                row["resumed"] = int(prev.get("resumed") or 0) + 1
         try:
             checkout = checkout_of(case, self.checkouts, self.records)
             if checkout is None:                       # (_cases does not start such a case: DC4)
                 raise EvalRunError(no_checkout_reason(case))
-            clone, origin, branch, run_base = prepare_repository(checkout, case["base_sha"], repo.split("/")[1],
-                                                                 tmp, self.environ, patch=self.patch,
-                                                                 override=self.override, variant=self.variant)
-            if run_base != case["base_sha"]:               # 1.3.0 V7: the config commit is the run's base
-                row["config_patch"] = {"sha256": self.patch_sha256, "commit": run_base}
-                case = dict(case, base_sha=run_base)
-            notes = self._prepare(n, case, checkout, clone, row)
-            with open(os.path.join(self.cases_dir, case["issue"]["snapshot_file"]), encoding="utf-8") as f:
-                snapshot = f.read()
-            gh_state = os.path.join(cdir, "github")
-            evalgh.install(os.path.join(cdir, "bin"), gh_state, evalgh.new_state(repo, branch, origin, snapshot))
-            os.makedirs(os.path.join(cdir, "gh-config"))
-            row["notes"] = notes + seed_engine_home(case_home, self.user_home)
+            if again:                                                                  # 1.5.0 oe6 · M2-D3
+                name = repo.split("/")[1]
+                clone = os.path.realpath(os.path.join(tmp, name))
+                run_base = (prev.get("config_patch") or {}).get("commit") or case["base_sha"]
+                if run_base != case["base_sha"]:
+                    row["config_patch"] = {"sha256": self.patch_sha256, "commit": run_base}
+                    case = dict(case, base_sha=run_base)
+                row["notes"] = list(prev.get("notes") or ())
+                for k in ("prepare",):
+                    if k in prev:
+                        row[k] = prev[k]
+                gh_state = os.path.join(cdir, "github")
+                self.say(f"[{n}] {case['id']}: " + (f"collecting the ended attempt's result again ({row['recollected']})"
+                                                    if recollect else "continuing the cut attempt in its own folders "
+                                                    f"(resume {row['resumed']})"))
+            else:
+                why = self.seed_mismatch(case, checkout)                       # 1.5.0 M1-D2
+                if why:
+                    raise EvalRunError(why)
+                clone, origin, branch, run_base = prepare_repository(checkout, case["base_sha"], repo.split("/")[1],
+                                                                     tmp, self.environ, patch=self.patch,
+                                                                     override=self.overrides.get(repo),
+                                                                     variant=self.variant,
+                                                                     seed_files=(self.seeds.get(repo) or ({},))[0])
+                if run_base != case["base_sha"]:               # 1.3.0 V7: the config commit is the run's base
+                    row["config_patch"] = {"sha256": self.patch_sha256, "commit": run_base}
+                    case = dict(case, base_sha=run_base)
+                notes = self._prepare(n, case, checkout, clone, row)
+                with open(os.path.join(self.cases_dir, case["issue"]["snapshot_file"]), encoding="utf-8") as f:
+                    snapshot = f.read()
+                gh_state = os.path.join(cdir, "github")
+                evalgh.install(os.path.join(cdir, "bin"), gh_state, evalgh.new_state(repo, branch, origin, snapshot))
+                os.makedirs(os.path.join(cdir, "gh-config"))
+                row["notes"] = notes + seed_engine_home(case_home, self.user_home)
             env = engine_environ(self.environ, os.path.join(cdir, "bin"), case_home, os.path.join(cdir, "gh-config"),
                                  self.user_home)
-            mode = evalsetmod.lock_cases(self.cases_dir)    # 1.3.0 V10: no session of the engine reads the cases
-            try:
-                status, reason, quota_at = self._play(case, clone, env, case_home, cdir, spent_before, start, human)
-            finally:
-                evalsetmod.unlock_cases(self.cases_dir, mode)
+            if self.seed_knowledge and not again:                                  # 1.5.0 sw3
+                row["knowledge_seed"] = seed_knowledge(self.engine, self.stage, case_home, repo, clone,
+                                                       case["base_sha"], env)
+                self.say(f"[{n}] {case['id']}: knowledge seeded from the clone at {case['base_sha'][:12]}")
+            if recollect:                                       # 1.5.0 M2-D3: the engine had ended (ran)
+                status = RAN
+            else:
+                mode = evalsetmod.lock_cases(self.cases_dir)    # 1.3.0 V10: no session of the engine reads the cases
+                try:
+                    status, reason, quota_at = self._play(case, clone, env, case_home, cdir, spent_before, start,
+                                                          human, used=human["given"] + len(human["skipped"]))
+                finally:
+                    evalsetmod.unlock_cases(self.cases_dir, mode)
+                if status == INFRA and DISK_FULL.search(reason or ""):                # 1.5.0 M2-D4
+                    env_kind = ENV_DISK_FULL
             if status == RAN:
-                got = collect(case, case_home, clone, self.environ)
-                got["patch_commit"] = (row.get("config_patch") or {}).get("commit")
-                if got["outcome"] is None:
-                    status, reason = INFRA, "the engine ended with no outcome in its records"
-                else:                                                      # 1.3.0 V5 · V6: after the engine
-                    self._after_run(n, case, checkout, clone, got, cdir, tmp)
-            row["github"] = _gh_summary(gh_state)
-        except (EvalRunError, OSError, ValueError) as e:
-            status, reason = INFRA, f"{type(e).__name__}: {e}"[:800]
+                try:
+                    got = collect(case, case_home, clone, self.environ)
+                except Exception as e:                      # 1.5.0 M2-D3: collected again on --resume
+                    got = None
+                    status, reason = INFRA, f"collecting the result: {type(e).__name__}: {e}"[:800]
+                    env_kind = env_failure(e, self.cases_dir) or ENV_COLLECT
+                    row["recollect"] = True
+                    self.say(f"[{n}] {case['id']}: {reason} — the folders are kept; --resume collects it again")
+                else:
+                    got["patch_commit"] = (row.get("config_patch") or {}).get("commit")
+                    if got["outcome"] is None:
+                        status, reason = INFRA, "the engine ended with no outcome in its records"
+                    else:                                                      # 1.3.0 V5 · V6: after the engine
+                        self._after_run(n, case, checkout, clone, got, cdir, tmp)
+                        if got.get("after_run_error"):                         # 1.5.0 M2-D2: said, kept
+                            row["after_run_error"] = got["after_run_error"]
+            try:
+                row["github"] = _gh_summary(gh_state)
+            except Exception as e:                          # 1.5.0 M2-D2: what the fake GitHub kept, if anything
+                row["github"] = {"error": f"{type(e).__name__}: {e}"[:300]}
         except replaymod.Interrupted as e:                 # 1.2.0 RR1: the engine was stopped (_engine's finally)
             status, reason, got = INTERRUPTED, f"interrupted (signal {e.signum})", None
             raise
+        except Exception as e:                             # 1.5.0 M2: the case's, never the run's
+            status, reason, got = INFRA, f"{type(e).__name__}: {e}"[:800], None
+            env_kind = env_failure(e, self.cases_dir)
         finally:
-            duration = time.monotonic() - start
-            cost = got["cost_usd"] if got else (_spent(case_home, repo, num) if os.path.isdir(case_home) else None)
+            duration = time.monotonic() - start + before_s
+            partial = None
+            if got:
+                cost = got["cost_usd"]
+                if again:                           # 1.5.0 oe6: a cut segment's sessions the totals may not hold
+                    c2, p2 = cut_cost(case_home, repo, num)
+                    if p2 is not None and p2 > (cost or 0.0):
+                        cost, partial = c2, p2
+            else:                                   # 1.5.0 oe5: a cut case — the sessions' costs, not only totals
+                cost, partial = cut_cost(case_home, repo, num)
             res = self._result(case, INFRA if status == INTERRUPTED else status, got if status == RAN else None,
                                human=human["given"], duration=duration, cost=cost, n=n)
+            if partial is not None:
+                res["cost_usd_partial"] = row["cost_usd_partial"] = partial
+            if row.get("resumed"):                                         # 1.5.0 oe6
+                res["resumed"] = row["resumed"]
+                if got:
+                    res["cost_usd"] = cost
             _write_json(self._result_path(case, n), res)
             if self.repeat > 1:
                 row["repeat"] = self.repeats[n - 1]
+            if env_kind:                                                   # 1.5.0 M2
+                row["env"] = {"kind": env_kind}
+            keep = status == INTERRUPTED or bool(row.get("recollect"))     # 1.5.0 oe6 · M2-D3: kept to go on
             row.update({"status": status, "reason": reason, "outcome": res["outcome"], "cost_usd": res["cost_usd"],
                         "human_answers": human, "quota_reset_at": quota_at, "ended_at": _now(),
-                        "tmp_removed": _rmtree(tmp)})
+                        "tmp_removed": not keep and _rmtree(tmp)})
+            if not keep:                                                   # 1.5.0 M2-D4: the engine caches
+                row["caches_removed"] = remove_caches(cdir)
             _write_json(os.path.join(cdir, "row.json"), row)
         return row
 
@@ -1055,9 +1610,13 @@ class Runner:
         """1.3.0 V5 · V6, after the engine ended — one detached worktree of the clone at the branch head with the
         prepare files: (1) the merge-ready checks the run had no run step for, run once when the base's settings name
         them (`setup` first) → merge_ready `after-run`; (2) a case with `hidden`: _hidden in the same tree; then
-        `fit` (fit_of). A failure here never makes the case an infra failure."""
+        `fit` (fit_of). A failure here never makes the case an infra failure. 1.5.0 M2-D2: nor ends the run — any
+        exception (a run render refused: RunnerError; a tree the stop left half made) is said and the check left out;
+        the hidden tests `not-run` with it."""
         tctx, run = None, None
-        need = [c for c in score_rules()["merge_ready_checks"] if c not in got["merge_ready"]["checks"]]
+        mr = got.get("merge_ready") if isinstance(got.get("merge_ready"), dict) else None
+        need = [c for c in score_rules()["merge_ready_checks"] if c not in ((mr or {}).get("checks") or {})] \
+            if mr is not None else []
         try:
             if got.get("head") and (case.get("hidden") or need):
                 tctx = evalhidden.work_tree(clone, got["head"], os.path.join(tmp, "after-tree"), self.environ)
@@ -1068,26 +1627,27 @@ class Runner:
             if tctx is not None and need:
                 after = self._after_checks(n, case, tctx, run, need)
                 if after:
-                    mr = got["merge_ready"]
+                    mr.setdefault("checks", {})
                     mr["checks"].update({c: {"exit_code": e, "from": "after-run"} for c, e in after.items()})
                     mr["checks"] = {c: mr["checks"][c] for c in score_rules()["merge_ready_checks"] if c in mr["checks"]}
                     mr["checks_ok"] = all(c["exit_code"] == 0 for c in mr["checks"].values())
             if case.get("hidden"):
                 got["hidden"] = self._hidden(n, case, got, tctx, run)
-        except (evalhidden.HiddenError, gitops.GitError, EvalRunError, OSError, ValueError) as e:
+        except Exception as e:                    # 1.5.0 M2-D2: was (HiddenError, GitError, …) — a RunnerError ended the run
             self.say(f"[{n}] {case['id']}: after the run: {type(e).__name__}: {e}"[:500])
+            got.setdefault("after_run_error", f"{type(e).__name__}: {e}"[:500])
             if case.get("hidden") and "hidden" not in got:
                 got["hidden"] = self._hidden(n, case, got, None, None, why=f"{type(e).__name__}: {e}")
         finally:
             if tctx is not None:
                 try:
                     gitops.remove_worktree(tctx, tctx.work_tree)
-                except gitops.GitError:
+                except Exception:                        # 1.5.0 M2-D2: the temp folder goes with the case anyway
                     pass
         try:
             got["fit"] = fit_of(case, clone, got, self.environ)
-        except (gitops.GitError, EvalRunError, OSError, ValueError) as e:
-            self.say(f"[{n}] {case['id']}: fit not measured: {e}"[:300])
+        except Exception as e:                           # 1.5.0 M2-D2
+            self.say(f"[{n}] {case['id']}: fit not measured: {type(e).__name__}: {e}"[:300])
 
     def _after_checks(self, n, case, tctx, run, need):
         """{name: exit} of the merge-ready checks the base's settings name and the run did not run (setup first)."""
@@ -1104,13 +1664,18 @@ class Runner:
         if not names:
             return {}
         out = {}
-        if runnermod.SETUP_COMMAND in named:
-            r = run(tctx, cfg, cfg.command(runnermod.SETUP_COMMAND)["cmd"], "after-setup")
+        setup = cfg.command(runnermod.SETUP_COMMAND)["cmd"] if runnermod.SETUP_COMMAND in named else None
+        if isinstance(setup, str) and setup.strip():
+            r = run(tctx, cfg, setup, "after-setup")
             if not _ok(r):
                 self.say(f"[{n}] {case['id']}: setup red after the run — the checks are not run")
                 return {}
         for c in names:
-            r = run(tctx, cfg, cfg.command(c)["cmd"], f"after-{c}")
+            cmd = cfg.command(c)["cmd"]
+            if not isinstance(cmd, str) or not cmd.strip():      # 1.5.0 M2-D2: a plugin command has no shell line
+                self.say(f"[{n}] {case['id']}: after the run: {c} has no shell command — not run")
+                continue
+            r = run(tctx, cfg, cmd, f"after-{c}")
             out[c] = None if r["timed_out"] else r["exit_code"]
         self.say(f"[{n}] {case['id']}: after the run: " + ", ".join(f"{c} {e}" for c, e in out.items()))
         return out
@@ -1141,7 +1706,7 @@ class Runner:
                              "log": os.path.relpath(r["log"], self.run_dir) if r.get("log") else None}
             out["status"] = "ran"
             out["solved"] = _ok(out["behavior"]) if behavior else None
-        except (evalhidden.HiddenError, gitops.GitError, EvalRunError, OSError, ValueError) as e:
+        except Exception as e:                      # 1.5.0 M2-D2: was (HiddenError, GitError, …) — not RunnerError
             out["reason"] = f"{type(e).__name__}: {e}"[:500]
         self.say(f"[{n}] {case['id']}: hidden tests {out['status']}"
                  + (f", solved {out['solved']}" if out["status"] == "ran" else f" — {out['reason']}")
@@ -1164,19 +1729,20 @@ class Runner:
             self.say(f"[{n}] {case['id']}: warning: {note}")
         return notes
 
-    def _play(self, case, clone, env, case_home, cdir, spent_before, start, human):
-        """Run the engine on the case until it ends → (status, reason, quota reset)."""
+    def _play(self, case, clone, env, case_home, cdir, spent_before, start, human, used=0):
+        """Run the engine on the case until it ends → (status, reason, quota reset). 1.5.0 oe6: `used` — the human
+        answers a cut attempt had already taken (continued)."""
         repo, num = case["repo"], case["issue"]["number"]
         answers = list(case.get("human_answers") or ())
-        used = 0
         leader_resumes = 0
         tail = ["--repo", repo, "--issue", str(num), "--foreground"]
         argv = engine_argv(self.engine, self.stage, "dev", *tail, "--mode", codes.RunMode.UNATTENDED.value,
                            "--checkout", clone)
         log_path = pathsmod.EnginePaths(case_home, repo, num).log
+        out_path = os.path.join(cdir, "engine.out")
         while True:
-            rc, why = self._engine(argv, clone, env, os.path.join(cdir, "engine.out"), log_path, case_home, repo, num,
-                                   spent_before, start)
+            seg = _size(out_path)
+            rc, why = self._engine(argv, clone, env, out_path, log_path, case_home, repo, num, spent_before, start)
             if why is not None:
                 return (QUOTA, "the account's usage limit (the engine waited)", why[1]) if why[0] == QUOTA \
                     else (INFRA, why[1], None)
@@ -1186,7 +1752,12 @@ class Runner:
             q = quota_stop(state)
             if q is not None:
                 return QUOTA, "the account's usage limit (infra-stop)", q if q is not True else None
-            stop = state.get("stop") or {}
+            stop = state.get("stop") if isinstance(state.get("stop"), dict) else {}
+            full = DISK_FULL.search(_read_from(out_path, seg)) if not disk_full_stop(state) else True
+            if full:                       # 1.5.0 M2-D4: the machine's disk, not a stop of the engine under evaluation
+                note = str(stop.get("note") or "") if disk_full_stop(state) else \
+                    f"engine exit {rc}: {_tail(out_path)}"
+                return INFRA, f"the disk is full (No space left on device) — {note}"[:800], None
             if rc == EXIT_NEEDS_HUMAN:
                 j = next((k for k in range(used, len(answers)) if (answers[k].get("step"), answers[k].get("code"))
                           == (stop.get("step"), stop.get("reason"))), None)
@@ -1289,8 +1860,12 @@ def _gh_summary(state_dir):
 
 
 def resumable(row):
+    """A row --resume runs (again): quota, running (a dead runner's), interrupted, not started — 1.5.0 M2: and a case
+    that failed for the machine (`env`: the cases folder held, a full disk, the runner broken, the result not
+    collected)."""
     st = str(row.get("status") or "")
-    return st in (QUOTA, RUNNING, INTERRUPTED) or st.startswith(NOT_STARTED)
+    return st in (QUOTA, RUNNING, INTERRUPTED) or st.startswith(NOT_STARTED) \
+        or (st in (INFRA, RAN) and isinstance(row.get("env"), dict))
 
 
 def engine_alive(pid):
@@ -1440,6 +2015,16 @@ def verify_cli(args, environ, out, run_factory=None):
     records = os.path.abspath(os.path.expanduser(args.records)) if args.records else measuremod.default_records(environ)
     overrides = _checkouts(args.checkout)
     version = engine_version(THIS_ENGINE)
+    # 1.5.0 M2-D1: --write writes the case files — not while an evaluation run uses the folder (nor two at once)
+    lease = evalsetmod.lease_cases(cases_dir, "evalset hidden verify --write") if args.write else None
+    try:
+        return _verify_rows(args, environ, out, run_factory, cases_dir, allc, ids, home, records, overrides, version)
+    finally:
+        if lease is not None:
+            os.close(lease)
+
+
+def _verify_rows(args, environ, out, run_factory, cases_dir, allc, ids, home, records, overrides, version):
     rows = []
     out.write("| 사례 | base (실패해야) | 머지 (통과해야) | api base → 머지 | 판정 |\n|---|---|---|---|---|\n")
     for i, cid in enumerate(ids, 1):
@@ -1454,7 +2039,7 @@ def verify_cli(args, environ, out, run_factory=None):
                 tmp + ".run")
             try:
                 row = verify_case(case, co, environ, run, tmp, runs=args.runs, version=version)
-            except (EvalRunError, evalhidden.HiddenError, gitops.GitError, OSError) as e:
+            except Exception as e:          # 1.5.0 M2-D2: a refused run render (RunnerError) too — one case's, not all
                 row = {"case": cid, "ok": False, "why": f"{type(e).__name__}: {e}"[:500], "verified": None}
             finally:
                 _rmtree(tmp + ".run")
@@ -1475,10 +2060,207 @@ def verify_cli(args, environ, out, run_factory=None):
     return 0 if ok == len(rows) else 1
 
 
+# --- 1.5.0 oe7: a detached runner, evalset wait / stop -----------------------------------------------------------------
+
+RUNNER_PID, RUNNER_LOG, RUNNER_RC = "runner.pid", "runner.log", "runner.rc"
+DETACH_FILES = (RUNNER_PID, RUNNER_LOG, RUNNER_RC)
+EXIT_LIVE = 3
+"""1.5.0 oe7: `evalset run --detach` when a runner of the run id lives, `evalset wait` past --timeout-min,
+`evalset stop` with no live runner."""
+EXIT_DEAD = 4
+"""1.5.0 oe7: `evalset wait` — the runner is gone and the run has not ended (→ --resume --detach)."""
+WAIT_POLL_S = 60
+UNTIL_CASE, UNTIL_DONE = "case", "done"
+
+
+def _pid_file(run_dir):
+    return os.path.join(run_dir, RUNNER_PID)
+
+
+def read_runner_pid(run_dir):
+    got = replaymod._read_json(_pid_file(run_dir))
+    return got if isinstance(got, dict) else {}
+
+
+def write_runner_pid(run_dir, **extra):
+    """runner.pid — {pid, started (lifecycle.process_start: a reused pid is not this runner), at} of this process,
+    merged with what is there (the detaching command's `supervisor`); `extra` instead of this process's when given."""
+    info = read_runner_pid(run_dir)
+    if extra:
+        info.update(extra)
+    else:
+        info.update(pid=os.getpid(), started=lifecycle.process_start(os.getpid()), at=_now())
+    _write_json(_pid_file(run_dir), info)
+    return info
+
+
+def runner_alive(run_dir):
+    """(alive, pid): the run's runner lives — its runner.pid pid with the same start time — or, before it wrote one,
+    the supervisor that starts it (spawn_detached's, alive until the runner ends and its rc is written)."""
+    info = read_runner_pid(run_dir)
+    pid = info.get("pid")
+    if isinstance(pid, int) and lifecycle.is_alive(pid, info.get("started")):
+        return True, pid
+    sup = info.get("supervisor")
+    if isinstance(sup, int) and not os.path.exists(os.path.join(run_dir, RUNNER_RC)) \
+            and lifecycle.is_alive(sup, info.get("supervisor_started")):
+        return True, sup
+    return False, pid if isinstance(pid, int) else None
+
+
+def run_argv(args, run_id):
+    """The `evalset run` arguments of `args` again (absolute paths), with the run id and without --detach — what the
+    detached runner is started with."""
+    ab = lambda v: os.path.abspath(os.path.expanduser(v))
+    out = ["evalset", "run", "--run-id", run_id, "--yes", "--max-total-usd", f"{args.max_total_usd:g}"]
+    for flag, v in (("--cases", args.cases), ("--records", args.records), ("--engine", args.engine),
+                    ("--config-patch", args.config_patch)):
+        if v:
+            out += [flag, ab(v)]
+    for flag, vs in (("--override", args.override), ("--seed-knowledge-from", getattr(args, "seed_knowledge_from", None))):
+        for v in _repo_values(vs):                                             # 1.5.0 M1-D2: [O/N=]PATH, each
+            repo, path = _split_repo_value(v)
+            out += [flag, (f"{repo}=" if repo else "") + ab(path)]
+    for c in args.case or ():
+        out += ["--case", c]
+    for c in args.checkout or ():
+        repo, _, path = c.partition("=")
+        out += ["--checkout", f"{repo}={ab(path)}"]
+    if args.variant:
+        out += ["--variant", args.variant]
+    if args.repeat != 1:
+        out += ["--repeat", str(args.repeat)]
+    if args.case_wall_min is not None:
+        out += ["--case-wall-min", f"{args.case_wall_min:g}"]
+    if getattr(args, "min_free_gb", None) is not None:                         # 1.5.0 M2-D4
+        out += ["--min-free-gb", f"{args.min_free_gb:g}"]
+    for flag, on in (("--resume", args.resume), ("--seed-knowledge", getattr(args, "seed_knowledge", False))):
+        if on:
+            out.append(flag)
+    if args.engine_stage is not None:
+        out += ["--engine-stage", str(args.engine_stage)]
+    if args.poll:
+        out += ["--poll", f"{args.poll:g}"]
+    return out
+
+
+def detach(args, runner, environ, out, spawn=None):
+    """1.5.0 oe7 (OE-4): `evalset run … --detach` — the runner started by the engine in a session of its own
+    (lifecycle.spawn_detached: the supervisor sprint run / flow run use; log runs/<id>/runner.log, exit code runner.rc),
+    this command back at once with the run id, pid and log. EXIT_LIVE when a runner of the run id lives. The runner
+    writes runner.pid itself (evalset wait / stop read it); it holds the heavy-run lock per case as before."""
+    alive, pid = runner_alive(runner.run_dir)
+    if alive:
+        out.write(f"evaluation run {runner.run_id}: a runner lives (pid {pid}) — engine.py evalset wait --run-id "
+                  f"{runner.run_id}, or engine.py evalset stop --run-id {runner.run_id}\n")
+        return EXIT_LIVE
+    if not args.resume and os.path.isdir(runner.run_dir) and set(os.listdir(runner.run_dir)) - set(DETACH_FILES):
+        raise EvalRunError(f"evaluation run {runner.run_id} exists already — --resume --detach continues it")
+    busy = evalsetmod.cases_busy(runner.cases_dir)          # 1.5.0 M2-D1: said here, not in the runner's log only
+    if busy:
+        raise evalsetmod.CasesBusy(busy)
+    short = disk_short((runner.run_dir, runner.tmp), runner.min_free_gb)       # 1.5.0 M2-D4
+    if short:
+        raise EvalRunError(f"evaluation run {runner.run_id}: {short} — free some, or give a lower --min-free-gb")
+    os.makedirs(runner.run_dir, exist_ok=True)
+    for f in (RUNNER_PID, RUNNER_RC):
+        if os.path.lexists(os.path.join(runner.run_dir, f)):
+            os.unlink(os.path.join(runner.run_dir, f))
+    log, rc = os.path.join(runner.run_dir, RUNNER_LOG), os.path.join(runner.run_dir, RUNNER_RC)
+    argv = [sys.executable, "-I", os.path.join(THIS_ENGINE, "engine.py"), *run_argv(args, runner.run_id)]
+    sup = (spawn or lifecycle.spawn_detached)(argv, log, rc, env=dict(environ), cwd=os.getcwd())
+    write_runner_pid(runner.run_dir, supervisor=sup, supervisor_started=lifecycle.process_start(sup),
+                     detached_at=_now())
+    rid = runner.run_id
+    out.write(f"evalset run {rid}: detached (supervisor pid {sup})\nlog: {log}\n"
+              f"wait: engine.py evalset wait --run-id {rid} --until case --timeout-min 110\n"
+              f"stop: engine.py evalset stop --run-id {rid}\n")
+    return EXIT_OK
+
+
+def _run_dir_of(run_id, environ):
+    if not _RUN_ID.match(run_id or ""):
+        raise EvalRunError(f"bad run id {run_id!r}")
+    d = os.path.join(pathsmod.engine_home(environ), *RUNS_DIR, run_id)
+    if not os.path.isdir(d):
+        raise EvalRunError(f"no evaluation run {run_id} under {os.path.dirname(d)}")
+    return d
+
+
+def _ended_rows(rep):
+    return {r.get("n"): (r.get("status"), r.get("ended_at")) for r in (rep or {}).get("rows") or ()
+            if isinstance(r, dict) and r.get("status") not in (NOT_STARTED_PENDING, RUNNING)}
+
+
+def _row_line(r):
+    return (f"[{r.get('n')}] {r.get('case')}: {r.get('status')}" + (f" {r['outcome']}" if r.get("outcome") else "")
+            + (f" ${r['cost_usd']:.2f}" if isinstance(r.get("cost_usd"), (int, float)) else ""))
+
+
+def wait_cli(args, environ, out, sleep=time.sleep, clock=time.monotonic):
+    """1.5.0 oe7: `evalset wait --run-id X [--timeout-min 100] [--until case|done]` — run.json and the runner read every
+    --poll-s (60) seconds, no session, no token. Exit 0: `case` a case ended since the wait began (one line each), or
+    the run ended; `done` the run ended (its rows' count and spend). EXIT_LIVE past --timeout-min, EXIT_DEAD when the
+    runner is gone and the run has not ended (→ --resume --detach)."""
+    run_dir = _run_dir_of(args.run_id, environ)
+    if args.timeout_min <= 0:
+        raise EvalRunError("--timeout-min must be more than 0")
+    rf = os.path.join(run_dir, RUN_FILE)
+    start = _ended_rows(replaymod._read_json(rf))
+    deadline = clock() + args.timeout_min * 60
+    while True:
+        rep = replaymod._read_json(rf)
+        rep = rep if isinstance(rep, dict) else {}
+        alive, pid = runner_alive(run_dir)
+        now = _ended_rows(rep)
+        if args.until == UNTIL_CASE:
+            new = [r for r in rep.get("rows") or () if r.get("n") in now and start.get(r.get("n")) != now[r.get("n")]]
+            if new:
+                out.write("".join(_row_line(r) + "\n" for r in new))
+                return EXIT_OK
+        if rep.get("ended_at") and not alive:
+            left = [r for r in rep.get("rows") or () if resumable(r)]
+            out.write(f"evaluation run {args.run_id} ended: {len(rep.get('rows') or ()) - len(left)} case(s) ended, "
+                      f"{len(left)} left, spent ${float(rep.get('spent_usd') or 0):.2f}"
+                      + (f" — stopped: {rep['stopped'].get('reason')}" if rep.get("stopped") else "") + "\n")
+            return EXIT_OK
+        if not alive:
+            out.write(f"evaluation run {args.run_id}: no runner lives and the run has not ended — continue it: "
+                      f"engine.py evalset run --run-id {args.run_id} --resume --detach (with its arguments)\n")
+            return EXIT_DEAD
+        if clock() >= deadline:
+            running = [r for r in rep.get("rows") or () if r.get("status") == RUNNING]
+            out.write(f"evaluation run {args.run_id}: still running after {args.timeout_min:g} min (runner pid {pid})"
+                      + (f", case {running[0].get('n')} {running[0].get('case')}" if running else "") + "\n")
+            return EXIT_LIVE
+        sleep(args.poll_s)
+
+
+def stop_cli(args, environ, out, kill=os.kill):
+    """1.5.0 oe7: `evalset stop --run-id X` — SIGTERM to the one pid of runner.pid when that process (its start time
+    too) lives: the runner stops cleanly (the running case interrupted, oe5's cost, oe6's continue). No process group,
+    no name match. EXIT_LIVE (3) when no runner lives."""
+    run_dir = _run_dir_of(args.run_id, environ)
+    info = read_runner_pid(run_dir)
+    pid = info.get("pid")
+    if not (isinstance(pid, int) and lifecycle.is_alive(pid, info.get("started"))):
+        out.write(f"evaluation run {args.run_id}: no live runner (runner.pid {pid if pid else 'none'})\n")
+        return EXIT_LIVE
+    kill(pid, signal.SIGTERM)
+    out.write(f"evaluation run {args.run_id}: SIGTERM sent to the runner (pid {pid}) — the running case stops and "
+              "can go on with --resume\n")
+    return EXIT_OK
+
+
 # --- the command -------------------------------------------------------------------------------------------------------
 
 def _usd(x):
     return "—" if x is None else f"${x:.2f}"
+
+
+DURATION_FACTOR = 1.2
+"""1.5.0 oe7: a case's expected minutes in the dry run — the original's baseline.duration_s × this."""
+DETACH_HINT_MIN = 120
 
 
 def run_cli(args, environ, out):
@@ -1492,16 +2274,34 @@ def run_cli(args, environ, out):
     if args.resume and not args.run_id:
         raise EvalRunError("--resume needs the --run-id of the run to continue")
     records = os.path.abspath(os.path.expanduser(args.records)) if args.records else measuremod.default_records(environ)
-    patch = load_config_patch(os.path.abspath(os.path.expanduser(args.config_patch))) if args.config_patch else None
-    try:
-        override = replaymod.read_override_file(os.path.abspath(os.path.expanduser(args.override))) \
-            if args.override else None                                         # 1.4.0 P11
-    except replaymod.ReplayError as e:
-        raise EvalRunError(str(e)) from None
+    patch = load_config_patch(os.path.abspath(os.path.expanduser(args.config_patch))) + (args.config_patch,) \
+        if args.config_patch else None
+    repos = sorted({allc[i]["repo"] for i in ids})
+
+    def read_override(full):
+        try:
+            return replaymod.read_override_file(full)                          # 1.4.0 P11
+        except replaymod.ReplayError as e:
+            raise EvalRunError(str(e)) from None
+    # 1.5.0 M1-D2: a repository's contracts file / facts folder for that repository's cases only (per_repo)
+    overrides = per_repo("--override", args.override, repos, read_override, environ)
+    if args.case_wall_min is not None and args.case_wall_min <= 0:
+        raise EvalRunError("--case-wall-min must be more than 0")
+    seeds = per_repo("--seed-knowledge-from", args.seed_knowledge_from, repos,                      # 1.5.0 sw3
+                     lambda full: load_seed_facts(full) + (full,), environ)
     runner = Runner(environ, cases_dir, [allc[i] for i in ids], args.max_total_usd, engine_dir=args.engine,
                     stage=args.engine_stage, run_id=args.run_id, checkouts=_checkouts(args.checkout), records=records,
                     out=out, poll_s=args.poll if args.poll else POLL_S, config_patch=patch, repeat=args.repeat,
-                    override=override, variant=args.variant)
+                    override=overrides, variant=args.variant,
+                    wall_s=args.case_wall_min * 60 if args.case_wall_min is not None else CASE_WALL_S,   # 1.5.0 oe6
+                    seed_knowledge=args.seed_knowledge, seed_from=seeds,                               # 1.5.0 sw3
+                    min_free_gb=args.min_free_gb)                                                     # 1.5.0 M2-D4
+    if args.min_free_gb is not None and args.min_free_gb < 0:
+        raise EvalRunError("--min-free-gb must be 0 or more")
+    bad = [w for w in dict.fromkeys(runner.seed_mismatch(c, checkout_of(c, runner.checkouts, records))
+                                    for c in [allc[i] for i in ids]) if w]                        # 1.5.0 M1-D2
+    if bad:
+        raise EvalRunError("; ".join(bad))
     todo = runner.remaining()[1] if args.resume else list(enumerate(runner.cases, 1))
     usd = round(sum(expected_usd(c) for _, c in todo), 4)
     out.write(f"evalset run {runner.run_id}: {len(todo)} case(s)" + (f" of {len(ids)} (resume)" if args.resume else "")
@@ -1509,14 +2309,19 @@ def run_cli(args, environ, out):
     if patch:                                                                  # 1.3.0 V7
         out.write(f"config patch {args.config_patch} (sha256 {patch[1][:12]}): one settings commit over each base, "
                   "in the clone only\n")
-    if override:                                                               # 1.4.0 P11
-        out.write(f"contract overrides {args.override} (sha256 {override['sha256'][:12]}, "
-                  f"{len(override['entries'])} applied): the files and features.repo-contracts on in one commit over "
-                  "each base, in the clone only\n")
+    for repo, ov in sorted(overrides.items()):                                 # 1.4.0 P11
+        out.write(f"contract overrides {ov['path']} (sha256 {ov['sha256'][:12]}, "
+                  f"{len(ov['entries'])} applied): the files and features.repo-contracts on in one commit over "
+                  f"each base of {repo}, in the clone only\n")
     if args.variant:                                                           # 1.4.1 lean ④
         out.write(f"variant {args.variant}: the developer / tech-lead personas of each base with 1.4.1 lean ①'s lines "
                   + ("put in" if args.variant == PERSONA_LEAN else "taken out") + " in one commit over it, in the clone "
                   "only\n")
+    if runner.seed_knowledge:                                                  # 1.5.0 sw3
+        out.write("knowledge seed: each case's engine home gets the ⑥ facts of its clone at the base (knowledge ingest)"
+                  + "".join(f", the facts of {seed[2]} (sha256 {seed[1][:12]}) written over the base's of {repo} in "
+                            "the one commit over it" for repo, seed in sorted(seeds.items()))
+                  + " — turn features.knowledge on with --config-patch in both arms\n")
     if args.repeat > 1 or runner.commit:                                       # 1.3.0 V8
         key = runner.v8_report()["control_key"]
         cached = evalcompare.cached_runs(key, environ, exclude=runner.run_id)
@@ -1524,52 +2329,98 @@ def run_cli(args, environ, out):
                   f"control key {(key or 'none')[:12]}"
                   + (f" · a finished run with this key: {', '.join(f'{r} (×{k})' for r, k in cached)} — compare "
                      "against it instead of running the control again" if cached else "") + "\n")
+    busy = evalsetmod.cases_busy(cases_dir)                                    # 1.5.0 M2-D1
+    if busy:
+        out.write(f"⚠ {busy}\n")
+    short = disk_short((runner.run_dir, runner.tmp), runner.min_free_gb)       # 1.5.0 M2-D4
+    if short:
+        out.write(f"⚠ {short} — the run is refused until there is more\n")
     if not (args.yes and args.max_total_usd is not None):
         need = [x for x, ok in (("--yes", args.yes), ("--max-total-usd", args.max_total_usd is not None)) if not ok]
-        out.write(f"dry run (no session, no clone, nothing written) — add {' and '.join(need)} to run\n")
-        out.write("| # | 사례 | 저장소 | base | 체크아웃 | base 있음 | 사람 답 | 검토 | 예상 |\n"
-                  "|---|---|---|---|---|---|---|---|---|\n")
+        out.write(f"dry run (no session, no clone, nothing written) — add {' and '.join(need)} to run"
+                  + (" (--detach starts nothing in a dry run)" if args.detach else "") + "\n")
+        out.write("| # | 사례 | 저장소 | base | 체크아웃 | base 있음 | 사람 답 | 검토 | 예상 | 예상 시간(분) |\n"
+                  "|---|---|---|---|---|---|---|---|---|---|\n")
         keep = {n for n, _ in todo}
+        half = runner.wall_s / 2
+        minutes, risky = 0.0, []
         for r in runner.plan_rows():
             if r["n"] in keep:
                 there = "—" if r["base_there"] is None else ("예" if r["base_there"] else "아니오")
+                es = r["expected_s"]
+                minutes += (es or 0) / 60
+                if es is not None and es > half:
+                    risky.append(r["case"])
+                tcell = "—" if es is None else f"{es / 60:.0f}" + (" ⚠" if es > half else "")
                 out.write(f"| {r['n']} | {r['case']} | {r['repo']} | {r['base_sha'][:12]} | {r['checkout'] or '없음'} "
-                          f"| {there} | {r['human_answers']} | {r['review']} | {_usd(r['expected_usd'])} |\n")
-        out.write(f"| | 합 | | | | | | | {_usd(usd)} |\n")
+                          f"| {there} | {r['human_answers']} | {r['review']} | {_usd(r['expected_usd'])} | {tcell} |\n")
+        out.write(f"| | 합 | | | | | | | {_usd(usd)} | {minutes:.0f} |\n")
+        if risky:                                                             # 1.5.0 oe7
+            out.write(f"⚠ = 예상 시간이 사례 벽시계(--case-wall-min {runner.wall_s / 60:g})의 절반 넘음 — 끊길 위험: "
+                      f"{', '.join(dict.fromkeys(risky))}\n")
+        if minutes > DETACH_HINT_MIN:
+            out.write(f"예상 {minutes:.0f}분 — 2시간 넘는 run: --detach 권장 (evalset wait 로 기다림)\n")
         return 0
+    if args.detach:                                                            # 1.5.0 oe7
+        return detach(args, runner, environ, out)
     rep = runner.run(resume=args.resume)
     left = [r for r in rep["rows"] if resumable(r)]
     again = ["engine.py", "evalset", "run", "--run-id", runner.run_id, "--resume", "--yes", "--max-total-usd",
              f"{runner.cap:g}"] + (["--cases", cases_dir] if args.cases else []) \
         + [x for i in (args.case or ()) for x in ("--case", i)] \
         + (["--config-patch", args.config_patch] if args.config_patch else []) \
-        + (["--override", args.override] if args.override else []) \
+        + [x for v in _repo_values(args.override) for x in ("--override", v)] \
         + (["--variant", args.variant] if args.variant else []) \
-        + (["--repeat", str(args.repeat)] if args.repeat > 1 else [])
+        + (["--repeat", str(args.repeat)] if args.repeat > 1 else []) \
+        + (["--case-wall-min", f"{args.case_wall_min:g}"] if args.case_wall_min is not None else []) \
+        + (["--min-free-gb", f"{args.min_free_gb:g}"] if args.min_free_gb is not None else []) \
+        + (["--seed-knowledge"] if args.seed_knowledge else []) \
+        + [x for v in _repo_values(args.seed_knowledge_from) for x in ("--seed-knowledge-from", v)]
     stop = rep.get("stopped")
     if stop and stop["reason"] == INTERRUPTED:                 # 1.2.0 RR1
         out.write(f"interrupted (signal {stop['signal']}) — {len(left)} case(s) not run, spent ${rep['spent_usd']:.2f}\n"
                   f"continue (only those run): {' '.join(again)}\n")
         return 128 + int(stop["signal"])
+    if stop and stop["reason"] != QUOTA:                       # 1.5.0 M2: the machine — the rest not started
+        out.write(f"stopped: {stop['reason']} at case {stop['case']} — {stop.get('detail') or ''}"[:900]
+                  + f"\n{len(left)} case(s) to run again, spent ${rep['spent_usd']:.2f}\ncontinue when it is fixed "
+                    f"(only those run): {' '.join(again)}\n")
+        return EXIT_REFUSED
     if stop:
         out.write(f"stopped: the account's usage limit at case {stop['case']} (resets "
                   f"{replaymod._iso(stop['reset_at']) if stop.get('reset_at') else '?'}) — {len(left)} case(s) not "
                   f"run, spent ${rep['spent_usd']:.2f}\ncontinue after the reset (only those run): {' '.join(again)}\n")
         return EXIT_REFUSED
     nock = [r for r in left if r.get("status") == NOT_STARTED_CHECKOUT]       # 1.2.0 DC4
-    capl = [r for r in left if r.get("status") != NOT_STARTED_CHECKOUT]
+    envl = [r for r in left if isinstance(r.get("env"), dict)]                 # 1.5.0 M2: e.g. a failed collect
+    capl = [r for r in left if r.get("status") != NOT_STARTED_CHECKOUT and r not in envl]
     out.write(f"done: {runner.run_dir} — spent ${rep['spent_usd']:.2f}; results in {RESULTS}/"
               + (f"; {len(capl)} case(s) not started (cap) — continue with a higher cap: {' '.join(again)}"
                  if capl else "")
+              + (f"; {len(envl)} case(s) failed for the machine ("
+                 + ", ".join(sorted({r['env']['kind'] for r in envl})) + f") — run again: {' '.join(again)}"
+                 if envl else "")
               + (f"; {len(nock)} case(s) not started (no checkout) — continue with --checkout O/N=PATH: "
                  f"{' '.join(again)}" if nock else "") + "\n")
     return 0
 
 
 def add_parsers(ep, parser_class=None):
-    """engine.py evalset run | hidden verify | compare (ep = the evalset subparsers, evalset.add_parsers)."""
+    """engine.py evalset run | hidden verify | compare | wait | stop (ep = the evalset subparsers, evalset.add_parsers)."""
     import argparse
     evalcompare.add_parsers(ep)                                          # 1.3.0 V8
+    w = ep.add_parser("wait", allow_abbrev=False,
+                      help="1.5.0 oe7: wait for an evaluation run (run.json and its runner, read every minute; no "
+                           "session) — exit 0 a case / the run ended, 3 timed out, 4 the runner is gone unfinished")
+    w.add_argument("--run-id", required=True)
+    w.add_argument("--timeout-min", type=float, default=100, help="give up after this many minutes (default 100)")
+    w.add_argument("--until", choices=(UNTIL_CASE, UNTIL_DONE), default=UNTIL_DONE,
+                   help="case: a case ended (or the run); done: the run ended (default)")
+    w.add_argument("--poll-s", type=float, default=WAIT_POLL_S, help=argparse.SUPPRESS)
+    st = ep.add_parser("stop", allow_abbrev=False,
+                       help="1.5.0 oe7: SIGTERM to the run's runner (the one pid in runs/<id>/runner.pid) — it stops "
+                            "cleanly; exit 3 when no runner lives")
+    st.add_argument("--run-id", required=True)
     hp = ep.add_parser("hidden", help="1.3.0 V4: the cases' hidden tests").add_subparsers(
         dest="hidden_action", required=True, parser_class=parser_class or ep._parser_class)
     v = hp.add_parser("verify", allow_abbrev=False,
@@ -1595,14 +2446,17 @@ def add_parsers(ep, parser_class=None):
     x.add_argument("--yes", action="store_true", help="really run (paid sessions)")
     x.add_argument("--run-id", default=None)
     x.add_argument("--resume", action="store_true",
-                   help="continue the run --run-id: only its quota / not-started cases (the same cases)")
+                   help="continue the run --run-id: only its quota / not-started cases (the same cases); 1.5.0 oe6: a "
+                        "cut case (interrupted, or its runner killed) goes on in its own folders when they are there")
     x.add_argument("--config-patch", metavar="FILE",
                    help="1.3.0 V7: a JSON object merged into each base's .claude/guild/config.json as one commit in the "
                         "clone (a switch to try: {\"features\": {\"x\": true}}); the results carry its sha256")
-    x.add_argument("--override", metavar="FILE",
+    x.add_argument("--override", action="append", metavar="[O/N=]FILE",
                    help="1.4.0 P11: a repository contract overrides file (its texts beside it, checked as the engine "
                         "checks it) — written with features.repo-contracts on as one commit over each base in the "
-                        "clone (with --config-patch: the same commit); the results carry its sha256 and blob")
+                        "clone (with --config-patch: the same commit); the results carry its sha256 and blob. 1.5.0 "
+                        "M1-D2: for the cases of its repository only — O/N, else its checkout's origin, else the "
+                        "cases' one repository; cases of several repositories need one each")
     x.add_argument("--variant", choices=VARIANTS, default=None,
                    help="1.4.1 lean ④: persona-lean puts 1.4.1 lean ①'s lines into each base's developer / tech-lead "
                         "persona, persona-lean-off takes them out — one commit over the base in the clone (with "
@@ -1610,6 +2464,22 @@ def add_parsers(ep, parser_class=None):
     x.add_argument("--repeat", type=int, default=1, metavar="K",
                    help="1.3.0 V8: every case K times, repeat by repeat (a control or a variant: 2 — the noise of "
                         "`evalset compare`)")
+    x.add_argument("--detach", action="store_true",
+                   help="1.5.0 oe7: start the runner in a session of its own (the engine's detached supervisor) and "
+                        "return at once — log runs/<id>/runner.log; then `evalset wait` / `evalset stop`")
+    x.add_argument("--seed-knowledge", action="store_true",
+                   help="1.5.0 sw3: put each base's ⑥ facts into the case's engine home (knowledge ingest of the clone "
+                        "at the base) before the engine runs — the knowledge switches need a store")
+    x.add_argument("--seed-knowledge-from", action="append", metavar="[O/N=]DIR",
+                   help="1.5.0 sw3: with --seed-knowledge, the *.md of DIR (a repository's facts folder today, with "
+                        "its Applies lines) written over the base's facts in the one commit over each base. 1.5.0 "
+                        "M1-D2: of its repository's cases only (as --override); refused when no file of DIR is a "
+                        "facts file of a base that has some (another repository's facts)")
+    x.add_argument("--case-wall-min", type=float, default=None, metavar="N",
+                   help="1.5.0 oe6: one case's wall-clock limit in minutes (default 480); a case past it is stopped")
+    x.add_argument("--min-free-gb", type=float, default=None, metavar="GB",
+                   help="1.5.0 M2-D4: the free disk space the run needs, checked before it and before each case "
+                        "(default 10; 0: no check) — short: refused / the rest not started (resumable)")
     x.add_argument("--engine-stage", type=int, default=None, help=argparse.SUPPRESS)
     x.add_argument("--poll", type=float, default=None, help=argparse.SUPPRESS)
     return x

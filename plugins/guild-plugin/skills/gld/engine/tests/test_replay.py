@@ -315,6 +315,29 @@ class DriverRecords(unittest.TestCase):
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(self.leftovers(), ([], []))
 
+    def test_m2d3_one_sessions_exception_never_ends_the_run(self):
+        """1.5.0 M2-D3 (the evaluation runner's kind, in replay): an exception reading what a session left (here its
+        outputs) is that session's `error: …` — the worktree removed, replay.json written, the next session runs."""
+        items = self.plan()["items"]
+        old = replay._collect_outputs
+        self.addCleanup(setattr, replay, "_collect_outputs", old)
+        seen = []
+
+        def collect(*a, **kw):
+            seen.append(1)
+            if len(seen) == 1:
+                raise KeyError("an output the reader did not expect")
+            return old(*a, **kw)
+        replay._collect_outputs = collect
+        r = self.runner([scenario(self.tmp, "a.json", {"status": "done"}, cost=0.5),
+                         scenario(self.tmp, "b.json", review(), cost=0.25)], max_total_usd=5.0, run_id="m2d3")
+        rep = r.run(items)
+        self.assertEqual([s["status"] for s in rep["sessions"]],
+                         ["error: KeyError: 'an output the reader did not expect'", "done"])
+        self.assertAlmostEqual(rep["spent_usd"], 0.75, msg="the errored session's $0.50 stays in the spend")
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.leftovers(), ([], []))
+
     def test_resume_runs_only_the_sessions_not_started(self):
         items = self.plan()["items"]
         r = self.runner([scenario(self.tmp, "a.json", {"status": "done"}, cost=0.5)], max_total_usd=1.0, run_id="res")

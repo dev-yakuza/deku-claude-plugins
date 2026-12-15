@@ -33,6 +33,12 @@ turns it on).
 1.4.1 know adds knowledge-triggers (requires knowledge), off by default (v141/know-design.md §1: until a replay with it
 and one repository's real Issues), and knowledge-usage (requires knowledge), off by default (§2: the result schema of a
 session given knowledge changes).
+1.5.0 item 2 adds maintenance (requires flow), off by default (v150/2-maintenance-slot-design.md MT-9: until one
+dependency Issue was measured end to end, M2).
+1.5.0 item 1 adds retro-tune (requires flow), off by default (v150/1-retro-tune-design.md RT-5: after its shadow, and one
+repository's flow with it).
+1.5.0 adds delete-orphan-goldens (requires allow-test-change, hence disclosure), off by default (design
+v143/delete-dead-tests-design.md §4, user decision 12-12: a person turns it on in word_app first, then its default is set).
 
   - `built`: whether THIS version has the capability's code. A switch that is on for a capability this version
     does not have changes nothing (fail-closed): `enabled` is False and the reason says why.
@@ -384,6 +390,47 @@ KNOWN = {
         "what": "knowledge usage: a session given knowledge names the items it used (`knowledge_used` in its result); "
                 "the engine logs it and counts given / used per item (engine.py knowledge usage), and evolve sees ⑥ "
                 "facts long given and never used as densify candidates (1.4.1)",
+    },
+    # 1.5.0 item 2 (v150/2-maintenance-slot-design.md §6, MT-9): off by default — until a dependency Issue was measured
+    # end to end in a sandbox (M2), then jli turns it on; promoted after three dependency PRs were merged (or closed
+    # with a reason) and no security Issue was a false positive
+    "maintenance": {
+        "default": False,
+        "built": True,           # item 2: engine.py maintenance file at the flow's start and every checkpoint (the
+                                 # security Issues and the rolling dependency bundle, guild:maintenance), flowqueue's
+                                 # SECURITY rank and the dependency share (share-full); off, the flow does not start
+                                 # one `file --once` made (maintenance-off). Not behind it (M2b-D1): prbody's head and
+                                 # Supersedes lines — the Issue's label and marker say what it is
+        "requires": ("flow",),
+        "what": "the flow's maintenance slot: high / critical security alerts become Issues at the head of the queue, "
+                "open Dependabot pull requests and outdated packages one rolling dependency Issue within 2 of 10 "
+                "starts; majors and ecosystems the sandbox cannot reach are listed for a person (1.5.0)",
+    },
+    # 1.5.0 item 1 (v150/1-retro-tune-design.md §5, decision RT-5): off by default — promoted after one repository's flow
+    # closed 6 segments with it: 3 adjustments or more, at most half taken back by the engine, no halt of the flow's making
+    "retro-tune": {
+        "default": False,
+        "built": True,           # rt4: flow._Run.tune_checkpoint / tune_sync — tune.checkpoint's one change of one cap of
+                                 # data/tune/knobs.json into the flow's local ledger; a person's flag always wins
+        "requires": ("flow",),
+        "what": "the flow's small adjustments: at a checkpoint the engine moves at most one of the flow's caps (open "
+                "engine pull requests, stops waiting for a person, items per checkpoint) by one step, measures it at "
+                "the next one and takes it back when it got worse (engine.py flow tune; this machine's records only)",
+    },
+    # 1.5.0 (v143/delete-dead-tests-design.md §3 A / §4, user decision 12-12; word_app #2149: a golden harness test could
+    # be deleted, the four PNGs only it compared against could not): off by default — a person turns it on in word_app
+    # and the default is decided from there (K1's order). Golden only: CI, runner and comparison files stay
+    # allow-config-change's.
+    "delete-orphan-goldens": {
+        "default": False,
+        "built": True,           # runner.frozen_violations (policy.allowance switched `delete-orphan-goldens`, need
+                                 # `orphan` — gitops.orphan_facts / allowance.orphaned), the disclosure kind
+                                 # golden-orphaned (driver._orphaned_goldens → disclosure Context.orphaned), the leader's
+                                 # stopped.base_deletions `disclosed`, the explain texts' on rows
+        "requires": ("disclosure", "allow-test-change"),
+        "what": "orphaned goldens: a golden the branch deletes that no file names any more — at the base only the tests "
+                "this Issue deleted or changed did — is declared `golden-orphaned` and disclosed, not refused by "
+                "verification-frozen (golden files only)",
     },
 }
 

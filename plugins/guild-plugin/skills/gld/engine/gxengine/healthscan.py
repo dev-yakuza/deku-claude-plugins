@@ -27,7 +27,8 @@ only writes are the engine home's health folder.
           (G1's guild:proposal — 1.4.0 merge 2), the files of the
           open pull requests) with the records' last started Issues; or --state FILE (the same keys, from F1 / sprint
           plan); with neither nothing is allowed (`no-state`) and the list is shown. Nothing is created
-  propose (1.4.0 H1-9, design §5.4, features.health-propose — read from --git's default line, off: refused) the first
+  propose (1.4.0 H1-9, design §5.4, features.health-propose — read from --git's default line, off: refused, but
+          --dry-run runs with it off: the preview before a repository turns it on, `switch` says why) the first
           `allowed` candidates as deterministic Issue drafts (health.issue_draft: the guild:health mark, the evidence,
           the goal numbers; no LLM), handed to issue_device — G1's proposal-issue device (1.4.0 merge 2:
           evolveissues.make_drafts through the guild:health row of data/evolve/issues.json — its switch on the default
@@ -426,9 +427,10 @@ def issue_device(make_gh=None, plugin_root=None):
 
 def propose_report(home, repo, git_dir, environ, *, dry_run=False, plugin_root=None, **state_args):
     """`health propose`: the switch, candidates_report, the drafts of what the caps allow, handed to issue_device —
-    or, with --dry-run, listed with status dry-run. Raises HealthScanError when switched off."""
+    or, with --dry-run, listed with status dry-run. Raises HealthScanError when switched off — except --dry-run (1.5.0
+    M2m-D1's kind: the preview a repository reads before it turns the switch on writes nothing; `switch` says why)."""
     on, why = switch_of(git_dir, environ)
-    if not on:
+    if not on and not dry_run:
         raise HealthScanError(f"switched off — {why}")
     rep = candidates_report(home, repo, environ, **state_args)
     made = health.drafts(rep)
@@ -438,7 +440,7 @@ def propose_report(home, repo, git_dir, environ, *, dry_run=False, plugin_root=N
     else:
         created = device(repo, made, environ, rep["snapshot"]) if made else []
     return {"repo": repo, "dry_run": device is None,
-            "why_dry": "--dry-run" if device is None else None,
+            "why_dry": "--dry-run" if device is None else None, "switch": {"on": on, "why": why},
             "allowed": rep["allowed"], "blocked_by": rep["blocked_by"], "problems": rep["problems"],
             "snapshot": rep["snapshot"], "drafts": made, "created": created}
 
@@ -447,6 +449,8 @@ def propose_markdown(rep):
     lines = [f"# 건강 이슈 만들기 — {rep['repo']} (스냅숏 `{rep['snapshot']['sha'][:12]}`)", ""]
     if rep["dry_run"]:
         lines += ["**dry-run** (--dry-run) — 만들지 않고 보고만 한다.", ""]
+    if not (rep.get("switch") or {}).get("on", True):
+        lines += [f"스위치 꺼짐 — {rep['switch']['why']}. 켜기 전 미리보기다(켜야 만들 수 있음).", ""]
     if not rep["drafts"]:
         lines.append("만들 것 없음" + (" — 막힘: " + ", ".join(BLOCKED_LABEL.get(b, b) for b in rep["blocked_by"])
                                     if rep["blocked_by"] else " — 후보 없음") + ".")
