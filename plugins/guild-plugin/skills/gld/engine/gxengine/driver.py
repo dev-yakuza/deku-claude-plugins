@@ -393,6 +393,31 @@ def _git_plain(cwd, *args, environ=None):
     return p.stdout.strip()
 
 
+def _linked_main(checkout, environ=None):
+    """1.5.1 D2-C: None when `checkout` is a main checkout; when it is a LINKED worktree (`git worktree add`: its git
+    dir is not the common dir), the words that name its repository — "a linked worktree of <main checkout>" or, for a
+    bare repository (no main checkout), "a linked worktree of the bare repository <dir>". An Issue started there cannot
+    run a role: its worktree's git dir lives under the main checkout's `.git/worktrees/`, and the main checkout is one
+    of the other worktrees a role may not write in (render: measured, test_linked_checkout). state.json
+    `git.main_checkout` keeps its meaning (the person's main checkout the Issue started from): the start refuses,
+    nothing is substituted — a substitute would also take the worktree_prepare files from another checkout than the
+    one the person stands in."""
+    git_dir = os.path.realpath(_git_plain(checkout, "rev-parse", "--absolute-git-dir", environ=environ))
+    common = os.path.realpath(_git_plain(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir",
+                                         environ=environ))
+    if git_dir == common:
+        return None
+    listed = _git_plain(checkout, "worktree", "list", "--porcelain", environ=environ)
+    first = listed.split("\n\n", 1)[0].splitlines()          # the main worktree (or the bare repository) comes first
+    if not first or not first[0].startswith("worktree "):
+        return f"a linked worktree of the repository {common}"
+    where = os.path.realpath(first[0][len("worktree "):])
+    if "bare" in first[1:]:
+        return f"a linked worktree of the bare repository {where} (no main checkout: dev starts from a clone's main " \
+               f"checkout)"
+    return f"a linked worktree of {where}: start the Issue from that main checkout"
+
+
 def _procedure_ref(proc, rel, sha):
     """state.procedure: the committed file + (1.2.0 EV2) the template it follows — null before the plan answer —
     so the digest line keeps it after the worktree is gone."""
@@ -1068,6 +1093,10 @@ def _start(env, checkout):
     top = os.path.realpath(_git_plain(checkout, "rev-parse", "--show-toplevel", environ=env.environ))
     if top != checkout:
         raise Refused(f"{checkout} is not the top of a git checkout (top: {top})")
+    linked = _linked_main(checkout, env.environ)
+    if linked is not None:
+        raise Refused(f"{checkout} is {linked} (the Issue worktree's git data lives in the main checkout, and a role "
+                      f"may not write in a checkout other than the one the Issue started from)")
     url = _git_plain(checkout, "remote", "get-url", "--push", "origin", environ=env.environ)
     if not _remote_matches(url, env.repo):
         raise Refused(f"the checkout's origin {url!r} is not {env.repo}")
@@ -1421,6 +1450,18 @@ def _closed_pr_guard(env):
                       f"{env.issue} (a resume does not update a closed PR)")
 
 
+def _recorded_linked(env):
+    """1.5.1 D2-C: a state an engine before 1.5.1 started from a linked worktree (git.main_checkout) would stop again at
+    its next role's render — refuse the resume with the way out. A recorded checkout git cannot read says nothing."""
+    try:
+        linked = _linked_main(env.ctx.main_checkout, env.environ)
+    except (gitops.GitError, OSError, subprocess.TimeoutExpired):
+        return
+    if linked is not None:
+        raise Refused(f"this Issue was started from {env.ctx.main_checkout}, {linked}: its role sessions cannot run "
+                      f"there — /gld rollback {env.issue}, then start it again from the main checkout")
+
+
 def _reopen(env):
     env.say(f"continue Issue {env.repo}#{env.issue} (existing state)")
     st = env.state
@@ -1434,6 +1475,7 @@ def _reopen(env):
     if not ok:
         raise Refused(f"PreToolUse gate check failed (S9): {why}", SR.SELF_CHECK_FAILED.value)
     env.ctx = gitops.GitContext.from_state(st, base_env=env.environ)
+    _recorded_linked(env)
     gitops.verify_pins(env.ctx)
     env.config = _load_config(env.ctx, env.ctx.base_sha, env.units.repoconfig, _env_catalog(env))
     _browser_ready(env)
@@ -1657,9 +1699,45 @@ def _publish(env, step_id):
         env.log(codes.LogEvent.COMMENT.value, data={"id": cid, "kind": "summary"})
 
 
+def _settings_after_base(env):
+    """1.5.1 SW-B1 (word_app #2149): {"base", "branch", "tip", "switches"} — the feature switches enabled in the default
+    branch's latest settings (its remote-tracking ref as this machine last fetched it, else the local branch) and not in
+    the settings this Issue reads (env.config, its base commit's — by design for the whole run) —, or None (none, or
+    nothing readable: a display fact, never a gate)."""
+    ctx = getattr(env, "ctx", None)
+    if ctx is None or getattr(env, "config", None) is None:
+        return None
+    branch = env.default_branch or (env.base_branch if env.base_branch and not env.base_branch.startswith(BRANCH_PREFIX)
+                                    else None)
+    try:
+        branch = branch or (_default_branch(env) if env.gh is not None else None)
+    except (Refused, github.GhError):
+        branch = None
+    if not branch:
+        return None
+    for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
+        try:
+            tip = gitops.git(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}").strip()
+            text = _blob_text(ctx, tip, repoconfig.CONFIG_PATH) if tip else None
+        except (gitops.GitError, UnicodeDecodeError):
+            continue
+        if text is None:
+            continue
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            return None
+        names = featuresmod.after_base(env.config, raw if isinstance(raw, dict) else None)
+        return {"base": ctx.base_sha, "branch": branch, "tip": tip, "switches": names} if names else None
+    return None
+
+
 def _stopped(env):
     stop = env.state["stop"]
     env.say(f"stopped: {stop['status']} — {stop['reason']} at {stop.get('step')}")
+    settings = _settings_after_base(env)
+    if settings:                                       # 1.5.1 SW-B1
+        env.say("settings: " + featuresmod.after_base_note(env.issue, settings))
     q = lifecycle.pending_question(env.state, env.stage, lifecycle.soft_budget_answered(env.paths, env.state),
                                    env.proc)
     posted = any(l.get("event") == codes.LogEvent.COMMENT.value
@@ -1668,7 +1746,8 @@ def _stopped(env):
         body = lifecycle.stop_comment(env.issue, stop, q,       # 1.2.0 H1: the answers line = q's allowed answers
                                       **({"request": env.state["human_evidence"]}          # 1.3.0 E2: a run request
                                          if stop["reason"] == SR.HUMAN_EVIDENCE.value and env.state.get("human_evidence")
-                                         else {}))
+                                         else {}),
+                                      **({"settings": settings} if settings else {}))     # 1.5.1 SW-B1
         try:
             cid = github.post_comment(env.gh, env.issue, body, marker="needs-human", known=_known_comments(env))
             _engine_comment(env, cid)
@@ -2029,17 +2108,33 @@ def _binary_files(env, step, checks, head):
 BINARY_ROW_FIELDS = ("path", "step", "attempt")
 
 
+def _binary_changes(env):
+    """1.5.1 RA-D1 (word_app #2335): gitops.binary_changes over the review range (merge-base..HEAD) — the changed
+    files with no new content to open (deleted, moved, moved-here, mode); {} without a context or on a git failure
+    (the row of before: "open the file")."""
+    ctx = getattr(env, "ctx", None)
+    if ctx is None:
+        return {}
+    try:
+        head = gitops.head(ctx)
+        return gitops.binary_changes(ctx, gitops.merge_base(ctx, head), head)
+    except gitops.GitError:
+        return {}
+
+
 def _record_binary_unreviewed(env, step, attempt, res):
     """1.4.3: a review step with `binary_files` in its brief that has just become done — the binary files its
     `reviewed` does not hold → state.binary_unreviewed (one row per path; this step's rows replaced as a whole, so
     the latest pass is what stands). The pull request lists each one for a person (prbody.binary_lines), the done-gate
-    leader gets them (leader done_gate.binary_unreviewed)."""
+    leader gets them (leader done_gate.binary_unreviewed). 1.5.1 RA-D1: a row of a file with no new content carries
+    `change` / `other` (_binary_changes) — the pull request asks to check the deletion, move or mode, not to open it."""
     brief = store.read_brief_or_none(env.paths, step.id, attempt) or {}
     binary = [p for p in brief.get("binary_files") or () if isinstance(p, str)]
     rows = [r for r in env.state.get("binary_unreviewed") or () if isinstance(r, dict) and r.get("step") != step.id]
     reviewed = set(res.get("reviewed") or ())
     left = [p for p in binary if p not in reviewed]
-    rows += [{"path": p, "step": step.id, "attempt": attempt} for p in left]
+    how = _binary_changes(env) if left else {}
+    rows += [dict({"path": p, "step": step.id, "attempt": attempt}, **how.get(p, {})) for p in left]
     if rows:
         env.state["binary_unreviewed"] = rows
     else:
@@ -4203,11 +4298,13 @@ def _human_attempt(env, step, attempt):
     return outcome, facts
 
 
-def _evidence_of(env):
-    """1.3.0 E1: runner.evidence_facts at the recorded base — None when the tree cannot be read (no section then)."""
+def _evidence_of(env, e2e_steps=None):
+    """1.3.0 E1: runner.evidence_facts at the recorded base — None when the tree cannot be read (no section then).
+    1.5.1 D6 `e2e_steps`: runner.evidence_facts' — which templates (or this procedure) have an `e2e` step."""
     try:
         return runnermod.evidence_facts(env.ctx, env.config, env.ctx.base_sha, _e2e_evidence_on(env),
-                                        _human_evidence_on(env))           # 1.3.0 E2: the e2e state `human`
+                                        _human_evidence_on(env),           # 1.3.0 E2: the e2e state `human`
+                                        e2e_steps=e2e_steps)
     except gitops.UnsafePath:
         raise
     except (gitops.GitError, runnermod.RunnerError):
@@ -4222,6 +4319,27 @@ E2E_DIRECT = (" The engine's evidence run runs `e2e` for a reproduction inside {
 E2E_ENGINE_BROWSER = (" The engine's evidence run runs `e2e` for a reproduction inside {collects}, with a browser it "
                       "starts for that run; no browser starts in your session, so do not run `e2e` yourself.")
 """1.4.2: the same sentence when the repository approved the engine's browser (sandbox_exceptions.browser)."""
+E2E_HERE_FACT = "e2e in this procedure"
+"""1.5.1 D6 (jli #345): the brief fact of a role step after the plan gate of a procedure with no `e2e` step while `e2e`
+runs here — runner.e2e_steps_line of this procedure: no e2e spec and not the whole suite runs here."""
+
+
+def _runs_e2e(steps):
+    """1.5.1 D6: a step of `steps` (procedure Steps or raw template steps) runs the `e2e` command."""
+    return any((s.get("run") if isinstance(s, dict) else (s.name if s.kind == RUN else None)) == runnermod.E2E_COMMAND
+               for s in steps)
+
+
+def _offered_e2e_steps(env):
+    """1.5.1 D6: {offered template: has an `e2e` step} of a stage-3 plan gate (the type's usable templates), or None."""
+    if env.stage < 3:
+        return None
+    try:
+        offered = [t["name"] for t in _usable_templates(env)[0]]
+    except factsmod.FactMissing:
+        return None
+    usable = _template_candidates(env)[0]
+    return {n: _runs_e2e(usable[n]["steps"]) for n in offered if n in usable} or None
 
 
 def _evidence_facts(env, step):
@@ -4236,8 +4354,11 @@ def _evidence_facts(env, step):
     if env.stage < 3 or step.id not in env.proc.step_ids:
         return {}
     out = _evidence_run_facts(env, step) if step.role_class == codes.RoleClass.WORK.value else {}
-    if _evidence_facts_on(env) and (out or _before_evidence_author(env, step)):
-        ev = _evidence_of(env)
+    if not _evidence_facts_on(env):
+        return out
+    here = {runnermod.THIS_PROCEDURE: _runs_e2e(env.proc.steps)}            # 1.5.1 D6
+    if out or _before_evidence_author(env, step):
+        ev = _evidence_of(env, here)
         if ev is not None:
             out[EVIDENCE_HERE_FACT] = ev["line"] + (
                 (E2E_ENGINE_BROWSER if runnermod.browser_for(env.config, runnermod.E2E_COMMAND) else E2E_DIRECT)
@@ -4247,7 +4368,19 @@ def _evidence_facts(env, step):
             notice = runnermod.plan_evidence_notice(_plan_note(env), ev, _e2e_evidence_on(env))
             if notice:
                 out[PLAN_EVIDENCE_FACT] = notice
+    elif not here[runnermod.THIS_PROCEDURE] and _after_plan_gate(env, step):
+        ev = _evidence_of(env)                         # 1.5.1 D6 (jli #345): no e2e step, while `e2e` runs here
+        if ev is not None and ev["e2e"]["state"] == runnermod.E2E_RUNNABLE:
+            out[E2E_HERE_FACT] = runnermod.e2e_steps_line(
+                here, _e2e_evidence_on(env) and bool(ev["e2e"]["collects"])).strip()
     return out
+
+
+def _after_plan_gate(env, step):
+    """1.5.1 D6: `step` is a role step after a check step (the plan gate)."""
+    i = env.proc.index(step.id)
+    return step.kind == codes.StepKind.ROLE.value and any(s.kind == codes.StepKind.CHECK.value
+                                                          for s in env.proc.steps[:i])
 
 
 PLAN_EVIDENCE_FACT = "plan and evidence"
@@ -5567,6 +5700,22 @@ def _keep_review(env, step, head, verdict):
     return decision
 
 
+def _drop_sandbox_marks(env, step, attempt):
+    """1.5.1 D5 (K6 jli #314): before a role session or a run, the `.claude/.cc-writes` folders the sandbox left in the
+    Issue worktree (runner.drop_sandbox_marks — none at the root) go, so a build's `rm -rf dist` is not refused inside
+    the sandbox. Said and logged when there was any; → the dict for facts.json `sandbox_marks`, or None."""
+    got = runnermod.drop_sandbox_marks(env.ctx.work_tree)
+    if not got["removed"] and not got["kept"]:
+        return None
+    what = ", ".join(got["removed"][:20]) or "nothing"
+    left = f"; left (not empty): {', '.join(got['kept'][:20])}" if got["kept"] else ""
+    note = f"removed the sandbox's write marks before {step.id} (attempt {attempt}): {what}{left}"
+    env.say(note[:500])
+    env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt, note=note[:1000],
+            data={"kind": "sandbox-marks", **got})
+    return got
+
+
 def step_once(env, step_id):
     """Run one attempt of one step and apply its outcome (the loop body). Returns the Decision."""
     step = env.proc.step(step_id)
@@ -5609,6 +5758,7 @@ def step_once(env, step_id):
     facts = None
     F = codes.FailureCode
     env.plan_note = None
+    marks = _drop_sandbox_marks(env, step, attempt) if step.kind in (ROLE, RUN) else None
     try:
         if step.kind == ROLE:
             outcome, facts = _run_role(env, step, attempt, head, prior_head, delta)
@@ -5640,6 +5790,8 @@ def step_once(env, step_id):
             raise
         env.log(codes.LogEvent.WARNING.value, step=step_id, attempt=attempt, note=f"git: {e}"[:1000])
         outcome = statemachine.Outcome("failed", code=F.INFRA.value, detail=codes.InfraReason.OP_FAILED.value)
+    if marks and facts is not None:
+        facts["sandbox_marks"] = marks                                              # 1.5.1 D5: record only
     outcome, report = _foreign_unshown(env, step, attempt, outcome, facts)           # 1.2.0 C1 — off: (outcome, None)
     got, sent_back = _disclosure_return(env, step, attempt, outcome, facts, report)  # 1.2.0 A2 (R) — off: (None, None)
     report = got if got is not None else report
@@ -6614,7 +6766,7 @@ def leader_request(env, situation, kind, step_id):
     if situation == SR.PLAN_GATE.value and _methods_on(env):     # 1.2.0 R8b — off: the request of before
         fields["methods"] = _method_rows(env, gitops.head(env.ctx)) or []
     if situation == SR.PLAN_GATE.value and _evidence_facts_on(env):      # 1.3.0 E1 — off: the request of before
-        fields["evidence"] = _evidence_of(env)
+        fields["evidence"] = _evidence_of(env, _offered_e2e_steps(env))   # 1.5.1 D6: the offered templates' e2e
     if situation == SR.PLAN_GATE.value and _stage_select(env):   # 1.2.0 L6 — off: the request of before
         fields["stage_select"] = _stage_select_offer(env)
     if situation in (SR.PLAN_GATE.value, SR.DONE_GATE.value):    # 1.4.0 H1 — off or a failure: the request of before
@@ -6624,6 +6776,10 @@ def leader_request(env, situation, kind, step_id):
     fields.update(_situation_facts(env, situation, step_id, stop))
     if situation == SR.LIMIT_REACHED.value:
         fields["limit_reached"] = dict(stop["limit"])                    # 1.2.0 L2
+    if leadermod.stopped_situation(situation, stop):                   # 1.5.1 SW-B1 — none: the request of before
+        settings = _settings_after_base(env)
+        if settings:
+            fields["settings_after_base"] = settings
     if env.stage >= codes.STAGE4 and situation in codes.TEST_CHANGE_SITUATIONS:
         fields["test_change_check"] = lambda value: _leader_test_change_problem(env, value)     # 1.1.6 (F9)
     if situation == SR.PR_REVIEW.value:

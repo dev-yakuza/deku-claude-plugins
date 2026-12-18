@@ -235,6 +235,53 @@ class Detached(unittest.TestCase):
             with open(log) as f:
                 self.assertIn("hello", f.read())
 
+    def test_1_5_1_a_detached_engines_lines_reach_its_log_while_it_runs(self):
+        """1.5.1 M3-D2 (`evalset run --detach`, 12-15: runner.log kept 8 lines for 80 minutes, then all at the end): a
+        detached engine's stdout is its log file — block-buffered, and `-I` ignores PYTHONUNBUFFERED. engine.py turns
+        a stdout / stderr that is not a terminal to line buffering (lifecycle.line_buffered_output), so every detached
+        runner (dev, sprint / flow supervisors, a sprint member, evalset runner and its runs, dashboard watch, llm
+        worker — all engine.py under spawn_detached or a Popen to a file) writes each line as it goes."""
+        engine_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(engine_dir, "engine.py"), encoding="utf-8") as f:
+            self.assertIn("lifecycle.line_buffered_output()", f.read())
+        for buffered in (False, True):
+            with self.subTest(line_buffered=buffered), tempfile.TemporaryDirectory() as tmp:
+                tmp = os.path.realpath(tmp)
+                log, rc, go = (os.path.join(tmp, n) for n in ("runner.log", "runner.rc", "go"))
+                code = (f"import os, sys, time; sys.path.insert(0, {engine_dir!r}); from gxengine import lifecycle\n"
+                        + ("lifecycle.line_buffered_output()\n" if buffered else "")
+                        + "print('started'); print('to stderr', file=sys.stderr)\n"
+                        + f"deadline = time.time() + 10\nwhile not os.path.exists({go!r}) and time.time() < deadline:\n"
+                        + "    time.sleep(0.05)\n")
+                lifecycle.spawn_detached([sys.executable, "-I", "-c", code], log, rc)
+                seen = ""
+                for _ in range(60):
+                    try:
+                        with open(log) as f:
+                            seen = f.read()
+                    except FileNotFoundError:            # the supervisor has not opened it yet
+                        seen = ""
+                    if "started" in seen:
+                        break
+                    time.sleep(0.05)
+                with open(go, "w"):
+                    pass
+                for _ in range(200):
+                    if os.path.exists(rc):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual("started" in seen, buffered, seen)
+                with open(log) as f:
+                    self.assertIn("started", f.read())
+
+    def test_line_buffered_output_leaves_a_terminal_or_a_string_alone(self):
+        import io
+        from unittest import mock
+        s = io.StringIO()
+        with mock.patch.object(sys, "stdout", s), mock.patch.object(sys, "stderr", s):
+            lifecycle.line_buffered_output()             # no reconfigure: nothing to do, no error
+        self.assertEqual(s.getvalue(), "")
+
     def test_needs_absolute_paths(self):
         with self.assertRaises(ValueError):
             lifecycle.spawn_detached(["python3"], "/tmp/x.log", "/tmp/x.rc")

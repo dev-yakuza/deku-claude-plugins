@@ -695,7 +695,19 @@
                 }
               }
             },
-            "acs": {"$ref": "#/$defs/ac_ids", "description": "1.1.6 (F9 / A6), stage 4, blocked / on-fail-exceeded: the acceptance-criterion ids of the analysis at HEAD (docs lists analysis.md) — the `ac` of an issue-requires allowance is one of them."}
+            "acs": {"$ref": "#/$defs/ac_ids", "description": "1.1.6 (F9 / A6), stage 4, blocked / on-fail-exceeded: the acceptance-criterion ids of the analysis at HEAD (docs lists analysis.md) — the `ac` of an issue-requires allowance is one of them."},
+            "settings_after_base": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["base", "branch", "tip", "switches"],
+              "description": "1.5.1 SW-B1 (word_app #2149), only when not empty: the feature switches on in the default branch's latest settings (`branch` at `tip`, as this machine last fetched it) and not in the settings this Issue reads — those of its base commit `base`, for its whole run. Nothing in this Issue turns them on: a person rolls it back (`/gld rollback N`) and starts it again.",
+              "properties": {
+                "base": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+                "branch": {"type": "string", "minLength": 1},
+                "tip": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+                "switches": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+              }
+            }
           }
         }
       ]

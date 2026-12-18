@@ -31,7 +31,7 @@ review items of `resume --pr-review`. Section "stage 3" below lists their call s
 
 1.4.3 (jli #335: one `HTTP 504 Gateway Timeout` of `gh issue view` stopped the Issue for a human who only answered
 rerun): a GitHub hiccup (transient(): 5xx, gateway / unavailable text, a connection reset, a time-out, GraphQL's
-"Something went wrong") is tried again after RETRY_WAITS_S — never a 4xx, an auth error, a rate limit, a missing
+"Something went wrong"; 1.5.1 D7: a lost http2 stream / connection, jli #408) is tried again after RETRY_WAITS_S — never a 4xx, an auth error, a rate limit, a missing
 Issue. Gh.call does it for a read and for a write that is the same when sent twice (call_kind); a write that would
 make a second comment / Issue / PR is tried again only by its function here, after a look-up finds it did not land
 (_post_comment, create_pr, create_followup, create_marked_issue, create_child). Each retry goes to `Gh.on_retry`
@@ -77,9 +77,17 @@ _TRANSIENT_RE = re.compile(
     r"HTTP 5[0-9][0-9]\b|Gateway Time-?out|Bad Gateway|Service Unavailable|Internal Server Error"
     r"|connection reset|unexpected EOF|i/o timeout|TLS handshake timeout|context deadline exceeded"
     r"|Client\.Timeout exceeded|Something went wrong while executing your query"
-    r"|couldn't respond to your request in time", re.IGNORECASE)
+    r"|couldn't respond to your request in time"
+    # 1.5.1 D7 (jli #408): a stream or connection Go's net/http / http2 lost, said with no HTTP status. #408 was
+    # `Patch "…": http2: Transport: cannot retry err [stream error: stream ID 1; REFUSED_STREAM; received from peer]
+    # after Request.Body was written`; word_app flow had gh's DNS text `error connecting to api.github.com`.
+    r"|stream error: stream ID|REFUSED_STREAM|GOAWAY|http2: client connection lost|use of closed network connection"
+    r"|broken pipe|connect: (?:connection refused|operation timed out|connection timed out|network is unreachable"
+    r"|no route to host)|timeout awaiting response headers|server closed idle connection"
+    r"|error connecting to \S+\s+check your internet connection|:[ \t]*EOF[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _NEVER_RETRY_RE = re.compile(
-    r"HTTP 4[0-9][0-9]\b|rate limit|abuse detection|gh auth login|Bad credentials|Could not resolve to", re.IGNORECASE)
+    r"HTTP 4[0-9][0-9]\b|rate limit|abuse detection|gh auth login|Bad credentials|Could not resolve to|x509:",
+    re.IGNORECASE)
 
 
 class GhError(Exception):
@@ -101,9 +109,11 @@ class GhError(Exception):
 
 def transient(e):
     """1.4.3: True when GhError `e` is a GitHub hiccup worth one more try — a 5xx, a gateway / unavailable answer, a
-    reset or timed-out connection, GraphQL's "Something went wrong"; gh killed after TIMEOUT_S. Never a 4xx (refused,
-    not found, unprocessable), an auth error or a rate limit (primary or secondary: waiting seconds does not lift
-    it), nor a gh that could not start."""
+    reset or timed-out connection, GraphQL's "Something went wrong"; gh killed after TIMEOUT_S. 1.5.1 D7: also a
+    stream or connection Go's net/http / http2 lost (REFUSED_STREAM, GOAWAY, a lost / closed connection, a broken
+    pipe, a refused or unreachable dial, a bare EOF, gh's DNS "error connecting to"). Never a 4xx (refused, not found,
+    unprocessable), an auth error, a rate limit (primary or secondary: waiting seconds does not lift it) or a
+    certificate error (x509), nor a gh that could not start."""
     if not isinstance(e, GhError):
         return False
     text = e.stderr or ""

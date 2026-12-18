@@ -57,6 +57,7 @@ the version that knows it is released and installed there.
 import json
 
 SETTINGS_KEY = "features"
+SETTINGS_FILE = ".claude/guild/config.json"      # repoconfig.CONFIG_PATH (features imports nothing of the engine)
 KNOWN = {
     "epics": {
         "default": False,
@@ -521,3 +522,21 @@ def from_text(text):
     except (TypeError, ValueError):
         return None
     return state(raw) if isinstance(raw, dict) else None
+
+
+def after_base(base_config, tip_config):
+    """1.5.1 SW-B1 (word_app #2149): the switches enabled in `tip_config` (the default branch's latest settings) and not
+    in `base_config` (the settings an Issue reads — its base commit's, for its whole run), sorted. Either a RepoConfig,
+    its raw dict or None."""
+    return sorted(n for n in KNOWN if enabled(tip_config, n) and not enabled(base_config, n))
+
+
+def after_base_note(issue, fact):
+    """1.5.1 SW-B1: the one line a stop says of `fact` ({base, branch, tip, switches} — driver._settings_after_base) to
+    the person and the leader: what is on after the base, that this Issue cannot read it, and the way that works."""
+    one = len(fact["switches"]) == 1
+    names, it = ", ".join(f"`{n}`" for n in fact["switches"]), ("it" if one else "them")
+    return (f"{names} {'is' if one else 'are'} on in the settings of {fact['branch']} ({fact['tip'][:12]}) but not in "
+            f"this Issue's: it reads the settings of its base {fact['base'][:12]} for its whole run — a change of "
+            f"{SETTINGS_FILE} on the Issue branch, a rerun or a resume does not turn {it} on here. To use {it}: "
+            f"`/gld rollback {issue}`, then start the Issue again (a person's step); otherwise answer without {it}.")

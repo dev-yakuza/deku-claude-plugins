@@ -856,7 +856,20 @@ def evidence_section():
         "cannot start here `evidence-env-failed` — both after the test-cases, diagnose and reproduce sessions were "
         "paid for. When the bug can be shown only where no evidence run reaches, say so in `note` and `escalate` for "
         "human evidence, or direct the reproduction to a runner and place `evidence` names.", "",
+        RUN_ELSEWHERE_PARAGRAPH, "",
         BROWSER_PLAN_PARAGRAPH])
+
+
+RUN_ELSEWHERE_PARAGRAPH = (
+    "A criterion only a run outside this machine proves — the whole e2e suite or an e2e spec no step of the template "
+    "runs (`line` says which templates have an `e2e` step), a request to an outside host, a job only CI runs, a "
+    "deploy — is a check a person or the pull request's CI makes before the merge, never one a step proves here. When "
+    "the analysis asks the engine for it (that run's raw output kept here, its failures counted here), `plan` and say "
+    "in `note` that the QA step names the criterion in the manual test checklist, so the done gate calls it `manual`; "
+    "`rerun` `analyze` only when the criterion must be reworded to keep testing its requirement. Never plan a role to "
+    "run it, nor tell the roles an engine step runs it.")
+"""1.5.1 D6 (jli #345): the plan gate's paragraph on a criterion no step here can prove — facts only (D5), the answers
+are those of before."""
 
 
 BROWSER_PLAN_PARAGRAPH = (
@@ -864,7 +877,9 @@ BROWSER_PLAN_PARAGRAPH = (
     "analysis needs one to make or check something — regenerate images from an SVG with a script that drives Chrome, "
     "capture a screenshot or an OG image, check a page in a browser — decide at this gate where that part goes and "
     "say it in `note`, so no role meets it halfway and stops `blocked` (env): a check in a browser, with "
-    "`browser.engine` `e2e`, is an e2e test the engine runs (inside `e2e.collects`); a part one of "
+    "`browser.engine` `e2e`, is an e2e test (inside `e2e.collects`) the engine runs only in a reproduction or a "
+    "template's `e2e` step (`line` says which templates have one; in one without it, the pull request's CI or a person "
+    "runs the test and its criterion is an item of the manual test checklist); a part one of "
     "`browser.outside_checks` covers, the roles do everything else and report its criteria under that check; any "
     "other part — above all files a browser makes — no role runs: the developer changes the source (the SVG), "
     "leaves the made files as they are, and the manual test checklist names the command and the files for a person, "
@@ -887,7 +902,9 @@ def binary_done_gate_section():
         "open. No review judged their content: an acceptance criterion that rests on what such a file shows is not "
         "`met` on a review's word — it is `manual` when the checklist names it (as always), otherwise say in its "
         "`evidence` which file a person must open. A file you can open yourself (an image your Read tool shows) you "
-        "may check, and say so. This is no reason to `escalate` or `rerun`: nothing in the sandbox can open them."])
+        "may check, and say so. This is no reason to `escalate` or `rerun`: nothing in the sandbox can open them. "
+        "A file the branch deleted has nothing to open (nor the old path of a move): the pull request asks a person to "
+        "check that the deletion, the move or a mode change is intended, not its content."])
 
 
 HEALTH_HEADING = "## Code health (facts)"
@@ -1470,7 +1487,10 @@ def binary_section(paths):
              "`reviewed`. Open one when your tools can show it (an image your Read tool displays) and judge it like "
              "any other changed file; list it in `reviewed` only if you opened it — never one you could not open. "
              "A file you could not open is no reason to return `blocked`: review everything else. The pull request "
-             "lists every binary file your `reviewed` leaves out for a person to open and check.", ""]
+             "lists every binary file your `reviewed` leaves out for a person to open and check. A file the branch "
+             "deletes has nothing to open, and one it only moves or only changes the mode of has no new content: "
+             "judge those from the diff (its header lines, and what still names the old path) — the pull request "
+             "asks a person to check the deletion, the move or the mode, not the content.", ""]
     lines += [f"- `{p}`" for p in paths[:LIST_MAX]]
     if len(paths) > LIST_MAX:
         lines.append(f"- … and {len(paths) - LIST_MAX} more")

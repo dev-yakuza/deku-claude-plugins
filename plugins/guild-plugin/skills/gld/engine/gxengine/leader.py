@@ -196,6 +196,9 @@ _REQUEST_FIELDS = (
     # 1.4.0 H1: plan-gate / done-gate of stage 3+ with features.health-facts on — health.plan_facts / done_facts
     # (driver._health_plan / _health_done), else None
     "health",
+    # 1.5.1 SW-B1: the stopped situations — {"base", "branch", "tip", "switches"} of the switches on in the default
+    # branch's latest settings and not in the base's this Issue reads (driver._settings_after_base), else None
+    "settings_after_base",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -219,6 +222,14 @@ def _facts_situation(r):
             raise LeaderError(f"limit-reached needs the stop's limit record, got {r.limit_reached!r}")
         return r.limit_reached["from"]
     return r.situation
+
+
+def stopped_situation(situation, stop=None):
+    """1.5.1 SW-B1: True when a call of `situation` collects the `stopped` facts (a limit-reached call: those of the
+    stop it took the place of — `stop` its state.stop)."""
+    if situation == SR.LIMIT_REACHED.value:
+        situation = ((stop or {}).get("limit") or {}).get("from")
+    return situation in _STOPPED_SITUATIONS
 
 
 def _situations(stage):
@@ -2254,6 +2265,10 @@ def _stopped_section(r):
         acs = _stopped_acs(r)
         if acs is not None:
             out["acs"] = acs                    # 1.1.6 (F9 / A6): what an issue-requires allowance may cite
+    sab = getattr(r, "settings_after_base", None)
+    if sab:                                     # 1.5.1 SW-B1 (word_app #2149): switches this Issue cannot read
+        out["settings_after_base"] = {k: (list(sab[k]) if k == "switches" else sab[k])
+                                      for k in ("base", "branch", "tip", "switches")}
     return out
 
 

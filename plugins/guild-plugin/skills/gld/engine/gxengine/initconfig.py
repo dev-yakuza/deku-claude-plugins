@@ -533,8 +533,12 @@ class _Run:
         def check(name, ok, text):
             rows.append({"check": name, "ok": bool(ok), "text": text})
             return ok
-        git_ok = check("git", os.path.isdir(os.path.join(self.checkout, ".git")) and not os.path.islink(
-            os.path.join(self.checkout, ".git")), f"{self.checkout} is a main checkout")
+        try:            # 1.5.1 MS-D1: a linked worktree (`.git` a gitfile) is a checkout too
+            gitops.checkout_common_dir(self.checkout, self.environ)
+            top = True
+        except gitops.GitError:
+            top = False
+        git_ok = check("git", top, f"{self.checkout} is the top of a git checkout")
         if git_ok:
             try:
                 url = gitops._plain_git(self.checkout, ["remote", "get-url", "origin"], self.environ)

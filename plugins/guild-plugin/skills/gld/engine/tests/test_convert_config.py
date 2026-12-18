@@ -670,6 +670,17 @@ class CommandLine(unittest.TestCase):
             else:
                 cc.refuse_unsafe_out(tmp, own)                                          # the new edition's folder is fine
 
+    def test_a_linked_worktrees_git_data_is_refused_too(self):
+        """1.5.1 MS-D1: in a linked worktree `<root>/.git` is a gitfile — the git data is the common dir elsewhere."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            repo = GitRepo.create(tmp, files={"README.md": "x\n"})
+            linked = repo.add_worktree(os.path.join(tmp, "linked"), "other")
+            for bad in (os.path.join(repo.path, ".git", "x"), os.path.join(repo.path, ".git", "worktrees", "y")):
+                with self.assertRaises(SystemExit, msg=bad):
+                    cc.refuse_unsafe_out(linked, bad)
+            cc.refuse_unsafe_out(linked, os.path.join(tmp, "out"))
+
     def test_dry_run_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = os.path.join(tmp, "repo")

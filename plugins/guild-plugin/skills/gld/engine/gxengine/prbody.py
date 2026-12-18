@@ -652,15 +652,29 @@ def outside_check_lines(state):
 
 def binary_lines(state):
     """1.4.3 (jli #331): the changed binary files no review opened (state.binary_unreviewed) — one checkbox each: the
-    path and the review step that left it out. [] when none."""
+    path and the review step that left it out. [] when none. 1.5.1 RA-D1: a row's `change` (deleted, moved, moved-here,
+    mode — gitops.binary_changes) says what to check instead of opening a file with no new content."""
     out, seen = [], set()
     for r in state.get("binary_unreviewed") or []:
         if not isinstance(r, dict) or not r.get("path") or r["path"] in seen:
             continue
         seen.add(r["path"])
-        out.append(f"- [ ] `{_one_line(r['path'])}` — 역할이 열 수 없는 바이너리 파일(git 판정)입니다. 파일을 열어 내용이 "
-                   f"의도와 맞는지 확인해 주세요 ({r.get('step')})")
+        out.append(f"- [ ] `{_one_line(r['path'])}` — " + _BINARY_TEXT.get(r.get("change"), _BINARY_TEXT[None])
+                   .format(other=_one_line(str(r.get("other") or "?"))) + f" ({r.get('step')})")
     return out
+
+
+_BINARY_TEXT = {
+    None: "역할이 열 수 없는 바이너리 파일(git 판정)입니다. 파일을 열어 내용이 의도와 맞는지 확인해 주세요",
+    # 1.5.1 RA-D1 (word_app #2335): a change with no new content has nothing to open (gitops.binary_changes)
+    "deleted": "이 브랜치가 지운 바이너리 파일(git 판정)입니다. 열어 볼 내용은 없습니다 — 지운 것이 의도와 맞는지, 이 파일을 "
+               "가리키는 참조가 남지 않았는지 확인해 주세요",
+    "moved": "이 브랜치가 `{other}` 로 옮긴 바이너리 파일의 옛 경로(git 판정)입니다. 열어 볼 내용은 없습니다 — 옛 경로를 "
+             "가리키는 참조가 남지 않았는지 확인해 주세요",
+    "moved-here": "`{other}` 에서 내용 그대로 옮겨 온 바이너리 파일(git 판정)입니다. 내용은 바뀌지 않았습니다 — 옮긴 위치가 "
+                  "의도와 맞는지 확인해 주세요",
+    "mode": "내용은 그대로이고 파일 모드만 바뀐 바이너리 파일(git 판정, {other})입니다 — 모드 변경이 의도와 맞는지 확인해 주세요",
+}
 
 
 def human_work_lines(state):

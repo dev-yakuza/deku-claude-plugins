@@ -695,7 +695,58 @@ def drop_tmp_repositories(run_tmp, git_common_dir):
     return gone
 
 
-_PLUGIN_ARG = re.compile(r"\A(--[a-z]+(-[a-z]+)*|[A-Za-z0-9][A-Za-z0-9,._-]*)\Z")
+SANDBOX_MARK = ".cc-writes"
+SANDBOX_MARK_PARENT = ".claude"
+
+
+def drop_sandbox_marks(work_tree):
+    """1.5.1 D5 (K6 jli #314; jli #276 / #344 / #233): Claude Code's sandboxed Bash makes an empty
+    `.claude/.cc-writes` folder in the folder each command starts in (the shell's cwd; measured, Claude Code 2.1.345).
+    Every session and run renders `<worktree>/**/.claude` write-denied (module render), so nothing inside the sandbox
+    removes it — once a session's shell was left in `dist`, a build that starts with `rm -rf dist` fails with
+    `Operation not permitted`, in the next session and in the engine's own run. The engine (outside the sandbox)
+    removes, before each role session and each run, exactly: an EMPTY real folder `.cc-writes` whose parent is a real
+    folder `.claude` below the worktree root, then that `.claude` when it is empty after. The root's `.claude` (the
+    harness) is never touched, a link is never followed or removed, `.git` is not searched, a `.cc-writes` holding
+    anything is left and named. An empty folder holds no tracked file. → {"removed": [...], "kept": [...]} — paths
+    relative to the worktree, sorted (each `.cc-writes` before its `.claude`)."""
+    removed, kept = [], []
+    try:
+        top = os.path.realpath(work_tree)
+    except OSError:
+        return {"removed": removed, "kept": kept}
+    for dirpath, dirnames, _files in os.walk(top, topdown=True, followlinks=False):
+        dirnames.sort()
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        if SANDBOX_MARK_PARENT not in dirnames:
+            continue
+        dirnames.remove(SANDBOX_MARK_PARENT)               # nothing below a `.claude` folder is searched
+        if dirpath == top:
+            continue                                       # the root's `.claude`: the harness, never touched
+        parent = os.path.join(dirpath, SANDBOX_MARK_PARENT)
+        mark = os.path.join(parent, SANDBOX_MARK)
+        rel = os.path.relpath(mark, top)
+        try:
+            if not (stat.S_ISDIR(os.lstat(parent).st_mode) and stat.S_ISDIR(os.lstat(mark).st_mode)):
+                continue
+            if os.listdir(mark):
+                kept.append(rel)
+                continue
+            os.rmdir(mark)                                 # rmdir: an empty folder only, never through a link
+        except OSError:
+            continue
+        removed.append(rel)
+        try:
+            if not os.listdir(parent):
+                os.rmdir(parent)
+                removed.append(os.path.relpath(parent, top))
+        except OSError:
+            pass
+    return {"removed": removed, "kept": kept}
+
+
+_PLUGIN_ARG =re.compile(r"\A(--[a-z]+(-[a-z]+)*|[A-Za-z0-9][A-Za-z0-9,._-]*)\Z")
 
 
 def plugin_args_for(name, stage, args=()):
@@ -2387,22 +2438,24 @@ def _e2e_not_checked(cfg):
     return next((e for e in cfg.not_checked_locally() if "e2e" in str(e.get("name") or "")), None)
 
 
-def evidence_facts(ctx, config, sha, e2e_on=False, human_on=False):
+def evidence_facts(ctx, config, sha, e2e_on=False, human_on=False, e2e_steps=None):
     """1.3.0 E1 (features.evidence-facts): {"test": {"cmd", "files_cmd", "runners" | "why"}, "e2e": {"state", "cmd",
     "collects", "note"}, "line"} — what the evidence runs of this repository use, read from the settings and the
     package.json / turbo.json files at `sha` (command strings and scripts only). `e2e_on`: features.e2e-evidence in
     effect (the line says a reproduction inside `collects` runs with `e2e`). 1.3.0 E2 `human_on`: features.human-evidence
-    in effect — an outside check with `collects` makes the e2e state `human` (a person's run, twice per Issue)."""
+    in effect — an outside check with `collects` makes the e2e state `human` (a person's run, twice per Issue).
+    1.5.1 D6 `e2e_steps`: {template name or THIS_PROCEDURE: whether it has a step that runs `e2e`} — the line then says
+    where the whole suite runs and where no e2e spec runs (e2e_steps_line); None: not known, no such sentence."""
     try:
         paths = list(_entries(ctx, sha))
     except gitops.UnsafePath:
         raise
     except gitops.GitError:
         paths = []
-    return evidence_facts_at(config, paths, _blob_reader(ctx, sha), e2e_on, human_on)
+    return evidence_facts_at(config, paths, _blob_reader(ctx, sha), e2e_on, human_on, e2e_steps)
 
 
-def evidence_facts_at(config, paths, read, e2e_on=False, human_on=False):
+def evidence_facts_at(config, paths, read, e2e_on=False, human_on=False, e2e_steps=None):
     """evidence_facts of a tree given as its paths and a reader (`read(path)` → text or None) — the replay's form."""
     cfg = _repo_config(config)
     test = (cfg.raw["commands"].get(TEST_COMMAND) or {}) if TEST_COMMAND in cfg.command_names() else {}
@@ -2428,6 +2481,8 @@ def evidence_facts_at(config, paths, read, e2e_on=False, human_on=False):
     else:
         e = {"state": E2E_ABSENT, "cmd": None, "collects": [], "note": None}
     line = _evidence_line(t, e, e2e_on)
+    if e["state"] == E2E_RUNNABLE:                       # 1.5.1 D6: where the suite runs, where no e2e spec does
+        line += e2e_steps_line(e2e_steps, e2e_on and bool(e["collects"]))
     engine_browser = e["state"] == E2E_RUNNABLE and bool(browser_for(cfg, E2E_COMMAND))
     if engine_browser:
         line += ENGINE_BROWSER_LINE
@@ -2451,7 +2506,8 @@ def browser_facts(cfg, e2e, engine_browser):
     if engine_browser:
         line += (" The engine starts a browser for the `e2e` command's runs only (sandbox_exceptions.browser): a "
                  "check written as an e2e test" + (f" inside {', '.join(e2e['collects'])}" if e2e["collects"] else "")
-                 + " runs there; a script outside `e2e` gets none.")
+                 + " runs there only when a step runs `e2e` (`evidence.line` says which); a script outside `e2e` gets "
+                 "none.")
     if outside:
         line += (" Registered checks a person runs: " + ", ".join(f"`{c['name']}`" for c in outside) + ".")
     return {"engine": E2E_COMMAND if engine_browser else None, "outside_checks": outside, "line": line}
@@ -2479,10 +2535,10 @@ def _evidence_line(t, e, e2e_on):
                 f"sandbox ({e['note']}: `{e['cmd']}`); one elsewhere that needs a browser or a device collects no "
                 "evidence.")
     elif e["state"] == E2E_RUNNABLE and e2e_on and e["collects"]:
-        tail = (f" `e2e` runs here: a reproduction inside {', '.join(e['collects'])} runs with `e2e` (`{e['cmd']}`); "
-                "one of no runner that starts here ends evidence-env-failed.")
+        tail = (f" `e2e` runs here for a reproduction: the reproduce files inside {', '.join(e['collects'])} run with "
+                f"`e2e` (`{e['cmd']}`); one of no runner that starts here ends evidence-env-failed.")
     elif e["state"] == E2E_RUNNABLE:
-        tail = (" `e2e` runs here as a gate, but no evidence run uses it"
+        tail = (" `e2e` runs here only as a template's `e2e` step, and no evidence run uses it"
                 + ("" if e2e_on else " (features.e2e-evidence off)")
                 + ("" if e["collects"] else " (no commands.e2e.collects)")
                 + ": a reproduction that needs a browser or a device collects no evidence; choose a `test`-runner "
@@ -2495,6 +2551,31 @@ def _evidence_line(t, e, e2e_on):
         tail = (" There is no `e2e` command: a reproduction that needs a browser or a device collects no evidence; "
                 "choose a `test`-runner reproduction or escalate for human evidence.")
     return head + tail
+
+
+THIS_PROCEDURE = "this procedure"
+"""1.5.1 D6: the key of evidence_facts' `e2e_steps` for the Issue's own procedure (a role step's brief)."""
+
+
+def e2e_steps_line(e2e_steps, repro=False):
+    """1.5.1 D6 (jli #345): the sentences of `e2e_steps` ({template name or THIS_PROCEDURE: has a step that runs
+    `e2e`}) — where the whole suite runs, and where no e2e spec runs, so a criterion only such a run proves goes to a
+    person or CI. `repro`: a reproduction's files run with `e2e` (the line said so). "" when not known."""
+    if not e2e_steps:
+        return ""
+    names = lambda ns: (THIS_PROCEDURE if ns == [THIS_PROCEDURE] else
+                        "the " + (ns[0] if len(ns) == 1 else ", ".join(ns[:-1]) + " and " + ns[-1])
+                        + (" template" if len(ns) == 1 else " templates"))
+    has = [n for n, v in e2e_steps.items() if v]
+    lacks = [n for n, v in e2e_steps.items() if not v]
+    out = f" The `e2e` step of {names(has)} runs the whole e2e suite." if has else ""
+    if lacks:
+        out += (f" No step of {names(lacks)} runs `e2e`" + (" beyond a reproduction's files" if repro else "")
+                + " (its test, lint, typecheck, build, verify-gate and done-gate run no e2e spec): whether a new or "
+                "changed e2e spec passes, and the whole e2e suite, is not checked here — the pull request's CI or a "
+                "person checks it, and a criterion only such a run proves is an item of the manual test checklist, "
+                "not one a step proves here.")
+    return out
 
 
 _NOTE_RUNNERS = ((re.compile(r"\bplaywright\b", re.I), "playwright"), (re.compile(r"\bcypress\b", re.I), "cypress"),

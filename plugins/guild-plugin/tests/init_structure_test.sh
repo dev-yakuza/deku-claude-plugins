@@ -210,9 +210,19 @@ hasfx "commands/init.md: 금지 목록이 정본과 글자 그대로 같다" "$I
 if sed -n 163p "$INITMD" | grep -qF -- 'normalized, simple-bash-safe'; then ok "init.md:163 이 인용된 계약 줄이다"
 else bad "init.md:163" "normalized, simple-bash-safe" "$(sed -n 163p "$INITMD" | cut -c1-120)"; fi
 
+# 1.5.1 D4 — sbx: init 이 템플릿을 Bash cp 로 /tmp 의 제 폴더·stage 로 복사하다 거부됐다(CLI 2.1.345 가 저장소 밖
+# Bash 쓰기를 묻고, 아무도 답하지 않는 실행은 거부). 작업 위치 규칙은 stage 를 처음 말하는 줄(1단계)과 Hard rules 에 있다.
+WHERE='straight from a Read of its template to one Write at its destination'
+if grep -F -- 'harness stage --repo-dir <repo-root>' "$INITMD" | grep -qF -- "$WHERE"; then
+  ok "init.md(D4): stage 를 처음 만드는 줄이 작업 위치 규칙을 말한다"
+else bad "init.md(D4): stage 줄의 작업 위치 규칙" "present" "not on the harness stage line: $WHERE"; fi
+hasfx "init.md(D4): stage 포함 저장소 밖 Bash 쓰기 금지" "$INITMD" 'no Bash `cp`/`mv`/`mkdir`/`touch` outside the repository, the stage included'
+hasfx "init.md(D4): 제 임시 폴더·플러그인 트리 금지" "$INITMD" 'no working copy, no helper script and no folder of your own (no `/tmp/…` you make, nothing inside `<<SKILL_DIR>>`)'
+hasfx "init.md(D4): Hard rules 에 작업 위치" "$INITMD" '- **Work where the files go — nowhere else.**'
+
 echo ""
 echo "결과: PASS=$PASS FAIL=$FAIL"
-INIT_MIN_CHECKS=46   # 검사를 일부러 늘리거나 줄일 때 함께 고친다
+INIT_MIN_CHECKS=50  # 검사를 일부러 늘리거나 줄일 때 함께 고친다
 if [ "$((PASS + FAIL))" -lt "$INIT_MIN_CHECKS" ]; then
   echo "FAIL  실행된 검사가 $((PASS + FAIL))건뿐입니다 (최소 ${INIT_MIN_CHECKS}건)"
   exit 1

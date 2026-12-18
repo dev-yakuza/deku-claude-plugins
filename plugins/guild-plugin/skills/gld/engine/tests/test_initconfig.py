@@ -128,6 +128,22 @@ class Doctor(World):
         self.srt = None
         self.assertEqual([c["check"] for c in self.init("doctor", want=4)["checks"] if not c["ok"]], ["srt"])
 
+    def test_a_linked_worktree_is_a_checkout(self):
+        """1.5.1 MS-D1: a linked worktree (`.git` a gitfile) is the top of a git checkout like the main one."""
+        linked = self.repo.add_worktree(os.path.join(os.path.dirname(self.repo.path), "linked"), "other")
+        main, self.repo.path = self.repo.path, linked
+        try:
+            d = self.init("doctor")
+        finally:
+            self.repo.path = main
+        self.assertEqual([c["check"] for c in d["checks"] if not c["ok"]], [])
+        self.repo.path = os.path.join(main, "src")
+        os.makedirs(self.repo.path, exist_ok=True)
+        try:
+            self.assertEqual([c["check"] for c in self.init("doctor", want=4)["checks"] if not c["ok"]], ["git"])
+        finally:
+            self.repo.path = main
+
     def test_existing_settings(self):
         self.repo.write(defaults.ENGINE_SETTINGS, "{}")
         d = self.init("doctor", want=4)

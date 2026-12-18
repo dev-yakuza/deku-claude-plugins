@@ -21,7 +21,6 @@ import hashlib
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 
@@ -42,7 +41,7 @@ COLLECT_MAX_BYTES = 8 * 1024 * 1024     # 1.5.0 item 2: the output of one collec
 
 
 class BaseCheckRequest:
-    """repo ("owner/name"), checkout (main checkout, only refs / objects are read from it), sha (the base commit, already
+    """repo ("owner/name"), checkout (main checkout or a linked worktree, only refs / objects are read from it), sha (the base commit, already
     fetched), config_text (the settings to check: a committed blob, or an init draft), engine_home, plugin_root,
     environ, srt (path), user_tmp (or None), force (True = ignore a green record), out (text stream or None)."""
 
@@ -136,14 +135,11 @@ def _srt_canary(request, root):
 
 def _context(request):
     main = os.path.realpath(request.checkout)
-    git_dir = os.path.join(main, ".git")
+    try:            # 1.5.1 MS-D1: the main checkout or a linked worktree (`.git` a gitfile) — read through the common dir
+        ctx = gitops.read_context(main, request.sha, request.environ)
+    except gitops.GitError as e:
+        raise _Problem("worktree", f"{main} is not the top of a git checkout: {e}") from e
     try:
-        if not stat.S_ISDIR(os.lstat(git_dir).st_mode):
-            raise OSError("not a folder")
-    except OSError as e:
-        raise _Problem("worktree", f"{main} is not a main checkout ({git_dir}: {e})") from e
-    try:
-        ctx = gitops.GitContext(git_dir, git_dir, main, main, request.sha, None, None, base_env=request.environ)
         got = gitops.git(ctx, "rev-parse", "--verify", "--quiet", request.sha + "^{commit}").strip()
     except gitops.GitError as e:
         raise _Problem("worktree", f"{request.sha} is not a commit of {main}: {e}") from e
@@ -474,9 +470,7 @@ def collect(request, names):
 
 def committed_config(checkout, sha, environ):
     """The settings text committed at `sha` (a regular file), or None."""
-    main = os.path.realpath(checkout)
-    git_dir = os.path.join(main, ".git")
-    ctx = gitops.GitContext(git_dir, git_dir, main, main, sha, None, None, base_env=environ)
+    ctx = gitops.read_context(os.path.realpath(checkout), sha, environ)      # 1.5.1 MS-D1: a linked worktree too
     got = gitops.blob(ctx, sha, defaults.ENGINE_SETTINGS)
     if got is None or got[2] is None or not gitops.is_regular_mode(got[0]):
         return None

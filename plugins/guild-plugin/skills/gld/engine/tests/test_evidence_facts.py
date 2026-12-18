@@ -72,10 +72,11 @@ class Facts(TR.Base):
         off = self.facts(raw, JLI_FILES)
         self.assertEqual(off["e2e"], {"state": "runnable", "cmd": "pnpm --filter visa-home test:e2e",
                                       "collects": ["apps/visa-home/e2e/**/*.spec.ts"], "note": None})
-        self.assertIn("`e2e` runs here as a gate, but no evidence run uses it (features.e2e-evidence off)", off["line"])
+        self.assertIn("`e2e` runs here only as a template's `e2e` step, and no evidence run uses it "
+                      "(features.e2e-evidence off)", off["line"])                          # 1.5.1 D6: not "as a gate"
         on = self.facts(raw, e2e_on=True)
-        self.assertIn("`e2e` runs here: a reproduction inside apps/visa-home/e2e/**/*.spec.ts runs with `e2e` "
-                      "(`pnpm --filter visa-home test:e2e`)", on["line"])
+        self.assertIn("`e2e` runs here for a reproduction: the reproduce files inside apps/visa-home/e2e/**/*.spec.ts "
+                      "run with `e2e` (`pnpm --filter visa-home test:e2e`)", on["line"])
 
     def test_unknown_runner_and_no_e2e(self):
         f = self.facts({"format": 1, "commands": {"test": {"cmd": "make check", "files_cmd": "make t F={files}"}}})
@@ -268,7 +269,9 @@ class BriefSteps(unittest.TestCase):
         env = self.env()
         self.assertEqual(self.facts(env, "diagnose"), {driver.EVIDENCE_HERE_FACT: "Evidence runs here: L."})
         self.assertEqual(self.facts(env, "reproduce")[driver.EVIDENCE_HERE_FACT], "Evidence runs here: L.")
-        self.assertEqual(self.facts(env, "fix"), {})
+        # 1.5.1 D6: after the plan gate, no `e2e` step and `e2e` runnable — the step is told no e2e spec runs here
+        self.assertEqual(self.facts(env, "fix"),
+                         {driver.E2E_HERE_FACT: runner.e2e_steps_line({runner.THIS_PROCEDURE: False}).strip()})
         self.assertEqual(self.facts(env, "analyze"), {}, "before the plan gate: the leader gets it there")
         on = self.env(**{"e2e-evidence": True})
         self.assertEqual(self.facts(on, "reproduce")[driver.EVIDENCE_HERE_FACT],
@@ -294,7 +297,7 @@ class BriefSteps(unittest.TestCase):
         self.assertEqual(self.facts(self.env(stage=2), "diagnose"), {})
         self.assertNotIn(driver.EVIDENCE_HERE_FACT, self.facts(self.env(**{"evidence-facts": False}), "reproduce"))
         no_run = [s for s in self.STEPS if s["id"] != "repro-red"]
-        self.assertEqual(self.facts(self.env(steps=no_run), "diagnose"), {})
+        self.assertNotIn(driver.EVIDENCE_HERE_FACT, self.facts(self.env(steps=no_run), "diagnose"))
 
 
 class E2eWiring(Brief):

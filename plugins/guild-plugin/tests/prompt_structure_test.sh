@@ -4298,6 +4298,31 @@ for rd in README.md README.ko.md README.ja.md; do
 done
 hasfx "README(E5): evolve 줄은 PR" "$GLD/../../README.md" 'one PR through your repo'"'"'s hooks — you approve by merging'
 
+# ── 1.5.1 D4: 템플릿을 채우는 작업 위치 — stage 와 저장소 경로뿐, Bash 복사 없음 ──────────────
+# sbx 1.5.1: init 이 템플릿을 Bash cp 로 제가 만든 /tmp 폴더·엔진의 stage 로 복사하다 거부됐다 (CLI 2.1.345 는 저장소
+# 밖 Bash 쓰기를 묻고, 아무도 답하지 않는 실행은 거부한다). init.md 는 init_structure_test.sh 가 본다.
+hasfx "update(D4): Hard rules 에 작업 위치" "$GLD/commands/update.md" '- **Work where the files go — nowhere else.**'
+hasfx "update(D4): stage 포함 저장소 밖 Bash 쓰기 금지" "$GLD/commands/update.md" 'no Bash `cp`/`mv`/`mkdir`/`touch` outside the repository, the stage included'
+hasfx "harness.md(D4): stage 에는 Write 도구로만" "$GLD/commands/engine/harness.md" 'with the Write tool **only** — no Bash `cp`/`mv`/`mkdir` into it'
+hasfx "harness.md(D4): stage 에 제 파일을 두지 않는다" "$GLD/commands/engine/harness.md" 'no file of your own beside them (a helper script, a working copy: `put` refuses a file off its list)'
+TPLCP="$("$PY" - "$GLD/commands" <<'PYX'
+import os, re, sys
+# 명령 문서가 템플릿을 Bash 로 복사·이동하라거나 /tmp 에 폴더를 만들라고 지시하는 곳이 없어야 한다.
+pat = re.compile(r"\b(cp|mv|rsync)\s[^\n|]*templates/|\bmkdir\b[^\n|]*/tmp/")
+hits = []
+for d, _, fs in os.walk(sys.argv[1]):
+    for f in fs:
+        if f.endswith(".md"):
+            p = os.path.join(d, f)
+            for i, ln in enumerate(open(p, encoding="utf-8"), 1):
+                if pat.search(ln):
+                    hits.append("%s:%d" % (os.path.relpath(p, sys.argv[1]), i))
+print("OK" if not hits else "HITS " + " ".join(hits))
+PYX
+)"
+case "$TPLCP" in OK) ok "commands/**(D4): 템플릿 Bash 복사·/tmp mkdir 지시가 없다" ;;
+  *) bad "commands/**(D4): 템플릿 Bash 복사·/tmp mkdir 지시" "none" "$TPLCP" ;; esac
+
 echo "결과: PASS=$PASS FAIL=$FAIL"
 
 # ⚠ A FLOOR ON THE CHECK COUNT. This file is a long list of `hasfx`/`lacksfx` calls, and an

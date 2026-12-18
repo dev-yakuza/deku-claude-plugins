@@ -856,6 +856,16 @@ What the Q7 validation showed to stop Issues without need (`stage3/q7-result.md`
   (`runner.plan_evidence_notice`: playwright, cypress, integration_test, vitest, jest, pytest, flutter test) → one
   sentence, logged once after the plan (`warning`, data.kind `plan-evidence-notice`) and the brief fact `plan and
   evidence` of the same steps — a fact only (coordinator decision D5): the engine never asks again or branches on it.
+  1.5.1 D6 (jli #345: AC "the whole e2e suite green" planned as if an engine step ran it; the done gate escalated
+  `env-problem`) — `evidence_facts(..., e2e_steps=)`: with a runnable `e2e`, `runner.e2e_steps_line` adds which
+  templates (the plan gate's offered ones, `driver._offered_e2e_steps`) or this procedure (`runner.THIS_PROCEDURE`, a
+  brief) have an `e2e` step, and that without one no e2e spec — new, changed or the whole suite — runs here (CI's or a
+  person's, a checklist item); the line's reproduction sentence says "for a reproduction", the browser line "only when
+  a step runs `e2e`". A role step after the plan gate of a procedure without an `e2e` step gets that sentence as the
+  brief fact `e2e in this procedure` (`driver.E2E_HERE_FACT`). Texts: the plan gate's `RUN_ELSEWHERE_PARAGRAPH` (such a
+  criterion goes to the manual checklist in `note`), the QA task (E2E ran only where the procedure has the step),
+  analyze (such a result is a person's or CI's check before the merge) and the stage-3+ done gate (`manual` with its
+  checklist item, a missing item a rerun — not `env-problem`; a run that failed here is never `manual`).
 - 1.3.0 E2 **human evidence settings** — `outside_checks[].collects` (globs of the test files the check's `cmd`
   collects, written by a human) and `outside_checks[].files_cmd` (with `collects` only, `{files}` exactly once);
   `RepoConfig.outside_checks()` carries them. `runner.e2e_targeted(…, command={"where", "cmd", "collects",

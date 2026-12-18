@@ -2248,7 +2248,15 @@ def default_out(repo_root):
 
 def refuse_unsafe_out(repo_root, out):
     real_out, real_root = os.path.realpath(out), os.path.realpath(repo_root)
-    for forbidden in (os.path.join(real_root, ".git"), os.path.join(real_root, ".claude", "guild")):
+    forbidden_dirs = [os.path.join(real_root, ".git"), os.path.join(real_root, ".claude", "guild")]
+    try:            # 1.5.1 MS-D1: a linked worktree's git data is the common dir, not `<root>/.git` (a gitfile there)
+        p = subprocess.run(["git", "-C", real_root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        if p.returncode == 0 and p.stdout.strip():
+            forbidden_dirs.append(os.path.realpath(p.stdout.strip()))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    for forbidden in forbidden_dirs:
         if real_out == forbidden or real_out.startswith(forbidden + os.sep):
             raise SystemExit(f"error: refusing to write into {forbidden} (the repository's git data / the stable Guild folder)")
 

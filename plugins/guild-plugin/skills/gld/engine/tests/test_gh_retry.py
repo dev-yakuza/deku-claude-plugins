@@ -93,6 +93,39 @@ class Classify(unittest.TestCase):
         self.assertFalse(github.transient(github.GhError("gh could not start: x", (), None, "[Errno 2] x")))
         self.assertFalse(github.transient(ValueError("HTTP 504")))
 
+    def test_a_dropped_connection_or_stream_is_a_hiccup(self):
+        """1.5.1 D7 (jli #408): gh (Go net/http, http2) says a dropped stream / connection in its own words, with no
+        HTTP status — the first one stopped the Issue at its first try. The strings are Go's, the first two as gh printed
+        them (#408's summary PATCH; word_app flow's run-marker PATCH, gh's text for a DNS failure)."""
+        def e(stderr):
+            return github.GhError("x", (), 1, stderr)
+        url = '"https://api.github.com/repos/acme/app/issues/comments/7001": '
+        for text in (
+                "Patch \"https://api.github.com/repos/japanlifeinfo/poc-service/issues/comments/7826735177\": http2: "
+                "Transport: cannot retry err [stream error: stream ID 1; REFUSED_STREAM; received from peer] after "
+                "Request.Body was written; define Request.GetBody to avoid this error",
+                "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
+                "Post " + url + "stream error: stream ID 5; INTERNAL_ERROR; received from peer",
+                "Post \"https://api.github.com/graphql\": http2: server sent GOAWAY and closed the connection; "
+                "LastStreamID=1999, ErrCode=NO_ERROR, debug=\"\"",
+                "Get " + url + "http2: Transport received Server's graceful shutdown GOAWAY",
+                "Get " + url + "http2: client connection lost",
+                "Patch " + url + "read tcp 192.168.1.2:50123->140.82.112.6:443: use of closed network connection",
+                "Patch " + url + "write tcp 192.168.1.2:50123->140.82.112.6:443: write: broken pipe",
+                "Get " + url + "dial tcp 140.82.112.6:443: connect: connection refused",
+                "Get " + url + "dial tcp 140.82.112.6:443: connect: operation timed out",
+                "Get " + url + "dial tcp 140.82.112.6:443: connect: network is unreachable",
+                "Get " + url + "dial tcp 140.82.112.6:443: connect: no route to host",
+                "Get " + url + "EOF", "Get " + url + "EOF\n",
+                "Get " + url + "net/http: timeout awaiting response headers",
+                "Get " + url + "http: server closed idle connection"):
+            self.assertTrue(github.transient(e(text)), text)
+        for text in ("Get " + url + "tls: failed to verify certificate: x509: certificate signed by unknown authority",
+                     "HTTP 403: Forbidden (https://api.github.com/x)\nstream error: stream ID 1; REFUSED_STREAM",
+                     "HTTP 422: Validation Failed: EOF", "error connecting to api.github.com\ngh auth login",
+                     "unexpected end of JSON input", "EOF while parsing a value"):
+            self.assertFalse(github.transient(e(text)), text)
+
     def test_the_kind_of_every_call_shape_the_engine_sends(self):
         """The shapes of every module's gh call (see ops/v143-ghretry-report.md, module table)."""
         K = github
@@ -225,6 +258,18 @@ class RepeatableWrites(Base):
         self.assertEqual(len(sent), 2)
         self.assertEqual(sent[0], sent[1])
 
+    def test_jli408_a_refused_stream_of_the_summary_patch_is_sent_again(self):
+        """1.5.1 D7: #408 stopped (infra-stop, attempts 1) on one REFUSED_STREAM of the summary PATCH before typecheck."""
+        refused = ("Patch \"https://api.github.com/repos/acme/app/issues/comments/7001\": http2: Transport: cannot retry "
+                   "err [stream error: stream ID 1; REFUSED_STREAM; received from peer] after Request.Body was written; "
+                   "define Request.GetBody to avoid this error\n")
+        g = self.gh([fail(self.PATCH, refused, times=1), ok(self.PATCH, {"id": 7001})])
+        self.assertEqual(github.upsert_summary(g, 42, 7001, "body"), 7001)
+        sent = [c["stdin"] for c in fakes.gh_calls(self.log)]
+        self.assertEqual((len(sent), sent[0] == sent[1]), (2, True))
+        self.assertEqual(self.slept, [2])
+        self.assertIn("REFUSED_STREAM", self.seen[0]["error"])
+
     def test_a_maintenance_issue_body_patch_is_sent_again_and_an_unchanged_one_not_at_all(self):
         """1.5.0: maintscan's body rewrite goes through github.update_marked_issue — Gh.call's tries (REPEATABLE)."""
         patch = ["api", "-X", "PATCH", R + "issues/101", "--input", "-"]
@@ -287,6 +332,16 @@ class OnceWrites(Base):
         g = self.gh([fail(POST_COMMENT), ok(COMMENTS, [landed])])
         self.assertEqual(github.post_comment(g, 42, "hello"), 9)
         self.assertEqual(self.count(POST_COMMENT), 1)
+
+    def test_a_comment_whose_connection_was_lost_after_it_landed_is_not_posted_twice(self):
+        """1.5.1 D7: a lost connection may come after GitHub made the comment — the look after the wait finds it."""
+        lost = 'Post "https://api.github.com/repos/acme/app/issues/42/comments": http2: client connection lost\n'
+        g = self.gh([])
+        landed = {"id": 9, "body": self.text(g), "author_association": "MEMBER"}
+        g = self.gh([fail(POST_COMMENT, lost), ok(COMMENTS, [landed])])
+        self.assertEqual(github.post_comment(g, 42, "hello"), 9)
+        self.assertEqual(self.argv(), [POST_COMMENT, COMMENTS])
+        self.assertEqual(self.slept, [2])
 
     def test_a_comment_that_never_lands_stops_after_four_posts_with_a_look_between(self):
         g = self.gh([fail(POST_COMMENT), ok(COMMENTS, [])])

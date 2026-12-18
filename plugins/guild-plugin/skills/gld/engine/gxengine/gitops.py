@@ -605,6 +605,44 @@ def binary_between(ctx, old_sha, new_sha):
     return sorted(out)
 
 
+def binary_changes(ctx, old_sha, new_sha):
+    """1.5.1 RA-D1 (word_app #2335): {path: {"change", "other"?}} of the changes old..new that bring no new content —
+    `deleted`; `moved` (the old path of a rename, `other` its new path); `moved-here` (the new path of a rename with
+    the same bytes, `other` the old path); `mode` (same bytes, only the mode changed, `other` "old → new"). numstat
+    calls each of them binary (`-`) when the file is (binary_between), but there is nothing new in it to open. Any
+    other change (added, modified, a rename's new path with new bytes, a type change) is not in it. Rename detection
+    is git's default (-M)."""
+    _need_sha(old_sha, "old_sha")
+    _need_sha(new_sha, "new_sha")
+    raw = _decode(_git_bytes(ctx, "diff", "--no-ext-diff", "--raw", "-z", "-M", "--no-abbrev",
+                             "--ignore-submodules=none", old_sha, new_sha))
+    fields, out, i = raw.split("\0"), {}, 0
+    while i < len(fields):
+        meta = fields[i]
+        i += 1
+        if not meta:
+            continue
+        parts = meta.lstrip(":").split(" ")
+        if len(parts) != 5 or not parts[4]:
+            raise GitError(f"unexpected raw diff record {meta!r}")
+        src_mode, dst_mode, src_sha, dst_sha, status = parts
+        if status[0] in "RC":
+            src, dst = fields[i], fields[i + 1]
+            i += 2
+            if status[0] == "R":
+                out[src] = {"change": "moved", "other": dst}
+                if src_sha == dst_sha:
+                    out[dst] = {"change": "moved-here", "other": src}
+            continue
+        path = fields[i]
+        i += 1
+        if status == "D":
+            out[path] = {"change": "deleted"}
+        elif status == "M" and src_sha == dst_sha and src_mode != dst_mode:
+            out[path] = {"change": "mode", "other": f"{src_mode} → {dst_mode}"}
+    return out
+
+
 def commits_between(ctx, old_sha, new_sha):
     """[{sha, subject}] of old..new, oldest first."""
     return [{"sha": sha, "subject": msg.split("\n", 1)[0]} for sha, msg in _messages(ctx, old_sha, new_sha)]
@@ -957,14 +995,33 @@ def merge_base_tip(ctx, tip, message):
 
 # --- stage 4: the base of a sprint member (H6, H10, D1) ---------------------------------------------
 
-def main_context(checkout, remote="origin", base_env=None):
-    """A GitContext of a main checkout (no Issue worktree): its common dir, HEAD as the base, the push URL of
-    `remote`. For the sprint supervisor, which reads objects and updates remote-tracking refs only."""
+def checkout_common_dir(checkout, base_env=None):
+    """1.5.1 MS-D1: (top, common dir) of a person's checkout — the main one or a linked worktree, whose `.git` is a
+    gitfile (never `<checkout>/.git` as the git dir) —, both real paths. GitError unless `checkout` is the top of a git
+    checkout."""
     checkout = os.path.realpath(_abspath(checkout, "checkout"))
     top = _plain_git(checkout, ["rev-parse", "--show-toplevel"], base_env)
     if os.path.realpath(top) != checkout:
         raise GitError(f"{checkout} is not the top of a git checkout (top: {top})")
     common = os.path.realpath(_plain_git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"], base_env))
+    return checkout, common
+
+
+def read_context(checkout, sha, base_env=None):
+    """1.5.1 MS-D1: a GitContext of the repository of a person's checkout (main or linked worktree): its common dir,
+    and as the work tree its MAIN checkout (the common dir's folder) — an engine worktree made from it lives under
+    `<common>/worktrees/`, inside that main checkout, as the render expects. `sha` the commit read."""
+    _top, common = checkout_common_dir(checkout, base_env)
+    main = os.path.dirname(common)
+    if os.path.basename(common) != ".git" or not os.path.isdir(main):
+        raise GitError(f"{checkout}: its repository {common} has no main checkout (a bare repository)")
+    return GitContext(common, common, main, main, sha, None, None, base_env=base_env)
+
+
+def main_context(checkout, remote="origin", base_env=None):
+    """A GitContext of a main checkout (no Issue worktree): its common dir, HEAD as the base, the push URL of
+    `remote`. For the sprint supervisor, which reads objects and updates remote-tracking refs only."""
+    checkout, common = checkout_common_dir(checkout, base_env)
     sha = _need_sha(_plain_git(checkout, ["rev-parse", "--verify", "HEAD^{commit}"], base_env), "HEAD")
     url = _plain_git(checkout, ["remote", "get-url", "--push", remote], base_env)
     if not is_fixed_url(url):

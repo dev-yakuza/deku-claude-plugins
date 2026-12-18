@@ -307,6 +307,16 @@
         "required": ["fact", "note"],
         "properties": {"fact": {"type": "string"}, "note": {"type": "string"}}
       }
+    },
+    "sandbox_marks": {
+      "type": "object",
+      "description": "1.5.1 D5, role and run attempts, only when there was any: the sandbox's `.claude/.cc-writes` folders the engine found in the Issue worktree before this attempt (runner.drop_sandbox_marks) — `removed` (each empty `.cc-writes`, then its `.claude` when that was empty after), `kept` (a `.cc-writes` that was not empty). Paths relative to the worktree; never the root's `.claude`.",
+      "additionalProperties": false,
+      "required": ["removed", "kept"],
+      "properties": {
+        "removed": {"type": "array", "items": {"type": "string"}},
+        "kept": {"type": "array", "items": {"type": "string"}}
+      }
     }
   },
   "$defs": {

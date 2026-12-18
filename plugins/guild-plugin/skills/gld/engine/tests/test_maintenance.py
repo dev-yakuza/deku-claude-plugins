@@ -796,6 +796,35 @@ class Command(unittest.TestCase):
                       rep["warnings"])
         self.assertEqual(gh.writes, [])
 
+    def test_a_linked_worktree_checkout_reads_the_lockfile_too(self):
+        """1.5.1 MS-D1: `--checkout` a linked worktree (its `.git` is a gitfile, not the git dir) reads the default
+        line's lockfile through the repository's common dir — not `unreadable` with every installed version unknown."""
+        import subprocess
+        repo = os.path.join(self.tmp, "app")
+        os.makedirs(repo)
+        env = dict(self.env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@x", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*a):
+            subprocess.run(["git", *a], cwd=repo, env=env, check=True, capture_output=True)
+        git("init", "-q", "-b", "main")
+        with open(os.path.join(repo, "pnpm-lock.yaml"), "w", encoding="utf-8") as f:
+            f.write(PNPM6)
+        git("add", "pnpm-lock.yaml")
+        git("commit", "-q", "-m", "lock")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        linked = os.path.join(self.tmp, "app-linked")
+        git("worktree", "add", "-q", "--detach", linked, "HEAD")
+        self.assertTrue(os.path.isfile(os.path.join(linked, ".git")), "a linked worktree's .git is a file")
+        locks, status = MS.read_locks(linked, [("", "npm")], env)
+        self.assertEqual(status, "ok")
+        self.assertEqual(locks[("", "npm")].get("semver"), ["7.5.0"])
+        gh = FakeGh(dict(ON, registry_hosts=NPM_HOSTS), [], ALERTS_ONLY)
+        rc, rep = self.argv(gh, "scan", "--checkout", linked, "--json")
+        self.assertEqual(rc, 0, rep)
+        self.assertEqual(rep["sources"]["lockfiles"], "ok")
+        self.assertEqual({r["package"]: r["current"] for r in rep["rows"]}["glob"], "7.2.3")
+
     def test_the_collector_output(self):
         """A command's log may have lines before its JSON; the first object or array is read."""
         self.assertEqual(MS.json_in('srt: start\n{"a": {"current": "1"}}\ntrailer'), {"a": {"current": "1"}})

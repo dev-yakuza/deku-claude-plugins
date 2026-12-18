@@ -67,7 +67,7 @@ import subprocess
 import sys
 import time
 
-from . import catalog, codes, defaults, fsafe, paths as pathsmod, statemachine, store
+from . import catalog, codes, defaults, features as featuresmod, fsafe, paths as pathsmod, statemachine, store
 
 LOCK_FORMAT = 1
 LOCK_CORRUPT_GRACE_S = 60
@@ -363,6 +363,19 @@ def _supervise(argv, log_file, rc_file, env, cwd):
     os._exit(code)
 
 
+def line_buffered_output():
+    """1.5.1 M3-D2 (`evalset run --detach`: runner.log showed its lines only at the end): stdout / stderr that are not
+    a terminal — a detached engine's log file (spawn_detached), a sprint member's or an evaluation run's log (a Popen to
+    a file) — go line by line. They are block-buffered there, and `python3 -I` ignores PYTHONUNBUFFERED. engine.py
+    calls it first; a stream without `reconfigure` (a test's StringIO) or a terminal is left alone."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and hasattr(stream, "reconfigure") and not stream.isatty():
+                stream.reconfigure(line_buffering=True)
+        except (OSError, ValueError):
+            pass
+
+
 def spawn_detached(argv, log_file, rc_file, env=None, cwd=None):
     """Double-fork the engine; return the grandchild pid (§7.3).
 
@@ -549,13 +562,15 @@ def pending_question(state, stage=1, soft_answered=False, procedure=None):
     return None
 
 
-def stop_comment(issue, stop, q, request=None):
+def stop_comment(issue, stop, q, request=None, settings=None):
     """1.2.0 H1: the comment the engine posts on Issue `issue` when it stops (driver._stopped, marker needs-human) —
     the stop, the leader's recommendation (D15) or failure (D12), and the answers a human may give: `q` =
     pending_question of this stop, so the `answers:` line is the list `resume --answer` accepts (one source, no copy
     of the row). A needs_leader stop lists no answer: resume calls the leader again (D24).
     1.3.0 E2: a human-evidence stop with its `request` (state.human_evidence) is a run request, not a question —
-    human_evidence_comment."""
+    human_evidence_comment.
+    1.5.1 SW-B1: `settings` (driver._settings_after_base) — switches on in the default branch's settings after the
+    Issue's base: a `settings:` line says this Issue reads its base's and what works (features.after_base_note)."""
     if request is not None and stop.get("reason") == R.HUMAN_EVIDENCE.value:
         return human_evidence_comment(issue, request, q)
     rec = stop.get("recommendation")
@@ -569,6 +584,7 @@ def stop_comment(issue, stop, q, request=None):
                if rec else "")
             + (f"- the leader could not answer: `{failed['code']}`"
                + (f" / `{failed['detail']}`" if failed.get("detail") else "") + "\n" if failed else "")
+            + (f"- settings: {featuresmod.after_base_note(issue, settings)}\n" if settings else "")
             + (f"- answers: {', '.join(q['allowed_answers']) if q else '—'}\n\n" if not leader_turn else
                "- waiting for the leader: resume calls the leader again (no answer needed)\n\n")
             + f"Continue with `/gld resume {issue}` in the repository's conversation.\n")

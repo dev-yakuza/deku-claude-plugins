@@ -85,6 +85,57 @@ class GitBinary(unittest.TestCase):
             self.assertEqual(driver._binary_files(env, audit, ["diff-review"], head), [])   # the rule of before
 
 
+    def test_1_5_1_a_binary_without_new_content_says_how_it_changed(self):
+        """1.5.1 RA-D1 (word_app #2335): four golden PNGs the branch deleted were listed as "open the file and check its
+        content" — a deleted file has nothing to open; nor has the old path of a move, and a move with the same bytes or
+        a mode change has no new content (numstat calls all of them binary, `-`). gitops.binary_changes says which; the
+        row carries it."""
+        for rel, data in (("img/gone.png", PNG), ("img/moved.png", PNG + b"m"), ("img/mode.png", PNG + b"x"),
+                          ("img/edited.png", PNG + b"e"), ("img/renamed_edit.png", PNG + b"r" * 400)):
+            with open(os.path.join(self.repo.path, rel), "wb") as f:
+                f.write(data)
+        self.repo.commit("binaries on the base")
+        self.repo.git("merge", "-q", "--ff-only", "main", cwd=self.wt)
+        base = self.repo.head(cwd=self.wt)
+        os.remove(os.path.join(self.wt, "img/gone.png"))
+        os.remove(os.path.join(self.wt, "README.md"))
+        self.repo.git("mv", "img/moved.png", "img/there.png", cwd=self.wt)
+        self.repo.git("mv", "img/renamed_edit.png", "img/renamed_new.png", cwd=self.wt)
+        self.put("img/renamed_new.png", PNG + b"r" * 399 + b"s")
+        os.chmod(os.path.join(self.wt, "img/mode.png"), 0o755)
+        self.put("img/edited.png", PNG + b"f")
+        self.put("img/new.png", b"\x00new" * 64)          # not gone.png's bytes: git would call that a move
+        head = self.repo.commit("work", cwd=self.wt)
+        found = gitops.binary_between(self.ctx, base, head)
+        self.assertEqual(found, ["img/edited.png", "img/gone.png", "img/mode.png", "img/moved.png", "img/new.png",
+                                 "img/renamed_edit.png", "img/renamed_new.png", "img/there.png"])
+        got = gitops.binary_changes(self.ctx, base, head)
+        self.assertEqual(got, {"img/gone.png": {"change": "deleted"},
+                               "img/moved.png": {"change": "moved", "other": "img/there.png"},
+                               "img/there.png": {"change": "moved-here", "other": "img/moved.png"},
+                               "img/renamed_edit.png": {"change": "moved", "other": "img/renamed_new.png"},
+                               "img/mode.png": {"change": "mode", "other": "100644 → 100755"},
+                               "README.md": {"change": "deleted"}},
+                         "content changes (edited, new, a move with an edit's new path) are not in it")
+        env = types.SimpleNamespace(state={}, paths=None, ctx=self.ctx, log=lambda *a, **k: None)
+        step = types.SimpleNamespace(id="review", is_review=True)
+        with mock.patch.object(driver.store, "read_brief_or_none", lambda *_a: {"binary_files": found}), \
+                mock.patch.object(gitops, "merge_base", lambda *_a: base):      # the Issue's base moved on above
+            driver._record_binary_unreviewed(env, step, 2, {"reviewed": []})
+        rows = {r["path"]: r for r in env.state["binary_unreviewed"]}
+        self.assertEqual(rows["img/gone.png"], {"path": "img/gone.png", "step": "review", "attempt": 2,
+                                                "change": "deleted"})
+        self.assertEqual(rows["img/moved.png"]["other"], "img/there.png")
+        self.assertEqual(rows["img/edited.png"], {"path": "img/edited.png", "step": "review", "attempt": 2})
+        self.assertEqual(schema.errors(env.state["binary_unreviewed"],
+                                       schema.load_schema("state")["properties"]["binary_unreviewed"]), [])
+        with mock.patch.object(driver.store, "read_brief_or_none", lambda *_a: {"binary_files": ["img/gone.png"]}), \
+                mock.patch.object(gitops, "binary_changes", side_effect=gitops.GitError("x")):
+            driver._record_binary_unreviewed(env, step, 3, {"reviewed": []})
+        self.assertEqual(env.state["binary_unreviewed"], [{"path": "img/gone.png", "step": "review", "attempt": 3}],
+                         "a git failure: the row of before")
+
+
 class ReviewRules(unittest.TestCase):
     CHANGED = ("src/a.py", "img/a.avif", "img/a.png")
 
@@ -130,6 +181,10 @@ class Instruction(unittest.TestCase):
         self.assertLess(text.index("### Required checks"), text.index(instructions.BINARY_HEADING))
         self.assertEqual(text.replace("\n\n" + instructions.binary_section(["img/a.avif"]), "")
                          .replace(" but the binary files listed below", ""), before)
+
+    def test_1_5_1_the_texts_say_a_deleted_file_has_nothing_to_open(self):
+        self.assertIn("A file the branch deletes has nothing to open", instructions.binary_section(["img/a.avif"]))
+        self.assertIn("A file the branch deleted has nothing to open", instructions.binary_done_gate_section())
 
     def test_only_a_review_of_stage_3(self):
         for kw in ({"stage": 2}, {"stage": 3, "role_class": "work"}, {"stage": 3, "checks": []}):
@@ -188,6 +243,24 @@ class PrBody(unittest.TestCase):
             "주세요 (review)",
             "- [ ] `img/a.webp` — 역할이 열 수 없는 바이너리 파일(git 판정)입니다. 파일을 열어 내용이 의도와 맞는지 확인해 "
             "주세요 (review)"])
+
+    def test_1_5_1_a_file_without_new_content_is_no_file_to_open(self):
+        rows = [dict(ROWS[0], path="goldens/a.png", change="deleted"),
+                dict(ROWS[0], path="img/old.png", change="moved", other="img/new.png"),
+                dict(ROWS[0], path="img/new.png", change="moved-here", other="img/old.png"),
+                dict(ROWS[0], path="img/x.png", change="mode", other="100644 → 100755"), ROWS[1]]
+        got = prbody.binary_lines({"binary_unreviewed": rows})
+        self.assertEqual(got[:4], [
+            "- [ ] `goldens/a.png` — 이 브랜치가 지운 바이너리 파일(git 판정)입니다. 열어 볼 내용은 없습니다 — 지운 것이 의도와 "
+            "맞는지, 이 파일을 가리키는 참조가 남지 않았는지 확인해 주세요 (review)",
+            "- [ ] `img/old.png` — 이 브랜치가 `img/new.png` 로 옮긴 바이너리 파일의 옛 경로(git 판정)입니다. 열어 볼 내용은 "
+            "없습니다 — 옛 경로를 가리키는 참조가 남지 않았는지 확인해 주세요 (review)",
+            "- [ ] `img/new.png` — `img/old.png` 에서 내용 그대로 옮겨 온 바이너리 파일(git 판정)입니다. 내용은 바뀌지 "
+            "않았습니다 — 옮긴 위치가 의도와 맞는지 확인해 주세요 (review)",
+            "- [ ] `img/x.png` — 내용은 그대로이고 파일 모드만 바뀐 바이너리 파일(git 판정, 100644 → 100755)입니다 — 모드 "
+            "변경이 의도와 맞는지 확인해 주세요 (review)"])
+        self.assertFalse([x for x in got[:4] if "파일을 열어" in x])
+        self.assertEqual(got[4], prbody.binary_lines({"binary_unreviewed": [ROWS[1]]})[0])
 
     def test_section(self):
         from tests import test_outside_checks as TO

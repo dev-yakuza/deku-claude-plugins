@@ -192,9 +192,10 @@ def read_locks(checkout, wants, environ):
         sha = default_sha(checkout, environ)
     except MaintError:
         return {}, "no-default-line"
-    main = os.path.realpath(checkout)
-    git_dir = os.path.join(main, ".git")
-    ctx = gitops.GitContext(git_dir, git_dir, main, main, sha, None, None, base_env=environ)
+    try:
+        ctx = gitops.read_context(os.path.realpath(checkout), sha, environ)     # 1.5.1 MS-D1: a linked worktree too
+    except gitops.GitError:
+        return {}, "unreadable"
     locks, bad = {}, False
     for folder, ecosystem in wants:
         for name in maintenance.LOCKFILES[ecosystem]:

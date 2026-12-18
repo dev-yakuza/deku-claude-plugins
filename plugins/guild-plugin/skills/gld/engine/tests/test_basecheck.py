@@ -116,6 +116,19 @@ class Green(Base):
         self.assertTrue(res.ok, self.out.getvalue())
         self.repo.git("checkout", "--", ".")
 
+    def test_a_linked_worktree_checkout_is_read_through_its_common_dir(self):
+        """1.5.1 MS-D1: the checkout may be a linked worktree (`git rev-parse --show-toplevel` there — `.git` a gitfile):
+        the committed settings are read and the check runs on the same commit, through the repository's common dir."""
+        self.repo.write(defaults.ENGINE_SETTINGS, json.dumps(CONFIG))
+        self.sha = self.repo.commit("settings")
+        linked = self.repo.add_worktree(os.path.join(self.root, "linked"), "other")
+        self.assertTrue(os.path.isfile(os.path.join(linked, ".git")))
+        self.assertEqual(basecheck.committed_config(linked, self.sha, self.env), json.dumps(CONFIG))
+        res = basecheck.check(self.request(checkout=linked))
+        self.assertEqual((res.ok, res.red, res.problem), (True, [], None), self.out.getvalue())
+        self.assertEqual(self.order(), ["setup", "lint", "test"])
+        self.assertEqual(self.repo.git("worktree", "list", "--porcelain").count("worktree "), 2, "only the person's")
+
     def test_a_broken_record_is_run_again(self):
         res = self.check()
         with open(res.record, "w") as f:
@@ -233,8 +246,7 @@ class Problems(Base):
     def test_tb4_no_worktree(self):
         self.assertEqual(self.problem(sha="a" * 40), "worktree")
         self.assertEqual(self.problem(checkout=self.root + "/nowhere"), "worktree")
-        linked = self.repo.add_worktree(os.path.join(self.root, "linked"), "other")
-        self.assertEqual(self.problem(checkout=linked if isinstance(linked, str) else os.path.join(self.root, "linked")), "worktree")
+        self.assertEqual(self.problem(checkout=self.repo.path + "/src"), "worktree", "not the top of the checkout")
         with mock.patch.object(gitops, "detached_worktree", side_effect=gitops.GitError("no space")):
             self.assertEqual(self.problem(), "worktree")
 
