@@ -19,8 +19,12 @@ import tempfile
 import unittest
 from unittest import mock
 
-from gxengine import driver, rollback, store
+import base64
+import io
+
+from gxengine import cli, driver, github, lifecycle, rollback, store
 from tests import z_world as Z
+from tests.test_flowqueue import FakeGh
 
 
 class LinkedCheckout(unittest.TestCase):
@@ -123,6 +127,77 @@ class LinkedMain(unittest.TestCase):
         said = driver._linked_main(os.path.join(self.tmp, "bare-wt"))
         self.assertIn(f"the bare repository {os.path.realpath(bare)}", said)
         self.assertIn("no main checkout", said)
+
+
+class SupervisorLinked(unittest.TestCase):
+    """1.5.2 B: `sprint run` / `flow run --checkout <linked>` refused once at the start, before anything is made (no
+    records folder, no detached supervisor, no GitHub call, no worktree, no claude) — the words and the exit code of
+    dev's refusal. Before, the supervisor started and every member's `dev --checkout <the same path>` was refused one
+    by one. From the main checkout both start as before (detached)."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(Z.rmtree, self.tmp)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        self.main = os.path.join(self.tmp, "app")
+        os.makedirs(self.main)
+        for args in (("init", "-q"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+                                      "-m", "c"), ("worktree", "add", "-q", "--detach", os.path.join(self.tmp, "linked"))):
+            subprocess.run(["git", *args], cwd=self.main, check=True, capture_output=True)
+        self.linked = os.path.join(self.tmp, "linked")
+        self.spawned, self.gh_calls = [], []
+
+    def worktrees(self):
+        return subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=self.main, check=True,
+                              capture_output=True, text=True).stdout
+
+    def cli(self, *argv):
+        config = {"format": 1, "features": {"flow": True}}
+        gh = FakeGh({"contents/.claude/guild/config.json": {
+            "type": "file", "encoding": "base64", "content": base64.b64encode(json.dumps(config).encode()).decode()}})
+        calls = self.gh_calls
+
+        class U:
+            def make_gh(self, repo, environ, plugin_root):
+                calls.append(repo)
+                return gh
+
+        def spawn(argv, log_file, rc_file, env=None, cwd=None):
+            self.spawned.append((argv, cwd))
+            return 4711
+        out = io.StringIO()
+        with mock.patch.object(lifecycle, "spawn_detached", spawn), \
+                mock.patch.object(cli.dashboardmod, "after_start", lambda *a, **k: None):
+            rc = cli.main(list(argv), environ={"GLD_ENGINE_HOME": self.home, "HOME": self.home, "PATH":
+                                               os.environ.get("PATH", "")}, out=out, units=U(), stage=4)
+        return rc, out.getvalue()
+
+    RUNS = (("sprint", "run", "--repo", "acme/app", "--tracker", "700"),
+            ("flow", "run", "--repo", "acme/app", "--tracker", "800"))
+
+    def test_a_linked_checkout_is_refused_at_the_start(self):
+        before = self.worktrees()
+        for run in self.RUNS:
+            for extra in ((), ("--foreground",)):
+                with self.subTest(run=run[0], extra=extra):
+                    rc, out = self.cli(*run, "--checkout", self.linked, *extra)
+                    self.assertEqual(rc, driver.EXIT_REFUSED, out)
+                    self.assertIn(f"refused: {self.linked} is a linked worktree of {self.main}: start the Issue from "
+                                  f"that main checkout (the Issue worktree's git data lives in the main checkout", out)
+                    self.assertEqual(self.spawned, [])
+                    self.assertEqual(self.gh_calls, [])
+                    self.assertFalse(os.path.exists(os.path.join(self.home, "records")), os.listdir(self.home))
+        self.assertEqual(self.worktrees(), before)
+
+    def test_the_main_checkout_starts_the_supervisor(self):
+        for run in self.RUNS:
+            with self.subTest(run=run[0]):
+                self.spawned.clear()
+                rc, out = self.cli(*run, "--checkout", self.main)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("supervisor started (pid 4711)", out)
+                self.assertEqual([cwd for _, cwd in self.spawned], [self.main])
 
 
 if __name__ == "__main__":

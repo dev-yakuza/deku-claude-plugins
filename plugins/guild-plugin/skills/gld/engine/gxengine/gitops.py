@@ -643,6 +643,34 @@ def binary_changes(ctx, old_sha, new_sha):
     return out
 
 
+_HUNK_RE = re.compile(r"^@@ -[0-9,]+ \+([0-9]+)(?:,[0-9]+)? @@")
+
+
+def added_lines(ctx, old_sha, new_sha):
+    """1.5.2 A: the lines `old_sha..new_sha` adds — [(path, line number in new_sha, text)], text files only (a binary
+    file has no lines), renames as the new path with only their changed lines. A line the old tree had is never
+    listed. Same sha → []."""
+    if old_sha == new_sha:
+        return []
+    raw = git(ctx, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--find-renames",
+              "--ignore-submodules=none", f"{_need_sha(old_sha, 'old sha')}..{_need_sha(new_sha, 'new sha')}")
+    out, path, n, header = [], None, 0, False
+    for line in raw.splitlines():
+        if line.startswith("diff --git "):
+            header, path = True, None
+        elif header and line.startswith("+++ "):      # in the header only: an added "++ x" line reads "+++ x"
+            t = line[4:].strip('"')
+            path = t[2:] if t.startswith("b/") else None
+        elif line.startswith("@@"):
+            header = False
+            m = _HUNK_RE.match(line)
+            n = int(m.group(1)) if m else 0
+        elif not header and line.startswith("+") and path is not None:
+            out.append((path, n, line[1:]))
+            n += 1
+    return out
+
+
 def commits_between(ctx, old_sha, new_sha):
     """[{sha, subject}] of old..new, oldest first."""
     return [{"sha": sha, "subject": msg.split("\n", 1)[0]} for sha, msg in _messages(ctx, old_sha, new_sha)]

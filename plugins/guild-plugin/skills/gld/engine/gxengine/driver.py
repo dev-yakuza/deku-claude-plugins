@@ -418,6 +418,16 @@ def _linked_main(checkout, environ=None):
     return f"a linked worktree of {where}: start the Issue from that main checkout"
 
 
+def linked_refusal(checkout, environ=None):
+    """The words of the start's refusal when `checkout` (real path) is a linked worktree, else None. dev's `_start` and
+    (1.5.2 B) the sprint / flow supervisors' start say the same: every member is a `dev --checkout <the same path>`."""
+    linked = _linked_main(checkout, environ)
+    if linked is None:
+        return None
+    return f"{checkout} is {linked} (the Issue worktree's git data lives in the main checkout, and a role may not " \
+           f"write in a checkout other than the one the Issue started from)"
+
+
 def _procedure_ref(proc, rel, sha):
     """state.procedure: the committed file + (1.2.0 EV2) the template it follows — null before the plan answer —
     so the digest line keeps it after the worktree is gone."""
@@ -1093,10 +1103,9 @@ def _start(env, checkout):
     top = os.path.realpath(_git_plain(checkout, "rev-parse", "--show-toplevel", environ=env.environ))
     if top != checkout:
         raise Refused(f"{checkout} is not the top of a git checkout (top: {top})")
-    linked = _linked_main(checkout, env.environ)
+    linked = linked_refusal(checkout, env.environ)
     if linked is not None:
-        raise Refused(f"{checkout} is {linked} (the Issue worktree's git data lives in the main checkout, and a role "
-                      f"may not write in a checkout other than the one the Issue started from)")
+        raise Refused(linked)
     url = _git_plain(checkout, "remote", "get-url", "--push", "origin", environ=env.environ)
     if not _remote_matches(url, env.repo):
         raise Refused(f"the checkout's origin {url!r} is not {env.repo}")
@@ -5219,6 +5228,31 @@ def _foreign_unshown(env, step, attempt, outcome, facts):
                                 errors=[resultsmod.foreign_error(f) for f in left]), report
 
 
+def _local_path_return(env, step, attempt, outcome, facts):
+    """1.5.2 A (jli #327 rc.5): a role attempt of stage 3+ that passed but whose commits ADD a line carrying the
+    running user's home path (outbound.home_hits: its literal path, `/Users/<name>`, `/home/<name>`) — a runner's,
+    an installer's or a log's text pasted into a committed file — fails check-failed local-path: the on_fail path
+    (counted, like foreign-output), the errors name each file:line and say to write `~`. Only the lines
+    start_head..end_head adds: a line the repository had is never looked at. facts `local_path` = [{path, line}]
+    (no text — the record is masked too). Nothing to look at (not done, no facts, no commits, stage 2-): outcome."""
+    if outcome.status != "done" or facts is None or env.stage < 3 or step.kind != ROLE:
+        return outcome
+    start, end = facts.get("start_head"), facts.get("end_head")
+    if not start or not end or start == end:
+        return outcome
+    hits = [(p, n) for p, n, text in gitops.added_lines(env.ctx, start, end) if outbound.home_hits(text)]
+    if not hits:
+        return outcome
+    facts["local_path"] = [{"path": p, "line": n} for p, n in hits[:50]]
+    where = ", ".join(f"{p}:{n}" for p, n in hits[:5]) + (" …" if len(hits) > 5 else "")
+    env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
+            note=f"{len(hits)} added line(s) carry the local home path — sent back: {where}"[:1000])
+    return statemachine.Outcome("failed", code=codes.FailureCode.CHECK_FAILED.value,
+                                detail=codes.CheckFailedReason.LOCAL_PATH.value,
+                                errors=[f"{p}:{n}: a local home path (OS account name) in a committed line — write it "
+                                        f"as `~` (`~/.npmrc`, `~/proj/…`) or drop the line" for p, n in hits[:20]])
+
+
 def _disclosure_return(env, step, attempt, outcome, facts, report=None):
     """1.2.0 A2 — the common device R (plan-e-3 §2.1, direction §2): a work attempt that PASSED, with a rule switch
     in effect, whose branch carries undeclared items of the switched kinds → the step goes back to itself once
@@ -5793,6 +5827,7 @@ def step_once(env, step_id):
     if marks and facts is not None:
         facts["sandbox_marks"] = marks                                              # 1.5.1 D5: record only
     outcome, report = _foreign_unshown(env, step, attempt, outcome, facts)           # 1.2.0 C1 — off: (outcome, None)
+    outcome = _local_path_return(env, step, attempt, outcome, facts)                 # 1.5.2 A — none: outcome
     got, sent_back = _disclosure_return(env, step, attempt, outcome, facts, report)  # 1.2.0 A2 (R) — off: (None, None)
     report = got if got is not None else report
     if sent_back is not None:

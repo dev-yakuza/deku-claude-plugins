@@ -165,7 +165,9 @@ class Detach(unittest.TestCase):
 
     def test_a_detached_run_ends_and_wait_says_so(self):
         T.write_cases(self.cases, T.make_case(self.repo.head()))
-        rc, out = T.run_cli(self.argv("--max-total-usd", "50", "--detach"), self.env)
+        # 1.5.2 C: the detached runner is a process of its own (engine.py): T.plenty_of_disk does not reach it, so no
+        # disk check there — whatever the machine running this test has free.
+        rc, out = T.run_cli(self.argv("--max-total-usd", "50", "--detach", "--min-free-gb", "0"), self.env)
         self.assertEqual(rc, 0, out)
         try:
             rc, out = T.run_cli(["evalset", "wait", "--run-id", "r1", "--until", "done", "--timeout-min", "2",

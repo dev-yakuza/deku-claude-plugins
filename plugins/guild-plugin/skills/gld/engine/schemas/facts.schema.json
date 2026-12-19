@@ -308,6 +308,12 @@
         "properties": {"fact": {"type": "string"}, "note": {"type": "string"}}
       }
     },
+    "local_path": {
+      "type": "array",
+      "description": "1.5.2 A, role attempts of stage 3+, only when there was any: the lines this attempt's commits added that carry the running user's home path (driver._local_path_return → check-failed local-path) — file and line, never the text.",
+      "items": {"type": "object", "additionalProperties": false, "required": ["path", "line"],
+                "properties": {"path": {"type": "string"}, "line": {"type": "integer", "minimum": 0}}}
+    },
     "sandbox_marks": {
       "type": "object",
       "description": "1.5.1 D5, role and run attempts, only when there was any: the sandbox's `.claude/.cc-writes` folders the engine found in the Issue worktree before this attempt (runner.drop_sandbox_marks) — `removed` (each empty `.cc-writes`, then its `.claude` when that was empty after), `kept` (a `.cc-writes` that was not empty). Paths relative to the worktree; never the root's `.claude`.",

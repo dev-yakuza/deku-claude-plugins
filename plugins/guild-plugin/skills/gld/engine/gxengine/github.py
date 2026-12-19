@@ -574,8 +574,9 @@ def _marker(name):
 
 
 def _outgoing(gh, text, head="", tail=""):
-    """The text exactly as it will be sent: engine head + neutralised text + engine tail, scanned once."""
-    final = head + outbound.neutralise(text, gh.repo) + tail
+    """The text exactly as it will be sent: engine head + neutralised text + engine tail, scanned once. 1.5.2 A: the
+    running user's home path becomes `~` (outbound.mask_home) — a run's output, a role's note, a log line."""
+    final = outbound.mask_home(head + outbound.neutralise(text, gh.repo) + tail)
     return outbound.check_text(final, gh.plugin_root)
 
 

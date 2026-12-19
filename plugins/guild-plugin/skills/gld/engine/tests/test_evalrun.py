@@ -30,6 +30,21 @@ from tests.helpers.gitrepo import GitRepo
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+FREE_GB = 1000.0
+REAL_FREE_GB = evalrun.free_gb
+"""1.5.2 C: what evalrun.free_gb answers in these tests, so the disk check (--min-free-gb, default 10) passes whatever
+the machine running them has free; test_m2d4_too_little_free_disk alone reads the real disk."""
+
+
+def plenty_of_disk(test):
+    evalrun.free_gb = lambda path: FREE_GB
+    test.addCleanup(setattr, evalrun, "free_gb", REAL_FREE_GB)
+
+
+LAUNCH = ("import sys; sys.path.insert(0, sys.argv[1]); from gxengine import cli, evalrun; "
+          f"evalrun.free_gb = lambda path: {FREE_GB!r}; sys.exit(cli.main(sys.argv[2:]))")
+"""The runner in a process of its own, with plenty_of_disk's free space."""
+
 SNAPSHOT = ("Issue 42: Show the quiz type\n========\n\n- state: OPEN\n- labels: (none)\n\nBody\n----\n\n"
             "Please show the quiz type.\n\nCollaborator comments\n---------------------\n\n(none)\n\n"
             "Referenced issues\n-----------------\n\n(none)\n")
@@ -87,7 +102,8 @@ class EndToEnd(unittest.TestCase):
     def setUp(self):
         self.tmp = Z.new_tmp()
         self.addCleanup(Z.rmtree, self.tmp)
-        steps = W.template()["steps"]               # implement → test → review → pr, with the qa step before pr
+        plenty_of_disk(self)
+        steps = W.template()["steps"]              # implement → test → review → pr, with the qa step before pr
         qa = dict(next(s for s in Z.feature_steps() if s["id"] == "qa"),
                   inputs=["in:review.diff", "docs/specs/{issue}/analysis.md", "in:leader-decision.md"])
         steps.insert(len(steps) - 1, qa)
@@ -365,6 +381,7 @@ class WithAStubEngine(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gx-evalrun-", dir="/tmp"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        plenty_of_disk(self)
         self.repo = GitRepo.create(self.tmp, name="app", files={"README.md": "app\n", "src/app.py": "x = 1\n"})
         self.home = os.path.join(self.tmp, "gld")
         os.makedirs(os.path.join(self.home, "canary"))
@@ -463,8 +480,7 @@ class WithAStubEngine(unittest.TestCase):
         write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
         with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
             f.write("slow")
-        launch = "import sys; sys.path.insert(0, sys.argv[1]); from gxengine import cli; sys.exit(cli.main(sys.argv[2:]))"
-        p = subprocess.Popen([sys.executable, "-I", "-B", "-c", launch, ENGINE, *self.argv("--max-total-usd", "50")],
+        p = subprocess.Popen([sys.executable, "-I", "-B", "-c", LAUNCH, ENGINE, *self.argv("--max-total-usd", "50")],
                              env=self.env, cwd=self.tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         pid = None
         try:
@@ -519,8 +535,7 @@ class WithAStubEngine(unittest.TestCase):
         write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
         with open(os.path.join(self.eng, "mode"), "w", encoding="utf-8") as f:
             f.write("slow")
-        launch = "import sys; sys.path.insert(0, sys.argv[1]); from gxengine import cli; sys.exit(cli.main(sys.argv[2:]))"
-        p = subprocess.Popen([sys.executable, "-I", "-B", "-c", launch, ENGINE, *self.argv("--max-total-usd", "50")],
+        p = subprocess.Popen([sys.executable, "-I", "-B", "-c", LAUNCH, ENGINE, *self.argv("--max-total-usd", "50")],
                              env=self.env, cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         pid = None
         try:
@@ -1439,6 +1454,7 @@ class WithAStubEngine(unittest.TestCase):
     def test_m2d4_too_little_free_disk(self):
         """M2-D4: --min-free-gb (default 10) — a run refused before it writes anything; before each case the rest not
         started (disk-full, the run stopped, exit 4) and --resume runs them when there is room."""
+        evalrun.free_gb = REAL_FREE_GB                         # this test alone: the real disk (setUp's cleanup stays)
         self.assertEqual(evalrun.Runner(self.env, self.cases, [], None, engine_dir=self.eng).min_free_gb, 10.0)
         write_cases(self.cases, make_case(self.repo.head()), make_case(self.repo.head(), cid="app-43", number=43))
         rc, out = run_cli(self.argv("--max-total-usd", "50", "--min-free-gb", "1e9", run=False), self.env)

@@ -210,6 +210,9 @@ class CheckFailedReason(_Str):
     UNDECLARED_EXCEPTION = "undeclared-exception"   # 1.2.0 A2 (R): a done work step whose branch carries an undeclared
                                                     # item of a switched kind — back to itself once
                                                     # (statemachine.return_undeclared; never on_fail)
+    LOCAL_PATH = "local-path"                # 1.5.2 A (jli #327): a role attempt that passed but ADDED a line
+                                             # carrying the running user's home path (outbound.home_hits) — the
+                                             # on_fail path, the errors name file:line and say "write `~`"
 
 
 class OutputFormatReason(_Str):

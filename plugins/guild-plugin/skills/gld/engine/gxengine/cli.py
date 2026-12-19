@@ -1534,6 +1534,16 @@ def _outside(environ):
     return driver.default_srt_bin(pathsmod.EnginePaths(home, "gld/canary", 1), environ), driver._user_tmp()
 
 
+def _linked_checkout(checkout, environ):
+    """1.5.2 B: a sprint / flow supervisor started from a LINKED worktree is refused once, before anything is made (no
+    records, no detach, no GitHub call) — dev's words (driver.linked_refusal), as each member would be refused. A
+    folder git cannot read says nothing here (the run refuses or fails as before)."""
+    try:
+        return driver.linked_refusal(checkout, environ)
+    except (gitops.GitError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def _sprint(args, environ, out, stage, units=None):
     home = pathsmod.engine_home(environ)
     sp = pathsmod.SprintPaths(home, args.repo, args.tracker)
@@ -1555,6 +1565,10 @@ def _sprint(args, environ, out, stage, units=None):
     if args.window is not None:
         sprintdag.parse_window(args.window)                      # a bad window is refused here, before detaching
     checkout = os.path.realpath(args.checkout)
+    linked = _linked_checkout(checkout, environ)
+    if linked:
+        out.write(f"refused: {linked}\n")
+        return EXIT_REFUSED
     if not args.foreground:
         return _sprint_detach(args, sp, checkout, environ, out)
     srt, user_tmp = _outside(environ)
@@ -1646,6 +1660,11 @@ def _flow(args, environ, out, stage, units=None):
     if args.action == "tune":                                                         # 1.5.0 item 1
         return flowmod.tune_cli(pathsmod.FlowPaths(home, args.repo), args, out,
                                 lambda: (units or driver.Units()).make_gh(args.repo, environ, _plugin_root()))
+    if args.action == "run":
+        linked = _linked_checkout(os.path.realpath(args.checkout), environ)     # 1.5.2 B: before any GitHub read
+        if linked:
+            out.write(f"refused: {linked}\n")
+            return EXIT_REFUSED
     gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
     if args.action == "queue":
         return flowmod.queue_cli(gh, home, args.repo, out, args.json, time.time())

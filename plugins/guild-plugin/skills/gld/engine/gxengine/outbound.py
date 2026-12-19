@@ -7,6 +7,9 @@
     `git log --format=%an%n%ae%n%B` through the same scanner; plus the close-keyword
     check: a close/fix/resolve-family keyword together with an issue reference in a
     commit message → CloseKeyword → needs_human (S10).
+  - 1.5.2 A: every text the engine sends (github._outgoing) has the running user's home path — its literal path
+    and the `/Users/<name>` `/home/<name>` forms of its account name — replaced by `~` (mask_home); the lines a
+    role step commits are checked with home_hits (driver._local_path_return).
   - role text placed into PR body / comments: `@` → `＠`, `#` → `＃`, and this repo's
     issue/PR URLs → `＃N` (S10). The one closing line is written by the engine.
 
@@ -107,6 +110,41 @@ def scan_text(text, plugin_root):
     if p.returncode == 1 and lines:
         return lines
     raise ScanError(f"secret scanner gave no verdict (rc={p.returncode}, hits={len(lines)}): {err[:300]}")
+
+
+def home_forms(home=None):
+    """1.5.2 A: the spellings of the running user's home (`home`, default os.path.expanduser("~")) that must not
+    leave the machine — its literal path and the `/Users/<name>` `/home/<name>` forms of its account name (its last
+    part), longest first. [] when there is no home ("", "/", an unexpanded "~")."""
+    home = (os.path.expanduser("~") if home is None else home or "").rstrip("/")
+    if not home.startswith("/"):
+        return []
+    name = home.rsplit("/", 1)[1]
+    forms = [home] + [f for f in (f"/Users/{name}", f"/home/{name}") if f != home]
+    return sorted(dict.fromkeys(forms), key=len, reverse=True)
+
+
+def _home_re(home=None):
+    forms = home_forms(home)
+    if not forms:
+        return None
+    # not a longer name (`/Users/alice2`, `/Users/alice.b`), not a word's tail (`/srv/Users/alice` is), a URL's
+    # `file:///Users/alice` is
+    return re.compile(r"(?<![A-Za-z0-9._-])(?:" + "|".join(re.escape(f) for f in forms) + r")(?![A-Za-z0-9._-])")
+
+
+def mask_home(text, home=None):
+    """1.5.2 A: `text` with every home form (home_forms) replaced by `~`."""
+    rx = _home_re(home)
+    return rx.sub("~", str(text)) if rx else str(text)
+
+
+def home_hits(text, home=None):
+    """1.5.2 A: the 1-based numbers of the lines of `text` that carry a home form (home_forms)."""
+    rx = _home_re(home)
+    if rx is None:
+        return []
+    return [i for i, line in enumerate(str(text).splitlines(), 1) if rx.search(line)]
 
 
 def _repo_url_re(repo):
