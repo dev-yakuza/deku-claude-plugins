@@ -257,6 +257,14 @@ class Secrets(Home):
         self.assertEqual((inc["occurrences"][0]["log"], inc["occurrences"][0]["note"]), ([], None))
         self.assertFalse(os.path.isdir(pathsmod.IncidentPaths(self.home).evidence_dir(sl)))
 
+    def test_a_pgp_key_header_is_redacted(self):
+        """1.5.3 C2: the PGP armor the 0.102 gate had (lost in the 1.0.0 promotion) — the engine's copy follows."""
+        for kind in ("PGP PRIVATE KEY BLOCK", "PGP SECRET KEY BLOCK"):
+            with self.subTest(kind):
+                text, n = incidents.redact_text(f"x -----BEGIN {kind}----- y")
+                self.assertEqual((text, n), ("x [REDACTED:gate-1] y", 1))
+        self.assertEqual(incidents.redact_text("-----BEGIN " + "PGP PUBLIC KEY BLOCK-----")[1], 0)
+
     def test_the_engine_list_is_the_gates_list(self):
         gate = os.path.join(PLUGIN_ROOT, "skills", "gld", "gates", "gate_precommit.py")
         spec = importlib.util.spec_from_file_location("gx_gate_for_test", gate)

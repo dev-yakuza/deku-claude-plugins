@@ -41,6 +41,19 @@ class ScanText(unittest.TestCase):
         self.assertEqual(outbound.scan_text(f"ok\nkey = {AWS}\nok\n{GH_PAT}\n", PLUGIN_ROOT), [2, 4])
         self.assertEqual(outbound.scan_text(f"x\n{PRIVATE_KEY}\n".encode(), PLUGIN_ROOT), [2])
 
+    def test_pgp_armor_is_a_secret_and_a_public_key_is_not(self):
+        """1.5.3 C2: the 0.102 gate's PGP armor (d1af8d8c, 9e97ba79) — lost in the 1.0.0 promotion, back."""
+        for kind in ("PGP PRIVATE KEY BLOCK", "PGP SECRET KEY BLOCK", "OPENSSH PRIVATE KEY", "EC PRIVATE KEY"):
+            with self.subTest(kind):
+                self.assertEqual(outbound.scan_text(f"x\n-----BEGIN {kind}-----\nlQOYBF1x\n", PLUGIN_ROOT), [2])
+        self.assertEqual(outbound.scan_text("x\n-----BEGIN " + "PGP PUBLIC KEY BLOCK-----\nmQIN\n", PLUGIN_ROOT), [])
+
+    def test_the_gate_script_scans_clean_itself(self):
+        """A repository commits its copy of the gate (/gld update, init migrate): the gate's own text — a comment that
+        spells a whole key header — must not be a secret to it (1.5.3 C2, found while writing the PGP comment)."""
+        with open(outbound.gate_script(PLUGIN_ROOT), "rb") as f:
+            self.assertEqual(outbound.scan_text(f.read(), PLUGIN_ROOT), [])
+
     def test_binary_and_non_utf8_bytes_are_scanned(self):
         data = b"\x00\xff\xfe junk\n" + AWS.encode() + b"\x00\n"
         self.assertEqual(outbound.scan_text(data, PLUGIN_ROOT), [2])

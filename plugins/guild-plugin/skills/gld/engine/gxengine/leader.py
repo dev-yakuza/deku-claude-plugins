@@ -611,6 +611,23 @@ def _freezes_tests(template):
     return codes.PluginCommand.VERIFICATION_FROZEN.value in (template.get("steps") or ())
 
 
+def _proves_repro(template):
+    """1.5.3 N6: the template runs an evidence command (codes.EVIDENCE_COMMANDS). Asked only of a template in a
+    `type: bug` row, whose one template (bug) proves with repro-red — no step name here (architecture baseline)."""
+    return not codes.EVIDENCE_COMMANDS.isdisjoint(template.get("steps") or ())
+
+
+TEST_CODE_DEFECT_NOTE = (
+    "the analysis says type: bug with changes: tests-only — a template with repro-red runs the reproduce step's test "
+    "files as they are at HEAD on the recorded base and needs them red: when the defect is the test code itself (a "
+    "test's wait, isolation or order; production behaviour right and unchanged), the fix changes that very file and "
+    "repro-red can never be red after it — rerun analyze naming type: refactor, safety_net: none (the existing "
+    "tests changed and declared); a defect in production code, or in a shared test helper a new reproduction test "
+    "can show, keeps bug")
+"""1.5.3 N6 (omc #706: bug template, the flaky test was the reproduction and the fix, reproduce 5 times, then a
+human's reclassification as refactor): leader.templates_note's line for a tests-only bug analysis."""
+
+
 def _counter(state, name):
     """counters.<name> of the current counter round (1.1.6 F2: a PR-review round or a human's rerun / replan opens
     one — statemachine.counter_used)."""
@@ -1330,7 +1347,10 @@ def templates_note(analysis, offered, unusable, current, stage=3, test_change=Fa
     1.1.5 (jli #283): from stage 4 a tests-only analysis keeps a template that freezes the base tests — the line
     says that its plan needs `allow_test_changes` (_tests_only_plan_rules). 1.2.0 A3: with `test_change`
     (features.allow-test-change in effect) such a template is offered in every stage and its line says the test changes
-    are declared and judged instead (instructions.TEST_CHANGE_TEMPLATE_NOTE)."""
+    are declared and judged instead (instructions.TEST_CHANGE_TEMPLATE_NOTE).
+    1.5.3 N6 (omc #706): a `type: bug` analysis that says `changes: tests-only` gets TEST_CODE_DEFECT_NOTE beside an
+    offered template with a repro-red run — where a refactor template of a tests-only analysis can run (stage 4, or
+    the switch on); the note decides nothing."""
     row = codes.templates_for(analysis["type"], analysis.get("safety_net") or codes.SafetyNet.NONE.value)
     names = [t["name"] for t in offered]
     bad = {u["name"]: u["reasons"] for u in unusable}
@@ -1347,6 +1367,9 @@ def templates_note(analysis, offered, unusable, current, stage=3, test_change=Fa
                        "changes: tests-only — plan it only with allow_test_changes naming each base test file the "
                        "Issue changes (basis issue-requires, ac = the acceptance criterion that requires the change); "
                        "a plan without it is refused — escalate when no criterion requires the change")
+    if tests_only and analysis["type"] == codes.AnalysisType.BUG.value and (stage >= codes.STAGE4 or test_change) \
+            and any(t["name"] in row and _proves_repro(t) for t in offered):
+        out.append(TEST_CODE_DEFECT_NOTE)
     for n in row:
         if n not in names and n not in bad and tests_only and stage < codes.STAGE4 and not test_change:
             # trunk (1.2.0 C1 × 1.0.4): taken out by _row_templates, not unusable

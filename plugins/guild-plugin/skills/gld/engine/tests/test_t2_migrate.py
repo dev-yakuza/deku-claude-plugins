@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from gxengine import channel, cli, defaults, initconfig, initharness, paths as pathsmod, sprintdag
 from tests.helpers import fakes
@@ -195,7 +196,7 @@ class DryRun(Base):
         self.assertEqual(acts[initharness.GITIGNORE_REL], "add")
         self.assertEqual(rep["hook"]["kind"], "guild")
         self.assertEqual({k["key"] for k in rep["not_carried"]},
-                         {"visual", "engine", "local_developer", "version", "sprint.stage_groups"})
+                         {"visual", "engine", "local_developer", "sprint.stage_groups"})
         self.assertEqual([r["key"] for r in rep["removed"]], ["gates"])
         kept = {k["path"]: k["line"] for k in rep["kept"]}
         self.assertEqual(kept[".claude/agents/"], "16 role file(s) — never written over")
@@ -210,7 +211,8 @@ class DryRun(Base):
         self.assertEqual(rc, 0, text)
         self.assertTrue(text.startswith(f"0.98.x Guild settings found in {D}/ (config.json version 0.102.3, no "
                                         "harness.json) — the migration would:\n"), text)
-        for line in (f"  write   {defaults.HARNESS_SETTINGS} — language ko, 16 role(s), commands test · lint · build · e2e, "
+        for line in (f"  write   {defaults.HARNESS_SETTINGS} — version 0.102.3 (the next /gld update brings the rest and "
+                     "bumps it), language ko, 16 role(s), commands test · lint · build · e2e, "
                      "sprint capacity 14, history 10 entries copied as they are (the newest #1889)",
                      f"  change  {defaults.ENGINE_SETTINGS} — `gates` taken out (gates.enabled was false: the commit gate "
                      "was OFF and is ON from now — it has no off-switch any more)",
@@ -223,6 +225,44 @@ class DryRun(Base):
             self.assertIn(line + "\n", text)
         self.assertIn("  backup  " + os.path.join(pathsmod.init_dir(self.engine_home, REPO), "migrate-"), text)
         self.assertIn(f"stays the 0.98.x file until P2.9 `init write` replaces it", text)
+
+
+class VersionKept(Base):
+    """1.5.3 C1 (omc-design §4 C1): the migration keeps the version it came with — the next `/gld update` is not
+    "최신입니다", so it brings the CLAUDE.md block, the personas and settings.json the migration does not write, and
+    `harness version` bumps it after that (refused while `install --mode update` has anything left)."""
+
+    def test_the_rule(self):
+        mine = initharness.plugin_version(PLUGIN_ROOT)
+        for source, want in (("0.102.4", "0.102.4"), ("0.98.7", "0.98.7"), ("1.0.0-exp.5", "1.0.0-exp.5"),
+                             (None, initharness.FLOOR_VERSION), ("", initharness.FLOOR_VERSION),
+                             ("v0.102", initharness.FLOOR_VERSION), (102, initharness.FLOOR_VERSION),
+                             (mine, initharness.FLOOR_VERSION), (mine.split("-")[0], initharness.FLOOR_VERSION),
+                             ("99.0.0", initharness.FLOOR_VERSION)):
+            with self.subTest(source=source):
+                self.assertEqual(initharness.carried_version(source, PLUGIN_ROOT), want)
+
+    def test_the_next_update_has_work_and_the_version_is_not_bumped_before_it(self):
+        self.migrate("--apply")
+        self.assertEqual(self.readj(defaults.HARNESS_SETTINGS)["version"], "0.102.3")
+        rc, text = self.cli("harness", "version", "--repo-dir", self.top, "--json")
+        self.assertNotIn("the plugin's already", text)
+        self.assertEqual(rc, 4, text)
+        self.assertIn("a partial update keeps the version", text)
+        self.assertEqual(self.readj(defaults.HARNESS_SETTINGS)["version"], "0.102.3")
+
+    def test_a_0987_config_without_a_version(self):
+        cfg = self.readj(f"{D}/config.json")
+        del cfg["version"]
+        self.repo.write(f"{D}/config.json", json.dumps(cfg, indent=2) + "\n")
+        self.repo.commit("no version")
+        self.migrate("--apply")
+        self.assertEqual(self.readj(defaults.HARNESS_SETTINGS)["version"], initharness.FLOOR_VERSION)
+
+    def test_the_text_says_what_comes_next(self):
+        rc, text = self.cli("init", "migrate", "--repo", REPO, "--checkout", self.top, "--apply")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("then /gld update (harness.json keeps the version it came with until then)", text)
 
 
 class KeptInsideKnownFolders(Base):
@@ -360,13 +400,13 @@ class Inherit(Base):
         self.assertEqual(snapshot(self.top, self.hook), before)
 
     def test_only_the_old_folder(self):
-        """No 0.98.x settings (state none): harness.json comes from the old folder's, with this plugin's version."""
+        """No 0.98.x settings (state none): harness.json comes from the old folder's, its version kept (1.5.3 C1)."""
         os.unlink(os.path.join(self.top, D, "config.json"))
         rep = self.migrate("--apply")
         self.assertEqual(rep["state"], "none")
         self.assertEqual(self.read(defaults.ENGINE_SETTINGS), self.expected_config())
         self.assertEqual(self.readj(defaults.HARNESS_SETTINGS),
-                         {"version": initharness.plugin_version(PLUGIN_ROOT), "language": "ko"})
+                         {"version": "1.0.0-exp.5", "language": "ko"})
         self.assertFalse(os.path.lexists(os.path.join(self.top, OLD)))
 
     def test_a_left_over_old_folder_is_only_named(self):
@@ -420,7 +460,7 @@ class Apply(Base):
         # harness.json: the 0.98.x settings, the history byte for byte (H1)
         h = self.readj(defaults.HARNESS_SETTINGS)
         self.assertEqual(list(h), ["version", "language", "roles", "commands", "automation", "sprint"])
-        self.assertEqual(h["version"], initharness.plugin_version(PLUGIN_ROOT))
+        self.assertEqual(h["version"], "0.102.3")                     # 1.5.3 C1: the 0.98.x version, not the plugin's
         self.assertEqual((h["language"], h["roles"], h["commands"], h["automation"]),
                          ("ko", list(initharness.ROSTER), legacy["commands"], legacy["automation"]))
         self.assertEqual(h["sprint"]["history"], legacy["sprint"]["history"])
@@ -536,6 +576,20 @@ class Refusals(Base):
         rc = cli.main(["init", "migrate", "--repo", REPO, "--checkout", self.top], environ=env, out=out)
         self.assertEqual(rc, 0, out.getvalue())
         self.assertIn("  labels  not read (", out.getvalue())
+
+    def test_n1_no_labels_asks_github_nothing(self):
+        """1.5.3 N1 (omc switch 12-19: the dry run of a session that may not read GitHub called `gh api …/labels`; the
+        only way out was gh off PATH): `--no-labels` makes no GitHub client and no call, and the labels line says why."""
+        from gxengine import github
+        rep = initharness.migrate(self.top, REPO, PLUGIN_ROOT, self.engine_home, self.environ, labels=False)
+        self.assertEqual(rep["labels"], {"exist": None, "missing": None, "problem": initharness.NO_LABELS})
+        with mock.patch.object(github, "Gh", side_effect=AssertionError("GitHub asked")):
+            for extra in ((), ("--apply",)):
+                out = io.StringIO()
+                rc = cli.main(["init", "migrate", "--repo", REPO, "--checkout", self.top, "--no-labels", *extra],
+                              environ=self.environ, out=out)
+                self.assertEqual(rc, 0, out.getvalue())
+                self.assertIn(f"  labels  not read ({initharness.NO_LABELS})", out.getvalue())
 
     def test_a_lefthook_repository_keeps_its_hook(self):
         yml = f"pre-commit:\n  commands:\n    guild-gate:\n      run: python3 {channel.gate_path(channel.SELF)} --git-hook\n"
@@ -665,17 +719,42 @@ class SettingsAfterMigration(World):
 
     def test_before_the_migration_init_refuses(self):
         d = self.init("doctor", want=4)
-        row = next(c for c in d["checks"] if c["check"] == "no-settings")
+        row = next(c for c in d["checks"] if c["check"] == "settings")
         self.assertFalse(row["ok"])
+        self.assertEqual(d["settings"], "legacy")
         self.assertIn("holds 0.98.x Guild settings — run `init migrate` first", row["text"])
         self.assertTrue(self.init("propose", want=4, json_out=False).startswith("refused: "))
+
+    def test_c4_the_report_names_the_tracked_files_that_read_the_settings(self):
+        """1.5.3 C4 (omc 12-19: test/tool/test_entrypoint_single_literal_test.dart read `commands.test` as a string and
+        went red after the switch on the person's path only): the migration report names the tracked files outside
+        .claude/ that name the settings file — read only, documents counted apart."""
+        self.repo.write("test/tool/settings_literal_test.dart", "final f = File('.claude/guild/config.json');\n")
+        self.repo.write("docs/specs/1/notes.md", "see `.claude/guild/config.json`\n")
+        self.repo.write("lib/a.dart", "// nothing\n")
+        self.repo.commit("readers")
+        before = self.repo.git("status", "--porcelain")
+        rep = initharness.migrate(self.repo.path, REPO, PLUGIN_ROOT, self.home, self.env)
+        self.assertEqual(rep["settings_readers"], {"files": ["test/tool/settings_literal_test.dart"],
+                                                   "documents": ["docs/specs/1/notes.md"]})
+        note = next(n for n in rep["notes"] if "name .claude/guild/config.json" in n)
+        self.assertIn("test/tool/settings_literal_test.dart", note)
+        self.assertIn("1 document(s) name it too (e.g. docs/specs/1/notes.md)", note)
+        self.assertIn(note, initharness.format_migrate(rep))
+        self.assertEqual(self.repo.git("status", "--porcelain"), before, "nothing written")
+
+    def test_c4_no_reader_no_note(self):
+        rep = initharness.migrate(self.repo.path, REPO, PLUGIN_ROOT, self.home, self.env)
+        self.assertEqual(rep["settings_readers"], {"files": [], "documents": []})
+        self.assertFalse([n for n in rep["notes"] if "name .claude/guild/config.json" in n])
 
     def test_after_the_migration_p29_runs_and_write_replaces_it(self):
         rep = self.migrate()
         self.repo.commit("migrate")                               # harness.json + the changed files, committed
         d = self.init("doctor")
         self.assertEqual([c["check"] for c in d["checks"] if not c["ok"]], [])
-        row = next(c for c in d["checks"] if c["check"] == "no-settings")           # FC M2: says what is there
+        row = next(c for c in d["checks"] if c["check"] == "settings")              # FC M2: says what is there
+        self.assertEqual(d["settings"], "absent")
         self.assertIn("still holds the 0.98.x settings (migrated ", row["text"])
         self.assertNotIn("does not exist yet", row["text"])
         self.settle(self.propose())

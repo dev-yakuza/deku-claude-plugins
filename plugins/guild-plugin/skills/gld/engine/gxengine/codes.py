@@ -1451,7 +1451,7 @@ def stop_cause(reason):
 
 class InitQuestion(_Str):
     """§2.9 — the only questions init asks (eight, then three more by A15, 2026-11-26: what a human judged and the
-    repository files cannot show — VW1)."""
+    repository files cannot show — VW1; one more by 1.5.3 C3: the CI's PR title check)."""
     TEST_COMMAND = "test-command"
     COMMAND_CONFLICT = "command-conflict"
     NOT_LOCAL = "not-local"
@@ -1464,6 +1464,7 @@ class InitQuestion(_Str):
     NARROW_GLOB = "narrow-glob"               # A15: a human narrows a test-code / safety-net candidate (never widens)
     FOLLOWUPS_DRY_RUN = "followups-dry-run"   # A15: create-followups really creates, or only records (A4); Q11 (11-28):
                                               # optional and never asked — no answer = really create (the default)
+    PR_TITLE = "pr-title"                     # 1.5.3 C3: CI checks the PR title — the rule the engine's PR titles follow
 
 
 class CommandSource(_Str):

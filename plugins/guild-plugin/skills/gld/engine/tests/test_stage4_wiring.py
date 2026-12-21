@@ -265,7 +265,8 @@ class MutationProof(Stage4World):
     def test_the_srt_canary_gate_holds_here_too(self):
         mut = Mutation4()
         self.session = self.sess(implement=self.implement(**{MUTATIONS: DECLARED}))
-        ok = lambda env, srt, paths: ("mutation-proof" not in paths["run_tmp"], "srt-key")   # noqa: E731
+        mp = f"s-{pathsmod.step_tmp_key('mutation-proof')}-"          # 1.5.3 N5: the run temp folder names no step
+        ok = lambda env, srt, paths: (not os.path.basename(paths["run_tmp"]).startswith(mp), "srt-key")   # noqa: E731
         self.assertEqual(self.run4(self.leader(), mutation=mut, srt_canary_ok=ok), driver.EXIT_NEEDS_HUMAN)
         self.assertEqual(self.state()["stop"]["reason"], "canary-failed")
         self.assertEqual(mut.requests, [])

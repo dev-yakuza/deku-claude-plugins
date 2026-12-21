@@ -1410,6 +1410,77 @@ class InitQuestions(unittest.TestCase):
                 cc.load_decisions(json.dumps(bad), init=True)
 
 
+TITLE_RUN = (  # omc's pr-title.yml (12-19), shortened: the title through env, the pattern a literal of the script
+    "on:\n  pull_request:\n    types: [opened, edited, reopened, synchronize]\njobs:\n  conventional-title:\n"
+    "    runs-on: ubuntu-latest\n    steps:\n      - name: Check title\n        env:\n"
+    "          TITLE: ${{ github.event.pull_request.title }}\n        run: |\n"
+    "          PREFIX='^(feat|fix|docs|chore|test|refactor|perf|ci|build|style|revert)(\\([^)]+\\))?!?: .+'\n"
+    "          if [[ ! \"$TITLE\" =~ $PREFIX ]]; then\n            echo \"::error::no prefix\"\n            exit 1\n"
+    "          fi\n          if [[ \"$TITLE\" =~ \\#[0-9]+ ]]; then\n            echo \"::warning::#NNN\"\n          fi\n")
+TITLE_ACTION = (  # word_app's update_release_notes_draft.yml validate_pr: an action with a regexp input
+    "on:\n  pull_request:\n    types: [opened]\n  push:\n    branches: [main]\njobs:\n  validate_pr:\n"
+    "    runs-on: ubuntu-latest\n    steps:\n      - name: Check PR Title\n"
+    "        uses: Slashgear/action-check-pr-title@161cede0311ec624ae3ee76a2c27522f7b6fa2d8\n        with:\n"
+    "          regexp: '(feat|fix|style|refactor|test|chore|docs|ci|deps|dependencies|bump): (?!.*\\(#\\d+\\)\\s*$).+$'\n"
+    "          helpMessage: 'The PR Title must follow one of these types'\n")
+OMC_PATTERN = r"^(feat|fix|docs|chore|test|refactor|perf|ci|build|style|revert)(\([^)]+\))?!?: .+"
+ALL_PREFIX = {"bug": "fix", "feature": "feat", "refactor": "refactor", "refactor-net": "refactor", "safety-net": "test"}
+
+
+class InitPrTitle(unittest.TestCase):
+    """1.5.3 C3: a CI check of the PR title becomes the pr-title question; the chosen candidate becomes `pr_title`.
+    word_app 1.1.2 (7 engine PRs failed its title check) and omc (12-19) wrote it by hand — init never proposed it."""
+
+    def files(self, **workflows):
+        return dict(PY_NEW, **{f".github/workflows/{n}.yml": t for n, t in workflows.items()})
+
+    def test_a_run_step_that_reads_the_title(self):
+        d = init_draft(self.files(**{"pr-title": TITLE_RUN}))
+        q = [x for x in d["questions"] if x["question"] == "pr-title"]
+        self.assertEqual(len(q), 1)
+        self.assertTrue(q[0]["required"])
+        self.assertIn("pr-title.yml › conventional-title › Check title", q[0]["text"])
+        cid = cc.choice_id(OMC_PATTERN)
+        self.assertEqual(set(q[0]["choices"]), {cid, "none"})
+        self.assertEqual(d["pr_title"], {cid: {"pattern": OMC_PATTERN, "prefix": ALL_PREFIX}}, "the #NNN warning is no rule")
+        self.assertNotIn("pr_title", d["config"], "nothing before a human chose")
+
+    def test_an_action_with_a_regexp_input(self):
+        got = cc.pr_title_candidates(MemSource(self.files(release=TITLE_ACTION)))
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0]["pattern"].startswith("(feat|fix|style|refactor|test|chore|docs|ci|deps"))
+        self.assertEqual(got[0]["prefix"], ALL_PREFIX)
+        self.assertEqual(got[0]["where"], ".github/workflows/release.yml › validate_pr › Check PR Title")
+
+    def test_no_title_check_no_question(self):
+        push_only = TITLE_RUN.replace("on:\n  pull_request:\n    types: [opened, edited, reopened, synchronize]\n", "on: [push]\n")
+        for files in (PY_NEW, self.files(other=push_only)):
+            d = init_draft(files)
+            self.assertEqual(asked(d, "pr-title"), [])
+            self.assertEqual(d["pr_title"], {})
+            self.assertNotIn("pr_title", d["config"])
+
+    def test_the_prefix_names_only_the_words_the_pattern_has(self):
+        run = TITLE_RUN.replace("(feat|fix|docs|chore|test|refactor|perf|ci|build|style|revert)", "(feat|fix|chore)")
+        got = cc.pr_title_candidates(MemSource(self.files(t=run)))
+        self.assertEqual(got[0]["prefix"], {"bug": "fix", "feature": "feat"})
+
+    def test_the_decision_becomes_pr_title(self):
+        dec = {"pr_title": {"pattern": OMC_PATTERN, "prefix": ALL_PREFIX, "why": "JK: CI pr-title.yml"}}
+        got = init_draft(self.files(**{"pr-title": TITLE_RUN}), dec)
+        self.assertEqual(got["config"]["pr_title"], {"pattern": OMC_PATTERN, "prefix": ALL_PREFIX})
+        self.assertIn("pr-title", [q for q, _ in asked(got)], "the question does not move with the answer")
+
+    def test_decision_shape(self):
+        ok = {"pr_title": {"pattern": "^x", "prefix": {"bug": "fix"}, "why": "y"}}
+        self.assertEqual(cc.load_decisions(json.dumps(ok), init=True), ok)
+        for bad in ({"pattern": "(", "prefix": {}, "why": "y"}, {"pattern": "^x", "prefix": {"chore": "x"}, "why": "y"},
+                    {"pattern": "^x", "prefix": {"bug": "Fix!"}, "why": "y"}, {"pattern": "^x", "why": ""},
+                    {"pattern": "^x", "why": "y", "extra": 1}):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                cc.load_decisions(json.dumps({"pr_title": bad}), init=True)
+
+
 class InitTables(unittest.TestCase):
     """D10: the tables are data by ecosystem — no repository, no project path."""
 

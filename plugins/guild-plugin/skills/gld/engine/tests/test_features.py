@@ -603,7 +603,8 @@ class InitShows(World):
     def test_doctor_reads_the_committed_switches(self):
         self.repo.write(repoconfig.CONFIG_PATH, json.dumps(dict(BASE, features={"epics": True, "x": False})) + "\n")
         self.repo.commit("settings")
-        d = self.init("doctor", want=4)                    # settings exist: `no-settings` says so (init.md P2.9-0)
+        d = self.init("doctor")              # settings exist: `settings: present`, ok (1.5.3 C7; init.md P2.9-0)
+        self.assertEqual(d["settings"], "present")
         self.assertEqual(d["features"]["known"]["epics"]["source"], "repository")
         self.assertEqual(d["features"]["unknown"], ["x"])
 

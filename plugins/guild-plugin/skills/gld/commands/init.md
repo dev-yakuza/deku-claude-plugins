@@ -338,8 +338,8 @@ The engine (`/gld dev`) runs only commands that stand in this file. **You never 
 Hold the literal `OWNER/REPO` (P0 step 4) and the repository root (`git rev-parse --show-toplevel`). Without a GitHub repository skip P2.9 and say so in P4 (`n/a`); with GitHub unreadable (P0 step 4) P2.9 is skipped too and is **not done** — P4 says init is partial. Every command is one Bash call; `--json` output is for you, show the human a summary in the `$1` language.
 
 0. **Pre-checks**: `python3 -I <<SKILL_DIR>>/engine/engine.py init doctor --repo OWNER/REPO --checkout REPO_ROOT --json`
-   - Only `no-settings` fails (the settings exist already) → they are never overwritten: run `init propose --compare --repo OWNER/REPO --checkout REPO_ROOT --json`, show the differences (`loosened: true` first) and end P2.9. Nothing is written.
-   - Anything else fails → show it and end P2.9 (the harness part stays). Exit 4 with `exists from stage 4` → this engine has no init yet: skip P2.9 and say so.
+   - `settings: "present"` (the settings exist already — a normal state, exit 0) → they are never overwritten: run `init propose --compare --repo OWNER/REPO --checkout REPO_ROOT --json`, show the differences (`loosened: true` first) and end P2.9. Nothing is written.
+   - Any check fails (exit 4; `settings: "legacy"` = 0.98.x settings not migrated yet) → show it and end P2.9 (the harness part stays). Exit 4 with `exists from stage 4` → this engine has no init yet: skip P2.9 and say so.
 1. **Draft**: `init propose --repo OWNER/REPO --checkout REPO_ROOT --json`. Show: the commands with their `description` (where each text comes from), `warnings`, `unusable` templates, `roles_missing`, and where `report.md` is. The draft is of the commit at HEAD.
 2. **Questions**: ask **exactly** the entries of `questions` (all but `followups-dry-run`, which is never asked — see the table) — nothing more, nothing fewer, no default you pick yourself. One `AskUserQuestion` per entry (text + `choices`; a question with `choices: null` is free text the human types). `required: true` must be answered; `required: false` (`risk-rules`, `narrow-glob`, `risk-add` and the questions after a red check) may be skipped — an unjudged line **stays in**, an unnarrowed glob stays as it is, nothing is added.
    | question | asked when |
@@ -352,6 +352,7 @@ Hold the literal `OWNER/REPO` (P0 step 4) and the repository root (`git rev-pars
    | `risk-rules` | a path looks like a security / data / irreversible area — line by line |
    | `registry-host` | packages come from a host outside the default table |
    | `toolchain` | the SDK copy has several possible sources, or none |
+   | `pr-title` | a pull-request workflow checks the PR title (a step that reads `github.event.pull_request.title`, or a title-check action with a regexp) — the human picks the candidate (its pattern and the template → type word table) the engine's PR titles follow, or `none` |
    | `risk-add` | always (optional) — a risk / irreversible rule line the path names missed: ask the human once whether there is one. The item is the line, `risk:<security\|data-migration>:<glob>` or `irreversible:<external-side-effect\|hard-to-revert\|human-executed>:<glob>`, in the human's words; `--note` is its reason (required). `withdraw` takes a line back |
    | `narrow-glob` | a `test-code` / `safety-net` glob candidate, line by line — the human may narrow it: `keep`, `drop`, or narrower globs (space-separated, free text). A wider glob, or one the engine cannot prove narrower, is refused |
    | `followups-dry-run` | **never asked** (optional; no answer = `create`: the engine really creates the follow-up Issues it recommends). Only when the human asks on their own for records only (e.g. a validation repository): `init answer … --question followups-dry-run --answer dry-run --note "<who, why>"` — or, after init, the line `"followups_dry_run": true` in `.claude/guild/config.json`, committed |
@@ -376,7 +377,9 @@ P0 step 3 found `.claude/guild/config.json` and no `harness.json`. A 0.98.x Guil
 init must neither fail on it nor write over anything the 0.98.x Guild left (role files, CLAUDE.md, standards,
 knowledge, the evolve ledger, memory, the gate's rules). The engine moves it — dry run, the human confirms, then the
 real run. Hold `<owner>/<repo>` (P0 step 4 — run it now if it has not run; no GitHub repository → `local/<folder name>`,
-and the dry run's `labels` line then says they were not read).
+and the dry run's `labels` line then says they were not read). When GitHub must not be read from this session (a
+trial run by a coordinator), add `--no-labels` to both calls: no GitHub call at all, and the `labels` line says
+`not asked: --no-labels` — P2 step 7 makes the labels either way.
 
 1. **Dry run** (its own Bash call; reads the checkout and GitHub's label list once, writes nothing):
    ```bash
@@ -393,8 +396,8 @@ and the dry run's `labels` line then says they were not read).
    - exit 4 (`refused: …`) → show the line and **stop**; nothing was written. (A `harness.json` without this
      machine's record, a `config.json` that is no JSON object, a `sprint.history` that is no list — a human decides.)
    - `state: legacy` → show the human the plan, **in the `$1` language**, line by line from the answer: every
-     `changes[]` entry (`write` harness.json — language, roles, commands, capacity, how many history entries are
-     copied as they are; `change` config.json — `gates` taken out, and when it says `gates.enabled was false` say
+     `changes[]` entry (`write` harness.json — the version it keeps, language, roles, commands, capacity, how many
+     history entries are copied as they are; `change` config.json — `gates` taken out, and when it says `gates.enabled was false` say
      plainly that **the commit gate was off and will be on**; `update` the gate script; `hook`; `add` .gitignore
      lines), every `kept[]` line, the `labels` line, `not_carried[]` (what harness.json does not take and why),
      `notes[]`, and the `backup` folder. Say that `config.json` stays the 0.98.x file until P2.9 replaces it, and that
@@ -420,12 +423,16 @@ and the dry run's `labels` line then says they were not read).
    - Ask the human to **commit** the migration (harness.json, the changed config.json / .gitignore / gate script, a
      changed hook-manager config, the role profiles) — P2.9's draft is of the commit at HEAD;
    - with `inherit_from` set: ask the human to commit the changed **and deleted** files too, then only `init doctor`
-     (its `no-settings` line says the settings exist — expected) and, if the human wants, `init propose --compare`
+     (its `settings` line says they are present — expected) and, if the human wants, `init propose --compare`
      (nothing is written); **no** P2.9 — skip the next item;
-   - **P2.9 in full** — `init doctor` now passes `no-settings`; the draft tool reads the 0.98.x `commands`, `visual`
+   - **P2.9 in full** — `init doctor` now says `settings: "absent"`; the draft tool reads the 0.98.x `commands`, `visual`
      and `engine` keys from the committed `config.json`; `init write` replaces that file with the engine settings
      (one more copy of it goes into the backup folder first) and writes `procedures/`, `roles/leader.md`;
-   - P4 reports the migration's lines (what was written, kept, not carried, the backup folder) in the summary.
+   - P4 reports the migration's lines (what was written, kept, not carried, the backup folder) in the summary, and
+     says the next step is **`/gld update`**: `harness.json` keeps the version the 0.98.x settings had (or `0.0.0`),
+     never this plugin's — neither the migration nor this step writes the `CLAUDE.md` block, the role personas'
+     central region or the settings.json hooks, and `update` brings them and then bumps the version (update.md step 2
+     `Config`). A version stamped here would have made that update stop at "최신입니다".
 
 ---
 

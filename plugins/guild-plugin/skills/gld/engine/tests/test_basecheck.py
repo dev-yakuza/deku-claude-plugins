@@ -101,6 +101,42 @@ class Green(Base):
         self.assertFalse(self.check(force=True).reused)
         self.assertEqual(len(self.order()), 6)
 
+    def test_n5_no_command_name_in_a_commands_tmpdir(self):
+        """1.5.3 N5 (omc base check): each command's TMPDIR was `<work>/run/<command name>/` — `test` ran with
+        `…/run/test/`, so a fixture its suite made in $TMPDIR was under `*/test/*`, inside the repository's own guard,
+        and 3 tests went red that are green on a person's machine. Now `c-<n>`: no command name in any folder name the
+        engine adds (not as a folder, not inside one); a rerun keeps its folder; the logs keep the command's name."""
+        put = "echo \"$TMPDIR\" >> \"$npm_config_cache/tmpdirs\""
+        raw = self.config(lint=put, test=f"{put}; test -f deps.ignored", docs=put, lib=put)
+        res = self.check(raw)
+        self.assertTrue(res.ok, self.out.getvalue())
+        with open(os.path.join(self.home, "cache", "acme", "app", "npm", "tmpdirs")) as f:
+            got = f.read().split()
+        work = os.path.join(self.home, "tmp", "acme", "app", basecheck.WORK_DIR)
+        self.assertEqual(len(got), 4)
+        added = [os.path.relpath(os.path.realpath(t), os.path.realpath(work)) for t in got]
+        for rel in added:
+            parts = rel.split(os.sep)
+            self.assertEqual(parts[1:], ["run", parts[-1]], rel)                     # <pid>/run/c-<n>
+            self.assertRegex(parts[-1], r"\Ac-[0-9]+\Z")
+            for name in ("setup", "lint", "test", "docs", "lib"):
+                self.assertNotIn(name, rel)
+        self.assertEqual(len(set(added)), 4, "one folder per command")
+        rec = self.rec(res)
+        self.assertEqual([os.path.basename(c["runs"][0]["log_file"]) for c in rec["commands"]],
+                         ["setup.log", "lint.log", "test.log", "docs.log", "lib.log"], "the logs keep the command's name")
+
+    def test_n5_a_rerun_keeps_its_commands_tmp_folder(self):
+        g = os.path.join(self.repo.path, ".git")
+        ctx = gitops.GitContext(g, g, self.repo.path, self.repo.path, self.sha, None, None, base_env=self.env)
+        b = basecheck._Check(self.request(), repoconfig.RepoConfig.from_text(json.dumps(CONFIG)), ctx, "/x/r.json", None)
+        b.work = os.path.join(self.home, "w")
+        os.makedirs(b.work)
+        b.tctx = ctx
+        b.others = []
+        first, other, again = (os.path.basename(b.paths(n)["run_tmp"]) for n in ("test", "lint", "test"))
+        self.assertEqual((first, other, again), ("c-1", "c-2", "c-1"))
+
     def test_another_commit_or_other_settings_are_another_pair(self):
         self.check()
         self.repo.write("src/a.txt", "b\n")

@@ -103,6 +103,14 @@ off-switch or rule files prompts for human confirmation rather than being blocke
 turning the gate off is a legitimate action, it just should not be a side effect. The gate
 raises the cost of a mistake; it is not a boundary against a determined bypass.
 
+**A repository with a gate suite of its own.** Some repositories test this gate themselves: the suite runs it
+against throwaway repositories under `$TMPDIR`. Started from a Claude Code session, such a suite inherits the
+session's `CLAUDE_PROJECT_DIR`, and the early-warning pass deliberately lets alone a commit whose repository lies
+outside that folder (`outside_project()` — a role must not reach another repository through the hook). Every
+throwaway repository is outside, so every case that expects a block fails (omc: 188 of 294 in a session, 294 of 294
+in a terminal). The suite gives its child processes an environment without `CLAUDE_PROJECT_DIR` (or with it set to
+the throwaway repository); nothing in the engine or the gate changes for it.
+
 **Visual regression (golden / VRT).** When a repo already has golden tests or screenshot
 VRT, Guild uses them as review evidence: for a UI Issue the tester writes *visual cases*
 (screen · state · theme · size) alongside behavior cases, the developer turns them into

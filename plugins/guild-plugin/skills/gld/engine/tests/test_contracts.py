@@ -818,7 +818,8 @@ class Stage4Tables(unittest.TestCase):
     def test_init_and_mutation_enums(self):
         a = S.load_schema("init-decisions")["properties"]["answers"]["items"]["properties"]
         self.assertEqual(a["question"]["enum"], codes.InitQuestion.values())
-        self.assertEqual(len(codes.InitQuestion.values()), 11, "§2.9: exactly eleven questions (eight + three by A15, 2026-11-26)")
+        self.assertEqual(len(codes.InitQuestion.values()), 12, "§2.9: exactly twelve questions (eight + three by A15, "
+                                                                "2026-11-26, + pr-title by 1.5.3 C3)")
         rec = S.load_schema("mutation-record")["properties"]
         row = rec["rows"]["items"]["properties"]
         self.assertEqual(row["status"]["enum"], codes.MutationStatus.values())

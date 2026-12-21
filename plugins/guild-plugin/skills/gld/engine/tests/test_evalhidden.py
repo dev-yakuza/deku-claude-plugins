@@ -256,6 +256,19 @@ class Verify(unittest.TestCase):
         self.assertNotIn("user_tmp", run.paths(tctx, "plain", plain), "only when the settings name the token")
         self.assertEqual(runner.with_user_tmp(raw, {}, resolve=lambda: ut), {"user_tmp": ut})
 
+    def test_n5_no_label_in_a_runs_tmpdir(self):
+        """1.5.3 N5: the run's TMPDIR was `<work>/gld/tmp/<label>` (after-test, hidden-behavior …) — a label carries a
+        command name. Now `c-<n>`, a fresh one per run."""
+        tctx = H.work_tree(self.repo.path, self.base, os.path.join(self.tmp, "tree"), self.env)
+        self.addCleanup(self.repo.git, "worktree", "remove", "--force", tctx.work_tree)
+        os.makedirs(os.path.join(self.tmp, "work", "gld"))
+        run = H.SrtRun(self.env, os.path.join(self.tmp, "gld"), os.path.join(self.tmp, "work"), "acme/app", "/bin/true",
+                       evalset.PLUGIN_ROOT, user_tmp=lambda: None)
+        got = [run.paths(tctx, label)["run_tmp"] for label in ("after-test", "hidden-behavior", "after-test")]
+        self.assertEqual([os.path.basename(p) for p in got], ["c-1", "c-2", "c-3"])
+        for p in got:
+            self.assertEqual(os.path.dirname(p), os.path.join(os.path.realpath(self.tmp), "work", "gld", "tmp"))
+
     @unittest.skipUnless(find_srt(), "srt not found (GLD_TEST_SRT / ~/.gld/srt / PATH)")
     def test_through_the_run_boundary(self):
         """The real srt (evalhidden.SrtRun: runner.run_named) — cli.main, no injected runner."""

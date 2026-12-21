@@ -76,7 +76,7 @@ Stage 4 (stage-4 scope; the commands below are refused, exit 4, by an earlier st
     engine.py init doctor|propose|answer|check|write --repo O/N [--checkout DIR] …
     engine.py init roles --repo O/N [--checkout DIR] [--json]          (readiness T2 R4-3: which role files init writes)
     engine.py init profiles --repo O/N [--checkout DIR] [--apply] [--json]  (1.2.0 R3: the repository's role profiles)
-    engine.py init migrate --repo O/N [--checkout DIR] [--apply] [--json]   (readiness T2 P4: a 0.98.x install → the engine settings)
+    engine.py init migrate --repo O/N [--checkout DIR] [--apply] [--no-labels] [--json]   (readiness T2 P4: a 0.98.x install → the engine settings; 1.5.3 N1 --no-labels: no GitHub read)
     engine.py base-check --repo O/N [--checkout DIR] [--sha SHA] [--config FILE] [--force] [--json]
     engine.py resume … --answer rerun --step S --allow-test-change PATH … --note-file F     (E9-2, H21)
     engine.py resume … --answer plan|replan --allow-test-change PATH … --note-file F       (1.0.4: before the work step stops)
@@ -652,6 +652,8 @@ def _stage4_parsers(sub):
         x.add_argument("--json", action="store_true")
         if name == "migrate":
             x.add_argument("--apply", action="store_true", help="make the migration (default: a dry run)")
+            x.add_argument("--no-labels", action="store_true",
+                           help="do not read the repository's labels from GitHub (1.5.3 N1: no gh call at all)")
         if name == "profiles":
             x.add_argument("--apply", action="store_true", help="write the profiles (default: a dry run)")
 
@@ -1621,7 +1623,8 @@ def _stage4(args, environ, out, stage, units=None):
             return _sprint(args, environ, out, stage, units)
         if args.command == "init" and args.action in initharness.ACTIONS:
             gh = None
-            if args.action == "migrate" and not args.repo.startswith("local/"):
+            # 1.5.3 N1: --no-labels asks GitHub nothing (a session that may not read GitHub runs the dry run too)
+            if args.action == "migrate" and not args.repo.startswith("local/") and not args.no_labels:
                 try:
                     gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
                 except (github.GhError, ValueError):

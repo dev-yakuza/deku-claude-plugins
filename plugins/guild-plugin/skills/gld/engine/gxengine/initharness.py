@@ -15,9 +15,11 @@
            in the 0.98.x form (no `format`) and no `harness.json` — this edition's folder is the 0.98.x one (the first
            promotion). Dry run by default (what would change, what is kept); `--apply` first
            copies every file it changes into a backup folder of the engine home (manifest.json), then
-             - writes `harness.json` from the 0.98.x settings: language, roles (the role files that exist), commands,
-               automation, sprint — `sprint.history` copied as it is (H1: the next retro replaces-or-appends by sprint,
-               the engine never reads it, so a 0.98.x tracker such as word_app #1923 runs on unchanged);
+             - writes `harness.json` from the 0.98.x settings: version, language, roles (the role files that exist),
+               commands, automation, sprint — `sprint.history` copied as it is (H1: the next retro replaces-or-appends
+               by sprint, the engine never reads it, so a 0.98.x tracker such as word_app #1923 runs on unchanged);
+               `version` stays the 0.98.x one (1.5.3 C1, carried_version) so the next `/gld update` brings what the
+               migration does not write (the CLAUDE.md block, the personas, settings.json, the labels) and bumps it;
              - takes `gates` out of the 0.98.x config.json (F13: removed on purpose — the commit gate reads
                `gates.enabled` and has no off-switch any more); everything else stays in that file for P2.9, whose draft
                tool reads the 0.98.x commands, visual and engine keys from it; P2.9 `init write` replaces it;
@@ -297,9 +299,11 @@ SPRINT_DEFAULTS = {"capacity": None, "max_stack_depth": 3, "refactor_slot": True
 REMOVED = {"gates": "removed on purpose — the commit gate has no off-switch any more (parity F13)"}
 NOT_CARRIED = {"visual": "P2.9's draft tool makes the engine's verification rules from it",
                "engine": "P2.9's draft tool reads its irreversible globs and copy list",
-               "local_developer": "no counterpart in this Guild",
-               "version": "harness.json gets this plugin's version"}
-CARRIED = ("language", "roles", "commands", "automation", "sprint")
+               "local_developer": "no counterpart in this Guild"}
+CARRIED = ("version", "language", "roles", "commands", "automation", "sprint")
+FLOOR_VERSION = "0.0.0"
+"""1.5.3 C1: harness.json's `version` after a migration whose source has no version below this plugin's (carried_version)."""
+_TRIPLE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$")
 KEPT_IN_DIR = ("knowledge", "evolution-log.md", "evolution-log.archive.md", "memory", "overlay", "readiness-report.md",
                "gates/rules", "gates/dismissed.md", "gates/findings.json", "gates/scripts/local")
 """What the 0.98.x folder holds that the migration names as kept (anything else in it is kept too, unnamed)."""
@@ -321,6 +325,21 @@ def _read_bytes(top, rel):
 def plugin_version(plugin_root):
     with open(os.path.join(plugin_root, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
         return json.load(f)["version"]
+
+
+def carried_version(source, plugin_root):
+    """1.5.3 C1: harness.json's `version` after `init migrate` — the source's own (the 0.98.x config.json's, or the
+    development channel's harness.json's) when its major.minor.patch is below this plugin's, else FLOOR_VERSION. Never
+    this plugin's: `version` stands for the whole harness (update.md step 2 Config — a partial update keeps it), and the
+    migration writes harness.json, the gate, the hook and .gitignore but not the CLAUDE.md block, the role personas'
+    central region, the settings.json hooks or the labels. Stamped with this plugin's version, the next `/gld update`
+    said "최신입니다" and skipped them (omc-design §4 C1); below it, that update brings them and `harness version` then
+    bumps it (refused while anything is left)."""
+    want = _TRIPLE.match(str(plugin_version(plugin_root)))
+    have = _TRIPLE.match(source) if isinstance(source, str) else None
+    if have and want and tuple(map(int, have.groups())) < tuple(map(int, want.groups())):
+        return source
+    return FLOOR_VERSION
 
 
 def harness_from(cfg, role_names, version):
@@ -410,8 +429,14 @@ def _unnamed_inside(top, cfg_dir, limit=200):
     return out
 
 
-def _labels(gh):
-    """(names of this channel's labels that exist, problem) — read once; None names when GitHub did not answer."""
+NO_LABELS = "not asked: --no-labels"
+
+
+def _labels(gh, asked=True):
+    """(names of this channel's labels that exist, problem) — read once; None names when GitHub did not answer, or
+    was not asked (1.5.3 N1: `init migrate --no-labels`)."""
+    if not asked:
+        return None, NO_LABELS
     if gh is None:
         return None, "no GitHub repository"
     try:
@@ -631,10 +656,10 @@ def plan_inherit(top, plugin_root, change, rep, have_harness):
         except ValueError:
             hj = None
         if isinstance(hj, dict):
-            hj["version"] = plugin_version(plugin_root)
+            hj["version"] = carried_version(hj.get("version"), plugin_root)
             change(defaults.HARNESS_SETTINGS, (json.dumps(hj, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-                   0o644, top, "write", f"from {OLD_HARNESS} (this plugin's version" + (f", {k} old name(s) renamed)"
-                                                                                       if k else ")"))
+                   0o644, top, "write", f"from {OLD_HARNESS} (version {hj['version']} — the next /gld update brings "
+                   "the rest and bumps it" + (f", {k} old name(s) renamed)" if k else ")"))
             inh["harness"] = OLD_HARNESS
     inh["deleted"] = list(files)
     for rel in files:
@@ -647,7 +672,7 @@ def plan_inherit(top, plugin_root, change, rep, have_harness):
     return files
 
 
-def plan_migration(top, repo, plugin_root, home, environ, gh=None, now=None):
+def plan_migration(top, repo, plugin_root, home, environ, gh=None, now=None, labels=True):
     """What `init migrate` does — decided before anything is written (the dry run shows exactly this)."""
     state, cfg, raw = state_of(top, home, repo)
     rep = {"state": state, "repo": repo, "top": top, "dir": SELF_DIR, "settings": defaults.ENGINE_SETTINGS,
@@ -686,13 +711,14 @@ def plan_migration(top, repo, plugin_root, home, environ, gh=None, now=None):
     if state == "legacy":
         rl = roles(top, plugin_root)
         have = rl["roles"] if not rl["write"] else [r for r in rl["roles"] if r not in rl["write"]]
-        harness, dropped_sprint = harness_from(cfg, have, plugin_version(plugin_root))
+        harness, dropped_sprint = harness_from(cfg, have, carried_version(cfg.get("version"), plugin_root))
         hist = harness["sprint"]["history"]
         newest = max((h.get("sprint") for h in hist if isinstance(h, dict) and isinstance(h.get("sprint"), int)),
                      default=None)
         cmds = " · ".join(k for k, v in harness["commands"].items() if v) or "none"
         change(defaults.HARNESS_SETTINGS, (json.dumps(harness, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-               0o644, top, "write", f"language {harness['language']}, {len(harness['roles'])} role(s), commands {cmds}, "
+               0o644, top, "write", f"version {harness['version']} (the next /gld update brings the rest and bumps it), "
+               f"language {harness['language']}, {len(harness['roles'])} role(s), commands {cmds}, "
                f"sprint capacity {harness['sprint']['capacity']}, history {len(hist)} "
                f"entr{'y' if len(hist) == 1 else 'ies'} copied as they are"
                + (f" (the newest #{newest})" if newest is not None else ""))
@@ -747,10 +773,15 @@ def plan_migration(top, repo, plugin_root, home, environ, gh=None, now=None):
         text = ign + ("" if not ign or ign.endswith("\n") else "\n") + "\n".join(add) + "\n"
         change(GITIGNORE_REL, text.encode("utf-8"), None if ign else 0o644, top, "add", ", ".join(add))
     rep["kept"] = [{"path": p, "line": t} for p, t in _kept(top, SELF_DIR)]
-    names, problem = _labels(gh)
+    names, problem = _labels(gh, labels)
     want = [defaults.LABEL_PREFIX + n for n in LABELS]
     rep["labels"] = {"exist": names, "missing": None if names is None else [n for n in want if n not in names],
                      "problem": problem}
+    files, docs = initconfig.settings_readers(top, environ)          # 1.5.3 C4: read only
+    rep["settings_readers"] = {"files": files, "documents": docs}
+    readers = initconfig.settings_readers_note(files, docs)
+    if readers:
+        rep["notes"].append(readers)
     if inherit:
         rep["notes"].append(f"{defaults.ENGINE_SETTINGS} holds the inherited engine settings — P2.9 is not needed "
                             "(`init doctor` says they exist; `init propose --compare` shows how a fresh draft differs)")
@@ -844,10 +875,11 @@ def apply_migration(rep, plan, home):
     return rep
 
 
-def migrate(top, repo, plugin_root, home, environ, gh=None, apply=False, now=None):
-    """`engine.py init migrate`: the report (a dry run unless `apply`). Refused (nothing written) when it cannot."""
+def migrate(top, repo, plugin_root, home, environ, gh=None, apply=False, now=None, labels=True):
+    """`engine.py init migrate`: the report (a dry run unless `apply`). Refused (nothing written) when it cannot.
+    `labels` False (1.5.3 N1, `--no-labels`): GitHub is not asked for the labels — the labels line says so."""
     pathsmod.split_repo(repo)
-    rep, plan = plan_migration(top, repo, plugin_root, home, environ, gh=gh, now=now)
+    rep, plan = plan_migration(top, repo, plugin_root, home, environ, gh=gh, now=now, labels=labels)
     if apply and plan is not None:
         apply_migration(rep, plan, home)
     return rep
@@ -882,6 +914,7 @@ def format_migrate(rep):
                  f"back and delete {rep['harness']}")
     nxt = (f"next: commit the changed and deleted files (`git add -A {rep['dir']} {old}`), then `init doctor`"
            if old else "next: commit the changed files, then P2.9 (init doctor → propose → answer → check → write)")
+    nxt += f" — then /{channel.SELF} update (harness.json keeps the version it came with until then)"
     lines.append(nxt if rep["done"] else "nothing was changed (dry run) — `init migrate --apply` makes the migration")
     return "\n".join(lines) + "\n"
 
@@ -923,7 +956,8 @@ def run(action, args, environ, out, *, plugin_root, gh=None):
                 apply_profiles(top, rep)
         else:
             home = pathsmod.engine_home(environ)
-            rep, text = migrate(top, args.repo, plugin_root, home, environ, gh=gh, apply=args.apply), format_migrate
+            rep, text = migrate(top, args.repo, plugin_root, home, environ, gh=gh, apply=args.apply,
+                                labels=not getattr(args, "no_labels", False)), format_migrate
     except (Refused, channel.ChannelError, store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath, OSError,
             ValueError) as e:
         out.write(f"refused: {e}\n")

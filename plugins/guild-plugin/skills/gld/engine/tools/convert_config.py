@@ -1532,16 +1532,116 @@ def choice_id(text):
     return "c-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
 
 
+PR_TITLE_EXPR = "github.event.pull_request.title"
+PR_TITLE_TYPES = frozenset(("feat", "fix", "docs", "chore", "test", "refactor", "perf", "ci", "build", "style", "revert",
+                            "deps", "dependencies", "bump"))
+PR_TITLE_PREFIX = (("bug", "fix"), ("feature", "feat"), ("refactor", "refactor"), ("refactor-net", "refactor"),
+                   ("safety-net", "test"))
+"""Template → the type word its PR titles get, when the CI pattern names that word (repoconfig.pr_title `prefix`)."""
+PR_TITLE_INPUTS = ("regexp", "regex", "pattern", "title-regex", "title_regex", "title-pattern")
+_TITLE_ALTERNATION = re.compile(r"\((?:\?:)?((?:[a-z]+\|)+[a-z]+)\)")
+_QUOTED = re.compile(r"'([^'\n]+)'|\"([^\"\n]+)\"")
+_AFTER_MATCH = re.compile(r"=~\s+([^\s'\"\]]+)")
+
+
+def _title_types(pattern):
+    """The conventional type words of the first alternation in `pattern` that names two or more of them, or None."""
+    for m in _TITLE_ALTERNATION.finditer(pattern):
+        words = m.group(1).split("|")
+        if len(PR_TITLE_TYPES.intersection(words)) >= 2:
+            return words
+    return None
+
+
+def _title_patterns(texts):
+    """The regular expressions of a title check: quoted literals and `=~ <word>` operands that Python compiles and
+    that name two or more conventional type words (a `#NNN` warning or a message is not one)."""
+    out = []
+    for text in texts:
+        found = [a or b for a, b in _QUOTED.findall(text)] + _AFTER_MATCH.findall(text)
+        for p in found:
+            p = p.strip()
+            if not p or p in out or _title_types(p) is None:
+                continue
+            try:
+                re.compile(p)
+            except re.error:
+                continue
+            out.append(p)
+    return out
+
+
+def pr_title_candidates(src):
+    """1.5.3 C3: the PR title rules CI checks → [{"pattern", "prefix", "where"}] (file order, no repeats). A pull-request
+    workflow's step is a title check when it reads `github.event.pull_request.title` (run / env / with) — the pattern is
+    a literal of its script — or when it uses an action with `title` in its name and a regexp input. `prefix` maps the
+    templates to the type words the pattern names (PR_TITLE_PREFIX). word_app 1.1.2 (7 engine PRs failed CI's title
+    check before `pr_title` was written by hand) and omc (12-19: the hand-written `pr_title` came from pr-title.yml)."""
+    actions = {}
+    for path in src.files():
+        if re.match(r"^\.github/actions/[^/]+/action\.ya?ml$", path):
+            try:
+                actions[path.split("/")[2]] = parse_yaml(src.read(path) or "")
+            except YamlError:
+                pass
+    out, seen = [], set()
+    for path in src.files():
+        if not re.match(r"^\.github/workflows/[^/]+\.ya?ml$", path):
+            continue
+        try:
+            doc = parse_yaml(src.read(path) or "")
+        except YamlError:
+            continue
+        if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), dict):
+            continue
+        if not _triggers(doc) & {"pull_request", "pull_request_target"}:
+            continue
+        for jid, job in doc["jobs"].items():
+            if not isinstance(job, dict):
+                continue
+            for step, _ in _expand_steps(job.get("steps"), actions, CiScan(), jid):
+                uses = str(step.get("uses") or "")
+                run = step.get("run") if isinstance(step.get("run"), str) else ""
+                env = step.get("env") if isinstance(step.get("env"), dict) else {}
+                with_ = step.get("with") if isinstance(step.get("with"), dict) else {}
+                pats = []
+                if "title" in uses.split("@")[0].lower():
+                    pats = [str(with_[k]) for k in PR_TITLE_INPUTS if isinstance(with_.get(k), str)]
+                    pats = [p for p in pats if _title_types(p) is not None]
+                if not pats and PR_TITLE_EXPR in " ".join([run] + [str(v) for v in list(env.values()) + list(with_.values())]):
+                    pats = _title_patterns([run])
+                for p in pats:
+                    try:
+                        re.compile(p)
+                    except re.error:
+                        continue
+                    if p in seen:
+                        continue
+                    seen.add(p)
+                    words = _title_types(p)
+                    out.append({"pattern": p, "prefix": {t: w for t, w in PR_TITLE_PREFIX if w in words},
+                                "where": f"{path} › {jid} › {step.get('name') or uses or 'run'}"})
+    return out
+
+
+def pr_title_choice(rule):
+    """The choice line of one candidate rule (the question shows it; the answer names its id)."""
+    prefix = ", ".join(f"{t}→{w}" for t, w in rule["prefix"].items()) or "none"
+    return f"pattern {rule['pattern']} — prefix {prefix} (from {rule['where']})"
+
+
 class Init:
     """What the init draft adds to `build` (stage 4, VB2).
 
     exists(path)   is this toolchain source a folder of this machine (`{home}` resolved by the caller)
     Filled by build: `sources` {command: "source: file:line (origin)"}, `choices` {command: {choice id:
-    (cmd, described)}}, `toolchain` (question or None), `hosts` {host outside the draft: [file]}."""
+    (cmd, described)}}, `toolchain` (question or None), `hosts` {host outside the draft: [file]}, `pr_title` (1.5.3
+    C3: the CI's PR title rules, pr_title_candidates)."""
 
     def __init__(self, exists=None):
         self.exists = exists or (lambda path: True)
         self.sources, self.choices, self.toolchain, self.hosts = {}, {}, None, {}
+        self.pr_title = []          # 1.5.3 C3: pr_title_candidates
 
     def describe(self, src, source, path, cmd, origin, line=None):
         line = line or (line_of(src.read(path), cmd) if path else None)
@@ -1612,6 +1712,13 @@ def questions_of(cfg, report, init):
                     "choices": {"approve": "the sandbox may reach this host", "reject": "it stays closed"}})
     if init.toolchain:
         out.append(init.toolchain)
+    if init.pr_title:              # 1.5.3 C3: CI checks the PR titles — the engine's PRs must pass it too
+        out.append({"question": Q.PR_TITLE.value, "item": None, "required": True,
+                    "text": "CI checks the pull request title (" + "; ".join(r["where"] for r in init.pr_title) + ") — the "
+                            "rule the engine's PR titles follow (pr_title: a title the pattern does not match gets the "
+                            "template's type word in front)",
+                    "choices": {**{choice_id(r["pattern"]): pr_title_choice(r) for r in init.pr_title},
+                                "none": "no rule — the PR title stays the Issue title (pr_title absent)"}})
     # Q11 (user decision 2026-11-28): every recommended follow-up is filed — optional, never asked, no answer = create
     out.append({"question": Q.FOLLOWUPS_DRY_RUN.value, "item": None, "required": False,
                 "text": "follow-up Issues of create-followups are really created on GitHub (also what happens without an "
@@ -1968,6 +2075,11 @@ def build(src, host_os=None, now=None, template_text=None, repo_name=None, moved
             report["decisions"].append(b)
     report["origin"] = origin
     report["role_outputs"] = role_output_candidates(files, src)
+    if init is not None:            # 1.5.3 C3: the CI's PR title check → the pr-title question; the answer → pr_title
+        init.pr_title = pr_title_candidates(src)
+    if dec.get("pr_title"):
+        out["pr_title"] = json.loads(json.dumps({k: v for k, v in dec["pr_title"].items() if k != "why"}))
+        report["decisions"].append(f"pr_title {dec['pr_title']['pattern']} (human decision): {dec['pr_title']['why']}")
     if stage >= 3:
         s3 = dec.get("stage3") or {}
         if s3.get("followups_dry_run"):
@@ -2296,7 +2408,7 @@ def candidate_config(cfg, keys):
 
 
 DECISION_KEYS = {"repo", "note", "sandbox_exceptions", "not_checked_locally", "commands", "quarantine", "stage3"}
-INIT_DECISION_KEYS = {"add_commands", "registry_hosts", "toolchain"}      # stage 4 (--init) only
+INIT_DECISION_KEYS = {"add_commands", "registry_hosts", "toolchain", "pr_title"}      # stage 4 (--init) only
 STAGE3_DECISION_KEYS = {"note", "followups_dry_run", "safety_net_globs", "review"}
 REVIEW_FIELDS = ("exclude", "include", "kept")
 
@@ -2342,6 +2454,18 @@ def _check_init_decisions(d, label):
     for k, v in (d.get("registry_hosts") or {}).items():
         if not re.fullmatch(r"(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+", k) or not isinstance(v, str) or not v.strip():
             raise SystemExit(f"error: {label}: registry_hosts wants {{host: why}}, got {k!r}")
+    rule = d.get("pr_title")
+    if rule is not None:            # 1.5.3 C3: {pattern, prefix, why} — a rule of the CI's title check a human chose
+        if set(rule) - {"pattern", "prefix", "why"} or not str(rule.get("why") or "").strip() \
+                or not isinstance(rule.get("pattern"), str) or not rule["pattern"] \
+                or not isinstance(rule.get("prefix", {}), dict) \
+                or set(rule.get("prefix", {})) - set(codes.STAGE3_TEMPLATES) \
+                or not all(isinstance(w, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,19}", w) for w in rule.get("prefix", {}).values()):
+            raise SystemExit(f"error: {label}: pr_title wants {{pattern, prefix: {{template: word}}, why}}")
+        try:
+            re.compile(rule["pattern"])
+        except re.error as e:
+            raise SystemExit(f"error: {label}: pr_title.pattern is not a regular expression: {e}")
     ids = {t["id"] for t in TABLES["toolchains"]}
     for k, v in (d.get("toolchain") or {}).items():
         if k not in ids or not isinstance(v, dict) or set(v) != {"from", "why"} or not str(v["why"] or "").strip() \
@@ -2359,8 +2483,9 @@ def load_decisions(text, label="decisions", init=False):
       stage3               decisions of the stage-3 proposal only (`--stage 3`, V19): {note (who / when /
                            why), followups_dry_run (A4), safety_net_globs (extra safety-net names, D3),
                            review (the human review of the stage-3 candidates — Review, _check_review)}
-      add_commands · registry_hosts · toolchain   the init draft only (`init`, stage 4): a test command a human
-                           wrote, hosts a human approved {host: why}, the SDK copy's source {id: {from, why}}
+      add_commands · registry_hosts · toolchain · pr_title   the init draft only (`init`, stage 4): a test command a
+                           human wrote, hosts a human approved {host: why}, the SDK copy's source {id: {from, why}},
+                           the PR title rule of the CI's title check a human chose {pattern, prefix, why} (1.5.3 C3)
     Unknown keys, a missing note/why/added, or a machine-specific temp path are refused."""
     try:
         d = json.loads(text)
@@ -2529,6 +2654,7 @@ def propose(src, decisions=None, host_os=None, now=None, exists=None):
             "questions": questions_of(plain, plain_rep, asked), "warnings": rep["warnings"], "decisions": rep["decisions"],
             "roles_missing": roles_missing(src.files(), templates),
             "choices": {n: {i: cmd for i, (cmd, _) in c.items()} for n, c in sorted(asked.conflicts().items())},
+            "pr_title": {choice_id(r["pattern"]): {"pattern": r["pattern"], "prefix": r["prefix"]} for r in asked.pr_title},
             "commands": sorted(n for n, e in plain["commands"].items() if "cmd" in e),
             "report": init_report(render_report_stage3("init", cfg, rep, src.label, templates))}
 

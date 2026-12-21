@@ -160,7 +160,7 @@ def run_request(paths, ctx, request, repo, issue, environ, engine_version):
     folder = he.request_dir(paths, request["request"])
     _fresh_dir(folder, paths.issue_dir)
     tmp_root = os.path.join(paths.engine_home, "tmp")
-    tag = f"{TMP_PREFIX}{request['request']}-{secrets.token_hex(3)}"
+    tag = f"{TMP_PREFIX}{secrets.token_hex(6)}"     # 1.5.3 N5: not the request id (he-<N>-<step>-<k>: `test`, `lint` …)
     tmp = os.path.join(tmp_root, tag)
     fsafe.make_dirs(tmp, root=paths.engine_home)
     env = run_env(environ)

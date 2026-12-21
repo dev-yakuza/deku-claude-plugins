@@ -73,7 +73,7 @@ _FRAME = re.compile(r'^\s*File "([^"]+)", line [0-9]+, in (\S+)')
 # --- secrets ---------------------------------------------------------------------------------------------
 
 GATE_SECRET_PATTERNS = (
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE|SECRET) KEY(?: BLOCK)?-----",
     r"AKIA[0-9A-Z]{16}",
     r"ASIA[0-9A-Z]{16}",
     r"AIza[0-9A-Za-z_\-]{35}",

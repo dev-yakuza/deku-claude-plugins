@@ -43,7 +43,8 @@
               "toolchain",
               "risk-add",
               "narrow-glob",
-              "followups-dry-run"
+              "followups-dry-run",
+              "pr-title"
             ]
           },
           "item": {

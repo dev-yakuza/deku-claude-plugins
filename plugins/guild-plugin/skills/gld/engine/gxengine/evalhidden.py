@@ -403,6 +403,7 @@ class SrtRun:
         self.ep = pathsmod.EnginePaths(os.path.join(self.work, "gld"), repo, issue)
         self.heavy = pathsmod.heavy_run_lock(home)
         self.n = 0
+        self.tmp_n = 0
 
     def paths(self, tctx, label, raw=None):
         """The run render's paths. 1.5.0 M2-D2: with `user_tmp` when the settings (`raw`) name {user_tmp} in
@@ -410,7 +411,8 @@ class SrtRun:
         refuses every command of such a repository."""
         home = os.path.realpath(self.environ.get("HOME") or os.path.expanduser("~"))
         ccd = self.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
-        run_tmp = os.path.join(self.ep.engine_home, "tmp", label)
+        self.tmp_n += 1                  # 1.5.3 N5: c-<n>, not `label` (after-test, hidden-…: a repository's names)
+        run_tmp = os.path.join(self.ep.engine_home, "tmp", pathsmod.run_tmp_name(self.tmp_n))
         for d in (self.ep.records, self.ep.cache, run_tmp):
             fsafe.make_dirs(d, root=self.ep.engine_home)
         return runnermod.with_user_tmp(raw, {

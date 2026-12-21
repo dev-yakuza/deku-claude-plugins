@@ -198,6 +198,17 @@ expect_commit "Anthropic 키 인라인 차단" block \
 fresh_repo
 expect_commit "id_rsa 차단" block \
   "printf 'x\n' > id_rsa && git add id_rsa && git commit -m x"
+# 1.5.3 C2: 인라인 개인키 머리말 — PEM 과 PGP armor(`… PRIVATE KEY BLOCK-----`, 옛 `… SECRET KEY BLOCK-----`).
+# PGP 는 0.102(d1af8d8c · 9e97ba79)에 있었고 0.98.7 기반의 1.0.0 승격에서 빠졌다. 머리말은 실행 때 printf 로
+# 조립한다(이 파일 자체에 키 머리말이 없게). 파일 이름은 경로 규칙에 걸리지 않는 .txt — 내용 검사만 본다.
+for KIND in "RSA PRIVATE KEY" "OPENSSH PRIVATE KEY" "PGP PRIVATE KEY BLOCK" "PGP SECRET KEY BLOCK"; do
+  fresh_repo
+  expect_commit "인라인 개인키 머리말 차단 ($KIND)" block \
+    "printf -- '-----BEGIN %s-----\nlQOYBF1x\n' '$KIND' > notes.txt && git add notes.txt && git commit -m x"
+done
+fresh_repo
+expect_commit "PGP 공개키 블록은 시크릿이 아님 (통과)" allow \
+  "printf -- '-----BEGIN %s-----\nmQINBF1x\n' 'PGP PUBLIC KEY BLOCK' > notes.txt && git add notes.txt && git commit -m x"
 
 note ""
 note "== C2. .npmrc — 자격 증명 없는 내용만 허용 (1.1.14, jli #240 사람 결정 12-04) =="

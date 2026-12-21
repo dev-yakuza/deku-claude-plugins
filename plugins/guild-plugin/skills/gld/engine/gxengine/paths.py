@@ -17,7 +17,8 @@ Layout (P2-0 contract — see interfaces.md "해석한 곳" for the M6 choice):
                                              as an attempt folder, D13)
         mutations/<head sha>/                stage 4 (VB9): record.json + the run logs
       cache/<owner>/<repo>/                 the repo's Guild cache ({cache}, §7.6, S8) — role-writable
-      tmp/<owner>/<repo>/<issue>/<step>-<attempt>/   per-run temp dir — role-writable
+      tmp/<owner>/<repo>/<issue>/s-<step hash>-<attempt>/   per-run temp dir — role-writable (1.5.3 N5: no
+                                             step name in it — run_tmp)
       records/<owner>/<repo>/               stage 4 (Issue folders are numbers, so no clash):
         sprints/<tracker>/                   sprint.json log.jsonl supervisor.log supervisor.rc lock
         sprint.lock                          one supervisor per repository (H4) — a sprint's or the flow's
@@ -40,6 +41,7 @@ Every name that becomes a path component (owner, repo, step, attempt file) is ch
 here, so no value can climb out of its folder (`..`, `/`, leading `.`-only names).
 """
 
+import hashlib
 import os
 import re
 
@@ -50,6 +52,13 @@ DEFAULT_ENGINE_HOME = "~/.gld"
 LEADER_DIR = "leader"
 """Stage 2 (D13): records/<owner>/<repo>/<issue>/leader/<k>/ — one folder per needs_leader
 session (brief result facts stream stderr settings in/), k 1-based and never reused."""
+
+RUN_TMP_PREFIX = "c-"
+"""1.5.3 N5: the folder name of an engine-made run temp folder (a command's TMPDIR) is `c-<n>`, never the command's
+or label's name. omc's base check ran `test` with TMPDIR `<work>/run/test/`, so a fixture its test suite made in
+$TMPDIR sat under `*/test/*` — inside its own guard's scope — and three tests went red that are green on a person's
+machine. A command name (test, lint, docs, …) is a name a repository gives its folders; a number is not, and no
+`*test*`-style pattern takes `c-3` either. The records and logs keep the command's name (`<name>.log`)."""
 
 _REPO_PART = re.compile(r"\A[A-Za-z0-9_.-]{1,100}\Z")
 _STEP = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
@@ -106,6 +115,16 @@ def split_repo(repo):
         raise ValueError(f"repo must be owner/name: {repo!r}")
     owner, name = repo.split("/")
     return _repo_part(owner, "repo owner"), _repo_part(name, "repo name")
+
+
+def run_tmp_name(n):
+    """1.5.3 N5: `c-<n>` (n ≥ 1) — an engine-made run temp folder's name (RUN_TMP_PREFIX)."""
+    return f"{RUN_TMP_PREFIX}{_attempt(n)}"
+
+
+def step_tmp_key(step):
+    """1.5.3 N5: the 8 hex characters standing for a step id in its run temp folder's name (EnginePaths.run_tmp)."""
+    return hashlib.sha256(_step(step).encode("ascii")).hexdigest()[:8]
 
 
 def is_forbidden_home(path):
@@ -170,8 +189,11 @@ class EnginePaths:
         return os.path.join(self.attempt_dir(step, attempt), "in")
 
     def run_tmp(self, step, attempt):
-        """tmp/<owner>/<repo>/<issue>/<step>-<attempt>/ — the per-run temp dir roles may write."""
-        return os.path.join(self.tmp_root, f"{_step(step)}-{_attempt(attempt)}")
+        """tmp/<owner>/<repo>/<issue>/s-<step hash>-<attempt>/ — the per-run temp dir roles may write. 1.5.3 N5: the
+        step id is not in it (it was `<step>-<attempt>`: `test-1`, `lint-1`, `build-1` — a repository's own names);
+        the first 8 hex characters of its sha256 keep one folder per (step, attempt), and hex has no `test`, `lib`,
+        `src`, `docs` or `spec` in it. The records keep the step id (runs/<step>/<attempt>/)."""
+        return os.path.join(self.tmp_root, f"s-{step_tmp_key(step)}-{_attempt(attempt)}")
 
     def attempt_file(self, step, attempt, name):
         """A named file of the attempt folder (brief.json, result.json, facts.json, stream.jsonl, …)."""

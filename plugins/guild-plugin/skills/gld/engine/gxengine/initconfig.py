@@ -127,6 +127,40 @@ def convert(checkout, sha, decisions, environ):
         raise Refused(f"the draft tool gave no JSON: {e}") from e
 
 
+SETTINGS_READERS_SHOWN = 12
+DOC_EXTENSIONS = (".md", ".mdx", ".markdown", ".rst", ".adoc")
+
+
+def settings_readers(checkout, environ):
+    """1.5.3 C4: the tracked files outside `.claude/` that name `.claude/guild/config.json` → (other files, documents),
+    each sorted. omc (12-19): test/tool/test_entrypoint_single_literal_test.dart read `commands.test` as a string; the
+    engine settings hold {cmd, description}, so the switch turned it red on the person's path only (pre-push, CI) and
+    no report said so. Read only (`git grep` of the tracked files); a git failure → ([], [])."""
+    try:
+        out = gitops.read_only(checkout, ["grep", "-l", "-z", "-F", "--no-color", "-I", "-e", defaults.ENGINE_SETTINGS],
+                               base_env=environ)
+    except gitops.GitError:
+        return [], []                     # rc 1 = no file names it (or no repository: nothing to say)
+    found = sorted(p for p in out.decode("utf-8", "replace").split("\0") if p and not p.startswith(".claude/"))
+    docs = [p for p in found if p.lower().endswith(DOC_EXTENSIONS)]
+    return [p for p in found if p not in docs], docs
+
+
+def settings_readers_note(files, docs):
+    """The report line of settings_readers' (files, docs), or None when no tracked file names the settings."""
+    if not files and not docs:
+        return None
+    shown = files[:SETTINGS_READERS_SHOWN]
+    more = len(files) - len(shown)
+    text = (f"tracked files outside .claude/ name {defaults.ENGINE_SETTINGS} — a test or script among them that reads "
+            "it sees the engine settings (another form: e.g. a command is {cmd, description}); run them on the person's "
+            "path (pre-push, CI) before merging: "
+            + (", ".join(shown) + (f" and {more} more" if more else "") if files else "none but documents"))
+    if docs:
+        text += f"; {len(docs)} document(s) name it too (e.g. {', '.join(docs[:3])})"
+    return text
+
+
 # --- the pure parts -------------------------------------------------------------------------------
 
 def _digest(obj):
@@ -298,6 +332,12 @@ def to_decisions(answers, draft, today):
             else:
                 review["exclude"].append({"kind": rule, "glob": candidate, "why": f"narrowed by a human: {note}"})
                 review["include"] += [{"kind": rule, "glob": g, "why": f"narrowed from {candidate}: {note}"} for g in got]
+        elif kind == Q.PR_TITLE.value:                # 1.5.3 C3: a candidate of the CI's title check, or none
+            if answer != NONE:
+                rule = (draft.get("pr_title") or {}).get(answer)
+                if rule is None:
+                    raise Refused("the recorded answer to pr-title names no candidate of this draft — answer it again")
+                d["pr_title"] = dict(rule, why=note)
         elif kind == Q.FOLLOWUPS_DRY_RUN.value:
             if answer not in (DRY_RUN, CREATE):
                 raise Refused(f"the recorded answer to followups-dry-run is {answer!r} — answer it again")
@@ -549,10 +589,16 @@ class _Run:
                   f"origin is {self.ep.repo} on GitHub (it is {url or 'missing'})")
         check("srt", bool(self.srt) and os.access(self.srt or "", os.X_OK), "srt is installed (GLD_SRT_BIN, <engine home>/srt or PATH)")
         check("python3", sys.version_info >= (3, 9), f"python3 is 3.9 or newer ({sys.version.split()[0]})")
+        settings = None
         if git_ok:
+            # 1.5.3 C7 (omc, word_app O1, poc): committed engine settings are the normal state of a repository that
+            # has them — `ok`, exit 0, and `settings: present` tells the skill (init.md P2.9-0) to compare instead of
+            # drafting. Before: `NO  no-settings: … already exists`, exit 4 — every doctor of a set-up repository
+            # failed. Only 0.98.x settings that were never migrated stay NO (init refuses them).
             legacy = self.legacy_problem()
             none_yet = self.settings_text() is None and legacy is None
             disk, rec = self.disk_settings(), self.migrated()
+            settings = "legacy" if legacy else ("absent" if none_yet else "present")
             if none_yet and rec is not None and disk is not None and legacy_settings(disk):
                 # FC M2: after `init migrate` the 0.98.x file is still there — "does not exist yet" read wrong
                 text = (f"{defaults.ENGINE_SETTINGS} still holds the 0.98.x settings (migrated {rec.get('at')}) — no "
@@ -560,18 +606,17 @@ class _Run:
             elif legacy:
                 text = legacy
             elif none_yet:
-                text = f"{defaults.ENGINE_SETTINGS} does not exist yet (when it does: only `init propose --compare`)"
+                text = f"{defaults.ENGINE_SETTINGS} does not exist yet — init drafts it (P2.9)"
             else:
-                # C5 (switch O1): the file is there — the old text said "does not exist yet" on this NO line
-                text = (f"{defaults.ENGINE_SETTINGS} already exists — init stops here (compare it: "
-                        "init propose --compare)")
-            check("no-settings", none_yet, text)
+                text = (f"{defaults.ENGINE_SETTINGS} is present — init never writes over it; compare it with "
+                        "`init propose --compare`")
+            check("settings", settings != "legacy", text)
         ok = all(r["ok"] for r in rows)
         feats = self.feature_state() if git_ok else None
         text = "\n".join(f"{'ok ' if r['ok'] else 'NO '} {r['check']}: {r['text']}" for r in rows)
         if feats is not None:
             text += f"\n    features: {featuresmod.describe(feats)}"
-        self.emit({"ok": ok, "checks": rows, "features": feats}, text)
+        self.emit({"ok": ok, "checks": rows, "settings": settings, "features": feats}, text)
         return EXIT_OK if ok else EXIT_REFUSED
 
     def feature_state(self):
@@ -614,11 +659,20 @@ class _Run:
         lines.append(f"features: {featuresmod.describe(feats)} — a repository turns one on or "
                      f"off in {defaults.ENGINE_SETTINGS} `features` after the draft is written (a switch it does not "
                      "name takes its default)")
+        readers, note = self.readers()
+        lines += [f"note: {note}"] if note else []
         lines.append(f"open questions: {len(todo)} — report: {self.path(REPORT)}")
         self.emit({"sha": d["sha"], "config": d["config"], "templates": sorted(d["templates"]), "unusable": d["unusable"],
                    "warnings": d["warnings"], "roles_missing": d["roles_missing"], "report": self.path(REPORT),
+                   "settings_readers": readers,
                    "questions": [dict(q, answered=settled(q, answers)) for q in qs], "open": len(todo),
                    "features": feats}, "\n".join(lines))
+
+    def readers(self):
+        """1.5.3 C4: ({files, documents} of settings_readers, its note or None) — what of the repository reads the
+        settings file init writes (read only)."""
+        files, docs = settings_readers(self.checkout, self.environ)
+        return {"files": files, "documents": docs}, settings_readers_note(files, docs)
 
     @staticmethod
     def roles_line(d):
@@ -818,7 +872,10 @@ class _Run:
         lines = ["wrote (a human reads, changes nothing by hand without a new check, and commits):"] + [f"  {p}" for p in files]
         if d["roles_missing"]:
             lines.append(self.roles_line(d))
-        self.emit({"written": list(files), "roles_missing": d["roles_missing"], "unusable": d["unusable"]}, "\n".join(lines))
+        readers, note = self.readers()
+        lines += [f"note: {note}"] if note else []
+        self.emit({"written": list(files), "roles_missing": d["roles_missing"], "unusable": d["unusable"],
+                   "settings_readers": readers}, "\n".join(lines))
         return EXIT_OK
 
 
@@ -826,7 +883,7 @@ def run(action, args, environ, out, *, plugin_root, srt, user_tmp, units=None):
     """`engine.py init <action>` (cli.py parses; `args` = the argparse namespace: repo, checkout, json, compare / question,
     item, answer, answer_file, note). Exit 0 ok, 4 refused. `units` = Units (tests).
 
-    doctor   pre-checks: git repository, GitHub origin, srt, python3, no committed engine settings
+    doctor   pre-checks: git repository, GitHub origin, srt, python3; whether engine settings are committed
     propose  the draft from the 0.98.x settings → CI → lefthook → manifests; `--compare`: only the differences to
              the committed settings, nothing written (TI5)
     answer   record one answer (schemas/init-decisions); question = codes.InitQuestion value (§2.9 table)

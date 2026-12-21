@@ -7,6 +7,8 @@ import unittest
 
 from gxengine import paths as P
 
+ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 
 class Layout(unittest.TestCase):
     def setUp(self):
@@ -33,7 +35,25 @@ class Layout(unittest.TestCase):
         self.assertEqual(ep.attempt_dir("test", 2), ep.runs + "/test/2")
         self.assertEqual(ep.in_dir("test", 2), ep.runs + "/test/2/in")
         self.assertEqual(ep.attempt_file("test", 2, "facts.json"), ep.runs + "/test/2/facts.json")
-        self.assertEqual(ep.run_tmp("test", 2), "/home/u/.gld/tmp/acme/app/42/test-2")
+        self.assertEqual(ep.run_tmp("test", 2), f"/home/u/.gld/tmp/acme/app/42/s-{P.step_tmp_key('test')}-2")
+
+    def test_n5_no_step_name_in_a_run_tmp(self):
+        """1.5.3 N5: a run's TMPDIR folder was `<step>-<attempt>` (`test-1`, `lint-1`, `build-1` — names a repository
+        gives its folders; omc's guard took `*/test/*` under a base check's `run/test/`). Now `s-<8 hex>-<attempt>`:
+        no step name, one folder per (step, attempt), every engine step distinct."""
+        steps = sorted(f[:-5] for f in os.listdir(os.path.join(ENGINE, "data", "steps")) if f.endswith(".json"))
+        steps += [P.LEADER_DIR, "mutation-proof", "check-a"]
+        keys = {P.step_tmp_key(s) for s in steps}
+        self.assertEqual(len(keys), len(steps), "no two steps share a folder")
+        for s in steps:
+            name = os.path.basename(self.ep.run_tmp(s, 3))
+            self.assertRegex(name, r"\As-[0-9a-f]{8}-3\Z")
+            for word in ("test", "lint", "build", "src", "lib", "docs", "spec"):
+                self.assertNotIn(word, name)
+        self.assertNotEqual(self.ep.run_tmp("test", 1), self.ep.run_tmp("test", 2))
+        self.assertEqual(P.run_tmp_name(3), "c-3")
+        with self.assertRaises(ValueError):
+            P.run_tmp_name(0)
 
     def test_in_dir_is_not_inside_another_attempt(self):
         # S7: the role may read its own in/ only; no attempt's in/ is a prefix of another's.

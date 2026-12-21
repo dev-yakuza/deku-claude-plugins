@@ -221,6 +221,7 @@ class _Check:
         self.tctx = None
         self.prepare_missing = []
         self.collected = {}
+        self.tmp_names = {}          # 1.5.3 N5: command / step name → its run temp folder c-<n> (paths)
 
     def say(self, text):
         if self.r.out is not None:
@@ -268,7 +269,9 @@ class _Check:
     def paths(self, label):
         home = os.path.realpath(self.r.environ.get("HOME") or os.path.expanduser("~"))
         ccd = self.r.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
-        run_tmp = os.path.join(self.work, "run", label)
+        if label not in self.tmp_names:           # 1.5.3 N5: c-<n>, never the command's name (a rerun keeps its folder)
+            self.tmp_names[label] = pathsmod.run_tmp_name(len(self.tmp_names) + 1)
+        run_tmp = os.path.join(self.work, "run", self.tmp_names[label])
         fsafe.make_dirs(run_tmp, root=self.home)
         p = {"home": home, "claude_config_dir": os.path.realpath(ccd), "worktree": self.tctx.work_tree,
              "main_checkout": self.ctx.main_checkout, "git_common_dir": self.ctx.common_dir, "own_worktree": self.tctx.git_dir,

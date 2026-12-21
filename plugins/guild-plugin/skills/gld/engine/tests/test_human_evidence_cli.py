@@ -5,6 +5,7 @@ script that prints E1's measured Playwright outputs — no browser, no claude, n
 
 import io
 import os
+import re
 import pty
 import shutil
 import stat
@@ -137,6 +138,16 @@ class Runs(Base):
         self.assertIn("attach it: /gld resume 230 --evidence", text)
         self.assertEqual(os.listdir(os.path.join(self.home, "tmp")), [])     # the temporary trees are gone
         self.assertEqual(len(gitops.git(self.ctx, "worktree", "list").splitlines()), 2)   # main + the Issue only
+
+    def test_n5_no_step_name_in_the_temporary_folder(self):
+        """1.5.3 N5: the helper's temporary folder was `he-<N>-<step>-<k>-<hex>` (he-230-test-2-…) — a step name
+        (`test`) above every file of the temporary tree. Now `he-<12 hex>`."""
+        r, got, _ = self.helper("green", "green")
+        log = self.log(got, "run-1")
+        cwd = re.search(r"^cwd=(.*)$", log, re.M).group(1)
+        rel = os.path.relpath(cwd, os.path.join(self.home, "tmp"))
+        self.assertRegex(rel, r"\Ahe-[0-9a-f]{12}/tree-(run|base)\Z")
+        self.assertEqual(r["step"], "test")
 
     def test_green_once_on_the_head_and_env_failed_once(self):
         r, got, _ = self.helper("green", "green")

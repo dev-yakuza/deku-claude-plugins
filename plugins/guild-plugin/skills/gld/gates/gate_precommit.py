@@ -33,7 +33,8 @@ commit, which removes both false positives.
 
 Two gates (the only M3 set — structure/boundary gates are v2):
   A. secret       — a sensitive file (keystore/.p12/.jks/.pem/serviceAccount/.env/key
-                    material) or an inline private-key/API-token is being committed. BLOCKER.
+                    material) or an inline private-key (PEM or PGP armor)/API-token is being
+                    committed. BLOCKER.
   B. verification — the commit weakens tests/gates (deletes a test file, net-removes
                     assertions, or adds skip/focus directives) — INV2 "검증은 어떤 자동
                     프로세스도 약화 못 함". Heuristic (rename/semantic evasion possible).
@@ -317,8 +318,12 @@ SECRET_PATH_ALLOW_RE = re.compile(
     r".*\.example\.env|.*\.sample\.env"
     r")$", re.IGNORECASE)
 # high-signal inline secrets (value never printed)
+# The first: a PEM private key header (`BEGIN RSA PRIVATE KEY`, `… OPENSSH …`) and an armored PGP one (`BEGIN PGP
+# PRIVATE KEY BLOCK`, the older `… PGP SECRET KEY BLOCK`). 0.102 (d1af8d8c, 9e97ba79) had it; the 1.0.0 promotion came
+# from a 0.98.7 base without it (1.5.3 C2) — a PGP key went through until 1.5.3. ⚠ Never write a whole header (the
+# dashes included) in this file: the gate scans itself when a repository commits its copy (/gld update).
 INLINE_SECRET_RES = [
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE|SECRET) KEY(?: BLOCK)?-----"),
     re.compile(r"AKIA[0-9A-Z]{16}"),          # AWS long-term access key
     re.compile(r"ASIA[0-9A-Z]{16}"),          # AWS STS temporary credential
     re.compile(r"AIza[0-9A-Za-z_\-]{35}"),    # Google API key
@@ -2467,7 +2472,14 @@ def outside_project(cmd, m):
     symlink inside the project that points outside counts as outside; a token holding `$` or
     a backtick, or one that does not parse, cannot be resolved and is treated as outside (the
     in-sandbox git hook still judges a commit of the project's own repository).
-    Unset CLAUDE_PROJECT_DIR (a plain 0.98.7 setup, the tests) → False: unchanged behaviour."""
+    Unset CLAUDE_PROJECT_DIR (a plain 0.98.7 setup, the tests) → False: unchanged behaviour.
+
+    A repository with a gate suite of its own (1.5.3 C5, omc 12-19): a suite that runs this gate against throwaway
+    repositories under $TMPDIR, started from a Claude Code session, inherits that session's CLAUDE_PROJECT_DIR — every
+    throwaway repository is then outside the project, the early-warning pass lets each commit through, and every case
+    that expects a block fails (omc: 188 of 294; 294/294 without the variable). That is this function doing its job,
+    not a gate fault: the suite gives its child processes an environment without CLAUDE_PROJECT_DIR (or with it set
+    to the throwaway repository) — omc drops it in the suite's clean environment. The engine changes nothing here."""
     proj = os.environ.get("CLAUDE_PROJECT_DIR")
     if not proj:
         return False

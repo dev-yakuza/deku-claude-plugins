@@ -110,7 +110,8 @@ class Doctor(World):
     def test_ready(self):
         d = self.init("doctor")
         self.assertEqual([c["check"] for c in d["checks"] if not c["ok"]], [])
-        self.assertIn("does not exist yet", next(c for c in d["checks"] if c["check"] == "no-settings")["text"])
+        self.assertIn("does not exist yet", next(c for c in d["checks"] if c["check"] == "settings")["text"])
+        self.assertEqual(d["settings"], "absent")
         self.assertCheckoutUntouched()
 
     def test_each_failure(self):
@@ -145,15 +146,29 @@ class Doctor(World):
             self.repo.path = main
 
     def test_existing_settings(self):
+        """1.5.3 C7 (omc, word_app O1): committed settings are a repository's normal state — `ok`, exit 0, and
+        `settings: present` (init.md P2.9-0 compares then). Before: `NO  no-settings: … already exists`, exit 4."""
         self.repo.write(defaults.ENGINE_SETTINGS, "{}")
-        d = self.init("doctor", want=4)
-        self.assertEqual([c["check"] for c in d["checks"] if not c["ok"]], ["no-settings"])
-        # C5 (switch O1): the NO line says what is there, not "does not exist yet"
-        row = next(c for c in d["checks"] if c["check"] == "no-settings")
-        self.assertEqual(row["text"], f"{defaults.ENGINE_SETTINGS} already exists — init stops here (compare it: "
-                                      "init propose --compare)")
-        text = self.init("doctor", want=4, json_out=False)
-        self.assertIn(f"NO  no-settings: {defaults.ENGINE_SETTINGS} already exists — init stops here", text)
+        d = self.init("doctor")
+        self.assertEqual([c["check"] for c in d["checks"] if not c["ok"]], [])
+        self.assertEqual(d["settings"], "present")
+        row = next(c for c in d["checks"] if c["check"] == "settings")
+        self.assertEqual(row["text"], f"{defaults.ENGINE_SETTINGS} is present — init never writes over it; compare it "
+                                      "with `init propose --compare`")
+        text = self.init("doctor", json_out=False)
+        self.assertIn(f"ok  settings: {defaults.ENGINE_SETTINGS} is present", text)
+        self.assertNotIn("NO ", text)
+
+    def test_c7_every_ok_line_is_a_normal_state_and_every_no_line_stops_init(self):
+        """1.5.3 C7, the same kind: a doctor line is NO only when init cannot go on (no checkout, origin not the
+        repository on GitHub, no srt, an old python3, 0.98.x settings not migrated); a normal state — settings present
+        or absent — is never NO."""
+        for state, files in (("absent", {}), ("present", {defaults.ENGINE_SETTINGS: "{}"})):
+            for rel, text in files.items():
+                self.repo.write(rel, text)
+            d = self.init("doctor")
+            self.assertEqual((d["ok"], d["settings"]), (True, state))
+            self.assertTrue(all(c["ok"] for c in d["checks"]), d["checks"])
 
 
 class Propose(World):
@@ -208,6 +223,43 @@ class Propose(World):
         for part in ("ci: .github/workflows/ci.yml:5", "[optional] risk-rules", "drop: drop the rule line", "[optional] risk-add",
                      "[optional] followups-dry-run", "open questions: 0"):
             self.assertIn(part, text)
+
+
+TITLE_CI = ("on:\n  pull_request:\n    types: [opened, edited]\njobs:\n  title:\n    steps:\n      - name: Check title\n"
+            "        env:\n          TITLE: ${{ github.event.pull_request.title }}\n        run: |\n"
+            "          P='^(feat|fix|chore|test)(\\([^)]+\\))?: .+'\n          [[ \"$TITLE\" =~ $P ]] || exit 1\n")
+
+
+class PrTitle(World):
+    """1.5.3 C3: init propose asks `pr-title` when CI checks the PR title; the answer writes `pr_title` (or not)."""
+    FILES = dict(FILES, **{".github/workflows/pr-title.yml": TITLE_CI})
+
+    def test_the_question_and_both_answers(self):
+        d = self.init("propose")
+        q = next(x for x in d["questions"] if x["question"] == Q.PR_TITLE.value)
+        self.assertTrue(q["required"] and not q["answered"])
+        cid = next(c for c in q["choices"] if c != "none")
+        self.answer(Q.PR_TITLE.value, "none")
+        self.assertNotIn("pr_title", self.record(I.DRAFT)["config"])
+        got = self.answer(Q.PR_TITLE.value, cid, note="JK: the CI title check")
+        self.assertEqual(self.record(I.DRAFT)["config"]["pr_title"],
+                         {"pattern": r"^(feat|fix|chore|test)(\([^)]+\))?: .+",
+                          "prefix": {"bug": "fix", "feature": "feat", "safety-net": "test"}})
+        schema.validate(self.record(I.DECISIONS), "init-decisions")
+        self.assertFalse([x for x in got["questions"] if x["question"] == Q.PR_TITLE.value and not x["answered"]])
+        self.assertEqual(self.answer(Q.PR_TITLE.value, "c-00000000", want=4).split(":")[0], "refused")
+        self.assertCheckoutUntouched()
+
+
+class SettingsReaders(World):
+    """1.5.3 C4: init propose and write name the tracked files outside .claude/ that name the settings file."""
+    FILES = dict(FILES, **{"tests/test_settings.py": "PATH = '.claude/guild/config.json'\n"})
+
+    def test_propose_names_them(self):
+        d = self.init("propose")
+        self.assertEqual(d["settings_readers"], {"files": ["tests/test_settings.py"], "documents": []})
+        self.assertIn("note: tracked files outside .claude/ name .claude/guild/config.json", self.init("propose", json_out=False))
+        self.assertCheckoutUntouched()
 
 
 class Answers(World):
@@ -754,8 +806,8 @@ class Contract(World):
             os.unlink(path)
             self.init("propose")
 
-    def test_only_the_eleven_questions_exist(self):
-        self.assertEqual(len(Q.values()), 11, "§2.9: eight, and three more by A15 (2026-11-26)")
+    def test_only_the_twelve_questions_exist(self):
+        self.assertEqual(len(Q.values()), 12, "§2.9: eight, three more by A15 (2026-11-26), pr-title by 1.5.3 C3")
         from tests.test_convert_config import cc
         self.assertEqual(set(I.RISK_ADD_LABELS["risk"]), set(cc.RISK_AREAS), "risk-add takes the draft tool's own areas")
         self.assertEqual(set(I.NARROWABLE), {"test-code", "safety-net"}, "only where narrower protects more")

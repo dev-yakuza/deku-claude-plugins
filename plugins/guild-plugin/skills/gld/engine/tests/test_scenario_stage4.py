@@ -125,7 +125,7 @@ SCENARIOS = {
     "TI4": ["test_convert_config.InitWithoutStableSettings.test_ti4_an_unreadable_workflow_is_reported_not_guessed"],
     "TI5": ["test_initconfig.Compare.test_ti5_nothing_is_written"],
     "TI6": ["test_initconfig.Propose.test_ti6_the_questions", "test_convert_config.InitWithoutStableSettings.test_ti6_nothing_to_ask",
-            "test_initconfig.Contract.test_only_the_eleven_questions_exist"],
+            "test_initconfig.Contract.test_only_the_twelve_questions_exist"],
     "TI7": ["test_initconfig.Answers.test_ti7_refused_answers_change_nothing"],
     "TI8": ["test_initconfig.Check.test_ti8_red_base_no_canary_no_write", "test_initconfig.Check.test_ti8_a_failing_canary_refuses_write"],
     "TI9": ["test_initconfig.Write.test_ti9_existing_settings_are_never_touched"],
