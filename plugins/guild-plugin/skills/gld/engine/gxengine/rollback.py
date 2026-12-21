@@ -26,7 +26,8 @@ first step that cannot be done, saying what was done (run it again to go on — 
   6. followups      listed; `--close-followups` closes (not planned) the ones still open that no human commented on
                     and no triage meeting decided
   7. records        records/<o>/<r>/<N>/ → <N>.rolled-back-<stamp>/ (kept, never read as the Issue's — the next
-                    `dev N` starts over), tmp/<o>/<r>/<N>/ removed, a `rolled-back` digest line
+                    `dev N` starts over), its tmp folders removed (tmp/r-<repo hash>/<N>/ and a 1.5.3 or
+                    older engine's tmp/<o>/<r>/<N>/, 1.5.4 A), a `rolled-back` digest line
 
 Nothing here writes to the repository's files; git runs through gitops (worktree remove, branch delete), GitHub through
 github. No LLM.
@@ -301,8 +302,9 @@ class Rollback:
         fsafe.check_parents(target, root=root)
         os.rename(self.paths.issue_dir, target)
         self.report["archived"] = name
-        if os.path.isdir(self.paths.tmp_root) and not os.path.islink(self.paths.tmp_root):
-            incidents.remove_tree(self.paths.tmp_root, root)
+        for tmp in self.paths.tmp_roots:              # 1.5.4 A: and the one a 1.5.3 or older engine made
+            if os.path.isdir(tmp) and not os.path.islink(tmp):
+                incidents.remove_tree(tmp, root)
         pr = (self.report["pr"] or {}).get("number")
         try:
             digest.append(root, self.paths.repo, digest.rollback_line(self.paths.repo, self.paths.issue,

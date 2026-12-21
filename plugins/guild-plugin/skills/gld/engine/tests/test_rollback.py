@@ -152,9 +152,13 @@ class Undo(World):
     def test_an_open_pr_is_closed_and_everything_goes(self):
         self.state(pr=77)
         self.gh.pr(77)
+        for d in self.paths.tmp_roots:          # 1.5.4 A: the tmp folder and the one a 1.5.3 engine made
+            os.makedirs(os.path.join(d, "x"))
         rc, rep = self.roll(apply=True, now=1_800_000_000)
         self.assertEqual(rc, 0, rep)
         self.assertEqual(set(self.statuses(rep).values()) - {"done", "nothing"}, set())
+        for d in self.paths.tmp_roots:
+            self.assertFalse(os.path.exists(d), d)
         self.assertEqual(self.gh.prs[77]["state"], "closed")
         self.assertTrue(self.gh.issues[77]["comments"][0]["body"].startswith(rollback.ROLLED_MARKER))
         self.assertNotIn("gld/42", self.gh.refs)

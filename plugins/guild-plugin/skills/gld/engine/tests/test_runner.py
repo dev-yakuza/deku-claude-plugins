@@ -328,8 +328,26 @@ class NamedCommands(Base):
         r = self.run_step("idea")
         self.assertEqual(r.run["exit_code"], 0, self.log("idea"))
         self.assertEqual(r.outcome["status"], "done")
-        cwd = os.path.join(self.paths("idea")["run_tmp"], "srt-cwd-main")
+        cwd = os.path.join(self.paths("idea")["run_tmp"], runner.srt_cwd_name("main"))
         self.assertEqual(os.listdir(cwd), [])
+        self.assertEqual([n for n in os.listdir(self.paths("idea")["run_tmp"]) if n.startswith(runner.SRT_CWD_PREFIX)],
+                         [os.path.basename(cwd)])
+
+    def test_c_no_label_in_srt_s_start_folder(self):
+        """1.5.4 C: srt's start folder was `srt-cwd-<label>` — a base check's label is the command's name
+        (`srt-cwd-test`), a toolchain entry's `prepare-<name>`. Now `srt-cwd-<8 hex>`: one folder per label, none named."""
+        labels = ["main", "rerun", "gate", "repro", "base", "base-setup", "overlay-collect", "test", "lint", "docs",
+                  "lib", "spec", "src", "prepare-flutter-sdk", "test-setup"]
+        names = [runner.srt_cwd_name(x) for x in labels]
+        self.assertEqual(len(set(names)), len(labels))
+        for n in names:
+            self.assertRegex(n, r"\Asrt-cwd-[0-9a-f]{8}\Z")
+            for word in ("test", "lint", "docs", "lib", "spec", "src", "main", "prepare"):
+                self.assertNotIn(word, n)
+        self.assertEqual(runner.srt_cwd_name("test"), runner.srt_cwd_name("test"))
+        for bad in ("", None):
+            with self.assertRaises(runner.RunnerError):
+                runner.srt_cwd_name(bad)
         # the contrast: srt started IN the worktree refuses the same write
         srt_json = os.path.join(self.attempt_dir("idea"), "srt.json")
         os.makedirs(self.srt_tmp, exist_ok=True)

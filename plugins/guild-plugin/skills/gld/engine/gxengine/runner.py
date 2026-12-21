@@ -25,7 +25,7 @@ source into the Guild cache (`sync`); its commands (`flutter precache`) run INSI
 
 P3-B decisions (stage 1, fail-closed — the report lists them as interpretations):
 
-  * srt's cwd is a fresh EMPTY folder inside the attempt's run tmp (`srt-cwd-<label>`): srt
+  * srt's cwd is a fresh EMPTY folder inside the attempt's run tmp (`srt-cwd-<label key>`, srt_cwd_name): srt
     puts its own built-in write denies (.git/hooks, .git/config, .idea, .vscode, shell rc
     names, …) on its whole cwd subtree (measured, session 5), so it may be started neither
     in the worktree nor in the run tmp itself. The `-c` string is
@@ -66,6 +66,7 @@ itself stays in the same srt boundary as every other.
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -93,6 +94,19 @@ SRT_FILE = "srt.json"
 SRT_BASE_FILE = "srt-base.json"
 
 SRT_CWD_PREFIX = "srt-cwd-"
+SRT_CWD_KEY_LEN = 8
+
+
+def srt_cwd_name(label):
+    """1.5.4 C: `srt-cwd-<first 8 hex of sha256(label)>` — srt's empty start folder of one run label. It was
+    `srt-cwd-<label>`, and a label is a command's name in a base check (`srt-cwd-test`, `srt-cwd-lint`) or a
+    toolchain entry's (`prepare-<name>`) — the 1.5.3 N5 kind: a repository's own names in a folder name the engine
+    adds below a command's TMPDIR, where a `*test*`-style pattern takes them (and the shell's $OLDPWD names it after
+    the `cd <worktree>`). One folder per label as before; hex has no test, lib, src, docs or spec. The logs and srt
+    files in the records keep the label."""
+    if not isinstance(label, str) or not label:
+        raise RunnerError(f"bad run label: {label!r}")
+    return SRT_CWD_PREFIX + hashlib.sha256(label.encode("utf-8")).hexdigest()[:SRT_CWD_KEY_LEN]
 GATE_TREE = "gate-tree"
 GATE_TMP = "gate-tmp"
 BASE_TREE = "base-tree"
@@ -580,7 +594,7 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
 
     `inp` is a run render.RenderInput (command = the named command string). Writes the
     rendered srt settings (`srt_name`) and the merged output (`log_name`) into the attempt
-    folder; srt starts in a fresh empty folder `<run_tmp>/srt-cwd-<label>`. 1.1.7: the `-c` string first sends
+    folder; srt starts in a fresh empty folder `<run_tmp>/srt-cwd-<label key>` (srt_cwd_name). 1.1.7: the `-c` string first sends
     its output to a plain file in the run tmp (output_to_file), appended to the log after the run and removed.
     `narrow_writes` (verify-gate) = the only allowWrite entries kept.
     `browser` (1.4.2, browser_for) = the Playwright version of a Chromium the engine starts for this run, inside the lock
@@ -614,7 +628,7 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
         fsafe.write_json(srt_path, settings, root=records)
     except fsafe.UnsafePath as e:
         raise RunnerError(f"unsafe attempt folder: {e.path} ({e.why})") from e
-    cwd = _fresh_empty_dir(inp.paths["run_tmp"], SRT_CWD_PREFIX + label, home)
+    cwd = _fresh_empty_dir(inp.paths["run_tmp"], srt_cwd_name(label), home)
     _make_dir(inp.paths["run_tmp"], home)
     srt_tmp = inp.paths["srt_tmpdir"]
     queue = HeavyQueue.of(heavy_lock)

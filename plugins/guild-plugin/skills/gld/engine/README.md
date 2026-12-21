@@ -993,7 +993,12 @@ Engine home = `$GLD_ENGINE_HOME`, default `~/.gld` (never under `/tmp/claude-<ui
                                                  leader/<k>/  stage-2 needs_leader calls (same files, in/
                                                  has leader-input.json; plan-gate / done-gate
                                                  sessions are runs/<check step>/<attempt>/)
-<home>/tmp/<owner>/<repo>/<N>/                   per-attempt temp folders, self-check/
+<home>/tmp/r-<repo hash>/<N>/                    per-attempt temp folders, self-check/ (1.5.4 A: `r-` + the first 12
+                                                 hex of sha256 of `owner/repo` in lower case — no owner or repo name,
+                                                 so an owner called `test` or `docs` is not in any path a repository
+                                                 command sees; 1.5.3 and older: `<home>/tmp/<owner>/<repo>/<N>/`,
+                                                 which retention and rollback still remove)
+<home>/tmp/r-<repo hash>/base-check/<pid>/       the base check's worktree and command temp folders
 <home>/cache/<owner>/<repo>/                     the Guild cache ({cache}) — kept between Issues
 <home>/canary/<key>.json                         canary records (I9) — role (paid; key <cli>:acct-<hash of the CLI config dir>:<template>:<class>, FC F2) and srt (free)
 <home>/canary/runs/<stamp>-<what>/               canary evidence (streams, stderr, prompts, items)
@@ -1013,14 +1018,17 @@ Engine home = `$GLD_ENGINE_HOME`, default `~/.gld` (never under `/tmp/claude-<ui
 Reset one Issue (only while no live engine holds its `lock` — `engine.py status`). Engines of other Issues of
 the same repository may run at the same time (1.0.1); a `repo.lock` an older engine left is never read:
 
-1. remove `<home>/records/<owner>/<repo>/<N>/` and `<home>/tmp/<owner>/<repo>/<N>/`;
+1. remove `<home>/records/<owner>/<repo>/<N>/` and `<home>/tmp/r-<repo hash>/<N>/` (and
+   `<home>/tmp/<owner>/<repo>/<N>/` if a 1.5.3 or older engine left one; `python3 -c "from gxengine import paths;
+   print(paths.EnginePaths('$HOME/.gld', 'owner/repo', N).tmp_roots)"` prints both);
 2. `git -C <main checkout> worktree remove --force <parent>/.gld-<repo>-<N>` and
    `git -C <main checkout> branch -D gld/<N>` (the remote branch / PR separately);
 3. the cache and canary records stay (they belong to the repository / the boundary, not the Issue).
 
 The validation reset tool (`design/guild/24-redesign/validation-archive/reset.py`) knows this
 layout (`{GLDX}/records/{SLUG}/{N}`, `{GLDX}/tmp/{SLUG}/{N}`, `.gld-` worktrees, `gld/<N>`)
-and refuses to run while the engine's lock is live.
+and refuses to run while the engine's lock is live. `{GLDX}/tmp/{SLUG}/{N}` is the 1.5.3 and older tmp
+folder; from 1.5.4 the tmp folder is `{GLDX}/tmp/r-<repo hash>/{N}` (above), which that tool does not remove.
 
 ## Changing a contract
 

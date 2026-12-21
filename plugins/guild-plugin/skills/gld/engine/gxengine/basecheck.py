@@ -33,7 +33,7 @@ EXIT_OK = 0
 EXIT_REFUSED = 4
 
 ISSUE = 1                       # the render input wants an Issue number; docs/specs/1/procedure.yaml is only a deny path
-WORK_DIR = "base-check"         # <home>/tmp/<owner>/<repo>/base-check/<pid>/ (an Issue's folder is a number)
+WORK_DIR = "base-check"         # <home>/tmp/r-<repo hash>/base-check/<pid>/ (an Issue's folder is a number)
 TREE = "tree"
 PREPARE_STEP = "prepare"
 CANARY_TIMEOUT_S = 1800
@@ -216,7 +216,9 @@ class _Check:
         self.home = self.ep.engine_home
         self.commands, self.red, self.flaky = [], [], []
         self.heavy = pathsmod.heavy_run_lock(self.home)
-        self.parent = os.path.join(self.home, "tmp", self.ep.owner, self.ep.name, WORK_DIR)
+        # 1.5.4 A: the base worktree and every command's TMPDIR sit below this — no owner / repo name in it
+        self.parent = os.path.join(self.ep.repo_tmp, WORK_DIR)
+        self.legacy_parent = os.path.join(self.ep.legacy_repo_tmp, WORK_DIR)     # 1.5.3 and older
         self.work = os.path.join(self.parent, str(os.getpid()))
         self.tctx = None
         self.prepare_missing = []
@@ -232,6 +234,7 @@ class _Check:
         fsafe.make_dirs(self.parent, root=self.home)
         fsafe.make_dirs(self.ep.cache, root=self.home)
         _clean_dead(self.ctx, self.parent)
+        _clean_dead(self.ctx, self.legacy_parent)  # 1.5.4 A: what a 1.5.3 or older check that died left
         tree = os.path.join(self.work, TREE)
         if os.path.lexists(self.work):           # this pid, an earlier check of it that could not clean up
             gitops.drop_worktree(self.ctx, tree)

@@ -373,13 +373,43 @@ STRICT_KINDS = ("verification", "risk", "irreversible")
 LEVELS = defaults.IRREVERSIBLE_LEVEL_ORDER
 
 
-def compare(committed, draft):
+def _title_rule(rule):
+    return {"pattern": rule.get("pattern"), "prefix": rule.get("prefix") or {}}
+
+
+def _pr_title_rows(committed, draft, candidates, row):
+    """1.5.4 B: `pr_title` against what CI checks. The draft of `--compare` has no answers, so its config never holds
+    `pr_title` (only the pr-title answer writes it, 1.5.3 C3) — the plain comparison showed a committed rule as
+    `→ null` and never showed the CI's rule. The draft's side is the answered rule when there is one, else the
+    candidates the CI's title checks gave (convert_config.pr_title_candidates): the committed rule is the same when
+    one candidate has its pattern and prefix. Every row is None (`changed`): a title rule shapes the engine's PR
+    titles, it protects nothing — a human reads it."""
+    a = committed.get("pr_title")
+    cands = [_title_rule(draft["pr_title"])] if draft.get("pr_title") else [_title_rule(c) for c in candidates or ()]
+    one = (lambda xs: xs[0] if len(xs) == 1 else xs)
+    if a is None:
+        if cands:
+            row("pr_title", "rule", None, one(cands), None)
+        return
+    a = _title_rule(a)
+    if not cands:
+        row("pr_title", "rule", a, None, None)          # no CI title check the draft could read
+        return
+    same = [c for c in cands if c["pattern"] == a["pattern"]]
+    if not same:
+        row("pr_title", "pattern", a["pattern"], one([c["pattern"] for c in cands]), None)
+    elif a not in same:
+        row("pr_title", "prefix", a["prefix"], one([c["prefix"] for c in same]), None)
+
+
+def compare(committed, draft, pr_title_candidates=None):
     """The differences of a draft to the committed settings → [{area, item, committed, draft, loosened}]. `loosened` =
     the draft checks or protects less there (§5.0: a missing check, a wider exception, a missing rule) — True, False,
     or None when the engine cannot say (a changed text): a human reads it. A test-code / safety-net glob (where narrower
     is stricter, A15): one only the draft has is loosened unless a committed glob of the rule covers it (globs.covers —
     VW1's `**/*_test.dart` for `test/**/*_test.dart`); one only the committed rule has is stricter, or None when a
-    wider draft glob took its place."""
+    wider draft glob took its place. `pr_title_candidates` = the CI's PR title rules ({pattern, prefix}, the draft's
+    `pr_title`) — `pr_title` is compared with them (1.5.4 B, _pr_title_rows)."""
     rows = []
 
     def row(area, item, a, b, loosened):
@@ -432,9 +462,10 @@ def compare(committed, draft):
         b = lb.get(k) or defaults.IRREVERSIBLE_DEFAULT_LEVEL.get(k)
         if a != b:
             row("irreversible_levels", k, a, b, LEVELS.index(b) < LEVELS.index(a))
+    _pr_title_rows(committed, draft, pr_title_candidates, row)
     seen = {"commands", "path_rules", "secret_paths", "registry_hosts", "quarantine", "not_checked_locally", "outside_checks",
             "sandbox_exceptions",
-            "irreversible_levels", "source", "format"}
+            "irreversible_levels", "pr_title", "source", "format"}
     for k in sorted((set(committed) | set(draft)) - seen):
         if committed.get(k) != draft.get(k):
             row(k, k, committed.get(k), draft.get(k), None)
@@ -687,7 +718,7 @@ class _Run:
         except repoconfig.ConfigError as e:
             raise Refused(str(e)) from e
         d = self.make_draft(self.answers())
-        rows = compare(committed, d["config"])
+        rows = compare(committed, d["config"], list((d.get("pr_title") or {}).values()))
         loose = [r for r in rows if r["loosened"]]
         lines = [f"{len(rows)} difference(s) of the draft of {d['sha'][:12]} to the committed settings, {len(loose)} loosened"]
         mark = {True: "LOOSENED", False: "stricter", None: "changed"}

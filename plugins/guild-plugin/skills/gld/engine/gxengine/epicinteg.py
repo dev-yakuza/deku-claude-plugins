@@ -239,7 +239,7 @@ class IntegrationSeats:
         self._run = run_session or session.run_session
         self.version = (cli_version or session.cli_version)("claude", self.environ)
         self.root = os.path.join(paths.issue_dir, "integration", str(int(attempt)))
-        self.tmp = os.path.join(paths.engine_home, "tmp", paths.owner, paths.name, f"{paths.issue}-integration-{attempt}")
+        self.tmp = os.path.join(paths.repo_tmp, f"{paths.issue}-integration-{attempt}")      # 1.5.4 A
         self.ctx = git.main_context(checkout, base_env=self.environ)
         self.sha = git.fetch_branches(self.ctx, [default_branch])[default_branch]
         from . import canaryrun

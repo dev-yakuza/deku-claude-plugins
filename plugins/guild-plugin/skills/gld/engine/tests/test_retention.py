@@ -127,6 +127,33 @@ class Members(Base):
         self.assertTrue(os.path.isdir(p.issue_dir))
         self.assertFalse(os.path.exists(p.tmp_root))
 
+    def test_a4_a_1_5_3_engines_tmp_folder_goes_too(self):
+        """1.5.4 A: a 1.5.3 or older engine made tmp/<owner>/<repo>/<N>/; the tmp folder is tmp/r-<repo hash>/<N>/
+        now. Both are counted and removed; an Issue with only the old one is not `nothing-here`."""
+        both = self.member(1)
+        legacy = self.member(2, tmp=False)
+        for p in (both, legacy):
+            os.makedirs(p.legacy_tmp_root)
+            with open(os.path.join(p.legacy_tmp_root, "f"), "w") as f:
+                f.write("w" * 7)
+        self.assertEqual(both.legacy_tmp_root, os.path.join(self.home, "tmp", "acme", "app", "1"))
+        self.sprint([1, 2])
+        rows = {r["issue"]: r for r in retention.prune_members(self.home, REPO, T, facts, apply=False)}
+        self.assertEqual((rows[1]["tmp_bytes"], rows[2]["tmp_bytes"]), (17, 7))
+        rows = {r["issue"]: r for r in retention.prune_members(self.home, REPO, T, facts, apply=True)}
+        self.assertEqual((rows[1]["removed"]["tmp"], rows[2]["removed"]["tmp"]), (17, 7))
+        for p in (both, legacy):
+            for d in p.tmp_roots:
+                self.assertFalse(os.path.exists(d), d)
+        self.assertEqual(retention.stale(self.home, now=NOW)["items"], [])
+        old = self.member(3, age_days=120, tmp=False)
+        os.makedirs(old.legacy_tmp_root)
+        rep = retention.stale(self.home, now=NOW)
+        self.assertEqual([i["pick"] for i in rep["items"]], ["acme/app#3"])
+        rows = retention.remove_stale(self.home, ["acme/app#3"], now=NOW)
+        self.assertEqual(rows[0]["action"], "removed")
+        self.assertFalse(os.path.exists(old.legacy_tmp_root))
+
     def test_a_running_engine_keeps_its_records(self):
         p = self.member(1)
         self.sprint([1])

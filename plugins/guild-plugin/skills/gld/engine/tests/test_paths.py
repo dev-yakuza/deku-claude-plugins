@@ -35,7 +35,32 @@ class Layout(unittest.TestCase):
         self.assertEqual(ep.attempt_dir("test", 2), ep.runs + "/test/2")
         self.assertEqual(ep.in_dir("test", 2), ep.runs + "/test/2/in")
         self.assertEqual(ep.attempt_file("test", 2, "facts.json"), ep.runs + "/test/2/facts.json")
-        self.assertEqual(ep.run_tmp("test", 2), f"/home/u/.gld/tmp/acme/app/42/s-{P.step_tmp_key('test')}-2")
+        self.assertEqual(ep.run_tmp("test", 2),
+                         f"/home/u/.gld/tmp/r-{P.repo_tmp_key('acme/app')}/42/s-{P.step_tmp_key('test')}-2")
+
+    def test_a4_no_owner_or_repo_name_in_a_tmp_folder(self):
+        """1.5.4 A: tmp/<owner>/<repo>/ put an owner called `test`, `docs` or `lib` — whole — into every run TMPDIR,
+        the base check's worktree and an epic's integration tree (a repository guard's `*/test/*`). Now
+        tmp/r-<12 hex>/: no owner or repo name; one folder per repository, the same for `Acme/App` and `acme/app`
+        (GitHub names are case-insensitive); the records keep the names. The 1.5.3 place is kept as legacy_tmp_root
+        for the cleanup only."""
+        for repo in ("test/app", "docs/lib", "acme/test", "lib/spec"):
+            ep = P.EnginePaths("/home/u/.gld", repo, 7)
+            rel = os.path.relpath(ep.run_tmp("dev", 1), "/home/u/.gld").split(os.sep)
+            self.assertEqual(rel[0], "tmp")
+            self.assertRegex(rel[1], r"\Ar-[0-9a-f]{12}\Z")
+            self.assertEqual(rel[2:], ["7", f"s-{P.step_tmp_key('dev')}-1"])
+            for word in ("test", "docs", "lib", "spec", "app", "src"):
+                self.assertNotIn(word, os.path.relpath(ep.run_tmp("dev", 1), "/home/u/.gld"))
+                self.assertNotIn(word, os.path.relpath(P.TriagePaths("/home/u/.gld", repo).run_tmp(2, 3), "/home/u/.gld"))
+            self.assertEqual(ep.issue_dir, f"/home/u/.gld/records/{repo}/7", "the records keep the names")
+            self.assertEqual(ep.tmp_root, os.path.join(ep.repo_tmp, "7"))
+            self.assertEqual(ep.legacy_tmp_root, f"/home/u/.gld/tmp/{repo}/7")
+            self.assertEqual(ep.tmp_roots, (ep.tmp_root, ep.legacy_tmp_root))
+            self.assertEqual(P.TriagePaths("/home/u/.gld", repo).tmp_root, ep.repo_tmp)
+        self.assertEqual(P.EnginePaths("/h", "Acme/App", 1).repo_tmp, P.EnginePaths("/h", "acme/app", 1).repo_tmp)
+        self.assertNotEqual(P.EnginePaths("/h", "acme/app", 1).repo_tmp, P.EnginePaths("/h", "acme/ap", 1).repo_tmp)
+        self.assertNotEqual(P.repo_tmp_key("ab/c"), P.repo_tmp_key("a/bc"))
 
     def test_n5_no_step_name_in_a_run_tmp(self):
         """1.5.3 N5: a run's TMPDIR folder was `<step>-<attempt>` (`test-1`, `lint-1`, `build-1` — names a repository

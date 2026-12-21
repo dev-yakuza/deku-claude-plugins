@@ -1,8 +1,10 @@
 """Engine records cleanup (readiness R1 — design/guild/24-redesign/readiness/incidents.md §7).
 
   - `prune_members` (retro): a sprint member whose pull requests are all merged or closed (at least one, none
-    open) loses records/<owner>/<repo>/<N>/ and tmp/<owner>/<repo>/<N>/. A records folder an incident names is
-    kept (its tmp goes). An Issue an engine runs on, or whose pull requests could not be read, is not touched.
+    open) loses records/<owner>/<repo>/<N>/ and its tmp folders — tmp/r-<repo hash>/<N>/ and, when a 1.5.3 or
+    older engine left one, tmp/<owner>/<repo>/<N>/ (paths.EnginePaths.tmp_roots, 1.5.4 A). A records folder an
+    incident names is kept (its tmp goes). An Issue an engine runs on, or whose pull requests could not be read, is
+    not touched.
   - `stale` / `remove_stale` (`/gld status`): Issue records whose last activity (state.json, log.jsonl, engine.rc)
     is older than `days` are listed; only the ones a human picked are removed, each checked again right before.
 Sprint records (sprints/, base-green/), the summary ledger digest.jsonl (1.2.0 EV2), the knowledge store knowledge/
@@ -74,15 +76,24 @@ def _collect_first(paths, which):
     return None
 
 
+def _tmp_dirs(paths):
+    """The Issue's tmp folders that exist: the current one and the one a 1.5.3 or older engine made (1.5.4 A)."""
+    return [p for p in paths.tmp_roots if _exists_dir(p)]
+
+
+def _tmp_bytes(paths):
+    return sum(_size(p) for p in _tmp_dirs(paths))
+
+
 def _remove(paths, which):
-    """Remove the Issue's records and / or tmp folder ("records", "tmp"). Returns {name: bytes removed}."""
+    """Remove the Issue's records and / or tmp folders ("records", "tmp"). Returns {name: bytes removed}."""
     done = {}
     for name in which:
-        path = paths.issue_dir if name == "records" else paths.tmp_root
-        if _exists_dir(path):
+        found = _tmp_dirs(paths) if name == "tmp" else [p for p in (paths.issue_dir,) if _exists_dir(p)]
+        for path in found:
             size = _size(path)
             incidents.remove_tree(path, paths.engine_home)
-            done[name] = size
+            done[name] = done.get(name, 0) + size
     return done
 
 
@@ -106,9 +117,9 @@ def prune_members(engine_home, repo, tracker, pr_facts, apply=False, only=None):
         paths = pathsmod.EnginePaths(engine_home, repo, issue)
         row = {"issue": issue, "action": "kept", "why": None, "prs": [],
                "records_bytes": _size(paths.issue_dir) if _exists_dir(paths.issue_dir) else 0,
-               "tmp_bytes": _size(paths.tmp_root) if _exists_dir(paths.tmp_root) else 0, "removed": {}}
+               "tmp_bytes": _tmp_bytes(paths), "removed": {}}
         rows.append(row)
-        if not _exists_dir(paths.issue_dir) and not _exists_dir(paths.tmp_root):
+        if not _exists_dir(paths.issue_dir) and not _tmp_dirs(paths):
             row["why"] = "nothing-here"
             continue
         if _running(paths):
@@ -210,7 +221,7 @@ def stale(engine_home, days=STALE_DAYS, now=None):
             continue
         items.append({"pick": pick, "repo": repo, "issue": issue, "last_activity": store.now_ts(last),
                       "age_days": int((now - last) // 86400), "records_bytes": _size(paths.issue_dir),
-                      "tmp_bytes": _size(paths.tmp_root) if _exists_dir(paths.tmp_root) else 0})
+                      "tmp_bytes": _tmp_bytes(paths)})
     items.sort(key=lambda r: r["last_activity"])
     return {"days": days, "items": items, "kept": kept}
 

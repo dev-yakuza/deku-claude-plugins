@@ -69,7 +69,7 @@ class Base(unittest.TestCase):
     def assertNoTrace(self):
         self.assertEqual(self.repo.git("worktree", "list", "--porcelain").count("worktree "), 1, "no worktree is left")
         self.assertEqual(self.repo.git("status", "--porcelain"), "")
-        parent = os.path.join(self.home, "tmp", "acme", "app", basecheck.WORK_DIR)
+        parent = os.path.join(pathsmod.EnginePaths(self.home, REPO, 1).repo_tmp, basecheck.WORK_DIR)
         self.assertEqual(os.listdir(parent) if os.path.isdir(parent) else [], [])
 
     def rec(self, res):
@@ -112,7 +112,7 @@ class Green(Base):
         self.assertTrue(res.ok, self.out.getvalue())
         with open(os.path.join(self.home, "cache", "acme", "app", "npm", "tmpdirs")) as f:
             got = f.read().split()
-        work = os.path.join(self.home, "tmp", "acme", "app", basecheck.WORK_DIR)
+        work = os.path.join(pathsmod.EnginePaths(self.home, REPO, 1).repo_tmp, basecheck.WORK_DIR)
         self.assertEqual(len(got), 4)
         added = [os.path.relpath(os.path.realpath(t), os.path.realpath(work)) for t in got]
         for rel in added:
@@ -307,11 +307,59 @@ class Problems(Base):
         self.assertEqual(self.problem(srt="/nonexistent/srt"), "engine-error")
 
     def test_a_dead_checks_leftovers_are_removed(self):
-        dead = os.path.join(self.home, "tmp", "acme", "app", basecheck.WORK_DIR, "999999")
+        ep = pathsmod.EnginePaths(self.home, REPO, 1)
+        dead = os.path.join(ep.repo_tmp, basecheck.WORK_DIR, "999999")
         os.makedirs(dead)
         self.repo.git("worktree", "add", "-q", "--detach", os.path.join(dead, basecheck.TREE), self.sha)
         self.assertTrue(self.check().ok)
         self.assertFalse(os.path.exists(dead))
+
+    def test_a_dead_1_5_3_checks_leftovers_are_removed_too(self):
+        """1.5.4 A: a 1.5.3 or older check that died left <home>/tmp/<owner>/<repo>/base-check/<pid>/ — still removed,
+        its worktree unregistered."""
+        ep = pathsmod.EnginePaths(self.home, REPO, 1)
+        dead = os.path.join(ep.legacy_repo_tmp, basecheck.WORK_DIR, "999999")
+        self.assertEqual(dead, os.path.join(self.home, "tmp", "acme", "app", basecheck.WORK_DIR, "999999"))
+        os.makedirs(dead)
+        self.repo.git("worktree", "add", "-q", "--detach", os.path.join(dead, basecheck.TREE), self.sha)
+        self.assertTrue(self.check().ok)
+        self.assertFalse(os.path.exists(dead))
+        self.assertNotIn(dead, self.repo.git("worktree", "list", "--porcelain"))
+
+    def test_c_no_command_name_in_srt_s_start_folder(self):
+        """1.5.4 C: srt started each command in `<TMPDIR>/srt-cwd-<label>`, the label being the command's name — after
+        `cd <worktree>` the command's $OLDPWD said `…/srt-cwd-test`. Now `srt-cwd-<8 hex>`."""
+        put = "echo \"$OLDPWD\" >> \"$npm_config_cache/oldpwd\""
+        res = self.check(self.config(lint=put, test=f"{put}; test -f deps.ignored"))
+        self.assertTrue(res.ok, self.out.getvalue())
+        with open(os.path.join(self.home, "cache", "acme", "app", "npm", "oldpwd")) as f:
+            got = f.read().split()
+        self.assertEqual(len(got), 2)
+        for t in got:
+            self.assertRegex(os.path.basename(t), r"\Asrt-cwd-[0-9a-f]{8}\Z")
+            self.assertNotIn("test", os.path.relpath(t, self.home))
+            self.assertNotIn("lint", os.path.relpath(t, self.home))
+
+    def test_a4_no_owner_or_repo_name_above_a_commands_tree_or_tmpdir(self):
+        """1.5.4 A: the base worktree and each command's TMPDIR were under <home>/tmp/<owner>/<repo>/ — an owner
+        called `test` or `docs` put every path a command saw inside the repository guard's `*/test/*`. Now
+        <home>/tmp/r-<12 hex>/base-check/<pid>/{tree, run/c-<n>}: neither name is in what the engine adds."""
+        put = "echo \"$TMPDIR\" >> \"$npm_config_cache/seen\"; pwd -P >> \"$npm_config_cache/seen\""
+        raw = self.config(lint=put, test=f"{put}; test -f deps.ignored")
+        res = self.check(raw)
+        self.assertTrue(res.ok, self.out.getvalue())
+        with open(os.path.join(self.home, "cache", "acme", "app", "npm", "seen")) as f:
+            got = f.read().split()
+        self.assertEqual(len(got), 4)
+        home = os.path.realpath(self.home)
+        for t in got:
+            rel = os.path.relpath(os.path.realpath(t), home).split(os.sep)
+            self.assertEqual(rel[0], "tmp", t)
+            self.assertRegex(rel[1], r"\Ar-[0-9a-f]{12}\Z")
+            self.assertEqual(rel[2], basecheck.WORK_DIR)
+            self.assertNotIn("acme", rel)
+            self.assertNotIn("app", rel)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "tmp", "acme")), "nothing in the 1.5.3 place")
 
 
 class Measure(Base):

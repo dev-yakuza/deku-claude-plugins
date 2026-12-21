@@ -250,6 +250,50 @@ class PrTitle(World):
         self.assertEqual(self.answer(Q.PR_TITLE.value, "c-00000000", want=4).split(":")[0], "refused")
         self.assertCheckoutUntouched()
 
+    PATTERN = r"^(feat|fix|chore|test)(\([^)]+\))?: .+"
+    PREFIX = {"bug": "fix", "feature": "feat", "safety-net": "test"}
+
+    def compare_with(self, rule):
+        """`init propose --compare` against settings committed with this pr_title (None = without one)."""
+        cfg = self.init("propose")["config"]
+        shutil.rmtree(pathsmod.init_dir(self.home, REPO))
+        if rule is not None:
+            cfg["pr_title"] = rule
+        self.repo.write(defaults.ENGINE_SETTINGS, json.dumps(cfg))
+        self.repo.commit("settings")
+        d = self.init("propose", "--compare")
+        self.text = self.init("propose", "--compare", json_out=False)
+        self.repo.git("reset", "-q", "--hard", "HEAD~1")
+        return [r for r in d["differences"] if r["area"] == "pr_title"]
+
+    def test_b_compare_reads_the_ci_rule(self):
+        """1.5.4 B: --compare compared the committed pr_title with the draft's config, which has none without an
+        answer — a committed rule showed as `→ null` whatever CI checks. Now with the CI's rule."""
+        self.assertEqual(self.compare_with({"pattern": self.PATTERN, "prefix": self.PREFIX}), [],
+                         "the same pattern and prefix: no difference")
+        self.assertEqual(self.compare_with(None), [
+            {"area": "pr_title", "item": "rule", "committed": None, "draft": {"pattern": self.PATTERN, "prefix": self.PREFIX},
+             "loosened": None}])
+
+    def test_b_a_different_pattern_or_prefix_is_a_row(self):
+        got = self.compare_with({"pattern": "^(feat|fix): .+", "prefix": self.PREFIX})
+        self.assertEqual(got, [{"area": "pr_title", "item": "pattern", "committed": "^(feat|fix): .+",
+                                "draft": self.PATTERN, "loosened": None}])
+        self.assertIn('[changed] pr_title pattern: "^(feat|fix): .+" → ', self.text)
+        got = self.compare_with({"pattern": self.PATTERN, "prefix": {"bug": "fix"}})
+        self.assertEqual(got, [{"area": "pr_title", "item": "prefix", "committed": {"bug": "fix"}, "draft": self.PREFIX,
+                                "loosened": None}])
+
+    def test_b_the_pure_comparison(self):
+        rule = {"pattern": "^a", "prefix": {"bug": "fix"}}
+        other = {"pattern": "^b", "prefix": {}}
+        self.assertEqual(I.compare({"pr_title": rule}, {}, []), [
+            {"area": "pr_title", "item": "rule", "committed": rule, "draft": None, "loosened": None}])
+        self.assertEqual(I.compare({"pr_title": rule}, {}, [other, rule]), [], "one candidate is the committed rule")
+        self.assertEqual([r["draft"] for r in I.compare({"pr_title": rule}, {}, [other, {"pattern": "^c"}])], [["^b", "^c"]])
+        self.assertEqual(I.compare({"pr_title": rule}, {"pr_title": rule}, [other]), [], "an answered rule is the draft's")
+        self.assertEqual(I.compare({}, {}, None), [])
+
 
 class SettingsReaders(World):
     """1.5.3 C4: init propose and write name the tracked files outside .claude/ that name the settings file."""

@@ -21,11 +21,12 @@ Engine-local files of one Issue (all under the engine home `$GLD_ENGINE_HOME`, d
     <home>/records/<owner>/<repo>/<N>/state.json        log.jsonl  engine.log  engine.rc
     <home>/records/<owner>/<repo>/<N>/leader-decision.md   answers given at resume (this module)
     <home>/records/<owner>/<repo>/<N>/runs/<step>/<attempt>/…   attempt folders
-    <home>/tmp/<owner>/<repo>/<N>/…                     per-run temp folders
+    <home>/tmp/r-<repo hash>/<N>/…                      per-run temp folders (1.5.4 A: no owner / repo name;
+                                                        1.5.3 and older: <home>/tmp/<owner>/<repo>/<N>/)
     <home>/cache/<owner>/<repo>/                        Guild cache (kept across Issues)
     <main checkout parent>/.gld-<repo>-<N>/            the Issue worktree, branch gld/<N>
 
-A reset of one Issue removes `records/<owner>/<repo>/<N>/` and `tmp/<owner>/<repo>/<N>/`,
+A reset of one Issue removes `records/<owner>/<repo>/<N>/` and its tmp folders (paths.EnginePaths.tmp_roots),
 the worktree (`git worktree remove`) and the branch — never while a live lock is held.
 
 Lock file: JSON {format, pid, started, issue, at}. `started` is the process start time as

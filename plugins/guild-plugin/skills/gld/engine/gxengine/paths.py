@@ -17,8 +17,13 @@ Layout (P2-0 contract — see interfaces.md "해석한 곳" for the M6 choice):
                                              as an attempt folder, D13)
         mutations/<head sha>/                stage 4 (VB9): record.json + the run logs
       cache/<owner>/<repo>/                 the repo's Guild cache ({cache}, §7.6, S8) — role-writable
-      tmp/<owner>/<repo>/<issue>/s-<step hash>-<attempt>/   per-run temp dir — role-writable (1.5.3 N5: no
-                                             step name in it — run_tmp)
+      tmp/r-<repo hash>/<issue>/s-<step hash>-<attempt>/   per-run temp dir — role-writable (1.5.3 N5: no
+                                             step name in it — run_tmp; 1.5.4 A: no owner / repo name either —
+                                             repo_tmp_dir; 1.5.3 and older used tmp/<owner>/<repo>/, which the
+                                             cleanup still removes — legacy_tmp_root)
+      tmp/r-<repo hash>/base-check/<pid>/    the base check's worktree and run temp folders (basecheck)
+      tmp/r-<repo hash>/<issue>-integration-<k>/   an epic's integration check tree (epicinteg)
+      tmp/r-<repo hash>/triage-<k>/          a triage meeting's room (TriagePaths)
       records/<owner>/<repo>/               stage 4 (Issue folders are numbers, so no clash):
         sprints/<tracker>/                   sprint.json log.jsonl supervisor.log supervisor.rc lock
         sprint.lock                          one supervisor per repository (H4) — a sprint's or the flow's
@@ -59,6 +64,15 @@ or label's name. omc's base check ran `test` with TMPDIR `<work>/run/test/`, so 
 $TMPDIR sat under `*/test/*` — inside its own guard's scope — and three tests went red that are green on a person's
 machine. A command name (test, lint, docs, …) is a name a repository gives its folders; a number is not, and no
 `*test*`-style pattern takes `c-3` either. The records and logs keep the command's name (`<name>.log`)."""
+
+REPO_TMP_PREFIX = "r-"
+REPO_TMP_KEY_LEN = 12
+"""1.5.4 A: the repository's folder under <home>/tmp/ is `r-<first 12 hex of sha256("owner/name", lower case)>`, never
+`<owner>/<repo>`. The base check's worktree, every run's TMPDIR and an epic's integration tree sit below it, so an
+owner named like a repository folder (`test`, `docs`, `lib`, `spec`) put every path a repository command saw inside a
+`*/test/*`-style scope of that repository's own guard (the 1.5.3 N5 kind, one folder up). Hex has no such word. The
+records (`records/<owner>/<repo>/`) are where a person reads, so they keep the names. Lower case: GitHub owner and
+repository names are case-insensitive, so `Acme/App` and `acme/app` are one repository and one folder."""
 
 _REPO_PART = re.compile(r"\A[A-Za-z0-9_.-]{1,100}\Z")
 _STEP = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
@@ -127,6 +141,12 @@ def step_tmp_key(step):
     return hashlib.sha256(_step(step).encode("ascii")).hexdigest()[:8]
 
 
+def repo_tmp_key(repo):
+    """1.5.4 A: the 12 hex characters standing for "owner/name" in its tmp folder's name (REPO_TMP_PREFIX)."""
+    owner, name = split_repo(repo)
+    return hashlib.sha256(f"{owner}/{name}".lower().encode("ascii")).hexdigest()[:REPO_TMP_KEY_LEN]
+
+
 def is_forbidden_home(path):
     """True when `path` (absolute) is under the sandbox temp folder /tmp/claude-* (F4)."""
     cands = {os.path.normpath(path)}
@@ -146,7 +166,9 @@ class EnginePaths:
 
     Attributes (absolute strings): engine_home, issue_dir, state, log, engine_log,
     engine_rc, lock, runs, followups_dry_run, security_findings, cache, srt_home, canary_dir. Also: repo ("owner/name"),
-    owner, name, issue (int), records, tmp_root.
+    owner, name, issue (int), records, repo_tmp (tmp/r-<repo hash>/, 1.5.4 A), tmp_root (repo_tmp/<issue>/),
+    legacy_tmp_root (tmp/<owner>/<repo>/<issue>/ — where 1.5.3 and older put it; only the cleanup reads it) and
+    tmp_roots (both, the current one first).
     """
 
     def __init__(self, engine_home, repo, issue):
@@ -172,7 +194,11 @@ class EnginePaths:
         self.followups_dry_run = os.path.join(self.issue_dir, defaults.FOLLOWUPS_DRY_RUN_FILE)
         self.security_findings = os.path.join(self.issue_dir, defaults.SECURITY_FINDINGS_FILE)
         self.cache = os.path.join(home, "cache", self.owner, self.name)
-        self.tmp_root = os.path.join(home, "tmp", self.owner, self.name, str(self.issue))
+        self.repo_tmp = os.path.join(home, "tmp", REPO_TMP_PREFIX + repo_tmp_key(self.repo))
+        self.tmp_root = os.path.join(self.repo_tmp, str(self.issue))
+        self.legacy_repo_tmp = os.path.join(home, "tmp", self.owner, self.name)
+        self.legacy_tmp_root = os.path.join(self.legacy_repo_tmp, str(self.issue))
+        self.tmp_roots = (self.tmp_root, self.legacy_tmp_root)
         self.srt_home = os.path.join(home, "srt")
         self.canary_dir = os.path.join(home, "canary")
 
@@ -189,7 +215,7 @@ class EnginePaths:
         return os.path.join(self.attempt_dir(step, attempt), "in")
 
     def run_tmp(self, step, attempt):
-        """tmp/<owner>/<repo>/<issue>/s-<step hash>-<attempt>/ — the per-run temp dir roles may write. 1.5.3 N5: the
+        """tmp/r-<repo hash>/<issue>/s-<step hash>-<attempt>/ — the per-run temp dir roles may write. 1.5.3 N5: the
         step id is not in it (it was `<step>-<attempt>`: `test-1`, `lint-1`, `build-1` — a repository's own names);
         the first 8 hex characters of its sha256 keep one folder per (step, attempt), and hex has no `test`, `lib`,
         `src`, `docs` or `spec` in it. The records keep the step id (runs/<step>/<attempt>/)."""
@@ -311,10 +337,11 @@ class TriagePaths:
         records/<owner>/<repo>/triage/<k>/                  meeting.json log.jsonl
           sessions/<n>/                                     one meeting session (brief result facts stream stderr
                                                             settings, in/) — n counts the meeting's sessions
-        tmp/<owner>/<repo>/triage-<k>/room/                 the sessions' working folder (no repository in it)
-        tmp/<owner>/<repo>/triage-<k>/main/                 an empty stand-in for the main checkout (the render's
+        tmp/r-<repo hash>/triage-<k>/room/                  the sessions' working folder (no repository in it)
+        tmp/r-<repo hash>/triage-<k>/main/                  an empty stand-in for the main checkout (the render's
                                                             layout rules: own worktree = main/.git/worktrees/room)
-        tmp/<owner>/<repo>/triage-<k>/tmp/s<n>/             a session's temp folder
+        tmp/r-<repo hash>/triage-<k>/tmp/s<n>/              a session's temp folder
+    (1.5.4 A: the repository's tmp folder is EnginePaths.repo_tmp — no owner / repo name in it.)
     Issue folders are numbers, so `triage` / `triage-<k>` never clash with them."""
 
     def __init__(self, engine_home, repo):
@@ -324,7 +351,7 @@ class TriagePaths:
         self.repo_dir = os.path.join(base.records, base.owner, base.name)
         self.root = os.path.join(self.repo_dir, TRIAGE_DIR)
         self.lock = os.path.join(self.repo_dir, "triage.lock")
-        self.tmp_root = os.path.join(base.engine_home, "tmp", base.owner, base.name)
+        self.tmp_root = base.repo_tmp
 
     def meeting_dir(self, k):
         return os.path.join(self.root, str(_attempt(k)))
