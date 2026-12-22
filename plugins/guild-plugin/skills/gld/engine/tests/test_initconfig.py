@@ -826,6 +826,170 @@ class Compare(World):
         self.assertIn("not committed", self.init("propose", "--compare", want=4))
 
 
+FLUTTER = {"pubspec.yaml": "name: a\nenvironment:\n  sdk: '>=3.0.0 <4.0.0'\ndependencies:\n  flutter:\n    sdk: flutter\n",
+           ".fvmrc": '{"flutter": "3.24.0"}\n', "lib/main.dart": "void main() {}\n", "test/a_test.dart": "void main() {}\n",
+           ".github/workflows/ci.yml": "on: [push]\njobs:\n  t:\n    steps:\n      - run: flutter test\n      - run: flutter analyze\n"}
+
+
+class Kept(World):
+    """1.5.5 A: `--compare` makes its draft without answers — a committed value only a human's answer (or a human after
+    `init write`) gives showed as `→ null`, the test command a human wrote even as LOOSENED. Now such a value is kept
+    (`kept`, no difference); the toolchain answer is read back and the draft made with it."""
+
+    FILES = dict(FILES, **{".github/workflows/ci.yml": "on: [push]\njobs:\n  t:\n    steps:\n      - run: ruff check .\n"})
+
+    def commit_draft(self, change=None):
+        """The draft (with the recorded answers) committed as the settings; the init folder removed (a fresh machine)."""
+        cfg = self.record(I.DRAFT)["config"]
+        if change:
+            change(cfg)
+        shutil.rmtree(pathsmod.init_dir(self.home, REPO))
+        self.repo.write(defaults.ENGINE_SETTINGS, json.dumps(cfg))
+        self.repo.commit("settings")
+        self.text = self.init("propose", "--compare", json_out=False)
+        return self.init("propose", "--compare")
+
+    def test_a_written_test_command_and_the_answer_only_keys_are_kept(self):
+        d = self.init("propose")
+        self.assertIn((Q.TEST_COMMAND.value, None), {(q["question"], q["item"]) for q in d["questions"]})
+        self.answer(Q.TEST_COMMAND.value, "python -m pytest -q tests")
+        self.answer(Q.FOLLOWUPS_DRY_RUN.value, "dry-run")
+
+        def human(cfg):
+            cfg["features"] = {"sprint": False}
+            cfg["allowed_models"] = ["opus"]
+            cfg["allowed_efforts"] = ["high"]
+        got = self.commit_draft(human)
+        self.assertEqual((got["differences"], got["loosened"]), ([], 0), "before: [LOOSENED] commands test and four → null")
+        self.assertEqual({(k["area"], k["item"]): k["committed"] for k in got["kept"]},
+                         {("commands", "test"): "python -m pytest -q tests", ("followups_dry_run", "followups_dry_run"): True,
+                          ("features", "features"): {"sprint": False}, ("allowed_models", "allowed_models"): ["opus"],
+                          ("allowed_efforts", "allowed_efforts"): ["high"]})
+        self.assertIn("5 kept value(s)", self.text)
+        self.assertIn('[kept] commands test: "python -m pytest -q tests" — a human\'s answer to `test-command`', self.text)
+        self.assertNotIn("LOOSENED", self.text)
+        self.assertNotIn("→ null", self.text)
+        self.assertFalse(os.path.exists(pathsmod.init_dir(self.home, REPO)), "--compare writes nothing")
+        self.assertCheckoutUntouched()
+
+    def test_a_recorded_answer_is_compared_not_kept(self):
+        """With a recorded answer the draft has the value: a committed value that differs is a row again."""
+        self.init("propose")
+        self.answer(Q.TEST_COMMAND.value, "python -m pytest -q")         # this machine's answer stays recorded
+        cfg = self.record(I.DRAFT)["config"]
+        cfg["commands"]["test"]["cmd"] = "python -m pytest -q tests"
+        self.repo.write(defaults.ENGINE_SETTINGS, json.dumps(cfg))
+        self.repo.commit("settings")
+        got = self.init("propose", "--compare")
+        self.assertEqual([(r["area"], r["item"], r["loosened"]) for r in got["differences"]], [("commands", "test", None)])
+        self.assertEqual(got["kept"], [])
+
+    def test_the_pure_rules(self):
+        cmd = {"commands": {"test": {"cmd": "t"}}}
+        self.assertEqual(I.compare(cmd, {"commands": {}}), [
+            {"area": "commands", "item": "test", "committed": "t", "draft": None, "loosened": True}],
+            "without the question it is a missing check")
+        kept = []
+        self.assertEqual(I.compare(cmd, {"commands": {}}, unanswered={(Q.TEST_COMMAND.value, None)}, kept=kept), [])
+        self.assertEqual([k["item"] for k in kept], ["test"])
+        self.assertEqual(I.compare({"commands": {"e2e": {"cmd": "e"}}}, {"commands": {}},
+                                   unanswered={(Q.TEST_COMMAND.value, None)})[0]["loosened"], True, "only `test`")
+        self.assertEqual(I.compare({"followups_dry_run": True}, {}), [
+            {"area": "followups_dry_run", "item": "followups_dry_run", "committed": True, "draft": None, "loosened": None}],
+            "the question not unanswered (an answer the draft has, or VW1's pure call): a row")
+        self.assertEqual(I.compare({"followups_dry_run": True}, {}, unanswered={(Q.FOLLOWUPS_DRY_RUN.value, None)}), [])
+        self.assertEqual(I.compare({"features": {"x": True}}, {}), [], "init never drafts features")
+        self.assertEqual(I.compare({}, {"allowed_models": ["a"]})[0]["committed"], None, "a draft value is still compared")
+        # init never drafts a level: one a human raised above the default is kept (before: LOOSENED)
+        kept = []
+        self.assertEqual(I.compare({"irreversible_levels": {"hard-to-revert": "human-decision"}}, {}, kept=kept), [])
+        self.assertEqual([(k["area"], k["item"], k["committed"]) for k in kept],
+                         [("irreversible_levels", "hard-to-revert", "human-decision")])
+        # a value that widens what runs or lowers a protection stays a `stricter` row (a human sees it at every compare)
+        wide = {"sandbox_exceptions": {"allow_local_binding": True}, "quarantine": [{"test": "x"}],
+                "not_checked_locally": [{"name": "n"}], "registry_hosts": ["a.b"], "outside_checks": [{"name": "apk"}],
+                "irreversible_levels": {"external-side-effect": "notify"}}
+        self.assertEqual(sorted(r["loosened"] for r in I.compare(wide, {}, unanswered={("registry-host", "a.b")})),
+                         [False] * 6)
+
+    def test_a_conflict_candidate_with_the_sdk_prefix(self):
+        P = 'export PATH="$GLD_FLUTTER_ROOT/bin:$PATH"; '
+        choices = {"test": {"c-1": "flutter test", "c-2": "flutter test --tags unit"}}
+        q = {(Q.COMMAND_CONFLICT.value, "test")}
+        draft = {"commands": {"test": {"cmd": P + "flutter test"}}}
+        kept = []
+        self.assertEqual(I.compare({"commands": {"test": {"cmd": P + "flutter test --tags unit"}}}, draft, choices=choices,
+                                   unanswered=q, kept=kept), [])
+        self.assertEqual(kept[0]["committed"], P + "flutter test --tags unit")
+        for text in ("flutter test --tags unit", P + "flutter test -x"):        # no prefix / no candidate: a row
+            self.assertEqual(len(I.compare({"commands": {"test": {"cmd": text}}}, draft, choices=choices, unanswered=q)), 1)
+        self.assertEqual(len(I.compare({"commands": {"test": {"cmd": P + "flutter test --tags unit"}}}, draft, choices=choices)),
+                         1, "an answered conflict: the draft has the human's text")
+
+
+class KeptConflict(World):
+    FILES = Conflict.FILES
+
+    def test_the_other_candidate_is_kept(self):
+        d = self.init("propose")
+        q = next(x for x in d["questions"] if x["question"] == Q.COMMAND_CONFLICT.value)
+        other = next(i for i, t in q["choices"].items() if not t.startswith(d["config"]["commands"]["test"]["cmd"] + " — "))
+        self.answer(Q.COMMAND_CONFLICT.value, other, "test")
+        cfg = self.record(I.DRAFT)["config"]
+        self.assertNotEqual(cfg["commands"]["test"]["cmd"], d["config"]["commands"]["test"]["cmd"])
+        shutil.rmtree(pathsmod.init_dir(self.home, REPO))
+        self.repo.write(defaults.ENGINE_SETTINGS, json.dumps(cfg))
+        self.repo.commit("settings")
+        got = self.init("propose", "--compare")
+        self.assertEqual(got["differences"], [], "before: [changed] commands test")
+        self.assertEqual([(k["area"], k["item"], k["committed"]) for k in got["kept"]],
+                         [("commands", "test", cfg["commands"]["test"]["cmd"])])
+
+
+class KeptToolchain(World):
+    """The toolchain answer reaches toolchain_prepare, the SDK prefix of every command and cache_env: on a machine
+    with no SDK folder (or several) every one of them was a difference."""
+    FILES = FLUTTER
+
+    def committed(self, frm):
+        sha = self.repo.head()
+        dec = {"note": "t", "toolchain": {"flutter-sdk": {"from": frm, "why": "the SDK of the machine that wrote it"}}}
+        cfg = I.convert(self.repo.path, sha, dec, self.env)["config"]
+        self.repo.write(defaults.ENGINE_SETTINGS, json.dumps(cfg))
+        self.repo.commit("settings")
+        return cfg
+
+    def test_the_committed_choice_is_read_back(self):
+        d = self.init("propose")
+        self.assertIn((Q.TOOLCHAIN.value, "flutter-sdk"), {(q["question"], q["item"]) for q in d["questions"]},
+                      "no SDK folder in this HOME")
+        shutil.rmtree(pathsmod.init_dir(self.home, REPO))
+        cfg = self.committed("/opt/sdk/flutter")
+        self.assertTrue(cfg["commands"]["test"]["cmd"].startswith('export PATH="$GLD_FLUTTER_ROOT'))
+        self.assertLessEqual({"toolchain_prepare", "commands", "cache_env"}, {r["area"] for r in I.compare(cfg, d["config"])},
+                             "what the draft without the answer shows (before)")
+        got = self.init("propose", "--compare")
+        self.assertEqual(got["differences"], [])
+        self.assertEqual([(k["area"], k["item"], k["committed"]) for k in got["kept"]],
+                         [("toolchain_prepare", "flutter-sdk", "/opt/sdk/flutter")])
+        self.assertFalse(os.path.exists(pathsmod.init_dir(self.home, REPO)))
+
+    def test_no_copy_is_read_back_as_none(self):
+        self.committed(None)
+        got = self.init("propose", "--compare")
+        self.assertEqual((got["differences"], [k["committed"] for k in got["kept"]]), ([], [None]))
+
+    def test_what_cannot_be_read_back_stays_a_row(self):
+        plain = {"questions": [{"question": Q.TOOLCHAIN.value, "item": "flutter-sdk", "text": "x"}]}
+        two = {"toolchain_prepare": [{"name": "flutter-sdk", "sync": {"from": ["/a", "/b"], "to": "flutter-sdk"}}]}
+        self.assertEqual(I.read_back(two, plain, []), ({}, []))
+        one = {"toolchain_prepare": [{"name": "flutter-sdk", "sync": {"from": ["/a"], "to": "flutter-sdk"}}]}
+        self.assertEqual(I.read_back(one, plain, [])[0], {"toolchain": {"flutter-sdk": {"from": "/a", "why": I.READ_BACK_WHY}}})
+        answered = [{"question": Q.TOOLCHAIN.value, "item": "flutter-sdk", "answer": "none", "note": "n", "at": ""}]
+        self.assertEqual(I.read_back(one, plain, answered), ({}, []), "a recorded answer wins")
+        self.assertEqual(I.read_back(one, {"questions": []}, []), ({}, []), "not asked: the draft has its own")
+
+
 class Contract(World):
     def test_the_command_line_reaches_it(self):
         out = io.StringIO()

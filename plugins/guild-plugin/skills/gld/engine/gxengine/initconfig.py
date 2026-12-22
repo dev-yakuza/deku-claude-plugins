@@ -377,13 +377,13 @@ def _title_rule(rule):
     return {"pattern": rule.get("pattern"), "prefix": rule.get("prefix") or {}}
 
 
-def _pr_title_rows(committed, draft, candidates, row):
+def _pr_title_rows(committed, draft, candidates, row, keep):
     """1.5.4 B: `pr_title` against what CI checks. The draft of `--compare` has no answers, so its config never holds
     `pr_title` (only the pr-title answer writes it, 1.5.3 C3) — the plain comparison showed a committed rule as
     `→ null` and never showed the CI's rule. The draft's side is the answered rule when there is one, else the
     candidates the CI's title checks gave (convert_config.pr_title_candidates): the committed rule is the same when
-    one candidate has its pattern and prefix. Every row is None (`changed`): a title rule shapes the engine's PR
-    titles, it protects nothing — a human reads it."""
+    one candidate has its pattern and prefix — then it is a kept value (1.5.5 A: a human chose that candidate). Every
+    row is None (`changed`): a title rule shapes the engine's PR titles, it protects nothing — a human reads it."""
     a = committed.get("pr_title")
     cands = [_title_rule(draft["pr_title"])] if draft.get("pr_title") else [_title_rule(c) for c in candidates or ()]
     one = (lambda xs: xs[0] if len(xs) == 1 else xs)
@@ -400,26 +400,94 @@ def _pr_title_rows(committed, draft, candidates, row):
         row("pr_title", "pattern", a["pattern"], one([c["pattern"] for c in cands]), None)
     elif a not in same:
         row("pr_title", "prefix", a["prefix"], one([c["prefix"] for c in same]), None)
+    elif not draft.get("pr_title"):
+        keep("pr_title", "rule", committed["pr_title"], KEPT_ANSWER.format(Q.PR_TITLE.value) + " — one of the CI's rules")
 
 
-def compare(committed, draft, pr_title_candidates=None):
+NO_DRAFT_SOURCE = {"features": "set by the repository after `init write` — init never drafts it",
+                   "allowed_models": "set by the repository after `init write` — init never drafts it",
+                   "allowed_efforts": "set by the repository after `init write` — init never drafts it"}
+"""1.5.5 A: settings keys no init draft has (no file of the repository and no question gives them): a committed value
+is a kept value, never `→ null`."""
+ANSWER_ONLY = {"followups_dry_run": Q.FOLLOWUPS_DRY_RUN.value}
+"""1.5.5 A: settings keys only an answer writes (no file gives them): a committed value is kept while the draft has no
+answer to that question."""
+KEPT_ANSWER = "a human's answer to `{}` — the draft without that answer has no source for it"
+READ_BACK_WHY = "read from the committed settings by `init propose --compare` (1.5.5 A)"
+
+
+def read_back(committed, plain, answers):
+    """1.5.5 A: the answers `--compare` reads from the committed settings → (decisions to add, kept entries). Only the
+    `toolchain` answer: the draft tool spreads it over several keys (toolchain_prepare, the SDK prefix of every
+    command, cache_env), so the draft is made again with the committed choice instead of showing each key as a
+    difference. Read only when the draft asks the question (no SDK folder or several on this machine) and no recorded
+    answer settles it: the one `sync` entry with one source = that source, no `sync` entry = `none`; anything else
+    (several sources, a source the draft tool refuses) is not read — the rows stay."""
+    extra, kept = {}, []
+    syncs = [e for e in committed.get("toolchain_prepare") or [] if "sync" in e]
+    for q in plain["questions"]:
+        if q["question"] != Q.TOOLCHAIN.value or settled(q, answers):
+            continue
+        if not syncs:
+            frm = None
+        elif len(syncs) == 1 and len(syncs[0]["sync"]["from"]) == 1 \
+                and str(syncs[0]["sync"]["from"][0]).startswith(("{home}/", "/")):
+            frm = syncs[0]["sync"]["from"][0]
+        else:
+            continue
+        extra.setdefault("toolchain", {})[q["item"]] = {"from": frm, "why": READ_BACK_WHY}
+        kept.append({"area": "toolchain_prepare", "item": q["item"], "committed": frm,
+                     "source": KEPT_ANSWER.format(Q.TOOLCHAIN.value) + " (this machine: " + q["text"]
+                               + ") — the draft was made with the committed choice"})
+    return extra, kept
+
+
+def _candidate(text, draft_text, candidates):
+    """Is the committed command `text` one of the conflict's candidate texts, with the prefix the draft puts in front of
+    its own (the Flutter SDK prefix — the candidates are the texts before it)?"""
+    ends = [c for c in candidates if draft_text and draft_text.endswith(c)]
+    lead = draft_text[:len(draft_text) - len(max(ends, key=len))] if ends else ""
+    return any(text == lead + c for c in candidates)
+
+
+def compare(committed, draft, pr_title_candidates=None, *, choices=None, unanswered=None, kept=None):
     """The differences of a draft to the committed settings → [{area, item, committed, draft, loosened}]. `loosened` =
     the draft checks or protects less there (§5.0: a missing check, a wider exception, a missing rule) — True, False,
     or None when the engine cannot say (a changed text): a human reads it. A test-code / safety-net glob (where narrower
     is stricter, A15): one only the draft has is loosened unless a committed glob of the rule covers it (globs.covers —
     VW1's `**/*_test.dart` for `test/**/*_test.dart`); one only the committed rule has is stricter, or None when a
     wider draft glob took its place. `pr_title_candidates` = the CI's PR title rules ({pattern, prefix}, the draft's
-    `pr_title`) — `pr_title` is compared with them (1.5.4 B, _pr_title_rows)."""
-    rows = []
+    `pr_title`) — `pr_title` is compared with them (1.5.4 B, _pr_title_rows).
+
+    1.5.5 A — a kept value is no difference: a committed value only a human gives (an answer the draft does not have,
+    or a key init never drafts) goes to `kept` ({area, item, committed, source}) instead of a `→ null` row.
+    `unanswered` = the (question, item) pairs of the draft no recorded answer settles; `choices` = the draft's
+    command-conflict candidates ({command: {id: text}}). Kept: the `test` command when `test-command` is unanswered; a conflict's committed text
+    that is one of its candidates; the pr_title rule that is one of the CI's; NO_DRAFT_SOURCE; ANSWER_ONLY while its
+    question is unanswered; an irreversible level raised above the default the draft falls back to. A value that
+    widens what runs or is reached or lowers a protection (sandbox exceptions, quarantine, not_checked_locally,
+    outside_checks, an approved registry host, a lowered level) stays a `stricter` row: a human sees it again at every
+    compare."""
+    rows, unanswered, kept = [], set(unanswered or ()), (kept if kept is not None else [])
 
     def row(area, item, a, b, loosened):
         rows.append({"area": area, "item": item, "committed": a, "draft": b, "loosened": loosened})
 
+    def keep(area, item, a, source):
+        kept.append({"area": area, "item": item, "committed": a, "source": source})
+
     ca, cb = committed.get("commands", {}), draft.get("commands", {})
+    conflicts = {n: list(c.values()) for n, c in (choices or {}).items() if (Q.COMMAND_CONFLICT.value, n) in unanswered}
     for n in sorted(set(ca) | set(cb)):
         a, b = ca.get(n), cb.get(n)
         ta, tb = [x and (x.get("cmd") or "plugin " + x["plugin"]) for x in (a, b)]
-        if ta != tb:
+        if ta == tb:
+            continue
+        if b is None and n == "test" and (Q.TEST_COMMAND.value, None) in unanswered:
+            keep("commands", n, ta, KEPT_ANSWER.format(Q.TEST_COMMAND.value) + " (no file of the repository names a test command)")
+        elif a is not None and b is not None and n in conflicts and _candidate(ta, tb, conflicts[n]):
+            keep("commands", n, ta, KEPT_ANSWER.format(Q.COMMAND_CONFLICT.value) + " — one of the candidates the sources give")
+        else:
             row("commands", n, ta, tb, True if b is None else (False if a is None else None))
     ra, rb = _rules(committed), _rules(draft)
     for key in sorted(set(ra) | set(rb)):
@@ -460,14 +528,21 @@ def compare(committed, draft, pr_title_candidates=None):
     for k in sorted(set(la) | set(lb)):
         a = la.get(k) or defaults.IRREVERSIBLE_DEFAULT_LEVEL.get(k)
         b = lb.get(k) or defaults.IRREVERSIBLE_DEFAULT_LEVEL.get(k)
-        if a != b:
+        if a != b and k not in lb and LEVELS.index(a) > LEVELS.index(b):
+            # 1.5.5 A: init never drafts a level (both sides fall back to the default) — a raised one is a human's
+            keep("irreversible_levels", k, a, "raised by the repository after `init write` — init drafts the default")
+        elif a != b:
             row("irreversible_levels", k, a, b, LEVELS.index(b) < LEVELS.index(a))
-    _pr_title_rows(committed, draft, pr_title_candidates, row)
+    _pr_title_rows(committed, draft, pr_title_candidates, row, keep)
     seen = {"commands", "path_rules", "secret_paths", "registry_hosts", "quarantine", "not_checked_locally", "outside_checks",
             "sandbox_exceptions",
             "irreversible_levels", "pr_title", "source", "format"}
     for k in sorted((set(committed) | set(draft)) - seen):
-        if committed.get(k) != draft.get(k):
+        if committed.get(k) == draft.get(k):
+            continue
+        if k in committed and draft.get(k) is None and (k in NO_DRAFT_SOURCE or (ANSWER_ONLY.get(k), None) in unanswered):
+            keep(k, k, committed[k], NO_DRAFT_SOURCE.get(k) or KEPT_ANSWER.format(ANSWER_ONLY[k]))
+        else:
             row(k, k, committed.get(k), draft.get(k), None)
     return rows
 
@@ -559,14 +634,21 @@ class _Run:
                     "into the commands' settings and keeps a backup); nothing is overwritten")
         return None
 
-    def make_draft(self, answers):
-        """The draft of HEAD with these answers (Refused when the tool refuses it)."""
+    def make_draft(self, answers, more=None):
+        """The draft of HEAD with these answers (Refused when the tool refuses it). `more(plain draft)` → (decisions
+        to add, anything) — `--compare` reads answers back from the committed settings (1.5.5 A, read_back); the
+        draft then carries that anything as `read_back`."""
         sha = self.head()
         d = plain = self.units.convert(self.checkout, sha, None, self.environ)
-        if answers:
+        extra, back = more(plain) if more else ({}, None)
+        if answers or extra:
             today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-            d = self.units.convert(self.checkout, sha, to_decisions(answers, plain, today), self.environ)
-        return dict(d, answers_sha256=_digest(answers))
+            dec = to_decisions(answers, plain, today)
+            for k, v in extra.items():
+                dec.setdefault(k, {}).update(v)
+            d = self.units.convert(self.checkout, sha, dec, self.environ)
+        d = dict(d, answers_sha256=_digest(answers))
+        return dict(d, read_back=back) if more else d
 
     def draft(self):
         """The current draft: of HEAD and of the recorded answers."""
@@ -717,14 +799,23 @@ class _Run:
             committed = repoconfig.RepoConfig.from_text(text).raw
         except repoconfig.ConfigError as e:
             raise Refused(str(e)) from e
-        d = self.make_draft(self.answers())
-        rows = compare(committed, d["config"], list((d.get("pr_title") or {}).values()))
+        answers = self.answers()
+        d = self.make_draft(answers, lambda plain: read_back(committed, plain, answers))
+        kept = list(d["read_back"])
+        unanswered = {(q["question"], q["item"]) for q in d["questions"] if not settled(q, answers)}
+        rows = compare(committed, d["config"], list((d.get("pr_title") or {}).values()), choices=d.get("choices"),
+                       unanswered=unanswered, kept=kept)
         loose = [r for r in rows if r["loosened"]]
         lines = [f"{len(rows)} difference(s) of the draft of {d['sha'][:12]} to the committed settings, {len(loose)} loosened"]
         mark = {True: "LOOSENED", False: "stricter", None: "changed"}
         lines += [f"[{mark[r['loosened']]}] {r['area']} {r['item']}: {json.dumps(r['committed'], ensure_ascii=False)} → "
                   f"{json.dumps(r['draft'], ensure_ascii=False)}" for r in rows]
-        self.emit({"sha": d["sha"], "differences": rows, "loosened": len(loose), "unusable": d["unusable"]}, "\n".join(lines))
+        if kept:        # 1.5.5 A: a human's value the draft has no source for — kept as committed, no difference
+            lines.append(f"{len(kept)} kept value(s) — a human gave them and no draft makes them; no difference:")
+            lines += [f"[kept] {k['area']} {k['item']}: {json.dumps(k['committed'], ensure_ascii=False)} — {k['source']}"
+                      for k in kept]
+        self.emit({"sha": d["sha"], "differences": rows, "loosened": len(loose), "kept": kept, "unusable": d["unusable"]},
+                  "\n".join(lines))
         return EXIT_OK
 
     # --- answer
@@ -916,7 +1007,7 @@ def run(action, args, environ, out, *, plugin_root, srt, user_tmp, units=None):
 
     doctor   pre-checks: git repository, GitHub origin, srt, python3; whether engine settings are committed
     propose  the draft from the 0.98.x settings → CI → lefthook → manifests; `--compare`: only the differences to
-             the committed settings, nothing written (TI5)
+             the committed settings and the values kept as committed (1.5.5 A), nothing written (TI5)
     answer   record one answer (schemas/init-decisions); question = codes.InitQuestion value (§2.9 table)
     check    base check of the draft (basecheck.check), then the role and srt canaries (canaryrun)
     write    .claude/guild/ of the checkout — refused when settings exist (TI9) or check did not pass (TI8)"""
