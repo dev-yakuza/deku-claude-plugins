@@ -25,6 +25,9 @@ from gxengine import defaults, paths as pathsmod, sprintdag, store
 from tests import c_world as W
 from tests import z_world as Z
 from tests.helpers import fakes
+from tests.helpers import heavyjob
+
+setUpModule, tearDownModule = heavyjob.module_lock(__name__)   # 1.5.6 G1 N6: a heavy job of the machine
 
 REPO, T, DEP, MEMBER = Z.REPO, 700, 41, 42
 ENGINE_PY = os.path.join(Z.ENGINE, "engine.py")

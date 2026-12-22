@@ -103,7 +103,9 @@ class SchemaFiles(unittest.TestCase):
                 # 1.4.0 H1
                 "health-snapshot",
                 # 1.5.0 item 1
-                "flow-tune-line"}
+                "flow-tune-line",
+                # 1.5.6 G7
+                "flow-aftercare"}
 
     def test_every_schema_present_and_keyword_checked(self):
         self.assertEqual(set(S.schema_names()), self.EXPECTED)
@@ -798,9 +800,13 @@ class Stage4Tables(unittest.TestCase):
         q = p["queue"]["anyOf"][1]["properties"]
         self.assertEqual(q["skipped"]["items"]["properties"]["reason"]["enum"], codes.FlowSkip.values())
         self.assertEqual(q["items"]["items"]["properties"]["rank"]["enum"], codes.FlowRank.values())
+        self.assertEqual(q["items"]["items"]["properties"]["action"]["enum"], codes.FlowAction.values())   # 1.5.6 E15
         self.assertEqual(q["items"]["maxItems"], defaults.FLOW_QUEUE_SHOWN)
         m = p["items"]["items"]["properties"]
         self.assertEqual(m["outcome"]["enum"], codes.MemberOutcome.values() + [None])
+        self.assertEqual(m["action"]["enum"], codes.FlowAction.values(), "no `evolve` item (F1-11: a log line)")
+        self.assertEqual(m["rank"]["enum"], codes.FlowRank.values())
+        self.assertEqual(m["stop_detail"]["enum"], codes.InfraReason.values() + [None])
         self.assertEqual(m["block"]["enum"], codes.MemberBlock.values() + [None])
         self.assertEqual(set(m["stop_reason"]["enum"]), set(codes.StopReason.values()) | {None})
         self.assertEqual(set(p["waits"]["properties"]), set(codes.FLOW_WAITING_FOR.values()) | {"window"})
@@ -1342,6 +1348,8 @@ LAYERS = {
     "catalog": 1, "ladder": 1,                                                  # stage 3 (V1)
     "sprintdag": 1, "issuerefs": 1,                                             # stage 4 (V1)
     "epicgraph": 1,                                                             # 1.1.0 E2
+    "localprovider": 1,                                                         # 1.5.6 L2 A1: the local model as a
+                                                                                # session's server (values only)
     # L2 boundary and the outside world
     "render": 2, "gitops": 2, "outbound": 2, "github": 2, "canary": 2, "instructions": 2,
     "sprinttracker": 2,                                                         # stage 4 (V1)
@@ -1401,6 +1409,7 @@ LAYERS = {
     "flowqueue": 3,                                                             # 1.4.0 F1-3: the flow's queue (pure)
     "flow": 4,                                                                  # 1.4.0 F1: engine.py flow
     "tune": 3,                                                                  # 1.5.0: the flow's small adjustments
+    "aftercare": 3,                                                             # 1.5.6 G7: the flow's after-the-PR work
     "healthscan": 4,                                                            # 1.4.0 H1: engine.py health
     "maintenance": 1,                                                           # 1.5.0 item 2: the maintenance slot
                                                                                 # (pure: codes, defaults only)
@@ -1550,6 +1559,7 @@ TARGET_LAYERS = {
     "roles": "infra",                                            # 1.2.0 R1: the role profiles (read, as repoconfig)
     "codequery": "infra",                                        # 1.2.0 R4a: gldq, read-only git queries
     "localllm": "infra",                                         # 1.3.0 L1: the local model client (as github)
+    "localprovider": "infra",                                    # 1.5.6 L2 A1: a local session's values (as paths)
     "browserbox": "infra",                                       # 1.4.2: the e2e run's Chromium (a process, its sandbox)
     "knowledge": "infra",                                        # 1.3.0 K1: the knowledge store (local records)
     "knowsearch": "infra",                                       # 1.3.0 K1: knowledge search (pure)
@@ -1604,6 +1614,7 @@ TARGET_LAYERS = {
     "flowqueue": "apps",                                         # 1.4.0 F1-3: the flow's queue (pure, its rules)
     "flow": "apps",                                              # 1.4.0 F1: engine.py flow (the supervisor, its views)
     "tune": "apps",                                              # 1.5.0 item 1: the flow's small adjustments (pure, its ledger)
+    "aftercare": "apps",                                         # 1.5.6 G7: the flow's after-the-PR work (GitHub, its ledger)
     "health": "apps",                                            # 1.4.0 H1: code health of a tree (pure, as llmtasks)
     "healthscan": "apps",                                        # 1.4.0 H1: engine.py health (snapshots, engine home)
     "methodstats": "apps",                                       # 1.4.0 H1: template x step statistics (records)
@@ -1708,6 +1719,17 @@ class ModuleBoundaries(unittest.TestCase):
             deps = set().union(*(internal_imports(f)[0] for f in package_files(mod)))
             with self.subTest(mod=mod):
                 self.assertFalse(llm & deps)
+
+    def test_the_local_provider_sends_nothing(self):
+        """1.5.6 L2 A1 (v153/l2-local-llm-stage2-design.md §3.1, §3.4): localprovider is the one module the run path
+        (render, session) may reach of the local model, and only as values — it imports no network, process or
+        local-model module (the calls are localllm.Client's, outside the run path). The run path's own list above
+        (llmwork, localllm, llmtasks) is unchanged in stage A."""
+        deps, ext = internal_imports(os.path.join(PKG, "localprovider.py"))
+        self.assertEqual(deps, {"defaults"})
+        self.assertLessEqual(ext, {"json", "math", "os", "re", "urllib"}, "no http / socket / subprocess")
+        with open(os.path.join(PKG, "localprovider.py"), encoding="utf-8") as f:
+            self.assertNotIn("urllib.request", f.read())
 
     def test_standard_library_only(self):
         files = [os.path.join(PKG, "__init__.py")] + [f for mod in LAYERS for f in package_files(mod)]

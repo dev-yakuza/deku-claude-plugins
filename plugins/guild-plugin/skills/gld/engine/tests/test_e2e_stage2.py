@@ -14,6 +14,9 @@ import unittest
 from gxengine import driver, store
 from tests import c_world as W
 from tests import z_world as Z
+from tests.helpers import heavyjob
+
+setUpModule, tearDownModule = heavyjob.module_lock(__name__)   # 1.5.6 G1 N6: a heavy job of the machine
 
 SPECS = Z.SPECS
 START = ["analyze", "ac-format", "plan"]

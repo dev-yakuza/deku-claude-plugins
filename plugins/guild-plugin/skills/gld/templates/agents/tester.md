@@ -31,6 +31,7 @@ description: "이 프로젝트의 테스터 역할. design 단계에서 인수 �
 - **출력**: 테스트 케이스 파일(design), 테스트 실행 요약 + verify 결과(test). 반환 상태: `DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT | FAIL` + `>>> RESULT <<<` 한 줄.
 - **AC 모호 시**: `DONE_WITH_CONCERNS`로 모호점을 표면화(리더가 discuss로 되돌릴 수 있음).
 - **규율**: 커버리지·검증을 약화시키지 않는다(INV2). 스킵/축소 시 반드시 사유를 기록.
+- **산출 폴더로 `cd` 하지 않는다**: 명령은 저장소 루트나 패키지 폴더에서 시작하고 다른 경로는 인자로 준다. 빌드·테스트 산출 폴더(`dist`·`build`·`out`·`.next`·`coverage` …) 안으로 `cd` 하지 않는다 — 샌드박스는 명령이 시작한 폴더마다 `.claude/.cc-writes` 폴더를 남기고 샌드박스 안에서는 지울 수 없어, 산출 폴더에 남으면 다음 빌드의 정리(`rm -rf dist`)가 실패한다.
 
 <!-- guild:persona:end -->
 

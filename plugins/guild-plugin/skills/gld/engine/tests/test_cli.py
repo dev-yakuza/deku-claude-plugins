@@ -49,7 +49,7 @@ class Parser(unittest.TestCase):
         self.assertIn("refused", out)
 
     def test_engine_py_entry(self):
-        p = subprocess.run([sys.executable, "-I", ENGINE_PY, "status", "--repo", "acme/app", "--issue", "9"],
+        p = subprocess.run([sys.executable, "-I", "-B", ENGINE_PY, "status", "--repo", "acme/app", "--issue", "9"],
                            capture_output=True, text=True,
                            env={"PATH": "/usr/bin:/bin", "HOME": tempfile.gettempdir(),
                                 "GLD_ENGINE_HOME": os.path.join(os.path.realpath(tempfile.mkdtemp()), "g")})
@@ -115,7 +115,7 @@ class WithWorld(unittest.TestCase):
         self.assertEqual(rc, cli.EXIT_OK, out)
         self.assertIn("log: ", out)
         paths = self.w.paths()
-        deadline = time.time() + 60
+        deadline = time.time() + 600                 # 1.5.6 B: a detached engine starts late on a loaded machine
         while lifecycle.read_rc(paths) is None and time.time() < deadline:
             time.sleep(0.2)
         self.assertEqual(lifecycle.read_rc(paths), driver.EXIT_REFUSED)

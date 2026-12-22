@@ -19,6 +19,9 @@ budget has `shapes` rows (template x size, from the M1 prediction table) — onl
                              used / left clause, "counted" (a key of `counted_text`; 1.2.0 L2) says the count the
                              caller applies instead of the row's (features.leader-limits counts per review round)
   names()                    the caps, in table order
+  expand(text)               1.5.6 G5 (E20 kind): a task text's {{limit:<name>}} (the count cap as a word: "five") and
+                             {{limit-times:<name>}} ("once", "twice", "three times") filled from value(name) — what a
+                             hand-written sentence of a leader text said as a number the repository may lower
 
 1.4.0 P7: value() takes the lower of the table's and the repository's `limit:<name>` contract override of the Issue
 this process runs (defaults.limit_overlay — the driver sets it with features.repo-contracts on; empty otherwise).
@@ -152,3 +155,31 @@ def explain(name, ctx=None):
     if unit == USD:
         left = round(left, 2)
     return text + table()["used_text"].format(used=_shown(used, unit), left=_shown(left, unit))
+
+
+TOKEN = re.compile(r"\{\{limit(-times)?:([a-z0-9-]+)\}\}")
+"""1.5.6 G5 (E20 kind): a count cap in a task text — {{limit:<name>}} or {{limit-times:<name>}} (expand)."""
+_TIMES = {1: "once", 2: "twice"}
+
+
+def times(n):
+    """A count as a number of times: once, twice, three times … (a number from eleven on)."""
+    return _TIMES.get(n) or f"{_word(n, COUNT)} times"
+
+
+def expand(text):
+    """1.5.6 G5 (E20 kind): `text` with its {{limit:<name>}} / {{limit-times:<name>}} tokens filled from value(name) —
+    the table's cap, lowered by the repository's `limit:<name>` override of the Issue this process runs
+    (defaults.limit_overlay). Before it the leader texts wrote the table's number by hand, and an Issue whose repository
+    lowered the cap read a count the engine no longer allowed. A text without the tokens is returned unchanged; a
+    cap that is not a count is a ValueError (fail closed)."""
+    if "{{limit" not in text:
+        return text
+
+    def fill(m):
+        name = m.group(2)
+        if _row(name)["unit"] != COUNT:
+            raise ValueError(f"limit {name!r} is not a count cap")
+        n = value(name)
+        return times(n) if m.group(1) else _word(n, COUNT)
+    return TOKEN.sub(fill, text)

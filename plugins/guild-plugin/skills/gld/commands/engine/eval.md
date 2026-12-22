@@ -85,7 +85,11 @@ a variant) are two rows, `VERSION (RUN)` (a version with one run keeps its plain
 of a version in one row as before. `--control` takes a run id or such a row name too. The case rows are
 `case #repeat (run)` with the minutes and the arm's variant (`--variant` name, else `patch <sha>` / `override <sha>`).
 The AC cell adds `채점 n/m · 미채점 k`: how many results the AC agreement judged, and how many it could not (no
-done-gate in the case, or AC numbers that differ) — those still pass as before; the count only shows it.
+done-gate in the case, or ACs that do not pair) — those still pass as before; the count only shows it. 1.5.6: the
+done-gate's AC verdicts are paired by **AC text** when the case's ACs and the run's analysis both have it (one to one,
+each the other's single best, at least half alike by character bigrams — the numbers play no part): an analysis
+that numbers the same ACs otherwise is judged, and one that says other things under the same numbers is not (a row
+cell `AC 내용 다름`). Without texts on both sides the AC numbers decide as before (`AC 번호 다름`).
 
 ## Trying a switch — `evalset run --config-patch FILE` (1.3.0 V7)
 
@@ -98,7 +102,11 @@ python3 -I <<SKILL_DIR>>/engine/engine.py evalset run --config-patch PATCH_FILE 
 default branch is pinned at **one commit over the base** whose only change is that file — the run starts from it, the
 changed paths are counted from it, and the user's checkout gets no ref and no object. Patched settings the engine
 would refuse are refused before anything runs. run.json and every result carry the file's sha256 (and the commit), so
-a control and a variant are told apart; `--resume` with another file is refused.
+a control and a variant are told apart; `--resume` with another file is refused. 1.5.6: the one patch goes into
+every case's base, so when the cases are of several repositories it may set only an arm's condition — `features`,
+`allowed_models`, `allowed_efforts`, `run_timeout_min`, `irreversible_levels`, `followups_dry_run`; a key of one
+repository's own settings (`commands`, `toolchain_prepare`, `path_rules`, `registry_hosts`, `cache_env`, …) is
+refused before anything runs (run each repository's cases apart with `--case`, and compare them apart).
 
 ## Trying contract overrides — `evalset run --override FILE` (1.4.0 P11)
 
@@ -146,7 +154,9 @@ engine runs — `knowledge ingest --checkout <the clone> --ref <the base>` with 
 refused ingest is the case's infra failure (a knowledge arm without its store would measure nothing).
 `--seed-knowledge-from DIR` (implies it) writes the `*.md` of DIR — a repository's facts folder today, with the
 Applies lines a merged PR added — over the base's `.claude/guild/knowledge/facts/` in the same one commit over each
-base as `--config-patch` (both arms the same commit), so a case's old base still gets today's Applies lines. Turn the
+base as `--config-patch` (both arms the same commit), so a case's old base still gets today's Applies lines — 1.5.6:
+in place of the base's facts: a base facts file DIR has not is taken out in that commit (the row's notes name it), so
+the case starts with DIR's facts and no others. Turn the
 switches on with `--config-patch` (`{"features": {"knowledge": true, …}}`), in both arms when only the switches on
 top of knowledge are measured. run.json and every result carry `seed_knowledge` {from, sha256} (a result also the
 commit); the control key holds it; `--resume` with another seed is refused.
@@ -184,6 +194,14 @@ list of runs (a long case or a repeat run apart, e.g. to stay inside a two-hour 
 are pooled and each case's repeats numbered again in the order given; runs of one arm that differ in engine commit or
 version, config patch, overrides or variant are refused (one arm is one condition).
 
+**Leaving a void result out** (1.5.6): `evalset compare A-r1,A-r2 V --exclude A-r2:word_app-2146 --exclude
+A-r1:app-3:2` — `RUN:CASE[:N]`, repeatable: the results of CASE in RUN (that run's own repeat N, else every repeat)
+are left out before the pooling, from the verdict and the 적합·결말 table alike. Use it for a repeat an
+infrastructure failure ended but recorded as an ending (a disk-full engine error that became `needs_human`, a runner
+that died collecting) — it would otherwise sit in the control's range and mean. An exclude that names no result of
+the two arms is refused (a typo is not silently nothing); the report lists what was left out (`excluded` in
+`--json`, a line above the table).
+
 **적합·결말** (1.5.0): below the verdict a second table, shown only — the verdict, f and c never read it. Per case,
 control → variant: the ending (done runs / runs, the stop steps of the others), minutes, production lines added
 (`fit.run.prod_added`), new files (`fit.new_files`), changed paths, paths outside the PR (`fit.outside` with hidden
@@ -213,6 +231,13 @@ up the segments and its cost holds every session; the row and the result say `re
 `continued`, and `evalset compare` marks the ending `↻`. A case without its folders runs from the start as before
 (its folder set aside as `.attempt-k`; `restarted` with the reason). `--case-wall-min N` bounds one case's engine
 calls (minutes, default 480).
+
+1.5.6: the human answers a case took are written to `<case folder>/human.json` before each is handed to the engine,
+so a runner killed outright (no row.json) goes on from there instead of from the first answer (the row says
+`human_answers_from`). A cut case nobody resumes keeps its clone and bare origin under
+`<engine home>/tmp/evalset/<run>/<n>` — every `evalset run` (the dry run too) names such folders of runs whose runner
+is gone (`kept for --resume: …`); `--resume` of that run continues them, removing the folder gives them up (a later
+`--resume` runs them from the start).
 
 ## A runner that outlives the conversation — `--detach`, `evalset wait`, `evalset stop` (1.5.0)
 
@@ -312,8 +337,12 @@ The set the engine is judged by is changed only by a person (design §3.4):
   check it first: anything different puts **평가 바뀜** at the top and judges nothing (no verdict, no AC or control
   judgment) until a person freezes again.
 - While an evaluation run's engine runs, the cases folder is unreadable (mode 0; a `<folder>.gld-lock` marker beside
-  it — the next evalset command gives a folder back its mode when the run that locked it is gone). Each run starts by
-  locking it and trying to read it as the same user its sessions run as; if that still reads, the run is refused.
+  it — the next evalset command gives a folder back its mode when the run that locked it is gone). 1.5.6: the marker
+  also names the engine's process group — a runner killed outright leaves its engine running in a session of its
+  own, and the folder stays locked (every evalset command over it refused, naming that group and `kill -TERM -<group>`)
+  until that engine is gone too; before, the next run took the dead runner's marker as stale and opened the folder
+  while the orphan engine could still read it. Each run starts by locking it and trying to read it as the same user
+  its sessions run as; if that still reads, the run is refused.
 - An experiment whose patch touches the evaluation itself (`gxengine/evalset.py`, `evalrun.py`, `evalgh.py`,
   `evalhidden.py`, `evalcompare.py`, `schemas/evalset-*`, `data/evalset/*`) is marked `eval_touched`; the ledger
   refuses `adopt` / `adopt-cost` for it — a person decides.

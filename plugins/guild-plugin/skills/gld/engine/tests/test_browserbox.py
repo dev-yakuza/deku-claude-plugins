@@ -69,7 +69,7 @@ def install(engine_home, version=VERSION, name="playwright-core", folder=VERSION
     return core
 
 
-def gone(pid, within=5.0):
+def gone(pid, within=30.0):          # 1.5.6 B: a bound, not a race (a killed process is reaped later under load)
     end = time.monotonic() + within
     while time.monotonic() < end:
         try:

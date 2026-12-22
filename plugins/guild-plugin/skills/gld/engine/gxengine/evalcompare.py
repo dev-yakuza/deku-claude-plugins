@@ -1,13 +1,16 @@
 """1.3.0 V8: `engine.py evalset compare CONTROL VARIANT` — a change is adopted only when it moves the evaluation set by
 more than the set's own noise (design/guild/24-redesign/v130/v1-eval-evolve-design.md §2.2).
 
-    engine.py evalset compare CONTROL VARIANT [--cases DIR] [--md OUT] [--json OUT]
+    engine.py evalset compare CONTROL VARIANT [--cases DIR] [--exclude RUN:CASE[:N]]… [--md OUT] [--json OUT]
 
 CONTROL and VARIANT are evaluation runs (`evalset run --repeat 2`): a run id under <engine home>/evalset/runs/, or a
 run folder. Each run's results are paired by case and repeat; only cases that have results in both runs count.
 1.5.0 oe3: an arm may be several runs, comma-separated (`A-r1,A-r2,A-2117`: a long case run apart) — pooled, each
 case's repeats numbered again in the order given; runs of one arm that differ in engine, patch, overrides or variant
-are refused (load_arm).
+are refused (load_arm). 1.5.6 E10: `--exclude RUN:CASE[:N]` (repeatable) leaves a void result out before the pooling
+— a repeat an infrastructure failure ended (a disk-full engine error recorded as needs_human, a runner that died
+collecting) would otherwise sit in the control's range and mean; an exclude that names no result is refused, and the
+report lists what was left out (`excluded`, a line above the table).
 
   Solved     per result: 1 when the hidden behavior tests passed (the result's hidden: ran, F2P-verified, a behavior
              file), 0 when they failed, none otherwise; per case the mean over its repeats
@@ -137,18 +140,49 @@ ARM_SAME = (("engine_commit", lambda rep: rep.get("engine_commit")),
 """1.5.0 oe3: what every run of one arm must share — one arm is one condition."""
 
 
-def load_arm(spec, environ=None):
+def parse_exclude(spec):
+    """1.5.6 E10: `RUN:CASE[:N]` → (run id, case id, repeat or None) — the results of CASE in RUN (its repeat N, as
+    that run numbered it, else every repeat). CompareError when it is not of that form."""
+    parts = str(spec).split(":")
+    if len(parts) not in (2, 3) or not all(p.strip() for p in parts) \
+            or (len(parts) == 3 and not (parts[2].isdigit() and int(parts[2]) >= 1)):
+        raise CompareError(f"--exclude {spec!r}: not RUN:CASE or RUN:CASE:N (N = the run's own repeat, 1, 2, …)")
+    return parts[0].strip(), parts[1].strip(), int(parts[2]) if len(parts) == 3 else None
+
+
+def _drop_excluded(run, excludes, used):
+    """`run` without the results an exclude names (run id = run["id"]); `used` gets the index of every exclude that
+    named a result. The case folders (`dirs`) stay parallel."""
+    if not excludes:
+        return run
+    keep_r, keep_d, gone = [], [], []
+    for res, folder in zip(run["results"], run["dirs"]):
+        hit = [i for i, (rid, cid, rep) in enumerate(excludes)
+               if rid == run["id"] and cid == res["case"] and rep in (None, res.get("repeat") or 1)]
+        if hit:
+            used.update(hit)
+            gone.append({"run": run["id"], "case": res["case"], "repeat": res.get("repeat") or 1})
+        else:
+            keep_r.append(res)
+            keep_d.append(folder)
+    return dict(run, results=keep_r, dirs=keep_d, excluded=gone)
+
+
+def load_arm(spec, environ=None, exclude=(), used=None):
     """1.5.0 oe3 (v150/6-eval-tools-design.md §3): an arm = one run, or several (`A-r1,A-r2,A-2117` — a case or a
     repeat run apart, e.g. a long case in a run of its own). The runs' results are pooled and each case's repeats
     numbered again in the order given (run by run, repeat by repeat: a case that is repeat 1 in two runs becomes 1 and
     2). Runs that differ in engine commit or version, config patch, overrides or variant are refused (CompareError,
-    the difference named)."""
+    the difference named). 1.5.6 E10: `exclude` = parse_exclude tuples — those results are left out of every run
+    before the pooling (a void repeat: a disk-full engine error, a runner that died collecting); `used` (a set) gets
+    the index of each exclude that named one; the arm's `excluded` lists them."""
     refs = [r.strip() for r in spec.split(",")]
     if not all(refs):
         raise CompareError(f"arm {spec!r}: an empty run id")
-    runs = [load_run(r, environ) for r in refs]
+    used = set() if used is None else used
+    runs = [_drop_excluded(load_run(r, environ), list(exclude), used) for r in refs]
     if len(runs) == 1:
-        return runs[0]
+        return dict(runs[0], excluded=runs[0].get("excluded") or [])
     if len({r["dir"] for r in runs}) != len(runs):
         raise CompareError(f"arm {spec!r}: a run is named twice")
     for name, get in ARM_SAME:
@@ -169,7 +203,7 @@ def load_arm(spec, environ=None):
     report = dict(first, run_id=",".join(r["id"] for r in runs),
                   control_key=keys.pop() if len(keys) == 1 else None, runs=[r["id"] for r in runs])
     return {"id": report["run_id"], "dir": runs[0]["dir"], "report": report, "results": results, "dirs": dirs,
-            "runs": [r["id"] for r in runs]}
+            "runs": [r["id"] for r in runs], "excluded": [x for r in runs for x in r.get("excluded") or ()]}
 
 
 def solved_value(res):
@@ -269,6 +303,7 @@ def compare(control_run, variant_run, cases, dev=None):
             "merge_ready_red": [red_a, red_v], "forbidden": forbidden, "tests_removed": removed,
             "cost_decrease_median": cost_drop, "rule": {k: dev[k] for k in ("solved_margin", "cost_floor", "repeats")},
             "verdict": verdict, "rows": rows,
+            "excluded": (control_run.get("excluded") or []) + (variant_run.get("excluded") or []),   # 1.5.6 E10
             "fit_columns": list(FIT_COLUMNS), "fit_rows": fit_rows(control_run, variant_run, cases)}    # 1.5.0 oe2
 
 
@@ -405,6 +440,9 @@ def to_markdown(rep):
               f"- merge-ready ⓐ 빨강 사례: {rep['merge_ready_red'][0]} → {rep['merge_ready_red'][1]} · "
               f"must_not_change 위반 {rep['forbidden']} · base 테스트 삭제 {rep['tests_removed']} · 비용 감소 중앙 "
               + ("없음" if rep["cost_decrease_median"] is None else f"{rep['cost_decrease_median']:.0%}"), ""]
+    if rep.get("excluded"):                                                # 1.5.6 E10
+        lines += ["뺀 결과(--exclude, 판정·적합 표 모두에서 빠짐): " + ", ".join(
+            f"{x['run']} {x['case']} r{x['repeat']}" for x in rep["excluded"]), ""]
     if rep["only_control"] or rep["only_variant"]:
         lines += [f"한쪽에만 결과: 대조군 {', '.join(rep['only_control']) or '없음'} · 변형 "
                   f"{', '.join(rep['only_variant']) or '없음'}", ""]
@@ -471,7 +509,14 @@ def run_cli(args, environ, out):
     """engine.py evalset compare CONTROL VARIANT → exit 0 (EvalsetError → refused)."""
     folder = evalsetmod._cases_arg(args.cases, environ)
     cases = evalsetmod.load_cases(folder)
-    rep = compare(load_arm(args.control, environ), load_arm(args.variant, environ), cases)       # 1.5.0 oe3
+    excludes, used = [parse_exclude(x) for x in args.exclude or ()], set()       # 1.5.6 E10
+    control = load_arm(args.control, environ, excludes, used)                   # 1.5.0 oe3
+    variant = load_arm(args.variant, environ, excludes, used)
+    idle = [args.exclude[i] for i in range(len(excludes)) if i not in used]
+    if idle:
+        raise CompareError("--exclude names no result of the two arms: " + ", ".join(idle)
+                           + " (RUN = a run id of an arm, CASE = a case id, N = that run's own repeat)")
+    rep = compare(control, variant, cases)
     changed = evalsetmod.frozen_changes(folder, cases, environ)            # 1.3.0 V10
     if changed:
         rep["eval_changed"], rep["verdict"] = "; ".join(changed[:5]), None
@@ -498,6 +543,9 @@ def add_parsers(ep):
                         "apart (the same engine, patch, overrides and variant)")
     x.add_argument("variant", metavar="VARIANT", help="the variant run(s), as CONTROL")
     x.add_argument("--cases", metavar="DIR", help="the cases folder (default: <engine home>/evalset/cases)")
+    x.add_argument("--exclude", action="append", metavar="RUN:CASE[:N]",
+                   help="1.5.6: leave out the results of CASE in RUN (its repeat N, else every repeat) — a void "
+                        "repeat (an infrastructure failure recorded as an ending); repeatable, each must name one")
     x.add_argument("--md", metavar="OUT")
     x.add_argument("--json", metavar="OUT")
     return x

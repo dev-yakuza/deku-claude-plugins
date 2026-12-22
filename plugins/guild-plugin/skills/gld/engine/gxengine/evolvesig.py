@@ -90,8 +90,8 @@ import sys
 import tempfile
 import time
 
-from . import aftermath as aftermathmod, codes, defaults, digest as digestmod, features as featuresmod, github, globs, \
-    measure, paths as pathsmod, repoconfig, schema
+from . import aftermath as aftermathmod, codes, defaults, digest as digestmod, features as featuresmod, github, \
+    gitops as gitopsmod, globs, measure, paths as pathsmod, repoconfig, schema
 from . import knowledge as knowledgemod                    # 1.3.0 K1-9: knowledge-repeat
 from . import overrides as overridesmod                     # 1.4.0 P12: the `override` proposal kind
 
@@ -503,16 +503,9 @@ def github_signals(scanned, repo, make_gh, budget, since=None):
 
 def switch_on(repo_dir, environ, name=SWITCH):
     """features.<name> (default evolve-aftermath; knowledge_on: knowledge) of the repository's settings committed on
-    its default line (measure._resolve: origin/HEAD, origin/main, …) — False when they cannot be read. The working
-    folder's file never counts: a switch changes from the next run after its merge (README)."""
-    rp = measure._Repo(repo_dir, environ)
-    try:
-        ref, sha = measure._resolve(rp, None)
-        text = measure._git_text(rp, "show", f"{sha}:{repoconfig.CONFIG_PATH}")
-        raw = json.loads(text)
-    except (measure.MeasureError, ValueError, OSError, Exception):          # noqa: BLE001 — no settings: off
-        return False
-    return isinstance(raw, dict) and featuresmod.enabled(raw, name)
+    its default line (gitops.default_line_switch: origin/HEAD, origin/main, …) — False when they cannot be read. The
+    working folder's file never counts: a switch changes from the next run after its merge (README)."""
+    return gitopsmod.default_line_switch(repo_dir, name, environ)
 
 
 def aftermath_signals(repo, repo_dir, records, environ, since=None, make_gh=None, use_github=False):

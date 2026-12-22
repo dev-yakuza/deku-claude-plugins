@@ -6,7 +6,7 @@
 >
 > **Sections**: A labels · B markers · C role handoff · D stage return · E verify evidence ·
 > F owner/repo + `gh` write failures · G roster · H unattended · I parent/child · **(no J)** ·
-> K output language · L visual tests · M human directives.
+> K output language · L visual tests · M human directives (0.98.7 only).
 > There is deliberately **no Section J** — the letter was skipped, and callers are numerous
 > enough that renaming K would be a worse fix than recording the gap. A pointer to "Section J"
 > anywhere is a typo for one of the sections above; nothing was deleted.
@@ -51,7 +51,7 @@ note `gh label list --json name` returns a *flat* array of such objects instead 
 different shape; see `audit_readiness.md`):
 
 ```bash
-gh issue view <n> --json labels --jq '{stage: ([.labels[].name] | map(select(startswith("guild:") and . != "guild:child" and . != "guild:needs-human" and . != "guild:harness" and . != "guild:sprint")) | .[0] // "none"), paused: ([.labels[].name] | any(. == "guild:needs-human")), harness: ([.labels[].name] | any(. == "guild:harness")), child: ([.labels[].name] | any(. == "guild:child")), sprint: ([.labels[].name] | any(. == "guild:sprint"))}'
+gh issue view <n> --json labels --jq '{stage: ([.labels[].name] | map(select(startswith("guild:"))) - ["guild:child", "guild:needs-human", "guild:harness", "guild:sprint", "guild:ready", "guild:next-sprint", "guild:backlog", "guild:flow", "guild:maintenance", "guild:proposal", "guild:followup", "guild:triage", "guild:security", "guild:irreversible", "guild:watch", "guild:health"] | .[0] // "none"), paused: ([.labels[].name] | any(. == "guild:needs-human")), harness: ([.labels[].name] | any(. == "guild:harness")), child: ([.labels[].name] | any(. == "guild:child")), sprint: ([.labels[].name] | any(. == "guild:sprint"))}'
 ```
 
 It yields the stage plus one flag per non-stage kind (add `state` — or any other field — to `--json` and the projection when the caller also needs it; `rollback.md` does):
@@ -73,13 +73,21 @@ yields a comma-joined string like `"guild:child,guild:execute"` that matches **n
 Verified against the real `jq` binary: `["guild:child","guild:test"]` → `guild:test`;
 `["guild:children"]` → `guild:children`; `["guild:qa","guild:needs-human"]` → `guild:qa` +
 `paused: true`; `["guild:harness"]` → `"none"` + `harness: true`.
+**The excluded set is every non-stage `guild:` label the plugin puts on an Issue** (1.5.6 G5), subtracted as one
+jq array: the four kinds above, the flow's way in and its tracker (`guild:ready` — `init` P2 §7 creates it, people
+put it on Issues —, `guild:next-sprint`, `guild:backlog`, `guild:flow`) and the engine's markers (`guild:maintenance`,
+`guild:proposal`, `guild:followup`, `guild:triage`, `guild:security`, `guild:irreversible`, `guild:watch`,
+`guild:health`; their names are `engine/gxengine/defaults.py`'s `*_LABEL_NAME`). Before it, a Ready Issue nobody had
+started read `stage: "guild:ready"` — `monitoring.md` counted it as an engine Issue — and `rollback stage` found no
+stage to step back from. `tests/legacy_refs_test.sh` G holds the array equal to the engine's names and every copy
+below equal to this one.
 
 **In a list query** (`gh issue list … --json …,labels`), apply the same projection per element —
 `stage` + `paused` is the usual pair (add `harness`/`child` only if that caller renders them).
 This is exactly what `status.md`'s child discovery and `monitoring.md`'s bucketing do:
 
 ```
-{number, stage: ([.labels[].name] | map(select(startswith("guild:") and . != "guild:child" and . != "guild:needs-human" and . != "guild:harness" and . != "guild:sprint")) | .[0] // "none"), paused: ([.labels[].name] | any(. == "guild:needs-human"))}
+{number, stage: ([.labels[].name] | map(select(startswith("guild:"))) - ["guild:child", "guild:needs-human", "guild:harness", "guild:sprint", "guild:ready", "guild:next-sprint", "guild:backlog", "guild:flow", "guild:maintenance", "guild:proposal", "guild:followup", "guild:triage", "guild:security", "guild:irreversible", "guild:watch", "guild:health"] | .[0] // "none"), paused: ([.labels[].name] | any(. == "guild:needs-human"))}
 ```
 
 ⚠ **A new label kind is reflected here and nowhere else.** The generated supervisors whose `case`
@@ -158,6 +166,7 @@ Each stage persists its output as a GitHub Issue comment wrapped in a marker pai
 | `<!-- guild:qa:output -->` … `<!-- /guild:qa:output -->` | qa | holistic QA plan + result (exploratory/E2E/user-flow) + UI/UX gate verdict when applicable. Read by `status.md` and `review.md` (Step 1's agent-authored-PR rationale load). |
 | `<!-- guild:followups -->` … `<!-- /guild:followups -->` | qa (leader, Step 2.6); `review.md` Step 5 rewrites the answered lines | the deferred follow-up record (an unattended run also leaves a `<!-- guild:followups:pr:<N> -->` notice comment on the PR — the Issue number is part of the marker, so a PR closing several Issues carries one notice per Issue): one line per `후속 Issue 등록 필요` item, status token first — `unfiled` / `declined` / `filed #<n>` (ASCII, Section K). A **separate** comment from `guild:qa:output`, which Step 2 replaces on every QA re-run and would otherwise erase the human's `declined` answers. Read by `qa.md` Step 2.6 on a re-run (never re-ask `declined`) and by `review.md` Step 5, which asks only the `unfiled` items' question and then rewrites the answered lines (`filed #<n>` / `declined`). Read with `--paginate`. |
 | `<!-- guild:children:output -->` … `<!-- /guild:children:output -->` | design / plan (leader) | the child roster of a split parent — one line per child Issue. Written **once**, after every child already exists. ⚠ Informational only: it is **never** the split-idempotency guard (Section I) — the discovery query is. |
+| `<!-- guild:plan:no-split -->` … `<!-- /guild:plan:no-split -->` | plan (leader, Phase 3) | the 1.1.7 "나누지 않음" decision on an Issue `plan` judged one dev unit — the reason, who judged it, who approved it. Read by a later `/gld plan` (Phase 0) to keep or redo the decision. Written once per decision (a re-plan posts a new one). |
 | `<!-- guild:integration:output -->` … `<!-- /guild:integration:output -->` | dev Phase 2c (leader ∥ tech-lead) | parent-integration check once all children are `guild:done`: parent-AC → child coverage map, cross-child consistency, DoD closure, any gap found. |
 | `<!-- guild:sprint:plan -->` … `<!-- /guild:sprint:plan -->` | `sprint plan` (leader) | the sprint's goal, capacity reasoning and the **member table** — the canonical dependency source at run time. ⚠ In the tracking Issue's **BODY**, and **immutable** after creation: `plan-hash` over this block is what `sprint run` verifies before starting (`_sprint_dag.md` Section A · sprint design §4.6). |
 | `<!-- guild:sprint:run -->` … `<!-- /guild:sprint:run -->` | the engine's `sprint run` **supervisor (code, not an LLM)** | a copy of the run's state: `state`, `heartbeat`, `host`/`pid`, `window`, `completion`, one row per member — codes and numbers only. Replace-in-place (the oldest collaborator comment that carries it). The original is engine-local (`engine.py sprint status`). |
@@ -588,9 +597,9 @@ When a task is too large for one PR, design splits it into **child Issues** that
 
 **Child creation format** (design, its own Bash calls — temp-file body per `_bash_rules.md`):
 ```bash
-gh issue create --title "<slice name>" --body-file <temp> --label "guild:child" --label "guild:analyze"
+gh issue create --title "<slice name>" --body-file <temp> --label "guild:child"
 ```
-The body states the slice's scope + acceptance criteria + a `Parent Issue: #<parent>` line. Create children in **intended dependency order** (ascending Issue number then = execution order).
+No stage label (1.5.6 E24 — 0.98.7 put `guild:analyze` here; the 0.98.7 `dev.md` adds it when a child starts, and in this edition a child runs through its epic, never by a label). The body states the slice's scope + acceptance criteria + a `Parent Issue: #<parent>` line. Create children in **intended dependency order** (ascending Issue number then = execution order).
 
 **Child discovery** (its own Bash call — literal parent number substituted, no shell vars in the jq string per `_bash_rules.md`):
 ```bash
@@ -698,7 +707,14 @@ P <path> — <reason>
 
 ## Section M — Human directives (scope)
 
-The leader stops on some things out of a repo habit rather than a rule (`qa.md` Step 2's `### PR CI`; a judgment
+> **0.98.7 conversation flow only — not executed in this edition.** Its one reader is `_execute_spine.md` Step 4, which
+> only the 0.98.7 body of `dev.md` reads ("do not execute them"); `qa.md` and `batch.md` named below were removed in
+> 1.2.0. The engine reads no directive from an Issue's comments — a human answers a stopped run through the engine's
+> own commands (`commands/engine/dev.md` resume, `flow answer`). The two gate guards of these reads (0.99.2
+> `directive-slice`, `unmarked-comment`) are not in this edition's gate on purpose: no command makes those calls
+> (1.5.3 gate review). Kept as the reference the rule came from; a live command never points here.
+
+The leader stops on some things out of a repo habit rather than a rule (0.98.7 `qa.md` Step 2's `### PR CI`; a judgment
 call in `_execute_spine.md` Step 4). A human may have already said, on GitHub, not to stop on it. Measured
 (one-man-company #244 → #601 · #603 · #606 · #607): one directive, four readings — one qa applied it through an epic it
 never named, three did not. Guild's comments and the human's go out under **the same account**, so the author tells
@@ -731,5 +747,5 @@ nothing.
   `사람 지시 적용: #<m> (<댓글 URL>) — <한 줄>`.
 - **A habit stop records the reads** — its pause comment carries, on the line right after the cause line, either `사람 지시 확인: 없음 — 읽음: #<n> · 트래커 #<t>[ · 부모 #<p>]` or the `적용 가능한 사람 지시: …` line above (a missing line shows in the same place as the cause-line check, Section H).
 
-This decides only whether the leader stops out of habit; completion (labels — `batch.md` Phase 4) and the W5 grouping
+This decides only whether the leader stops out of habit; completion (labels — 0.98.7 `batch.md` Phase 4) and the W5 grouping
 of `env:` pauses are unchanged.

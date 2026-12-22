@@ -42,5 +42,5 @@ Show the `dashboard:` path as a `file://` link to open in a browser, and the `wa
   `features.local-llm` and this machine's local model on (`commands/engine/llm.md`) it also shows the local model's
   checked 「경위」 and a red run's 「실패: kind (추정)」 — a summary, never the engine's judgement.
 
-With the repository switch `features.dashboard` on (the engine settings `.claude/guild/config.json`, off by default), `/gld dev`,
+With the repository switch `features.dashboard` on (the engine settings `.claude/guild/config.json` committed on the default line — `origin/HEAD`, `origin/main`, …, never the branch checked out; off by default), `/gld dev`,
 `/gld resume` and `/gld sprint run` start the watcher themselves and print the `dashboard:` line.

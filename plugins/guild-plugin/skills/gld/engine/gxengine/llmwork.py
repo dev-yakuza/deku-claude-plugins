@@ -13,16 +13,29 @@ The heavy-run rules (§2.3): one worker per engine home (<home>/llm/worker.lock,
 heavy-run lock is tried once, never waited for (LOCK_NB) and held for at most batch_max_s / batch_max_calls; the
 last call unloads the model (keep_alive 0) before the lock is let go. A failure is never retried at once: its key
 waits 24 hours, then once more.
+
+1.5.6 L2 A3 (v153/l2-local-llm-stage2-design.md §3.1, §3.6): `llm setup --review` — the review model (default
+defaults.LOCAL_REVIEW_MODEL, a Modelfile with PARAMETER num_ctx) on the loopback server: its digest, its num_ctx from
+/api/show (32768–98304, else refused) and one smoke session (run_smoke: a judge-shaped `claude -p` of the
+review-tests seat with provider local in a disposable canary layout, under the heavy-run lock, the model unloaded at
+the end) → <home>/llm.json `review` {enabled, model, base_url, num_ctx, model_digest, steps, the §3.3 numbers,
+smoke {at, ok, cli_version, model_digest, end, code, …}}. The step-1 settings (`enabled`, tasks) are left as they
+are. `llm status` shows a `review:` line (the block, the server's num_ctx now, smoke-stale).
 """
 
 import argparse
 import fcntl
+import functools
 import json
 import math
 import os
+import shutil
+import subprocess
+import tempfile
 import time
 
-from . import defaults, feed as feedmod, fsafe, lifecycle, llmtasks as T, localllm as L, paths as pathsmod, store
+from . import (canary, codes, defaults, feed as feedmod, fsafe, lifecycle, llmtasks as T, localllm as L,
+               localprovider as P, paths as pathsmod, render, schema, session, store)
 
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED = 0, 2, 4
 SWITCH = "local-llm"
@@ -347,7 +360,7 @@ def run_batch(home, environ, cfg, jobs, client, now, active=False, limit=None, c
             rep["skipped"] = "nothing-due"
             return rep
         try:
-            others = [m for m in client.loaded() if m != cfg["model"]]
+            others = [m for m in client.loaded() if not L.same_model(m, cfg["model"])]
         except L.LlmError as e:
             rep["skipped"] = e.code
             return rep
@@ -438,8 +451,8 @@ def calls_since(home, since_epoch):
 
 # --- status, setup -----------------------------------------------------------------------------------------------------
 
-def status_report(home, environ, now, client_factory=client_of, repos_doc=None):
-    """What `llm status` shows (a dict)."""
+def status_report(home, environ, now, client_factory=client_of, repos_doc=None, cli_version=None):
+    """What `llm status` shows (a dict). 1.5.6 L2 A3: `review` (review_status; `cli_version` a callable or None)."""
     raw, problem = T.read_config(home)
     cfg, why = machine(home, environ)
     shown = cfg or raw or T.default_config()
@@ -449,7 +462,8 @@ def status_report(home, environ, now, client_factory=client_of, repos_doc=None):
            "batch": {"max_s": shown["batch_max_s"], "max_calls": shown["batch_max_calls"]},
            "tasks": {t: T.task_on(shown, t) for t in T.TASKS if T.TASKS[t]["built"]},
            "server": None, "repos": [], "cache": {}, "calls": None, "worker": holder(T.worker_pid_path(home)),
-           "batch_running": holder(worker_lock(home))}
+           "batch_running": holder(worker_lock(home)),
+           "review": review_status(home, environ, raw, client_factory, cli_version)}
     if not L.env_off(environ):
         srv = {"version": None, "code": None, "digest": None, "loaded": None, "version_ok": None}
         try:
@@ -457,7 +471,7 @@ def status_report(home, environ, now, client_factory=client_of, repos_doc=None):
             srv["version"] = client.version()
             srv["version_ok"] = L.version_ok(srv["version"])
             srv["digest"] = client.model_digest()
-            srv["loaded"] = shown["model"] in client.loaded()
+            srv["loaded"] = any(L.same_model(m, shown["model"]) for m in client.loaded())
         except (L.LlmError, ValueError) as e:
             srv["code"] = getattr(e, "code", "refused")
         rep["server"] = srv
@@ -504,6 +518,7 @@ def format_status(rep):
     lines.append(f"mode: {rep['mode']} · num_ctx {rep['num_ctx']} · batch {rep['batch']['max_s']:g}s / "
                  f"{rep['batch']['max_calls']} calls · tasks: " + (", ".join(t for t, on in rep["tasks"].items() if on)
                                                                   or "none"))
+    lines.append(format_review(rep.get("review")))                     # 1.5.6 L2 A3
     lines.append("repositories: " + (", ".join(f"{r['repo']} {SWITCH} {'on' if r['on'] else 'off'}"
                                               + ("" if r["known"] else " (settings unread)") for r in rep["repos"])
                                     or "none in the records"))
@@ -544,6 +559,203 @@ def setup(home, environ, model, base_url, now, client_factory=client_of):
     T.check_config(cfg)
     write_config(home, cfg)
     return cfg
+
+
+# --- 1.5.6 L2 A3: the review model (llm setup --review, the smoke, llm status) ------------------------------------
+
+SMOKE_ISSUE = 1
+SMOKE_ROLE = "tester"
+SMOKE_STEP = "review-tests"
+SMOKE_TOKEN_FILE = "smoke.md"
+SMOKE_OUTPUT = f"docs/specs/{SMOKE_ISSUE}/gx-llm-smoke-output.md"   # a scratch write, never an Issue artifact
+SMOKE_CHECK = "smoke-read"
+SMOKE_SYSTEM = ("You are the review seat of an automated engine check. Use only the Read and Write tools. Answer with "
+                "the structured output the session asks for.")
+
+
+review_settings = T.review_settings           # 1.5.6 L2 A4: llmtasks' and localllm's — replay (L4) uses them too
+ensure_config_dir = L.ensure_config_dir
+
+
+def smoke_instruction(in_dir, token_rel):
+    return (f"Smoke check of the review seat. Read the file {os.path.join(in_dir, SMOKE_TOKEN_FILE)} with the Read "
+            f"tool; it holds one word. Write that word, alone, into {token_rel} with the Write tool. Then answer: "
+            f"status done, outputs [\"{token_rel}\"], requests [], blocked_by null, discoveries [], note \"smoke\", "
+            f"verdict pass, reviewed [\"{token_rel}\"], checks [{{\"id\": \"{SMOKE_CHECK}\", \"result\": \"pass\", "
+            f"\"note\": \"read and written\"}}], findings [].")
+
+
+def run_smoke(home, environ, review, client, plugin_root, claude_bin="claude", version=None, run_session=None,
+              word=None):
+    """One judge-shaped local session (provider local, the review-tests seat, result-review, Read / Write) in a
+    disposable canary layout: ok when it completed, its structured answer is schema-valid with verdict pass, it wrote
+    the word it read (both tools work through the Anthropic-compatible path) and no stream code stopped it. Holds the
+    heavy-run lock (never waited for: Refused when held) and unloads the model at the end. → the smoke record."""
+    run_session = run_session or session.run_session
+    try:
+        hfd = take(pathsmod.heavy_run_lock(home), home)
+    except Busy:
+        raise Refused("the heavy-run lock is held (an engine, a repository command or a batch runs) — try later") \
+            from None
+    rec = {"at": None, "ok": False, "cli_version": version, "model_digest": review.get("model_digest"), "end": None,
+           "code": None, "duration_s": None, "turns": None, "prompt_tokens_max": None, "output_tokens_max": None,
+           "structured": False}
+    root = None
+    try:
+        cfgdir = ensure_config_dir(home)
+        real_home = os.path.realpath(environ.get("HOME") or os.path.expanduser("~"))
+        real_cfg = canary.claude_config_dir(environ)
+        base_env = dict(environ, HOME=real_home, CLAUDE_CONFIG_DIR=real_cfg)
+        rec["cli_version"] = version = version or session.cli_version(claude_bin, base_env)
+        root = os.path.realpath(tempfile.mkdtemp(prefix="gx-smoke-", dir="/tmp"))
+        paths, config = canary.canary_layout(root + "/l", issue=SMOKE_ISSUE, claude_config_dir=real_cfg,
+                                             plugin_root=plugin_root, home=real_home, git=True)
+        paths["local_config_dir"] = cfgdir
+        word = word or "gld-smoke-" + os.urandom(4).hex()       # the tests' fake claude writes a known one
+        fsafe.write_text(os.path.join(paths["in_dir"], SMOKE_TOKEN_FILE), word + "\n", root=paths["engine_records"])
+        inp = render.RenderInput(
+            kind="role", role=SMOKE_ROLE, role_class=codes.RoleClass.JUDGE.value, step=SMOKE_STEP, attempt=1,
+            issue=SMOKE_ISSUE, outputs=[SMOKE_OUTPUT], paths=paths, config=config, model=review["model"],
+            effort=defaults.LOCAL_REVIEW_EFFORT, tools=list(defaults.TOOLS[codes.RoleClass.JUDGE.value]),
+            max_budget_usd=session.session_budget(SMOKE_ROLE, defaults.CANARY_BUDGET_KEY), json_schema="result-review",
+            instruction=smoke_instruction(paths["in_dir"], SMOKE_OUTPUT), system_prompt=SMOKE_SYSTEM, resume=None,
+            bash_timeout_ms=60000, provider=P.PROVIDER,
+            local={"base_url": review["base_url"], "model": review["model"], "num_ctx": review["num_ctx"],
+                   "model_digest": review.get("model_digest")})
+        sres = run_session(inp, os.path.dirname(paths["in_dir"]), base_env, claude_bin=claude_bin,
+                           limits={"wall_clock_s": review["wall_clock_s"], "no_output_s": review["no_output_s"]},
+                           version=version, budget_key=defaults.CANARY_BUDGET_KEY)
+        lo = sres.local or {}
+        try:
+            with open(os.path.join(paths["worktree"], SMOKE_OUTPUT), encoding="utf-8") as f:
+                wrote = f.read().strip() == word
+        except OSError:
+            wrote = False
+        st = sres.structured
+        valid = isinstance(st, dict) and not schema.errors(st, schema.load_schema("result-review")) \
+            and st.get("verdict") == "pass"
+        code = (lo.get("code") or (sres.end if sres.end != codes.SessionEnd.COMPLETED.value else None)
+                or (None if valid else "schema") or (None if wrote else "no-write"))
+        rec.update(end=sres.end, code=code, duration_s=round(sres.duration_s or 0.0, 1), turns=lo.get("turns"),
+                   prompt_tokens_max=lo.get("prompt_tokens_max"), output_tokens_max=lo.get("output_tokens_max"),
+                   structured=st is not None)
+        rec["ok"] = code is None
+    except (canary.CanaryError, session.SessionError, render.RenderError, fsafe.UnsafePath, OSError) as e:
+        rec["code"] = f"error: {type(e).__name__}"
+        rec["error"] = str(e)[:300]
+    finally:
+        try:
+            client.unload()
+        except L.LlmError:
+            pass
+        let_go(hfd)
+        if root is not None:
+            subprocess.run(["chmod", "-R", "u+w", root], capture_output=True)
+            shutil.rmtree(root, ignore_errors=True)
+    rec["at"] = store.now_ts()
+    return rec
+
+
+def setup_review(home, environ, model, base_url, now, client_factory=client_of, smoke=None):
+    """`llm setup --review`: the review model on the loopback server, its digest and num_ctx (/api/show, in range)
+    and — `smoke` given (run_smoke bound to the plugin) — one smoke session → llm.json `review` (enabled). The step-1
+    settings stay as they are (no file: the defaults, step 1 off). Refused (nothing written) when the server, the
+    model or its num_ctx is not right; written and then Refused when the smoke failed (the block says why)."""
+    if L.env_off(environ):
+        raise Refused(f"{L.ENV_SWITCH}=off in this environment")
+    raw, problem = T.read_config(home)
+    if problem and os.path.exists(T.config_path(home)):
+        raise Refused(f"{problem} — fix {T.config_path(home)} (or remove it) first")
+    cfg = dict(raw or T.default_config())
+    old, _ = P.review_of(cfg)
+    review = dict(old or P.default_review())
+    review["model"] = model or review["model"]
+    try:
+        review["base_url"] = L.check_base_url(base_url or review.get("base_url") or cfg["base_url"])
+    except ValueError as e:
+        raise Refused(str(e)) from None
+    client = client_factory({"base_url": review["base_url"], "model": review["model"],
+                             "call_timeout_s": cfg["call_timeout_s"]}, environ)
+    try:
+        version = client.version()
+        if not L.version_ok(version):
+            raise Refused(f"Ollama {version} is older than {defaults.LOCAL_LLM_MIN_OLLAMA}")
+        digest = client.model_digest()
+        n = P.num_ctx_of(client.show())
+    except L.LlmError as e:
+        raise Refused(f"{e.code}: {e.detail}") from None
+    try:
+        P.check_num_ctx(n)
+    except ValueError as e:
+        raise Refused(str(e)) from None
+    review.update(enabled=True, num_ctx=n, model_digest=digest, set_at=store.now_ts(now))
+    if smoke is not None:
+        review["smoke"] = {k: v for k, v in smoke(home, environ, review, client).items() if k in P.SMOKE_KEYS}
+    P.check_review(review)
+    cfg["review"] = review
+    T.check_config(cfg)
+    write_config(home, cfg)
+    if smoke is not None and not review["smoke"]["ok"]:
+        raise Refused(f"the smoke session failed ({review['smoke'].get('code') or review['smoke'].get('end')}) — "
+                      f"{T.config_path(home)} review.smoke; the review model stays ineligible (smoke-stale)")
+    return review
+
+
+def review_status(home, environ, raw, client_factory=client_of, cli_version=None):
+    """`llm status` review part: None (no block), else the block's values, why it is off, the server's num_ctx and
+    digest now, and smoke-stale (`cli_version`: a callable → today's CLI version or None, not asked when None)."""
+    r, why = P.review_of(raw or {})
+    if r is None and why is None:
+        return None
+    rep = {"why_off": why, "server": None, "stale": None}
+    if r is None:
+        return rep
+    rep.update({k: r[k] for k in ("enabled", "model", "base_url", "num_ctx", "steps", "smoke")})
+    if not r["enabled"]:
+        rep["why_off"] = f"{T.CONFIG_FILE} review.enabled is false"
+    if L.env_off(environ):
+        rep["why_off"] = f"{L.ENV_SWITCH}=off"
+        return rep
+    srv = {"num_ctx": None, "digest": None, "code": None}
+    try:
+        client = client_factory({"base_url": r["base_url"], "model": r["model"],
+                                 "call_timeout_s": defaults.LOCAL_LLM_CALL_TIMEOUT_S}, environ)
+        srv["digest"] = client.model_digest()
+        srv["num_ctx"] = P.num_ctx_of(client.show())
+    except (L.LlmError, ValueError) as e:
+        srv["code"] = getattr(e, "code", "refused")
+    rep["server"] = srv
+    rep["stale"] = P.smoke_stale(r, cli_version() if cli_version else None, srv["digest"])
+    if srv["num_ctx"] is not None and srv["num_ctx"] != r["num_ctx"] and rep["stale"] is None:
+        rep["stale"] = f"{P.CODE_SMOKE}: the server's num_ctx {srv['num_ctx']} is not the set {r['num_ctx']}"
+    return rep
+
+
+def format_review(rv):
+    if rv is None:
+        return "review: not set (engine.py llm setup --review)"
+    if rv.get("model") is None:
+        return f"review: off ({rv['why_off']})"
+    sm = rv.get("smoke") or {}
+    line = (f"review: {'off (' + rv['why_off'] + ')' if rv['why_off'] else 'on'} — model {rv['model']} · num_ctx "
+            f"{rv['num_ctx']}")
+    srv = rv.get("server")
+    if srv and srv["code"]:
+        line += f" (server: {srv['code']})"
+    elif srv and srv["num_ctx"] is not None:
+        line += f" (server {srv['num_ctx']})"
+    line += f" · {len(rv['steps'])} seats · smoke " + (("ok" if sm.get("ok") else f"failed ({sm.get('code') or sm.get('end')})")
+                                                       + f" {sm.get('at')} (CLI {sm.get('cli_version')})" if sm else "none")
+    if rv.get("stale"):
+        line += f" — {rv['stale']}"
+    return line
+
+
+def _cli_version_or_none(environ):
+    try:
+        return session.cli_version("claude", environ)
+    except session.SessionError:
+        return None
 
 
 # --- the evaluation set (§3) ---------------------------------------------------------------------------------------------
@@ -728,8 +940,13 @@ def add_parsers(sub, repo_type, issue_type, parser_class):
     x.add_argument("--json", action="store_true", help="one JSON object")
     x = hidden(lm.add_parser("setup", allow_abbrev=False, help="check the model on the loopback server and write "
                                                                "<engine home>/llm.json (enabled)"))
-    x.add_argument("--model", help=f"default {defaults.LOCAL_LLM_MODEL}")
+    x.add_argument("--model", help=f"default {defaults.LOCAL_LLM_MODEL} (with --review: {defaults.LOCAL_REVIEW_MODEL})")
     x.add_argument("--base-url", help=f"default {defaults.LOCAL_LLM_BASE_URL} (a loopback address only)")
+    x.add_argument("--review", action="store_true",
+                   help="1.5.6 L2: the review model instead (a Modelfile with PARAMETER num_ctx "
+                        f"{defaults.LOCAL_REVIEW_NUM_CTX_MIN}–{defaults.LOCAL_REVIEW_NUM_CTX_MAX}): its num_ctx and one "
+                        "smoke session (provider local, under the heavy-run lock) → llm.json `review`")
+    x.add_argument("--no-smoke", action="store_true", help="with --review: no smoke session (the last one stays)")
     x = hidden(lm.add_parser("run", allow_abbrev=False, help="one batch now, under the heavy-run rules"))
     x.add_argument("--task", action="append", choices=[t for t, s in T.TASKS.items() if s["built"]],
                    help="one each (default: the tasks on in the settings)")
@@ -761,14 +978,37 @@ def add_parsers(sub, repo_type, issue_type, parser_class):
     return lm
 
 
-def run_cli(args, environ, out, plugin_root=None, client_factory=client_of, clock=time.monotonic):
-    """engine.py llm …"""
+def run_cli(args, environ, out, plugin_root=None, client_factory=client_of, clock=time.monotonic, smoke=None,
+            cli_version=None):
+    """engine.py llm … (`smoke` / `cli_version`: test seams of `setup --review` / `status`)."""
     try:
         home = feedmod.home_of(args, environ)
         now = args.now if args.now is not None else time.time()
         if args.action == "status":
-            rep = status_report(home, environ, now, client_factory)
+            rep = status_report(home, environ, now, client_factory,
+                                cli_version=cli_version or functools.partial(_cli_version_or_none, environ))
             out.write(json.dumps(rep, indent=1, sort_keys=True) + "\n" if args.json else format_status(rep))
+            return EXIT_OK
+        if args.action == "setup" and args.review:                      # 1.5.6 L2 A3
+            if args.no_smoke:
+                smoke = None
+            elif smoke is None:
+                if plugin_root is None:
+                    raise Refused("the smoke session needs the plugin root (run it through engine.py)")
+                smoke = functools.partial(run_smoke, plugin_root=plugin_root)
+            try:
+                r = setup_review(home, environ, args.model, args.base_url, now, client_factory, smoke)
+            except Refused as e:
+                out.write(f"refused: {e}\n")
+                return EXIT_REFUSED
+            sm = r.get("smoke") or {}
+            out.write(f"local review model on: {r['model']} (digest {(r['model_digest'] or '')[:12]}, num_ctx "
+                      f"{r['num_ctx']}) at {r['base_url']} — {T.config_path(home)}\n"
+                      + (f"smoke: ok in {sm.get('duration_s')}s, {sm.get('turns')} turns, prompt ≤ "
+                         f"{sm.get('prompt_tokens_max')} tokens (CLI {sm.get('cli_version')})\n" if sm.get("ok")
+                         else "smoke: not run (--no-smoke) — the review model is ineligible until one passes\n"
+                         if not sm else "")
+                      + "stage A: only `engine.py replay run --variant provider:local` uses it\n")
             return EXIT_OK
         if args.action == "setup":
             cfg = setup(home, environ, args.model, args.base_url, now, client_factory)

@@ -14,6 +14,9 @@ import unittest
 
 from gxengine import codes, defaults, driver, lifecycle, store
 from tests import z_world as Z
+from tests.helpers import heavyjob
+
+setUpModule, tearDownModule = heavyjob.module_lock(__name__)   # 1.5.6 G1 N6: a heavy job of the machine
 
 SPECS = Z.SPECS
 FULL = ["analyze", "ac-format", "plan", "test-cases", "ac-coverage", "design", "setup", "implement", "lint",
@@ -167,17 +170,23 @@ class EngineKilledThenResume(Base):
         # design hangs inside the fake CLI; the engine (the real CLI, foreground) is killed
         for st in ["analyze", "test-cases"]:
             self.w.add(Z.role_scenario(st))
-        self.w.add(dict(Z.role_scenario("design"), hang_after=1, hang_s=8))
+        # 1.5.6 B: the session hangs until this test ends it (by the pid it writes) — it was an 8 s hang the test
+        # had to see and kill the engine within, on a machine as loaded as it happens to be, then 9 s of sleep
+        design, pid_file = Z.role_scenario("design"), os.path.join(self.tmp, "design-claude.pid")
+        design = dict(design, hang_after=1, hang_s=600,
+                      actions=list(design.get("actions") or []) + [{"at": "start", "op": "pid", "path": pid_file}])
+        self.w.add(design)
         cmd = self.w.engine_cli("dev", "--repo", Z.REPO, "--issue", str(Z.ISSUE), "--checkout",
                                 self.w.repo.path, "--foreground", stage=1)   # a stage-1 world
         log = open(os.path.join(self.tmp, "engine-1.log"), "w")
         child = subprocess.Popen(cmd, cwd=self.w.repo.path, env=self.w.environ, stdout=log,
                                  stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            deadline = time.time() + 240
+            deadline = time.time() + 600
             while time.time() < deadline:
                 st = self.w.state() if os.path.exists(self.w.paths().state) else None
-                if st and steps_of(st).get("design") == "running" and len(self.w.claude_calls()) >= 3:
+                if st and steps_of(st).get("design") == "running" and len(self.w.claude_calls()) >= 3 \
+                        and os.path.exists(pid_file):
                     break
                 if child.poll() is not None:
                     break
@@ -194,7 +203,19 @@ class EngineKilledThenResume(Base):
                 child.kill()
                 child.wait()
             log.close()
-        time.sleep(9)                  # the orphaned fake session ends on its own
+        with open(pid_file, encoding="utf-8") as f:
+            orphan = int(f.read())
+        try:
+            os.killpg(orphan, signal.SIGKILL)       # the orphaned fake session's group (session.py: its own group)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                os.kill(orphan, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
         self.assertIsNone(lifecycle.lock_holder(self.w.paths()))
         self.assertTrue(lifecycle.pending_question(self.w.state())["crashed"])
         for st in Z.ROLE_STEPS[2:]:

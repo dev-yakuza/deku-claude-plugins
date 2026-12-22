@@ -180,7 +180,7 @@ the part reading less will *not* recover.
 
 **The only sanctioned flow** for posting/updating a comment:
 
-1. **Write tool** — render the full body (with markers) to a deterministic temp file under the scratchpad or `/tmp/` (e.g. `/tmp/guild-<stage>-output-<N>.md`). Never build the body with `echo`/`printf`/heredoc.
+1. **Write tool** — render the full body (with markers) to a temp file in the scratchpad or in a folder of this run's own (e.g. `<tmp>/guild-<stage>-output-<N>.md`, `<tmp>` = the folder `python3 -c "import tempfile; print(tempfile.mkdtemp(prefix='gld-', dir='/tmp'))"` printed — made once, its own Bash call). Never a fixed name directly in `/tmp/` (a fixed name in a shared folder can be read or replaced by any process, and two runs overwrite each other's body). Never build the body with `echo`/`printf`/heredoc.
 2. **Bash** — duplicate-prevention search for an existing comment with the same marker:
    ```bash
    gh api repos/<owner>/<repo>/issues/<N>/comments --jq '.[] | select(.body | contains("<MARKER>")) | .id'

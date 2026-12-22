@@ -472,7 +472,7 @@ class Gate(unittest.TestCase):
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}})
         env = self.env_of(repo, env_paths)
         args = ["--no-records"] + (["--base", base] if base else [])
-        return subprocess.run(["python3", "-I", GATE] + args, input=payload, cwd=repo.path, env=env,
+        return subprocess.run(["python3", "-I", "-B", GATE] + args, input=payload, cwd=repo.path, env=env,
                               capture_output=True, text=True, timeout=120)
 
     def expected(self, path, origin, with_base, kind, source):

@@ -119,7 +119,7 @@ class RealEngine(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_script(self, *argv):
-        p = subprocess.run([sys.executable, "-I", SCRIPT, *argv], capture_output=True, text=True, env=self.env,
+        p = subprocess.run([sys.executable, "-I", "-B", SCRIPT, *argv], capture_output=True, text=True, env=self.env,
                            timeout=120)
         head, _, body = p.stdout.partition("\n")
         self.assertEqual(head, ">>> RESULT <<<", p.stdout + p.stderr)

@@ -271,7 +271,7 @@ class Rule1PlanGate(S.Stage3):
     def test_no_bug_evidence_keeps_the_plan(self):
         self.w.set_gh(gh(labels=("type:refactor",)))
         ld = self.vw2_leader()
-        self.run3(ld, mode="unattended", session=self.vw2_session(first="refactor"))
+        self.ok(self.run3(ld, mode="unattended", session=self.vw2_session(first="refactor")))
         st = self.state()
         self.assertNotEqual((st.get("stop") or {}).get("reason"), "plan-gate", st.get("stop"))
         self.assertEqual(self.procedure()["origin"]["template"], "safety-net")
@@ -279,8 +279,10 @@ class Rule1PlanGate(S.Stage3):
 
     def test_the_human_may_take_the_switch(self):
         ld = self.vw2_leader()
-        self.run3(ld, mode="unattended", session=self.vw2_session())
-        self.run3(ld, mode="unattended", answer={"answer": "plan", "template": "safety-net"})
+        self.assertEqual(self.run3(ld, mode="unattended", session=self.vw2_session()), driver.EXIT_NEEDS_HUMAN)
+        # 1.5.6 B: the answered run's exit and output first — 1.5.3 N6 saw the template still `start` once (and
+        # never again): the second run had ended before the answer was applied, and this test did not say why
+        self.ok(self.run3(ld, mode="unattended", answer={"answer": "plan", "template": "safety-net"}))
         self.assertEqual(self.procedure()["origin"]["template"], "safety-net")
         self.assertEqual([c["situation"] for c in ld.calls].count("plan-gate"), 2)
 
@@ -302,7 +304,7 @@ class Rule1PlanGate(S.Stage3):
         ld = self.leader({"plan-gate": [LA("rerun", step="analyze", reason="analysis-gap", note="refactor?"),
                                         S.plan_ok("safety-net"), S.plan_ok("safety-net")]})
         self.assert_refused(ld, self.run3(ld, mode="unattended", session=self.reanalysis_session()))
-        self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN)
+        self.ok(self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN))
         gates = [c for c in ld.calls if c["situation"] == "plan-gate"]
         self.assertEqual(len(gates), 3)
         self.assertIsNone(gates[-1]["request"].bug_issue)
@@ -327,7 +329,8 @@ class Rule1PlanGate(S.Stage3):
              "structured": S.result()},
             {"write": {f"{S.SPECS}/analysis.md": S.analysis(type="bug") + "\nstill a bug.\n"}, "structured": S.result()}])
         self.assert_refused(ld, self.run3(ld, mode="unattended", session=session))
-        self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN)
+        rc = self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN)
+        self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN, self.w.out.getvalue())
         ev = [c for c in ld.calls if c["situation"] == "plan-gate"][-1]["request"].bug_issue["evidence"]
         self.assertEqual(len(ev), 1)
         self.assertIn("recorded `type: bug`", ev[0])
@@ -347,7 +350,7 @@ class Rule1PlanGate(S.Stage3):
         rc = self.run3(ld, mode="unattended", session=session, results=res)
         self.assertEqual(rc, driver.EXIT_NEEDS_HUMAN, self.w.out.getvalue())
         self.assertEqual(self.procedure()["origin"]["template"], "bug")
-        self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN)
+        self.ok(self.run3(ld, mode="unattended", answer=self.HUMAN_RERUN))
         gates = [c for c in ld.calls if c["situation"] == "plan-gate"]
         self.assertEqual(len(gates), 2)
         self.assertIsNone(gates[-1]["request"].bug_issue)

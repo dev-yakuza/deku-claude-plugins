@@ -117,7 +117,7 @@ class Runner(unittest.TestCase):
             paths.append(p)
         env = dict(os.environ, GLD_FAKE_CLAUDE_SCENARIOS=os.pathsep.join(paths), GLD_FAKE_CLAUDE_LOG=self.log,
                    PATH=fakes.FAKE_BIN + os.pathsep + os.environ.get("PATH", ""))
-        p = subprocess.run([sys.executable, "-I", SBX, "run", "--scenario", sf, "--work", self.work, "--src", self.src,
+        p = subprocess.run([sys.executable, "-I", "-B", SBX, "run", "--scenario", sf, "--work", self.work, "--src", self.src,
                             "--claude", claude, "--json", *extra], env=env, capture_output=True, text=True, timeout=120)
         rep = json.loads(p.stdout) if p.stdout.strip() else None
         return p, rep
@@ -309,7 +309,7 @@ class Runner(unittest.TestCase):
         sf = os.path.join(self.tmp, "scn.json")
         with open(sf, "w", encoding="utf-8") as f:
             json.dump(scenario(), f)
-        p = subprocess.run([sys.executable, "-I", SBX, "run", "--scenario", sf, "--work", self.work, "--src", src,
+        p = subprocess.run([sys.executable, "-I", "-B", SBX, "run", "--scenario", sf, "--work", self.work, "--src", src,
                             "--dry-run"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 2)
         self.assertIn("no development version", p.stderr)
@@ -320,10 +320,92 @@ class Runner(unittest.TestCase):
         sf = os.path.join(self.tmp, "scn.json")
         with open(sf, "w", encoding="utf-8") as f:
             json.dump(scenario(), f)
-        p = subprocess.run([sys.executable, "-I", SBX, "run", "--scenario", sf, "--work", os.path.join(repo, "w"),
+        p = subprocess.run([sys.executable, "-I", "-B", SBX, "run", "--scenario", sf, "--work", os.path.join(repo, "w"),
                             "--src", self.src, "--dry-run"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 2)
         self.assertIn("inside a git checkout", p.stderr)
+
+
+class FromTagAndBudget(Runner):
+    """1.5.6 E19 (v141-sbx-impl 남은 것): --from-tag TAG — init with the release a public tag holds, update to this
+    tree's release (the path a user takes); --max-budget-usd — each claude call's spend cap."""
+
+    def tagged(self, released="9.8.6", dev="9.8.7-dev.1"):
+        """A git repository whose tag guild-plugin--v<released> holds plugins/guild-plugin at version `released`
+        (a public release) and whose HEAD is the development tree at `dev`."""
+        repo = os.path.join(self.tmp, "dev-repo")
+        plug = os.path.join(repo, "plugins", "guild-plugin")
+        synth_plugin(plug, version=released)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@example.invalid")
+        run = lambda *a: subprocess.run(["git", "-C", repo, *a], check=True, env=env, capture_output=True)
+        run("init", "-q")
+        run("add", "-A")
+        run("commit", "-qm", f"guild-plugin {released}")
+        run("tag", "-a", f"guild-plugin--v{released}", "-m", "release")
+        synth_plugin(plug, version=dev)
+        run("commit", "-qam", f"open {dev}")
+        return plug
+
+    def dry(self, *extra, src=None):
+        sf = os.path.join(self.tmp, "scn.json")
+        with open(sf, "w", encoding="utf-8") as f:
+            json.dump(scenario(), f)
+        return subprocess.run([sys.executable, "-I", "-B", SBX, "run", "--scenario", sf, "--work", self.work, "--src",
+                               src or self.src, "--dry-run", "--json", *extra], capture_output=True, text=True,
+                              timeout=120)
+
+    def test_base_is_the_tag_and_bumped_this_tree(self):
+        plug = self.tagged()
+        p = self.dry("--from-tag", "guild-plugin--v9.8.6", "--max-budget-usd", "2.5", src=plug)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rep = json.loads(p.stdout)
+        self.assertEqual((rep["builds"]["base"]["version"], rep["builds"]["base"]["tag"],
+                          rep["builds"]["bumped"]["version"], rep["max_budget_usd"]),
+                         ("9.8.6", "guild-plugin--v9.8.6", "9.8.7", 2.5))
+        with open(os.path.join(self.work, "builds", "base", "guild-plugin", ".claude-plugin", "plugin.json"),
+                  encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["version"], "9.8.6")
+        for step, build in (("init", "base"), ("update", "bumped")):
+            with open(os.path.join(self.work, "t-scn", step, "argv.json"), encoding="utf-8") as f:
+                argv = json.load(f)["argv"]
+            self.assertIn(os.path.join(self.work, "builds", build, "guild-plugin"), argv)
+            self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.5")
+        self.assertFalse(os.path.exists(os.path.join(self.work, "builds", "base", "tag-src")))
+
+    def test_refused(self):
+        plug = self.tagged()
+        for extra, why in ((("--from-tag", "guild-plugin--v1.0.0"), "no tag 'guild-plugin--v1.0.0'"),
+                           (("--max-budget-usd", "0"), "--max-budget-usd must be more than 0")):
+            with self.subTest(why=why):
+                shutil.rmtree(self.work, ignore_errors=True)
+                p = self.dry(*extra, src=plug)
+                self.assertEqual(p.returncode, 2, p.stdout)
+                self.assertIn(why, p.stderr)
+        p = self.dry("--from-tag", "guild-plugin--v9.8.6", src=self.src)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("is not in a git repository", p.stderr)
+
+    def test_not_newer_is_refused(self):
+        plug = self.tagged(released="9.8.7", dev="9.8.7-dev.2")
+        p = self.dry("--from-tag", "guild-plugin--v9.8.7", src=plug)
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("is not newer than 9.8.7", p.stderr)
+
+    def test_a_step_stopped_by_its_budget_is_inconclusive(self):
+        p, rep = self.run_sbx(scenario(), [fake_call(self.work, "base", result={
+            "is_error": True, "subtype": "error_max_budget_usd", "total_cost_usd": 2.51, "result": ""})],
+            "--max-budget-usd", "2.5")
+        self.assertEqual((p.returncode, rep["verdict"]), (3, "INCONCLUSIVE"))
+        self.assertIn("--max-budget-usd cap ($2.51)", self.step(rep, "init")["reason"])
+        self.assertEqual(self.step(rep, "update")["verdict"], "not-run")
+        argv = self.calls()[0]["argv"]
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.5")
+
+    def test_a_scenario_cannot_set_the_cap_itself(self):
+        scn = scenario()
+        scn["claude"]["args"] += ["--max-budget-usd", "99"]
+        self.assertTrue(any("--max-budget-usd" in x for x in sbx.check_scenario(scn)), sbx.check_scenario(scn))
 
 
 class Pieces(unittest.TestCase):
@@ -377,7 +459,7 @@ class Pieces(unittest.TestCase):
         # with no GitHub repository the label set is n/a and `bumped` is right.
         labels = sbx.central_labels()
         self.assertIn("guild:done", labels)
-        self.assertEqual(len(labels), 11)
+        self.assertEqual(len(labels), 12)                               # 1.5.6 G5: guild:ready
         self.assertEqual(sbx.check_scenario(scenario(github={"repo": "o/r", "labels": labels})), [])
         self.assertEqual(sbx.check_scenario(scenario(github=None)), [])
         probs = sbx.check_scenario(scenario(github={"repo": "o/r", "labels": labels[1:]}))
@@ -487,7 +569,7 @@ class Human(unittest.TestCase):
                 {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "answer", "arguments": {
                     "tool_name": "Write", "input": {"file_path": "/tmp/gld-render/stage/.claude/x.json"}}}},
                 {"jsonrpc": "2.0", "id": 5, "method": "no/such"}]
-        p = subprocess.run([sys.executable, "-I", SBX_HUMAN, "--repo", self.repo, "--read", self.build, "--log", log],
+        p = subprocess.run([sys.executable, "-I", "-B", SBX_HUMAN, "--repo", self.repo, "--read", self.build, "--log", log],
                            input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True,
                            timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -564,7 +646,7 @@ class Shipped(unittest.TestCase):
         return out
 
     def test_check_passes(self):
-        p = subprocess.run([sys.executable, "-I", SBX, "check"], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, "-I", "-B", SBX, "check"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assertEqual(set(self.scenarios()), {"node-init-update.json", "python-gh-init-update.json"})
 

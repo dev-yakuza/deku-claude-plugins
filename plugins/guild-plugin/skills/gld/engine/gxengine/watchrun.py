@@ -557,6 +557,10 @@ def next_step(environ, ident, now=None):
         actions.append(f"없음 — 아직 띄우지 않음 ({f['why']}); 조율자가 손으로 찾은 문제면 `watch mark {ident} --as missed`")
     elif f["status"] == W.HANDLED:
         actions.append(f"기다림 — {f['why']}")
+        grown = issue_behind(f)
+        if grown:                                                       # 1.5.6 E13: the count rose since the issue said it
+            actions.append(f"`watch file-issue {ident}` — 열린 이슈 {grown['ref']} 에 횟수 댓글 (이슈가 말한 뒤 "
+                           f"{grown['since']} → 지금 {f['count']}번)")
     elif stop and stop[0] == "stop":
         actions.append(f"없음 — {stop[1]} (12-01: 같은 문제 2회 실패 시 중단)")
     elif f["class"] == "repo-env":
@@ -594,7 +598,6 @@ def next_text(rep):
 SWITCH_ISSUES = "watch-issues"
 ISSUE_MARKER = "<!-- guild:watch sig={sha} -->"
 COUNT_MARKER = "<!-- guild:watch sig={sha} count={count} -->"
-ISSUE_OPEN_MAX, ISSUE_WEEK_MAX, ISSUE_CLOSED_DAYS = 3, 2, 30          # design §3.4, decision G-6 (adjusted later)
 ISSUE_TITLE = "Guild watch: 반복되는 저장소 환경 문제 — {where}"
 STOP_EVIDENCE = re.compile(r"^stop:(?P<repo>[^#\s]+)#(?P<issue>[0-9]+):(?P<at>[0-9T:-]+Z?):(?P<code>[a-z0-9_-]+)$")
 TYPE_BUG = "type:bug"
@@ -631,7 +634,7 @@ def issue_body(f, repo):
     tail = ["- 근거 (이슈 · 정지 코드 · 날짜):"] + ["  " + x for x in ev[:EVIDENCE_SHOWN]] + \
         ([f"  - … 그 밖에 {more}건"] if more > 0 else [])
     tail += ["", "고쳐지면 이 이슈를 닫아 주세요. 저장소의 문제가 아니면 not planned 로 닫아 주세요 — 같은 문제는 닫힌 뒤 "
-             f"{ISSUE_CLOSED_DAYS}일 동안 다시 만들지 않습니다."]
+             f"{W.load_issue_caps()['closed_days']}일 동안 다시 만들지 않습니다."]
     return "\n".join(lines) + "\n", "\n".join(tail) + "\n"
 
 
@@ -645,10 +648,29 @@ def _issue_refs(lines, repo):
     return out
 
 
-def _handle(environ, f, ref, st, at, now):
-    h = {"kind": "issue", "ref": ref, "state": st, "at": at}
+def issue_behind(f):
+    """1.5.6 E13: the open watch issue of a repo-env finding whose count rose since that issue last said it — {ref,
+    since} (since = the count its body or last count comment gave; a handling line of before 1.5.6 has none: the
+    finding's last occurrence after the issue was filed counts as risen) — else None. `watch file-issue` then adds
+    the count comment (the documented "run it again when the count rises")."""
+    if f.get("class") != "repo-env":
+        return None
+    for h in f.get("handling") or ():
+        if h.get("kind") != "issue" or h.get("state") != "open":
+            continue
+        said = h.get("count")
+        if isinstance(said, int) and said < int(f["count"]):
+            return {"ref": h["ref"], "since": said}
+        if not isinstance(said, int) and f.get("last") and h.get("at") and str(f["last"]) > str(h["at"]):
+            return {"ref": h["ref"], "since": "?"}
+    return None
+
+
+def _handle(environ, f, ref, st, at, now, count=None):
+    """One `handle` line of a watch issue — none when its state and the count it said are what the ledger has."""
+    h = {"kind": "issue", "ref": ref, "state": st, "at": at, **({"count": int(count)} if count is not None else {})}
     old = next((x for x in f["handling"] if (x["kind"], x["ref"]) == ("issue", ref)), None)
-    if old is not None and old.get("state") == st:
+    if old is not None and old.get("state") == st and (count is None or old.get("count") == int(count)):
         return
     append(environ, {"format": FORMAT, "event": "handle", "at": now, "id": f["id"], "handling": h})
     f["handling"] = [x for x in f["handling"] if x is not old] + [h]
@@ -665,6 +687,7 @@ def file_issue(environ, ident, make_gh=None, now=None, plugin_root=None):
     (design §3.4). Refused (WatchError) before any GitHub call: not a raised repo-env finding, its folder unknown,
     features.watch-issues off on the repository's default line. {format, kind, id, repo, action, issue, why}."""
     at = _now(now)
+    caps = W.load_issue_caps()                                   # data/watch/issues.json (1.5.6 E14)
     lines, _ = read_ledger(environ)
     cur = state(lines)
     f = cur.get(ident)
@@ -696,26 +719,27 @@ def file_issue(environ, ident, make_gh=None, now=None, plugin_root=None):
         github.comment_once(gh, found, f"같은 문제를 다시 보았습니다 — 모두 {f['count']}번 (마지막 "
                                        f"{str(f.get('last') or '-')[:10]}).",
                             COUNT_MARKER.format(sha=sha, count=int(f["count"])))
+        _handle(environ, f, f"{repo}#{found}", "open", at, at, f["count"])
         return dict(rep, action="commented", issue=found, why=f"열린 이슈에 횟수 댓글 ({f['count']}번)")
     recent = [h for h in f["handling"] if h["kind"] == "issue" and h["state"] == "closed"
-              and (_days(h.get("at"), at) or 0) < ISSUE_CLOSED_DAYS]
+              and (_days(h.get("at"), at) or 0) < caps["closed_days"]]
     if recent:
         return dict(rep, action="skipped", issue=int(recent[-1]["ref"].rsplit("#", 1)[1]),
-                    why=f"닫힌 지 {ISSUE_CLOSED_DAYS}일 안 — 다시 만들지 않음")
+                    why=f"닫힌 지 {caps['closed_days']}일 안 — 다시 만들지 않음")
     n_open = len(github.open_labelled(gh, github.WATCH_LABEL))
-    if n_open >= ISSUE_OPEN_MAX:
-        return dict(rep, action="skipped", why=f"상한 — 열린 {github.WATCH_LABEL} {n_open}개 (≤{ISSUE_OPEN_MAX})")
+    if n_open >= caps["open_max"]:
+        return dict(rep, action="skipped", why=f"상한 — 열린 {github.WATCH_LABEL} {n_open}개 (≤{caps['open_max']})")
     week = [r for r, t in _issue_refs(lines, repo).items() if (_days(t, at) if t else None) is not None
             and _days(t, at) < 7]
-    if len(week) >= ISSUE_WEEK_MAX:
-        return dict(rep, action="skipped", why=f"상한 — 이번 주 새로 {len(week)}개 (≤{ISSUE_WEEK_MAX})")
+    if len(week) >= caps["week_max"]:
+        return dict(rep, action="skipped", why=f"상한 — 이번 주 새로 {len(week)}개 (≤{caps['week_max']})")
     known = github.label_names(gh)
     github.ensure_label(gh, github.WATCH_LABEL, known)
     names = [github.WATCH_LABEL] + ([TYPE_BUG] if TYPE_BUG in known else [])
     text, tail = issue_body(f, repo)
     got = github.create_marked_issue(gh, ISSUE_TITLE.format(where=_place(f["where"])), text, names,
                                      ISSUE_MARKER.format(sha=sha), tail=tail)
-    _handle(environ, f, f"{repo}#{got['number']}", "open", at, at)
+    _handle(environ, f, f"{repo}#{got['number']}", "open", at, at, None if not got["created"] else f["count"])
     return dict(rep, action="created" if got["created"] else "found", issue=got["number"],
                 why="만듦" if got["created"] else "이미 있음")
 

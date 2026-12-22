@@ -3,12 +3,14 @@
 tests/*_test.sh — the same tests and checks as `engine_test.sh` + each shell test in a row, in less wall time.
 
 Usage: bash tests/run_all.sh [--shards N] [-j J] [--only engine|shell] [--times FILE] [--save-times] [--keep]
+                             [--wait-lock]
   --shards N    engine shards (default: the CPU count less a third, at least 4 — see DEFAULT_SHARDS)
   -j J          jobs at the same time (default: the CPU count)
   --only        only the engine shards or only the shell tests
   --times FILE  measured seconds to balance by (default tests/test_times.json)
   --save-times  write this run's seconds back into tests/test_times.json (after a green run)
   --keep        keep the work folder (logs, results) after a green run too (it is always kept after a red one)
+  --wait-lock   wait for the machine's heavy-job lock when another heavy job holds it (default: not started, exit 3)
 
 Each job gets its own folder (WORK/<job>/): TMPDIR there, GLD_ENGINE_HOME there (with `srt` linked to the real
 engine home's srt, read only, so the tests that run the real sandbox still find it) — no two jobs share a temp file,
@@ -16,8 +18,28 @@ an engine home or its heavy-run lock, and none touches the real ~/.gld. HOME sta
 PATH gets WORK/bin (only `python3`) and WORK/gitprefix/bin (only `git`) first → the binaries those names resolve
 to anyway (fast_bin).
 Exit 0 only when every job passed and the engine shards ran exactly the tests the serial discover finds.
+
+1.5.6 G1 N6: one heavy job of the machine at a time (paths.heavy_job_lock: run_all, an end-to-end test module, evalset
+run). run_all holds <engine home>/heavy-job.lock of the engine home this run was started with (GLD_ENGINE_HOME or
+~/.gld — the machine's, not the homes it gives its jobs) from before its first job to its end, and gives every job
+GLD_HEAVY_JOB (the end-to-end modules in its shards do not take it again). Held by another job → not started, exit 3,
+the holder named (--wait-lock: wait for it). Started under GLD_HEAVY_JOB (a job of another heavy job) → that job holds
+it. The engine's heavy-run lock is a separate file (heavy_job_lock says why); run_all only says when it is held at the
+start — an engine's repository command or a heavy measurement runs beside it, the timing tests may be slow.
+
+1.5.6 G1 (B §5 4 · 6) — the summary is what is left of a run: the disk's free space at the start and again after a red
+run (each file system of the work folder, the plugin and the engine home once); a red job whose log names a full disk
+(No space left on device / ENOSPC / [Errno 28]) said apart as one (free the disk and run again — not a test to chase);
+and each red job's FAIL: / ERROR: blocks (unittest's, the shell tests' FAIL lines), at most FAIL_LINES lines a job —
+or its log's last FAIL_LINES lines when it has none (a shard that died) — so a failure seen once keeps its name and
+message after the work folder is gone.
+
+1.5.6 G1 N5 — a green run of the whole suite (no --only / --modules / --shell-tests) on a clean plugin tree writes its
+record <engine home>/run-all/green-<commit>.json (paths.run_all_green: commit, tests, wall time, at) — what
+`promote.py ship` looks for before it releases that commit. A red, partial or dirty run writes none (and says why).
 """
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -29,6 +51,20 @@ import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)                                   # plugins/guild-plugin
+ENGINE = os.path.join(ROOT, "skills", "gld", "engine")
+if ENGINE not in sys.path:
+    sys.path.insert(0, ENGINE)
+from gxengine import paths as pathsmod                         # noqa: E402 (the engine's folder first)
+
+FAIL_LINES = 40
+"""1.5.6 G1: lines of a red job's failure blocks the summary shows (its whole log stays in the work folder)."""
+FULL_DISK = re.compile(r"No space left on device|\bENOSPC\b|\[Errno 28\]")
+UNITTEST_BLOCK = re.compile(r"^(FAIL|ERROR|UNEXPECTED SUCCESS): ")
+SHELL_FAIL = re.compile(r"^\s*(FAIL|ERROR|not ok)\b")
+BLOCK_END = re.compile(r"^(={20,}|Ran \d+ tests? in )")
+
+EXIT_BUSY = 3
+"""1.5.6 G1 N6: another heavy job holds the machine's heavy-job lock — nothing was started."""
 SHARDS = os.path.join(HERE, "unit_shards.py")
 TIMES = os.path.join(HERE, "test_times.json")
 PY = [sys.executable, "-I", "-B"]
@@ -38,6 +74,89 @@ DEFAULT_SHARDS = max(4, CPUS - CPUS // 3)
 
 def shell_tests():
     return sorted(f for f in os.listdir(HERE) if f.endswith("_test.sh") and f != "engine_test.sh")
+
+
+def machine_lock(environ, wait, out=sys.stdout, lock_path=None):
+    """1.5.6 G1 N6: (fd or None, lock path, refusal text or None). The lock of the engine home `environ` names
+    (`lock_path` instead: the tests' fake one); under HEAVY_JOB_ENV no lock is taken (the job that started this one has
+    it). `wait` → a line on `out` when another holder has it, then wait."""
+    held = environ.get(pathsmod.HEAVY_JOB_ENV)
+    if held:
+        print(f"run_all: the heavy-job lock {held} is held by the job that started this run", file=out, flush=True)
+        return None, held, None
+    try:
+        path = lock_path or pathsmod.heavy_job_lock(pathsmod.engine_home(environ))
+    except ValueError as e:
+        return None, None, f"run_all: no engine home for the heavy-job lock ({e}) — set GLD_ENGINE_HOME or HOME"
+    try:
+        fd = pathsmod.take_heavy_job(path, f"run_all ({ROOT})", wait=wait,
+                                     say=lambda t: print(f"run_all: waiting — {t}", file=out, flush=True))
+    except pathsmod.HeavyJobBusy as e:
+        return None, path, (f"run_all: not started — {e}. Run it again when that one has ended, or with --wait-lock "
+                            "to wait for it")
+    except OSError as e:
+        return None, path, f"run_all: the heavy-job lock {path} could not be taken ({e})"
+    return fd, path, None
+
+
+def heavy_run_note(environ, lock_path=None):
+    """1.5.6 G1 N6: a line when the engine's heavy-run lock (of the same engine home) is held now, else None — a
+    probe (a shared flock released at once; a missing file is not held)."""
+    try:
+        path = lock_path or pathsmod.heavy_run_lock(pathsmod.engine_home(environ))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return (f"run_all: note — the engine's heavy-run lock {path} is held now (an engine's repository command or a "
+                "heavy measurement runs beside this run; timing-sensitive tests may be slow)")
+    finally:
+        os.close(fd)
+    return None
+
+
+def disk_line(places):
+    """1.5.6 G1: `run_all: disk — 12.3 GB free on /x (work folder); …` — each file system of `places` [(label, path)]
+    once; a path that is not there is left out."""
+    seen, parts = set(), []
+    for label, path in places:
+        try:
+            dev, free = os.stat(path).st_dev, shutil.disk_usage(path).free
+        except (OSError, TypeError):
+            continue
+        if dev in seen:
+            continue
+        seen.add(dev)
+        parts.append(f"{free / 1e9:.1f} GB free on {path} ({label})")
+    return "run_all: disk — " + ("; ".join(parts) if parts else "not measured")
+
+
+def full_disk(text):
+    """1.5.6 G1: the first line of `text` naming a full disk, or None."""
+    for line in text.splitlines():
+        if FULL_DISK.search(line):
+            return line.strip()[:300]
+    return None
+
+
+def failure_lines(text, limit=FAIL_LINES):
+    """1.5.6 G1: a red job's failure in at most `limit` lines — unittest's FAIL: / ERROR: blocks (from the header to the
+    next separator), else the shell tests' FAIL / ERROR / not ok lines, else the log's last lines."""
+    lines, out, inside = text.splitlines(), [], False
+    for line in lines:
+        if UNITTEST_BLOCK.match(line):
+            inside = True
+        elif inside and BLOCK_END.match(line):
+            inside = False
+        if inside:
+            out.append(line)
+    if not out:
+        out = [line for line in lines if SHELL_FAIL.match(line)]
+    if not out:
+        out = lines[-limit:]
+    return out[:limit] + ([f"… {len(out) - limit} more line(s) in the log"] if len(out) > limit else [])
 
 
 def real_srt_home():
@@ -118,7 +237,7 @@ def fast_bin(work):
     return folders, links
 
 
-def job_env(work, name, folders):
+def job_env(work, name, folders, lock=None):
     d = os.path.join(work, name)
     tmp, eng = os.path.join(d, "tmp"), os.path.join(d, "gld")
     os.makedirs(tmp)
@@ -126,10 +245,27 @@ def job_env(work, name, folders):
     srt = real_srt_home()
     if srt:
         os.symlink(srt, os.path.join(eng, "srt"))
-    env = dict(os.environ, TMPDIR=tmp + "/", GLD_ENGINE_HOME=eng)
+    env = dict(os.environ, TMPDIR=tmp + "/", GLD_ENGINE_HOME=eng,
+               PYTHONDONTWRITEBYTECODE="1")                    # 1.5.6 G1 E3: a test's child without -I writes no .pyc
+    # 1.5.6 run_all-3: a test's own `git commit` starts a detached `git maintenance run --auto` (git 2.54) that wrote
+    # objects/info/packs into a repository its tearDown was removing (test_knowledge_decay: rmtree "Directory not
+    # empty"); the engine's own calls carry -c maintenance.auto=false (gitops.SAFE_CONFIG)
+    env["GIT_CONFIG_PARAMETERS"] = " ".join(x for x in (os.environ.get("GIT_CONFIG_PARAMETERS", ""),
+                                                        "'maintenance.auto'='false'") if x)
+    if lock:
+        env[pathsmod.HEAVY_JOB_ENV] = lock                    # 1.5.6 G1 N6: this run holds it
     if folders:
         env["PATH"] = os.pathsep.join(folders + [env.get("PATH", "")])
     return env
+
+
+def places(work):
+    """1.5.6 G1: where the disk's free space matters — the work folder (every job's temp), the plugin, the engine home."""
+    try:
+        home = pathsmod.engine_home(os.environ)
+    except ValueError:
+        home = None
+    return [("work folder", work), ("plugin", ROOT), ("engine home", home)]
 
 
 def load_times(path):
@@ -152,6 +288,7 @@ def main(argv=None):
     ap.add_argument("--times", default=TIMES)
     ap.add_argument("--save-times", action="store_true")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--wait-lock", action="store_true")
     ap.add_argument("--modules", help=argparse.SUPPRESS)          # affected.py: these engine test modules only
     ap.add_argument("--shell-tests", help=argparse.SUPPRESS)      # affected.py: these shell tests only
     a = ap.parse_args(argv)
@@ -160,8 +297,17 @@ def main(argv=None):
     if a.shell_tests == "":
         a.only = "engine" if a.only != "shell" else "none"
     times = load_times(a.times)
+    _held, lock, refused = machine_lock(os.environ, a.wait_lock)        # held to the end of this process
+    if refused:
+        print(refused, file=sys.stderr)
+        return EXIT_BUSY
+    note = heavy_run_note(os.environ)
+    if note:
+        print(note, flush=True)
+    state = source_state()                                     # 1.5.6 G1 N5: what this run tests
     work = os.path.realpath(tempfile.mkdtemp(prefix="gld-runall-"))
     print(f"run_all: work folder {work}", flush=True)
+    print(disk_line(places(work)), flush=True)                  # 1.5.6 G1
 
     jobs = []                       # dicts: name, argv, est, kind
     expected = None
@@ -199,7 +345,7 @@ def main(argv=None):
     for name, target in links.items():
         print(f"run_all: {name} = {target} (first on PATH — what `{name}` runs, without its shim)", flush=True)
     try:
-        schedule(a, work, t0, pending, running, done, folders)
+        schedule(a, work, t0, pending, running, done, folders, lock)
     except KeyboardInterrupt:
         for j in running:
             try:
@@ -209,14 +355,22 @@ def main(argv=None):
         print(f"run_all: interrupted — logs in {work}", file=sys.stderr)
         return 130
     wall = time.monotonic() - t0
-    return summary(a, work, times, expected, done, wall)
+    rc = summary(a, work, times, expected, done, wall)
+    try:
+        home = pathsmod.engine_home(os.environ)
+    except ValueError as e:
+        path, why = None, str(e)
+    else:
+        path, why = green_record(a, rc == 0, state, expected, wall, home)            # 1.5.6 G1 N5
+    print(f"run_all: green record {path}" if path else f"run_all: no green record ({why})")
+    return rc
 
 
-def schedule(a, work, t0, pending, running, done, folders):
+def schedule(a, work, t0, pending, running, done, folders, lock=None):
     while pending or running:
         while pending and len(running) < a.j:
             j = pending.pop(0)
-            env = job_env(work, j["name"], folders)
+            env = job_env(work, j["name"], folders, lock)
             j["log"] = os.path.join(work, j["name"] + ".log")
             j["fh"] = open(j["log"], "w")
             j["start"] = time.monotonic()
@@ -234,6 +388,39 @@ def schedule(a, work, t0, pending, running, done, folders):
             done.append(j)
             print(f"  {'ok  ' if rc == 0 else 'FAIL'} {j['name']:<28} {fmt(j['secs']):>7}  "
                   f"(at {fmt(time.monotonic() - t0)}, {len(pending) + len(running)} left)", flush=True)
+
+
+def source_state(root=ROOT):
+    """1.5.6 G1 N5: (HEAD commit or None, dirty) of the plugin tree — as promote.py reads it."""
+    rev = _out(["git", "-C", root, "rev-parse", "HEAD"])
+    status = _out(["git", "-C", root, "status", "--porcelain", "--", "."])
+    return rev, status is None or bool(status)
+
+
+def green_record(a, ok, state, tests, wall, engine_home, root=ROOT):
+    """1.5.6 G1 N5: write <engine home>/run-all/green-<commit>.json after a whole, green run of a clean tree whose HEAD
+    is still the commit it started on → (path or None, why not)."""
+    rev, dirty = state
+    if not ok:
+        return None, "red"
+    if a.only or a.modules is not None or a.shell_tests is not None:
+        return None, "a part of the suite (--only / affected)"
+    if not rev or dirty:
+        return None, "the plugin tree had uncommitted changes at the start" if rev else "not a git tree"
+    if source_state(root)[0] != rev:
+        return None, "HEAD moved during the run"
+    try:
+        path = pathsmod.run_all_green(engine_home, rev)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + f".{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"format": 1, "commit": rev, "ok": True, "full": True, "dirty": False, "tests": tests,
+                       "wall_s": round(wall), "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "plugin": root}, f)
+            f.write("\n")
+        os.replace(tmp, path)
+    except (OSError, ValueError) as e:
+        return None, f"not written ({e})"
+    return path, None
 
 
 def summary(a, work, times, expected, done, wall):
@@ -275,6 +462,29 @@ def summary(a, work, times, expected, done, wall):
         ok = ok and same
         for t in failed_ids[:40]:
             print(f"  failed: {t}")
+    red = [j for j in sorted(done, key=lambda j: j["name"]) if j["name"] in bad]
+    if red:                                                    # 1.5.6 G1 (B §5 4 · 6)
+        print("\n" + disk_line(places(work)))
+        texts = {}
+        for j in red:
+            try:
+                with open(j["log"], errors="replace") as f:
+                    texts[j["name"]] = f.read()
+            except OSError:
+                texts[j["name"]] = ""
+        full = {n: full_disk(t) for n, t in texts.items()}
+        full = {n: line for n, line in full.items() if line}
+        if full:
+            print(f"run_all: ENOSPC — a full disk in the log of {', '.join(sorted(full))} (free disk space and run "
+                  "again before reading these as test failures):")
+            for n, line in sorted(full.items()):
+                print(f"  {n}: {line}")
+        print(f"\nfailures (each red job's FAIL / ERROR blocks, at most {FAIL_LINES} lines; the whole log: "
+              f"{work}/<job>.log)")
+        for j in red:
+            print(f"--- {j['name']}" + (" [ENOSPC]" if j["name"] in full else ""))
+            for line in failure_lines(texts[j["name"]]):
+                print(f"  {line}")
     t = os.times()
     cpu = t.children_user + t.children_system                  # every job and what it waited for
     print(f"wall time {fmt(wall)} · cpu {fmt(cpu)} (≈ {cpu / max(wall, 1):.1f} of {CPUS} CPUs busy) · "

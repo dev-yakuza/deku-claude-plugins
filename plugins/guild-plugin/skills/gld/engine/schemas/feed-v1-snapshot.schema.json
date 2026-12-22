@@ -563,6 +563,118 @@
         }
       }
     },
+    "FlowAftercare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "last_tick",
+        "watched",
+        "merged",
+        "issues_closed",
+        "github_closed",
+        "reopened_left",
+        "labels_removed",
+        "notified",
+        "pending",
+        "errors",
+        "recent"
+      ],
+      "properties": {
+        "last_tick": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+            }
+          ]
+        },
+        "watched": {
+          "type": "integer"
+        },
+        "merged": {
+          "type": "integer"
+        },
+        "issues_closed": {
+          "type": "integer"
+        },
+        "github_closed": {
+          "type": "integer"
+        },
+        "reopened_left": {
+          "type": "integer"
+        },
+        "labels_removed": {
+          "type": "integer"
+        },
+        "notified": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "pending": {
+          "type": "integer"
+        },
+        "errors": {
+          "type": "integer"
+        },
+        "recent": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FlowAftercareEvent"
+          }
+        }
+      }
+    },
+    "FlowAftercareEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "kind",
+        "issue",
+        "pr"
+      ],
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "pr": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        }
+      }
+    },
     "FlowCounts": {
       "type": "object",
       "additionalProperties": false,
@@ -751,7 +863,8 @@
         "skipped",
         "queue_at",
         "adjustments",
-        "maintenance"
+        "maintenance",
+        "aftercare"
       ],
       "properties": {
         "repo": {
@@ -952,6 +1065,16 @@
             },
             {
               "$ref": "#/$defs/FlowMaintenance"
+            }
+          ]
+        },
+        "aftercare": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/FlowAftercare"
             }
           ]
         }

@@ -18,7 +18,7 @@ import os
 import re
 import time
 
-from . import defaults, fsafe, paths as pathsmod
+from . import defaults, fsafe, localprovider, paths as pathsmod
 
 ENGINE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ENGINE_ROOT, "data", "llm")
@@ -483,6 +483,8 @@ def read_config(home):
         return None, f"{CONFIG_FILE} is not a JSON object"
     cfg = default_config()
     cfg.update({k: v for k, v in got.items() if k in cfg})
+    if isinstance(got.get("review"), dict):     # 1.5.6 L2 A3: kept as written — localprovider.review_of checks it
+        cfg["review"] = got["review"]
     cfg["tasks"] = dict(default_config()["tasks"], **(got.get("tasks") if isinstance(got.get("tasks"), dict) else {}))
     try:
         check_config(cfg)
@@ -491,9 +493,27 @@ def read_config(home):
     return cfg, None
 
 
-def env_off(environ):
-    """GLD_LLM=off in the environment (localllm.env_off — the same variable)."""
-    return str((environ or {}).get(defaults.LOCAL_LLM_ENV, "")).strip().lower() == "off"
+def review_settings(home, environ):
+    """1.5.6 L2 A3/A4: (review, why-not) — llm.json's `review` block when this machine may run a local review session
+    (stage A: `llm setup --review`'s smoke and the replay variant provider:local): GLD_LLM not off, the block there and
+    valid, enabled — else (None, the reason). Reads the file only."""
+    if localprovider.env_off(environ):
+        return None, f"{localprovider.ENV_SWITCH}=off"
+    raw, problem = read_config(home)
+    if problem:
+        return None, problem
+    if raw is None:
+        return None, f"no {CONFIG_FILE} in the engine home (engine.py llm setup --review)"
+    r, why = localprovider.review_of(raw)
+    if r is None:
+        return None, why or f"{CONFIG_FILE} has no review block (engine.py llm setup --review)"
+    if not r["enabled"]:
+        return None, f"{CONFIG_FILE} review.enabled is false"
+    return r, None
+
+
+env_off = localprovider.env_off
+"""GLD_LLM=off in the environment (localprovider.env_off — the same variable, one reading)."""
 
 
 def machine_settings(home, environ):

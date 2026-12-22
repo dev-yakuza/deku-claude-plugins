@@ -47,7 +47,9 @@ none) — nothing written, no session. The cases run one after another (never tw
     is that file (commit_config_patch: written into the origin, fixed author and date, the patched settings checked);
     that commit is the run's base (changed paths, prepare files, fit, after-run checks are read from it). The user's
     checkout gets no ref and no object. run.json `config_patch` {sha256}, the row and the result {sha256, commit}; a
-    resume with another file is refused.
+    resume with another file is refused. 1.5.6 E12: a patch that sets one repository's own settings (anything but
+    PATCH_ARM_KEYS — commands, paths, hosts, …) is refused when the cases are of several repositories
+    (check_patch_repos: it would go into every case's base).
     1.4.0 P11: `--override FILE` (a repository contract overrides file, its texts beside it — replay.read_override_file,
     checked as the engine checks it) — its files and features.repo-contracts on go into that one commit (with or without
     a config patch); run.json `overrides` {sha256, file}, the result {sha256, commit, blob}; the control key holds it.
@@ -64,6 +66,9 @@ none) — nothing written, no session. The cases run one after another (never tw
     worktree, setup first; the last verdict of every review step and the last done-gate answer) and `fit` (fit_of:
     complexity numbers of base..head and, with hidden, of the merged PR; new files, base tests removed, outside the
     PR, comment facts).
+ 1.5.6 E8: (a) the human answers a case took are written to <case>/human.json before each is handed over — a
+    runner killed before row.json continues them from there, not from the first; (b) every `evalset run` (dry run
+    too) names the temp folders cut cases of other runs keep (kept_cut); (d) see --seed-knowledge-from.
  1.5.0 oe6: a case cut short — interrupted (SIGTERM …) or left `running` by a killed runner — goes on where it was
     on `--resume` when its folders are there (Runner.continuable: the case folder with the engine's state and the fake
     GitHub, the temp folder with the clone and the bare origin — an interrupted case's temp folder is kept for it):
@@ -336,6 +341,31 @@ def load_config_patch(path):
     return obj, hashlib.sha256(data).hexdigest()
 
 
+PATCH_ARM_KEYS = frozenset({"format", "features", "allowed_models", "allowed_efforts", "run_timeout_min",
+                            "irreversible_levels", "followups_dry_run"})
+"""1.5.6 E12: the config keys a patch may set for cases of several repositories — an arm's condition (a switch, a
+model or effort list, a limit, a level), the same for every case. Every other key (commands, toolchain_prepare,
+path_rules, pr_title, registry_hosts, cache_env, run_env, secret_paths, worktree_prepare, sandbox_exceptions,
+quarantine, not_checked_locally, outside_checks, source) names one repository's commands, paths or hosts."""
+
+
+def patch_repo_keys(patch):
+    """1.5.6 E12: the top-level keys of a config patch that are one repository's settings (not PATCH_ARM_KEYS)."""
+    return sorted(k for k in patch if k not in PATCH_ARM_KEYS)
+
+
+def check_patch_repos(patch, repos, name):
+    """1.5.6 E12 (v150-m1fix §2.2): a config patch goes into every case's base — one that sets a repository's own
+    settings while the cases are of several repositories would put them into the other repositories' cases (a
+    command, a path, a host that is not theirs). Refused (EvalRunError) naming the keys; one repository: no check."""
+    keys = patch_repo_keys(patch)
+    if keys and len(repos) > 1:
+        raise EvalRunError(f"--config-patch {name}: {', '.join(keys)} {'is' if len(keys) == 1 else 'are'} one "
+                           f"repository's settings and the cases are of {', '.join(repos)} — it would go into every "
+                           f"one; patch only {', '.join(sorted(PATCH_ARM_KEYS - {'format'}))} for cases of several "
+                           "repositories, or run each repository's cases apart (--case) and compare them apart")
+
+
 def merge_patch(base, patch):
     """`patch` merged into `base` (JSON merge patch, RFC 7386): an object merges key by key, null deletes, anything
     else replaces."""
@@ -418,7 +448,7 @@ def commit_config_patch(origin, base_sha, patch, environ, files=None, message=No
     `patch` merged in (checked as settings) → its sha. Every object is written into the origin (the user's checkout is
     only read through alternates). 1.4.0 P11: `files` ({repository path: text} — `--override FILE`'s contracts) are
     written in the same commit. 1.4.1 lean ④: `patch` None — the files alone (a --variant without a settings change),
-    `message` the commit's subject."""
+    `message` the commit's subject. 1.5.6 E8(d): a file whose text is None is taken out in that commit."""
     if patch is not None:
         p = _git(origin, "cat-file", "blob", f"{base_sha}:{repoconfig.CONFIG_PATH}", environ=environ, check=False)
         try:
@@ -439,6 +469,10 @@ def commit_config_patch(origin, base_sha, patch, environ, files=None, message=No
             _git_patch(origin, "update-index", "--add", "--cacheinfo", f"100644,{blob},{repoconfig.CONFIG_PATH}",
                        environ=env)
         for rel, body in sorted((files or {}).items()):                  # 1.4.0 P11
+            if body is None:                                             # 1.5.6 E8(d): a file the commit takes out
+                _git_patch(origin, "update-index", "--index-info", environ=env,     # a bare origin: no work tree
+                           input=f"0 {'0' * 40}\t{rel}\n")
+                continue
             fb = _out(_git_patch(origin, "hash-object", "-w", "--stdin", environ=env, input=body))
             _git_patch(origin, "update-index", "--add", "--cacheinfo", f"100644,{fb},{rel}", environ=env)
         tree = _out(_git_patch(origin, "write-tree", environ=env))
@@ -458,7 +492,8 @@ def prepare_repository(checkout, base_sha, name, tmp, environ, patch=None, overr
     P11: `override` (replay.read_override_file) — its files and features.repo-contracts on go into that commit too.
     1.4.1 lean ④: `variant` (VARIANTS) — its persona files (variant_files) go into that commit too (alone: a commit of
     those files only). 1.5.0 sw3: `seed_files` ({repository path: text} — --seed-knowledge-from DIR's facts) go into
-    that commit too."""
+    that commit too; 1.5.6 E8(d): in place of the base's — a base facts file the seed has not is taken out in that
+    commit (seed_left_out), so the case starts with the seed's facts and no others."""
     if not replaymod._reachable(checkout, base_sha, environ):
         raise EvalRunError(f"base {base_sha} is not a commit of {checkout}")
     branch = default_branch(checkout, environ)
@@ -473,7 +508,9 @@ def prepare_repository(checkout, base_sha, name, tmp, environ, patch=None, overr
     files = dict((override or {}).get("files") or {})
     if variant:                                                                  # 1.4.1 lean ④
         files.update(variant_files(origin, base_sha, variant, environ))
-    files.update(seed_files or {})                                               # 1.5.0 sw3
+    if seed_files:                                     # 1.5.0 sw3 · 1.5.6 E8(d): the seed is the facts folder
+        files.update({rel: None for rel in seed_left_out(origin, base_sha, seed_files, environ)})
+    files.update(seed_files or {})
     start = commit_config_patch(origin, base_sha, patch, environ, files=files,
                                 message=None if patch else (f"chore: evalset variant {variant} (1.4.1)" if variant
                                                             else "chore: evalset knowledge seed (1.5.0)")) \
@@ -527,6 +564,34 @@ def _rmtree(path):
     subprocess.run(["chmod", "-R", "u+w", path], capture_output=True)
     shutil.rmtree(path, ignore_errors=True)
     return not os.path.lexists(path)
+
+
+# --- 1.5.6 G1 N6: the machine's heavy job --------------------------------------------------------------------------------
+
+def heavy_job(user_home, environ, who):
+    """Hold the machine's heavy-job lock of `user_home` (paths.heavy_job_lock) → the fd to close at the end; None when
+    the job that started this run holds it (paths.HEAVY_JOB_ENV names the same file). Another holder (run_all, an
+    end-to-end test module, another evaluation run) → EvalRunError naming it, nothing started."""
+    path = pathsmod.heavy_job_lock(user_home)
+    if environ.get(pathsmod.HEAVY_JOB_ENV) == path:
+        return None
+    try:
+        return pathsmod.take_heavy_job(path, who)
+    except pathsmod.HeavyJobBusy as e:
+        raise EvalRunError(f"{e}: wait for it to end, then start this one") from None
+
+
+def heavy_job_busy(user_home, environ):
+    """heavy_job's refusal text, or None — a probe (nothing held after it); for --detach, said before it starts."""
+    path = pathsmod.heavy_job_lock(user_home)
+    if environ.get(pathsmod.HEAVY_JOB_ENV) == path:
+        return None
+    try:
+        fd = heavy_job(user_home, environ, "a probe of evalset run --detach")
+    except EvalRunError as e:
+        return str(e)
+    os.close(fd)
+    return None
 
 
 # --- 1.5.0 M2: failures of the machine, not of the engine ---------------------------------------------------------------
@@ -656,6 +721,16 @@ def engine_environ(environ, bin_dir, case_home, gh_config, user_home):
 
 
 SEED_FACTS_DIR = defaults.KNOWLEDGE_DIR + "/facts"
+
+
+def seed_left_out(git_dir, base_sha, seed_files, environ=None):
+    """1.5.6 E8(d) (v150-e-impl §6 (d)): the base's facts files (`*.md` directly in SEED_FACTS_DIR, as
+    load_seed_facts reads a seed) the seed has not — the seed commit takes them out: the seed is a repository's facts
+    folder today, and a file deleted since the base would otherwise stay beside it. Read only (`git_dir`: the user's
+    checkout, or the bare origin borrowing its objects)."""
+    p = _git(git_dir, "ls-tree", "--name-only", f"{base_sha}:{SEED_FACTS_DIR}", environ=environ, check=False)
+    have = {f"{SEED_FACTS_DIR}/{n}" for n in _out(p).split("\n") if n.endswith(".md")} if p.returncode == 0 else set()
+    return sorted(have - set(seed_files))
 
 
 def load_seed_facts(folder):
@@ -1243,18 +1318,22 @@ class Runner:
         if row is not None and row.get("status") == RUNNING:
             row["engine_pid"] = pid
             self._save()
+        evalsetmod.mark_engine(self.cases_dir, pid)   # 1.5.6 E9: the lock stays while this engine lives (an orphan)
 
     def run(self, resume=False):
         """Every case in order → the run report (also run.json). 1.2.0 RR1: run.json is written at the start (every
         row pending), before each case (`running`, then its engine's process group) and after; the run holds
         replay's run.lock while it runs; a dead run's temp folder (its clones) is removed first. 1.5.0 M2-D1: the run
         holds the cases folder's run lease (evalset.lease_cases) from before it writes anything to its end — a second
-        run of the same folder is refused (CasesBusy). 1.5.0 M2-D4: refused when the disk has less than --min-free-gb."""
+        run of the same folder is refused (CasesBusy). 1.5.0 M2-D4: refused when the disk has less than --min-free-gb.
+        1.5.6 G1 N6: and holds the machine's heavy-job lock (heavy_job) to its end — refused while run_all, an
+        end-to-end test module or another evaluation run holds it."""
         if self.cap is None:
             raise EvalRunError("a run needs --max-total-usd")
-        lock = lease = None
+        lock = lease = job = None
         try:
             lease = evalsetmod.lease_cases(self.cases_dir, f"evaluation run {self.run_id}")
+            job = heavy_job(self.user_home, self.environ, f"evalset run {self.run_id}")
             short = disk_short((self.run_dir, self.tmp), self.min_free_gb)
             if short:
                 raise EvalRunError(f"evaluation run {self.run_id}: {short} — a case's engine caches take several GB "
@@ -1326,6 +1405,8 @@ class Runner:
         finally:
             if lock is not None:
                 os.close(lock)
+            if job is not None:
+                os.close(job)
             if lease is not None:
                 os.close(lease)
 
@@ -1480,9 +1561,9 @@ class Runner:
         env_kind = None
         before_s = 0.0
         if again:
-            ph = prev.get("human_answers") if isinstance(prev.get("human_answers"), dict) else {}
-            human = {"given": int(ph.get("given") or 0), "skipped": list(ph.get("skipped") or ()),
-                     "left": ph.get("left") if recollect else None}
+            human, src = human_of(prev, cdir, recollect)                       # 1.5.6 E8(a)
+            if src == HUMAN_FILE:
+                row["human_answers_from"] = HUMAN_FILE
             res0 = replaymod._read_json(self._result_path(case, n)) or {}
             before_s = float((res0 if res0.get("status") != NOT_STARTED else {}).get("duration_s") or 0.0)
             if recollect:                                                              # 1.5.0 M2-D3
@@ -1519,6 +1600,8 @@ class Runner:
                                                                      override=self.overrides.get(repo),
                                                                      variant=self.variant,
                                                                      seed_files=(self.seeds.get(repo) or ({},))[0])
+                gone = seed_left_out(origin, case["base_sha"], self.seeds[repo][0], self.environ) \
+                    if repo in self.seeds else []                                        # 1.5.6 E8(d)
                 if run_base != case["base_sha"]:               # 1.3.0 V7: the config commit is the run's base
                     row["config_patch"] = {"sha256": self.patch_sha256, "commit": run_base}
                     case = dict(case, base_sha=run_base)
@@ -1528,7 +1611,9 @@ class Runner:
                 gh_state = os.path.join(cdir, "github")
                 evalgh.install(os.path.join(cdir, "bin"), gh_state, evalgh.new_state(repo, branch, origin, snapshot))
                 os.makedirs(os.path.join(cdir, "gh-config"))
-                row["notes"] = notes + seed_engine_home(case_home, self.user_home)
+                row["notes"] = notes + seed_engine_home(case_home, self.user_home) + (
+                    [f"knowledge seed: the base's {', '.join(g.rsplit('/', 1)[-1] for g in gone)} taken out (not in "
+                     f"{self.seeds[repo][2]})"] if gone else [])
             env = engine_environ(self.environ, os.path.join(cdir, "bin"), case_home, os.path.join(cdir, "gh-config"),
                                  self.user_home)
             if self.seed_knowledge and not again:                                  # 1.5.0 sw3
@@ -1768,6 +1853,7 @@ class Runner:
                 a = answers[j]
                 used = j + 1
                 human["given"] += 1
+                _write_json(os.path.join(cdir, HUMAN_FILE), human)                  # 1.5.6 E8(a)
                 args = ["resume", *tail, "--answer", a["answer"]]
                 if a.get("target") and a["answer"] in (codes.LeaderAnswer.RERUN.value, codes.LeaderAnswer.SKIP.value):
                     args += ["--step", a["target"]]
@@ -2063,6 +2149,9 @@ def _verify_rows(args, environ, out, run_factory, cases_dir, allc, ids, home, re
 # --- 1.5.0 oe7: a detached runner, evalset wait / stop -----------------------------------------------------------------
 
 RUNNER_PID, RUNNER_LOG, RUNNER_RC = "runner.pid", "runner.log", "runner.rc"
+HUMAN_FILE = "human.json"
+"""1.5.6 E8(a): <case folder>/human.json — the human answers a case has taken ({given, skipped, left}), written before
+each answer is handed to the engine: a runner killed (SIGKILL) before row.json leaves where its answers were."""
 DETACH_FILES = (RUNNER_PID, RUNNER_LOG, RUNNER_RC)
 EXIT_LIVE = 3
 """1.5.0 oe7: `evalset run --detach` when a runner of the run id lives, `evalset wait` past --timeout-min,
@@ -2108,6 +2197,38 @@ def runner_alive(run_dir):
     return False, pid if isinstance(pid, int) else None
 
 
+def human_of(prev, cdir, recollect=False):
+    """1.5.6 E8(a): (the human answers a cut attempt had taken {given, skipped, left}, where they were read) — its
+    row.json's (`prev`), else, when the runner was killed before writing one, the case folder's HUMAN_FILE, else
+    none taken (from the first answer, as before). `left` only for a result collected again."""
+    ph, src = prev.get("human_answers") if isinstance(prev, dict) else None, "row.json"
+    if not isinstance(ph, dict):
+        ph, src = replaymod._read_json(os.path.join(cdir, HUMAN_FILE)), HUMAN_FILE
+        if not isinstance(ph, dict):
+            ph, src = {}, None
+    return {"given": int(ph.get("given") or 0), "skipped": list(ph.get("skipped") or ()),
+            "left": ph.get("left") if recollect else None}, src
+
+
+def kept_cut(user_home, skip=None):
+    """1.5.6 E8(b) (v150-e-impl §6 (b)): [(run id, [case n], folder)] — the temp folders cut cases keep for --resume
+    (an interrupted case's clone and bare origin, one to collect again, a killed runner's) under <engine home>/tmp/
+    evalset/<run>/<n>, of the runs whose runner is gone (`skip`: a run id left out — the one resuming now). Nothing
+    removes them but that run's --resume (which continues them) — a cut case never resumed keeps its clone; this
+    names them. Read only."""
+    root = os.path.join(user_home, *TMP_DIR)
+    out = []
+    for rid in sorted(os.listdir(root)) if os.path.isdir(root) else ():
+        d = os.path.join(root, rid)
+        run_dir = os.path.join(user_home, *RUNS_DIR, rid)
+        if rid == skip or not _RUN_ID.match(rid) or not os.path.isdir(d) or not os.path.isdir(run_dir):
+            continue
+        ns = sorted(int(x) for x in os.listdir(d) if x.isdigit() and os.path.isdir(os.path.join(d, x)))
+        if ns and not runner_alive(run_dir)[0]:
+            out.append((rid, ns, d))
+    return out
+
+
 def run_argv(args, run_id):
     """The `evalset run` arguments of `args` again (absolute paths), with the run id and without --detach — what the
     detached runner is started with."""
@@ -2148,7 +2269,8 @@ def detach(args, runner, environ, out, spawn=None):
     """1.5.0 oe7 (OE-4): `evalset run … --detach` — the runner started by the engine in a session of its own
     (lifecycle.spawn_detached: the supervisor sprint run / flow run use; log runs/<id>/runner.log, exit code runner.rc),
     this command back at once with the run id, pid and log. EXIT_LIVE when a runner of the run id lives. The runner
-    writes runner.pid itself (evalset wait / stop read it); it holds the heavy-run lock per case as before."""
+    writes runner.pid itself (evalset wait / stop read it); it holds the heavy-run lock per case as before (1.5.6 G1 N6:
+    and the machine's heavy-job lock for the run — a holder refused here first, heavy_job_busy)."""
     alive, pid = runner_alive(runner.run_dir)
     if alive:
         out.write(f"evaluation run {runner.run_id}: a runner lives (pid {pid}) — engine.py evalset wait --run-id "
@@ -2159,6 +2281,9 @@ def detach(args, runner, environ, out, spawn=None):
     busy = evalsetmod.cases_busy(runner.cases_dir)          # 1.5.0 M2-D1: said here, not in the runner's log only
     if busy:
         raise evalsetmod.CasesBusy(busy)
+    job = heavy_job_busy(runner.user_home, runner.environ)  # 1.5.6 G1 N6: the same
+    if job:
+        raise EvalRunError(job)
     short = disk_short((runner.run_dir, runner.tmp), runner.min_free_gb)       # 1.5.0 M2-D4
     if short:
         raise EvalRunError(f"evaluation run {runner.run_id}: {short} — free some, or give a lower --min-free-gb")
@@ -2277,6 +2402,8 @@ def run_cli(args, environ, out):
     patch = load_config_patch(os.path.abspath(os.path.expanduser(args.config_patch))) + (args.config_patch,) \
         if args.config_patch else None
     repos = sorted({allc[i]["repo"] for i in ids})
+    if patch:
+        check_patch_repos(patch[0], repos, args.config_patch)                  # 1.5.6 E12
 
     def read_override(full):
         try:
@@ -2306,6 +2433,10 @@ def run_cli(args, environ, out):
     usd = round(sum(expected_usd(c) for _, c in todo), 4)
     out.write(f"evalset run {runner.run_id}: {len(todo)} case(s)" + (f" of {len(ids)} (resume)" if args.resume else "")
               + f", engine {runner.version} ({runner.engine}), expected {_usd(usd)}, cap {_usd(runner.cap)}\n")
+    for rid, ns, folder in kept_cut(runner.user_home, skip=runner.run_id if args.resume else None):    # 1.5.6 E8(b)
+        out.write(f"kept for --resume: run {rid} case(s) {', '.join(map(str, ns))} — {folder} (the clones a cut "
+                  f"left); `evalset run --run-id {rid} --resume` continues them; removing the folder gives them up "
+                  "(a later --resume runs them from the start)\n")
     if patch:                                                                  # 1.3.0 V7
         out.write(f"config patch {args.config_patch} (sha256 {patch[1][:12]}): one settings commit over each base, "
                   "in the clone only\n")
@@ -2319,7 +2450,7 @@ def run_cli(args, environ, out):
                   "only\n")
     if runner.seed_knowledge:                                                  # 1.5.0 sw3
         out.write("knowledge seed: each case's engine home gets the ⑥ facts of its clone at the base (knowledge ingest)"
-                  + "".join(f", the facts of {seed[2]} (sha256 {seed[1][:12]}) written over the base's of {repo} in "
+                  + "".join(f", the facts of {seed[2]} (sha256 {seed[1][:12]}) in place of the base's of {repo} in "
                             "the one commit over it" for repo, seed in sorted(seeds.items()))
                   + " — turn features.knowledge on with --config-patch in both arms\n")
     if args.repeat > 1 or runner.commit:                                       # 1.3.0 V8
@@ -2450,7 +2581,9 @@ def add_parsers(ep, parser_class=None):
                         "cut case (interrupted, or its runner killed) goes on in its own folders when they are there")
     x.add_argument("--config-patch", metavar="FILE",
                    help="1.3.0 V7: a JSON object merged into each base's .claude/guild/config.json as one commit in the "
-                        "clone (a switch to try: {\"features\": {\"x\": true}}); the results carry its sha256")
+                        "clone (a switch to try: {\"features\": {\"x\": true}}); the results carry its sha256. "
+                        "1.5.6: cases of several repositories — only features, allowed_models, allowed_efforts, "
+                        "run_timeout_min, irreversible_levels, followups_dry_run (one repository's own keys refused)")
     x.add_argument("--override", action="append", metavar="[O/N=]FILE",
                    help="1.4.0 P11: a repository contract overrides file (its texts beside it, checked as the engine "
                         "checks it) — written with features.repo-contracts on as one commit over each base in the "
@@ -2472,7 +2605,8 @@ def add_parsers(ep, parser_class=None):
                         "at the base) before the engine runs — the knowledge switches need a store")
     x.add_argument("--seed-knowledge-from", action="append", metavar="[O/N=]DIR",
                    help="1.5.0 sw3: with --seed-knowledge, the *.md of DIR (a repository's facts folder today, with "
-                        "its Applies lines) written over the base's facts in the one commit over each base. 1.5.0 "
+                        "its Applies lines) in place of the base's facts in the one commit over each base (1.5.6: a "
+                        "base facts file the folder has not is taken out). 1.5.0 "
                         "M1-D2: of its repository's cases only (as --override); refused when no file of DIR is a "
                         "facts file of a base that has some (another repository's facts)")
     x.add_argument("--case-wall-min", type=float, default=None, metavar="N",

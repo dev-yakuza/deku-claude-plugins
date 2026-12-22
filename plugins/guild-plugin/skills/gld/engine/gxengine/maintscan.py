@@ -44,7 +44,7 @@ LAST_SCAN, ISSUES = maintenance.LAST_SCAN_FILE, maintenance.LEDGER_FILE
 ONCE_LOG = "once.jsonl"                 # records/<o>/<r>/maintenance/ — each `file --once` run with the switch off
 LEDGER_MAX = 200
 EMPTY_MARKER = "<!-- guild:maintenance empty -->"
-DEFAULT_REFS = ("origin/HEAD", "origin/main", "origin/master")
+DEFAULT_REFS = gitops.REMOTE_LINE_REFS                 # the remote's lines only (gitops.default_line, 1.5.6 E6)
 
 
 class MaintError(ValueError):
@@ -160,16 +160,10 @@ def started_here(home, repo, n):
 
 def default_sha(checkout, environ):
     """The default line's commit of the checkout (origin/HEAD, origin/main, origin/master)."""
-    for ref in DEFAULT_REFS:
-        try:
-            out = gitops.read_only(checkout, ["rev-parse", "--verify", "--quiet", "--end-of-options",
-                                              ref + "^{commit}"], base_env=environ)
-        except gitops.GitError:
-            continue
-        sha = out.decode("ascii", "replace").strip()
-        if sha:
-            return sha
-    raise MaintError(f"{checkout}: no default line ({' / '.join(DEFAULT_REFS)})")
+    try:
+        return gitops.default_line(checkout, None, environ, DEFAULT_REFS)[1]
+    except gitops.GitError:
+        raise MaintError(f"{checkout}: no default line ({' / '.join(DEFAULT_REFS)})") from None
 
 
 def json_in(text):

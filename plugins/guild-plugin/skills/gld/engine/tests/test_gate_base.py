@@ -61,7 +61,7 @@ class _GateRepo(unittest.TestCase):
         env.pop("GLD_ALLOWED_TEST_CHANGES", None)
         if allowance is not None:
             env["GLD_ALLOWED_TEST_CHANGES"] = allowance
-        return subprocess.run(["python3", "-I", GATE] + args + list(extra), input=payload, cwd=self.repo.path,
+        return subprocess.run(["python3", "-I", "-B", GATE] + args + list(extra), input=payload, cwd=self.repo.path,
                               env=env, capture_output=True, text=True, timeout=120)
 
     def assert_allowed(self, r):
@@ -130,7 +130,7 @@ class GateBase(_GateRepo):
         self.repo.git("rm", "-q", "test/repro_test.dart")
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}})
         env = dict(self.repo.env, CLAUDE_PROJECT_DIR=self.repo.path)
-        r = subprocess.run(["python3", "-I", GATE, "--no-records", "--base"], input=payload, cwd=self.repo.path,
+        r = subprocess.run(["python3", "-I", "-B", GATE, "--no-records", "--base"], input=payload, cwd=self.repo.path,
                            env=env, capture_output=True, text=True, timeout=120)
         self.assert_blocked(r, "테스트 파일 삭제: test/repro_test.dart")
 
@@ -312,7 +312,7 @@ class GateMoves(_GateRepo):
         self.repo.git("commit", "-q", "-m", "drop originals")
 
         def ask(base):
-            return subprocess.run(["python3", "-I", GATE, "--test-removals", "--base", base], cwd=self.repo.path,
+            return subprocess.run(["python3", "-I", "-B", GATE, "--test-removals", "--base", base], cwd=self.repo.path,
                                   env=dict(self.repo.env), capture_output=True, text=True, timeout=120)
         r = ask(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -379,7 +379,7 @@ class GateDisclosure(_GateRepo):
 
     def hook_env(self, value):
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}})
-        return subprocess.run(["python3", "-I", GATE, "--no-records", "--base", self.base], input=payload,
+        return subprocess.run(["python3", "-I", "-B", GATE, "--no-records", "--base", self.base], input=payload,
                               cwd=self.repo.path, env=self.env(value), capture_output=True, text=True, timeout=120)
 
     def test_a_base_test_deleted_is_recorded_in_the_engine_s_session_only(self):

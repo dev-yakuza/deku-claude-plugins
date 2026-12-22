@@ -9,6 +9,15 @@ Signal   the plan gate's templates_note says so for a `type: bug` + `changes: te
          template with repro-red — before any reproduce attempt — where a tests-only refactor can run (stage 4, or
          allow-test-change on); reproduce stops at once with `category: defect-in-test-code`; the leader's blocked
          task answers it with `rerun analyze`, not another reproduce.
+
+1.5.6 A — the two cases N6's table left at medium risk:
+A1       an expected value, golden or snapshot that is out of date (production right) is the same kind: the analyze rule
+         decides the side from the Issue and what it cites only (out of date → refactor, today's output the defect →
+         bug, an intended change → feature, nothing says → blocked ambiguous); the note names it with that condition;
+         diagnose says so; reproduce stops at once; the leader checks the evidence before `rerun analyze`.
+A2       a bug only time shows: diagnose names a deterministic count or says only a measured time shows it;
+         reproduce never asserts a time and without a count stops at once (`category: timing-only`); the leader
+         escalates at once unless a count is named.
 """
 
 import copy
@@ -32,6 +41,10 @@ class Signal(unittest.TestCase):
         self.assertEqual(self.note(), [NOTE])
         self.assertIn("rerun analyze naming type: refactor, safety_net: none", NOTE)
         self.assertIn("keeps bug", NOTE)                                  # a production or shared-helper defect
+        # 1.5.6 A1: an out-of-date expectation, only with the Issue's evidence; otherwise a human's
+        self.assertIn("an expected value, golden or snapshot out of date", NOTE)
+        self.assertIn("only when the Issue or what it cites says today's output is the intended one, otherwise which "
+                      "side to change is a human's decision (escalate)", NOTE)
         self.assertEqual(self.note(stage=3, test_change=True), [NOTE])   # the switch keeps refactor offered in 3
 
     def test_no_line_otherwise(self):
@@ -98,6 +111,73 @@ class Texts(unittest.TestCase):
         self.assertLess(i, t.index("`fix` says the regression test itself is wrong"))
         self.assertIn("`rerun analyze` (`analysis-gap`) naming `type: refactor`, `safety_net: none`, "
                       "`changes: tests-only` (1.5.3 N6)", t)
+
+
+
+class OutOfDateExpectation(unittest.TestCase):
+    """1.5.6 A1: a stale expected value, golden or snapshot — the side is decided by evidence, never by ease."""
+
+    def test_analyze_tells_the_four_cases_apart(self):
+        an = instructions.task_text("analyze", stage=4)
+        i = an.index("**An expected value that is out of date** (1.5.6 A1)")
+        self.assertGreater(i, an.index("**A defect in the test code itself is `refactor`**"))
+        rule = an[i:]
+        self.assertIn("decided by the Issue and what it cites only — never by which side is easier to change", rule)
+        self.assertIn("names a merged change that changed that output on purpose", rule)
+        self.assertIn("the Issue asks for no production change. That is a defect in the test code itself, as above: "
+                      "`type: refactor`, `safety_net: none`, `changes: tests-only`", rule)
+        self.assertIn("today's output is the defect (the expectation states what should happen): `type: bug`", rule)
+        self.assertIn("`type: feature`, `changes: mixed`", rule)
+        self.assertIn("`status: blocked`, `blocked_by.kind: ambiguous`, naming the test, both outputs and the choice "
+                      "— never pick the side that makes the test pass", rule)
+        self.assertNotIn("An expected value that is out of date", instructions.task_text("analyze", stage=3))
+
+    def test_diagnose_reproduce_and_the_leader(self):
+        for stage in (3, 4):
+            r = instructions.task_text("reproduce", stage=stage)
+            self.assertIn("or its expected value, golden image or snapshot that is out of date, and production code "
+                          "stays as it is", r)
+            self.assertIn("return `blocked_by.kind: ambiguous` instead, naming the test and both outputs", r)
+            d = instructions.task_text("diagnose", stage=stage)
+            self.assertIn("When the failing test's own expected value, golden or snapshot is out of date and "
+                          "production is right, say so plainly too", d)
+        t = instructions.leader_task_text("blocked", stage=4)
+        self.assertIn("for an out-of-date expectation, also that the Issue or what it cites says today's output is the "
+                      "intended one (1.5.6 A1) — when nothing does, which side to change is a product decision: "
+                      "`escalate` (`needs-human-decision`)", t)
+
+    def test_a_stale_golden_bug_gets_the_line_at_the_plan_gate(self):
+        # the same machine fields as #706 (a golden is tests-only): the line, no narrowing
+        self.assertEqual(Signal().note(), [NOTE])
+
+
+class TimingOnly(unittest.TestCase):
+    """1.5.6 A2: a slowness bug — a deterministic count, or one stop at once; never a timing test."""
+
+    def test_reproduce_never_asserts_a_time(self):
+        for stage in (3, 4):
+            r = instructions.task_text("reproduce", stage=stage)
+            self.assertIn("**A bug only time shows** (1.5.6 A2)", r)
+            self.assertIn("Never assert a wall-clock time, a timeout or a ratio of timings", r)
+            self.assertIn("`category: timing-only`", r)
+            self.assertIn("do not write a timing test and do not try one first", r)
+            self.assertIn("Say so at once, also on a later attempt.", r[r.index("(1.5.6 A2)"):])
+
+    def test_diagnose_names_the_count(self):
+        for stage in (3, 4):
+            d = instructions.task_text("diagnose", stage=stage)
+            self.assertIn("never by a measured time: name that count, or say plainly that only a measured time shows "
+                          "it (1.5.6 A2)", d)
+
+    def test_the_leader_escalates_at_once(self):
+        t = instructions.leader_task_text("blocked", stage=4)
+        i = t.index("`category: timing-only`")
+        self.assertGreater(i, t.index("`category: defect-in-test-code`"))
+        self.assertLess(i, t.index("`fix` says the regression test itself is wrong"))
+        rule = t[i:t.index("`fix` says the regression test itself is wrong")]
+        self.assertIn("`rerun reproduce` only when `diagnosis.md` or the note names a count", rule)
+        self.assertIn("Otherwise `escalate` (`needs-human-decision`) at once (1.5.6 A2)", rule)
+        self.assertIn("`recommendation` `rerun`, `step: analyze`", rule)
 
 
 if __name__ == "__main__":

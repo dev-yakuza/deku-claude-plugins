@@ -2095,6 +2095,20 @@ def _record_outside_checks(env, step, attempt, items):
                      f"(D1) — {row['note']}"[:1000])
 
 
+def _returning_runs_field(env, step, checks):
+    """1.5.6 G5 (E20): the brief field `returning_runs` of a writer (a judge step without checks — the v2 frame's
+    {{engine-checks}} names the run steps that send a failure back to it, "at most N times") — [{step, max}] of this
+    Issue's procedure with the repository's `limit:on-fail` override (instructions.returning_runs), present only when
+    that differs from what the plugin's procedures say (the instruction of before, byte for byte); else None. Before
+    it the text said the plugin's max whatever the procedure copy of the repository or the lowered cap held."""
+    if step.role_class == codes.RoleClass.WORK.value or checks or env.proc is None:
+        return None
+    got = instructions.returning_runs(env.proc.steps, step.id, defaults.limit_overlay().get("on-fail"))
+    if got == instructions._returning_runs(step.id, env.stage):
+        return None
+    return [{"step": run, "max": most} for run, most in got]
+
+
 def _binary_files(env, step, checks, head):
     """1.4.3 (jli #331): the changed files git calls binary (gitops.binary_between over the review range, the files the
     review diff shows as one "Binary files … differ" line) outside docs/specs/<N>/ — for a review step of stage 3+
@@ -3628,6 +3642,9 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
     binary = _binary_files(env, step, checks, head)                     # 1.4.3 — none: the brief of before
     if binary:
         fields["binary_files"] = binary
+    returning = _returning_runs_field(env, step, checks)               # 1.5.6 G5 E20 — the plugin's: no field
+    if returning is not None:
+        fields["returning_runs"] = returning
     if step.optional_outputs:          # 1.1.8: the instruction says when to write them; the write scope has them
         fields["optional_outputs"] = list(step.optional_outputs)
     if env.stage >= codes.STAGE4 and step.role_class != codes.RoleClass.WORK.value:

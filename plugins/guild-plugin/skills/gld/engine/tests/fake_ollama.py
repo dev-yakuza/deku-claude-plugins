@@ -7,7 +7,8 @@
 
 `answers` are the /api/chat replies in order (then `responder(body)` when set) (a dict is sent as JSON; ("status", n) answers HTTP n; ("raw", bytes)
 sends the bytes; ("sleep", s, dict) waits s seconds first). /api/tags, /api/ps and /api/version answer `models`,
-`loaded` and `version`.
+`loaded` and `version`. 1.5.6 L2 A1: POST /api/show answers `shows[name]` (default {"parameters": ""}) for a model
+the server has, 404 otherwise.
 """
 
 import http.server
@@ -34,6 +35,7 @@ class FakeOllama:
         self.answers = []
         self.responder = None                   # body → answer, when `answers` is empty
         self.requests = []
+        self.shows = {}                         # model name → /api/show answer (1.5.6 L2 A1)
         self._server = None
 
     def __enter__(self):
@@ -68,6 +70,11 @@ class FakeOllama:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n).decode()) if n else None
                 fake.requests.append(("POST", self.path, body))
+                if self.path == "/api/show":
+                    name = (body or {}).get("model")
+                    if name not in [m["name"] for m in fake.models]:
+                        return self._send(404, {"error": f"model '{name}' not found"})
+                    return self._send(200, fake.shows.get(name, {"parameters": ""}))
                 if self.path != "/api/chat":
                     return self._send(404, {"error": "not found"})
                 if not body.get("messages"):                       # an unload

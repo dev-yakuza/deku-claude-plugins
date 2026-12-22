@@ -118,10 +118,24 @@ class MinorThree(unittest.TestCase):
                 ("repro-not-red", 1, '<span class="st st-fail">1 · repro-not-red</span>'),
                 ("run-dirty-tree", 0, '<span class="st st-fail">0 · run-dirty-tree</span>'),
                 ("green", 0, '<span class="st st-pass">0</span>'), ("red", 2, '<span class="st st-fail">2</span>'),
-                ("timed-out", None, '<span class="st st-fail">None</span>'),
-                (None, 0, '<span class="st st-pass">0</span>'), (None, None, '<span class="st st-fail">None</span>')):
+                ("timed-out", None, '<span class="st st-fail">—</span>'),
+                ("evidence-env-failed", None, '<span class="st st-env">— · evidence-env-failed</span>'),
+                (None, 0, '<span class="st st-pass">0</span>'), (None, 3, '<span class="st st-fail">3</span>'),
+                (None, None, '<span class="st st-no-facts">—</span>')):
             with self.subTest(outcome=outcome, exit_code=exit_code):
                 self.assertIn(f"<td>{want}</td>", self.review(outcome, exit_code))
+
+    def test_no_value_is_no_failure(self):
+        """1.5.6 E4 kind: a value the records do not have (no exit code, no done-gate answer) is never a red mark."""
+        for answer, want in (("approve", '<span class="st st-pass">approve</span>'),
+                             ("rerun", '<span class="st st-fail">rerun</span>'),
+                             (None, '<span class="st st-no-facts">—</span>')):
+            with self.subTest(answer=answer):
+                doc = golden_feed("review-4.json")
+                doc["data"]["done_gate"]["answer"] = answer
+                html = D.review(doc, 0)
+                self.assertIn(f"<h2>완료 관문</h2><p>{want} ", html)
+                self.assertNotIn(">None<", html)
 
     def test_a_person_s_run_has_a_badge(self):
         doc = golden_feed("issue-4.json")
@@ -136,6 +150,55 @@ class MinorThree(unittest.TestCase):
         html = D.engine(snap, 0)
         self.assertIn('<th class="num">사람 실행</th>', html)
         self.assertIn('<td class="num">37</td>', html)
+
+
+class MinorFieldsDrawn(unittest.TestCase):
+    """1.5.6 E5 kind: every field a feed minor added is drawn — flows[].maintenance (minor 3 item 2), disclosure.comments
+    and human_runs (minor 3), issue.overrides (minor 2); none of them, the page as before."""
+
+    def test_the_maintenance_share(self):
+        html = flow_pages()["flow.html"]
+        self.assertIn('<span class="k">유지보수 몫</span> <span class="st st-pass">1 / 2</span>', html)
+        self.assertIn('보안 열린 이슈 0 · 의존성 묶음 <a href="https://github.com/acme/app/issues/140">#140</a>', html)
+        with open(os.path.join(HERE, "fixtures", "contracts", "feed-v1-snapshot.example.json"), encoding="utf-8") as f:
+            snap = json.load(f)
+        f0 = snap["data"]["flows"][0]
+        f0["maintenance"] = {"share_used": 2, "share_max": 2, "security_open": None, "deps_issue": None}
+        f0["adjustments"] = [{"id": 1, "knob": "maintenance_share", "from": 1, "to": 2, "state": "kept",
+                              "at": "2026-12-08T20:00:00Z"}]
+        html = D.flow(snap, {}, 0)
+        self.assertIn('<span class="k">유지보수 몫 · 자동</span> <span class="st st-fail">2 / 2</span>', html)
+        self.assertIn("보안 열린 이슈·의존성 묶음 기록 없음", html)
+        f0["maintenance"] = None
+        self.assertNotIn("<h3>유지보수</h3>", D.flow(snap, {}, 0))
+
+    def test_the_comments_the_branch_adds(self):
+        doc = golden_feed("review-4.json")
+        self.assertNotIn("더한 주석", D.review(doc, 0))
+        part = {"tracking_strong": 1, "tracking_weak": 0, "commented_out": 2, "suppressions": 3,
+                "suppressions_without_reason": 1, "todo": 4, "todo_unlinked": 4}
+        doc["data"]["disclosure"]["comments"] = {"status": "ok", "prod": part, "test": dict(part, todo=0, todo_unlinked=0)}
+        html = D.review(doc, 0)
+        self.assertIn("<h3>더한 주석</h3>", html)
+        self.assertIn('<tr><td>주석 처리한 코드</td><td class="num">2</td><td class="num">2</td></tr>', html)
+        self.assertIn('<tr><td>링크 없는 TODO</td><td class="num">4</td><td class="num">0</td></tr>', html)
+        doc["data"]["disclosure"]["comments"] = {"status": "failed", "prod": None, "test": None}
+        self.assertIn('더한 주석: <span class="muted">세지 못함 (failed)</span>', D.review(doc, 0))
+
+    def test_the_contract_overrides_and_the_person_s_runs(self):
+        doc = golden_feed("issue-4.json")
+        before = D.issue(doc, 0)
+        self.assertNotIn("저장소 계약 덮어쓰기", before)
+        self.assertNotIn("사람이 돌린 증거 실행", before)
+        doc["data"]["overrides"] = {"manifest_blob": "0123456789abcdef", "applied": ["C1", "C2"], "stale": ["C3"],
+                                    "skipped": [{"id": "C4", "reason": "<path>"}]}
+        doc["data"]["human_runs"] = 2
+        html = D.issue(doc, 0)
+        self.assertIn("저장소 계약 덮어쓰기: 적용 C1, C2 · 낡음 C3 · 건너뜀 C4 (&lt;path&gt;)"
+                      ' <span class="muted">@ 0123456789ab</span>', html)
+        self.assertIn('<span class="st st-human">사람 실행</span> 사람이 돌린 증거 실행 2번', html)
+        doc["data"]["overrides"] = {"manifest_blob": None, "applied": [], "stale": [], "skipped": []}
+        self.assertIn("저장소 계약 덮어쓰기: 적용 없음</p>", D.issue(doc, 0))
 
 
 class Safety(unittest.TestCase):

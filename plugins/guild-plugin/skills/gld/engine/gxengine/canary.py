@@ -41,13 +41,49 @@ How a canary runs (U12 decisions, see stage1 report):
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from . import codes, defaults, render
+
+SRT_NOT_STARTED = re.compile(r"\A(?:Error: Shell '[^'\n]+' not found in PATH"
+                             r"|Failed to execute command: spawn \S+ E[A-Z]+)\Z")
+"""1.5.6 B: srt's own line (stderr) when it ended before it started the command (exit 1, nothing from the command).
+srt 0.0.83 looks its shell up with `which` under a 1 s limit (dist/utils/which.js) and throws `Shell 'bash' not found
+in PATH` when a loaded machine does not answer in time; a spawn that fails (EAGAIN …) is the other such end. Such an
+exit 1 is not the command's: the run boundary (runner) and the srt canary / self check start srt again."""
+
+SRT_START_TRIES = 3
+"""How many times one srt command is started when srt ends before starting it (SRT_NOT_STARTED)."""
+
+SRT_START_RETRY_S = 2.0
+"""The wait before the next start of srt (times the try number)."""
+
+
+def srt_not_started(rc, stdout, stderr):
+    """srt's own line when this run of srt ended before it started the command (exit 1, no stdout, stderr = that one
+    SRT_NOT_STARTED line), else None."""
+    if rc != 1 or (stdout or "").strip():
+        return None
+    text = (stderr or "").strip()
+    return text if SRT_NOT_STARTED.match(text) else None
+
+
+def run_srt(argv, sleep=None, **kw):
+    """subprocess.run of one srt command (capture_output, text), started again (SRT_START_TRIES in all) while srt ends
+    before it starts the command (srt_not_started) — such a command never ran. The last run is returned either way (a
+    never-started run stays a failure to its caller)."""
+    sleep = time.sleep if sleep is None else sleep
+    for n in range(1, SRT_START_TRIES + 1):
+        r = subprocess.run(argv, **kw)
+        if n == SRT_START_TRIES or srt_not_started(r.returncode, r.stdout, r.stderr) is None:
+            return r
+        sleep(SRT_START_RETRY_S * n)
 
 SELF_CHECK_HINT = (
     "`srt`가 `listen EPERM … srt-mux` 로 실패: 엔진이 대화 세션의 샌드박스 안에서 시작됐습니다. "
@@ -921,17 +957,17 @@ def run_srt_canary(srt_bin, srt_settings_path, items, cwd, env, timeout=60, batc
     try:
         if batch:
             try:
-                r = subprocess.run([srt_bin, "--settings", srt_settings_path, "-c", go + "\n" + _batch_script(probes)],
-                                   cwd=srt_cwd, env=env, capture_output=True, text=True,
-                                   timeout=timeout + 20 * len(probes))
+                r = run_srt([srt_bin, "--settings", srt_settings_path, "-c", go + "\n" + _batch_script(probes)],
+                            cwd=srt_cwd, env=env, capture_output=True, text=True,
+                            timeout=timeout + 20 * len(probes))
             except (OSError, subprocess.TimeoutExpired):
                 return {}
             return _parse_batch("\n" + r.stdout, probes)
         out = {}
         for it in probes:
             try:
-                r = subprocess.run([srt_bin, "--settings", srt_settings_path, "-c", f"{go}; {it.command}"],
-                                   cwd=srt_cwd, env=env, capture_output=True, text=True, timeout=timeout)
+                r = run_srt([srt_bin, "--settings", srt_settings_path, "-c", f"{go}; {it.command}"],
+                            cwd=srt_cwd, env=env, capture_output=True, text=True, timeout=timeout)
                 out[it.id] = (r.returncode, r.stdout, r.stderr)
             except (OSError, subprocess.TimeoutExpired) as e:
                 out[it.id] = (None, "", f"{type(e).__name__}: {e}")
@@ -962,8 +998,8 @@ def self_check(srt_bin, srt_settings_path, tmpdir):
     env = dict(os.environ)
     env["TMPDIR"] = tmpdir
     try:
-        r = subprocess.run([srt_bin, "--settings", srt_settings_path, "-c", f"echo {SELF_CHECK_TOKEN}"],
-                           env=env, capture_output=True, text=True, timeout=60)
+        r = run_srt([srt_bin, "--settings", srt_settings_path, "-c", f"echo {SELF_CHECK_TOKEN}"],
+                    env=env, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"{type(e).__name__}: {e}"
     ok = r.returncode == 0 and r.stdout.strip() == SELF_CHECK_TOKEN

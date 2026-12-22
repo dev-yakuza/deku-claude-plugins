@@ -17,6 +17,9 @@ import unittest
 
 from gxengine import driver, store
 from tests import z_world as Z
+from tests.helpers import heavyjob
+
+setUpModule, tearDownModule = heavyjob.module_lock(__name__)   # 1.5.6 G1 N6: a heavy job of the machine
 
 SPECS = Z.SPECS
 START = ["analyze", "ac-format", "plan"]
@@ -45,7 +48,26 @@ class Base(unittest.TestCase):
         self.w = Z.Z3World(self.tmp, cfg=Z.config3(self.cfg_extra), private=self.private)
 
     def out(self):
-        return self.w.out.getvalue()
+        """The engine's output, then — 1.5.6 B — the stop and every attempt's boundary facts that stopped a run
+        (judge_writes_outside, control_files, ownership): run_all-1 of 1.5.0 M3 saw tb1 stop once on
+        judge-wrote-outside-outputs at reproduce, and the output named no path."""
+        text = self.w.out.getvalue()
+        try:
+            st = self.w.state() or {}
+        except Exception as e:                      # noqa: BLE001 — a message, never a second failure
+            return text + f"\n(state not read: {e})"
+        lines = [f"stop: {json.dumps(st.get('stop'))}"]
+        for s in st.get("steps") or ():
+            for n in range(1, (s.get("latest_attempt") or 0) + 1):
+                try:
+                    fx = store.read_facts(self.w.paths(), s["id"], n)
+                except Exception:                   # noqa: BLE001 — an attempt without facts
+                    continue
+                bad = {k: fx.get(k) for k in ("judge_writes_outside", "control_files", "ownership")
+                       if fx.get(k) and (k == "judge_writes_outside" or fx[k].get("ok") is False)}
+                if bad:
+                    lines.append(f"{s['id']}/{n}: {json.dumps(bad)[:2000]} end_tree={json.dumps(fx.get('end_tree'))[:1000]}")
+        return text + "\n" + "\n".join(lines)
 
     def leader(self, what, structured, **over):
         return self.w.add(Z.leader_scenario(what, structured, **over))

@@ -398,6 +398,69 @@ class RiskToLeader(unittest.TestCase):
                 self.assertEqual(leader._rule_switches(types.SimpleNamespace(stage=stage, config=S.config())), want)
 
 
+class BelowFromStage(unittest.TestCase):
+    """1.5.6 G5 (E23, v143-flowfix row 3): below the table's from_stage (stage 3) no allowance exists — driver
+    _allow_test_changes refuses a person's `--allow-test-change`, the leader input offers no `allow_test_changes` — so
+    no stage-3 leader sentence tells the leader to give one or to recommend a person's. Stage 4 and a call without a
+    stage read the sentences of before."""
+
+    RECOMMENDS = ("--allow-test-change <file>", "would allow (`--allow-test-change`)",
+                  "the answer is `allow_test_changes`", "the human allows exactly those files")
+
+    def _combos(self):
+        names = list(A.RULE_SWITCHES) + [FOREIGN, RISK]
+        return [()] + [(n,) for n in names] + [tuple(names)]
+
+    def test_no_stage_3_sentence_counts_on_an_allowance(self):
+        for rule in A.table()["explain"]["rules"]:
+            for sw in self._combos():
+                with self.subTest(rule=rule, switches=sw):
+                    text = A.explain(rule, {"switches": sw, "stage": 3})
+                    for bad in self.RECOMMENDS:
+                        self.assertNotIn(bad, text)
+                    self.assertEqual(A.explain(rule, {"switches": sw, "stage": 4}), A.explain(rule, {"switches": sw}))
+                    self.assertNotIn("{from_stage}", text)
+
+    def test_the_three_rules_say_so_in_stage_3(self):
+        for rule in ("leader.transform-blocked", "leader.tests-only-frozen", "leader.move"):
+            with self.subTest(rule=rule):
+                before, now = A.explain(rule), A.explain(rule, {"stage": 3})
+                self.assertTrue(any(b in before for b in self.RECOMMENDS), "the sentence of before recommended one")
+                self.assertNotEqual(before, now)
+                self.assertIn("exist from stage 4", now)
+        self.assertTrue(A.explain("leader.transform-blocked", {"stage": 3}).startswith(
+            "`transform` needs to change an existing test, golden or verification file. No one may allow that in "
+            "this stage"))
+        on = A.explain("leader.transform-blocked", {"stage": 3, "switches": SW})
+        self.assertIn("For any other verification file (a golden, a test or CI configuration, a runner file), no one "
+                      "may allow that in this stage", on)
+        self.assertEqual(A.explain("leader.tests-only-frozen", {"stage": 3, "switches": SW}),
+                         A.explain("leader.tests-only-frozen", ON), "the switch row already took the sentence out")
+
+    def test_the_leader_texts_of_stage_3(self):
+        sits = [codes.StopReason.BLOCKED.value, codes.StopReason.PLAN_GATE.value, codes.StopReason.DONE_GATE.value,
+                codes.StopReason.ON_FAIL_EXCEEDED.value]
+        for stage in (3, 4):
+            for sw in ((), SW):
+                for sit in sits:
+                    with self.subTest(stage=stage, switches=sw, situation=sit):
+                        text = instructions.leader_task_text(sit, stage, sw)
+                        found = [b for b in self.RECOMMENDS if b in text]
+                        if stage == 3:
+                            self.assertEqual(found, [])
+        self.assertIn(A.explain("leader.transform-blocked", {"stage": 3}),
+                      instructions.leader_task_text(codes.StopReason.BLOCKED.value, 3))
+        self.assertIn(A.explain("leader.transform-blocked"),
+                      instructions.leader_task_text(codes.StopReason.BLOCKED.value, 4))
+        self.assertIn(A.explain("leader.tests-only-frozen", {"stage": 3}),
+                      instructions.leader_task_text(codes.StopReason.PLAN_GATE.value, 3))
+
+    def test_a_stage_edit_twice_is_refused(self):
+        with self.assertRaises(ValueError):
+            A._below_text("a a", {"edits": [["a", "b"]]})
+        self.assertEqual(A._below_text("x", {"edits": [["a", "b"]]}), "x")
+
+
 class Replay(unittest.TestCase):
     def setUp(self):
         import tempfile

@@ -424,8 +424,8 @@ def applied_entries(manifest, report):
 
 # --- engine.py contracts check (1.4.0 P3, read only) -----------------------------------------------------------------
 
-CHECK_REFS = ("origin/HEAD", "origin/main", "origin/master", "main", "master", "HEAD")
-"""The lines `contracts check` reads without --rev, first that resolves (measure.REFS' order)."""
+CHECK_REFS = gitops.DEFAULT_LINE_REFS
+"""The lines `contracts check` reads without --rev, first that resolves (gitops.default_line, 1.5.6 E6)."""
 EXIT_OK, EXIT_INVALID, EXIT_REFUSED = 0, 1, 4
 
 
@@ -435,16 +435,10 @@ def git_reader(repo_dir, rev=None, environ=None):
     OverrideError when no line resolves."""
     def git(*args):
         return gitops.read_only(repo_dir, list(args), base_env=environ)
-    sha = None
-    for r in ([rev] if rev else CHECK_REFS):
-        try:
-            sha = git("rev-parse", "--verify", "--quiet", "--end-of-options", r + "^{commit}").decode().strip()
-            rev = r
-            break
-        except gitops.GitError:
-            continue
-    if not sha:
-        raise OverrideError(f"{repo_dir}: no commit {rev or ' / '.join(CHECK_REFS)} resolves")
+    try:
+        rev, sha = gitops.default_line(repo_dir, rev, environ, CHECK_REFS)
+    except gitops.GitError:
+        raise OverrideError(f"{repo_dir}: no commit {rev or ' / '.join(CHECK_REFS)} resolves") from None
 
     def read_blob(rel):
         try:

@@ -41,7 +41,7 @@ python3 -I <<SKILL_DIR>>/engine/engine.py flow tune reset --repo OWNER/REPO
 | `flow status` | `--json`, `--wait` SECONDS (until the supervisor ended): state (and halt / finish), the caps against their counts, the checkpoint segment, the caps the checkpoints changed (1.5.0: `tune` {active, frozen, last}, null when none ever was), the last items, the last queue | 0 running / finished · 3 · 4 halted or died |
 | `flow stop` | asks the flow to end after the running item (a waiting one ends within a minute) | 0 · 4 none running |
 | `flow report` | F1-7, `--json` (required), `--segment` K (only that checkpoint segment's items): each item row (run, action, rank, outcome, block, stop reason / detail, `stop_cause` engine / issue / label, PR, cost, the leader's decisions, its record paths), counts, cost, stop causes, the segments written, flow.json without its items, 1.5.0 `tune` and the last ten `adjustments` {id, knob, from, to, state, at} — the flow retro's and a watcher's input. Read only, no switch | 0 · 4 not run here |
-| `flow facts` | F1-7, `--json`, `--segment` K: per item (its last row) cycle (start → merge), review wait (sprint facts' definition), human wait (a stop → the next start of the same Issue), the waits by reason; GitHub reads capped (150 — an item past it has no PR facts and is named). Read only, no switch | 0 |
+| `flow facts` | F1-7, `--json`, `--segment` K: per item (its last row) cycle (start → merge), review wait (sprint facts' definition), human wait (a stop → the next start of the same Issue), the waits by reason; GitHub reads capped (150 — an item past it has no PR facts and is named); 1.5.6: `aftercare` — the numbers of the work after the pull requests below (the local ledger, null without one). Read only, no switch | 0 |
 | `flow answer` | F1-5: a person's answer to a stop of **the flow's own item** (its last row in flow.json is `stopped`) — `--answer` (the stop's `answers:`), `--step`, `--note` (the note text), `--close-reason` (close-as-decided). `resume`'s own checks run first; then the answer waits in the flow's inbox (`flow/inbox/<N>.json`) and the supervisor runs `resume --answer` with it at its next item boundary, before every other new item (queue rank `answered`). Starts nothing itself. `/gld resume N --answer …` of such a stop while the flow runs goes to the same inbox (`resume` says so) — one Issue at a time | 0 in the inbox · 4 not the flow's stopped item / the answer refused |
 | `flow tune` | 1.5.0: the caps the checkpoints changed by themselves (below, "Small adjustments"). `list` (the default): the caps, each adjustment `t:<segment>:<knob>` with its state, what is frozen; `--json`. `--dry-run`: the closed segments replayed with the rules — what `features.retro-tune` would have changed and the measures it looked at; writes nothing, needs no switch (a segment file of before 1.5.0 gets its review waits from GitHub, read only). A person's word, one line of the local ledger each: `revert` (`--id`, default the last one in force), `reset` (every adjusted cap back to its default), `freeze` / `unfreeze` `--knob` `max_open_prs` \| `max_human_waits` \| `every` | 0 · 4 not run here / nothing in force / the ledger does not read · 2 usage |
 | `flow queue` | `--json`: the queue as the flow would take it now — Ready Issues in order (`continue` this flow's own interrupted item, `answered` a stop answered through the flow, `triage-p1`…`triage-p3`, `ready`; then by number) with the action (`dev`, `continue`, `answer`; 1.5.0 item 2, `features.maintenance`: `security` after `answered`), the skipped ones with their reason, the open engine pull requests (`gld/<N>`, `gld/evolve-<n>`, drafts too), the switches it read and the GitHub reads it made (at most 40). Read only, no switch | 0 · 4 GitHub did not answer · 4 before stage 4 |
@@ -94,8 +94,10 @@ after two checkpoints without enough evolve signals, down when an evolve ran and
 `maintenance_share` up after two checkpoints in a row that held a dependency Issue back `share-full`, down when a
 whole window of 10 new starts left the share unused and held nothing back (it has no flag of `flow run`; `flow tune
 revert` / `reset` / `freeze` reach it). The next checkpoint
-compares the number the change was for: better → `kept`, worse by more than 20 % or a halt of the flow since (not a
-person's stop, the quota, the budget, `idle-wait`) → taken back at once, else it stays (`inconclusive`). Taken back
+compares the number the change was for: better → `kept`, worse by more than 20 % or a halt of the flow since that a
+cap or the flow's own run brings about (`backpressure`, `human-queue`, `failure-streak` — no other halt: not a person's
+stop, the quota, the budget, another machine, `idle-wait`, `engine-error` such as a plugin update under the flow,
+`base-red`, `boundary`, `marker-unwritable`; `data/tune/rules.json` `halts_exempt`) → taken back at once, else it stays (`inconclusive`). Taken back
 twice → `frozen` until a person's `flow tune unfreeze`. A cap is left alone for two checkpoints after a change; a value
 farther than two from its default is only said (`suggested`). **A flag of `flow run` always wins** — that cap is not
 touched in that run, and the flag replaces an earlier adjustment for the next runs too. Money (`--max-usd`),
@@ -151,3 +153,34 @@ without maintenance Issues the queue is as before. Open Dependabot pull requests
 (they are a person's, and the flow would wait on Dependabot's cycle); the maintenance Issue's own pull request is an
 engine one (`gld/<N>`) and counts. Off: nothing is called, no rank and no share — and a new start of a maintenance
 Issue the collector made (`file --once`) is skipped `maintenance-off`; without such an Issue the queue is as before.
+
+**After the pull requests** (1.5.6, `features.flow-aftercare` — it requires `features.flow`, read from the base's
+settings; off by default, a person turns it on with a settings pull request; the sprint has nothing of it): while the
+flow runs, at the item boundaries and in every wait (the window, the quota, merge, human, idle — never while an item
+runs), at most every 10 minutes, the flow looks at the pull requests of its items (the ones not settled; at most 10
+and 40 GitHub reads a time, the longest unseen first; an item that ended more than 30 days ago and was never looked at is not taken up) and writes exactly three kinds of things on GitHub:
+- **The Issue of a merged pull request** is closed as completed, with one comment saying why, only when the pull
+  request is the Issue's Guild PR (head `gld/<N>` of this repository), five minutes have passed since the merge
+  (GitHub's own closing line may still come), the Issue is open now, it was not reopened by a person
+  (`state_reason: reopened` — left alone, labels too) and the flow never closed it before (closed and reopened stays
+  open). GitHub closes it itself in the usual case; this is for a pull request whose base is not the default branch
+  or whose `Closes` line was removed.
+- **Its labels**: once the Issue is closed (by GitHub, a person or the flow), `guild:ready`, `guild:needs-human` and
+  the step labels of its run (`guild:<step>` of its state.json — `guild:analyze`, `guild:pr` …) are taken off; every
+  other label (`guild:maintenance`, `guild:irreversible`, `guild:done`, `type:*`, a person's) stays.
+- **Notifications**: a merge (with what was done to the Issue), a review asking for changes, new review / inline /
+  conversation comments of collaborators (an engine-marked comment and an empty approval are none), a failed check
+  run or commit status of the head (once per head sha), one of the flow's stops waiting for a person (local records
+  only), and a close or label write given up after three ticks (`write-failed`) — each once (the ledger keeps the
+  keys and the review watermarks), all of a tick in **one comment on the flow tracker**
+  (`<!-- guild:flow-aftercare -->`, numbers, codes and the next command — `/gld resume N --pr-review`,
+  `/gld resume N`; never a review's text) and **one macOS notification** (`osascript`, local, never on another
+  system or with `GLD_NO_DESKTOP_NOTIFY` set; its failure changes nothing). A comment that did not land is posted
+  with the next tick's (three tries).
+Never: a push, a merge, a pull request retargeted or made ready, a branch deleted, a pull request comment. Nothing of
+it stops the flow or counts in its failure streak: a refused read (a rate limit, 403) ends that tick, a refused write
+is tried again at the next ticks, anything else is a `warning` line. Records: flow/aftercare.json (schema
+`flow-aftercare`: each pull request's state, what was done, the tries, the watermarks; the notification keys, the
+pending ones, counts, the last errors as codes), one `aftercare` log line for a tick that did something, `flow facts`'
+`aftercare` block, the feed's `flows[].aftercare` and the dashboard's flow page. A ledger that does not read turns it
+off for the run (never overwritten — a person looks at it).

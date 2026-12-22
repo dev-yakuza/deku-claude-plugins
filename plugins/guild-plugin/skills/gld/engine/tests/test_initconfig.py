@@ -990,6 +990,119 @@ class KeptToolchain(World):
         self.assertEqual(I.read_back(one, {"questions": []}, []), ({}, []), "not asked: the draft has its own")
 
 
+class KeptPathRules(World):
+    """1.5.6 E1: the path rule answers (A15 risk-add, narrow-glob) — the last keys 1.5.5 A left as rows. A committed
+    line the draft without answers lacks was either a human's answer or a line whose reason in the repository is gone:
+    the files of HEAD tell them apart, as the draft tool does."""
+
+    FILES = HumanJudgment.FILES
+
+    def commit_draft(self, change=None, units=None, fresh=True):
+        """The draft committed as the settings; `fresh`: the init folder removed (a machine without recorded answers)."""
+        cfg = self.record(I.DRAFT)["config"]
+        if change:
+            change(cfg)
+        if fresh:
+            shutil.rmtree(pathsmod.init_dir(self.home, REPO))
+        self.repo.write(defaults.ENGINE_SETTINGS, json.dumps(cfg))
+        self.repo.commit("settings")
+        self.text = self.init("propose", "--compare", json_out=False, units=units)
+        return self.init("propose", "--compare", units=units)
+
+    def answered(self):
+        self.init("propose")
+        self.answer("risk-add", "add", "risk:security:src/pay/**", note="JK: card charges")
+        self.answer("risk-add", "add", "irreversible:human-executed:bin/release.sh", note="JK: a human runs the release")
+        self.answer("narrow-glob", "tests/unit/**/test_*.py", "test-code:**/test_*.py", note="JK: only the unit tests")
+        self.answer("narrow-glob", "drop", "safety-net:**/test_safety_net_*.py", note="JK: no Python nets")
+
+    def test_the_answers_are_read_back(self):
+        self.answered()
+        plain = self.record(I.DRAFT)
+        before = I.compare(plain["config"], I.convert(self.repo.path, self.repo.head(), None, self.env)["config"])
+        self.assertEqual(sorted((r["area"], r["item"], r["loosened"]) for r in before), [
+            ("path_rules irreversible/human-executed", "bin/release.sh", True), ("path_rules risk/security", "src/pay/**", True),
+            ("path_rules safety-net", "**/test_safety_net_*.py", True), ("path_rules test-code", "**/test_*.py", True),
+            ("path_rules test-code", "tests/unit/**/test_*.py", None)], "what 1.5.5 showed: four LOOSENED, one changed")
+        got = self.commit_draft()
+        self.assertEqual((got["differences"], got["loosened"], got["notes"]), ([], 0, []))
+        self.assertEqual(sorted((k["area"], k["item"], json.dumps(k["committed"])) for k in got["kept"]), sorted([
+            ("path_rules risk/security", "src/pay/**", '"rule"'),
+            ("path_rules irreversible/human-executed", "bin/release.sh", '"rule"'),
+            ("path_rules test-code", "**/test_*.py", '["tests/unit/**/test_*.py"]'),
+            ("path_rules safety-net", "**/test_safety_net_*.py", "[]")]))
+        self.assertIn("[kept] path_rules risk/security src/pay/**: \"rule\" — a human's answer to `risk-add`", self.text)
+        self.assertIn("(the line matches tracked files of HEAD) — the draft was made with it", self.text)
+        self.assertIn("(dropped — narrower protects more)", self.text)
+        self.assertNotIn("LOOSENED", self.text)
+        self.assertFalse(os.path.exists(pathsmod.init_dir(self.home, REPO)), "--compare writes nothing")
+        self.assertCheckoutUntouched()
+
+    def test_a_line_whose_reason_is_gone_stays_a_row(self):
+        self.init("propose")
+
+        def gone(cfg):
+            cfg["path_rules"].append({"kind": "risk", "area": "security", "gate": "security-review", "globs": ["src/gone/**"]})
+            cfg["path_rules"].append({"kind": "irreversible", "category": "human-executed", "globs": ["bin/release.sh"]})
+        got = self.commit_draft(gone)
+        rows = {(r["area"], r["item"]): (r["loosened"], r.get("note")) for r in got["differences"]}
+        self.assertEqual(rows, {("path_rules risk/security", "src/gone/**"): (True, I.NO_TRACKED_FILE)})
+        self.assertEqual([k["item"] for k in got["kept"]], ["bin/release.sh"], "the line a file still gives a reason is kept")
+        self.assertIn(f"[LOOSENED] path_rules risk/security src/gone/**: \"rule\" → null — {I.NO_TRACKED_FILE}", self.text)
+
+    def test_what_is_never_read_back(self):
+        self.init("propose")
+        self.answer("risk-add", "withdraw", "risk:security:src/pay/**", note="JK: this machine took it back")
+
+        def human(cfg):
+            for r in cfg["path_rules"]:
+                if r["kind"] == "risk" and r["area"] == "security":
+                    r["globs"] = ["src/pay/**"]               # src/auth/** dropped (risk-rules drop), src/pay/** added
+            cfg["path_rules"].append({"kind": "risk", "area": "payment", "gate": "security-review", "globs": ["src/a.py"]})
+        got = self.commit_draft(human, fresh=False)
+        rows = {(r["area"], r["item"]): r["loosened"] for r in got["differences"]}
+        self.assertEqual(rows, {("path_rules risk/security", "src/auth/**"): False,     # a dropped candidate: ⑤, a stricter row
+                                ("path_rules risk/security", "src/pay/**"): True,       # a recorded answer wins
+                                ("path_rules risk/payment", "src/a.py"): True})         # an area init never asks
+        self.assertEqual(got["kept"], [])
+
+    def test_a_refused_read_back_leaves_the_rows(self):
+        self.answered()
+        real = I.convert
+
+        def convert(checkout, sha, decisions, environ):
+            if decisions and I.READ_BACK_WHY in json.dumps(decisions.get("stage3") or {}):
+                raise I.Refused("error: decisions: a line the tool refuses")
+            return real(checkout, sha, decisions, environ)
+        units = self.units()
+        units.convert = convert
+        got = self.commit_draft(units=units)
+        self.assertEqual(got["loosened"], 4)
+        self.assertEqual(len(got["notes"]), 1)
+        self.assertIn("note: the committed path rule lines were not read back", self.text)
+
+    def test_vw1s_hand_settings_read_back(self):
+        """VW1's hand settings of app_a, without one recorded answer: only the three dropped risk candidates stay rows
+        (stricter) — every added line and narrowed glob is read back."""
+        from tests.test_convert_config import init_draft
+        with open(os.path.join(ENGINE, "tests", "fixtures", "init", "app_a_vw1.json"), encoding="utf-8") as f:
+            fx = json.load(f)
+        files = dict({p: "" for p in fx["paths"]}, **fx["texts"])
+        plain = init_draft(files)
+        stale = []
+        extra, kept = I.read_back(fx["hand"], plain, [], sorted(files), stale)
+        self.assertEqual(stale, [])
+        self.assertEqual(len([k for k in kept if k["area"].startswith("path_rules ")]), 14)
+        draft = init_draft(files, {"note": "t", "stage3": {"note": "t", "review": extra["stage3"]["review"]}})
+        rules = [r for r in draft["config"]["path_rules"] if r["kind"] in Vw1WordApp.KINDS]
+        hand = {"path_rules": fx["hand"]["path_rules"]}
+        self.assertEqual(sorted((r["item"], r["loosened"]) for r in I.compare(hand, {"path_rules": rules})), [
+            ("lib/features/kanji_detail_modal/widgets/subscription_panel.dart", False),
+            ("lib/services/sync/google_sign_in_timeout.dart", False), ("lib/widgets/google_sign_in_button.dart", False)])
+        self.assertEqual(I.read_back(fx["hand"], plain, [], None), ({"toolchain": {"flutter-sdk": {"from": None, "why": I.READ_BACK_WHY}}},
+                                                                     [kept[-1]]), "without the files: the toolchain only")
+
+
 class Contract(World):
     def test_the_command_line_reaches_it(self):
         out = io.StringIO()

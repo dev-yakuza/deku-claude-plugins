@@ -227,16 +227,21 @@ def _rate_limited(step, reset_at):
 
 class QuotaE2E(Base):
     def test_s2_reset_within_4h_waits_then_the_same_step_reruns(self):
+        # 1.5.6 B: the wait is the reset time less the engine's clock at the decision — bounded by the clock before
+        # and after the run, not by a fixed 3500 (a loaded machine took 115 s over analyze..design: 3484.8, v142)
+        t0 = time.time()
+        reset_at = int(t0 + 3600)
         for st in ["analyze", "test-cases", "design"]:
             self.w.add(Z.role_scenario(st))
-        self.w.add(_rate_limited("implement", time.time() + 3600))
+        self.w.add(_rate_limited("implement", reset_at))
         for st in Z.ROLE_STEPS[3:]:
             self.w.add(Z.role_scenario(st))
         slept = []
         rc = self.w.run(units=self.w.units(sleep=slept.append))
+        t1 = time.time()
         self.assertEqual(rc, driver.EXIT_OK, self.out())
         self.assertEqual(len(slept), 1)
-        self.assertTrue(3500 < slept[0] <= 3600 + 5, slept)
+        self.assertTrue(reset_at - t1 <= slept[0] <= reset_at - t0, (slept, reset_at - t1, reset_at - t0))
         self.assertEqual(self.step("implement")["latest_attempt"], 2, "the same step, a new attempt")
         self.assertEqual(self.step("design")["latest_attempt"], 1, "nothing before it reran")
         self.assertIsNone(self.w.state()["stop"])

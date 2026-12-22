@@ -1,0 +1,7 @@
+{
+ "format": 1,
+ "about": "1.4.0 G1 W6 (design/guild/24-redesign/v140/g1-goal-watch-design.md §3.4, coordinator decision G-6 — the numbers are the coordinator's to change; 1.5.6 E14: they were watchrun constants): the caps of `engine.py watch file-issue` (features.watch-issues), per repository. `open_max`: open guild:watch issues at most — at it, skipped 상한; `week_max`: new ones in the last 7 days at most (the engine home ledger's issue handlings — another machine's are not counted); `closed_days`: a finding whose issue was closed within this many days gets no new issue (a person's close is an answer).",
+ "open_max": 3,
+ "week_max": 2,
+ "closed_days": 30
+}

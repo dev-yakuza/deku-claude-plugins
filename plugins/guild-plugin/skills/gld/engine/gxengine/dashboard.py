@@ -16,10 +16,9 @@ import html
 import json
 import os
 import re
-import subprocess
 import time
 
-from . import codes, feed as feedmod, features as featuresmod, fsafe, lifecycle, llmtasks, paths as pathsmod, repoconfig
+from . import codes, feed as feedmod, fsafe, gitops, lifecycle, llmtasks, paths as pathsmod
 
 REFRESH_S = 10
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
@@ -238,6 +237,17 @@ def _attempt_cells(a, offset):
             f'<pre class="line">{last}</pre>' if last else "", f'<div class="note">{text(a["note"])}</div>']
 
 
+def _overrides(o):
+    """1.5.6 (E5 kind): IssueDetail.overrides (1.4.0 minor 2) — the repository contract overrides the Issue runs with."""
+    parts = [f'적용 {esc(", ".join(o["applied"]) or "없음")}']
+    if o["stale"]:
+        parts.append(f'낡음 {esc(", ".join(o["stale"]))}')
+    if o["skipped"]:
+        parts.append("건너뜀 " + esc(", ".join(f'{x["id"]} ({x["reason"]})' for x in o["skipped"])))
+    return (f'<p>저장소 계약 덮어쓰기: {" · ".join(parts)}'
+            + (f' <span class="muted">@ {esc(o["manifest_blob"][:12])}</span>' if o["manifest_blob"] else "") + "</p>")
+
+
 def _steps(steps, offset, compact=False):
     rows = []
     for s in steps:
@@ -276,6 +286,10 @@ def issue(doc, offset):
                 f'{esc(p.get("revision"))} · {esc(p.get("path") or "")} @ {esc((p.get("commit") or "")[:12])} · '
                 f'{esc(d["mode"] or "")} · 시작 {esc(when(d["created_at"], offset))} · 갱신 {esc(when(d["updated_at"], offset))}'
                 + (f' · 스프린트 #{d["sprint"]}' if d["sprint"] else "") + "</p>")
+    if d.get("human_runs"):                                               # 1.5.0 minor 3 (1.3.0 E2)
+        body.append(f'<p>{status("human", "사람 실행")} 사람이 돌린 증거 실행 {esc(d["human_runs"])}번</p>')
+    if d.get("overrides"):                                                # 1.4.0 minor 2 (P9, features.repo-contracts)
+        body.append(_overrides(d["overrides"]))
     body.append("<h2>단계</h2>" + _steps(d["steps"], offset))
     body.append("<h2>리더 결정</h2>" + table(["상황", "답", "이유", "단계", "비용"], [
         [esc(x["situation"]), esc(x["answer"] or (f"답 없음 ({x['failed']})" if x["failed"] else "")), esc(x["reason"]),
@@ -321,14 +335,37 @@ NO_VERDICT = (codes.CheckFailedReason.EVIDENCE_ENV_FAILED.value, codes.CheckFail
 
 def _evidence_mark(e):
     """1.5.0: the exit cell of an evidence row from its `outcome` — pass, fail, or the neutral `env` for a run that gave
-    no verdict (it was drawn as a failure); the engine's own reason stands beside the exit code. No outcome (no facts
-    yet): the exit code alone, as before."""
-    o, label = e["outcome"], str(e["exit_code"])
+    no verdict (it was drawn as a failure); the engine's own reason stands beside the exit code. No outcome: the exit
+    code alone, as before. 1.5.6: no exit code (no facts yet — the run has not ended or wrote none) is `—`, and with no
+    outcome either it is the neutral `no-facts` (it was a red `None`)."""
+    o, rc = e["outcome"], e["exit_code"]
+    label = "—" if rc is None else str(rc)
     if o is None:
-        return status("pass" if e["exit_code"] == 0 else "fail", label)
+        return status("no-facts" if rc is None else "pass" if rc == 0 else "fail", label)
     if o not in ("green", "red", "timed-out"):
         label += f" · {o}"
     return status("pass" if o == "green" else "env" if o in NO_VERDICT else "fail", label)
+
+
+def _gate_mark(answer):
+    """The done gate's answer: approve passes, any other answer fails; no answer (a result without one) is the neutral
+    `—` (1.5.6: it was a red `fail`, the E4 kind — a value the records do not have drawn as a failure)."""
+    return status("no-facts", "—") if answer is None else status("pass" if answer == "approve" else "fail", answer)
+
+
+COMMENT_WORDS = (("tracking_strong", "이슈·티켓 참조"), ("tracking_weak", "약한 참조"), ("commented_out", "주석 처리한 코드"),
+                 ("suppressions", "검사 끄기"), ("suppressions_without_reason", "이유 없는 검사 끄기"), ("todo", "TODO"),
+                 ("todo_unlinked", "링크 없는 TODO"))
+
+
+def _comments(c):
+    """1.5.6 (E5 kind): Disclosure.comments (1.5.0 minor 3) — the comments the branch adds, counted per part (code /
+    test), never which lines; a failed measurement says so."""
+    if c["status"] != "ok" or not (c["prod"] or c["test"]):
+        return f'<p>더한 주석: <span class="muted">세지 못함 ({esc(c["status"])})</span></p>'
+    return "<h3>더한 주석</h3>" + table(["", "코드", "테스트"], [
+        [esc(w), esc((c["prod"] or {}).get(k, "")), esc((c["test"] or {}).get(k, ""))] for k, w in COMMENT_WORDS],
+        nums=(1, 2))
 
 
 def review(doc, offset):
@@ -351,13 +388,15 @@ def review(doc, offset):
          esc(", ".join(f"{c['id']} {c['result']}" for c in v["checks"])), f'<div class="note">{text(v["note"])}</div>']
         for v in d["reviews"]]))
     g = d["done_gate"]
-    body.append("<h2>완료 관문</h2>" + (f'<p>{status("pass" if g["answer"] == "approve" else "fail", g["answer"])} '
+    body.append("<h2>완료 관문</h2>" + (f'<p>{_gate_mark(g["answer"])} '
                                     f'{esc(g["reason"])}</p><div class="note">{text(g["note"])}</div>' if g
                                     else '<p class="muted">아직 없음</p>'))
     disc = d["disclosure"]
     body.append(f'<p>예외 신고: {"신고 " + str(disc["declared"]) + " · 미신고 " + str(disc["undeclared"]) if disc else "기록 없음"}'
                 f' · 허락된 테스트 변경 {d["tests_changed_allowed"]}'
                 + (f' · 보안 발견 {d["security_findings"]["count"]}줄' if d["security_findings"] else "") + "</p>")
+    if disc and disc.get("comments"):                                     # 1.5.0 minor 3 (1.3.0 C1)
+        body.append(_comments(disc["comments"]))
     body.append(f"<h2>바뀐 파일 {len(d['changed_files'])}</h2>" + table(["경로", "변경"], [
         [f"<code>{esc(c['path'])}</code>", esc(c["change"] or "")] for c in d["changed_files"]]))
     if doc["problems"]:
@@ -508,6 +547,35 @@ def _gauge(label, n, cap, fmt=str):
             f' <span class="muted">{pct}%</span></div>')
 
 
+def _maintenance(f):
+    """1.5.6 E5: FlowSummary.maintenance (1.5.0 item 2) — the dependency share as a gauge, the security Issues open and
+    the rolling dependency Issue, as the queue and the collector last wrote them in flow.json."""
+    m = f["maintenance"]
+    rest = [f'보안 열린 이슈 {esc(m["security_open"])}' if m["security_open"] is not None else "",
+            "의존성 묶음 " + link(gh_issue(f["repo"], m["deps_issue"]), f"#{m['deps_issue']}") if m["deps_issue"] else ""]
+    return (f'<h3>유지보수</h3><div class="tiles">{_gauge("유지보수 몫" + _auto(f, "maintenance_share"), m["share_used"], m["share_max"])}'
+            f'</div><p>{" · ".join(x for x in rest if x) or "보안 열린 이슈·의존성 묶음 기록 없음"}</p>')
+
+
+AFTERCARE_WORDS = {"merged": "머지됨", "changes-requested": "변경 요청", "review-comment": "리뷰 댓글",
+                   "ci-failed": "CI 실패", "human-wait": "사람 대기", "write-failed": "쓰기 실패"}
+
+
+def _aftercare(repo, a, offset):
+    """1.5.6 G7: the flow's work after its pull requests (FlowSummary.aftercare) — one line and the last notifications."""
+    line = (f"감시 중 PR {esc(a['watched'])} · 머지 {esc(a['merged'])} · 흐름이 닫은 이슈 {esc(a['issues_closed'])}"
+            f" · GitHub 가 닫음 {esc(a['github_closed'])} · 다시 열려 둠 {esc(a['reopened_left'])}"
+            f" · 뗀 라벨 {esc(a['labels_removed'])}"
+            + (f" · 못 보낸 알림 {esc(a['pending'])}" if a["pending"] else "")
+            + (f" · 오류 {esc(a['errors'])}" if a["errors"] else "")
+            + f' · <span class="muted">마지막 확인 {esc(when(a["last_tick"], offset))}</span>')
+    rows = [[esc(AFTERCARE_WORDS.get(e["kind"], e["kind"])),
+             link(gh_issue(repo, e["issue"]), f"#{e['issue']}") if e["issue"] else "",
+             link(f"https://github.com/{repo}/pull/{e['pr']}", f"#{e['pr']}") if e["pr"] else "",
+             esc(when(e["at"], offset))] for e in reversed(a["recent"])]
+    return "<h3>PR 뒤 뒷정리</h3>\n<p>" + line + "</p>" + ("\n" + table(["알림", "이슈", "PR", "언제"], rows) if rows else "")
+
+
 def flow(snap, extras, offset):
     """1.4.0 F1-9 (§6): flow.html — per repository the state line, the three caps (open engine PRs, stops waiting for a
     person, the budget), the queue, the recent items, the checkpoints and the waits by reason."""
@@ -525,6 +593,8 @@ def flow(snap, extras, offset):
         body.append('<div class="tiles">' + _gauge("머지 대기 PR" + _auto(f, "max_open_prs"), f["open_prs"], f["max_open_prs"])
                     + _gauge("사람 답 대기" + _auto(f, "max_human_waits"), f["human_waits"], f["max_human_waits"])
                     + _gauge("예산", f["spent_usd"], f["max_usd"], usd) + "</div>")
+        if f.get("maintenance"):                                            # 1.5.0 item 2 (features.maintenance)
+            body.append(_maintenance(f))
         body.append(f"<h3>줄 ({esc(when(f['queue_at'], offset))})</h3>")
         body.append(table(["순서", "이슈", "순위", "할 일"], [
             [esc(i), link(gh_issue(f["repo"], q["issue"]), f"#{q['issue']}"), esc(q["rank"]), esc(q["action"])]
@@ -552,6 +622,8 @@ def flow(snap, extras, offset):
                 [esc(KNOB_WORDS.get(a["knob"], a["knob"])), esc(f"{a['from']} → {a['to']}"),
                  esc(ADJUST_WORDS.get(a["state"], a["state"])), esc(when(a["at"], offset))]
                 for a in reversed(f["adjustments"])]))
+        if f.get("aftercare"):                                              # 1.5.6 G7 (features.flow-aftercare)
+            body.append(_aftercare(f["repo"], f["aftercare"], offset))
         body.append("<h3>대기 사유별 시간</h3>")
         body.append(table(["사유", "분"], [[esc(FLOW_WAIT_WORDS.get(k, k)), esc(int(v // 60))]
                                          for k, v in f["waits"].items()], nums=(1,)))
@@ -874,18 +946,13 @@ def feed_watch(home, environ, text, repos_only, interval, out, plugin_root=None,
 SWITCH = "dashboard"
 
 
-def switch_on(checkout):
-    """features.dashboard of the settings committed at the checkout's HEAD (.claude/guild/config.json) — False when
-    it cannot be read (no checkout, no git, no file: the default, off)."""
+def switch_on(checkout, environ=None):
+    """features.dashboard of the settings committed on the checkout's default line (gitops.default_line_switch — the
+    line every engine reader of the settings uses; 1.5.6 E6: it was the checkout's HEAD, so a person on a branch that
+    turned it on or off saw the branch's value) — False when it cannot be read (no checkout, no git, no file: off)."""
     if not checkout or not os.path.isdir(checkout):
         return False
-    try:
-        p = subprocess.run(["git", "-C", checkout, "show", f"HEAD:{repoconfig.CONFIG_PATH}"], capture_output=True,
-                           timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    st = featuresmod.from_text(p.stdout.decode("utf-8", "replace")) if p.returncode == 0 else None
-    return bool(st and st["known"].get(SWITCH, {}).get("enabled"))
+    return gitops.default_line_switch(checkout, SWITCH, environ)
 
 
 def after_start(home, environ, out, plugin_root, checkout=None, paths=None, spawn=None):
@@ -898,7 +965,7 @@ def after_start(home, environ, out, plugin_root, checkout=None, paths=None, spaw
             checkout = (((feedmod.store.load_state(paths) or {}).get("git") or {}).get("main_checkout"))
         except (feedmod.store.CorruptFile, feedmod.store.FormatMismatch, fsafe.UnsafePath, ValueError, OSError):
             checkout = None
-    if not switch_on(checkout):
+    if not switch_on(checkout, environ):
         return None
     folder = default_out(home)
     try:

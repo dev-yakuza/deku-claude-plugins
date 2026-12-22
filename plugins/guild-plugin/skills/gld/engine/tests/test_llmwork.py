@@ -15,7 +15,9 @@ import re
 import tempfile
 import unittest
 
-from gxengine import cli, defaults, llmtasks as T, llmwork as LW, localllm as L, paths as pathsmod, schema as S
+from gxengine import (cli, defaults, llmtasks as T, llmwork as LW, localllm as L, localprovider, paths as pathsmod,
+                      schema as S)
+from tests.helpers import fakes
 from tests import feed_world as W
 from tests.fake_ollama import FakeOllama, chat_answer
 
@@ -480,6 +482,193 @@ class Documents(unittest.TestCase):
                     args = cli.build_parser().parse_args(argv)
                     seen.add((args.command, args.action))
         self.assertTrue({("llm", a) for a in ("status", "setup", "run", "worker", "eval", "eval-set")} <= seen, seen)
+
+REVIEW_MODEL = defaults.LOCAL_REVIEW_MODEL
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))))))
+
+
+class ReviewSetup(World):
+    """1.5.6 L2 A3 (v153/l2-local-llm-stage2-design.md §3.1, §3.6): `llm setup --review` and the `review:` status line —
+    the fake Ollama answers /api/show; the smoke runs the fake claude (never a real model or CLI)."""
+
+    def setUp(self):
+        super().setUp()
+        self.srv.models.append({"name": REVIEW_MODEL, "model": REVIEW_MODEL, "digest": "e" * 64, "size": 1})
+        self.srv.shows[REVIEW_MODEL] = {"parameters": "num_ctx 65536\ntemperature 0.6"}
+
+    def cli(self, *argv, env=None):
+        out = io.StringIO()
+        rc = cli.main(["llm", *argv, "--home", self.home, "--now", W.NOW], environ=env or self.env, out=out)
+        return rc, out.getvalue()
+
+    def raw(self):
+        with open(T.config_path(self.home), "rb") as f:
+            return f.read()
+
+    def test_setup_review_without_smoke(self):
+        before, _ = T.read_config(self.home)
+        rc, out = self.cli("setup", "--review", "--no-smoke", "--base-url", self.srv.url)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("num_ctx 65536", out)
+        self.assertIn("ineligible until one passes", out)
+        cfg, _ = T.read_config(self.home)
+        r = cfg["review"]
+        self.assertEqual((r["enabled"], r["model"], r["num_ctx"], r["model_digest"], r["base_url"], r["smoke"]),
+                         (True, REVIEW_MODEL, 65536, "e" * 64, self.srv.url, None))
+        self.assertEqual(r["steps"], list(defaults.LOCAL_REVIEW_STEPS))
+        self.assertEqual({k: v for k, v in cfg.items() if k != "review"}, before, "step 1 settings unchanged")
+        with open(T.config_path(self.home)) as f:
+            S.validate(json.load(f), "llm-config")
+        self.assertEqual(self.srv.chats(), [], "nothing generated")
+        self.assertIn(("POST", "/api/show", {"model": REVIEW_MODEL}), self.srv.requests)
+        self.assertEqual(LW.review_settings(self.home, self.env)[0]["num_ctx"], 65536)
+        self.assertEqual(LW.review_settings(self.home, dict(self.env, GLD_LLM="off")), (None, "GLD_LLM=off"))
+        rc, out = self.cli("run", "--dry-run")
+        self.assertEqual(rc, 0, "step 1 reads its settings as before (the review block is kept, not in its way)")
+
+    def test_refused_writes_nothing(self):
+        cases = [("no num_ctx", {"parameters": "temperature 1"}, (), "sets no num_ctx"),
+                 ("too large", {"parameters": "num_ctx 131072"}, (), "outside 32768..98304"),
+                 ("too small", {"parameters": "num_ctx 16384"}, (), "outside"),
+                 ("another host", None, ("--base-url", "http://10.0.0.9:11434"), "loopback"),
+                 ("absent model", None, ("--model", "absent:1"), "no-model")]
+        for why, show, argv, said in cases:
+            with self.subTest(why=why):
+                before = self.raw()
+                if show is not None:
+                    self.srv.shows[REVIEW_MODEL] = show
+                rc, out = self.cli("setup", "--review", "--no-smoke", *(argv or ("--base-url", self.srv.url)))
+                self.assertEqual(rc, LW.EXIT_REFUSED, out)
+                self.assertIn(said, out)
+                self.assertEqual(self.raw(), before)
+        rc, out = self.cli("setup", "--review", env=dict(self.env, GLD_LLM="off"))
+        self.assertEqual(rc, LW.EXIT_REFUSED, out)
+
+    def test_the_smoke_is_recorded_and_a_failed_one_refuses(self):
+        seen = []
+
+        def smoke(home, environ, review, client):
+            seen.append(dict(review))
+            return {"at": "2026-12-22T00:00:00Z", "ok": True, "cli_version": "2.1.352", "model_digest": "e" * 64,
+                    "end": "completed", "code": None, "duration_s": 61.0, "turns": 3, "prompt_tokens_max": 14000,
+                    "output_tokens_max": 900, "structured": True, "error": "dropped"}
+        r = LW.setup_review(self.home, self.env, None, self.srv.url, W.NOW_EPOCH, smoke=smoke)
+        self.assertEqual(seen[0]["num_ctx"], 65536, "the smoke runs with the window read from the server")
+        self.assertTrue(r["smoke"]["ok"])
+        self.assertNotIn("error", r["smoke"])
+        self.assertIsNone(localprovider.smoke_stale(r, "2.1.352", "e" * 64))
+
+        def bad(home, environ, review, client):
+            return {"at": "2026-12-22T00:00:00Z", "ok": False, "cli_version": "2.1.352", "model_digest": "e" * 64,
+                    "end": "error", "code": "context-overflow", "structured": False}
+        with self.assertRaises(LW.Refused) as e:
+            LW.setup_review(self.home, self.env, None, self.srv.url, W.NOW_EPOCH, smoke=bad)
+        self.assertIn("context-overflow", str(e.exception))
+        cfg, _ = T.read_config(self.home)
+        self.assertFalse(cfg["review"]["smoke"]["ok"], "a failed smoke is written")
+        self.assertIn("failed", localprovider.smoke_stale(cfg["review"], "2.1.352", "e" * 64))
+
+    def test_status_review_line(self):
+        rep = LW.status_report(self.home, self.env, W.NOW_EPOCH, repos_doc={"data": {"repos": []}})
+        self.assertIsNone(rep["review"])
+        self.assertIn("review: not set (engine.py llm setup --review)", LW.format_status(rep))
+        smoke = {"at": "2026-12-22T00:00:00Z", "ok": True, "cli_version": "2.1.352", "model_digest": "e" * 64}
+        LW.write_config(self.home, dict(self.cfg, review=dict(localprovider.default_review(), enabled=True,
+                                                              num_ctx=65536, model_digest="e" * 64, smoke=smoke,
+                                                              base_url=self.srv.url)))
+        rep = LW.status_report(self.home, self.env, W.NOW_EPOCH, repos_doc={"data": {"repos": []}},
+                               cli_version=lambda: "2.1.352")
+        line = LW.format_review(rep["review"])
+        self.assertEqual(line, f"review: on — model {REVIEW_MODEL} · num_ctx 65536 (server 65536) · 7 seats · smoke "
+                               "ok 2026-12-22T00:00:00Z (CLI 2.1.352)")
+        rep = LW.status_report(self.home, self.env, W.NOW_EPOCH, repos_doc={"data": {"repos": []}},
+                               cli_version=lambda: "2.1.360")
+        self.assertIn("smoke-stale: smoke with CLI 2.1.352, today 2.1.360", LW.format_review(rep["review"]))
+        self.srv.shows[REVIEW_MODEL] = {"parameters": "num_ctx 32768"}
+        rep = LW.status_report(self.home, self.env, W.NOW_EPOCH, repos_doc={"data": {"repos": []}},
+                               cli_version=lambda: "2.1.352")
+        self.assertIn("the server's num_ctx 32768 is not the set 65536", LW.format_review(rep["review"]))
+        rep = LW.status_report(self.home, dict(self.env, GLD_LLM="off"), W.NOW_EPOCH, repos_doc={"data": {"repos": []}})
+        self.assertIn("review: off (GLD_LLM=off)", LW.format_review(rep["review"]))
+        self.assertEqual(self.srv.chats(), [])
+
+
+class ReviewSmoke(World):
+    """1.5.6 L2 A3: run_smoke — the fake claude in a disposable canary layout, provider local, under the heavy-run
+    lock; the model unloaded at the end."""
+
+    WORD = "gld-smoke-test"
+
+    def setUp(self):
+        super().setUp()
+        self.srv.models.append({"name": REVIEW_MODEL, "model": REVIEW_MODEL, "digest": "e" * 64, "size": 1})
+        self.review = dict(localprovider.default_review(), enabled=True, num_ctx=65536, model_digest="e" * 64,
+                           base_url=self.srv.url)
+        self.log = os.path.join(self.root, "claude-log")
+        self.fake_home = os.path.join(self.root, "realhome")
+        os.makedirs(os.path.join(self.fake_home, ".claude"))
+
+    def scenario(self, write=True, verdict="pass", prompt=20000):
+        out = LW.SMOKE_OUTPUT
+        path = os.path.join(self.root, f"smoke-{write}-{verdict}-{prompt}.json")
+        res = {"status": "done", "outputs": [out], "requests": [], "blocked_by": None, "discoveries": [], "note": "smoke",
+               "verdict": verdict, "reviewed": [out], "checks": [{"id": LW.SMOKE_CHECK, "result": "pass", "note": "x"}],
+               "findings": []}
+        events = [{"type": "system", "subtype": "init", "session_id": "s", "tools": [], "model": "m"},
+                  {"type": "assistant", "message": {"id": "a1", "content": [], "usage": {
+                      "input_tokens": prompt, "output_tokens": 50}}},
+                  {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "total_cost_usd": 0.2,
+                   "usage": {}}]
+        with open(path, "w") as f:
+            json.dump({"format": 1, "events": events, "init_from_argv": True, "structured_output": res,
+                       "actions": [{"op": "write", "path": out, "content": self.WORD + "\n"}] if write else []}, f)
+        return path
+
+    def env_with(self, scn):
+        self.log = os.path.join(self.root, f"claude-log-{len(os.listdir(self.root))}")    # one call per log
+        env = fakes.fake_env(base=dict(self.env, HOME=self.fake_home,
+                                       CLAUDE_CONFIG_DIR=os.path.join(self.fake_home, ".claude")),
+                             claude_scenarios=[scn], claude_log=self.log)
+        return env
+
+    def smoke(self, scn, **kw):
+        client = L.Client(self.srv.url, REVIEW_MODEL)
+        return LW.run_smoke(self.home, self.env_with(scn), self.review, client, PLUGIN_ROOT, claude_bin=fakes.FAKE_CLAUDE,
+                            word=self.WORD, **kw)
+
+    def test_a_passing_smoke(self):
+        rec = self.smoke(self.scenario())
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual((rec["end"], rec["code"], rec["turns"], rec["prompt_tokens_max"], rec["cli_version"]),
+                         ("completed", None, 1, 20000, "2.1.323"))
+        call = fakes.claude_calls(self.log)[0]
+        argv, env = call["argv"], call["env"]
+        self.assertEqual(argv[argv.index("--model") + 1], REVIEW_MODEL)
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], self.srv.url)
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], localprovider.config_dir(self.home))
+        self.assertEqual(os.stat(localprovider.config_dir(self.home)).st_mode & 0o777, 0o700)
+        self.assertEqual(self.srv.requests[-1], ("POST", "/api/chat", localprovider.unload_body(REVIEW_MODEL)))
+
+    def test_failing_smokes(self):
+        for why, scn, code in (("no write", self.scenario(write=False), "no-write"),
+                               ("a block", self.scenario(verdict="block"), "schema"),
+                               ("overflow", self.scenario(prompt=63000), "context-overflow")):
+            with self.subTest(why=why):
+                rec = self.smoke(scn)
+                self.assertFalse(rec["ok"])
+                self.assertEqual(rec["code"], code)
+
+    def test_the_heavy_lock_held_refuses_and_unloads_nothing(self):
+        fd = LW.take(pathsmod.heavy_run_lock(self.home), self.home)
+        try:
+            with self.assertRaises(LW.Refused):
+                self.smoke(self.scenario())
+        finally:
+            LW.let_go(fd)
+        self.assertEqual(fakes.claude_calls(self.log), [])
+        self.assertEqual(self.srv.requests, [])
 
 
 if __name__ == "__main__":

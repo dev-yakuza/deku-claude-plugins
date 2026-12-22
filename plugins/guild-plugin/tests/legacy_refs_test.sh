@@ -7,6 +7,8 @@
 #      0.98.7 bodies of dev.md, resume.md and status.md are skipped only while they say "do not execute them"
 #   D  every <<SKILL_DIR>>/ path, commands/ path, `_atom.md` and .claude/agents/<role>.md a command or atom names is
 #      there: the role has its template (installed by init/update) and its 1.2.0 profile (data/roles/profiles)
+#   G  (1.5.6 G5) init.md creates guild:ready; the stage derivation (_handoff.md Section A and its live copies in
+#      monitoring.md, rollback.md) subtracts every non-stage guild: label the plugin defines
 # Atoms (commands/atoms/) still cite the removed files as the 0.98.7 rule a sentence came from (SKILL.md says so);
 # those citations are not checked by C.
 set -uo pipefail
@@ -130,6 +132,63 @@ for rel in ["SKILL.md"] + cmd_docs:
 
 check(f"the scan saw the references (not vacuous): {seen}",
       seen["skill"] >= 50 and seen["cmd"] >= 20 and seen["atom"] >= 50 and seen["role"] >= 10)
+
+print("== E  a 0.98.7-only section is read only by the 0.98.7 flow (1.5.6 E22)")
+# _handoff.md Section M (human directives) is read by the retired _execute_spine.md Step 4 only — the engine reads no
+# directive from comments, and the gate guards of those reads (0.99.2 directive-slice, unmarked-comment) are gone on
+# purpose. A live command that pointed there would run a rule no edition keeps.
+RETIRED = ("commands/atoms/_execute_spine.md",)
+ho = read("commands/atoms/_handoff.md")
+m = re.search(r"^## Section M .*?(?=^## |\Z)", ho, re.S | re.M)
+check("_handoff.md Section M says it is 0.98.7 only and not executed",
+      bool(m) and "0.98.7 conversation flow only — not executed in this edition" in m.group(0))
+section_m = re.compile(r"Section M\b")
+readers = []
+for rel in cmd_docs:
+    if rel in RETIRED or rel == "commands/atoms/_handoff.md" or (os.path.basename(rel) in LEGACY and rel.count("/") == 1):
+        continue
+    readers += [(rel, n) for n, l in lines_of(rel) if section_m.search(l)]
+check("no live command or atom points to _handoff.md Section M", not readers, f"{readers[:6]}")
+outside = len(section_m.findall(ho[:m.start()] if m else ho))
+check("_handoff.md names Section M before it only for the guild:note marker's reason (Section B, twice)",
+      outside <= 2, f"{outside} mentions")
+
+print("== F  no live command attaches a 0.98.7 stage label to an Issue it creates (1.5.6 E24)")
+# /gld plan created its Issues with guild:analyze — the flow takes guild:ready only and `sprint plan` never picks an
+# Issue with a stage label, so a planned backlog reached neither. The 0.98.7 spine moves stage labels on purpose
+# (_execute_spine.md, the bodies of dev.md / resume.md / status.md): not checked.
+stage_create = re.compile(r"gh issue create\b[^\n]*--label \"?guild:(analyze|design|execute|test|qa)\b")
+hits = []
+for rel in cmd_docs:
+    if rel in RETIRED or (os.path.basename(rel) in LEGACY and rel.count("/") == 1):
+        continue
+    hits += [(rel, n) for n, l in lines_of(rel) if stage_create.search(l)]
+check("no gh issue create with a stage label", not hits, f"{hits[:6]}")
+plan = read("commands/plan.md")
+creates = re.findall(r"gh issue create --title [^\n]*", plan)
+check("plan.md: a top-level Issue it creates is guild:ready, a child guild:child only",
+      len(creates) == 2 and '--label "guild:ready"' in creates[0] and "guild:ready" not in creates[1]
+      and '--label "guild:child"' in creates[1], f"{creates}")
+check("plan.md: an epic parent gets guild:ready with guild:children",
+      'gh issue edit $1 --add-label "guild:children" --add-label "guild:ready"' in plan)
+
+# G (1.5.6 G5): the canonical stage derivation subtracts every non-stage guild: label — init now creates guild:ready
+# and people put it on Issues, so a Ready Issue read `stage: "guild:ready"` (monitoring counted it as the engine's).
+names = re.findall(r'^[A-Z_]+_LABEL_NAME = "([a-z-]+)"', read("engine/gxengine/defaults.py"), re.M)
+want = {"guild:" + n for n in names} - {"guild:children", "guild:done"} | {"guild:harness", "guild:sprint"}
+arr = re.compile(r'map\(select\(startswith\("guild:"\)\)\) - (\[[^\]]*\])')
+copies = []
+for rel in ("commands/atoms/_handoff.md", "commands/monitoring.md", "commands/rollback.md"):
+    copies += [(rel, set(re.findall(r'"(guild:[a-z-]+)"', m))) for m in arr.findall(read(rel))]
+check("stage derivation: every copy subtracts the plugin's non-stage labels",
+      len(copies) == 4 and all(c == want for _, c in copies),
+      f"{[(r, sorted(c ^ want)) for r, c in copies]} of {len(copies)}")
+old = 'map(select(startswith("guild:") and . != "guild:child"'
+check("stage derivation: no live command keeps the four-label form",
+      not [rel for rel in ("commands/atoms/_handoff.md", "commands/monitoring.md", "commands/rollback.md")
+           if old in read(rel)])
+init = read("commands/init.md")
+check("init.md P2 §7 creates guild:ready", 'gh label create "guild:ready"' in init and "the twelve `guild:*` labels" in init)
 
 print(f"결과: PASS={ok} FAIL={bad}")
 sys.exit(1 if bad else 0)

@@ -13,6 +13,11 @@ from gxengine import cli, evalset
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIX = os.path.join(HERE, "fixtures")
 ANALYSIS = open(os.path.join(FIX, "ac", "analysis-ok.md"), encoding="utf-8").read()     # AC 1-4
+AC_TEXTS = ('The settings screen "quiz screen" section shows a "quiz type" row. [must]',
+            "Tapping the row opens the existing selector sheet; its sections and the select-all behaviour are the "
+            "same as when opened from the review screen. [must] - detail: the sheet is not copied",
+            "The summary on the right reflects the current selection and updates when it changes. [must]",
+            "The selection survives an app restart. [should]")
 
 
 def _example(name):
@@ -26,6 +31,8 @@ SNAPSHOT = "Issue 42: Add a greeting\n========\n\n- state: OPEN\n- labels: type:
 def make_case(**over):
     c = _example("evalset-case")
     c["issue"]["snapshot_sha256"] = evalset.sha256_text(SNAPSHOT)
+    # 1.5.6 E11: the case's ACs are the analysis' (ANALYSIS) — the done-gate judged #1 and #2
+    c["acs"] = [{"id": i, "text": t, "verdict": "met" if i < 3 else None} for i, t in enumerate(AC_TEXTS, 1)]
     c["writers"] = [{"step": "analyze", "path": "docs/specs/42/analysis.md", "ac_ids": [1, 2, 3, 4], "paths": []},
                     {"step": "design", "path": "docs/specs/42/design.md", "ac_ids": None,
                      "paths": ["src/greet.py", "tests/test_greet.py"]}]
@@ -182,7 +189,7 @@ class ByRun(unittest.TestCase):
         va = rep["versions"]["1.2.0-dev.1 (V)"]["aggregate"]
         self.assertEqual((va["ac_scored"], va["pass"]), ([1, 2], [2, 2]), "the not-judged result still passes")
         md = evalset.to_markdown(rep)
-        self.assertIn("· 채점 1/2 · 미채점 1 (AC 번호 다름 1건)", md)
+        self.assertIn("· 채점 1/2 · 미채점 1 (AC 다름 1건)", md)
         self.assertIn("| app-42 #2 (V) | ran |", md)
         self.assertIn("| 35.0 | persona-lean |", md)
         old = evalset.score({"app-42": make_case()}, self.arms(), by=evalset.BY_VERSION)
@@ -236,20 +243,76 @@ class ScoreCase(unittest.TestCase):
         self.assertEqual(evalset.score_case(make_case(), cases["must_change"])["missed"], ["tests/test_greet.py"])
         self.assertEqual(evalset.score_case(make_case(), cases["run missing"])["failed_runs"], ["lint"])
 
-    def test_ac_verdicts_of_a_renumbered_analysis_are_not_judged(self):
-        renumbered = ANALYSIS.replace("AC-4", "AC-5").replace("#4", "#5")
+    def test_ac_verdicts_of_a_renumbered_analysis_are_judged_by_text(self):
+        # 1.5.6 E11 (v141-ab O3): the same ACs under other numbers — paired by text, the verdicts judged
+        renumbered = ANALYSIS.replace("AC #1:", "AC #9:").replace("AC #4:", "AC #1:").replace("AC #9:", "AC #4:")
         res = make_result(writer_outputs={"docs/specs/42/analysis.md": renumbered},
+                          done_gate={"answer": "approve", "ac_verdicts": [{"ac": 4, "status": "met"},
+                                                                          {"ac": 2, "status": "met"}]})
+        row = evalset.score_case(make_case(), res)
+        self.assertEqual(row["writers"]["docs/specs/42/analysis.md"]["ac_same"], True, "the id set is the same")
+        self.assertEqual((row["ac_comparable"], row["ac_match"], row["done_gate"]["ac"]), (True, "text", [2, 2]))
+        self.assertTrue(row["pass"], "run #4 is the original #1 — met, as the original")
+        wrong = make_result(writer_outputs={"docs/specs/42/analysis.md": renumbered},
+                            done_gate={"answer": "approve", "ac_verdicts": [{"ac": 1, "status": "met"},
+                                                                            {"ac": 2, "status": "met"}]})
+        row = evalset.score_case(make_case(), wrong)
+        self.assertEqual(row["done_gate"]["ac"], [1, 2], "run #1 is the original #4 — the original #1 has no verdict")
+        self.assertFalse(row["pass"], "by number it passed; by text it does not")
+        five = ANALYSIS.replace("AC #4:", "AC #5:").replace("AC #4", "AC #5")
+        res = make_result(writer_outputs={"docs/specs/42/analysis.md": five},
                           done_gate={"answer": "approve", "ac_verdicts": [{"ac": 1, "status": "unmet"},
                                                                           {"ac": 2, "status": "unmet"}]})
         row = evalset.score_case(make_case(), res)
         self.assertEqual(row["writers"]["docs/specs/42/analysis.md"]["ac_same"], False, row["writers"])
-        self.assertFalse(row["ac_comparable"])
-        self.assertTrue(row["pass"], "the AC verdicts cannot be matched by id, so they do not fail the case")
+        self.assertEqual((row["ac_comparable"], row["ac_match"]), (True, "text"))
+        self.assertFalse(row["pass"], "another id set used to pass unjudged; now judged: #1 #2 unmet")
+
+    def test_other_acs_under_the_same_numbers_are_not_judged(self):
+        # the O3 cause: an id set that matched by chance was judged though the ACs said other things
+        other = ANALYSIS
+        for i, t in enumerate(("Login works offline.", "A banner shows the sync state.", "Logs rotate daily.",
+                               "The export is a CSV file."), 1):
+            other = other.replace(AC_TEXTS[i - 1].split(" [")[0], t)
+        res = make_result(writer_outputs={"docs/specs/42/analysis.md": other},
+                          done_gate={"answer": "approve", "ac_verdicts": [{"ac": 1, "status": "unmet"},
+                                                                          {"ac": 2, "status": "met"}]})
+        row = evalset.score_case(make_case(), res)
+        self.assertEqual(row["writers"]["docs/specs/42/analysis.md"]["ac_same"], True)
+        self.assertEqual((row["ac_comparable"], row["ac_match"]), (False, "text"))
+        self.assertTrue(row["pass"], "not judged — still passes (OE-3)")
         rep = evalset.score({"app-42": make_case()}, [res])
         a = rep["versions"]["1.2.0-dev.1"]["aggregate"]
         self.assertEqual((a["ac"], a["ac_not_comparable"]), (None, 1))
-        self.assertIn("AC 번호 다름 1건", evalset.to_markdown(rep))
+        md = evalset.to_markdown(rep)
+        self.assertIn("(AC 다름 1건)", md)
+        self.assertIn("| AC 내용 다름 | 예 |", md)
+
+    def test_without_texts_the_id_rule_stays(self):
+        case = make_case()
+        case["acs"][3]["text"] = None                       # the original analysis could not be read whole
+        renumbered = ANALYSIS.replace("AC #4:", "AC #5:").replace("AC #4", "AC #5")
+        res = make_result(writer_outputs={"docs/specs/42/analysis.md": renumbered},
+                          done_gate={"answer": "approve", "ac_verdicts": [{"ac": 1, "status": "unmet"},
+                                                                          {"ac": 2, "status": "unmet"}]})
+        row = evalset.score_case(case, res)
+        self.assertEqual((row["ac_comparable"], row["ac_match"]), (False, "id"))
+        self.assertTrue(row["pass"])
+        rep = evalset.score({"app-42": case}, [res])
         self.assertIn("| AC 번호 다름 | 예 |", evalset.to_markdown(rep))
+        same = evalset.score_case(case, make_result())
+        self.assertEqual((same["ac_comparable"], same["ac_match"], same["done_gate"]["ac"]), (True, "id", [2, 2]))
+
+    def test_match_acs(self):
+        o = {1: "設定画面に「クイズ種類」行を表示する。[must]", 2: "選択はアプリ再起動後も保持される。[should]"}
+        r = {1: "選択はアプリを再起動しても保持される [should]", 2: "設定画面に「クイズの種類」の行を表示する [must]"}
+        self.assertEqual(evalset.match_acs(o, r), {2: 1, 1: 2}, "no word boundaries needed; numbers ignored")
+        self.assertIsNone(evalset.match_acs(o, {1: r[1]}), "a count that differs")
+        self.assertIsNone(evalset.match_acs(o, {1: "ログを毎日ローテートする", 2: r[2]}), "below AC_TEXT_MIN")
+        self.assertIsNone(evalset.match_acs({1: "same text", 2: "same text"}, {1: "same text", 2: "same text"}),
+                          "a tie is no pairing")
+        self.assertIsNone(evalset.match_acs({}, {}))
+        self.assertEqual(evalset.ac_text_similarity("A b, c! [must]", "a B c"), 1.0)
 
     def test_no_analysis_output_keeps_the_ac_judgment(self):
         res = make_result(writer_outputs={}, done_gate={"answer": "approve", "ac_verdicts": [
@@ -946,6 +1009,51 @@ class Freeze(unittest.TestCase):
         os.chmod(self.cases, 0)
         with self.assertRaisesRegex(evalset.EvalsetError, "is mode 000 and no .gld-lock marker"):
             evalset.lock_cases(self.cases)
+
+    def test_e9_an_orphan_engine_keeps_the_lock(self):
+        """1.5.6 E9 (v150-m2fix §7): a runner killed outright leaves its engine running (a session of its own) and its
+        marker behind. The marker names that engine's process group: while it lives no command takes the lock or
+        opens the folder (before: the dead runner's marker was stale, the next run opened the folder and the orphan
+        could read the cases); once it is gone the folder gets its mode back."""
+        import signal
+        import subprocess
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        eng = subprocess.Popen(["sleep", "120"], start_new_session=True)
+
+        def stop():
+            if eng.poll() is None:
+                os.killpg(eng.pid, signal.SIGKILL)
+            eng.wait()
+        self.addCleanup(stop)
+        self.addCleanup(os.chmod, self.cases, 0o755)
+        mode = os.stat(self.cases).st_mode & 0o7777
+        os.chmod(self.cases, 0)
+        with open(self.cases + evalset.LOCK_SUFFIX, "w", encoding="utf-8") as f:
+            json.dump({"pid": dead.pid, "mode": mode, "engine": eng.pid}, f)
+        with self.assertRaisesRegex(evalset.CasesBusy, f"locked by engine process group {eng.pid} — its evaluation "
+                                                       f"runner \\(pid {dead.pid}\\) is gone"):
+            evalset.lock_cases(self.cases)
+        with self.assertRaisesRegex(evalset.EvalsetError, f"not readable .*locked by engine process group {eng.pid}"):
+            evalset.load_cases(self.cases)                          # unlock_stale left it locked
+        evalset.unlock_cases(self.cases, mode)
+        self.assertEqual(os.stat(self.cases).st_mode & 0o7777, 0, "the orphan's lock is not given back")
+        stop()
+        self.assertEqual(sorted(evalset.load_cases(self.cases)), ["app-42"], "the engine gone: stale, opened")
+        self.assertFalse(os.path.exists(self.cases + evalset.LOCK_SUFFIX))
+
+    def test_e9_mark_engine(self):
+        mode = evalset.lock_cases(self.cases)
+        self.addCleanup(evalset.unlock_cases, self.cases, mode)
+        self.assertTrue(evalset.mark_engine(self.cases, 4242))
+        with open(self.cases + evalset.LOCK_SUFFIX, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"pid": os.getpid(), "mode": mode, "engine": 4242})
+        self.assertIsNone(evalset._holder(evalset._marker(self.cases)), "this process's own engine: not a holder")
+        with open(self.cases + evalset.LOCK_SUFFIX, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getppid(), "mode": mode}, f)
+        self.assertFalse(evalset.mark_engine(self.cases, 4242), "another process's marker is not written")
+        with open(self.cases + evalset.LOCK_SUFFIX, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "mode": mode}, f)
 
     def test_m2d1_one_run_lease_per_cases_folder(self):
         """lease_cases: a second holder (another process — flock is per open file) refused with the first one's name;

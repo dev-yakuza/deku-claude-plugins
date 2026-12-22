@@ -599,7 +599,9 @@ def explain(rule, ctx=None):
     1.2.0 A4: ctx["switches"] — the ③ rule switches in effect (features.enabled; the caller passes the names, as
     for `switched`): an `on` row of the rule gives the text (_on_text); none → `off`, the sentence of before. 1.2.0
     B2: every switch in effect with an `on` row applies, one after the other in the order of the rule's `on` rows
-    (the order of ctx["switches"] does not matter)."""
+    (the order of ctx["switches"] does not matter).
+    1.5.6 G5 (E23): ctx["stage"] below the table's from_stage — the rule's `below_from_stage` edits after the switch
+    rows (_below_text): no allowance exists there, so no sentence tells the leader to give or recommend one."""
     rows = table()["explain"]["rules"]
     if rule not in rows:
         raise ValueError(f"no explain text for allowance rule {rule!r}")
@@ -610,12 +612,27 @@ def explain(rule, ctx=None):
         if name in names:
             text = _on_text(text, on)
             used.append(name)
+    stage = (ctx or {}).get("stage")
+    if stage is not None and stage < table()["from_stage"] and row.get("below_from_stage"):
+        text = _below_text(text, row["below_from_stage"])
     return text.format_map(explain_values(tuple(used)))
 
 
+def _below_text(text, row):
+    """1.5.6 G5 (E23): the `below_from_stage` edits — each old at most once (a switch row may have rewritten it:
+    then it is absent and its edit is skipped; twice is a ValueError — fail closed)."""
+    for old, new in row.get("edits") or ():
+        n = text.count(old)
+        if n > 1:
+            raise ValueError(f"explain: the below-from-stage edit {old[:60]!r} is more than once in the text")
+        if n:
+            text = text.replace(old, new)
+    return text
+
+
 def expand(text, ctx=None):
-    """`text` with every {{allowance:<rule>}} token replaced by explain(rule, ctx); a text without one is returned
-    as it is."""
+    """`text` with every {{allowance:<rule>}} token replaced by explain(rule, ctx) — ctx "switches" and, 1.5.6 G5,
+    "stage" (a leader text of an Issue below from_stage); a text without one is returned as it is."""
     if "{{allowance:" not in text:
         return text
     return EXPLAIN_TOKEN.sub(lambda m: explain(m.group(1), ctx), text)

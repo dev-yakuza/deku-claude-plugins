@@ -60,7 +60,7 @@ class ShortTest(repoconfig.RepoConfig):
     def command(self, name):
         c = super().command(name)
         if name == "test":
-            c["timeout_s"] = 3
+            c["timeout_s"] = 12      # 1.5.6: well under the tests' `sleep 31`; 3 s was too short for the green rerun (srt start + the command) at load 50-70
         return c
 
 
@@ -114,14 +114,25 @@ class Base(TR.Base):
             self.assertEqual(schema.errors(r.run, dict(sch["properties"]["run"]["anyOf"][1], **{"$defs": sch["$defs"]})), [])
         return r
 
+    def logs(self):
+        """1.5.6 B: the tail of every run log of this test (an outcome message names the log files, not their text —
+        1.4.3 saw one green repro check exit 1 under load, and what srt or the command printed was not kept)."""
+        out = []
+        for d, _, files in sorted(os.walk(os.path.join(self.records, "acme", "repo", str(ISSUE), "runs"))):
+            for f in sorted(files):
+                if f.endswith(".log"):
+                    with open(os.path.join(d, f), encoding="utf-8", errors="replace") as fh:
+                        out.append(f"--- {os.path.relpath(os.path.join(d, f), self.records)}\n{fh.read()[-1500:]}")
+        return "\n".join(out)
+
     def assertDone(self, r):
         self.assertEqual(r.outcome, {"status": "done", "code": None, "detail": None, "stop": None},
-                         (r.run, r.notes))
+                         (r.run, r.notes, self.logs()))
         self.assertEqual(r.run["exit_code"], 0)
 
     def assertFailed(self, r, detail):
         self.assertEqual((r.outcome["status"], r.outcome["code"], r.outcome["detail"]),
-                         ("failed", "check-failed", detail.value), (r.run, r.notes))
+                         ("failed", "check-failed", detail.value), (r.run, r.notes, self.logs()))
         self.assertEqual(r.run["exit_code"], 1)
 
     def assertNothingLeft(self):

@@ -486,7 +486,7 @@ Fold these verdicts **and 3.5a's findings** into Step 4. A gate role's `BLOCKED`
 
 As the leader, over the developer + tech-lead + any conditional specialist/gate verdicts + the **Step 3.5a auditor findings** (deduped per 3.5b's closing note):
 
-**Before stopping on a judgment call no rule here requires** (a repo habit — e.g. an environment cause outside the code), read the human directives in scope — `_handoff.md` Section M (who counts, what to read, ① ② ③ scope, the attended question / unattended pause line, and the `사람 지시 적용:` record).
+**Before stopping on a judgment call no rule here requires** (a repo habit — e.g. an environment cause outside the code), read the human directives in scope — `_handoff.md` Section M (who counts, what to read, ① ② ③ scope, the attended question / unattended pause line, and the `사람 지시 적용:` record; 0.98.7 only, like this spine — the engine reads no directive from comments).
 
 **Auditor severity policy** — applies to 3.5a findings only; a 3.5b gate role's `BLOCKED` keeps its own rule (the bullet below) regardless of any severity the auditor assigned to the same area:
 
@@ -591,10 +591,10 @@ gh api --paginate repos/<owner>/<repo>/issues/<N>/comments --jq '.[] | select(.b
 
 ⚠ **Check that `.body` read for truncation before rendering anything from it.** This comment grows a block per attempt and per re-entry, so it is exactly the kind of long output that comes back as a preview — and rendering "returned body + new block" from a preview silently deletes the earlier blocks, including a dismissed `BLOCKER`, which is the erasure this cumulative rule exists to prevent, propagated to the PR by Step 5's render. If it was truncated, read the persisted full-output file the tool result names; if the full body is not available either way, do **not** PATCH — `NEEDS_HUMAN: could not read #<N>'s auditor record in full` (attended) / `guild:needs-human` label + a `<!-- guild:needs-human -->` comment + `OK PAUSE: needs-human — auditor record unreadable` (unattended).
 
-**Check the new block alone, then append it.** Write **only** this attempt's `### audit-record <n>` block, with the Write tool, to `/tmp/gld-<N>-audit-block.md`, and check it with one Bash call (`jq` is on the allow list):
+**Check the new block alone, then append it.** Write **only** this attempt's `### audit-record <n>` block, with the Write tool, to `<tmp>/gld-<N>-audit-block.md` — `<tmp>` a folder of this run's own (`_bash_rules.md` temp-file pattern step 1; never a fixed name directly in `/tmp/`) — and check it with one Bash call (`jq` is on the allow list):
 
 ```bash
-jq -Rr 'select(test("^- (BLOCKER|MAJOR|MINOR)( |·)|disposition:|→ (looped-back|fixed|recorded|dismissed)"))' /tmp/gld-<N>-audit-block.md
+jq -Rr 'select(test("^- (BLOCKER|MAJOR|MINOR)( |·)|disposition:|→ (looped-back|fixed|recorded|dismissed)"))' <tmp>/gld-<N>-audit-block.md
 ```
 
 The three measured violations: a finding line that starts with its severity, a `disposition:` key, an arrow token. **Output** → rewrite just that block to the line shape above and Write and check it again; a well-formed line whose reason or narrative trips the pattern (e.g. `… — state → fixed value`) gets that narrative reworded (the token position stays). **Re-check once only** — still output → append it as it is and say the remaining lines in one line of this step's output (retro shows them as legacy/variant). **`jq` itself fails** (exit code ≠ 0, or an error rather than violating lines — jq missing or broken, `batch.md` measured it) → skip the check, append, and say one line `감사자 기록 형식 점검 생략(jq 실행 불가)`. Only on empty output (or after the one re-check, or on a jq failure) go on. Check the new block alone — **every block, `findings: none` ones included** (the arrow-token violation lives on the role-axis line — #1700; measured 0.98.6: the check ran on 12 of 13 first blocks and was skipped on re-entries and on `findings: none` blocks). **The accumulated body is never checked** — earlier blocks are never edited (above), and old violations stay in them (#607's `disposition:` blocks, #1700's role-axis `→ fixed`), so a whole-body check would never come back empty, or would push you to edit an earlier block.

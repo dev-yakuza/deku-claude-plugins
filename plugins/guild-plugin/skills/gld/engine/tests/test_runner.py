@@ -9,8 +9,10 @@ No LLM, no network. srt is looked up like tests/test_render.py; unlike there, a 
 srt is a FAILURE here (scope §6.2: srt is a stage-1 start condition).
 """
 
+import fcntl
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -70,13 +72,16 @@ CONFIG = {"format": 1, "commands": COMMANDS, "registry_hosts": ["registry.npmjs.
           "cache_env": {"npm_config_cache": "{cache}/npm"}, "run_env": {"GLD_RUN_FLAG": "on"}}
 
 
+SHORT_S = 10
+
+
 class _ShortLimits(repoconfig.RepoConfig):
     """The schema's smallest limit is one minute; the timeout test needs seconds."""
 
     def command(self, name):
         c = super().command(name)
         if name.startswith("slow"):
-            c["timeout_s"] = 2
+            c["timeout_s"] = SHORT_S      # 1.5.6: well under `sleep 30.137`; the quick path (no marker → exit 0) must fit on a loaded machine
         return c
 
 
@@ -715,6 +720,49 @@ class ToolchainPrepare(Base):
         self.assertEqual(os.listdir(self.cache), ["sdk"])
         self.assertEqual(self.tree(dst), self.tree(self.src))
 
+    @unittest.skipUnless(sys.platform == "darwin" and runner._fclonefileat(), "APFS clones: macOS")
+    def test_e2_an_apfs_clone_is_made_and_writing_it_never_reaches_the_source(self):
+        """1.5.6 E2 (omc: the 4.1G SDK copied byte by byte per repository): a file of a new copy is an APFS clone —
+        copy-on-write, so a role writing the cache copy never changes the source (a hard link would)."""
+        os.chmod(self.src + "/bin/tool", 0o4755)
+        cfg = self.cfg([{"name": "sdk", "sync": {"from": [self.src], "to": "sdk"}}])
+        got = self.prepare(cfg)
+        self.assertIn("cloned 3", got[0]["note"], "bin/tool, lib/a.txt, lib/deep/b.txt — the link stays a link")
+        dst = self.cache + "/sdk"
+        self.assertEqual(os.stat(dst + "/bin/tool").st_mode & 0o7777, 0o755, "never setuid")
+        self.assertNotEqual(os.stat(dst + "/lib/a.txt").st_ino, os.stat(self.src + "/lib/a.txt").st_ino)
+        with open(dst + "/lib/a.txt", "a") as f:
+            f.write("planted\n")
+        with open(self.src + "/lib/a.txt") as f:
+            self.assertEqual(f.read(), "a\n", "copy-on-write: the source is untouched")
+        got = self.prepare(cfg, attempt=2, others_running=lambda: False)
+        self.assertIn("cloned 1", got[0]["note"], "only the changed file is made again; the rest are linked")
+        os.chmod(self.src + "/bin/tool", 0o755)
+        self.assertEqual(self.tree(dst), self.tree(self.src))
+
+    def test_e2_without_a_clone_the_bytes_are_copied(self):
+        """Not APFS, another volume (EXDEV) or no clone call: a byte copy, as before — asked once per copy."""
+        import ctypes
+        import errno as errno_mod
+        calls = []
+
+        def refuse(err):
+            def fn(fs, at, dst, flags):
+                calls.append(dst)
+                ctypes.set_errno(err)
+                return -1
+            return fn
+        cfg = self.cfg([{"name": "sdk", "sync": {"from": [self.src], "to": "sdk"}}])
+        for n, fn in enumerate((refuse(errno_mod.EXDEV), refuse(errno_mod.ENOTSUP), None)):
+            with self.subTest(n=n), mock.patch.object(runner, "_fclonefileat", lambda: fn):
+                calls.clear()
+                shutil.rmtree(self.cache + "/sdk", ignore_errors=True)
+                got = self.prepare(cfg, attempt=n + 1, others_running=lambda: False)
+                self.assertTrue(got[0]["ok"], got)
+                self.assertNotIn("cloned", got[0]["note"])
+                self.assertEqual(self.tree(self.cache + "/sdk"), self.tree(self.src))
+                self.assertEqual(len(calls), 1 if fn else 0, "an error that holds for every file is not asked again")
+
     def test_d2_other_engines_are_the_live_issue_locks_of_the_repository(self):
         import types
         from gxengine import driver, lifecycle
@@ -846,6 +894,80 @@ HOLDER = ("import fcntl, os, sys\n"
           "sys.stdin.read()\n")
 
 
+class SrtNotStarted(Base):
+    """1.5.6 B: srt that ends before it starts the command — `Error: Shell 'bash' not found in PATH` (srt 0.0.83's
+    `which` has 1 s; 12 test processes at once met it in 3–4 of 12) — is started again, never read as the command's
+    exit 1. Here an srt in front of the real one ends so its first `fails` starts."""
+
+    def setUp(self):
+        super().setUp()
+        self.count = os.path.join(self.eng, "srt-starts")
+        self.patch = mock.patch.object(runner, "SRT_START_RETRY_S", 0.01)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def front(self, fails, line="Error: Shell 'bash' not found in PATH"):
+        path = os.path.join(self.eng, "srt-front")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"#!/bin/sh\nn=$(cat {shlex.quote(self.count)} 2>/dev/null || echo 0); n=$((n+1))\n"
+                    f"echo $n > {shlex.quote(self.count)}\n"
+                    f"if [ $n -le {fails} ]; then echo {shlex.quote(line)} >&2; exit 1; fi\n"
+                    f"exec {shlex.quote(SRT)} \"$@\"\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def run_with(self, srt, name):
+        cfg = repoconfig.RepoConfig(json.loads(json.dumps(CONFIG)))
+        return runner.run_step(self.ctx, cfg, self.procedure, self.procedure.step(name), self.attempt_dir(name),
+                               self.base_env, srt, PLUGIN_ROOT, issue=ISSUE, attempt=1, paths=self.paths(name, 1))
+
+    def starts(self):
+        with open(self.count, encoding="utf-8") as f:
+            return int(f.read())
+
+    def test_a_start_that_did_not_start_the_command_is_started_again(self):
+        r = self.run_with(self.front(1), "green")
+        self.assertEqual(r.outcome, {"status": "done", "code": None, "detail": None, "stop": None})
+        self.assertEqual(r.run["exit_code"], 0)
+        self.assertEqual(self.starts(), 2)
+        with open(os.path.join(self.attempt_dir("green"), "run.log.srt-not-started-1"), encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), "Error: Shell 'bash' not found in PATH")
+        self.assertIn("srt ended before it started the command 1 time(s) (Error: Shell 'bash' not found in PATH) — "
+                      "started again", self.log("green"))
+
+    def test_a_red_command_is_red_once(self):
+        """A command that ran and failed is never started again by this (its own output, or its exit, differs)."""
+        r = self.run_with(self.front(0), "only-here")
+        self.assertEqual(r.run["exit_code"], 1)
+        logs = sorted(f for f in os.listdir(self.attempt_dir("only-here")) if f.endswith(".log"))
+        self.assertEqual(logs, ["run-base-setup.log", "run-base.log", "run-rerun.log", "run.log"])
+        self.assertEqual(self.starts(), len(logs), "one start of srt per run — nothing more")
+        self.assertFalse([f for f in os.listdir(self.attempt_dir("only-here")) if "srt-not-started" in f])
+
+    def test_a_spawn_failure_is_such_an_end_too(self):
+        r = self.run_with(self.front(2, "Failed to execute command: spawn /bin/sh EAGAIN"), "green")
+        self.assertEqual(r.run["exit_code"], 0)
+        self.assertEqual(self.starts(), 3)
+
+    def test_never_started_is_an_engine_error_not_a_red_run(self):
+        with self.assertRaises(runner.RunnerError) as cm:
+            self.run_with(self.front(9), "green")
+        self.assertIn(f"srt ended before it started the command, {runner.SRT_START_TRIES} times "
+                      "(Error: Shell 'bash' not found in PATH)", str(cm.exception))
+        self.assertEqual(self.starts(), runner.SRT_START_TRIES)
+        self.assertEqual(sorted(f for f in os.listdir(self.attempt_dir("green")) if "srt-not-started" in f),
+                         [f"run.log.srt-not-started-{n}" for n in range(1, runner.SRT_START_TRIES + 1)])
+
+    def test_the_line_alone(self):
+        for text, want in (("Error: Shell 'bash' not found in PATH", True),
+                           ("Failed to execute command: spawn /bin/sh EAGAIN", True),
+                           ("Error: Shell 'bash' not found in PATH\nsomething else", False),
+                           ("Error: listen EPERM: operation not permitted 0.0.0.0:3000", False),
+                           ("Failed to execute command: boom", False)):
+            with self.subTest(text):
+                self.assertEqual(bool(runner.SRT_NOT_STARTED.match(text)), want)
+
+
 class HeavyRuns(Base):
     """Stage 4 (H22, VB6): one repository command at a time on this machine — TH1–TH4."""
 
@@ -877,9 +999,26 @@ class HeavyRuns(Base):
         self.addCleanup(th.join)
         return th, out
 
+    def waiting(self):
+        """1.5.6 B: an Event set when the run asks for the lock (runner's flock(LOCK_EX)) — a test holds the lock
+        that long AFTER it, not after the thread's start: on a loaded machine the step's own work before the lock
+        took more than the 0.7 s / 1.5 s of margin the fixed sleeps left."""
+        entered, real, lock = threading.Event(), fcntl.flock, os.stat(self.lock).st_ino   # hold() made the file
+
+        def flock(fd, op):
+            if op == fcntl.LOCK_EX and os.fstat(fd).st_ino == lock:      # not a git lock (gitops) on the way
+                entered.set()
+            return real(fd, op)
+        patcher = mock.patch.object(runner.fcntl, "flock", flock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return entered
+
     def test_th1_a_command_waits_for_the_other_engine(self):
         p = self.hold()
+        entered = self.waiting()
         th, out = self.start("green")
+        self.assertTrue(entered.wait(300), "the run never asked for the lock")
         time.sleep(1.5)
         self.assertTrue(th.is_alive(), "it must not start while the other engine holds the lock")
         self.assertFalse(os.path.exists(os.path.join(self.attempt_dir("green"), "run.log")))
@@ -907,12 +1046,14 @@ class HeavyRuns(Base):
 
     def test_th2_the_wait_is_not_in_the_time_limit(self):
         p = self.hold()
-        th, out = self.start("slow-limit-quick", config=_ShortLimits(json.loads(json.dumps(CONFIG))))    # limit: 2 s
-        time.sleep(3.5)
+        entered = self.waiting()
+        th, out = self.start("slow-limit-quick", config=_ShortLimits(json.loads(json.dumps(CONFIG))))    # limit: SHORT_S
+        self.assertTrue(entered.wait(300), "the run never asked for the lock")
+        time.sleep(SHORT_S + 1.5)                                   # the wait is longer than the limit
         self.end(p)
         th.join(60)
         self.assertEqual((out[0].outcome["status"], out[0].run["timed_out"]), ("done", False))
-        self.assertGreater(out[0].run["queue_wait_s"], 2)
+        self.assertGreater(out[0].run["queue_wait_s"], SHORT_S)
         self.assertLess(out[0].duration_s, out[0].run["queue_wait_s"], "the duration is the command's own")
 
     def test_th3_a_dead_holder_frees_the_lock(self):
@@ -1021,6 +1162,24 @@ class Judgment(unittest.TestCase):
                   {"status": "needs_human", "code": None, "detail": None, "stop": "base-red"}):
             args, kw = runner.to_outcome_args(o)
             statemachine.Outcome(*args, **kw)
+
+
+class HeavyWait(unittest.TestCase):
+    def test_hold_waits_at_most_wait_s(self):
+        """1.5.6 L2 A4: runner.HeavyQueue.hold(wait_s) — HeavyBusy after the wait; free → held at once; no wait_s →
+        the old blocking hold."""
+        with tempfile.TemporaryDirectory() as tmp:
+            q = runner.HeavyQueue(os.path.join(tmp, "heavy-run.lock"))
+            with q.hold(wait_s=0.2):
+                other = runner.HeavyQueue(q.path)
+                with self.assertRaises(runner.HeavyBusy):
+                    with other.hold(wait_s=0.2):
+                        pass
+                self.assertGreaterEqual(other.waited, 0.2)
+            with other.hold(wait_s=0.2):
+                pass
+            with other.hold():
+                pass
 
 
 if __name__ == "__main__":

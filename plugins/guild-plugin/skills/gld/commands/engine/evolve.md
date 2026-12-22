@@ -212,7 +212,10 @@ Every proposal has `id`, `kind`, `summary` and `evidence` (E1 signal ids, E2 `ru
   Section B). Off, or without `--repo-dir`: not checked. 1.5.0 `--all-sections` (an Applies PR over the sections a
   person wrote): whatever the switch, every section of the file as the entry leaves it — with `--repo-dir` the file
   at `--rev` with the entry's replaces applied, else the entry's own text — whose body has an Applies line is
-  checked the same way; an old section without one is fine (Applies is optional there).
+  checked the same way; an old section without one is fine (Applies is optional there). 1.5.6: `evolve apply`,
+  `evolve commit` and `evolve pr` check it too, on the run's base (as an `override` proposal) — before, they read the
+  base only for an `override` / `method` proposal, so a facts section without its Applies line went through them
+  whenever a person had not run `check-proposal --repo-dir` first.
 - `duplicate-id` — a second proposal with the same `id`.
 - 1.4.0 G1 — the goal rules (`goal:<8 hex>` ids of `engine.py goals show`; `issue:<n>` an existing issue and
   `web:<url>` a page read in the goal phase are an `issue` proposal's evidence only — on another kind `format`):
@@ -406,7 +409,7 @@ first (reads only; a changed one gets its `state` line). Options: `--kind K` (de
 (the file `metrics fitness --outcomes FILE` reads). It prints: issues made · **adoption** = (adopted + done) / made
 (adopted = open with the label taken off; done = closed completed) · **decline** = declined (closed not planned) /
 made · duplicates (closed as duplicate) · the median days from an issue to the read that found it adopted · the open
-ones **nobody answered for 30 days** (`30일+ 미응답` — the engine never closes them, G-5). Exit 0; 4 refused (GitHub did
+ones **nobody answered for 30 days** (`data/evolve/issues.json` `stale_days`; `30일+ 미응답` — the engine never closes them, G-5). Exit 0; 4 refused (GitHub did
 not answer). The fitness row `goal-proposal-adoption` (increase, target null) is its adoption; the switch's promotion
 (`features.goal-proposals`: two repositories, two evolve runs each, adoption ≥ 0.3, declines after the panel ≤ 0.5)
 is read from it.

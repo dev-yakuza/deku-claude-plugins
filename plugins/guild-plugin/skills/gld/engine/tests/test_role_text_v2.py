@@ -204,6 +204,41 @@ class Writers(unittest.TestCase):
         self.assertIn("run step `ac-format`", text)
         self.assertIn("(at most 2 times)", text)
 
+    def test_the_issue_procedure_and_the_repository_cap(self):
+        """1.5.6 G5 (E20): "at most N times" is this Issue's — its procedure's run steps (a repository's procedure copy)
+        with the repository's `limit:on-fail` override — through the brief field `returning_runs`, which the driver
+        writes only when that differs from the plugin's (so the instruction of before stays byte for byte)."""
+        from gxengine import defaults, driver, procedure
+        self.addCleanup(defaults.set_limit_overlay, {})
+
+        def run(rid, back, most):
+            return procedure.Step({"id": rid, "run": rid, "on_fail": {"back_to": back, "max": most}})
+        analyze = types.SimpleNamespace(id="analyze", role_class="judge")
+        env = types.SimpleNamespace(stage=4, proc=types.SimpleNamespace(steps=[run("ac-format", "analyze", 2)]))
+        self.assertIsNone(driver._returning_runs_field(env, analyze, []), "the plugin's: no field")
+        defaults.set_limit_overlay({"on-fail": 1})
+        self.assertEqual(driver._returning_runs_field(env, analyze, []), [{"step": "ac-format", "max": 1}])
+        defaults.set_limit_overlay({})
+        env.proc.steps = [run("ac-format", "analyze", 3), run("lint-ac", "analyze", 1)]
+        field = driver._returning_runs_field(env, analyze, [])
+        self.assertEqual(field, [{"step": "ac-format", "max": 3}, {"step": "lint-ac", "max": 1}])
+        self.assertIsNone(driver._returning_runs_field(env, analyze, ["diff-review"]), "a review: no such line")
+        self.assertIsNone(driver._returning_runs_field(env, types.SimpleNamespace(id="implement", role_class="work"),
+                                                       []))
+        step = next(s for s in instructions.load_start_procedure(4)["steps"] if s["id"] == "analyze")
+        f = _fields(step, 4, False)
+        before = instructions.build_instruction({"id": "analyze"}, f, stage=4, switches=ON)
+        self.assertIn("(at most 2 times).", before)
+        text = instructions.build_instruction({"id": "analyze"}, dict(f, returning_runs=field), stage=4, switches=ON)
+        self.assertIn("run step `ac-format` checks what you wrote; when it fails, this step runs again with its "
+                      "failure (at most 3 times).", text)
+        self.assertIn("run step `lint-ac`", text)
+        self.assertNotIn("(at most 2 times)", text)
+        none = instructions.build_instruction({"id": "analyze"}, dict(f, returning_runs=[]), stage=4, switches=ON)
+        self.assertNotIn("run step", none)
+        self.assertEqual(instructions.build_instruction({"id": "analyze"}, dict(f, returning_runs=[
+            {"step": "ac-format", "max": 2}]), stage=4, switches=ON), before)
+
     def test_a_review_section(self):
         text = instructions.engine_checks_section("review", "qa", ["docs/specs/{issue}/manual-test-checklist.md"], 4)
         self.assertIn("`reviewed` holds at least one file", text)

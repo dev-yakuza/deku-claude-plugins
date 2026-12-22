@@ -10,6 +10,7 @@ python3 -I $P/tools/sbx/sbx.py list                     # the scenarios
 python3 -I $P/tools/sbx/sbx.py check                    # their files are well formed (free)
 python3 -I $P/tools/sbx/sbx.py run --dry-run            # repositories + builds, the claude commands printed (free)
 python3 -I $P/tools/sbx/sbx.py run [NAME …]             # the real run: `claude -p` per step (paid)
+python3 -I $P/tools/sbx/sbx.py run --from-tag guild-plugin--v1.5.5 --max-budget-usd 5   # 1.5.6: from the last release
 ```
 
 - **When**: after the rc build of a release, before `promote.py release` (the release procedure's checklist).
@@ -17,6 +18,13 @@ python3 -I $P/tools/sbx/sbx.py run [NAME …]             # the real run: `claud
   claude and are part of the engine suite.
 - **Builds**: `base` = `promote.py build` of the development tree (X.Y.Z); `bumped` = the same files at X.Y.(Z+1) —
   the next release as `/gld update` sees it. Run it from the development tree (version X.Y.Z-dev.N).
+  1.5.6 `--from-tag TAG`: `base` = the release a public tag holds (`guild-plugin--vX.Y.Z` — its `plugins/guild-plugin`,
+  read with `git archive` from the development repository's fetched tags; a version X.Y.Z) and `bumped` = this tree's
+  release build — init with the last release, then update to the new one: the path a user takes. Refused when the
+  tag is not there (`git fetch --tags`), holds no release, or this tree's release is not newer.
+- **Cost cap** (1.5.6): `--max-budget-usd USD` is given to every claude call (`claude --max-budget-usd`; the runner
+  owns the flag — a scenario's `claude.args` may not set it). A step the cap stopped (`error_max_budget_usd`) is
+  INCONCLUSIVE — the plugin was not observed to the step's end — and the scenario's later steps are not run.
 - **Clean environment**: a new git repository in a temporary folder, the user's git configuration left out
   (`GIT_CONFIG_GLOBAL`), the engine home in the work folder (`GLD_ENGINE_HOME`), `--setting-sources project,local`
   (no user settings, so no personal allow list and no installed guild-plugin), and `bin/gh` first on `PATH`: reads

@@ -13,8 +13,12 @@ import tempfile
 import unittest
 from unittest import mock
 
-from gxengine import canary, canaryrun, cli, codes, render, replay, replay_variants
+import fcntl
+
+from gxengine import (canary, canaryrun, cli, codes, defaults, llmtasks, localprovider, paths as pathsmod, render,
+                      replay, replay_variants, session as sessionmod)
 from tests import a_layout, c_world as W
+from tests.fake_ollama import FakeOllama
 from tests import test_leader as TL
 from tests.helpers import fakes
 
@@ -847,6 +851,346 @@ class Variants(unittest.TestCase):
             with self.assertRaises(replay_variants.VariantError):
                 replay_variants.slim_review_diff(dict(brief), in_dir)
 
+
+class LocalProvider(unittest.TestCase):
+    """1.5.6 L2 A4 (v153/l2-local-llm-stage2-design.md §3.7 A4): the variant provider:local — a recorded judge session
+    of a local review seat on the fake Ollama + fake claude, under the heavy-run lock for the whole run, the model
+    unloaded after every session, the seat columns of compare. The records stay byte for byte."""
+
+    MODEL = "gld-review"
+    DIGEST = "e" * 64
+
+    setUp = DriverRecords.setUp
+    tearDown = DriverRecords.tearDown
+    env = DriverRecords.env
+    calls = DriverRecords.calls
+    leftovers = DriverRecords.leftovers
+    copy_issue = DriverRecords.copy_issue
+    edit_brief = DriverRecords.edit_brief
+
+    def seat_records(self, prompt_tokens=40000):
+        """The stage-1 Issue copied to old-records with its review attempt as the local seat review-tests (folder
+        and brief), the original stream's largest turn `prompt_tokens`."""
+        old = self.copy_issue()
+        os.rename(os.path.join(old, "runs", "review"), os.path.join(old, "runs", "review-tests"))
+        folder = os.path.join(old, "runs", "review-tests", "1")
+        self.edit_brief(folder, step="review-tests")
+        with open(os.path.join(folder, "stream.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"id": "m1", "content": [], "usage": {
+                "input_tokens": 100, "cache_read_input_tokens": prompt_tokens - 100, "output_tokens": 30}}}) + "\n")
+        return os.path.join(self.tmp, "old-records"), folder
+
+    def llm_json(self, srv, **review):
+        smoke = {"at": "2026-12-22T00:00:00Z", "ok": True, "cli_version": "2.1.323", "model_digest": self.DIGEST}
+        r = dict(localprovider.default_review(), enabled=True, num_ctx=65536, model_digest=self.DIGEST, smoke=smoke)
+        r.update(review)
+        home = self.w.engine_home
+        with open(llmtasks.config_path(home), "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "base_url": srv.url, "review": r}, f)
+
+    def server(self):
+        srv = FakeOllama()
+        srv.models.append({"name": self.MODEL, "model": self.MODEL, "digest": self.DIGEST, "size": 1})
+        return srv
+
+    def local_scenario(self, name, structured, prompt=20000, output=50):
+        path = os.path.join(self.tmp, name)
+        events = [{"type": "system", "subtype": "init", "session_id": "s", "tools": [], "model": "m"},
+                  {"type": "assistant", "message": {"id": "a1", "content": [], "usage": {
+                      "input_tokens": prompt, "output_tokens": output}}},
+                  {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "total_cost_usd": 0.7,
+                   "usage": {}}]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "events": events, "init_from_argv": True, "structured_output": structured}, f)
+        return path
+
+    def local_runner(self, records, scenarios=(), env=None, **kw):
+        self.runs = getattr(self, "runs", 0) + 1
+        self.log = os.path.join(self.tmp, f"fake-claude-log-{self.runs}")
+        env = env or self.env(scenarios)
+        ok_canary(env)
+        return replay.Runner(env, claude_bin=fakes.FAKE_CLAUDE, plugin_root=W.PLUGIN_ROOT, records=records,
+                             checkouts={"acme/app": self.w.repo.path}, out=io.StringIO(),
+                             variant=replay_variants.LOCAL_PROVIDER, **kw)
+
+    def unloads(self, srv):
+        return [r for r in srv.requests if r == ("POST", "/api/chat", localprovider.unload_body(self.MODEL))]
+
+    def lock_free(self):
+        fd = os.open(pathsmod.heavy_run_lock(self.w.engine_home), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+
+    def test_a_local_run_holds_the_lock_unloads_and_compares_per_seat(self):
+        records, folder = self.seat_records()
+        before = snapshot(records)
+        items = replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+        self.assertEqual(sorted(it["step"] for it in items), ["analyze", "review-tests"])
+        held = []
+        real = sessionmod.run_session
+
+        def watched(*a, **kw):
+            held.append(not self.lock_free())
+            return real(*a, **kw)
+        with self.server() as srv:
+            self.llm_json(srv)
+            scn = self.local_scenario("local-pass.json", review(verdict="pass"))
+            r = self.local_runner(records, [scn, scn], run_id="local")
+            judge = [it for it in items if it["step"] == "review-tests"][0]
+            with mock.patch.object(replay.session, "run_session", watched):
+                rep = r.run(items + [dict(judge)])            # the seat twice: one unload after each session
+            unloads = self.unloads(srv)
+        st = {s["n"]: s for s in rep["sessions"]}
+        writer_n = 1 + [it["step"] for it in items].index("analyze")
+        self.assertTrue(st[writer_n]["status"].startswith("skip: variant: provider:local: a review (judge) role session only"),
+                        st[writer_n]["status"])
+        done = [s for s in rep["sessions"] if s["status"] == "done"]
+        self.assertEqual(len(done), 2, rep["sessions"])
+        self.assertEqual(held, [True, True], "the heavy-run lock is the run's during every session")
+        self.assertTrue(self.lock_free(), "and let go at the end")
+        self.assertEqual(len(unloads), 2)
+        for s in done:
+            self.assertIsNone(s["cost_usd"])
+            self.assertEqual(s["unload"], "ok")
+            self.assertEqual((s["local"]["num_ctx"], s["local"]["code"], s["local"]["prompt_tokens_max"]),
+                             (65536, None, 20000))
+            self.assertEqual(s["local"]["cli_cost_usd"], 0.7)
+            self.assertLessEqual(s["local_estimate"]["tokens"], s["local_estimate"]["limit"])
+        self.assertEqual(rep["spent_usd"], 0.0)
+        self.assertEqual((rep["local"]["model"], rep["local"]["model_digest"], rep["local"]["num_ctx"]),
+                         (self.MODEL, self.DIGEST, 65536))
+        for call in self.calls():
+            argv, env = call["argv"], call["env"]
+            self.assertEqual(argv[argv.index("--model") + 1], self.MODEL)
+            self.assertEqual(argv[argv.index("--effort") + 1], defaults.LOCAL_REVIEW_EFFORT)
+            self.assertEqual(env["ANTHROPIC_BASE_URL"], srv.url)
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], localprovider.config_dir(self.w.engine_home))
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.leftovers(), ([], []))
+        self.assertEqual(snapshot(records), before, "the records are read only")
+        with open(os.path.join(r.run_dir, "sessions", str(1 + items.index(judge)), "brief.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["session"]["provider"], "local")
+        cmp = replay.compare(r.run_dir)
+        a = cmp["seats"]["aggregate"]
+        self.assertEqual((a["started"], a["completed"], a["overflow"]), (1, [1, 1], 0))   # one source, two rows: by source
+        self.assertEqual(sorted(cmp["seats"]["by_step"]), ["review-tests"])
+        self.assertEqual(sorted(cmp["seats"]["by_band"]), ["≤64k"])
+        self.assertEqual(cmp["seats"]["sessions"][0]["prompt_tokens"], 40000)
+        self.assertEqual((cmp["seats"]["sessions"][0]["orig"], cmp["seats"]["sessions"][0]["replay"]), ("pass", "pass"))
+        self.assertEqual(a["wrong_block"], [0, 1])
+        self.assertEqual(a["judge"], {"completion": True, "block_agree": None, "wrong_block": True, "time": True})
+        md = replay.compare_markdown(cmp)
+        self.assertIn("## 리뷰 좌석·문맥 구간 (judge, 원본 대비 — §4.3 1–5)", md)
+        self.assertIn("### 좌석 × 구간", md)
+        self.assertIn("| review-tests · ≤64k | 1 | 1 | 1/1 (100%) | 0 |", md)
+        self.assertEqual(snapshot(records), before)
+
+    def test_overflow_and_runaway_are_seat_codes(self):
+        records, _ = self.seat_records(prompt_tokens=90000)
+        items = [it for it in replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+                 if it["step"] == "review-tests"]
+        with self.server() as srv:
+            self.llm_json(srv)
+            for name, kw, code in (("over", {"prompt": 63000}, localprovider.CODE_OVERFLOW),
+                                   ("run", {"output": 9000}, localprovider.CODE_RUNAWAY)):
+                with self.subTest(code=code):
+                    r = self.local_runner(records, [self.local_scenario(f"{name}.json", review(), **kw)],
+                                          run_id=f"local-{name}")
+                    rep = r.run(items)
+                    self.assertEqual(rep["sessions"][0]["status"], f"no-result: {code}")
+                    self.assertEqual(rep["sessions"][0]["local"]["code"], code)
+                    self.assertEqual(rep["sessions"][0]["unload"], "ok")
+                    a = replay.compare(r.run_dir)["seats"]
+                    self.assertEqual((a["aggregate"]["completed"], a["aggregate"]["codes"]), ([0, 1], {code: 1}))
+                    self.assertEqual(sorted(a["by_band"]), ["≤96k"])
+                    self.assertFalse(a["aggregate"]["judge"]["completion"])
+            self.assertEqual(len(self.unloads(srv)), 2)
+
+    def test_the_size_and_the_seats_of_llm_json_skip_before_the_start(self):
+        records, folder = self.seat_records()
+        with open(os.path.join(folder, "in", "big.md"), "w", encoding="utf-8") as f:
+            f.write("x" * 40000)                    # ≈ 12.5k tokens + 12k > 0.6 × 32768
+        items = [it for it in replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+                 if it["step"] == "review-tests"]
+        with self.server() as srv:
+            self.llm_json(srv, num_ctx=32768)
+            r = self.local_runner(records, run_id="local-size")
+            rep = r.run(items)
+            row = rep["sessions"][0]
+            self.assertTrue(row["status"].startswith("skip: variant: ineligible-size: about "), row["status"])
+            self.assertGreater(row["local_estimate"]["tokens"], row["local_estimate"]["limit"])
+            self.assertEqual(row["local_estimate"]["limit"], int(0.6 * 32768))
+            self.llm_json(srv, steps=["qa"])
+            r2 = self.local_runner(records, run_id="local-step")
+            self.assertTrue(r2.run(items)["sessions"][0]["status"].startswith(
+                "skip: variant: ineligible-step: review-tests is not in llm.json review.steps"))
+            self.assertEqual(self.unloads(srv), [], "no session, nothing to unload")
+        self.assertEqual(self.calls(), [])
+        a = replay.compare(r.run_dir)["seats"]["aggregate"]
+        self.assertEqual((a["started"], a["skips"]), (0, {"size": 1, "step": 0, "other": 0}))
+        # the dry run tells it too, and expects no money
+        dry = r.dry_run(items)
+        self.assertTrue(dry[0]["variant_status"].startswith("skip: variant: ineligible-size"))
+        self.assertEqual(dry[0]["expected_usd"], 0.0)
+
+    def test_the_run_is_refused_before_anything_runs(self):
+        records, _ = self.seat_records()
+        items = [it for it in replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+                 if it["step"] == "review-tests"]
+        with self.server() as srv:
+            with self.assertRaisesRegex(replay.ReplayError, "no llm.json in the engine home"):
+                self.local_runner(records)
+            self.llm_json(srv)
+            with self.assertRaisesRegex(replay.ReplayError, "GLD_LLM=off"):
+                self.local_runner(records, env=dict(self.env(), GLD_LLM="off"))
+            self.llm_json(srv, enabled=False)
+            with self.assertRaisesRegex(replay.ReplayError, "review.enabled is false"):
+                self.local_runner(records)
+            for why, review_kw in (("smoke-stale: smoke with another model digest",
+                                    {"smoke": {"ok": True, "cli_version": "2.1.323", "model_digest": "f" * 64}}),
+                                   ("smoke-stale: smoke with CLI 2.1.1, today 2.1.323",
+                                    {"smoke": {"ok": True, "cli_version": "2.1.1", "model_digest": self.DIGEST}}),
+                                   ("smoke-stale: no smoke", {"smoke": None})):
+                with self.subTest(why=why):
+                    self.llm_json(srv, **review_kw)
+                    with self.assertRaisesRegex(replay.ReplayError, why):
+                        self.local_runner(records, run_id=f"stale-{len(why)}").run(items)
+            self.llm_json(srv, lock_wait_s=0.3)
+            fd = os.open(pathsmod.heavy_run_lock(self.w.engine_home), os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)           # an engine's run step holds it
+            try:
+                r = self.local_runner(records, run_id="busy")
+                with self.assertRaisesRegex(replay.ReplayError, "lock-wait: heavy-run lock .* more than 0.3s"):
+                    r.run(items)
+                self.assertFalse(os.path.exists(r.run_dir), "no run folder")
+            finally:
+                os.close(fd)
+            self.assertEqual(self.unloads(srv), [])
+        self.assertEqual(self.calls(), [])
+
+    def test_the_variant_takes_only_a_judge_of_a_local_seat(self):
+        t = replay_variants.get("provider:local")
+        b, d = t({"kind": "role", "role_class": "judge", "result_kind": "review", "step": "qa",
+                  "session": {"model": "sonnet", "effort": "medium"}}, "/x/in")
+        self.assertEqual((b["session"]["provider"], b["session"]["effort"], b["session"]["model"], d),
+                         ("local", "low", "sonnet", "/x/in"))         # the model is llm.json's (the Runner's)
+        rv = {"kind": "role", "role_class": "judge", "result_kind": "review", "step": "qa"}
+        for odd in (dict(rv, role_class="work"), dict(rv, kind="leader"), dict(rv, result_kind="work"),
+                    dict(rv, step="analyze"), dict(rv, step="review-audit"), dict(rv, session={"code_mode": True})):
+            with self.subTest(odd=odd), self.assertRaises(replay_variants.VariantError):
+                t(odd, "/x/in")
+        for bad in ("provider:anthropic", "provider:", "provider:ollama"):
+            with self.subTest(bad=bad), self.assertRaises(replay_variants.VariantError):
+                replay_variants.get(bad)
+        self.assertIn("provider:<value>", replay_variants.names())
+        self.assertTrue(replay_variants.is_local("provider:local"))
+
+
+class SeatTable(unittest.TestCase):
+    """1.5.6 L2 A4: compare's seat columns from replay rows alone (no session)."""
+
+    @staticmethod
+    def rj(step, orig, status="done", verdict="pass", minutes=4, code=None, end="completed", skip=None):
+        facts = {"outcome": {"status": "done"} if orig == "pass" else
+                 {"status": "failed", "code": "check-failed", "detail": "verdict-block"}}
+        row = {"kind": replay.KIND_JUDGE, "step": step, "status": skip or status, "end": end,
+               "duration_s": minutes * 60, "source_facts": facts, "source_brief": {"checks": ["test-quality"]},
+               "result": review(verdict=verdict) if status == "done" else None,
+               "original_result": review(verdict=orig)}
+        if code:
+            row["local"] = {"code": code}
+        return row
+
+    def test_columns_and_judgements(self):
+        S = self.rj
+        sessions = {"/r/1": S("qa", "block", verdict="block", minutes=3),
+                    "/r/2": S("qa", "block", verdict="pass", minutes=5),
+                    "/r/3": S("qa", "pass", verdict="block", minutes=7),
+                    "/r/4": S("qa", "pass", verdict="pass", minutes=20),
+                    "/r/5": S("qa", "pass", status="no-result: context-overflow", code="context-overflow",
+                              end="error", minutes=9),
+                    "/r/6": S("qa", "pass", status="no-result: wall-clock", end="wall-clock", minutes=20),
+                    "/r/7": S("qa", "pass", skip="skip: variant: ineligible-size: about 50000 tokens > 39321"),
+                    "/r/8": S("qa", "pass", skip=replay.NOT_STARTED_CAP),
+                    "/r/9": S("qa", "pass", status="refused: render"),
+                    "/r/10": dict(S("qa", "pass"), kind=replay.KIND_WRITER)}
+        st = replay.seats(sessions)
+        a = st["aggregate"]
+        self.assertEqual(a["sessions"], 8, "not started (cap) and the writer are not counted")
+        self.assertEqual((a["started"], a["completed"]), (6, [4, 6]))
+        self.assertEqual(a["codes"], {"context-overflow": 1, "wall-clock": 1})
+        self.assertEqual((a["orig_block"], a["block_agree"], a["wrong_pass"], a["wrong_block"]),
+                         ([2, 2], [1, 2], [1, 2], [1, 2]))
+        self.assertEqual((a["minutes_median"], a["minutes_p90"]), (8.0, 20))
+        self.assertEqual((a["skips"], a["errors"]), ({"size": 1, "step": 0, "other": 0}, 1))
+        self.assertEqual(a["judge"], {"completion": False, "block_agree": False, "wrong_block": False, "time": False})
+        self.assertEqual(sorted(st["by_band"]), [replay.BAND_UNKNOWN])
+        self.assertEqual([replay.band_of(x) for x in (None, 1, 32768, 32769, 65536, 98304, 98305)],
+                         ["unknown", "≤32k", "≤32k", "≤64k", "≤64k", "≤96k", ">96k"])
+        self.assertEqual([replay._p90(list(range(1, n + 1))) for n in (1, 9, 10, 11)], [1, 9, 9, 10])
+        md = "\n".join(replay.seats_markdown(st))
+        self.assertIn("| 전체 | 8 | 6 | 4/6 (67%) | 1 | 1 | 2/2 | 1/2 (50%) | 1/2 (50%) | 1/2 (50%) | 8 / 20 | 1·0·0 | 1 | "
+                      "미달·미달·미달·미달 |", md)
+
+    def test_repeat_flips(self):
+        S = self.rj
+        one = {"/r/1": S("qa", "pass"), "/r/2": S("qa", "block", verdict="block"), "/r/3": S("qa", "pass")}
+        two = {"/r/1": S("qa", "pass"), "/r/2": S("qa", "block", verdict="pass"),
+               "/r/3": S("qa", "pass", status="no-result: runaway", code="runaway", end="error")}
+        got = replay.repeat_flips([("a", one), ("b", two), ("c", one)])
+        self.assertEqual(got, {"runs": ["a", "b", "c"], "sessions": 2, "flipped": ["/r/2"], "pass": False})
+        self.assertTrue(replay.repeat_flips([("a", one), ("c", one)])["pass"])
+
+
+    def test_with_counts_two_runs_as_one(self):
+        """`compare RUN --with RUN2`: a pilot and the rest of the sample in one table; the same session in both, or
+        another variant, is refused."""
+        with tempfile.TemporaryDirectory() as tmp:
+            def source(name, orig):
+                d = os.path.join(tmp, "rec", name)
+                os.makedirs(d)
+                for f, obj in (("facts.json", {"outcome": {"status": "done"} if orig == "pass" else
+                                               {"status": "failed", "code": "check-failed", "detail": "verdict-block"}}),
+                               ("brief.json", {"checks": ["test-quality"]}), ("result.json", review(verdict=orig))):
+                    with open(os.path.join(d, f), "w", encoding="utf-8") as fh:
+                        json.dump(obj, fh)
+                return d
+
+            def run(rid, srcs, variant="provider:local"):
+                rd = os.path.join(tmp, rid)
+                os.makedirs(os.path.join(rd, "sessions"))
+                for n, (src, verdict) in enumerate(srcs, 1):
+                    sd = os.path.join(rd, "sessions", str(n))
+                    os.makedirs(sd)
+                    for f, obj in (("replay.json", {"n": n, "id": src, "source": src, "kind": replay.KIND_JUDGE,
+                                                    "step": "qa", "status": "done", "end": "completed",
+                                                    "duration_s": 300}),
+                                   ("result.json", review(verdict=verdict)),
+                                   ("original-result.json", review(verdict="block"))):
+                        with open(os.path.join(sd, f), "w", encoding="utf-8") as fh:
+                            json.dump(obj, fh)
+                with open(os.path.join(rd, "run.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"run_id": rid, "variant": variant, "sessions": [{"n": n} for n in range(1, len(srcs) + 1)]},
+                              fh)
+                return rd
+            a, b = source("a", "block"), source("b", "pass")
+            pilot, rest = run("pilot", [(a, "block")]), run("rest", [(b, "block")])
+            cmp = replay.compare(pilot, withs=[rest])
+            st = cmp["seats"]["aggregate"]
+            self.assertEqual((st["started"], st["block_agree"], st["wrong_block"]), (2, [1, 1], [1, 1]))
+            self.assertEqual(cmp["with"], ["rest"])
+            self.assertTrue(replay.compare_markdown(cmp).startswith("# R0 재생 비교 — pilot + rest (provider:local)"))
+            with self.assertRaisesRegex(replay.ReplayError, "is in both runs"):
+                replay.compare(pilot, withs=[run("again", [(a, "pass")])])
+            with self.assertRaisesRegex(replay.ReplayError, "variant 'model:haiku'"):
+                replay.compare(pilot, withs=[run("haiku", [(b, "pass")], variant="model:haiku")])
+            args = cli.build_parser().parse_args(["replay", "compare", pilot, "--with", rest, "--repeat", rest])
+            self.assertEqual((args.with_, args.repeat), ([rest], [rest]))
 
 if __name__ == "__main__":
     unittest.main()

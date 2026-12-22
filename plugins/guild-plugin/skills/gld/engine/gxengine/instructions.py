@@ -298,11 +298,27 @@ def _returning_runs(step_id, stage):
     return sorted(out.items())
 
 
-def engine_checks_section(kind, step_id, outputs, stage=None):
+def returning_runs(steps, step_id, lower=None):
+    """1.5.6 G5 (E20): [(run step id, max)] of the Issue's own procedure `steps` (procedure.Step) whose `on_fail` sends
+    a failure back to `step_id`, each max at most `lower` (the repository's `limit:on-fail` override — as
+    statemachine.on_fail_allowed counts it, before a leader grant). What a writer's {{engine-checks}} says when the
+    Issue runs a repository's procedure or a lowered on-fail cap (driver._returning_runs_field)."""
+    out = {}
+    for s in steps:
+        of = s.on_fail or {}
+        if s.kind == codes.StepKind.RUN.value and of.get("back_to") == step_id:
+            most = of.get("max")
+            out.setdefault(s.id, most if lower is None or most is None else min(most, lower))
+    return sorted(out.items())
+
+
+def engine_checks_section(kind, step_id, outputs, stage=None, returning=None):
     """1.2.0 W0 (R6b `tells_author`): the "what the engine checks after you" section a v2 frame holds as
     {{engine-checks}} — for a review: results.review_rules' rules on the result (the check-by-check ones — a rule-added
     check, a check that covers the diff — stay on their line of the required checks) and what a fail does; for a
-    writer: its declared outputs and the plugin's run steps that send a failure back to it (_returning_runs)."""
+    writer: its declared outputs and the run steps that send a failure back to it — `returning` ([(run, max)], 1.5.6
+    G5 E20: the Issue's procedure with the repository's on-fail cap, returning_runs) or, None, the plugin's
+    (_returning_runs)."""
     asked = "this step is asked again, the problem named"
     lines = [ENGINE_CHECKS_HEAD, ""]
     if kind == "review":
@@ -318,7 +334,7 @@ def engine_checks_section(kind, step_id, outputs, stage=None):
     elif kind == "judge":
         lines.append(f"- Each output file declared below exists, in the shape this step gives, and the result's "
                      f"`outputs` lists it — else {asked}.")
-        for run, most in _returning_runs(step_id, stage):
+        for run, most in _returning_runs(step_id, stage) if returning is None else returning:
             lines.append(f"- Then the engine's run step `{run}` checks what you wrote; when it fails, this step runs "
                          "again with its failure" + (f" (at most {most} times)." if most else "."))
     else:
@@ -375,7 +391,7 @@ def _read_data(rel):
         return f.read()
 
 
-def _read_text(rel, switches=()):
+def _read_text(rel, switches=(), stage=None):
     """An instruction text of the plugin (task, frame, role file) with its {{allowance:<rule>}} sentences filled
     (1.2.0 A4: policy.allowance.expand — the table's sentence where the file held it by hand). `switches`: the ③ rule
     switches in effect for the session (features.enabled — the caller's; () = none, the sentences of before). 1.2.0
@@ -384,10 +400,17 @@ def _read_text(rel, switches=()):
     its {{code-comments:<key>}} sentences too (policy.comments.expand — on with its SWITCH among `switches`; off, the
     tokens are empty: the text of before). 1.3.0 K1: its {{knowledge:<key>}} sentences (policy.knowledge.expand — on
     when the session got in/knowledge.md, the caller then has `knowledge` among `switches`; off, the text of before).
-    1.4.1 lean ③: its {{review-lean:<key>}} sentences (policy.lean.expand — on with REVIEW_LEAN among `switches`)."""
-    text = allowance.expand(_read_data(_edition(rel, switches)), {"switches": tuple(switches or ())})
-    return policylean.expand(policyknowledge.expand(policycomments.expand(stages.expand(text, switches), switches),
-                                                    switches), switches)
+    1.4.1 lean ③: its {{review-lean:<key>}} sentences (policy.lean.expand — on with REVIEW_LEAN among `switches`).
+    1.5.6 G5 (E20 kind): its {{limit:<name>}} / {{limit-times:<name>}} counts (policy.limits.expand — the table's cap,
+    lowered by the repository's limit override of the Issue this process runs). 1.5.6 G5 (E23): `stage` (a leader
+    text, leader_task_text) — its {{allowance:…}} sentences as that stage has them (policy.allowance.explain ctx
+    "stage": below from_stage no sentence counts on an allowance); None, the sentences of before."""
+    ctx = {"switches": tuple(switches or ())}
+    if stage is not None:
+        ctx["stage"] = stage
+    text = allowance.expand(_read_data(_edition(rel, switches)), ctx)
+    return limitsmod.expand(policylean.expand(policyknowledge.expand(
+        policycomments.expand(stages.expand(text, switches), switches), switches), switches))
 
 
 def _load_template_file(rel):
@@ -640,25 +663,27 @@ def leader_task_text(situation, stage=None, switches=()):
     that has none (rule-unfillable / base-red / irreversible-change never call the leader, D9,
     E23 — fail closed). `stage` (default `defaults.ENGINE_STAGE`): from 3 the stage-3 texts
     (LEADER_STAGE3_DIR) apply; a stage-3 situation has no text before stage 3. `switches` (1.2.0 A4): the ③ rule
-    switches in effect (_read_text)."""
+    switches in effect (_read_text). 1.5.6 G5 (E23): the stage reaches the allowance sentences too — in stage 3 none
+    tells the leader to give an allowance or to recommend a person's `--allow-test-change` (the engine refuses both
+    there)."""
     stage = _stage(stage)
     known = codes.leader_answer_schemas(stage) if stage >= 2 else codes.LEADER_ANSWER_SCHEMAS
     if situation in LEADER_TASK_FILES:
         stem, _ = LEADER_TASK_FILES[situation]
         rel = f"{LEADER_STAGE3_DIR}/{stem}.md"
-        text = _read_text(rel if stage >= 3 and _data_exists(rel) else f"tasks/{stem}.md", switches).rstrip()
+        text = _read_text(rel if stage >= 3 and _data_exists(rel) else f"tasks/{stem}.md", switches, stage).rstrip()
         rel4 = f"{LEADER_STAGE4_DIR}/{stem}.md"
         if stage >= codes.STAGE4 and _data_exists(rel4):
-            text += "\n\n" + _read_text(rel4, switches).rstrip()
+            text += "\n\n" + _read_text(rel4, switches, stage).rstrip()
         return text + "\n"
     if situation not in known:
         raise ValueError(f"no leader task for situation {situation!r} in stage {stage}")
-    secs = _sections(_read_text(f"tasks/{NEEDS_LEADER_TASK_FILE}.md", switches))
+    secs = _sections(_read_text(f"tasks/{NEEDS_LEADER_TASK_FILE}.md", switches, stage))
     common = secs.get(LEADER_COMMON_HEADING)
     own = secs.get(LEADER_SITUATION_HEADING + situation)
     rel3 = f"{LEADER_STAGE3_DIR}/{NEEDS_LEADER_TASK_FILE}.md"
     if stage >= 3 and _data_exists(rel3):
-        secs3 = _sections(_read_text(rel3, switches))
+        secs3 = _sections(_read_text(rel3, switches, stage))
         if common and secs3.get(LEADER_COMMON_HEADING):
             common = common + "\n\n" + secs3[LEADER_COMMON_HEADING]
         own = secs3.get(LEADER_SITUATION_HEADING + situation) or own
@@ -1410,16 +1435,19 @@ def methods_use_md(rows):
     return "\n".join(lines).rstrip() + "\n"
 
 
-def instruction_head(step_id, role, role_class, checks, outputs, stage=None, switches=(), analysis=None):
+def instruction_head(step_id, role, role_class, checks, outputs, stage=None, switches=(), analysis=None,
+                     returning=None):
     """The part of a role instruction before "## This attempt": the frame of the step's kind and its task text. 1.2.0
-    W0: a v2 frame's {{engine-checks}} filled (engine_checks_section), and the task read without ROLE_TEXT_V2 when the
+    W0: a v2 frame's {{engine-checks}} filled (engine_checks_section — 1.5.6 G5 E20: with `returning`, the brief's
+    `returning_runs`, when the driver gave one), and the task read without ROLE_TEXT_V2 when the
     session lacks its step's switched checks (_task_switches) — one function, so the replay variant role-text-v2
     writes what the engine writes. 1.2.0 R7: a task's {{design-sections}} filled from `analysis` (design_sections)."""
     stage = _stage(stage)
     frame_kind = "work" if role_class == codes.RoleClass.WORK.value else ("review" if checks else "judge")
     head = frame(frame_kind, role, role_class, stage, switches).rstrip()
     if ENGINE_CHECKS_TOKEN in head:
-        head = head.replace(ENGINE_CHECKS_TOKEN, engine_checks_section(frame_kind, step_id, outputs, stage))
+        head = head.replace(ENGINE_CHECKS_TOKEN, engine_checks_section(frame_kind, step_id, outputs, stage,
+                                                                       returning))
     out = [head]
     task = task_text(step_id, stage, _task_switches(step_id, checks, switches))
     if DESIGN_SECTIONS_TOKEN in task:
@@ -1530,7 +1558,10 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     1.4.3: the field `binary_files` (driver._binary_files) — binary_section after the required checks; absent, the
     instruction of before.
     `contract` (1.4.0 P5, features.repo-contracts): [(entry id, text)] of the repository's `task:<step>` overrides —
-    contract_section right after the task text; () (the default) nothing changes."""
+    contract_section right after the task text; () (the default) nothing changes.
+    1.5.6 G5 (E20): the field `returning_runs` ([{step, max}], driver._returning_runs_field — present only when the
+    Issue's procedure or the repository's on-fail cap makes them differ from the plugin's) — what a writer's
+    {{engine-checks}} says about the run steps that send a failure back to it; absent, the plugin's."""
     stage = _stage(stage)
     if notes and stage < 3:
         raise ValueError("work notes exist from stage 3")
@@ -1548,7 +1579,11 @@ def build_instruction(step, brief_fields, toolchain=None, stage=None, outside_ch
     role_class = f.get("role_class") or roles.role_class(role)
     checks = list(f.get("checks") or _get(step, "checks") or [])
 
-    out = [instruction_head(step_id, role, role_class, checks, f.get("outputs"), stage, switches, analysis)]
+    returning = f.get("returning_runs")                 # 1.5.6 G5 E20 — absent: the plugin's run steps
+    if returning is not None:
+        returning = [(r["step"], r.get("max")) for r in returning]
+    out = [instruction_head(step_id, role, role_class, checks, f.get("outputs"), stage, switches, analysis,
+                            returning)]
     if contract:                                        # 1.4.0 P5 — none: the instruction of before
         sec = contract_section(contract)
         if sec:

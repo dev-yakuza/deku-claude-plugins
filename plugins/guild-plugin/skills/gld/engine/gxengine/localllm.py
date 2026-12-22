@@ -4,6 +4,7 @@ Standard library only (http.client). What it asks:
   - GET  /api/version   the server's version (older than defaults.LOCAL_LLM_MIN_OLLAMA is `off`)
   - GET  /api/tags      whether the model is there, and its digest (the name may not say what it is)
   - GET  /api/ps        the models loaded now (another one loaded = the caller skips its turn)
+  - POST /api/show      1.5.6 L2 A1: a model's details — its Modelfile `parameters` (num_ctx; localprovider reads it)
   - POST /api/chat      one answer: `format` = the task's JSON schema, `think` false, `stream` false, options
                         {temperature 0, a fixed seed, num_ctx, num_predict}, `keep_alive`
 
@@ -12,20 +13,22 @@ schema · too-long. There is no retry: one failure is the caller's fallback path
 one (127.0.0.1, ::1, localhost) is refused before anything is sent; `GLD_LLM=off` in the environment makes every
 call `off` without a connection.
 
-It knows no prompt and no check of a task (llmtasks) and writes nothing (llmwork).
+It knows no prompt and no check of a task (llmtasks) and writes nothing (llmwork) but, 1.5.6 L2 A4, the CLI's own
+config folder of a local review session (ensure_config_dir — llmwork's smoke and replay's provider:local make it alike).
 """
 
 import http.client
 import json
+import os
 import socket
 import time
 import urllib.parse
 
-from . import defaults, schema
+from . import defaults, fsafe, localprovider, schema
 
 ENV_SWITCH = defaults.LOCAL_LLM_ENV
 """`GLD_LLM=off`: every command and the worker take the fallback path at once (§4)."""
-LOOPBACK = ("127.0.0.1", "::1", "localhost")
+LOOPBACK = localprovider.LOOPBACK
 CODES = ("off", "unreachable", "no-model", "timeout", "bad-json", "schema", "too-long")
 """The closed failure codes, and `http-<status>` for an HTTP status other than 200."""
 RESPONSE_MAX = 4 * 1024 * 1024
@@ -41,29 +44,18 @@ class LlmError(Exception):
         self.detail = detail
 
 
-def env_off(environ):
-    """True when the environment turns the local model off (GLD_LLM=off)."""
-    return str((environ or {}).get(ENV_SWITCH, "")).strip().lower() == "off"
+env_off = localprovider.env_off
+"""GLD_LLM=off (localprovider.env_off — one switch for step 1 and step 2)."""
+check_base_url = localprovider.check_base_url
+"""1.5.6 L2 A1: the loopback check is localprovider's (the run path reaches it without this client)."""
 
 
-def check_base_url(url):
-    """The base URL `scheme://host:port` of a loopback Ollama address; ValueError for anything else (another host,
-    user info, a path, a query)."""
-    if not isinstance(url, str) or not url:
-        raise ValueError("the local model address is empty")
-    u = urllib.parse.urlsplit(url)
-    if u.scheme != "http":
-        raise ValueError(f"the local model address must be http://: {url!r}")
-    if u.username or u.password or u.query or u.fragment or u.path not in ("", "/"):
-        raise ValueError(f"the local model address is scheme://host:port only: {url!r}")
-    host = u.hostname
-    if host not in LOOPBACK:
-        raise ValueError(f"the local model address must be a loopback one ({', '.join(LOOPBACK)}), not {host!r}")
-    try:
-        port = u.port or 11434
-    except ValueError:
-        raise ValueError(f"bad port in the local model address: {url!r}") from None
-    return f"http://{'[' + host + ']' if ':' in host else host}:{port}"
+def ensure_config_dir(home):
+    """<home>/llm/claude-config made 0700 (no link on the way) — the CLI's config folder of every local session."""
+    cd = localprovider.config_dir(home)
+    fsafe.make_dirs(cd, root=home, mode=0o700)
+    os.chmod(cd, 0o700)
+    return cd
 
 
 def version_ok(version, minimum=defaults.LOCAL_LLM_MIN_OLLAMA):
@@ -112,6 +104,17 @@ class Reply:
 
     def __init__(self, output, timings_, wall_ms):
         self.output, self.timings, self.wall_ms = output, timings_, wall_ms
+
+
+def same_model(a, b):
+    """1.5.6: whether two Ollama model names name the same model. The server lists a model made or pulled without
+    a tag as `<name>:latest` (/api/tags, /api/ps), so `gld-review` and `gld-review:latest` are one model; a name
+    whose last path part has no `:` gets `:latest`. Any other difference (another tag, another name) is another
+    model."""
+    def full(n):
+        n = str(n or "").strip()
+        return n if not n or ":" in n.rsplit("/", 1)[-1] else n + ":latest"
+    return bool(full(a)) and full(a) == full(b)
 
 
 class Client:
@@ -183,9 +186,20 @@ class Client:
     def model_digest(self):
         """The digest of this client's model on the server; LlmError no-model when it is not there."""
         for m in self.tags():
-            if m["name"] == self.model:
+            if same_model(m["name"], self.model):
                 return m["digest"] if isinstance(m["digest"], str) else ""
         raise LlmError("no-model", f"{self.model} is not on the server (ollama pull {self.model})")
+
+    def show(self, model=None):
+        """1.5.6 L2 A1: the /api/show answer of `model` (default this client's) — its `parameters` text holds the
+        Modelfile's num_ctx (localprovider.num_ctx_of); LlmError no-model when the server has no such model."""
+        name = model or self.model
+        try:
+            return self._request("POST", "/api/show", {"model": name}, timeout=self.connect_timeout * 5)
+        except LlmError as e:
+            if e.code == "http-404":
+                raise LlmError("no-model", f"{name} is not on the server") from None
+            raise
 
     def loaded(self):
         """The names of the models loaded now (/api/ps)."""
@@ -222,5 +236,4 @@ class Client:
 
     def unload(self):
         """Ask the server to unload the model now (keep_alive 0, no messages) — a batch that stopped early."""
-        self._request("POST", "/api/chat", {"model": self.model, "messages": [], "keep_alive": 0},
-                      timeout=self.connect_timeout * 5)
+        self._request("POST", "/api/chat", localprovider.unload_body(self.model), timeout=self.connect_timeout * 5)

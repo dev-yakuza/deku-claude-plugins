@@ -19,6 +19,7 @@ import glob
 import inspect
 import json
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -246,8 +247,8 @@ class Explain(unittest.TestCase):
                     self.assertIn(f"${shown:.2f}", got)
 
     def test_leader_calls_is_todays_sentence(self):
-        with open(os.path.join(ENGINE, "data", "tasks", "needs-leader.md"), encoding="utf-8") as fh:
-            text = fh.read()
+        from gxengine import instructions
+        text = instructions._read_text("tasks/needs-leader.md")       # 1.5.6 G5: its count is {{limit:leader-calls}}
         self.assertEqual(L.explain("leader-calls"), "The engine allows at most five of these calls per Issue.")
         self.assertIn(L.explain("leader-calls")[:-1], text)
 
@@ -331,6 +332,48 @@ class Overlay(unittest.TestCase):
         self.assertEqual(L.value("leader-calls"), 5, "never above the table (a stale entry after a plugin lowered it)")
         defaults.set_limit_overlay({})
         self.assertEqual(L.value("leader-calls"), 5)
+
+    def test_leader_texts_say_the_lowered_cap(self):
+        """1.5.6 G5 (E20 kind): a count a leader text says is the cap the Issue runs with — {{limit:<name>}} /
+        {{limit-times:<name>}} filled by expand from value(); before it the texts wrote the table's number by hand.
+        No count of the table is written by hand in a leader text."""
+        from gxengine import instructions
+        cases = (("blocked", 3, "at most five of these calls per Issue", "at most two of these calls per Issue",
+                  {"leader-calls": 2}),
+                 ("on-fail-exceeded", 4, "This `rerun` is offered once per step and round",
+                  "This `rerun` is offered once per step and round", {"on-fail-rerun": 1}),
+                 ("plan-gate", 3, "The engine allows this twice per Issue", "The engine allows this once per Issue",
+                  {"plan-gate-rerun": 1}),
+                 ("plan-gate", 2, "The engine allows this twice per Issue", "The engine allows this once per Issue",
+                  {"plan-gate-rerun": 1}),
+                 ("done-gate", 3, "Offered at most twice per Issue", "Offered at most once per Issue",
+                  {"done-gate-rerun": 1}),
+                 ("done-gate", 2, "Offered at most twice per Issue", "Offered at most once per Issue",
+                  {"done-gate-rerun": 1}),
+                 ("done-gate", 3, "(at most five per Issue)", "(at most three per Issue)", {"followups": 3}))
+        for sit, stage, before, after, overlay in cases:
+            with self.subTest(sit=sit, stage=stage, overlay=overlay):
+                defaults.set_limit_overlay({})
+                self.assertIn(before, instructions.leader_task_text(sit, stage))
+                defaults.set_limit_overlay(overlay)
+                text = instructions.leader_task_text(sit, stage)
+                self.assertIn(after, text)
+                if before != after:
+                    self.assertNotIn(before, text)
+        self.assertEqual([L.times(n) for n in (1, 2, 3, 12)], ["once", "twice", "three times", "12 times"])
+        self.assertEqual(L.expand("no token"), "no token")
+        for bad in ("{{limit:soft-budget}}", "{{limit:nope}}"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                L.expand(bad)
+        defaults.set_limit_overlay({})
+        words = (r"\b(?:at most (?:one|two|three|four|five|six|once|twice)(?: of these calls| per Issue| times)"
+                 r"|(?:once|twice) per (?:Issue|step))\b")
+        for path in glob.glob(os.path.join(ENGINE, "data", "tasks", "**", "*.md"), recursive=True):
+            rel = os.path.relpath(path, os.path.join(ENGINE, "data", "tasks"))
+            if not (rel.startswith(("leader-stage", "needs-leader", "plan-gate", "done-gate"))):
+                continue
+            with open(path, encoding="utf-8") as fh, self.subTest(rel=rel):
+                self.assertEqual(re.findall(words, fh.read()), [])
 
     def test_soft_budget(self):
         a, u = codes.RunMode.ATTENDED.value, codes.RunMode.UNATTENDED.value

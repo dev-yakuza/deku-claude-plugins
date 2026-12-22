@@ -141,6 +141,36 @@ tool release --src "$P" --public "$U3" >/dev/null 2>&1; rc=$?
 same "a marketplace file not in the 2-space form is refused before anything is written" \
   "$rc $(g "$U3" rev-parse HEAD) $(g "$U3" status --porcelain | wc -l | tr -d ' ')" "2 $H3 0"
 
+echo "== ship (1.5.6 G1 N5)"
+GD="$T/green"; mkdir -p "$GD"
+green() { printf '{"format": 1, "commit": "%s", "ok": true, "full": true, "dirty": %s, "tests": 9}\n' "$1" "${2:-false}" > "$GD/green-$1.json"; }
+U4="$T/public4"; cp -R "$T/public-pristine" "$U4"
+tool ship --src "$P" --public "$U4" --out "$T/ship0" --green-dir "$GD" > "$T/s0.out" 2>&1; rc=$?
+same "no green run_all record of the commit: stopped before anything (exit 1, no build, no commit)" \
+  "$rc $([ -e "$T/ship0" ] && echo built || echo none) $(g "$U4" rev-parse HEAD)" "1 none $PUB0"
+grep -q "FAIL run_all green — no green run_all of ${DEV_SHA:0:12}" "$T/s0.out" && grep -q "nothing pushed" "$T/s0.out" \
+  && ok "it says which commit needs a green run_all" || bad "ship without a record" "$(cat "$T/s0.out")"
+green "$DEV_SHA" true
+tool ship --src "$P" --public "$U4" --out "$T/ship0" --green-dir "$GD" > "$T/s0.out" 2>&1; rc=$?
+same "a record of a dirty tree is no green record" "$rc $(grep -c 'no whole green run of a clean tree' "$T/s0.out")" "1 1"
+green "$DEV_SHA"
+tool ship --src "$P" --public "$U4" --out "$T/ship1" --green-dir "$GD" --json > "$T/s1.json" 2>"$T/s1.err"; rc=$?
+same "ship: every step in order, each ok" "$rc $(jq_ "$T/s1.json" '" ".join(s["step"].replace(" ", "_") + ("" if s["ok"] else "!") for s in d["steps"])')" \
+  "0 run_all_green build compare check-names check-excluded check-version_(build) release check-version_(public)"
+same "ship: one release commit and its tag in the public checkout, nothing else" \
+  "$(g "$U4" rev-list --count "$PUB0"..HEAD) $(g "$U4" cat-file -t guild-plugin--v1.2.0) $(g "$U4" status --porcelain | wc -l | tr -d ' ')" "1 tag 0"
+same "ship: the build is kept where --out says" "$(jq_ "$T/ship1/guild-plugin/.claude-plugin/plugin.json" 'd["version"]')" "1.2.0"
+same "ship: never pushes — the push for a human first among the next steps" "$(jq_ "$T/s1.json" 'd["next"][0]')" \
+  "git -C $U4 push --atomic origin main guild-plugin--v1.2.0"
+grep -q "next-dev $P" "$T/s1.json" && ok "ship: the next development version named" || bad "ship next steps" "$(cat "$T/s1.json")"
+U5="$T/public5"; cp -R "$T/public-pristine" "$U5"
+printf 'refuse %s\n' 'gx:analyze' > "$P/skills/gld/old.md"     # old-channel: the test input
+g "$E" add -A && g "$E" commit -q -m "an old name" && green "$(g "$E" rev-parse HEAD)"
+tool ship --src "$P" --public "$U5" --out "$T/ship2" --green-dir "$GD" > "$T/s2.out" 2>&1; rc=$?
+same "a failed check stops ship before release (exit 1, the public checkout untouched)" \
+  "$rc $(grep -c 'FAIL check-names' "$T/s2.out") $(g "$U5" rev-parse HEAD) $(g "$U5" tag | wc -l | tr -d ' ')" "1 1 $PUB0 0"
+g "$E" reset -q --hard "$DEV_SHA"
+
 echo "== next-dev"
 tool next-dev "$P" >/dev/null && same "minor: X.(Y+1).0-dev.1 in plugin.json and the marketplace" \
   "$(jq_ "$P/.claude-plugin/plugin.json" 'd["version"]') $(jq_ "$E/.claude-plugin/marketplace.json" '[p["version"] for p in d["plugins"]]')" \

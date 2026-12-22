@@ -4,7 +4,7 @@ Every engine git call:
   - pins GIT_DIR=<common>/worktrees/<own>, GIT_COMMON_DIR=<common>, GIT_WORK_TREE=<wt>
     recorded at Issue start (absolute paths, state.json `git`) — a gitfile/commondir
     tampered with by a role cannot redirect it (S4, scenario E6);
-  - adds `-c core.hooksPath=/dev/null -c core.fsmonitor=false`;
+  - adds `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c maintenance.auto=false`;
   - runs outside the sandbox (engine side), never with a shell.
 Ranges never use ref names: merge-base(<recorded base SHA>, <HEAD SHA>)..<HEAD SHA> (S5).
 Push: recorded URL + explicit refspec `<HEAD SHA>:refs/heads/<branch>`, always
@@ -35,6 +35,7 @@ under it: roles cannot write the common dir.
 
 import contextlib
 import fcntl
+import json
 import os
 import re
 import stat as _stat_mod
@@ -43,12 +44,16 @@ import sys
 import threading
 import time
 
-from . import globs
+from . import features as featuresmod, globs
 
 SAFE_CONFIG = (
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.fsmonitor=false",
     "-c", "protocol.ext.allow=never",
+    # 1.5.6: no detached `git maintenance run --auto` after an engine commit / merge — it outlived the call (git 2.54
+    # starts one after every commit) and wrote into a tree the engine (or a test) was removing; the user's own git
+    # keeps maintaining the repository
+    "-c", "maintenance.auto=false",
 )
 # Inherited GIT_* variables the engine keeps (who commits, how ssh authenticates, which
 # global config file). Every other GIT_* is dropped before the pinned ones are set.
@@ -305,6 +310,67 @@ def read_only(cwd, args, input=None, base_env=None, timeout=TIMEOUT_S):
         err = _decode(p.stderr).strip()
         raise GitError(f"git {' '.join(args)}: rc={p.returncode}: {err[:500]}", args, p.returncode, err)
     return p.stdout
+
+
+# --- 1.5.6 E6: the default line — the one place every reader of a repository's committed settings resolves it --------
+
+DEFAULT_LINE_REFS = ("origin/HEAD", "origin/main", "origin/master", "main", "master", "HEAD")
+"""The repository's default line in a person's checkout: the first of these that resolves. What a run starting now
+reads is the default branch's commit; the working folder's files never count — a switch changes from the next run
+after its merge (README). measure (`--ref` default), knowledge ingest, contracts check, goals, health, evolve signals,
+watch and the dashboard all resolve it here."""
+REMOTE_LINE_REFS = DEFAULT_LINE_REFS[:3]
+"""Only the remote's lines (maintenance: the lockfiles and commands Dependabot's alerts are about — never a local
+branch or the checkout's HEAD)."""
+
+
+def default_line(cwd, ref=None, base_env=None, refs=DEFAULT_LINE_REFS):
+    """(ref, sha) of the repository at `cwd`: `ref` when given, else the first of `refs` that resolves to a commit.
+    GitError when none does (no repository, no such line)."""
+    for r in ([ref] if ref else refs):
+        try:
+            sha = _decode(read_only(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", r + "^{commit}"],
+                                    base_env=base_env)).strip()
+        except GitError:
+            continue
+        if sha:
+            return r, sha
+    raise GitError(f"{cwd}: no line {ref or ' / '.join(refs)} resolves", ("rev-parse",), 1, "")
+
+
+def default_line_file(cwd, path, ref=None, base_env=None):
+    """(ref, sha, bytes or None) — `path` of the default line's commit (default_line); None when it is not there or
+    is no regular file (a symlink, a folder, a submodule: as `blob` reads control files). GitError when no line."""
+    _need_relpath(path)
+    ref, sha = default_line(cwd, ref, base_env)
+    raw = _decode(read_only(cwd, ["ls-tree", "-z", "--full-tree", sha, "--", path], base_env=base_env))
+    for e in (x for x in raw.split("\0") if x):
+        meta, _, name = e.partition("\t")
+        mode, typ, obj = (meta.split() + ["", "", ""])[:3]
+        if name == path and typ == "blob" and is_regular_mode(mode):
+            return ref, sha, read_only(cwd, ["cat-file", "blob", obj], base_env=base_env)
+    return ref, sha, None
+
+
+def default_line_settings(cwd, ref=None, base_env=None):
+    """(ref, sha, raw) — the engine settings (.claude/guild/config.json) committed on the default line, raw = the JSON
+    object or None (no file, not JSON, not an object: every switch at its default). GitError when no line."""
+    ref, sha, data = default_line_file(cwd, featuresmod.SETTINGS_FILE, ref, base_env)
+    try:
+        raw = json.loads(data.decode("utf-8")) if data is not None else None
+    except (UnicodeDecodeError, ValueError):
+        raw = None
+    return ref, sha, raw if isinstance(raw, dict) else None
+
+
+def default_line_switch(cwd, name, base_env=None):
+    """features.<name> in effect on the default line's settings — False when the line or the file cannot be read
+    (the default of an unreadable setting is off, whatever the switch's own default: nothing turns on by accident)."""
+    try:
+        _ref, _sha, raw = default_line_settings(cwd, None, base_env)
+    except (GitError, OSError):
+        return False
+    return raw is not None and featuresmod.enabled(raw, name)
 
 
 _held = {}                 # (lock path, thread) → [fd, depth]: re-entry in one thread never waits for itself

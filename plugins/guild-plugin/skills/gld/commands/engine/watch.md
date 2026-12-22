@@ -87,9 +87,12 @@ touchpoint ②: an issue derived from existing work is made without asking.
   how to close it. Labels `guild:watch` (made when missing) and `type:bug` only when the repository has it. No path of
   this machine, no session text.
 - **Duplicates**: an open `guild:watch` issue with the marker → one comment `<!-- guild:watch sig=<sha12> count=<n> -->`
-  with the count (the same count never twice). A closed one is not made again within **30 days** of its close.
+  with the count (the same count never twice). A closed one is not made again within **30 days** of its close (`closed_days`).
 - **Caps** (decision G-6): at most **3 open** `guild:watch` issues in the repository and **2 new a week** (the ledger's
-  issue handlings) — over a cap: `skipped — 상한`.
+  issue handlings) — over a cap: `skipped — 상한`. The three numbers are `data/watch/issues.json` (`open_max`,
+  `week_max`, `closed_days` — the coordinator changes them there, no code).
 - **The ledger**: the issue is the finding's `issue` handling (`open` → the finding is `handled`; a later `file-issue`
   reads its state — `closed` at its close time — and the finding may be raised again). Run `file-issue` again when the
-  count grew. `watch next` names the call for a raised repo-env finding when the switch is on.
+  count grew. `watch next` names the call for a raised repo-env finding when the switch is on, and (1.5.6) for a
+  handled one whose count rose above what its open issue last said (the handling's `count` — the body's, then each
+  count comment's; a handling line of before 1.5.6 has none: an occurrence after the issue was filed counts).

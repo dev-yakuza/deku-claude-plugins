@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 
-from gxengine import canary, codes, defaults, render, session
+from gxengine import canary, codes, defaults, facts, render, schema, session
 from tests import a_layout
 from tests.helpers import fakes
 
@@ -97,7 +97,15 @@ class Normal(Base):
         self.assertEqual(r.end, codes.SessionEnd.COMPLETED.value)
         with open(pidfile, encoding="utf-8") as f:
             pid = int(f.read())
-        time.sleep(0.2)
+        # 1.5.6 B: the killed sleeper is a zombie until launchd reaps it — gone within a bound, not after a fixed
+        # 0.2 s (a loaded machine reaps later)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
@@ -324,6 +332,125 @@ class Preconditions(Base):
     def test_needs_role_input(self):
         with self.assertRaises(session.SessionError):
             session.run_session(object(), self.lay.tmp, {}, claude_bin=fakes.FAKE_CLAUDE)
+
+
+class LocalProvider(Base):
+    """1.5.6 L2 A2 (v153/l2-local-llm-stage2-design.md §3.2, §3.7 test_session): a provider-local session — the fake
+    claude's stream with a turn at ≥ 0.95 × num_ctx → context-overflow, an output above 8192 tokens → runaway, both
+    kill the session at once; cost null; the CLI's own config folder."""
+
+    NUM_CTX = 65536
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = os.path.join(self.lay.home, ".gld", "llm", "claude-config")
+        os.makedirs(self.cfg, mode=0o700)
+        os.chmod(self.cfg, 0o700)
+
+    def inp(self, **over):
+        paths = dict(self.lay.render_paths("review-tests", 1), local_config_dir=self.cfg)
+        f = dict(kind="role", role="tester", role_class="judge", step="review-tests", attempt=1,
+                 issue=self.lay.issue, outputs=["docs/specs/42/review-tests.md"], paths=paths, config=self.lay.config,
+                 model=defaults.LOCAL_REVIEW_MODEL, effort="low", tools=["Read", "Write"],
+                 max_budget_usd=session.session_budget("tester"), json_schema="result-work",
+                 instruction="Review the tests.", system_prompt="# role\n", resume=None, bash_timeout_ms=60000,
+                 provider="local", local={"base_url": "http://127.0.0.1:11434", "model": defaults.LOCAL_REVIEW_MODEL,
+                                          "num_ctx": self.NUM_CTX, "model_digest": "sha256:abc"})
+        f.update(over)
+        return render.RenderInput(**f)
+
+    def turn(self, mid, prompt, out=100):
+        return {"type": "assistant", "message": {"id": mid, "model": defaults.LOCAL_REVIEW_MODEL,
+                                                 "content": [{"type": "text", "text": "…"}],
+                                                 "usage": {"input_tokens": 1000, "cache_read_input_tokens": prompt - 1000,
+                                                           "cache_creation_input_tokens": 0, "output_tokens": out}}}
+
+    def scenario(self, name, turns, delay=0.0):
+        events = [{"type": "system", "subtype": "init", "session_id": "x", "tools": [], "model": "m"}] + turns + [
+            {"type": "result", "subtype": "success", "is_error": False, "num_turns": len(turns),
+             "total_cost_usd": 0.4321, "usage": {"cache_read_input_tokens": 5, "cache_creation_input_tokens": 0}}]
+        return self.lay.scenario(name, {"format": 1, "events": events, "init_from_argv": True, "line_delay_s": delay,
+                                        "structured_output": {"status": "done", "outputs": [], "requests": [],
+                                                              "blocked_by": None, "discoveries": [], "note": "ok"}})
+
+    def run_local(self, scn, inp=None):
+        env = self.lay.env(scenarios=[scn], log=self.log)
+        env["CLAUDE_CONFIG_DIR"] = self.lay.config_dir
+        return session.run_session(inp or self.inp(), self.lay.attempt_dir("review-tests", 1), env,
+                                   claude_bin=fakes.FAKE_CLAUDE)
+
+    def test_a_local_session_completes_with_no_cost(self):
+        r = self.run_local(self.scenario("ok.json", [self.turn("m1", 20000), self.turn("m2", 31000, out=700)]))
+        self.assertEqual(r.end, codes.SessionEnd.COMPLETED.value)
+        self.assertEqual(r.provider, "local")
+        self.assertIsNone(r.cost["cost_usd"])
+        self.assertEqual(r.local, {"num_ctx": self.NUM_CTX, "turns": 2, "prompt_tokens_max": 31000,
+                                   "output_tokens_max": 700, "code": None, "model": defaults.LOCAL_REVIEW_MODEL,
+                                   "model_digest": "sha256:abc", "cli_cost_usd": 0.4321})
+        self.assertEqual(r.structured["status"], "done")
+        env = fakes.claude_calls(self.log)[0]["env"]
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], self.cfg)
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:11434")
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "")
+        argv = fakes.claude_calls(self.log)[0]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], defaults.LOCAL_REVIEW_MODEL)
+        sf = facts.session_facts(r)
+        self.assertEqual((sf["provider"], sf["cost_usd"], sf["cost_basis"]), ("local", None, "local"))
+        self.assertEqual(sf["local"]["prompt_tokens_max"], 31000)
+        self.assertEqual(schema.errors({"session": sf}, _facts_session_schema()), [])
+
+    def test_context_overflow_kills_at_once(self):
+        t = time.monotonic()
+        turns = [self.turn("m1", 40000), self.turn("m2", 62260)] + [self.turn(f"n{i}", 1000) for i in range(30)]
+        r = self.run_local(self.scenario("over.json", turns, delay=0.3))
+        self.assertLess(time.monotonic() - t, 8, "killed at the overflowing turn, not after the stream")
+        self.assertEqual((r.end, r.killed), (codes.SessionEnd.ERROR.value, "context-overflow"))
+        self.assertEqual(r.local["code"], "context-overflow")
+        self.assertIsNone(r.structured)
+        self.assertIsNone(r.cost["cost_usd"])
+        self.assertEqual(facts.session_facts(r)["local"]["code"], "context-overflow")
+
+    def test_runaway(self):
+        r = self.run_local(self.scenario("run.json", [self.turn("m1", 9000, out=8193)] +
+                                         [self.turn(f"n{i}", 1000) for i in range(30)], delay=0.3))
+        self.assertEqual((r.end, r.killed, r.local["code"]), (codes.SessionEnd.ERROR.value, "runaway", "runaway"))
+
+    def test_just_below_the_lines_is_no_code(self):
+        r = self.run_local(self.scenario("edge.json", [self.turn("m1", 62259, out=8192)]))
+        self.assertEqual((r.end, r.killed, r.local["code"]), (codes.SessionEnd.COMPLETED.value, None, None))
+
+    def test_the_config_folder_must_be_a_0700_folder(self):
+        os.chmod(self.cfg, 0o755)
+        with self.assertRaises(session.SessionError):
+            self.run_local(self.scenario("ok.json", [self.turn("m1", 100)]))
+        os.chmod(self.cfg, 0o700)
+        shutil.rmtree(self.cfg)
+        with self.assertRaises(session.SessionError):
+            self.run_local(self.scenario("ok.json", [self.turn("m1", 100)]))
+        self.assertEqual(fakes.claude_calls(self.log), [], "nothing spawned")
+
+    def test_no_bash_floor_on_the_no_output_limit(self):
+        lim = session.session_limits(self.inp(), {"no_output_s": defaults.LOCAL_REVIEW_NO_OUTPUT_S,
+                                                   "wall_clock_s": defaults.LOCAL_REVIEW_WALL_CLOCK_S})
+        self.assertEqual(lim, {"wall_clock_s": 1200.0, "no_output_s": 300.0})
+        plain = self.lay.role_input("review-tests", "tester")
+        self.assertEqual(session.session_limits(plain, {"no_output_s": 300})["no_output_s"],
+                         60 + session.NO_OUTPUT_GRACE_S, "an anthropic session keeps its floor")
+
+    def test_an_anthropic_session_is_as_before(self):
+        r = self.run_role(["ok-judge.json"], outputs=["docs/specs/42/design.md"])
+        self.assertEqual((r.provider, r.local), ("anthropic", None))
+        sf = facts.session_facts(r)
+        self.assertEqual(sf["provider"], "anthropic")
+        self.assertNotIn("cost_basis", sf)
+        self.assertNotIn("local", sf)
+        self.assertIsInstance(sf["cost_usd"], float)
+
+
+def _facts_session_schema():
+    full = schema.load_schema("facts")
+    sess = [x for x in full["properties"]["session"]["anyOf"] if x.get("type") == "object"][0]
+    return {"type": "object", "properties": {"session": sess}, "$defs": full.get("$defs", {})}
 
 
 class Helpers(unittest.TestCase):

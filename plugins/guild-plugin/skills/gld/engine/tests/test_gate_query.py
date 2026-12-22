@@ -175,7 +175,7 @@ def payload(command, **extra):
 
 
 def run_gate(obj, raw=None):
-    return subprocess.run([sys.executable, "-I", GATE], input=raw if raw is not None else json.dumps(obj),
+    return subprocess.run([sys.executable, "-I", "-B", GATE], input=raw if raw is not None else json.dumps(obj),
                           capture_output=True, text=True, timeout=60)
 
 
@@ -274,7 +274,7 @@ class RecordCommands(unittest.TestCase):
                     "gldq show HEAD:big.txt -L 1,70", "gldq files 'lib/*'"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(G.decide(payload(cmd)))
-                p = subprocess.run([sys.executable, os.path.join(SCRIPTS, "gldq"), *_words(cmd)[1:]],
+                p = subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "gldq"), *_words(cmd)[1:]],
                                    cwd=self.repo.path, env=dict(self.env, GLDQ_ROOT=self.repo.path),
                                    capture_output=True, text=True, timeout=60)
                 self.assertEqual(p.returncode, 0, p.stderr)

@@ -1617,6 +1617,15 @@ class MaintRow(_Str):
     UNPARSED = "unparsed"                # the versions could not be read (a grouped title, a non-semver tag)
 
 
+class FlowAction(_Str):
+    """§1.3: what the flow does with a queue item (flow.json `queue.items[].action` and `items[].action`). 1.5.6 E15:
+    there is no `evolve` — F1-11's checkpoint evolve is a log line and its own files, never an item (items are keyed
+    by Issue number)."""
+    DEV = "dev"                          # a new start (`engine.py dev`) — the maintenance share counts these
+    CONTINUE = "continue"                # an engine state of this Issue exists: resume it
+    ANSWER = "answer"                    # a stop answered through the flow inbox (§4.2): resume with the answer
+
+
 class FlowEvent(_Str):
     """`event` of a flow's log (flow/log.jsonl, schema flow-log-line). The member events are MemberRunner's (the
     sprint's names)."""
@@ -1633,9 +1642,32 @@ class FlowEvent(_Str):
     EVOLVE = "evolve"                    # F1-11: the unattended checkpoint's evolve item
     MAINTENANCE = "maintenance"          # 1.5.0 item 2 (features.maintenance): the flow start's / a checkpoint's
                                          # `engine.py maintenance file`
+    AFTERCARE = "aftercare"              # 1.5.6 G7 (features.flow-aftercare): a tick after the pull requests that did
+                                         # something (aftercare.tick — merged, closed, labels, notified, errors)
     HALT = "halt"
     FLOW_END = "flow-end"
     WARNING = "warning"
+
+
+class AftercareKind(_Str):
+    """1.5.6 G7 (v156/flow-aftercare-design.md §5): what one notification of the flow's after-the-PR work says — one line
+    of the flow tracker's aftercare comment and of the desktop notification (aftercare.tick)."""
+    MERGED = "merged"                    # the flow's pull request was merged (with what was done to its Issue)
+    CHANGES_REQUESTED = "changes-requested"   # a new review asks for changes
+    REVIEW_COMMENT = "review-comment"    # new review comments, inline comments or conversation comments (collaborators)
+    CI_FAILED = "ci-failed"              # a check run or a commit status of the head failed
+    HUMAN_WAIT = "human-wait"            # one of the flow's items stopped needs_human
+    WRITE_FAILED = "write-failed"        # closing the Issue or cleaning its labels failed AFTERCARE_WRITE_TRIES times
+
+
+class AftercareAction(_Str):
+    """1.5.6 G7 (§3): what the flow did to the Issue of one of its pull requests once the pull request ended."""
+    CLOSED = "closed"                    # merged, GitHub left the Issue open: the flow closed it (completed)
+    GITHUB_CLOSED = "github-closed"      # merged, the Issue was closed already (GitHub's closing line, or a person)
+    REOPENED_LEFT = "reopened-left"      # merged, the Issue is open with state_reason reopened — a person's: untouched
+    NOT_GUILD_PR = "not-guild-pr"        # merged, but its head is not this repository's gld/<N> of the item's Issue
+    CLOSE_FAILED = "close-failed"        # merged, GitHub left it open and the close failed AFTERCARE_WRITE_TRIES times
+    CLOSED_UNMERGED = "closed-unmerged"  # the pull request was closed without a merge: nothing is written
 
 
 class TuneKind(_Str):

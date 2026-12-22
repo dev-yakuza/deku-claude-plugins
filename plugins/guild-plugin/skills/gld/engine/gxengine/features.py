@@ -39,6 +39,8 @@ dependency Issue was measured end to end, M2).
 repository's flow with it).
 1.5.0 adds delete-orphan-goldens (requires allow-test-change, hence disclosure), off by default (design
 v143/delete-dead-tests-design.md §4, user decision 12-12: a person turns it on in word_app first, then its default is set).
+1.5.6 G7 adds flow-aftercare (requires flow), off by default (v156/flow-aftercare-design.md, user decision 12-22: the
+work after the pull request is the flow's only, behind a switch a person turns on).
 
   - `built`: whether THIS version has the capability's code. A switch that is on for a capability this version
     does not have changes nothing (fail-closed): `enabled` is False and the reason says why.
@@ -432,6 +434,21 @@ KNOWN = {
         "what": "orphaned goldens: a golden the branch deletes that no file names any more — at the base only the tests "
                 "this Issue deleted or changed did — is declared `golden-orphaned` and disclosed, not refused by "
                 "verification-frozen (golden files only)",
+    },
+    # 1.5.6 G7 (v156/flow-aftercare-design.md §9, user decision 12-22): off by default — a person turns it on with a
+    # settings pull request; flow only (the sprint gets no new capability)
+    "flow-aftercare": {
+        "default": False,
+        "built": True,           # G7: flow._Run.aftercare_tick → aftercare.tick at the item boundaries and the waits
+                                 # (every AFTERCARE_POLL_S): the flow's pull requests read, a merged one's Issue closed
+                                 # when GitHub left it open (not a reopened one), its guild labels cleaned, one tracker
+                                 # comment and one desktop notification per tick; flow/aftercare.json
+        "requires": ("flow",),
+        "what": "the flow's work after its pull requests: while the flow runs it reads them every 10 minutes — a merged "
+                "one's Issue is closed when GitHub left it open (never one a person reopened) and its guild:ready, "
+                "guild:needs-human and step labels are taken off; a merge, a review asking for changes, new review "
+                "comments, a failed CI run and a stop waiting for a person are said in one flow tracker comment and "
+                "one macOS notification (1.5.6). No push, merge, retarget or branch deletion",
     },
 }
 

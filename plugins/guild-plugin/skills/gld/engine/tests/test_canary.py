@@ -329,6 +329,80 @@ class SelfCheck(unittest.TestCase):
         self.assertIn("srt-mux", err)
 
 
+class SrtNotStarted(unittest.TestCase):
+    """1.5.6 B: srt 0.0.83 ends with exit 1 and "Error: Shell 'bash' not found in PATH" before it starts the command when
+    a loaded machine does not answer its 1 s `which bash` — the self check and the srt canary start srt again instead of
+    reading that end as srt's answer (a false self-check failure / canary-failed stop). The fake srt here fails its
+    first N starts with that line and then runs the `-c` command with /bin/sh."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="gx-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        old = canary.SRT_START_RETRY_S
+        canary.SRT_START_RETRY_S = 0.01
+        self.addCleanup(setattr, canary, "SRT_START_RETRY_S", old)
+        self.settings = os.path.join(self.d, "srt.json")
+        with open(self.settings, "w") as f:
+            json.dump(canary.self_check_settings(), f)
+
+    def fake(self, fails, line="Error: Shell 'bash' not found in PATH"):
+        count = os.path.join(self.d, "starts")
+        p = os.path.join(self.d, "srt")
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\n"
+                    f'n=$(cat "{count}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{count}"\n'
+                    f'if [ "$n" -le {fails} ]; then echo "{line}" >&2; exit 1; fi\n'
+                    '[ "$1" = --settings ] && [ "$3" = -c ] || exit 99\n'
+                    'exec /bin/sh -c "$4"\n')
+        os.chmod(p, 0o755)
+        return p
+
+    def starts(self):
+        with open(os.path.join(self.d, "starts")) as f:
+            return int(f.read())
+
+    def test_the_self_check_starts_srt_again(self):
+        ok, err = canary.self_check(self.fake(2), self.settings, self.d)
+        self.assertTrue(ok, err)
+        self.assertEqual(self.starts(), 3)
+
+    def test_a_self_check_srt_never_starts_fails_with_its_line(self):
+        ok, err = canary.self_check(self.fake(9), self.settings, self.d)
+        self.assertFalse(ok)
+        self.assertIn("not found in PATH", err)
+        self.assertEqual(self.starts(), canary.SRT_START_TRIES)
+
+    def test_the_srt_canary_starts_srt_again(self):
+        target = os.path.join(self.d, "gx-canary-read")
+        with open(target, "w") as f:
+            f.write("gx-canary-token")
+        items = [CanaryItem("r", "srt", target, "allowed", token="gx-canary-token")]
+        for batch in (True, False):
+            with open(os.path.join(self.d, "starts"), "w") as f:
+                f.write("0")
+            res = canary.run_srt_canary(self.fake(1, "Failed to execute command: spawn /bin/bash EAGAIN"), self.settings,
+                                        items, cwd=self.d, env=dict(os.environ), batch=batch)
+            self.assertEqual(canary.judge_srt_canary(res, items)["outcomes"], {"r": "allowed"}, (batch, res))
+            self.assertEqual(self.starts(), 2, batch)
+
+    def test_a_command_that_ran_is_never_started_again(self):
+        """exit 1 with the command's own output, or another line, is the command's answer."""
+        argv = [self.fake(0), "--settings", self.settings, "-c"]
+        r = canary.run_srt(argv + ["echo out; exit 1"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout, self.starts()), (1, "out\n", 1))
+        r = canary.run_srt(argv + ["echo \"Error: Shell 'bash' not found in PATH\" >&2; exit 2"], capture_output=True,
+                           text=True)
+        self.assertEqual((r.returncode, self.starts()), (2, 2))
+        for rc, out, err, line in ((1, "", "Error: Shell 'bash' not found in PATH\n", True),
+                                   (1, "", "Error: Shell 'zsh' not found in PATH", True),
+                                   (1, "", "Failed to execute command: spawn /bin/bash EAGAIN", True),
+                                   (1, "x", "Error: Shell 'bash' not found in PATH", False),
+                                   (2, "", "Error: Shell 'bash' not found in PATH", False),
+                                   (1, "", "Error: Shell 'bash' not found in PATH\nmore", False),
+                                   (1, "", "cat: x: Operation not permitted", False)):
+            self.assertEqual(canary.srt_not_started(rc, out, err) is not None, line, (rc, out, err))
+
+
 class HookScript(unittest.TestCase):
     def test_plugin_gate_present(self):
         ok, info = canary.check_hook_script(os.path.realpath(PLUGIN_ROOT))

@@ -14,6 +14,7 @@ PY="${PY:-python3}"
 WORK="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 1; }
 [ -n "$WORK" ] && [ -d "$WORK" ] || { echo "mktemp -d gave no directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
+START="$WORK/.started"; : > "$START"   # 1.5.6 B: the pycache check counts only what THIS run wrote — a leftover of another session (1.5.3 run_all-1) is not ours
 PASS=0; FAIL=0
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -136,7 +137,7 @@ S extra >/dev/null 2>&1; eq "an unexpected argument exits 64" "$?" 64
 mkdir -p "$R/sub"; out="$(cd "$R/sub" && "$PY" "$SIZE")"
 has "walks up to the repo root" "$out" "habits far"
 
-PYC="$(find "$HERE/../skills" -name 'harness_size*.pyc' 2>/dev/null)"
+PYC="$(find "$HERE/../skills" -name 'harness_size*.pyc' -newer "$START" 2>/dev/null)"
 [ -z "$PYC" ] && ok "no harness_size .pyc written beside the plugin's scripts" || bad "pycache" "$PYC"
 
 echo

@@ -21,6 +21,15 @@ def _dead_pid():
     return p.pid
 
 
+
+def wait_for(cond, timeout=300):
+    """1.5.6 B: poll `cond()` up to `timeout` s (a detached child starts late on a loaded machine)."""
+    deadline = time.monotonic() + timeout
+    while not cond():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"not reached in {timeout} s")
+        time.sleep(0.05)
+
 class Locks(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -226,10 +235,7 @@ class Detached(unittest.TestCase):
             pid = lifecycle.spawn_detached([sys.executable, "-c", "print('hello'); import sys; sys.exit(3)"],
                                            log, rc)
             self.assertIsInstance(pid, int)
-            for _ in range(200):
-                if os.path.exists(rc):
-                    break
-                time.sleep(0.05)
+            wait_for(lambda: os.path.exists(rc))
             with open(rc) as f:
                 self.assertEqual(f.read().strip(), "3")
             with open(log) as f:
@@ -251,26 +257,26 @@ class Detached(unittest.TestCase):
                 code = (f"import os, sys, time; sys.path.insert(0, {engine_dir!r}); from gxengine import lifecycle\n"
                         + ("lifecycle.line_buffered_output()\n" if buffered else "")
                         + "print('started'); print('to stderr', file=sys.stderr)\n"
-                        + f"deadline = time.time() + 10\nwhile not os.path.exists({go!r}) and time.time() < deadline:\n"
+                        + f"deadline = time.time() + 600\nwhile not os.path.exists({go!r}) and time.time() < deadline:\n"
                         + "    time.sleep(0.05)\n")
                 lifecycle.spawn_detached([sys.executable, "-I", "-c", code], log, rc)
-                seen = ""
-                for _ in range(60):
+                # 1.5.6 B: the stderr line (line-buffered either way, written after 'started') says the child has
+                # printed 'started' — then the log shows whether that line went out. It was a 3 s window for the
+                # supervisor and the child to start, and a 10 s child that could end (and flush) before it was read.
+                seen = []
+
+                def stderr_line_out():
                     try:
                         with open(log) as f:
-                            seen = f.read()
+                            seen[:] = [f.read()]
                     except FileNotFoundError:            # the supervisor has not opened it yet
-                        seen = ""
-                    if "started" in seen:
-                        break
-                    time.sleep(0.05)
+                        return False
+                    return "to stderr" in seen[0]
+                wait_for(stderr_line_out)
                 with open(go, "w"):
                     pass
-                for _ in range(200):
-                    if os.path.exists(rc):
-                        break
-                    time.sleep(0.05)
-                self.assertEqual("started" in seen, buffered, seen)
+                wait_for(lambda: os.path.exists(rc))
+                self.assertEqual("started" in seen[0], buffered, seen[0])
                 with open(log) as f:
                     self.assertIn("started", f.read())
 

@@ -1,7 +1,7 @@
 {
   "schema": "gld-feed",
   "version": 1,
-  "minor": 3,
+  "minor": 4,
   "kind": "snapshot",
   "generated_at": "2026-12-08T00:00:00Z",
   "engine": {
@@ -91,7 +91,8 @@
           "share_max": 2,
           "security_open": 0,
           "deps_issue": 140
-        }
+        },
+        "aftercare": null
       }
     ],
     "engine": {

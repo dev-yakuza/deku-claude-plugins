@@ -18,9 +18,13 @@ Usage (standard library only; `python3 -I`; run it from the development tree —
   sbx.py list                                   the scenarios and their steps
   sbx.py check [FILE …]                         scenario files well formed (default: every shipped one)
   sbx.py run [NAME …] [--scenario FILE …] [--src PLUGIN_DIR] [--work DIR] [--claude BIN] [--model M]
-             [--timeout S] [--allow-dirty] [--keep] [--dry-run] [--json]
+             [--timeout S] [--max-budget-usd USD] [--from-tag TAG] [--allow-dirty] [--keep] [--dry-run] [--json]
       runs the named scenarios (default: all shipped ones). --dry-run: makes the repositories and the builds and
       prints each claude command without running any. A real run calls `claude -p` (paid) — never from a test.
+      1.5.6: --from-tag TAG — the `base` build is the release a public tag holds (`guild-plugin--v1.5.5`: its
+      plugins/guild-plugin, read with `git archive`, version X.Y.Z) and `bumped` is this tree's release build: init
+      with the last release, update to the new one — the path a user takes. --max-budget-usd USD — each claude call's
+      spend cap (`claude --max-budget-usd`); a step stopped by it is INCONCLUSIVE.
 Verdict: PASS (every invariant held) · FAIL (an invariant broke) · INCONCLUSIVE (claude could not be run or
 observed: not found, no system/init, timeout, a usage-limit / login error). Exit: 0 PASS · 1 FAIL · 2 usage /
 refused · 3 INCONCLUSIVE. Records: <work>/<scenario>/<step>/{argv.json,stream.jsonl,stderr.txt,verdict.json,
@@ -54,6 +58,7 @@ for _p in (HERE, ENGINE, PROMOTE_DIR):
 import human                                      # noqa: E402  (tools/sbx/human.py — the stand-in human)
 import promote                                    # noqa: E402  (tools/promote/promote.py)
 from gxengine import streamjson                   # noqa: E402
+from gxengine.session import BUDGET_SUBTYPES, BUDGET_TERMINAL_REASONS as BUDGET_REASONS   # noqa: E402  (1.5.6 E19)
 
 SCHEMA = "gld-sbx-scenario/1"
 REPORT_SCHEMA = "gld-sbx-report/1"
@@ -62,7 +67,7 @@ BUILDS = ("base", "bumped")
 SETTINGS_TEMPLATE = "skills/gld/templates/settings.json.tmpl"
 # the runner sets these itself; a scenario may not
 OWN_FLAGS = ("-p", "--print", "--plugin-dir", "--output-format", "--verbose", "--model",
-             "--permission-prompt-tool", "--mcp-config", "--strict-mcp-config")
+             "--permission-prompt-tool", "--mcp-config", "--strict-mcp-config", "--max-budget-usd")
 # a result error that says the account, not the plugin, stopped the run
 LIMIT_RE = re.compile(r"rate.?limit|usage limit|limit reached|credit balance|overloaded|authenticat|log ?in|"
                       r"api key|quota", re.I)
@@ -293,10 +298,61 @@ def _bumped_version(dev_version):
     return f"{x}.{y}.{z + 1}-dev.1"
 
 
-def make_builds(src, work, allow_dirty=False):
+TAG_PLUGIN = "plugins/" + promote.PLUGIN
+"""Where a public release tag keeps the plugin (the public repository's layout, fetched into the development one)."""
+
+
+def _version_key(v):
+    return tuple(int(x) for x in re.match(promote.STABLE_RULE, v).groups())
+
+
+def tag_build(src, tag, out):
+    """1.5.6 E19: {dir, version, tag, commit} — the release `tag` (a public release tag in `src`'s repository, e.g.
+    guild-plugin--v1.5.5) written to out/guild-plugin with `git archive` (the repository only read). Refused: no git
+    repository, no such tag, no plugin at TAG_PLUGIN there, a version that is no release (X.Y.Z)."""
+    import io
+    import tarfile
+    top = promote._git_top(src)
+    if not top:
+        raise Refused(f"--from-tag: {src} is not in a git repository")
+    p = subprocess.run(["git", "-C", top, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
+                       capture_output=True, text=True)
+    if p.returncode != 0 or not p.stdout.strip():
+        raise Refused(f"--from-tag: no tag {tag!r} in {top} (`git fetch --tags` from the public repository)")
+    commit = p.stdout.strip()
+    a = subprocess.run(["git", "-C", top, "archive", "--format=tar", commit, TAG_PLUGIN], capture_output=True)
+    if a.returncode != 0:
+        raise Refused(f"--from-tag: {tag} has no {TAG_PLUGIN}: {a.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    tmp = os.path.join(out, "tag-src")
+    if os.path.lexists(tmp):
+        shutil.rmtree(tmp)
+    with tarfile.open(fileobj=io.BytesIO(a.stdout)) as t:
+        t.extractall(tmp, filter="data")
+    dst = os.path.join(out, promote.PLUGIN)
+    if os.path.lexists(dst):
+        shutil.rmtree(dst)
+    os.replace(os.path.join(tmp, TAG_PLUGIN), dst)
+    shutil.rmtree(tmp)
+    version = promote.plugin_json(dst).get("version")
+    if not re.match(promote.STABLE_RULE, str(version or "")):
+        raise Refused(f"--from-tag: {tag}'s plugin version {version!r} is no release (X.Y.Z)")
+    return {"dir": dst, "version": version, "tag": tag, "commit": commit}
+
+
+def make_builds(src, work, allow_dirty=False, from_tag=None):
     """{"base": {dir, version}, "bumped": {dir, version}} — two release builds of `src`; bumped is the same files
-    with the version one patch higher (the next release, as `/gld update` sees it)."""
+    with the version one patch higher (the next release, as `/gld update` sees it). 1.5.6 E19 `from_tag`: base is
+    that public release (tag_build) and bumped this tree's release build — refused unless the tree's release is
+    newer."""
     src = os.path.realpath(src)
+    if from_tag:
+        base = tag_build(src, from_tag, os.path.join(work, "builds", "base"))
+        bumped_dir, rep = promote.build(src, os.path.join(work, "builds", "bumped"), replace=True,
+                                        allow_dirty=allow_dirty)
+        if _version_key(rep["to"]["version"]) <= _version_key(base["version"]):
+            raise Refused(f"--from-tag {from_tag}: this tree's release {rep['to']['version']} is not newer than "
+                          f"{base['version']} — nothing to update to")
+        return {"base": base, "bumped": {"dir": bumped_dir, "version": rep["to"]["version"]}, "from": rep["from"]}
     base_dir, rep = promote.build(src, os.path.join(work, "builds", "base"), replace=True, allow_dirty=allow_dirty)
     copy = os.path.join(work, "builds", "bumped-src")
     for rel in promote.tree_files(src):
@@ -492,12 +548,15 @@ def human_config(out_dir, repo, build_dir):
     return path
 
 
-def claude_argv(claude, prompt, build_dir, args, model=None, human_mcp=None):
+def claude_argv(claude, prompt, build_dir, args, model=None, human_mcp=None, max_budget_usd=None):
     """The claude command of a step. With `human_mcp` (human_config): its permission prompts go to the stand-in
-    human — the only MCP server of the run (--strict-mcp-config: no user or account server either)."""
+    human — the only MCP server of the run (--strict-mcp-config: no user or account server either). 1.5.6 E19:
+    `max_budget_usd` — the call's spend cap (`--max-budget-usd`)."""
     argv = [claude, "-p", prompt, "--plugin-dir", build_dir, "--output-format", "stream-json", "--verbose", *args]
     if human_mcp:
         argv += ["--mcp-config", human_mcp, "--strict-mcp-config", "--permission-prompt-tool", human.PROMPT_TOOL]
+    if max_budget_usd is not None:
+        argv += ["--max-budget-usd", f"{max_budget_usd:g}"]
     return argv + (["--model", model] if model else [])
 
 
@@ -546,6 +605,9 @@ def judge_claude_step(events, info, invariants, out_dir):
         return INCONCLUSIVE, (f"claude did not start a session (no system/init; exit {info.get('exit_code')}; "
                               f"stderr: {_tail(os.path.join(out_dir, 'stderr.txt'), 200) or '-'})")
     r = streamjson.result_event(events)
+    if r is not None and (r.get("subtype") in BUDGET_SUBTYPES or r.get("terminal_reason") in BUDGET_REASONS):
+        return INCONCLUSIVE, (f"the step reached its --max-budget-usd cap (${r.get('total_cost_usd')}) — not "
+                              "observed to its end")                               # 1.5.6 E19
     if r is not None and r.get("is_error") is True and LIMIT_RE.search(str(r.get("result") or "")):
         return INCONCLUSIVE, f"the account stopped the run: {str(r.get('result'))[:200]}"
     broken = [i for i in invariants if not i["ok"]]
@@ -555,7 +617,7 @@ def judge_claude_step(events, info, invariants, out_dir):
 
 
 def run_scenario(scn, builds, work, claude="claude", model=None, timeout=None, dry_run=False, keep=False,
-                 base_env=None):
+                 base_env=None, max_budget_usd=None):
     """Runs one scenario. → its report entry {name, verdict, reason, steps:[…], cost_usd, dir}."""
     sdir = os.path.join(work, scn["name"])
     if os.path.lexists(sdir):
@@ -592,7 +654,7 @@ def run_scenario(scn, builds, work, claude="claude", model=None, timeout=None, d
         else:
             build = builds[step["build"]]
             argv = claude_argv(claude, "\n".join(step["prompt"]), build["dir"], cl.get("args", []), model,
-                               human_config(out_dir, repo, build["dir"]))
+                               human_config(out_dir, repo, build["dir"]), max_budget_usd)
             _write_json(os.path.join(out_dir, "argv.json"), {"argv": argv, "cwd": repo, "timeout_s": limit})
             if dry_run:
                 st.update(verdict=DRY_RUN, reason="not run", argv=argv)
@@ -639,8 +701,10 @@ def overall(entries):
 
 
 def run(names=(), scenario_paths=(), src=PLUGIN_ROOT, work=None, claude="claude", model=None, timeout=None,
-        allow_dirty=False, keep=False, dry_run=False, base_env=None):
+        allow_dirty=False, keep=False, dry_run=False, base_env=None, from_tag=None, max_budget_usd=None):
     """The report of a run (also written to <work>/report.json)."""
+    if max_budget_usd is not None and not max_budget_usd > 0:
+        raise Refused("--max-budget-usd must be more than 0")
     paths = list(scenario_paths)
     shipped = {os.path.splitext(os.path.basename(p))[0]: p for p in scenario_files()}
     for n in names:
@@ -656,10 +720,12 @@ def run(names=(), scenario_paths=(), src=PLUGIN_ROOT, work=None, claude="claude"
     os.makedirs(work, exist_ok=True)
     if promote._git_top(work):
         raise Refused(f"{work} is inside a git checkout — the sandbox needs a folder of its own")
-    builds = make_builds(src, work, allow_dirty)
-    entries = [run_scenario(s, builds, work, claude, model, timeout, dry_run, keep, base_env) for s in scns]
+    builds = make_builds(src, work, allow_dirty, from_tag)
+    entries = [run_scenario(s, builds, work, claude, model, timeout, dry_run, keep, base_env, max_budget_usd)
+               for s in scns]
     report = {"schema": REPORT_SCHEMA, "verdict": overall(entries), "work": work,
               "builds": {k: builds[k] for k in BUILDS}, "from": builds["from"],
+              "max_budget_usd": max_budget_usd,
               "cost_usd": round(sum(e["cost_usd"] for e in entries), 4), "scenarios": entries}
     _write_json(os.path.join(work, "report.json"), report)
     return report
@@ -671,8 +737,10 @@ EXIT = {PASS: 0, FAIL: 1, INCONCLUSIVE: 3, DRY_RUN: 0}
 
 
 def _print_report(rep):
-    print(f"sbx: {rep['builds']['base']['version']} → {rep['builds']['bumped']['version']} "
-          f"(from {rep['from']['version']}), work {rep['work']}")
+    tag = rep["builds"]["base"].get("tag")
+    print(f"sbx: {rep['builds']['base']['version']}" + (f" ({tag})" if tag else "")
+          + f" → {rep['builds']['bumped']['version']} (from {rep['from']['version']}), work {rep['work']}"
+          + (f", each claude call ≤ ${rep['max_budget_usd']:g}" if rep.get("max_budget_usd") else ""))
     for e in rep["scenarios"]:
         print(f"{e['verdict']:<12} {e['name']}  ${e['cost_usd']}")
         for s in e["steps"]:
@@ -704,6 +772,9 @@ def main(argv=None):
     r.add_argument("--claude", default="claude")
     r.add_argument("--model")
     r.add_argument("--timeout", type=int)
+    r.add_argument("--max-budget-usd", type=float, help="1.5.6: each claude call's spend cap (claude --max-budget-usd)")
+    r.add_argument("--from-tag", metavar="TAG", help="1.5.6: init with the release a public tag holds "
+                                                     "(guild-plugin--vX.Y.Z), update to this tree's release")
     r.add_argument("--allow-dirty", action="store_true")
     r.add_argument("--keep", action="store_true")
     r.add_argument("--dry-run", action="store_true")
@@ -733,7 +804,8 @@ def main(argv=None):
                 bad += len(probs)
             print(f"check: {len(files)} scenario(s), {bad} problem(s)")
             return 1 if bad else 0
-        rep = run(a.names, a.scenario, a.src, a.work, a.claude, a.model, a.timeout, a.allow_dirty, a.keep, a.dry_run)
+        rep = run(a.names, a.scenario, a.src, a.work, a.claude, a.model, a.timeout, a.allow_dirty, a.keep, a.dry_run,
+                  from_tag=a.from_tag, max_budget_usd=a.max_budget_usd)
         if a.json:
             print(json.dumps(rep, ensure_ascii=False))
         else:

@@ -14,6 +14,9 @@ import unittest
 from gxengine import driver, store
 from tests import z_world as Z
 from tests.test_e2e_stage3 import START, Base, steps_of
+from tests.helpers import heavyjob
+
+setUpModule, tearDownModule = heavyjob.module_lock(__name__)   # 1.5.6 G1 N6: a heavy job of the machine
 
 
 class DisclosureCheckOn(Base):

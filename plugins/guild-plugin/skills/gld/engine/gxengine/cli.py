@@ -183,7 +183,7 @@ Readiness R1 (design/guild/24-redesign/readiness/incidents.md; any stage — the
                                                           1.3.0 V10: fix the set (cases, snapshots, hidden blobs and
                                                           commands, the deviation / scoring data) by sha256 — score and
                                                           compare then judge nothing when it differs (평가 바뀜)
-    engine.py evalset compare CONTROL VARIANT [--cases DIR] [--md OUT] [--json OUT]
+    engine.py evalset compare CONTROL VARIANT [--cases DIR] [--exclude RUN:CASE[:N]]... [--md OUT] [--json OUT]
                                                           1.3.0 V8: a variant run against a control run — adopt /
                                                           adopt-cost / discard / inconclusive by the set's noise;
                                                           1.5.0: an arm of runs `A-r1,A-r2`, the 적합·결말 table

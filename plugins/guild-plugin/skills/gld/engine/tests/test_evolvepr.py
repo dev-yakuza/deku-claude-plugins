@@ -753,6 +753,76 @@ class Override(Base):
         self.assertIn("contracts-off", out)
 
 
+class FactApplies(Base):
+    """1.5.6 E16 (v141-know §7): a proposal that adds a ⑥ facts section is checked for its Applies line
+    (`fact-applies`) by apply / commit / pr on the run's base, as check-proposal --repo-dir checks it — before, the
+    base was read only for an override / method proposal, so these three never saw the switch."""
+
+    FACT = ".claude/guild/knowledge/facts/db.md"
+    GOOD = ("\n## generated schema before DB tests\n- **Fact**: `lib/db/schema.g.dart` is generated.\n"
+            "- **Applies**: before running the DB tests — command `flutter test test/db` · error `no such table`\n"
+            "- **Provenance**: evolve #3 (2026-12-09)\n")
+
+    def setUp(self):
+        super().setUp()
+        self.repo.write(self.FACT, "# Facts: db\n\n## theme tokens\n- **Fact**: a\n")
+        self.switch(True)
+
+    folder = Override.folder
+
+    def switch(self, on):
+        cfg = json.loads(BASE_FILES[CONFIG])
+        cfg["features"] = {"knowledge": True, "knowledge-triggers": on}
+        self.repo.write(CONFIG, json.dumps(cfg, indent=1) + "\n")
+        self.repo.commit(f"triggers {on}")
+        self.repo.push("main")
+
+    def fact(self, section):
+        return {"id": "fact-db", "kind": "prose", "summary": "⑥ DB 사실", "evidence": ["gt:aaa"],
+                "targets": [{"at": self.FACT + ":1"}],
+                "why_not_checkable": {"lint": "코드 모양이 아님", "test": "환경의 사실", "run-step": "변경의 성질이 아님"},
+                "edits": [{"path": self.FACT, "action": "edit", "append": section}]}
+
+    def test_a_section_without_its_applies_line_is_refused_on_the_base(self):
+        bare = self.GOOD.replace("- **Applies**: before running the DB tests — command `flutter test test/db` · "
+                                 "error `no such table`\n", "")
+        self.folder([self.fact(bare)])
+        self.worktree()
+        rc, out = self.cli("apply", "--repo", REPO, "--run", str(N))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("fact-applies", out)
+        props, rows = evolvepr.load_proposals(self.home, REPO, N, evolvepr.load_meta(self.home, REPO, N))
+        self.assertEqual([c for c, _ in rows[0]["problems"]], ["fact-applies"])
+        self.assertEqual(evolvepr.load_proposals(self.home, REPO, N)[1][0]["problems"], [],
+                         "without the run (no meta) nothing is read — as check-proposal without --repo-dir")
+
+    def test_a_good_section_goes_through_apply_commit_and_pr(self):
+        self.folder([self.fact(self.GOOD)])
+        wt = self.worktree()
+        rc, out = self.cli("apply", "--repo", REPO, "--run", str(N))
+        self.assertEqual(rc, 0, out)
+        self.apply(wt, prose=False, test=False)
+        res = evolvepr.commit(REPO, N, self.home, self.env)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["applied"], ["fact-db"])
+        pr = evolvepr.open_pr(REPO, N, self.home, self.env, dry_run=True)
+        self.assertTrue(pr["ok"], pr)
+
+    def test_the_switch_off_at_the_base_checks_nothing(self):
+        self.switch(False)
+        self.folder([self.fact("\n## a fact\n- **Fact**: x\n")])
+        self.worktree()
+        rc, out = self.cli("apply", "--repo", REPO, "--run", str(N))
+        self.assertEqual(rc, 0, out)
+
+    def test_reads_base(self):
+        self.assertTrue(evolvepr._reads_base(self.fact(self.GOOD)))
+        self.assertTrue(evolvepr._reads_base({"id": "o", "kind": "override"}))
+        self.assertFalse(evolvepr._reads_base(PROSE))
+        gone = dict(self.fact(""), edits=[{"path": self.FACT, "action": "delete"}])
+        self.assertFalse(evolvepr._reads_base(gone), "a deleted facts file adds no section")
+
+
 class Method(Override):
     """1.4.0 merge 2 H1-10: a `method` proposal — its one override entry is applied, committed and shown as an
     `override`'s (the 「계약서 덮어쓰기」 table, the tally's 방법론 덮어쓰기); a p1-unsupported one writes nothing."""

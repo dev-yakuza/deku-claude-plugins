@@ -65,6 +65,7 @@ itself stays in the same srt boundary as every other.
 """
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -76,10 +77,11 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
 
-from . import browserbox, codes, contracts, defaults, fsafe, gitops, globs, render, repoconfig
+from . import browserbox, canary, codes, contracts, defaults, fsafe, gitops, globs, render, repoconfig
 from . import procedure as procedure_mod
 from .policy import allowance
 from .policy import paths as policypaths
@@ -135,6 +137,14 @@ class TreeError(RunnerError):
     the I8 base run: a RunnerError like any other)."""
 
 
+class HeavyBusy(RunnerError):
+    """1.5.6 L2 A4: HeavyQueue.hold(wait_s) — another holder kept the lock longer than the wait (§3.2 lock-wait)."""
+
+
+HEAVY_POLL_S = 1.0
+"""HeavyQueue.hold(wait_s): seconds between two tries of a lock another holder has."""
+
+
 class HeavyQueue:
     """The machine-wide queue of repository commands (H22): `path` = the flock file (paths.heavy_run_lock,
     directly in the engine home), `waited` = the seconds every command of this queue object waited so far.
@@ -153,9 +163,10 @@ class HeavyQueue:
         return value if value is None or isinstance(value, cls) else cls(value)
 
     @contextlib.contextmanager
-    def hold(self):
+    def hold(self, wait_s=None):
         """Wait for the lock (no limit: each holder's command has one), hold it, release it. A lock file that
-        cannot be opened or locked → RunnerError (the command is not run)."""
+        cannot be opened or locked → RunnerError (the command is not run). 1.5.6 L2 A4 `wait_s`: wait that many
+        seconds at most (polled every HEAVY_POLL_S) → HeavyBusy when another holder keeps it longer."""
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
         except OSError as e:
@@ -165,7 +176,18 @@ class HeavyQueue:
                 raise RunnerError(f"heavy-run lock {self.path} is not a regular file")
             start = time.monotonic()
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                if wait_s is None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                else:
+                    while True:
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() - start >= wait_s:
+                                raise HeavyBusy(f"heavy-run lock {self.path} held by another run for more than "
+                                                f"{wait_s:g}s") from None
+                            time.sleep(min(HEAVY_POLL_S, max(0.0, wait_s - (time.monotonic() - start))) or 0.01)
             except OSError as e:
                 raise RunnerError(f"heavy-run lock {self.path} could not be taken: {e}") from e
             finally:
@@ -351,6 +373,14 @@ OUTPUT_FILE_PREFIX = ".gld-run-output-"
 
 OUTPUT_REDIRECT_FAILED_RC = 125
 """The `-c` string's exit code when its shell could not open the output file (the command never ran)."""
+
+SRT_NOT_STARTED = canary.SRT_NOT_STARTED
+"""1.5.6 B: srt's own line when it ended before it started the command (canary.SRT_NOT_STARTED: srt 0.0.83's `which`
+of its shell under a 1 s limit, a failed spawn). The engine read that exit 1 as the command's: a red setup, a repro-red
+`red`, a fix's `repro-not-green` (measured: 12 test processes at once, 3–4 of 12 failed so)."""
+
+SRT_START_TRIES = canary.SRT_START_TRIES
+SRT_START_RETRY_S = canary.SRT_START_RETRY_S
 
 
 def _open_output_file(run_tmp, home):
@@ -600,6 +630,7 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
     `browser` (1.4.2, browser_for) = the Playwright version of a Chromium the engine starts for this run, inside the lock
     and outside `timeout_s`, and ends with it (_browser); the command's boundary is the same, its environment gets
     render.BROWSER_WS_ENV. None (every other command) = no browser.
+    1.5.6 B: srt that ends before it starts the command is started again (_spawn_srt), never read as the command's exit.
     """
     if not isinstance(inp, render.RenderInput) or inp.kind != "run":
         raise RunnerError("run_named needs a run RenderInput")
@@ -644,7 +675,7 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
                   else _browser(browser, inp, attempt_dir, base_env, env["PATH"], srt_bin, label)) as served:
                 if served is not None:
                     env = dict(env, **{render.BROWSER_WS_ENV: served.endpoint})
-                rc, timed_out, secs = _spawn_group(argv, cwd, env, timeout_s, log_path, records, output_fd=out_fd)
+                rc, timed_out, secs = _spawn_srt(argv, cwd, env, timeout_s, log_path, records, out_fd)
                 if served is not None and served.lost():
                     _append_log(log_path, records, f"\n[gld engine] {BROWSER_LOST}\n")
         finally:
@@ -655,6 +686,56 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
                 shutil.rmtree(srt_tmp, ignore_errors=True)
             drop_tmp_repositories(inp.paths["run_tmp"], inp.paths["git_common_dir"])
     return RunResult(rc, timed_out, os.path.join(attempt_dir, log_name), round(secs, 3))
+
+
+def srt_not_started(rc, timed_out, log_path, output_fd):
+    """1.5.6 B: srt's own line (SRT_NOT_STARTED) when this run of srt ended before it started the command — exit 1, not
+    timed out, nothing in the command's output file and a log of that one line (srt's pipe: the command's output
+    goes to the file) — else None."""
+    if rc != 1 or timed_out or output_fd is None:
+        return None
+    try:
+        if os.fstat(output_fd).st_size:
+            return None
+        fd = os.open(log_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+        try:
+            text = os.read(fd, 4096).decode("utf-8", "replace").strip()
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    return text if SRT_NOT_STARTED.match(text) else None
+
+
+def _spawn_srt(argv, cwd, env, timeout_s, log_path, records, output_fd, sleep=None):
+    """_spawn_group for an srt run, started again (SRT_START_TRIES in all) when srt ended before it started the command
+    (srt_not_started): such a command never ran, so a second start changes nothing it did. The log of each such end is
+    kept beside the run's (`<log>.srt-not-started-<n>`), and the run's log says so. Still not started after the last
+    try → RunnerError (the run is an engine error a person resumes, never the command's exit 1)."""
+    sleep = time.sleep if sleep is None else sleep
+    ends = []
+    for n in range(1, SRT_START_TRIES + 1):
+        rc, timed_out, secs = _spawn_group(argv, cwd, env, timeout_s, log_path, records, output_fd=output_fd)
+        line = srt_not_started(rc, timed_out, log_path, output_fd)
+        if line is None:
+            if ends:
+                _append_log(log_path, records, f"\n[gld engine] srt ended before it started the command {len(ends)} "
+                                               f"time(s) ({ends[0]}) — started again; this log is the run that "
+                                               f"started it\n")
+            return rc, timed_out, secs
+        ends.append(line)
+        kept = f"{log_path}.srt-not-started-{n}"
+        try:
+            fsafe.check_parents(kept, root=records)
+            os.rename(log_path, kept)            # the next start opens a new log (O_EXCL)
+        except (OSError, fsafe.UnsafePath) as e:
+            raise RunnerError(f"srt ended before it started the command ({line}); its log could not be set "
+                              f"aside: {e}") from e
+        if n < SRT_START_TRIES:
+            sleep(SRT_START_RETRY_S * n)
+    raise RunnerError(f"srt ended before it started the command, {SRT_START_TRIES} times ({ends[-1]}) — a loaded "
+                      "machine (srt looks its shell up under a 1 s limit); the logs are beside "
+                      f"{os.path.basename(log_path)}")
 
 
 def run_plain(command, cwd, env, timeout_s, log_path, records_root):
@@ -1454,9 +1535,71 @@ def _same_file(src, dst, sst, dstat):
         os.close(fd)
 
 
-def _copy_file(src, dst, mode):
+_CLONE_NOOWNERCOPY = 0x0002
+_AT_FDCWD = -2                       # macOS <sys/fcntl.h>
+_CLONE_GIVE_UP = (errno.ENOTSUP, errno.EXDEV, errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL)
+"""fclonefileat errors that hold for every file of the copy (not APFS, another volume, no clone call): stop trying."""
+_fclone = None
+
+
+def _fclonefileat():
+    """libc fclonefileat (macOS 10.13+), or None (another system, or no such call)."""
+    global _fclone
+    if _fclone is None:
+        _fclone = False
+        if sys.platform == "darwin":
+            try:
+                import ctypes
+                fn = ctypes.CDLL(None, use_errno=True).fclonefileat
+                fn.argtypes, fn.restype = (ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32), ctypes.c_int
+                _fclone = fn
+            except (OSError, AttributeError, ImportError):
+                pass
+    return _fclone or None
+
+
+def _clone_file(fs, dst, mode, how):
+    """1.5.6 E2 (omc: a 4.1G SDK copy per repository): an APFS clone of the open source file `fs` at the new path `dst`
+    — the copy shares the source's blocks until one side writes (copy-on-write: a write to the role-writable copy never
+    reaches the source, unlike a hard link). The source is the descriptor opened with O_NOFOLLOW; `dst` is made new
+    (an existing entry, a link too, is EEXIST — as O_EXCL). The clone carries the source's flags, owner and setuid bits:
+    flags cleared, mode set as _copy_file does. → True when cloned; False = make a byte copy (`how["clone"]` False
+    after an error that holds for every file — not APFS, another volume)."""
+    fn = _fclonefileat() if how.get("clone", True) else None
+    if fn is None:
+        return False
+    if fn(fs, _AT_FDCWD, os.fsencode(dst), _CLONE_NOOWNERCOPY) != 0:
+        import ctypes
+        err = ctypes.get_errno()
+        if err == errno.EEXIST:
+            raise FileExistsError(err, os.strerror(err), dst)
+        if err in _CLONE_GIVE_UP:
+            how["clone"] = False
+        if os.path.lexists(dst):            # never left half-made: dst is a new name in the new private folder
+            os.unlink(dst)
+        return False
+    try:
+        st = os.lstat(dst)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "the clone is no regular file", dst)
+        if getattr(st, "st_flags", 0):                  # e.g. uchg: the copy must stay removable
+            os.lchflags(dst, 0)
+        os.chmod(dst, mode & 0o7777 & ~0o6000, follow_symlinks=False)     # never setuid/setgid
+    except OSError:
+        if os.path.lexists(dst):
+            os.unlink(dst)
+        return False                                    # the bytes, then
+    how["cloned"] = how.get("cloned", 0) + 1
+    return True
+
+
+def _copy_file(src, dst, mode, how=None):
+    """A new file `dst` with the content of `src` (neither followed when a link) and `mode` without setuid/setgid: an
+    APFS clone when it can be made (_clone_file, `how` = the state of one copy), else the bytes."""
     fs = os.open(src, _RD_FLAGS)
     try:
+        if how is not None and _clone_file(fs, dst, mode, how):
+            return
         fd = os.open(dst, _WR_FLAGS, 0o600)
         try:
             while True:
@@ -1502,10 +1645,12 @@ def _compare(src, dst, stats):
     stats["removed"] += len(have)
 
 
-def _build(src, dst, old):
+def _build(src, dst, old, how=None):
     """Fill the new empty real folder `dst` with a copy of the real folder `src` (see above). A regular file
     the previous copy `old` (a real folder, or None) holds with the same content and mode is hard-linked from
-    it (same file system: a sibling folder), anything else is copied; links are copied as links."""
+    it (same file system: a sibling folder), anything else is copied — an APFS clone where the file system makes one
+    (1.5.6 E2, _clone_file), else the bytes; links are copied as links. `how` = the clone state of this copy."""
+    how = {} if how is None else how
     for e in sorted(os.scandir(src), key=lambda x: x.name):
         s, d = e.path, os.path.join(dst, e.name)
         o = os.path.join(old, e.name) if old is not None else None
@@ -1518,7 +1663,7 @@ def _build(src, dst, old):
             os.symlink(os.readlink(s), d)
         elif stat.S_ISDIR(sst.st_mode):
             os.mkdir(d, 0o700)
-            _build(s, d, o if ost is not None and stat.S_ISDIR(ost.st_mode) else None)
+            _build(s, d, o if ost is not None and stat.S_ISDIR(ost.st_mode) else None, how)
             os.chmod(d, (sst.st_mode & 0o777) | 0o700)
         elif stat.S_ISREG(sst.st_mode):
             if ost is not None and stat.S_ISREG(ost.st_mode) and _same_file(s, o, sst, ost):
@@ -1527,7 +1672,7 @@ def _build(src, dst, old):
                     continue
                 except OSError:
                     pass
-            _copy_file(s, d, sst.st_mode)
+            _copy_file(s, d, sst.st_mode, how)
 
 
 def _remove_copy(path):
@@ -1604,8 +1749,9 @@ def sync_tree(source, cache, to, home_root, others_running=None):
     engine of this repository is alive) says none is; None = never asked, kept (the next sync asks again).
 
     `home_root` = the engine home (the destination path must not pass through a link from
-    there). Returns {"written", "same", "removed", "skipped"} (what the copy differed in) and, when copies were
-    set aside, "kept" / "cleared" (their counts). Raises RunnerError."""
+    there). Returns {"written", "same", "removed", "skipped"} (what the copy differed in), "cloned" (1.5.6 E2: the
+    files of a new copy made as APFS clones, when any) and, when copies were set aside, "kept" / "cleared" (their
+    counts). Raises RunnerError."""
     dst = os.path.join(cache, to)
     if not _under(os.path.normpath(dst), cache) or os.path.normpath(dst) == cache:
         raise RunnerError(f"sync destination {to!r} is not inside the Guild cache")
@@ -1622,8 +1768,11 @@ def sync_tree(source, cache, to, home_root, others_running=None):
         _compare(source, dst if real else None, stats)
         if not (real and stats["written"] == stats["removed"] == 0 and (st.st_mode & 0o777) == 0o755):
             os.mkdir(new, 0o700)
+            how = {}
             try:
-                _build(source, new, dst if real else None)
+                _build(source, new, dst if real else None, how)
+                if how.get("cloned"):
+                    stats["cloned"] = how["cloned"]
                 os.chmod(new, 0o755)
                 if real:
                     os.rename(dst, dst + SYNC_OLD + tag)

@@ -271,6 +271,16 @@ class Health(Base):
         self.assertIn("features.goal-proposals is off", str(e.exception))
         self.assertEqual(self.w.issues, {})
 
+    def test_the_table_has_its_stale_days(self):
+        t = EI.load_table()
+        self.assertEqual(t["stale_days"], 30)
+        del t["stale_days"]
+        path = os.path.join(self.tmp, "issues.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(t, f)
+        with self.assertRaises(EI.IssuesError):
+            EI.load_table(path)
+
     def test_a_health_row_names_a_switch_the_engine_knows(self):
         for row in (health_row(switch=None), health_row(switch="no-such-switch")):
             with self.subTest(row=row):
@@ -449,8 +459,11 @@ class Outcomes(Base):
         rep = json.loads(out.getvalue())
         self.assertEqual((rep["kind"], rep["made"], rep["open"]), ("evolve-outcomes", 1, 1))
         got = EI.outcomes(EI.read_ledger(self.home, REPO), "goal", EI.datetime.date(2027, 1, 1))
-        self.assertEqual(got["stale"], [n])
+        self.assertEqual((got["stale"], got["stale_days"]), ([n], EI.load_table()["stale_days"]))
         self.assertIn(f"30일+ 미응답: #{n}", EI.outcomes_text(dict(got, repo=REPO, row="goal", github=False)))
+        got = EI.outcomes(EI.read_ledger(self.home, REPO), "goal", EI.datetime.date(2027, 1, 1), stale_days=60)
+        self.assertEqual(got["stale"], [], "1.5.6 E14: the table's number, not a constant")
+        self.assertFalse(hasattr(EI, "STALE_DAYS"))
 
     def test_a_duplicate_close_counts_as_recently_closed(self):
         self.write_run([proposal(1)])

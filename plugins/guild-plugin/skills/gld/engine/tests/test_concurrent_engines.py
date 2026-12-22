@@ -155,9 +155,8 @@ class SprintAndHuman(TS.Case):
                 f.write("1")
 
         pid = fork(human)
-        for _ in range(200):
-            if os.path.exists(ready):
-                break
+        deadline = time.monotonic() + 120        # 1.5.6 B: a bound, not 4 s (the child takes the lock first)
+        while not os.path.exists(ready) and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsNotNone(lifecycle.lock_holder(pathsmod.EnginePaths(self.home, TS.REPO, 55)))
 

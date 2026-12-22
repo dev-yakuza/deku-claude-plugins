@@ -19,6 +19,13 @@ Usage (standard library only; `python3 -I`):
                                                       skip guard that names it) — so the release copy needs no
                                                       separate engine run
   promote.py next-dev [PLUGIN_DIR] [--marketplace FILE] [--minor|--patch|--n]   the development version after a release
+  promote.py ship --public CHECKOUT --out DIR [--src PLUGIN_DIR] [--branch main] [--source tag|relative] [--replace]
+                  [--green-dir DIR] [--json]
+      1.5.6 G1 N5: the whole release in one command, each step only after the one before passed — run_all's green
+      record of the source commit (GREEN_DIR), build --out DIR, compare, check-names, check-excluded and check-version
+      on the build, release into CHECKOUT, check-version on CHECKOUT's tree and marketplace. Nothing is pushed: the
+      push, the plugin update and the next development version are printed for a human. A step that fails stops it
+      (exit 1; after release: the commit and the tag stay local, with the two commands that undo them)
 Exit: 0 ok · 1 a check failed · 2 usage / refused.
 
 The public repository's CI (.github/workflows/guild-channel.yml, added at the first promotion) runs check-version,
@@ -327,6 +334,98 @@ def release(src, public, branch="main", source_mode="tag", allow_dirty=False):
 
 # --- check-version / check-names / next-dev ---------------------------------------------------------------------------
 
+# --- ship (1.5.6 G1 N5) ------------------------------------------------------------------------------------------------
+
+GREEN_DIR = "run-all"
+"""<engine home>/run-all/green-<commit>.json — tests/run_all.py's record of a whole green run of a clean plugin tree
+at that commit (the engine's paths.run_all_green; the same rule here, this tool is standard library only)."""
+
+
+def green_dir(environ=None):
+    env = os.environ if environ is None else environ
+    home = env.get("GLD_ENGINE_HOME") or os.path.join(os.path.expanduser("~"), ".gld")
+    return os.path.join(os.path.realpath(os.path.expanduser(home)), GREEN_DIR)
+
+
+def green_of(src, gdir):
+    """The green record of `src`'s commit → (record, None) or (None, why not)."""
+    rev, dirty = _source_rev(src)
+    if not rev:
+        return None, f"{src} is not in a git repository — ship releases a commit"
+    if dirty:
+        return None, f"{src} has uncommitted changes — ship releases a commit"
+    path = os.path.join(gdir, f"green-{rev}.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+    except FileNotFoundError:
+        return None, (f"no green run_all of {rev[:12]} ({path} missing) — run `bash tests/run_all.sh` on this commit "
+                      "(the whole suite, a clean tree) first")
+    except (OSError, ValueError) as e:
+        return None, f"the green record {path} cannot be read ({e})"
+    if not (isinstance(rec, dict) and rec.get("commit") == rev and rec.get("ok") is True and rec.get("full") is True
+            and rec.get("dirty") is False):
+        return None, f"the record {path} is no whole green run of a clean tree at {rev[:12]}"
+    return dict(rec, path=path), None
+
+
+def ship(src, public, out, branch="main", source_mode="tag", replace=False, gdir=None, say=print):
+    """build → compare → check-names → check-excluded → check-version (the build) → release → check-version (the public
+    tree), after run_all's green record of the source commit. → the report {ok, steps: [{step, ok, detail}], …}; the
+    first failed step ends it. Never pushes."""
+    src = os.path.realpath(src)
+    steps = []
+
+    def step(name, ok, detail=""):
+        steps.append({"step": name, "ok": bool(ok), "detail": detail})
+        say(f"  {'ok  ' if ok else 'FAIL'} {name}" + (f" — {detail}" if detail else ""))
+        return ok
+
+    def done(ok, **extra):
+        return dict({"ok": ok, "steps": steps}, **extra)
+
+    rec, why = green_of(src, gdir or green_dir())
+    if not step("run_all green", rec, why or f"{rec['tests']} tests, at {rec.get('at')} ({rec['path']})"):
+        return done(False)
+    try:
+        built, rep = build(src, out, replace=replace)
+    except Refused as e:
+        step("build", False, str(e))
+        return done(False)
+    step("build", True, f"{rep['to']['version']} from {rep['from']['version']}: {built} ({rep['files']} files)")
+    diffs = compare(built, src)
+    if not step("compare", not diffs, f"{len(diffs)} difference(s)" + (": " + diffs[0].splitlines()[0] if diffs else "")):
+        return done(False, built=built)
+    names = check_names(built)
+    if not step("check-names", not names, f"{len(names)} problem(s)" + (f": {names[0][0]}:{names[0][1]}" if names else "")):
+        return done(False, built=built)
+    excl = check_excluded(built)
+    if not step("check-excluded", not excl, f"{len(excl)} problem(s)" + (f": {excl[0][0]}:{excl[0][1]}" if excl else "")):
+        return done(False, built=built)
+    cv = check_version(built)
+    if not step("check-version (build)", not cv["problems"], f"{cv['kind']} {cv['version']}"
+                + (": " + cv["problems"][0] if cv["problems"] else "")):
+        return done(False, built=built)
+    try:
+        rel = release(src, public, branch, source_mode)
+    except Refused as e:
+        step("release", False, str(e))
+        return done(False, built=built)
+    step("release", True, f"commit {rel['commit'][:12]}, tag {rel['tag']} (local)")
+    pub = os.path.realpath(public)
+    cv = check_version(os.path.join(pub, PLUGIN_DIR), os.path.join(pub, MARKETPLACE))
+    undo = [f"git -C {pub} tag -d {rel['tag']}", f"git -C {pub} reset --hard HEAD~1"]
+    if not step("check-version (public)", not cv["problems"], f"{cv['kind']} {cv['version']}"
+                + (": " + cv["problems"][0] if cv["problems"] else "")):
+        return done(False, built=built, release=rel, undo=undo)
+    nxt = [rel["push"],
+           f"update the installed plugin from the marketplace (Claude Code: /plugin → marketplace update) — "
+           f"{PLUGIN} {rel['version']} at the tag {rel['tag']}",
+           f"python3 -I {os.path.join(src, 'tools', 'promote', 'promote.py')} next-dev {src}"
+           "   # then commit plugin.json + marketplace.json in the development repository"]
+    return done(True, built=built, release=rel, undo=undo, next=nxt)
+
+
 def check_version(root, marketplace=None):
     root = os.path.realpath(root)
     problems = []
@@ -523,6 +622,15 @@ def main(argv=None):
     g.add_argument("--minor", dest="step", action="store_const", const="minor")
     g.add_argument("--patch", dest="step", action="store_const", const="patch")
     g.add_argument("--n", dest="step", action="store_const", const="n")
+    s = sub.add_parser("ship")                                                  # 1.5.6 G1 N5
+    s.add_argument("--public", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--src", default=PLUGIN_ROOT)
+    s.add_argument("--branch", default="main")
+    s.add_argument("--source", choices=("tag", "relative"), default="tag")
+    s.add_argument("--replace", action="store_true")
+    s.add_argument("--green-dir", help="default: <GLD_ENGINE_HOME or ~/.gld>/run-all")
+    s.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "build":
@@ -568,6 +676,24 @@ def main(argv=None):
                       f"skipIf that names it — the release copy would fail here\n    {text}")
             print(f"check-excluded: {len(bad)} problem(s)")
             return 1 if bad else 0
+        if a.cmd == "ship":
+            rep = ship(a.src, a.public, a.out, a.branch, a.source, a.replace, a.green_dir,
+                       say=(lambda t: None) if a.json else print)
+            if a.json:
+                print(json.dumps(rep, ensure_ascii=False))
+                return 0 if rep["ok"] else 1
+            if rep["ok"]:
+                print(f"ship: {PLUGIN} {rep['release']['version']} released locally — nothing pushed. A human, after "
+                      "looking at the commit:")
+                for line in rep["next"]:
+                    print(f"  {line}")
+                return 0
+            print(f"ship: FAIL at {rep['steps'][-1]['step']} — nothing pushed")
+            if rep.get("release"):
+                print("  the release commit and tag are local only; to undo them:")
+                for line in rep["undo"]:
+                    print(f"  {line}")
+            return 1
         if a.cmd == "next-dev":
             mk = a.marketplace if a.marketplace is not None else _repo_marketplace(a.root)
             rep = next_dev(a.root, mk, a.step or "minor")

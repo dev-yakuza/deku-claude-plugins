@@ -52,7 +52,7 @@ class OutsideProject(unittest.TestCase):
         if project:
             env["CLAUDE_PROJECT_DIR"] = self.project.path
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-        return subprocess.run(["python3", "-I", GATE], input=payload, cwd=cwd or self.project.path, env=env,
+        return subprocess.run(["python3", "-I", "-B", GATE], input=payload, cwd=cwd or self.project.path, env=env,
                               capture_output=True, text=True, timeout=120)
 
     def git_calls(self):

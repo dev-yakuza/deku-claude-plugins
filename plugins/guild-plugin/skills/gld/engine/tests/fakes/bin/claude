@@ -27,7 +27,9 @@ Scenario (JSON, see tests/fixtures/claude/README.md):
    "truncate_after": null,        emit only the first N events
    "line_delay_s": 0, "hang_after": null, "hang_s": 0,   no output for hang_s after N lines
    "actions": [{"at": "start"|"before_result"|"end", "op": "write"|"append"|"delete"|
-                "mkdir"|"symlink"|"git", "path", "content", "target", "args"}],
+                "mkdir"|"symlink"|"git"|"pid", "path", "content", "target", "args"}],
+                                  ("pid": this process's pid into `path`, whole — a test that
+                                  kills the engine ends the orphaned session by it)
    "stderr": "", "exit_code": 0}
 Paths in actions are relative to the process cwd (the worktree) unless absolute.
 """
@@ -99,6 +101,10 @@ def _do(action):
         os.symlink(action["target"], path)
     elif op == "git":
         subprocess.run(["git", *action["args"]], check=True, stdout=subprocess.DEVNULL)
+    elif op == "pid":
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+        os.rename(path + ".tmp", path)
     else:
         raise SystemExit(f"fake claude: unknown action op {op!r}")
 

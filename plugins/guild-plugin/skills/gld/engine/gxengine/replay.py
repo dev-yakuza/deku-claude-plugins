@@ -95,7 +95,7 @@ import types
 from . import (acparse, canary, canaryrun, codequery, codes, comments as commentsmod, complexity as complexitymod,
                defaults, gitops, history,
                instructions,
-               leader as leadermod, overrides as overridesmod,
+               leader as leadermod, llmtasks, localllm, localprovider, overrides as overridesmod,
                paths as pathsmod, procedure as procmod, render, replay_variants, repoconfig, results, reviewreuse, roles,
                runner as runnermod, schema, session, streamjson)
 from .policy import disclosure, judgment
@@ -1208,6 +1208,14 @@ class Runner:
         if (not override) != (variant not in replay_variants.NEEDS_OVERRIDE):
             raise ReplayError(f"--override FILE goes with the variant {replay_variants.OVERRIDE} (and it needs one)")
         self.overrides = {None: read_override_file(override)} if isinstance(override, str) else dict(override or {})
+        self.local = None                                   # 1.5.6 L2 A4: llm.json `review` of provider:local
+        if replay_variants.is_local(variant):
+            rv, why = llmtasks.review_settings(self.engine_home, self.environ)
+            if rv is None:
+                raise ReplayError(f"{variant}: {why}")
+            if rv.get("num_ctx") is None:
+                raise ReplayError(f"{variant}: llm.json review.num_ctx unknown (engine.py llm setup --review)")
+            self.local = rv
 
     def say(self, text):
         if self.out is not None:
@@ -1248,6 +1256,62 @@ class Runner:
             "other_worktrees": others, "other_repo_roots": deny + [r for r in roots if r not in deny],
         }
 
+    def expected(self, item):
+        """The expected cost of one session for the cap: 0 on the local model (no money; `--max-budget-usd` is
+        still the record's), else the original's × COST_FACTOR (_expected)."""
+        return 0.0 if self.local is not None else _expected(item)
+
+    def local_input(self):
+        """1.5.6 L2 A4: render.RenderInput `local` of a provider:local session."""
+        r = self.local
+        return {"base_url": r["base_url"], "model": r["model"], "num_ctx": r["num_ctx"],
+                **({"model_digest": r["model_digest"]} if isinstance(r.get("model_digest"), str) else {})}
+
+    def local_fit(self, work, rb, in_dir, row):
+        """1.5.6 L2 A4 (§3.2 시작 전): None when a provider:local session starts — its step is one of llm.json
+        review.steps and its estimated input (in/ files + instruction + system prompt bytes, localprovider.estimate_tokens)
+        fits 0.6 × num_ctx — else the skip's code and why. The estimate goes into the row (`local_estimate`) either
+        way; the model of the session becomes review.model."""
+        r = self.local
+        if work.get("step") not in r["steps"]:
+            return f"{localprovider.CODE_STEP}: {work.get('step')} is not in llm.json review.steps"
+        size = len((work.get("instruction") or "").encode("utf-8")) + len((rb.system_prompt or "").encode("utf-8"))
+        for dirpath, _dirs, files in os.walk(in_dir):
+            for f in files:
+                try:
+                    size += os.lstat(os.path.join(dirpath, f)).st_size
+                except OSError:
+                    continue
+        est = localprovider.estimate_tokens(size)
+        limit = int(defaults.LOCAL_REVIEW_SIZE_RATIO * r["num_ctx"])
+        row["local_estimate"] = {"bytes": size, "tokens": est, "limit": limit, "num_ctx": r["num_ctx"]}
+        if not localprovider.size_eligible(est, r["num_ctx"]):
+            return f"{localprovider.CODE_SIZE}: about {est} tokens > {limit} ({defaults.LOCAL_REVIEW_SIZE_RATIO} × num_ctx)"
+        work.setdefault("session", {})["model"] = r["model"]
+        return None
+
+    def local_check(self, version):
+        """1.5.6 L2 A4: before a provider:local run — the server has review.model with the digest of its last smoke,
+        and that smoke passed with this CLI version (localprovider.smoke_stale) → the digest; ReplayError else."""
+        client = localllm.Client(self.local["base_url"], self.local["model"], environ=self.environ)
+        try:
+            digest = client.model_digest()
+        except localllm.LlmError as e:
+            raise ReplayError(f"{self.variant}: the local server: {e}") from None
+        why = localprovider.smoke_stale(self.local, version, digest)
+        if why is not None:
+            raise ReplayError(f"{self.variant}: {why} — run `engine.py llm setup --review` again")
+        return digest
+
+    def unload(self):
+        """1.5.6 L2 A4: unload review.model after a session (keep_alive 0) → None, or the failure's code (the run
+        goes on: the next session loads it again; the lock is still this run's)."""
+        try:
+            localllm.Client(self.local["base_url"], self.local["model"], environ=self.environ).unload()
+        except localllm.LlmError as e:
+            return e.code
+        return None
+
     def code_mode(self):
         """1.2.0 R4b: the variant's sessions render as the code-mode judge template (its own canary key)."""
         return self.variant == replay_variants.CODE_MODE
@@ -1270,7 +1334,7 @@ class Runner:
         try:
             for n, item in enumerate(items, 1):
                 rb = rebuild(item, _checkout_of(item, self.checkouts), environ=self.environ, records=self.records)
-                row = {"n": n, "id": item["id"], "expected_usd": _expected(item), **rb.to_json()}
+                row = {"n": n, "id": item["id"], "expected_usd": self.expected(item), **rb.to_json()}
                 if not rb.skip:
                     try:
                         got = self.prepare(n, item, os.path.join(tmp, str(n)))
@@ -1361,8 +1425,12 @@ class Runner:
         """Every item in order; → the run report (also run.json). `resume`: the existing run `run_id` — only the
         sessions not started yet run (`remaining`), the others keep their rows; the spend goes on from the run's.
         1.2.0 RR1: run.json is written at the start (every row pending) and before and after each session; the run
-        holds RUN_LOCK while it runs."""
+        holds RUN_LOCK while it runs. 1.5.6 L2 A4 provider:local: first the server's model and its smoke
+        (local_check), then the machine's heavy-run lock, held to the end of the run (waited for llm.json
+        review.lock_wait_s at most — no engine's run step, and no other local session, runs beside the model); run.json
+        `local` records the model, its digest and num_ctx."""
         lock = None
+        heavy = contextlib.ExitStack()
         try:
             if resume:
                 if os.path.isdir(self.run_dir):
@@ -1378,6 +1446,7 @@ class Runner:
                 # 1.2.0 DC3: the code-mode variant needs the code-mode judge's record — its own command (cm-v)
                 raise ReplayError(f"no passed {'code-mode ' if self.code_mode() else ''}judge canary for {key} — run "
                                   f"`{canaryrun.by_hand(self.code_mode())}` first")
+            local = self.local_start(version, heavy) if self.local is not None else None
             if report is None:
                 os.makedirs(os.path.join(self.run_dir, "sessions"))
                 lock = lock_run(self.run_dir, f"replay run {self.run_id}")
@@ -1388,7 +1457,8 @@ class Runner:
                                           else INSTRUCTION_RECORDED),
                           "created_at": _now(), "cli_version": version, "canary_key": key, "account": acct,
                           "records": self.records, "plugin_version": _plugin_version(self.plugin_root),
-                          "differences_always": [d for d, _ in DIFFERENCES], "sessions": []}
+                          "differences_always": [d for d, _ in DIFFERENCES], "sessions": [],
+                          **({"local": local} if local else {})}
                 rows = {n: {"n": n, "id": it["id"], "status": NOT_STARTED_PENDING} for n, it in todo}
             else:
                 rows = {r["n"]: r for r in report["sessions"]}
@@ -1396,7 +1466,8 @@ class Runner:
                 for k, v in (("cli_version", version), ("canary_key", key), ("account", acct)):
                     report.setdefault(k, v)                 # a rebuilt report: the first resume's
                 report.setdefault("resumes", []).append({"at": _now(), "cli_version": version, "canary_key": key,
-                                                         "account": acct, "sessions": [n for n, _ in todo]})
+                                                         "account": acct, "sessions": [n for n, _ in todo],
+                                                         **({"local": local} if local else {})})
                 for n, _ in todo:
                     _set_aside(os.path.join(self.run_dir, "sessions", str(n)))
             spent = float(report.get("spent_usd") or 0.0)
@@ -1418,8 +1489,27 @@ class Runner:
                 shutil.rmtree(self.tmp, ignore_errors=True)
             return report
         finally:
+            heavy.close()
             if lock is not None:
                 os.close(lock)
+
+    def local_start(self, version, stack):
+        """1.5.6 L2 A4: local_check, the heavy-run lock entered on `stack` (ReplayError lock-wait when another holder
+        keeps it past review.lock_wait_s), the CLI's config folder → run.json `local`."""
+        digest = self.local_check(version)
+        queue = runnermod.HeavyQueue(pathsmod.heavy_run_lock(self.engine_home))
+        try:
+            stack.enter_context(queue.hold(wait_s=self.local["lock_wait_s"]))
+        except runnermod.HeavyBusy as e:
+            raise ReplayError(f"{self.variant}: lock-wait: {e}") from None
+        except runnermod.RunnerError as e:
+            raise ReplayError(f"{self.variant}: {e}") from None
+        self.local_dir = localllm.ensure_config_dir(self.engine_home)
+        r = self.local
+        return {"model": r["model"], "model_digest": digest, "num_ctx": r["num_ctx"], "base_url": r["base_url"],
+                "steps": list(r["steps"]), "smoke_at": (r.get("smoke") or {}).get("at"),
+                "wall_clock_s": r["wall_clock_s"], "no_output_s": r["no_output_s"],
+                "lock_waited_s": round(queue.waited, 1), "heavy_lock": queue.path}
 
     def _sessions(self, todo, report, rows, version, acct):
         """The loop of `run` (the spend goes on in self._spent). run.json is written before each session (its row
@@ -1432,7 +1522,7 @@ class Runner:
                 rows[n] = {"n": n, "id": item["id"], "status": NOT_STARTED_QUOTA, "spent_before": round(spent, 6)}
                 self.say(f"[{n}] {item['id']}: {NOT_STARTED_QUOTA}")
                 continue
-            if capped or spent + _expected(item) > self.cap:
+            if capped or spent + self.expected(item) > self.cap:
                 capped = True
                 rows[n] = {"n": n, "id": item["id"], "status": NOT_STARTED_CAP, "spent_before": round(spent, 6)}
                 self.say(f"[{n}] {item['id']}: {NOT_STARTED_CAP} (spent {spent:.2f} of {self.cap:.2f})")
@@ -1556,6 +1646,10 @@ class Runner:
             return stop(f"skip: variant: {e}")
         if os.path.realpath(in_dir2) != os.path.realpath(in_dir):
             raise ReplayError(f"variant {self.variant}: in_dir may not move")
+        if self.local is not None:                                  # 1.5.6 L2 A4: §3.2 before the start
+            why = self.local_fit(work, rb, in_dir, row)
+            if why is not None:
+                return stop(f"skip: variant: {why}")
         if self.variant in replay_variants.REWRITTEN:               # 1.2.0 L9: written again from the changed brief
             try:
                 work["instruction"] = rebuilt_instruction(item, work, rb.instruction, in_dir, rb.config, checkout,
@@ -1609,8 +1703,8 @@ class Runner:
         replay_brief = {"source": item["dir"], "variant": self.variant, "instruction": work["instruction"],
                         "system_prompt_sha256": _sha256(rb.system_prompt), "result_schema_sha256": _sha256(rb.schema_text),
                         "session": {k: sess.get(k) for k in ("model", "effort", "tools", "max_budget_usd",
-                                                            "wall_clock_s", "no_output_s", "code_mode") if k in sess
-                                    or k != "code_mode"},
+                                                            "wall_clock_s", "no_output_s", "code_mode", "provider")
+                                    if k in sess or k not in ("code_mode", "provider")},
                         "budget": rb.budget, "budget_stage": rb.budget_stage, "budget_key": rb.budget_key}
         _write_json(os.path.join(sdir, "brief.json"), replay_brief)
         _write_text(os.path.join(sdir, "result-schema.json"), rb.schema_text)
@@ -1635,6 +1729,8 @@ class Runner:
             os.makedirs(os.path.join(wt, defaults.SPECS_DIR.replace("{issue}", str(item["issue"]))), exist_ok=True)
             paths = self._paths(item, wt, common, own, in_dir, run_tmp, checkout, state)
             paths["base_sha"] = brief.get("base_sha")
+            if self.local is not None:
+                paths["local_config_dir"] = self.local_dir
             outputs = list(brief.get("outputs") or []) + [o for o in brief.get("optional_outputs") or []
                                                           if o not in (brief.get("outputs") or [])]
             inp = render.RenderInput(
@@ -1644,8 +1740,12 @@ class Runner:
                 max_budget_usd=rb.budget, json_schema=rb.schema, instruction=work["instruction"],
                 system_prompt=rb.system_prompt, resume=None,
                 bash_timeout_ms=defaults.RUN_TIMEOUT_MIN * 60 * 1000,
-                **({"code_mode": True} if sess.get("code_mode") is True else {}))      # 1.2.0 R4b
+                **({"code_mode": True} if sess.get("code_mode") is True else {}),      # 1.2.0 R4b
+                **({"provider": localprovider.PROVIDER, "local": self.local_input()} if self.local is not None
+                   else {}))                                                            # 1.5.6 L2 A4
             limits = {k: sess.get(k) for k in ("wall_clock_s", "no_output_s") if sess.get(k) is not None}
+            if self.local is not None:                  # the local review's own limits (llm.json review)
+                limits = {k: self.local[k] for k in ("wall_clock_s", "no_output_s")}
             sres = session.run_session(inp, sdir, self.environ, claude_bin=self.claude_bin, limits=limits,
                                        version=version, budget_key=rb.budget_key, stage=rb.budget_stage)
             if sres.structured is not None:
@@ -1655,12 +1755,16 @@ class Runner:
             if om and sres.model and om != sres.model and self.variant == replay_variants.NONE:
                 rb.differences.append(f"model: recorded {om}, today {sres.model}")
             quota = quota_stop(sres)
+            code = (sres.local or {}).get("code")             # 1.5.6 L2 A4: context-overflow / runaway
             row.update({"status": STATUS_QUOTA if quota is not None else
-                        "done" if sres.structured is not None else f"no-result: {sres.end}", "quota_reset_at": quota,
+                        "done" if sres.structured is not None else f"no-result: {code or sres.end}",
+                        "quota_reset_at": quota,
                         "end": sres.end, "cost_usd": _num((sres.cost or {}).get("cost_usd")),
                         "num_turns": _num(ev.get("num_turns")), "model": sres.model, "duration_s": sres.duration_s,
                         "session_id": sres.session_id, "denials": len(sres.denials),
                         "outputs": _collect_outputs(wt, outputs, sdir), "writes": _writes(wt, self.environ)})
+            if sres.local is not None:
+                row["local"] = dict(sres.local)
             if self.variant in replay_variants.NEEDS_NOTES and sres.structured is not None:      # 1.2.0 R5
                 row["notes"] = worktree_notes(wt, sres.structured)
         except (render.RenderError, session.SessionError) as e:
@@ -1676,6 +1780,8 @@ class Runner:
                 row["cost_usd"] = _num((sres.cost or {}).get("cost_usd"))
         finally:
             row["worktree_removed"] = remove_worktree(checkout, wt, common, self.environ)
+            if self.local is not None:                  # 1.5.6 L2 A4: the model leaves the memory after each session
+                row["unload"] = self.unload() or "ok"
             row["differences"] = list(rb.differences)
             _write_json(os.path.join(sdir, "replay.json"), row)
         return row
@@ -2462,6 +2568,178 @@ def _with_checks(brief, checks):
     return dict(brief, checks=list(checks)) if isinstance(brief, dict) and isinstance(checks, list) else brief
 
 
+# --- 1.5.6 L2 A4: the local review seats (§4.3 채택 기준) — per seat and per context band ---------------------------
+
+BANDS = ((32768, "≤32k"), (65536, "≤64k"), (98304, "≤96k"))
+"""The context bands of a recorded judge session: the largest prompt one of its turns had (its stream.jsonl,
+localprovider.prompt_tokens_max) — what the local window would have had to hold."""
+BAND_OVER, BAND_UNKNOWN = ">96k", "unknown"
+SEAT_COMPLETION = 0.85          # §4.3 1: valid structured result, no overflow / timeout, of the sessions started
+SEAT_BLOCK_AGREE = 0.80         # §4.3 2: of Claude's blocks, blocked too (24/30)
+SEAT_WRONG_BLOCK = 0.15         # §4.3 3: of Claude's passes, blocked (≤ 6/40)
+SEAT_MEDIAN_MIN, SEAT_P90_MIN = 8, 15     # §4.3 4: minutes
+SEAT_FLIPS = 0.10               # §4.3 5: of the repeated sessions, a decision that differs between the runs
+SEAT_SKIP_CODES = {localprovider.CODE_SIZE: "size", localprovider.CODE_STEP: "step"}
+_TIMEOUT_ENDS = (codes.SessionEnd.WALL_CLOCK.value, codes.SessionEnd.NO_OUTPUT.value)
+
+
+def band_of(tokens):
+    if tokens is None:
+        return BAND_UNKNOWN
+    for top, name in BANDS:
+        if tokens <= top:
+            return name
+    return BAND_OVER
+
+
+def _source_prompt_max(src):
+    try:
+        return localprovider.prompt_tokens_max(streamjson.read_file(os.path.join(src, session.STREAM_FILE)))
+    except (OSError, TypeError):
+        return None
+
+
+def _side(decision):
+    """pass / block (block or blocked) / None (no decision the engine takes: an output-format ask-again, none)."""
+    if decision == codes.Verdict.PASS.value:
+        return "pass"
+    if decision in (codes.Verdict.BLOCK.value, codes.ResultStatus.BLOCKED.value):
+        return "block"
+    return None
+
+
+def _replayed_side(rj):
+    """The engine's effective decision of a replayed judge session that ended done, as pass / block / None."""
+    if str(rj.get("status") or "") != "done" or not isinstance(rj.get("result"), dict):
+        return None
+    return _side(effective(KIND_JUDGE, rj["result"], _with_checks(rj.get("source_brief"), rj.get("checks")),
+                           rj.get("source_facts")))
+
+
+def seat_row(src, rj):
+    """One judge session of a run for the seat table, or None (not counted: a usage limit, not started, running).
+    `orig`: the original's effective decision (recorded_effective, else effective on its result); `replay`: the
+    replayed one's (None unless done with a decision); `started` = a session ran (done / no-result); `completed` =
+    started with a decision and no stream code; `code` = why a started one did not complete (context-overflow,
+    runaway, wall-clock, no-output, invalid — a result the engine would ask again —, or the end); `skip` = size /
+    step / other for a session the variant did not start."""
+    status = str(rj.get("status") or "")
+    if _quota(rj) or status.startswith(RESUMABLE_PREFIX) or status in (STATUS_RUNNING, STATUS_INTERRUPTED):
+        return None
+    sf = rj.get("source_facts")
+    orig_res = rj.get("original_result")
+    if orig_res is None and isinstance(src, str):
+        orig_res = _read_json(os.path.join(src, "result.json"))
+    orig = recorded_effective(KIND_JUDGE, sf) or (effective(KIND_JUDGE, orig_res, rj.get("source_brief"), sf)
+                                                  if isinstance(orig_res, dict) else None)
+    tokens = _source_prompt_max(src) if isinstance(src, str) else None
+    loc = rj.get("local") if isinstance(rj.get("local"), dict) else {}
+    row = {"source": src, "step": rj.get("step"), "band": band_of(tokens), "prompt_tokens": tokens,
+           "orig": _side(orig), "replay": None, "started": False, "completed": False, "code": None, "skip": None,
+           "error": None, "minutes": None,
+           "estimate": (rj.get("local_estimate") or {}).get("tokens"),
+           "local_prompt_max": loc.get("prompt_tokens_max")}
+    if status.startswith("skip"):
+        row["skip"] = next((v for k, v in SEAT_SKIP_CODES.items() if k in status), "other")
+        return row
+    if not _ran(rj):
+        row["error"] = status[:200]
+        return row
+    row["started"] = True
+    d = _num(rj.get("duration_s"))
+    row["minutes"] = None if d is None else round(d / 60, 2)
+    row["replay"] = _replayed_side(rj)
+    if loc.get("code"):
+        row["code"] = loc["code"]
+    elif rj.get("end") in _TIMEOUT_ENDS:
+        row["code"] = rj["end"]
+    elif status == "done" and row["replay"] is None:
+        row["code"] = "invalid"
+    elif status != "done":
+        row["code"] = rj.get("end") or "no-result"
+    row["completed"] = row["code"] is None and row["replay"] is not None
+    return row
+
+
+def _p90(xs):
+    xs = sorted(x for x in xs if x is not None)
+    return xs[max(0, -(-9 * len(xs) // 10) - 1)] if xs else None
+
+
+def seat_aggregate(rows):
+    """The §4.3 numbers of some seat rows: started, completed [n, of started], codes {code: n}, block_agree / wrong_pass
+    [n, of the completed sessions Claude blocked], wrong_block [n, of the completed ones Claude passed], orig_block
+    [Claude's blocks that completed, that started], minutes median / p90 (started), skips {size, step, other},
+    errors (the replay's own: refused, error)."""
+    st = [r for r in rows if r["started"]]
+    done = [r for r in st if r["completed"]]
+    ob = [r for r in done if r["orig"] == "block"]
+    op = [r for r in done if r["orig"] == "pass"]
+    cs = {}
+    for r in st:
+        if r["code"]:
+            cs[r["code"]] = cs.get(r["code"], 0) + 1
+    sk = {"size": 0, "step": 0, "other": 0}
+    for r in rows:
+        if r["skip"]:
+            sk[r["skip"]] += 1
+    mins = [r["minutes"] for r in st]
+    return {"sessions": len(rows), "started": len(st), "completed": [len(done), len(st)], "codes": dict(sorted(cs.items())),
+            "overflow": cs.get(localprovider.CODE_OVERFLOW, 0),
+            "orig_block": [len(ob), sum(1 for r in st if r["orig"] == "block")],
+            "block_agree": [sum(1 for r in ob if r["replay"] == "block"), len(ob)],
+            "wrong_pass": [sum(1 for r in ob if r["replay"] == "pass"), len(ob)],
+            "wrong_block": [sum(1 for r in op if r["replay"] == "block"), len(op)],
+            "minutes_median": _median(mins), "minutes_p90": _p90(mins), "skips": sk,
+            "errors": sum(1 for r in rows if r["error"])}
+
+
+def seat_judge(a):
+    """§4.3 1–4 of one seat aggregate: True / False / None (nothing to judge)."""
+    c, ag, wb = _rate(*a["completed"]), _rate(*a["block_agree"]), _rate(*a["wrong_block"])
+    med, p90 = a["minutes_median"], a["minutes_p90"]
+    return {"completion": None if c is None else c >= SEAT_COMPLETION,
+            "block_agree": None if ag is None else ag >= SEAT_BLOCK_AGREE,
+            "wrong_block": None if wb is None else wb <= SEAT_WRONG_BLOCK,
+            "time": None if med is None else med <= SEAT_MEDIAN_MIN and p90 <= SEAT_P90_MIN}
+
+
+def _seat_groups(rows, key):
+    groups = {}
+    for r in rows:
+        groups.setdefault(key(r), []).append(r)
+    return {k: dict(seat_aggregate(v), judge=seat_judge(seat_aggregate(v))) for k, v in sorted(groups.items())}
+
+
+def seats(sessions):
+    """1.5.6 L2 A4: the seat table of a run's judge sessions vs their originals (None when it has none): all, by
+    step (seat), by context band, by step × band, and the rows."""
+    rows = [r for src, rj in sorted(sessions.items()) if rj.get("kind") == KIND_JUDGE
+            for r in [seat_row(src, rj)] if r is not None]
+    if not rows:
+        return None
+    a = seat_aggregate(rows)
+    return {"aggregate": dict(a, judge=seat_judge(a)), "by_step": _seat_groups(rows, lambda r: str(r["step"])),
+            "by_band": _seat_groups(rows, lambda r: r["band"]),
+            "by_step_band": _seat_groups(rows, lambda r: f"{r['step']} · {r['band']}"), "sessions": rows}
+
+
+def repeat_flips(runs):
+    """§4.3 5: [(run id, sessions)] of the same sample run again → the sessions every run completed with a decision,
+    those whose decision differs between the runs (`flipped`), and the pass (flipped / sessions ≤ SEAT_FLIPS)."""
+    sides = {}
+    for _rid, sessions in runs:
+        for src, rj in sessions.items():
+            if rj.get("kind") != KIND_JUDGE:
+                continue
+            r = seat_row(src, rj)
+            sides.setdefault(src, []).append(r["replay"] if r is not None and r["completed"] else None)
+    every = {src: v for src, v in sides.items() if len(v) == len(runs) and None not in v}
+    flipped = sorted(src for src, v in every.items() if len(set(v)) > 1)
+    return {"runs": [rid for rid, _ in runs], "sessions": len(every), "flipped": flipped,
+            "pass": None if not every else len(flipped) / len(every) <= SEAT_FLIPS}
+
+
 def _rows_vs_original(sessions):
     rows = []
     for src, rj in sorted(sessions.items()):
@@ -2495,22 +2773,48 @@ def _rows_between(base, other):
 BASIS_ORIGINAL, BASIS_CONTROL = "run-vs-original", "run-vs-control"
 
 
-def compare(run_dir, against=None):
+def compare(run_dir, against=None, repeats=(), withs=()):
     """§4.3 report: the run vs the originals; with `against` (the control run) also the control vs the originals,
     the run vs the control, and the pass column (verdict rate ≥ 95 % and ≥ the control's − one session). 1.2.0 RV1:
     a run of the rebuilt instruction (run.json `instruction`) is compared with a control of the rebuilt instruction
     only (ReplayError for a mix — it would measure the text changes since the records), and then the pass column
-    reads run-vs-control (`basis`): the original saw an older text, the control saw today's."""
+    reads run-vs-control (`basis`): the original saw an older text, the control saw today's. 1.5.6 L2 A4: `seats` —
+    the judge sessions vs their originals per seat and per context band (seats); `repeats`: other runs of the same
+    sample and variant — `repeat` counts the decisions that differ between them and this run (repeat_flips); `withs`:
+    runs of the same variant over other sessions of the sample (a pilot and the rest) — counted as one run (`with`)."""
     rep, sessions = _load_run(run_dir)
+    for wd in withs:
+        wrep, wsessions = _load_run(wd)
+        if wrep.get("variant") != rep.get("variant") or (wrep.get("instruction") or INSTRUCTION_RECORDED) != \
+                (rep.get("instruction") or INSTRUCTION_RECORDED):
+            raise ReplayError(f"--with {wd}: variant {wrep.get('variant')!r}, not {rep.get('variant')!r}")
+        both = sorted(set(wsessions) & set(sessions))
+        if both:
+            raise ReplayError(f"--with {wd}: the session {both[0]} is in both runs (--repeat compares runs of the same "
+                              "sessions)")
+        sessions.update(wsessions)
     inst = rep.get("instruction") or INSTRUCTION_RECORDED
     out = {"format": 1, "run": rep.get("run_id"), "variant": rep.get("variant"), "instruction": inst,
            "basis": BASIS_ORIGINAL, "groups": {}}
+    if withs:
+        out["with"] = [_read_json(os.path.join(w, "run.json")).get("run_id") for w in withs]
     rows = _rows_vs_original(sessions)
     out["groups"]["run-vs-original"] = {"aggregate": aggregate(rows), "by_kind": _by(rows, "kind"),
                                         "by_step": _by(rows, "step"), "sessions": rows}
     out["skipped"] = {src: rj.get("status") for src, rj in sorted(sessions.items()) if not _ran(rj) and not _quota(rj)}
     out["quota"] = {src: {"status": rj.get("status"), "reset_at": rj.get("quota_reset_at")}
                     for src, rj in sorted(sessions.items()) if _quota(rj)}
+    st = seats(sessions)                                     # 1.5.6 L2 A4
+    if st is not None:
+        out["seats"] = st
+    if repeats:
+        runs = [(rep.get("run_id"), sessions)]
+        for rd in repeats:
+            rrep, rsessions = _load_run(rd)
+            if rrep.get("variant") != rep.get("variant"):
+                raise ReplayError(f"--repeat {rd}: variant {rrep.get('variant')!r}, not {rep.get('variant')!r}")
+            runs.append((rrep.get("run_id"), rsessions))
+        out["repeat"] = repeat_flips(runs)
     notes = [rj["notes"] for rj in sessions.values() if isinstance(rj.get("notes"), dict)]   # 1.2.0 R5
     if notes:
         out["notes"] = {"sessions": len(notes), "given": sum(n.get("given") or 0 for n in notes),
@@ -2587,7 +2891,8 @@ def _yn(x):
 
 
 def compare_markdown(rep):
-    lines = [f"# R0 재생 비교 — {rep['run']} ({rep['variant']})", ""]
+    lines = [f"# R0 재생 비교 — {' + '.join([str(rep['run'])] + [str(w) for w in rep.get('with') or ()])} "
+             f"({rep['variant']})", ""]
     if rep.get("control"):
         lines += [f"대조군: {rep['control']}", ""]
     lines += ["판정 일치는 엔진의 실효 판정(results.review_rules — 필수 check fail 은 block)으로 센다. "
@@ -2628,6 +2933,8 @@ def compare_markdown(rep):
     for step, a in g["by_step"].items():
         lines.append(f"| {step} | {a['sessions']} | {_frac(a['same'])} | {_frac(a['ac'])} | {_frac(a['major'])} | "
                      f"{a['discoveries'][0]}/{a['discoveries'][1]} |")
+    if rep.get("seats"):
+        lines += seats_markdown(rep["seats"], rep.get("repeat"))
     lines += ["", "## 세션", "", "원본 결과에 없던 필드를 그 시절 값으로 채운 세션은 원본 칸에 `(채움: …)` 으로 적는다 "
               "(LATER_REQUIRED — 비교는 그 필드를 읽지 않는다).", "",
               "| 원본 | 실효 판정(기준 → 재생) | 일치 | raw(기준 → 재생) |", "|---|---|---|---|"]
@@ -2649,6 +2956,50 @@ def compare_markdown(rep):
                   for k, v in (rep.get("quota") or {}).items()]
         lines += [f"| {k} | 대조군 {rep['control']}: quota | — |" for k in rep.get("control_quota") or ()]
     return "\n".join(lines) + "\n"
+
+
+def _min(x):
+    return "—" if x is None else f"{x:g}"
+
+
+def _seat_line(name, a):
+    j = a["judge"]
+    other = sum(v for k, v in a["codes"].items() if k != localprovider.CODE_OVERFLOW)
+    sk = a["skips"]
+    return (f"| {name} | {a['sessions']} | {a['started']} | {_frac(a['completed'])} | {a['overflow']} | {other} | "
+            f"{a['orig_block'][0]}/{a['orig_block'][1]} | {_frac(a['block_agree'])} | {_frac(a['wrong_pass'])} | "
+            f"{_frac(a['wrong_block'])} | {_min(a['minutes_median'])} / {_min(a['minutes_p90'])} | "
+            f"{sk['size']}·{sk['step']}·{sk['other']} | {a['errors']} | "
+            f"{_yn(j['completion'])}·{_yn(j['block_agree'])}·{_yn(j['wrong_block'])}·{_yn(j['time'])} |")
+
+
+def seats_markdown(st, repeat=None):
+    """1.5.6 L2 A4: the seat table of compare_markdown."""
+    head = ["| 묶음 | 세션 | 시작 | 완주 | overflow | 그 밖 미완 | 원본 막음(완주/시작) | 같이 막음 | 잘못된 통과 | "
+            "잘못된 막음 | 분 중앙 / p90 | skip 크기·좌석·기타 | 오류 | 판정 완주·막음·잘못 막음·시간 |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["", "## 리뷰 좌석·문맥 구간 (judge, 원본 대비 — §4.3 1–5)", "",
+             f"완주 = 시작한 세션 중 엔진이 받는 판정(pass/block)이 있고 overflow·runaway·시간 초과가 없는 것 (기준 ≥ "
+             f"{SEAT_COMPLETION:.0%}). 같이 막음·잘못된 통과 = 원본(Claude)이 막고 완주한 세션 중 (같이 막음 기준 ≥ "
+             f"{SEAT_BLOCK_AGREE:.0%}), 잘못된 막음 = 원본이 통과시키고 완주한 세션 중 (≤ {SEAT_WRONG_BLOCK:.0%}). 시간 = "
+             f"중앙 ≤ {SEAT_MEDIAN_MIN}분 · p90 ≤ {SEAT_P90_MIN}분. 문맥 구간 = 원본 세션의 한 턴 최대 프롬프트 토큰"
+             "(원본 stream.jsonl). skip 크기 = 추정 입력이 0.6 × num_ctx 를 넘어 시작하지 않은 세션(ineligible-size). "
+             "놓친 막음이 기능 결함 종류인지는 아래 세션 표를 보고 조율자가 판정한다.", ""]
+    lines += head + [_seat_line("전체", st["aggregate"])]
+    for title, key in (("좌석(단계)별", "by_step"), ("문맥 구간별", "by_band"), ("좌석 × 구간", "by_step_band")):
+        lines += ["", f"### {title}", ""] + head + [_seat_line(k, a) for k, a in st[key].items()]
+    if repeat:
+        lines += ["", f"### 반복 (§4.3 5 — 판정 뒤집힘 ≤ {SEAT_FLIPS:.0%})", "",
+                  f"실행 {', '.join(str(r) for r in repeat['runs'])} 모두 완주한 세션 {repeat['sessions']} 중 뒤집힘 "
+                  f"{len(repeat['flipped'])} — {_yn(repeat['pass'])}"]
+        lines += [f"- {src}" for src in repeat["flipped"]]
+    lines += ["", "### 세션 (좌석 표)", "", "| 원본 | 단계 | 구간 (원본 토큰) | 추정 토큰 | 원본 → 재생 | 미완·skip | 분 |",
+              "|---|---|---|---|---|---|---|"]
+    for r in st["sessions"]:
+        why = r["code"] or (f"skip: {r['skip']}" if r["skip"] else "") or (f"오류: {r['error']}" if r["error"] else "") or "—"
+        lines.append(f"| {r['source']} | {r['step']} | {r['band']} ({_min(r['prompt_tokens'])}) | {_min(r['estimate'])} | "
+                     f"{r['orig'] or '—'} → {r['replay'] or '—'} | {why} | {_min(r['minutes'])} |")
+    return lines
 
 
 # --- plan output and the CLI ---------------------------------------------------------------------------------------
@@ -2735,7 +3086,8 @@ def run_cli(args, environ, out, plugin_root):
     """engine.py replay plan|run|compare → exit code (0 ok, 4 refused — cli maps ReplayError)."""
     records = _records_arg(args, environ)
     if args.action == "compare":
-        rep = compare(os.path.abspath(args.run), os.path.abspath(args.against) if args.against else None)
+        rep = compare(os.path.abspath(args.run), os.path.abspath(args.against) if args.against else None,
+                      [os.path.abspath(r) for r in args.repeat or ()], [os.path.abspath(r) for r in args.with_ or ()])
         md = compare_markdown(rep)
         if args.json:
             _write_out(args.json, json.dumps(rep, ensure_ascii=False, indent=1) + "\n", records)
@@ -2772,7 +3124,7 @@ def run_cli(args, environ, out, plugin_root):
                     override=per_repo("--override", args.override, sorted({it["repo"] for it in items}),   # M1-D2
                                       read_override_file, environ))
     todo = runner.remaining(items)[1] if args.resume else list(enumerate(items, 1))
-    usd = round(sum(_expected(it) for _, it in todo), 4)
+    usd = round(sum(runner.expected(it) for _, it in todo), 4)
     out.write(f"replay {runner.run_id}: {len(todo)} session(s)"
               + (f" of {len(items)} (resume)" if args.resume else "")
               + f", variant {args.variant}, expected ${usd:.2f}, cap ${runner.cap:.2f}\n")
@@ -2858,6 +3210,10 @@ def add_parsers(sub, repo_type, parser_class):
     x = rp.add_parser("compare", allow_abbrev=False, help="§4.3 agreement of a run with the originals / a control")
     x.add_argument("run", metavar="RUN", help="<engine home>/replay/<run-id>")
     x.add_argument("--against", metavar="CONTROL", help="the control run (variant none)")
+    x.add_argument("--repeat", action="append", metavar="RUN",
+                   help="1.5.6 L2 A4: another run of the same sample and variant (one each) — decisions that flip")
+    x.add_argument("--with", dest="with_", action="append", metavar="RUN",
+                   help="1.5.6 L2 A4: a run of the same variant over other sessions (one each) — counted as one run")
     x.add_argument("--md", metavar="OUT")
     x.add_argument("--json", metavar="OUT")
     x.add_argument("--records", metavar="DIR", help=argparse.SUPPRESS)

@@ -129,7 +129,29 @@
           "required": ["end", "structured_output", "stream_file"],
           "description": "Role steps only (null otherwise). Parsed from the stream-json the engine recorded.",
           "properties": {
-            "provider": {"type": "string", "minLength": 1, "description": "1.2.0 M3: who served the session (defaults.SESSION_PROVIDER — \"anthropic\", the claude CLI, for every session today; the connection point for a local LLM). Absent in records of earlier engines = anthropic."},
+            "provider": {"type": "string", "minLength": 1, "description": "1.2.0 M3: who served the session (defaults.SESSION_PROVIDER — \"anthropic\", the claude CLI, for every session today; the connection point for a local LLM). Absent in records of earlier engines = anthropic. 1.5.6 L2 A2: \"local\" = the same CLI with a loopback Ollama as its server (localprovider)."},
+            "cost_basis": {"enum": ["local"], "description": "1.5.6 L2 A2: provider local only — cost_usd is null because the CLI's figure for a model it does not know is no money (that figure is local.cli_cost_usd). Absent = an Anthropic cost."},
+            "local": {
+              "anyOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["model", "num_ctx", "turns", "prompt_tokens_max", "output_tokens_max", "code"],
+                  "description": "1.5.6 L2 A2: provider local only — what localprovider.StreamWatch read of the turns (numbers and a code, no text).",
+                  "properties": {
+                    "model": {"type": "string"},
+                    "model_digest": {"type": ["string", "null"]},
+                    "num_ctx": {"type": "integer", "minimum": 1},
+                    "turns": {"type": "integer", "minimum": 0},
+                    "prompt_tokens_max": {"type": ["integer", "null"]},
+                    "output_tokens_max": {"type": ["integer", "null"]},
+                    "code": {"enum": [null, "context-overflow", "runaway"], "description": "The turn that ended the session early: context-overflow (a prompt ≥ 0.95 × num_ctx), runaway (an output > 8192 tokens); null = none."},
+                    "cli_cost_usd": {"type": ["number", "null"]}
+                  }
+                }
+              ]
+            },
             "session_id": {"type": ["string", "null"]},
             "cli_version": {"type": ["string", "null"]},
             "init": {

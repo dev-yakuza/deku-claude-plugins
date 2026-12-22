@@ -19,6 +19,7 @@ PY="${PY:-python3}"
 WORK="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 1; }
 [ -n "$WORK" ] && [ -d "$WORK" ] || { echo "mktemp -d gave no directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
+START="$WORK/.started"; : > "$START"   # 1.5.6 B: the pycache check counts only what THIS run wrote — a leftover of another session (1.5.3 run_all-1) is not ours
 PASS=0; FAIL=0
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -1155,7 +1156,7 @@ st="$(L status)"
 has "a fake .git (not a checkout) reads the ledger alone" "$st" "runs=2 next=3"
 lacks "no in-flight line without git" "$st" "in-flight"
 
-PYC="$(find "$HERE/../skills" -name 'ledger*.pyc' 2>/dev/null)"
+PYC="$(find "$HERE/../skills" -name 'ledger*.pyc' -newer "$START" 2>/dev/null)"
 [ -z "$PYC" ] && ok "no ledger .pyc written beside the plugin's scripts" || bad "pycache" "$PYC"
 
 echo

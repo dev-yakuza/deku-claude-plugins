@@ -101,7 +101,7 @@ class Parity(unittest.TestCase):
             path = os.path.join(tmp, "in.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(obj, f, ensure_ascii=False)
-            p = subprocess.run([sys.executable, "-I", STABLE_DAG, "--input", path, "--mode", mode], capture_output=True, text=True)
+            p = subprocess.run([sys.executable, "-I", "-B", STABLE_DAG, "--input", path, "--mode", mode], capture_output=True, text=True)
         return p.returncode, p.stdout.split()
 
     def test_order(self):

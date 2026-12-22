@@ -37,7 +37,16 @@ Resolve `OWNER/REPO` once with `gh repo view --json nameWithOwner -q .nameWithOw
 
 - It does not pick work by judgment: nothing enters the queue without `guild:ready` (or a triage meeting's
   `guild:next-sprint`). Labelling an Issue `guild:ready` is the human's (or a later goal proposal's, G1) way in.
+- It does not take `guild:ready` off: an Issue whose engine run opened its pull request keeps the label until the
+  merge closes it, and the queue skips it as `taken` — its run on this machine has the pull request, an open pull
+  request closes it (another machine's too), or `gld/<N>` is on the remote with no records here — so it is never
+  started twice. Nobody has to take the label off; starting it again after a pull request was closed unmerged is a
+  person's `/gld rollback <N>` (the engine's rollback, section E).
 - It does not stack: an Issue whose `Depends on:` Issue is not merged waits (`dep-unmerged`).
 - It asks no new questions: a stop is the same stop `/gld dev` has; the flow goes on with the next item and the stop
   waits for a person (`needs-human`) — at most three at a time (`--max-human-waits`), then the flow waits too.
 - It does not merge, and it waits when three engine PRs are open (`--max-open-prs`) — the reviewer's load is one.
+- After the PR it only tidies and tells (1.5.6, `features.flow-aftercare`, off by default): a merged PR's Issue that
+  GitHub left open is closed (never one a person reopened), its `guild:ready` / `guild:needs-human` / step labels come
+  off, and a merge, a review asking for changes, new review comments, a failed CI run and a stop waiting for you are
+  said in one flow tracker comment and a macOS notification. It never pushes, merges, retargets or deletes a branch.

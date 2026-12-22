@@ -35,6 +35,7 @@ command -v git >/dev/null 2>&1 || gld_skip "git not available"
 WORK="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 1; }
 [ -n "$WORK" ] && [ -d "$WORK" ] || { echo "mktemp -d gave no directory" >&2; exit 1; }
 trap 'cd /; rm -rf "$WORK"' EXIT
+START="$WORK/.started"; : > "$START"   # 1.5.6 B: the pycache check counts only what THIS run wrote — a leftover of another session (1.5.3 run_all-1) is not ours
 
 # ⚠ ALWAYS exported inside a git hook, and this plugin installs hooks. The fixture below is a
 # real git repo and the script shells out to git; an inherited GIT_DIR would point every one of
@@ -1108,7 +1109,7 @@ eq "C25b 플래그 오타 → 64"           "64" "$("$PY" "$PM" --mode insert --
 # other scripts, and in a user's repo — where __pycache__ may not be gitignored — an extra
 # untracked file would trip the dirty-tree snapshot update step 2 takes before writing.
 eq "C26 __pycache__ 남기지 않음" "0" \
-   "$(find "$(dirname "$PM")" -name 'persona_migrate*.pyc' | grep -c .; true)"
+   "$(find "$(dirname "$PM")" -name 'persona_migrate*.pyc' -newer "$START" | grep -c .; true)"
 
 # ── 중앙 헤딩 개명이 로컬 성장으로 오판되지 않는가 ───────────────────────────
 # 이 스위트의 다른 검사는 전부 $WORK/tpl 에 자기가 쓴 템플릿을 --templates 로 넘긴다. 그래서

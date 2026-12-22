@@ -960,13 +960,12 @@ def _epoch(ts):
 
 
 def base_ref(checkout, ref=None):
-    """The base line's commit: `ref`, else the first of origin/HEAD, origin/main, origin/master, main, master, HEAD."""
-    for r in ([ref] if ref else ["origin/HEAD", "origin/main", "origin/master", "main", "master", "HEAD"]):
-        try:
-            return resolve_ref(checkout, r)
-        except gitops.GitError:
-            continue
-    raise gitops.GitError(f"no base commit ({ref or 'origin/HEAD … HEAD'})", [], 1, "")
+    """The base line's commit: `ref`, else the repository's default line (gitops.default_line — origin/HEAD,
+    origin/main, origin/master, main, master, HEAD). GitError when none resolves."""
+    try:
+        return gitops.default_line(checkout, ref)[1]
+    except gitops.GitError:
+        raise gitops.GitError(f"no base commit ({ref or 'origin/HEAD … HEAD'})", [], 1, "") from None
 
 
 def _tree(checkout, base):

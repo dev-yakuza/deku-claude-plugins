@@ -1363,8 +1363,8 @@ BOT_SUBJECT = re.compile(r"\A(?:Bump |build\(deps|chore\(deps)")
 SPECS_PATH = re.compile(r"\Adocs/specs/\d+/")
 PROCEDURE_PATH = re.compile(r"\Adocs/specs/\d+/procedure\.yaml\Z")
 DIFF_MAX_BYTES = 32 * 1024 * 1024
-REFS = ("origin/HEAD", "origin/main", "origin/master", "main", "master", "HEAD")
-"""--ref default: the first that resolves."""
+REFS = gitopsmod.DEFAULT_LINE_REFS
+"""--ref default: the first that resolves (1.5.6 E6: gitops.default_line, the one resolver)."""
 ENGINE, OUTSIDE, UNKNOWN, BOT = "engine", "outside", "unknown", "bot"
 WHO = (ENGINE, OUTSIDE, UNKNOWN, BOT)
 WHO_LABEL = {ENGINE: "엔진 PR", OUTSIDE: "엔진 밖 PR", UNKNOWN: "구분 불가", BOT: "봇 PR"}
@@ -1415,12 +1415,11 @@ def _git_text(repo, *args, input=None):
 
 
 def _resolve(repo, ref):
-    for r in ([ref] if ref else REFS):
-        try:
-            return r, _git_text(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", r + "^{commit}").strip()
-        except gitopsmod.GitError:
-            continue
-    raise MeasureError(f"{repo.path}: no ref {ref or ' / '.join(REFS)} resolves")
+    """(ref, sha) of `ref`, else the default line (gitops.default_line) — MeasureError when none resolves."""
+    try:
+        return gitopsmod.default_line(repo.path, ref, repo.env)
+    except gitopsmod.GitError:
+        raise MeasureError(f"{repo.path}: no ref {ref or ' / '.join(REFS)} resolves") from None
 
 
 def _first_parent(repo, head):

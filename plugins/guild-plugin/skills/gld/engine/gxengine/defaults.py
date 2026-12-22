@@ -291,6 +291,28 @@ LOCAL_LLM_KEEP_ALIVE = "60s"                           # between the calls of on
 LOCAL_LLM_SEED = 1303                                  # temperature 0 and a fixed seed: a rerun gives the same answer
 LOCAL_LLM_MIN_OLLAMA = "0.9.0"                         # `think` and a JSON-schema `format`; older is `off`
 LOCAL_LLM_ENV = "GLD_LLM"                              # `GLD_LLM=off`: every command, the worker and the feed off
+# 1.5.6 L2 A (v153/l2-local-llm-stage2-design.md §3.1–§3.6): the local model as the SERVER of a review session — the
+# same `claude -p`, only ANTHROPIC_BASE_URL a loopback Ollama (localprovider). Measurement only in stage A: a replay
+# variant (`provider:local`) and `llm setup --review` use it; no engine run does (stage B, its switch). The machine's
+# <engine home>/llm.json `review` block may narrow the steps and change the numbers below — never widen the steps.
+LOCAL_REVIEW_PROVIDER = "local"                        # RenderInput.provider / facts.session.provider of such a session
+LOCAL_REVIEW_STEPS = ("review-tests", "review-design", "qa", "i18n-review", "ux-review", "data-review",
+                      "infra-review")                  # the low-risk review seats (judge, Read / Write only, §2.4)
+LOCAL_REVIEW_MODEL = "gld-review"                      # `ollama create gld-review -f Modelfile` (PARAMETER num_ctx)
+LOCAL_REVIEW_EFFORT = "low"                            # §3.1 thinking runaway: a local session's only effort
+LOCAL_REVIEW_NUM_CTX_MIN = 32768                       # /api/show num_ctx of the review model: below → refused …
+LOCAL_REVIEW_NUM_CTX_MAX = 98304                       # … above → refused (131k swapped a 64 GB machine)
+LOCAL_REVIEW_AUTH_TOKEN = "ollama"                     # ANTHROPIC_AUTH_TOKEN of a local session (Ollama ignores it)
+LOCAL_REVIEW_CONFIG_DIR = ("llm", "claude-config")     # <engine home>/… — the CLI's config folder of a local session
+LOCAL_REVIEW_WALL_CLOCK_S = 1200                       # §3.3: one local session at most
+LOCAL_REVIEW_NO_OUTPUT_S = 300                         # … without a stream event (prompt processing ≈ 110 s at 60k)
+LOCAL_REVIEW_LOCK_WAIT_S = 600                         # … waiting for the heavy-run lock at most
+LOCAL_REVIEW_ISSUE_MAX_S = 2700                        # … local seconds per Issue (stage B)
+LOCAL_REVIEW_SIZE_RATIO = 0.6                          # §3.2 ineligible-size: estimated input > this × num_ctx
+LOCAL_REVIEW_BYTES_PER_TOKEN = 3.2                     # … the estimate: input bytes / this …
+LOCAL_REVIEW_CLI_TOKENS = 12000                        # … + the CLI's own share (its system prompt, tool definitions)
+LOCAL_REVIEW_OVERFLOW_RATIO = 0.95                     # context-overflow: a turn's prompt tokens ≥ this × num_ctx
+LOCAL_REVIEW_RUNAWAY_TOKENS = 8192                     # runaway: a turn's output tokens above this
 SESSION_WALL_CLOCK_S = {}          # role key → int
 SESSION_NO_OUTPUT_S = None         # N minutes without a stream-json event, in seconds
 
@@ -573,3 +595,14 @@ FLOW_RUN_MARKER_END = "<!-- /guild:flow:run -->"
 FLOW_CHECKPOINT_MARKER = "<!-- guild:flow:checkpoint -->"
 READY_LABEL_NAME = "ready"                  # LABEL_PREFIX + name: the one way into the flow (FL-1)
 FLOW_LABEL_NAME = "flow"                    # LABEL_PREFIX + name: the repository's flow tracking Issue (FL-8)
+# 1.5.6 G7 (v156/flow-aftercare-design.md; features.flow-aftercare): the flow's work after its pull requests open
+AFTERCARE_POLL_S = 600                      # one tick at most this often (item boundaries and the waits' sleeps)
+AFTERCARE_READS_MAX = 40                    # GitHub reads of one tick; the pull requests past it wait for the next
+AFTERCARE_PRS_MAX = 10                      # pull requests looked at in one tick (the longest unseen first)
+AFTERCARE_MAX_AGE_DAYS = 30                 # an item with a pull request that ended longer ago is not taken up any more
+AFTERCARE_CLOSE_GRACE_S = 300               # after a merge, GitHub's own close is waited for this long
+AFTERCARE_WRITE_TRIES = 3                   # a close / label clean-up / tracker comment given up after this many ticks
+AFTERCARE_NOTIFIED_MAX = 200                # the ledger keeps this many notification keys (newest)
+AFTERCARE_LINES_MAX = 30                    # notification lines in one tracker comment (the rest: a count)
+AFTERCARE_MARKER_NAME = "flow-aftercare"    # github.post_comment's marker: <!-- guild:flow-aftercare -->
+AFTERCARE_DESKTOP_TIMEOUT_S = 10            # the macOS notification (osascript) at most

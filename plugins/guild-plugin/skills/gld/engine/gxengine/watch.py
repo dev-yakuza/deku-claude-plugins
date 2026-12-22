@@ -241,6 +241,34 @@ def cost_occurrences(issues, table=None):
     return out
 
 
+# --- W6: the caps of watch file-issue (data/watch/issues.json) — pure --------------------------------------------------
+
+ISSUES_FILE = os.path.join(ENGINE_DIR, "data", "watch", "issues.json")
+ISSUE_CAPS = ("open_max", "week_max", "closed_days")
+_ISSUES = []
+
+
+def load_issue_caps(path=ISSUES_FILE):
+    """{open_max, week_max, closed_days} of the watch issue table (1.5.6 E14 — the numbers were watchrun constants);
+    WatchError when it is not that table (each a whole number, open_max and week_max at least 1)."""
+    if path == ISSUES_FILE and _ISSUES:
+        return _ISSUES[0]
+    try:
+        with open(path, encoding="utf-8") as f:
+            t = json.load(f)
+    except (OSError, ValueError) as e:
+        raise WatchError(f"{path}: {e}") from None
+    ok = isinstance(t, dict) and t.get("format") == FORMAT and all(
+        isinstance(t.get(k), int) and not isinstance(t.get(k), bool) and t[k] >= (0 if k == "closed_days" else 1)
+        for k in ISSUE_CAPS)
+    if not ok:
+        raise WatchError(f"{path}: not a watch issue table (format {FORMAT}, {', '.join(ISSUE_CAPS)}: whole numbers)")
+    caps = {k: t[k] for k in ISSUE_CAPS}
+    if path == ISSUES_FILE:
+        _ISSUES.append(caps)
+    return caps
+
+
 # --- W5: levels per kind (data/watch/levels.json) — pure ----------------------------------------------------------
 
 LEVELS_FILE = os.path.join(ENGINE_DIR, "data", "watch", "levels.json")

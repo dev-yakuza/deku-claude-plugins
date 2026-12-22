@@ -273,8 +273,11 @@ class Cli(unittest.TestCase):
         self.assertIn(f"digest {APP} since 2000-01-01: 2 Issue(s), 2 line(s)", text)
         self.assertIn("outcome: needs_human 2", text)
         self.assertIn("rollback: 1 rolled back", text)
+        before = time.time()
         rc, text = self.run_cli("records", "digest", "--repo", APP)                 # default: the last 30 days
-        self.assertIn(f"since {time.strftime('%Y-%m-%d', time.gmtime(time.time() - 30 * 86400))}:", text)
+        # 1.5.6 B: the day of the clock before or after the call (a run across UTC midnight — 09:00 JST — has two)
+        days = {time.strftime('%Y-%m-%d', time.gmtime(t - 30 * 86400)) for t in (before, time.time())}
+        self.assertTrue(any(f"since {d}:" in text for d in days), (days, text))
         rc, text = self.run_cli("records", "digest", "--repo", APP, "--since", "2999-01-01")
         self.assertIn("0 Issue(s), 0 line(s)", text)
         rc, text = self.run_cli("records", "digest", "--repo", APP, "--since", "yesterday")

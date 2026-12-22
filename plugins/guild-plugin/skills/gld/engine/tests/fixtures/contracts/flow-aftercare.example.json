@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "repo": "acme/app",
+  "tracker": 800,
+  "last_tick": "2026-12-22T03:10:00Z",
+  "ticks": 7,
+  "prs": {
+    "901": {
+      "issue": 101, "pr": 901, "state": "merged", "base": "main", "merged_at": "2026-12-22T02:50:00Z",
+      "head_sha": "0123456789abcdef0123456789abcdef01234567", "first_seen": "2026-12-22T01:00:00Z",
+      "checked_at": "2026-12-22T03:10:00Z", "settled": true, "issue_action": "github-closed",
+      "labels_removed": ["guild:ready", "guild:pr"], "labels_done": true, "tries": {"close": 0, "labels": 0},
+      "seen": {"review": 5001, "review-comment": null, "comment": 7002},
+      "ci_sha": "0123456789abcdef0123456789abcdef01234567", "ci": "passed"
+    },
+    "902": {
+      "issue": 102, "pr": 902, "state": "open", "base": "main", "merged_at": null,
+      "head_sha": "89abcdef0123456789abcdef0123456789abcdef", "first_seen": "2026-12-22T02:00:00Z",
+      "checked_at": "2026-12-22T03:10:00Z", "settled": false, "issue_action": null, "labels_removed": [],
+      "labels_done": false, "tries": {"close": 0, "labels": 0},
+      "seen": {"review": 5003, "review-comment": 6001, "comment": null},
+      "ci_sha": "89abcdef0123456789abcdef0123456789abcdef", "ci": "failed"
+    }
+  },
+  "notified": ["changes:902:review:5003", "ci:902:89abcdef0123456789abcdef0123456789abcdef", "merged:901"],
+  "pending": [
+    {"key": "human:103:2026-12-22T03:05:00Z", "kind": "human-wait", "issue": 103, "pr": null, "n": null, "sha": null,
+     "action": null, "what": null, "code": null, "stop": "plan-gate", "tries": 1}
+  ],
+  "recent": [
+    {"at": "2026-12-22T03:00:00Z", "kind": "changes-requested", "issue": 102, "pr": 902},
+    {"at": "2026-12-22T03:00:00Z", "kind": "ci-failed", "issue": 102, "pr": 902},
+    {"at": "2026-12-22T03:00:00Z", "kind": "merged", "issue": 101, "pr": 901}
+  ],
+  "counts": {"merged": 1, "changes-requested": 1, "review-comment": 0, "ci-failed": 1, "human-wait": 0,
+             "write-failed": 0},
+  "done": {"closed": 0, "github-closed": 1, "reopened-left": 0, "not-guild-pr": 0, "close-failed": 0,
+           "closed-unmerged": 0, "labels_removed": 2},
+  "errors": [{"at": "2026-12-22T03:10:00Z", "code": "notify-failed", "pr": null, "what": "notify"}],
+  "desktop_failed": 0
+}

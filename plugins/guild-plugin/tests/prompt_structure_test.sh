@@ -2277,6 +2277,10 @@ hasfx "developer 템플릿: 우회 코드는 패턴이 아니다" "$GLD/template
 hasfx "developer 템플릿: 타이밍 꼼수 대신 근본 원인" "$GLD/templates/agents/developer.md" '타이밍 꼼수(`setTimeout`·`sleep`·임의 지연)로 넘기지 말고 근본 원인을 고친다'
 hasfx "developer 템플릿: 예외는 주석이 아니라 테스트로" "$GLD/templates/agents/developer.md" '주석으로 정당화하지 말고 그 동작을 고정하는 테스트로 남긴다'
 hasfx "developer 템플릿: 한 번 쓰는 추상화·테스트 전용 코드 금지" "$GLD/templates/agents/developer.md" '테스트에서만 쓰이는 제품 코드를 만들지 않는다'
+# 1.5.6 G5 (H5, v151-d5): 엔진 밖 세션(페르소나만 읽는)도 산출 폴더로 cd 하지 않는다 — 명령을 돌리는 역할 넷(측정하는 performance 포함).
+for r in developer tester qa performance; do
+  hasfx "$r 템플릿: 산출 폴더로 cd 금지" "$GLD/templates/agents/$r.md" '빌드·테스트 산출 폴더(`dist`·`build`·`out`·`.next`·`coverage` …) 안으로 `cd` 하지 않는다'
+done
 hasfx "tester 템플릿: 속성 기반 테스트 후보" "$GLD/templates/agents/tester.md" '**속성 기반 테스트**를 후보로 본다'
 hasfx "tester 템플릿: 과잉 테스트 금지" "$GLD/templates/agents/tester.md" '**과잉 테스트를 쓰지 않는다**'
 hasfx "tech-lead 템플릿: UI 흐름이면 상태 전이도" "$GLD/templates/agents/tech-lead.md" '**UI 흐름이 바뀌는 이슈면** `skeleton.md`에 상태를 가진 코드의 **상태 전이도**'
@@ -2564,6 +2568,19 @@ hasfx "onboard: 점수표는 overseer 줄만" "$GLD/commands/onboard.md" 'ledger
 hasfx "preflight: Item 7 은 overseer 줄만" "$GLD/commands/atoms/_preflight.md" 'ledger.py tagged overseer'
 hasfx "preflight: Item 7 은 무인 실행이면 호출하지 않는다" "$GLD/commands/atoms/_preflight.md" '**Attended only — unattended, skip without a call.**'
 hasfx "review: 페이딩은 overseer 줄만" "$GLD/commands/review.md" 'ledger.py tagged overseer'
+# 1.5.6 G5 (1.1.7): /gld plan 「나누지 않음」 — 작은 Issue 는 쪼개지 않고, 그 판단과 이유를 남긴다.
+hasfx "plan: PO·TL 이 NO-SPLIT 줄로 말한다" "$GLD/commands/plan.md" '`NO-SPLIT: <why — one user value, its AC fit one pass, nothing to deliver separately>`'
+hasfx "plan: 나누지 않음은 이유가 있는 판단" "$GLD/commands/plan.md" 'the decision is *not to split*, and it is a decision with a reason, not an empty result'
+hasfx "plan: issue mode 는 자식 없이 guild:ready" "$GLD/commands/plan.md" 'no child is created and `guild:children` is not added. `#$1` itself is the dev unit: `gh issue edit $1 --add-label "guild:ready"`'
+hasfx "plan: 판단 댓글 마커" "$GLD/commands/plan.md" '<!-- guild:plan:no-split -->'
+hasfx "plan: 다시 돌리면 판단을 읽는다" "$GLD/commands/plan.md" 'this Issue was already judged one dev unit: show its reason'
+hasfx "plan: 반환 코드" "$GLD/commands/plan.md" '`OK: not split — <reason>`'
+hasfx "_handoff: no-split 마커 행" "$GLD/commands/atoms/_handoff.md" '| `<!-- guild:plan:no-split -->` … `<!-- /guild:plan:no-split -->` | plan (leader, Phase 3) |'
+# 1.5.6 G5 (1.1.7): 첫 요약(수정 필요·후속 이슈 개수+링크)과 마지막 줄의 PR 링크.
+hasfx "review: PR 링크를 Step 0 에서 잡는다" "$GLD/commands/review.md" '4. **Keep the PR'"'"'s link — `<PR_URL>`**'
+hasfx "review: 계획 앞 첫 요약 줄" "$GLD/commands/review.md" '첫 요약: 수정 필요 <a>건 (BLOCKER <b> · MAJOR <c>) · 엔진이 등록한 후속 이슈 <k>건 — #<n> <link>, …'
+hasfx "review: 스캔 실패면 0건이라 하지 않음" "$GLD/commands/review.md" '`수정 필요: 스캔 실패 — 세지 못함`'
+hasfx "review: 마지막 줄은 PR 링크" "$GLD/commands/review.md" 'its final message ends with one line `PR: <PR_URL>`'
 hasfx "retro: 원장 인용은 ledger.py" "$GLD/commands/sprint/retro.md" 'ledger.py status`, or `where <n>` and a ranged Read'
 hasfx "evolve: model-tier 행은 태그 한 줄" "$EVO" 'Write the row as one line starting `model-tier:`, status first'
 hasfx "evolve: model-tier 항목은 태그 한 줄" "$EVO" 'write the item as one line starting `model-tier-item: <role> raise`'
@@ -3906,7 +3923,12 @@ hasfx "sprint/plan(Y4): Phase 1b 의 rm -f 가 지운 초안" "$P6_SPP" 'fixed n
 hasfx "sprint/plan(Y4): 접미사 예에 triage-2.md" "$P6_SPP" 'so `po-2.md`, `deps-2.md`, `deps-slot-2.md` and `triage-2.md` (each only when this run wrote it) read as one'
 # Y5 — 새 블록만 점검한 뒤 붙임 · 재진입 재독 · retro 변형 인식
 hasfx "_execute_spine(Y5): 새 블록만 따로 점검한 뒤 붙임" "$P6_SP" '**Check the new block alone, then append it.** Write **only** this attempt'"'"'s `### audit-record <n>` block, with the Write tool, to'
-hasfx "_execute_spine(Y5): 점검 명령" "$P6_SP" 'jq -Rr '"'"'select(test("^- (BLOCKER|MAJOR|MINOR)( |·)|disposition:|→ (looped-back|fixed|recorded|dismissed)"))'"'"' /tmp/gld-<N>-audit-block.md'
+hasfx "_execute_spine(Y5): 점검 명령" "$P6_SP" 'jq -Rr '"'"'select(test("^- (BLOCKER|MAJOR|MINOR)( |·)|disposition:|→ (looped-back|fixed|recorded|dismissed)"))'"'"' <tmp>/gld-<N>-audit-block.md'
+# 1.5.6 E21: no fixed name directly in the shared /tmp — a folder of the run's own (the 1.5.3 N5 / 1.5.4 A kind, outside the engine)
+lacksfx "_execute_spine(E21): 감사 블록이 /tmp 고정 이름이 아니다" "$P6_SP" '/tmp/gld-<N>-audit-block.md'
+lacksfx "_bash_rules(E21): 본문 임시 파일이 /tmp 고정 이름이 아니다" "$BRMD" '/tmp/guild-<stage>-output-<N>.md'
+hasfx "_bash_rules(E21): 실행 자신의 임시 폴더" "$BRMD" "tempfile.mkdtemp(prefix='gld-', dir='/tmp')"
+hasfx "_bash_rules(E21): /tmp 바로 아래 고정 이름 금지" "$BRMD" 'Never a fixed name directly in `/tmp/`'
 hasfx "_execute_spine(Y5): 재점검은 한 번만" "$P6_SP" '**Re-check once only** — still output → append it as it is'
 hasfx "_execute_spine(Y5): jq 실패 시 생략 한 줄" "$P6_SP" '`감사자 기록 형식 점검 생략(jq 실행 불가)`'
 hasfx "_execute_spine(Y5): 누적 본문 전체는 점검하지 않음" "$P6_SP" '**The accumulated body is never checked** — earlier'
@@ -3937,7 +3959,7 @@ else
   bad "retro(Y5): jq 실행" "jq + expression" "missing"
 fi
 # Y6 — Section M
-hasfx "_handoff(Y6): 머리 목록에 L · M" "$P6_HO" '> K output language · L visual tests · M human directives.'
+hasfx "_handoff(Y6): 머리 목록에 L · M" "$P6_HO" '> K output language · L visual tests · M human directives (0.98.7 only).'
 hasfx "_handoff(Y6): (no J) 유지" "$P6_HO" 'I parent/child · **(no J)** ·'
 hasfx "_handoff(Y6): Section J 는 오타라는 문장 유지" "$P6_HO" 'anywhere is a typo for one of the sections above; nothing was deleted.'
 hasfx "_handoff(Y6): Section M 머리" "$P6_HO" '## Section M — Human directives (scope)'

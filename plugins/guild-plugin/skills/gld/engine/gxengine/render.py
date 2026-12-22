@@ -102,7 +102,7 @@ import os
 import re
 import shlex
 
-from . import codes, defaults, roles
+from . import codes, defaults, localprovider, roles
 from . import schema as S
 
 PLACEHOLDERS = (
@@ -272,6 +272,7 @@ _NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 _SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,127}$")   # never starts with '-' (a flag)
 _PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_LOCAL_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")   # an Ollama model name; never a flag
 
 
 class RenderError(ValueError):
@@ -331,6 +332,12 @@ class RenderInput:
       code_mode         1.2.0 R4b: True for a judge session in code mode (its tools may hold
                         defaults.CODE_MODE_TOOLS; its own template — template(code_mode=True)); None / False
                         otherwise (role only)
+      provider          1.5.6 L2 A2: who serves the session — None / "anthropic" (the claude CLI's own server, every
+                        session before) or "local" (defaults.LOCAL_REVIEW_PROVIDER: the same CLI with a loopback Ollama
+                        as its server, localprovider) (role only)
+      local             provider "local" only: {"base_url": a loopback address, "model": the review model, "num_ctx":
+                        its /api/show window, "model_digest"?} — and paths.local_config_dir (the CLI's own config
+                        folder of a local session, <engine home>/llm/claude-config)
       command           the named command string (run only)
       bash_timeout_ms   BASH_MAX_TIMEOUT_MS = the run time limit (I13)
 
@@ -338,7 +345,7 @@ class RenderInput:
     """
 
     ROLE_FIELDS = ("model", "effort", "tools", "max_budget_usd", "json_schema", "instruction",
-                   "system_prompt", "resume", "code_mode")
+                   "system_prompt", "resume", "code_mode", "provider", "local")
     RUN_FIELDS = ("command",)
     COMMON = ("kind", "role", "role_class", "step", "attempt", "issue", "outputs", "paths",
               "config", "bash_timeout_ms")
@@ -538,9 +545,60 @@ class RenderInput:
                 if q != home and _at_or_under(r, q):
                     raise RenderError(f"write root {name} {r!r} lies inside protected path {q!r}")
 
+    def is_local(self):
+        """1.5.6 L2 A2: True for a provider-local role session (RenderInput.provider "local")."""
+        return self.kind == "role" and self.provider == localprovider.PROVIDER
+
+    def _check_local(self):
+        """1.5.6 L2 A2 (§3.1, §3.2): a provider-local session is a judge of a low-risk review seat with Read / Write,
+        the review model alone (never the Claude allow-list or ladder), effort low, no resume, no code mode; its
+        server a loopback address, its window in range, its CLI config folder its own (never the person's)."""
+        if self.role_class != codes.RoleClass.JUDGE.value or self.code_mode is True or self.resume is not None:
+            raise RenderError("provider local: a judge session only (no work role, no code mode, no resume)")
+        if self.step not in defaults.LOCAL_REVIEW_STEPS:
+            raise RenderError(f"provider local: step {self.step!r} is not a local review seat "
+                              f"({', '.join(defaults.LOCAL_REVIEW_STEPS)})")
+        loc = self.local
+        if not isinstance(loc, dict) or set(loc) - {"base_url", "model", "num_ctx", "model_digest"} \
+                or not {"base_url", "model", "num_ctx"} <= set(loc):
+            raise RenderError("local: {base_url, model, num_ctx[, model_digest]} for provider local")
+        try:
+            localprovider.check_base_url(loc["base_url"])
+            localprovider.check_num_ctx(loc["num_ctx"])
+        except ValueError as e:
+            raise RenderError(f"local: {e}") from None
+        if not isinstance(loc["model"], str) or not _LOCAL_MODEL.match(loc["model"]):
+            raise RenderError(f"local.model: a model name, got {loc['model']!r}")
+        if self.model != loc["model"]:
+            raise RenderError(f"provider local: model {self.model!r} is not the review model {loc['model']!r} "
+                              "(the one model a local session may name)")
+        if self.effort != defaults.LOCAL_REVIEW_EFFORT:
+            raise RenderError(f"provider local: effort {defaults.LOCAL_REVIEW_EFFORT} only, got {self.effort!r}")
+        d = loc.get("model_digest")
+        if d is not None and not isinstance(d, str):
+            raise RenderError("local.model_digest: a string or absent")
+        cd = self.paths.get("local_config_dir")
+        _check_path("local_config_dir", cd, canonical=False)
+        home = self.paths["home"]
+        if not cd.endswith("/" + "/".join(defaults.LOCAL_REVIEW_CONFIG_DIR)) or cd == self.paths["claude_config_dir"] \
+                or _at_or_under(cd, home + "/.claude") or _at_or_under(cd, self.paths["claude_config_dir"]) \
+                or os.path.basename(os.path.dirname(cd)) != defaults.LOCAL_REVIEW_CONFIG_DIR[0] \
+                or any(_at_or_under(cd, r) for r in (self.paths["worktree"], self.paths["run_tmp"],
+                                                       self.paths["engine_records"])):
+            raise RenderError(f"paths.local_config_dir {cd!r}: <engine home>/{'/'.join(defaults.LOCAL_REVIEW_CONFIG_DIR)}"
+                              " — never the person's config folder, a tree or the records")
+
     def _check_role(self):
+        if self.provider is not None and self.provider not in localprovider.PROVIDERS:
+            raise RenderError(f"provider: {', '.join(localprovider.PROVIDERS)} or absent, got {self.provider!r}")
+        if self.is_local():
+            self._check_local()
+        elif self.local is not None or self.paths.get("local_config_dir") is not None:
+            raise RenderError("local / paths.local_config_dir: provider local only")
         allowed_models = self.config.get("allowed_models") or defaults.ALLOWED_MODELS
         allowed_efforts = self.config.get("allowed_efforts") or defaults.ALLOWED_EFFORTS
+        if self.is_local():
+            allowed_models = (self.local["model"],)
         if self.model not in allowed_models:
             raise RenderError(f"model {self.model!r} is outside the allow-list {list(allowed_models)} (§7.8)")
         if self.effort not in allowed_efforts:
@@ -642,9 +700,13 @@ class RenderInput:
 
     def lists(self):
         exc = self.config.get("sandbox_exceptions") or {}
+        # 1.5.6 L2 A2: a local session's CLI config folder is denied like another repository root (read and write) —
+        # the template keeps its text (the canary key of the judge class is the same), {claude_config_dir} stays the
+        # person's real config folder, still denied
+        local_cfg = [self.paths["local_config_dir"]] if self.is_local() else []
         return {
             "other_worktrees": list(self.paths.get("other_worktrees", [])),
-            "other_repo_roots": list(self.paths.get("other_repo_roots", [])),
+            "other_repo_roots": list(self.paths.get("other_repo_roots", [])) + local_cfg,
             "outputs": list(self.outputs),
             "secret_paths": list(self.config.get("secret_paths", defaults.REPO_SECRET_DEFAULTS)),
             "registry_hosts": list(self.config.get("registry_hosts", [])),
@@ -1237,6 +1299,12 @@ def render_env(inp, base_env):
     too (only verify-gate's sets the field — runner._verify_gate). 1.2.0 A3: `paths.disclose_test_changes` true →
     DISCLOSE_TEST_CHANGES_ENV "1" (role and run renders); an inherited value of that name is dropped for every render.
 
+    1.5.6 L2 A2: a provider-local role render (RenderInput.provider "local") gets localprovider.session_env after the
+    scrub (ANTHROPIC_BASE_URL = the loopback server, ANTHROPIC_AUTH_TOKEN, an empty ANTHROPIC_API_KEY,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC) and CLAUDE_CONFIG_DIR = paths.local_config_dir; the parent's
+    ANTHROPIC_* are scrubbed as for every render, and base_env's CLAUDE_CONFIG_DIR is still checked against
+    paths.claude_config_dir (the person's folder, which stays on the deny list).
+
     U5 additions (fail-closed): ENV_SCRUB_EXTRA is removed too; PATH loses empty, relative
     and role-writable entries (the gate hook and git run OUTSIDE the sandbox with this
     PATH); HOME and CLAUDE_CONFIG_DIR must match the rendered paths, or the deny list would
@@ -1278,6 +1346,9 @@ def render_env(inp, base_env):
         env.update(defaults.ENV_SESSION_SET)
         env["BASH_MAX_TIMEOUT_MS"] = str(inp.bash_timeout_ms)
         env["TMPDIR"] = p["run_tmp"]
+        if inp.is_local():      # 1.5.6 L2 A2: after the scrub — the loopback server, the CLI's own config folder
+            env.update(localprovider.session_env(inp.local["base_url"]))
+            env["CLAUDE_CONFIG_DIR"] = p["local_config_dir"]
     else:
         env["TMPDIR"] = p["srt_tmpdir"]
     if p.get("allowed_test_changes"):

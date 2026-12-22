@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import urllib.parse
 
 from gxengine import cli, features, github, watchrun as R
@@ -202,6 +203,34 @@ class Duplicates(Base):
                          [f"<!-- guild:watch sig={fid[2:]} count=3 -->"])
         self.assertIn("모두 3번", self.w.comments[101][0]["body"])
 
+    def test_watch_next_offers_the_count_comment_when_the_count_rose(self):
+        """1.5.6 E13 (ops/v140-g-impl-report.md §7): a handled repo-env finding whose count rose since its open issue
+        said it — watch next offers file-issue again (it was 「기다림」 alone, though the docs say run it again)."""
+        fid = self.env_finding()
+        self.file(fid)
+        R.scan(self.env)                                                       # handled from the next scan on
+        self.assertEqual(R.next_step(self.env, fid)["actions"], [f"기다림 — 열린 처리 issue {REPO}#101"])
+        issue(self.home, REPO, 2, [stop_line("2026-12-05T10:00:00Z", "blocked", "verify", reason="env-problem")])
+        R.scan(self.env)
+        acts = R.next_step(self.env, fid)["actions"]
+        self.assertEqual(len(acts), 2)
+        self.assertEqual(acts[1], f"`watch file-issue {fid}` — 열린 이슈 {REPO}#101 에 횟수 댓글 (이슈가 말한 뒤 2 → 지금 3번)")
+        self.assertEqual(self.file(fid)["action"], "commented")
+        self.assertEqual(R.next_step(self.env, fid)["actions"], [f"기다림 — 열린 처리 issue {REPO}#101"])
+        self.assertEqual(R.state(R.read_ledger(self.env)[0])[fid]["handling"][-1]["count"], 3)
+
+    def test_a_handling_line_of_before_reads_the_last_occurrence(self):
+        fid = self.env_finding()
+        R.append(self.env, {"format": R.FORMAT, "event": "handle", "at": "2026-12-03T00:00:00Z", "id": fid,
+                            "handling": {"kind": "issue", "ref": f"{REPO}#101", "state": "open",
+                                         "at": "2026-12-03T00:00:00Z"}})
+        f = R.state(R.read_ledger(self.env)[0])[fid]
+        self.assertIsNone(R.issue_behind(f))                                   # the last occurrence 12-02: before it
+        f["last"] = "2026-12-05T10:00:00Z"
+        self.assertEqual(R.issue_behind(f), {"ref": f"{REPO}#101", "since": "?"})
+        f["class"] = "guild"
+        self.assertIsNone(R.issue_behind(f))
+
     def test_closed_within_30_days_not_made_again_then_made(self):
         fid = self.env_finding()
         self.file(fid)
@@ -229,6 +258,33 @@ class Caps(Base):
         self.assertEqual([self.file(x)["action"] for x in (a, b, c)], ["created", "created", "skipped"])
         self.assertIn("이번 주 새로 2개", self.file(c)["why"])
         self.assertEqual(self.file(c, now=NOW + 8 * 86400)["action"], "created")
+
+    def test_the_caps_are_the_table_s(self):
+        """1.5.6 E14 (ops/v140-g-impl-report.md §5 W6): the three numbers are data/watch/issues.json, not constants."""
+        self.assertEqual(R.W.load_issue_caps(), {"open_max": 3, "week_max": 2, "closed_days": 30})
+        for name in ("ISSUE_OPEN_MAX", "ISSUE_WEEK_MAX", "ISSUE_CLOSED_DAYS"):
+            self.assertFalse(hasattr(R, name), name)
+        self.w.add(1, labels=("guild:watch",))
+        fid = self.env_finding()
+        with mock.patch.object(R.W, "load_issue_caps", lambda: {"open_max": 1, "week_max": 2, "closed_days": 5}):
+            rep = self.file(fid)
+            self.assertEqual((rep["action"], rep["why"]), ("skipped", "상한 — 열린 guild:watch 1개 (≤1)"))
+            self.w.issues.clear()
+            self.file(fid)
+            self.assertIn("닫힌 뒤 5일 동안", self.made()[0]["body"])
+            self.w.issues[101].update(state="closed", closed_at="2026-12-09T00:00:00Z")
+            self.assertEqual(self.file(fid, now=NOW + 4 * 86400)["action"], "skipped")
+            self.assertEqual(self.file(fid, now=NOW + 6 * 86400)["action"], "created")
+
+    def test_a_bad_table_is_refused(self):
+        for t in ({"format": 1, "open_max": 3, "week_max": 2}, {"format": 1, "open_max": 0, "week_max": 2,
+                                                                 "closed_days": 30},
+                  {"format": 1, "open_max": True, "week_max": 2, "closed_days": 30}, [3, 2, 30]):
+            path = os.path.join(self.tmp, "issues.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(t, f)
+            with self.subTest(table=t), self.assertRaises(R.W.WatchError):
+                R.W.load_issue_caps(path)
 
 
 if __name__ == "__main__":

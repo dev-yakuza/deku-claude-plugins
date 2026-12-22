@@ -48,7 +48,7 @@ import re
 import time
 
 from . import evolveissues, features as featuresmod, fsafe, github as githubmod, gitops as gitopsmod, health, history, \
-    measure, outbound, paths as pathsmod, repoconfig, schema
+    measure, outbound, paths as pathsmod, schema
 
 DIR = "health"
 INDEX = "index.jsonl"
@@ -404,13 +404,10 @@ DEVICE_ROW = "health"
 def switch_of(git_dir, environ):
     """(on, reason) — features.health-propose of the settings committed on the repository's default line (the line
     the engine reads, never the working folder; unreadable settings: off)."""
-    rp = measure._Repo(os.path.abspath(git_dir), environ)
     try:
-        _ref, sha = measure._resolve(rp, None)
-        raw = json.loads(measure._git_text(rp, "show", f"{sha}:{repoconfig.CONFIG_PATH}"))
-    except (measure.MeasureError, gitopsmod.GitError, ValueError, OSError):
+        raw = gitopsmod.default_line_settings(os.path.abspath(git_dir), None, environ)[2]
+    except (gitopsmod.GitError, OSError):
         raw = None
-    raw = raw if isinstance(raw, dict) else None
     return featuresmod.enabled(raw, SWITCH), featuresmod.off_reason(raw, SWITCH)
 
 

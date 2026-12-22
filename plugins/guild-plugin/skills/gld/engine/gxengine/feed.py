@@ -28,8 +28,8 @@ import stat
 import time
 import zlib
 
-from . import (codes, defaults, digest as digestmod, driver, features as featuresmod, fsafe, incidents, lifecycle,
-               llmtasks, paths as pathsmod, store, tune)
+from . import (aftercare as aftercaremod, codes, defaults, digest as digestmod, driver, features as featuresmod, fsafe,
+               gitops, incidents, lifecycle, llmtasks, paths as pathsmod, store, tune)
 
 STREAM_TAIL = 64 * 1024
 """The bytes of stream.jsonl read for its last line (§1.3 Attempt.last_line)."""
@@ -361,14 +361,15 @@ def folder_paths(home, repo, issue, folder):
 
 SCHEMA = "gld-feed"
 VERSION = 1
-MINOR = 3
+MINOR = 4
 """feed v1 (data/feed/v1-fields.json): `version` goes up for a breaking change only, `minor` for a field added
 (1.3.0 D-10: the promise starts with the 1.3.0 release — until then a field may change without a minor). 1.3.0 L4:
 minor 1 — IssueSummary.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm. 1.4.0 merge 3
 (coordinator decision of 12-09, FL-12): minor 2 — IssueDetail.overrides (P9) and Snapshot.flows (F1-8). 1.5.0:
 minor 3, once for the whole version (later lanes add fields, not a number) — Disclosure.comments, Evidence.outcome,
 RunFacts.source, DigestIssues.human_runs, IssueSummary / IssueDetail.human_runs; item 1 FlowSummary.adjustments
-(FlowAdjustment); item 2 FlowSummary.maintenance (FlowMaintenance)."""
+(FlowAdjustment); item 2 FlowSummary.maintenance (FlowMaintenance). 1.5.6 G7: minor 4 — FlowSummary.aftercare
+(FlowAftercare, FlowAftercareEvent; features.flow-aftercare)."""
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED = 0, 2, 4
 """The exit codes feed v1 promises (§1.1): 0 done (a file that could not be read is a `problems[]` entry), 2 bad
 arguments, 4 refused (no such repository / Issue / sprint in the records, an unsafe path)."""
@@ -1045,6 +1046,23 @@ def mutations(view):
             "record": f"{pathsmod.MUTATIONS_DIR}/{head}/{pathsmod.MUTATION_RECORD}"}
 
 
+REVIEW_SWITCH = "review-feed"
+
+
+def review_switch_off(repo_dir, environ=None):
+    """1.5.6 E6: `feed review --repo-dir DIR` — None when features.review-feed is on in the settings committed on DIR's
+    default line (gitops.default_line_settings, the line the engine reads — the working folder's file never counts),
+    else the one `off: …` line saying where it was read."""
+    try:
+        ref, sha, raw = gitops.default_line_settings(os.path.abspath(repo_dir), None, environ)
+    except (gitops.GitError, OSError):
+        return f"off: features.{REVIEW_SWITCH} — no default line in {repo_dir} (nothing read)"
+    if raw is not None and featuresmod.enabled(raw, REVIEW_SWITCH):
+        return None
+    why = "no engine settings" if raw is None else "switched off"
+    return f"off: features.{REVIEW_SWITCH} — {why} on {ref} ({sha[:12]}) (nothing read)"
+
+
 def review_doc(home, repo, issue, environ=None, text=True, now=None, plugin_root=None, stage=None):
     """`feed review`: the envelope of Review. Refused when the records have no folder or no state for the Issue."""
     r = Reader(home, environ, text)
@@ -1373,7 +1391,9 @@ class Snapshot:
         """1.4.0 F1-8 (§6): [(key, FlowSummary, quota wait or None)] of the repository's flow.json (none: [])."""
         fp = pathsmod.FlowPaths(self.home, repo)
         key = repo
-        files = [fp.state, fp.lock, fp.supervisor_rc] + ([fp.tune] if os.path.lexists(fp.tune) else [])
+        ledger = aftercaremod.ledger_path(fp)                    # 1.5.6 G7: the after-the-PR ledger
+        files = ([fp.state, fp.lock, fp.supervisor_rc] + ([fp.tune] if os.path.lexists(fp.tune) else [])
+                 + ([ledger] if os.path.lexists(ledger) else []))
         cursor["f"][key] = _hash([_stat(p) for p in files])     # 1.5.0: a person's `flow tune` writes the ledger only
         fj = r.json(fp.state)
         if not isinstance(fj, dict):
@@ -1417,7 +1437,8 @@ class Snapshot:
                             "until": store.now_ts(x["until"]) if _num(x.get("until")) is not None else None}
                            for x in skipped],
                "queue_at": norm_ts(q.get("at")), "adjustments": self._adjustments(r, fp),
-               "maintenance": _flow_maintenance(fj.get("maintenance"))}
+               "maintenance": _flow_maintenance(fj.get("maintenance")),
+               "aftercare": _flow_aftercare(r.json(ledger))}
         if row["tracker"] is None:
             return []
         return [(key, row, {"until": store.now_ts(reset), "source": f"flow {repo}#{row['tracker']}"}
@@ -1482,6 +1503,30 @@ def _flow_maintenance(m):
         return None
     return {"share_used": _int(m.get("share_used")), "share_max": _int(m.get("share_max")),
             "security_open": _int(m.get("security_open")), "deps_issue": _int(m.get("deps_issue"))}
+
+
+def _flow_aftercare(led):
+    """1.5.6 G7: FlowSummary.aftercare of flow/aftercare.json (aftercare.summary's numbers and the last notifications) —
+    null without one; a field it does not have reads as 0 / null (the feed never refuses a record)."""
+    if not isinstance(led, dict):
+        return None
+    prs = [p for p in (led.get("prs") or {}).values() if isinstance(p, dict)] if isinstance(led.get("prs"), dict) else []
+    done = led.get("done") if isinstance(led.get("done"), dict) else {}
+    counts = led.get("counts") if isinstance(led.get("counts"), dict) else {}
+    A = codes.AftercareAction
+
+    def n(x):
+        return _int(x) or 0
+    return {"last_tick": norm_ts(led.get("last_tick")), "watched": sum(1 for p in prs if not p.get("settled")),
+            "merged": sum(1 for p in prs if p.get("state") == "merged"), "issues_closed": n(done.get(A.CLOSED.value)),
+            "github_closed": n(done.get(A.GITHUB_CLOSED.value)), "reopened_left": n(done.get(A.REOPENED_LEFT.value)),
+            "labels_removed": n(done.get("labels_removed")),
+            "notified": {k: n(v) for k, v in sorted(counts.items()) if isinstance(k, str)},
+            "pending": len(led.get("pending") or ()) if isinstance(led.get("pending"), list) else 0,
+            "errors": len(led.get("errors") or ()) if isinstance(led.get("errors"), list) else 0,
+            "recent": [{"at": norm_ts(e.get("at")), "kind": _str(e.get("kind")) or "?", "issue": _int(e.get("issue")),
+                        "pr": _int(e.get("pr"))} for e in (led.get("recent") or ())[-10:] if isinstance(e, dict)]
+            if isinstance(led.get("recent"), list) else []}
 
 
 def flow_extra(home, repo, environ=None, recent=10):
@@ -1574,6 +1619,9 @@ def add_parsers(sub, repo_type, issue_type, parser_class):
                                   "verdicts, the done gate, disclosure, the change (/gld review reads it)"))
     x.add_argument("--repo", required=True, type=repo_type, help="owner/name")
     x.add_argument("--issue", required=True, type=issue_type)
+    x.add_argument("--repo-dir", metavar="DIR",
+                   help="1.5.6: the checkout whose default line's settings decide features.review-feed — off: one "
+                        "`off: …` line, nothing read (what /gld review asks; never the working folder's file)")
     x = fd.add_parser("sprint", allow_abbrev=False, help="one sprint: the supervisor, sprint.json and its members")
     x.add_argument("--now", type=_now, help=argparse.SUPPRESS)
     x.add_argument("--home", help=argparse.SUPPRESS)
@@ -1609,6 +1657,10 @@ def run_cli(args, environ, out, plugin_root=None):
             doc = snapshot_doc(home, environ, not args.no_text, args.repo, args.since, args.changed_since, args.now,
                                plugin_root)
         elif args.action == "review":
+            off = review_switch_off(args.repo_dir, environ) if args.repo_dir else None
+            if off:
+                out.write(off + "\n")
+                return EXIT_OK
             doc = review_doc(home, args.repo, args.issue, environ, not args.no_text, args.now, plugin_root)
         elif args.action == "sprint":
             doc = sprint_doc(home, args.repo, args.tracker, environ, args.now, plugin_root)

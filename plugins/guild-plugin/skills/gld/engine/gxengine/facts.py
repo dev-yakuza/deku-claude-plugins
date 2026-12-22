@@ -41,6 +41,9 @@ import time
 from . import codes, defaults, globs, gitops, schema, store
 
 _MEASUREMENT_SESSION = ("cost_usd", "cache_read_input_tokens", "cache_creation_input_tokens", "num_turns")
+_LOCAL_SESSION = ("model", "model_digest", "num_ctx", "turns", "prompt_tokens_max", "output_tokens_max", "code",
+                  "cli_cost_usd")
+"""1.5.6 L2 A2: facts.session.local of a provider-local session (SessionResult.local) — numbers and a code, no text."""
 
 
 class FactMissing(Exception):
@@ -93,8 +96,10 @@ def _session_part(session_result, warnings):
     if not isinstance(stream_file, str) or not stream_file:
         raise FactMissing("session.stream_file")
     cost = getattr(s, "cost", None) or {}
+    provider = getattr(s, "provider", None) or defaults.SESSION_PROVIDER   # 1.5.6 L2 A2: SessionResult's
+    local = provider == defaults.LOCAL_REVIEW_PROVIDER
     out = {
-        "provider": defaults.SESSION_PROVIDER,          # 1.2.0 M3
+        "provider": provider,                           # 1.2.0 M3
         "session_id": getattr(s, "session_id", None),
         "cli_version": getattr(s, "cli_version", None),
         "end": end,
@@ -112,6 +117,11 @@ def _session_part(session_result, warnings):
         out[k] = v
     if out["cost_usd"] is not None and out["cost_usd"] < 0:
         out["cost_usd"] = None
+    if local:          # 1.5.6 L2 A2 (§3.1 비용, §3.5): a figure the CLI gave a model it does not know is no money
+        out["cost_usd"] = None
+        out["cost_basis"] = defaults.LOCAL_REVIEW_PROVIDER
+        lo = getattr(s, "local", None)
+        out["local"] = {k: lo.get(k) for k in _LOCAL_SESSION} if isinstance(lo, dict) else None
     denials = getattr(s, "denials", None)
     if denials is None:
         out["permission_denials"] = None
@@ -130,7 +140,7 @@ def _session_part(session_result, warnings):
     spawned = getattr(s, "exit_code", None) is not None or getattr(s, "result_event", None) is not None
     if spawned:
         for k in _MEASUREMENT_SESSION:
-            if out[k] is None:
+            if out[k] is None and not (local and k == "cost_usd"):
                 _warn(warnings, f"session.{k}", "not in the stream-json result event")
         if out["model"] is None:
             _warn(warnings, "session.model", "no model in the system/init event")

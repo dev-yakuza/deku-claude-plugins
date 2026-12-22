@@ -23,6 +23,7 @@ PY="${PY:-python3}"
 WORK="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 1; }
 [ -n "$WORK" ] && [ -d "$WORK" ] || { echo "mktemp -d gave no directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
+START="$WORK/.started"; : > "$START"   # 1.5.6 B: the pycache check counts only what THIS run wrote — a leftover of another session (1.5.3 run_all-1) is not ours
 PASS=0; FAIL=0
 
 # Hooks export these; left set, every `git -C <tmp>` below would act on the caller's repo.
@@ -1054,7 +1055,7 @@ eq "--epic: digits only" "$RC" "64"
 has "--epic: no --done-cards" "$RC:$(cat "$WORK/epic.err")" "64:stack_sync: --done-cards goes with --tracker only"
 
 # Only OUR module: other suites import their own, and a shared directory check would blame this one.
-PYC="$(ls "$(dirname "$SYNC")"/__pycache__/stack_sync.* 2>/dev/null)"
+PYC="$(find "$(dirname "$SYNC")/__pycache__" -name 'stack_sync.*' -newer "$START" 2>/dev/null)"
 [ -z "$PYC" ] && ok "no stack_sync .pyc written beside the plugin's scripts" || bad "pycache" "$PYC"
 
 echo

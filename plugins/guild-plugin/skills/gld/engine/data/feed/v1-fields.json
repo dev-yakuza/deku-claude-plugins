@@ -1,9 +1,9 @@
 {
   "format": 1,
-  "about": "1.3.0 D1 (v130/d1-dashboard-design.md §1.2–§1.5): the fields of `engine.py feed …` (feed v1) — the one source of schemas/feed-v1-*.schema.json (tools/gen_feed_schemas.py writes them; tests/test_feed_schema keeps them equal and keeps every v1 field, its type and the closed value lists of tests/fixtures/feed/v1-frozen.json). A field spec is a type name (str int num bool ts date any, or a type below) or {t, null, of, closed, text, max, const, artifact, src}: t list / map take `of`; `null` = the value may be null; `text` = a text field — redacted, cut to `max` characters and null under --no-text (always nullable); `closed` = one of the closed value lists below (adding a value is a breaking change: version + 1); `artifact` = the data/artifacts.json id the value is read from. Every field is always present (null when absent); an object carries no field outside its list. Open value lists (step ids, reason codes, roles, events, templates) are plain strings: a consumer shows a value it does not know as it is. 1.3.0 L4 (v130/l1-local-llm-design.md §5): minor 1 — the local model's fields, all added: IssueSummary / IssueDetail.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm, and (L9, the same minor — the 1.3.0 dev version) Sprint.head / llm (an answer only with the repository's features.local-llm on and the machine's local model on). 1.4.0 merge 3 (coordinator decision of 12-09, FL-12): minor 2 — all added: IssueDetail.overrides and IssueOverrides (OverrideSkip) (P9: the repository contract overrides the Issue runs with — null when it started with features.repo-contracts off) and Snapshot.flows and FlowSummary (FlowCurrent, FlowCounts, FlowWaits, FlowQueueItem, FlowSkipped) (F1-8, v140/f1-flow-mode-design.md §6: each repository's flow from its flow.json — an empty list without one). 1.5.0 (v150/3-feed-minor3-design.md): minor 3 — one number for the whole version, all added: Disclosure.comments and CommentFacts (CommentPart) (1.3.0 C1's counts, never the lines), Evidence.outcome (an open string: the engine's own reason first, derived from the exit code only without one — known values in its src), RunFacts.source (1.3.0 E2), DigestIssues.human_runs and IssueSummary / IssueDetail.human_runs (the person's evidence runs, apart from human answers); item 1 FlowSummary.adjustments (FlowAdjustment) (features.retro-tune: the changes the checkpoints made to the flow's caps); item 2 FlowSummary.maintenance (FlowMaintenance) (features.maintenance: the dependency share and the collector's numbers — null with it off).",
+  "about": "1.3.0 D1 (v130/d1-dashboard-design.md §1.2–§1.5): the fields of `engine.py feed …` (feed v1) — the one source of schemas/feed-v1-*.schema.json (tools/gen_feed_schemas.py writes them; tests/test_feed_schema keeps them equal and keeps every v1 field, its type and the closed value lists of tests/fixtures/feed/v1-frozen.json). A field spec is a type name (str int num bool ts date any, or a type below) or {t, null, of, closed, text, max, const, artifact, src}: t list / map take `of`; `null` = the value may be null; `text` = a text field — redacted, cut to `max` characters and null under --no-text (always nullable); `closed` = one of the closed value lists below (adding a value is a breaking change: version + 1); `artifact` = the data/artifacts.json id the value is read from. Every field is always present (null when absent); an object carries no field outside its list. Open value lists (step ids, reason codes, roles, events, templates) are plain strings: a consumer shows a value it does not know as it is. 1.3.0 L4 (v130/l1-local-llm-design.md §5): minor 1 — the local model's fields, all added: IssueSummary / IssueDetail.llm_story, IssueDetail.head / llm, Attempt.failure_kind, EngineState.local_llm, and (L9, the same minor — the 1.3.0 dev version) Sprint.head / llm (an answer only with the repository's features.local-llm on and the machine's local model on). 1.4.0 merge 3 (coordinator decision of 12-09, FL-12): minor 2 — all added: IssueDetail.overrides and IssueOverrides (OverrideSkip) (P9: the repository contract overrides the Issue runs with — null when it started with features.repo-contracts off) and Snapshot.flows and FlowSummary (FlowCurrent, FlowCounts, FlowWaits, FlowQueueItem, FlowSkipped) (F1-8, v140/f1-flow-mode-design.md §6: each repository's flow from its flow.json — an empty list without one). 1.5.0 (v150/3-feed-minor3-design.md): minor 3 — one number for the whole version, all added: Disclosure.comments and CommentFacts (CommentPart) (1.3.0 C1's counts, never the lines), Evidence.outcome (an open string: the engine's own reason first, derived from the exit code only without one — known values in its src), RunFacts.source (1.3.0 E2), DigestIssues.human_runs and IssueSummary / IssueDetail.human_runs (the person's evidence runs, apart from human answers); item 1 FlowSummary.adjustments (FlowAdjustment) (features.retro-tune: the changes the checkpoints made to the flow's caps); item 2 FlowSummary.maintenance (FlowMaintenance) (features.maintenance: the dependency share and the collector's numbers — null with it off). 1.5.6 (v156/flow-aftercare-design.md §7): minor 4 — added: FlowSummary.aftercare (FlowAftercare, FlowAftercareEvent) (features.flow-aftercare: the numbers of the flow's work after its pull requests, from flow/aftercare.json — null without one).",
   "schema": "gld-feed",
   "version": 1,
-  "minor": 3,
+  "minor": 4,
   "closed": {
     "kind": ["snapshot", "snapshot-delta", "issue", "review", "sprint"],
     "column": ["running", "needs-leader", "needs-human", "crashed", "closed", "rolled-back", "in-review", "done", "stopped", "idle"],
@@ -239,7 +239,8 @@
         "skipped": {"t": "list", "of": "FlowSkipped"},
         "queue_at": {"t": "ts", "null": true},
         "adjustments": {"t": "list", "of": "FlowAdjustment", "src": "1.5.0 (minor 3): the last ten changes the checkpoints made to the caps (features.retro-tune; flow/tune.jsonl), oldest first — empty without one, or when the ledger does not read (`problems` says so)"},
-        "maintenance": {"t": "FlowMaintenance", "null": true, "src": "1.5.0 (minor 3): flow.json's maintenance — the dependency share and the maintenance collector's last numbers (features.maintenance); null with the switch off or before a run had it"}
+        "maintenance": {"t": "FlowMaintenance", "null": true, "src": "1.5.0 (minor 3): flow.json's maintenance — the dependency share and the maintenance collector's last numbers (features.maintenance); null with the switch off or before a run had it"},
+        "aftercare": {"t": "FlowAftercare", "null": true, "src": "1.5.6 (minor 4): the flow's work after its pull requests (features.flow-aftercare) — flow/aftercare.json's numbers; null without one (the switch never on here)"}
       }
     },
     "FlowAdjustment": {
@@ -258,6 +259,30 @@
         "share_max": {"t": "int", "null": true, "src": "how many of them the share allows (limits.maintenance_share, default 2; features.retro-tune may move it 0–3) — full at share_used >= share_max: a dependency Issue is skipped share-full"},
         "security_open": {"t": "int", "null": true, "src": "the open security maintenance Issues at the collector's last answer (null: none answered yet)"},
         "deps_issue": {"t": "int", "null": true, "src": "the rolling dependency maintenance Issue at the collector's last answer (null: none)"}
+      }
+    },
+    "FlowAftercare": {
+      "about": "1.5.6 (v156/flow-aftercare-design.md §7): what the flow did after its pull requests — the local ledger only, never GitHub",
+      "fields": {
+        "last_tick": {"t": "ts", "null": true, "src": "the last tick (every 10 minutes at most while the flow runs)"},
+        "watched": {"t": "int", "src": "the flow's pull requests not settled yet (open, or merged with something left to do)"},
+        "merged": {"t": "int", "src": "the flow's pull requests seen merged"},
+        "issues_closed": {"t": "int", "src": "Issues the flow closed because GitHub left them open after the merge"},
+        "github_closed": {"t": "int", "src": "merged pull requests whose Issue was closed already (GitHub's closing line, or a person)"},
+        "reopened_left": {"t": "int", "src": "merged pull requests whose Issue a person had reopened — left alone"},
+        "labels_removed": {"t": "int", "src": "guild:ready, guild:needs-human and step labels taken off closed Issues"},
+        "notified": {"t": "map", "of": "int", "src": "notifications sent by kind — an open list: merged, changes-requested, review-comment, ci-failed, human-wait, write-failed"},
+        "pending": {"t": "int", "src": "notifications whose tracker comment did not land yet"},
+        "errors": {"t": "int", "src": "the errors kept in the ledger (its last ten)"},
+        "recent": {"t": "list", "of": "FlowAftercareEvent", "src": "the last ten notifications sent, oldest first"}
+      }
+    },
+    "FlowAftercareEvent": {
+      "fields": {
+        "at": {"t": "ts", "null": true},
+        "kind": {"t": "str", "src": "an open list (FlowAftercare.notified's kinds)"},
+        "issue": {"t": "int", "null": true},
+        "pr": {"t": "int", "null": true}
       }
     },
     "FlowCurrent": {

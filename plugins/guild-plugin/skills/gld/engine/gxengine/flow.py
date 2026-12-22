@@ -62,9 +62,9 @@ import traceback
 
 import subprocess
 
-from . import (basecheck, codes, defaults, features as featuresmod, flowqueue, fsafe, github, gitops, incidents,
-               lifecycle, maintenance, memberrun, paths as pathsmod, repoconfig, schema, sprintdag, sprintfacts,
-               sprinttracker, store, tune)
+from . import (aftercare as aftercaremod, basecheck, codes, defaults, features as featuresmod, flowqueue, fsafe, github,
+               gitops, incidents, lifecycle, maintenance, memberrun, paths as pathsmod, repoconfig, schema, sprintdag,
+               sprintfacts, sprinttracker, store, tune)
 
 EXIT_OK, EXIT_LOCKED, EXIT_REFUSED = 0, 3, 4
 ENGINE_HEAD = re.compile(r"\Agld/(?:evolve-)?[1-9][0-9]*\Z")
@@ -334,7 +334,7 @@ def maintenance_facts(config, home, repo):
 def new_starts(items):
     """The last FLOW_MAINT_SHARE_LAST new starts (action dev, started) of flow.json's items, oldest first — the share's
     window (an item going on or answered is no new start)."""
-    new = [r["issue"] for r in items or () if r.get("action") == "dev" and r.get("started")]
+    new = [r["issue"] for r in items or () if r.get("action") == codes.FlowAction.DEV.value and r.get("started")]
     return new[-defaults.FLOW_MAINT_SHARE_LAST:]
 
 
@@ -478,6 +478,9 @@ pass on their own, flowqueue.passing) is the state idle and waits.idle, but its 
 clock (`idle`) starts again after it."""
 UNIT_NAMES = ("spawn_member", "base_check", "tracker", "git", "self_check", "facts", "evolve_open", "health", "now",
               "sleep", "maintenance")
+OPTIONAL_UNITS = ("aftercare",)
+"""1.5.6 G7: seams a caller may leave out — `aftercare` defaults to aftercare.tick (it does nothing with
+features.flow-aftercare off)."""
 MARKER_ITEM_KEYS = ("issue", "outcome", "block", "stop_reason", "pr", "draft")
 
 
@@ -503,11 +506,13 @@ class FlowUnits:
     evolve_open(repo, checkout, environ, plugin_root) → the unprocessed evolve signals or None (F1-6, evolve_open);
     health(repo, checkout, environ, plugin_root, *, propose, backpressure) → the checkpoint's health facts (1.4.0
     merge 2, health_checkpoint); maintenance(repo, checkout, environ, plugin_root) → the collector's numbers (1.5.0
-    item 2, maintenance_file)."""
+    item 2, maintenance_file); aftercare(gh, fp, items, *, home, now, environ) → {log, reads, warnings} (1.5.6 G7,
+    aftercare.tick — optional, OPTIONAL_UNITS)."""
 
     def __init__(self, **units):
-        if set(units) != set(UNIT_NAMES):
-            raise TypeError(f"FlowUnits needs exactly {UNIT_NAMES}")
+        if set(units) - set(OPTIONAL_UNITS) != set(UNIT_NAMES):
+            raise TypeError(f"FlowUnits needs exactly {UNIT_NAMES} (and may have {OPTIONAL_UNITS})")
+        self.aftercare = aftercaremod.tick
         for k, v in units.items():
             setattr(self, k, v)
 
@@ -738,7 +743,7 @@ def default_units(self_check):
     return FlowUnits(spawn_member=memberrun.spawn_member, base_check=basecheck.check, tracker=FlowTracker,
                      git=gitops, self_check=self_check, facts=gather, evolve_open=evolve_open,
                      health=health_checkpoint, now=time.time,
-                     sleep=time.sleep, maintenance=maintenance_file)
+                     sleep=time.sleep, maintenance=maintenance_file, aftercare=aftercaremod.tick)
 
 
 # -- the ledger --
@@ -904,6 +909,8 @@ class _Run(memberrun.Supervisor):
         self.seg_share_full = set()      # rt7: the Issues skipped share-full at this segment's queue reads (this run)
         self.pinned = {k: getattr(options, k) for k in tune.knob_names() if getattr(options, k, None) is not None}
         self.pin_said = False            # 1.5.0 item 1: the person's flags of this run are in the tune ledger
+        self.aftercare_next = None       # 1.5.6 G7: no tick before this time (epoch) — None: the next call ticks
+        self.aftercare_off = False       # 1.5.6 G7: the ledger did not read — off for this run
 
     # -- records (memberrun.Supervisor's hooks) --
     def log(self, event, **fields):
@@ -1072,7 +1079,7 @@ class _Run(memberrun.Supervisor):
         self.passing = flowqueue.passing(got)
         self.epics_on = bool(facts.get("epics_on"))
         self.epic_numbers = {x["number"] for x in facts["issues"] if flowqueue.EPIC_LABEL in flowqueue._labels(x)}
-        return next((q for q in got["queue"] if q["issue"] not in self.passed or q["action"] == "answer"), None)
+        return next((q for q in got["queue"] if q["issue"] not in self.passed or q["action"] == codes.FlowAction.ANSWER.value), None)
 
     def boundary_once(self):
         if self.seg_waits is None:
@@ -1081,6 +1088,7 @@ class _Run(memberrun.Supervisor):
         self.check()
         if memberrun.engine_sha256(self.o.plugin_root) != self.s["engine_sha256"]:
             raise self.engine_changed()
+        self.aftercare_tick()
         if not self.quota_waits():
             t0 = self.u.now()
             self.wait_window()
@@ -1165,7 +1173,7 @@ class _Run(memberrun.Supervisor):
         if issue in self.epic_numbers and self.epics_on:
             self.epics.add(issue)
         argv, extra = None, {"action": row["action"], "rank": row["rank"]}
-        if row["action"] == "answer":
+        if row["action"] == codes.FlowAction.ANSWER.value:
             argv = self.answer_argv(issue)
             if argv is None:
                 return self.end(row, O.REFUSED)
@@ -1227,7 +1235,7 @@ class _Run(memberrun.Supervisor):
 
     def record(self, row):
         row["ended"] = store.now_ts() if row["started"] else None
-        if row["action"] == "answer" and row["started"]:
+        if row["action"] == codes.FlowAction.ANSWER.value and row["started"]:
             for path in (self.sp.answer_file(row["issue"]), self.sp.answer_file(row["issue"])[:-5] + ".note.txt"):
                 try:
                     os.unlink(path)                           # the answer is spent, whatever came of it
@@ -1503,6 +1511,54 @@ class _Run(memberrun.Supervisor):
         self.say(f"segment {k}: evolve ended (exit {rc})" + (f" — ${cost:.2f}" if cost is not None
                                                              else f" — cost not read, ${cap:.2f} counted"))
         self.beat(force=True)
+
+    # -- 1.5.6 G7 (v156/flow-aftercare-design.md): features.flow-aftercare --
+    def sleep(self):
+        """Supervisor.sleep (every wait's minute — the window, the quota, merge, human, idle) and then a tick after the
+        pull requests when one is due: a merge or a review is seen while the flow waits for it."""
+        super().sleep()
+        self.aftercare_tick()
+
+    def aftercare_tick(self):
+        """aftercare.tick at most every AFTERCARE_POLL_S, with the base's switches (nothing called with
+        features.flow-aftercare off, or before the base's settings were read). It never stops the flow: whatever it
+        raises is a warning (the ledger that does not read turns it off for this run), what it did one `aftercare` log
+        line."""
+        if self.aftercare_off or self.s is None or not featuresmod.enabled(self.feature_config, aftercaremod.SWITCH):
+            return
+        now = self.u.now()
+        if self.aftercare_next is not None and now < self.aftercare_next:
+            return
+        self.aftercare_next = now + defaults.AFTERCARE_POLL_S
+        try:
+            got = self.u.aftercare(self.gh, self.sp, self.s["items"], home=self.o.engine_home, now=now,
+                                   environ=self.o.environ) or {}
+        except aftercaremod.Unreadable as e:
+            self.aftercare_off = True
+            self.warn(f"after the pull requests: off for this run — {e}")
+            return
+        except Halt:
+            raise
+        except Exception as e:  # noqa: BLE001 — the flow's own work goes on (§8)
+            self.warn(f"after the pull requests: {type(e).__name__}: {e}"[:500])
+            return
+        for w in got.get("warnings") or ():
+            self.warn(w)
+        data = got.get("log")
+        if not data:
+            return
+        self.log(EV.AFTERCARE, data=data)
+        said = []
+        if data["merged"]:
+            said.append("merged " + " ".join(f"#{n}" for n in data["merged"]))
+        if data["closed"]:
+            said.append("closed " + " ".join(f"#{n}" for n in data["closed"]))
+        if data["labels"]:
+            said.append(f"labels off {sum(len(v) for v in data['labels'].values())}")
+        said += [f"{k} {v}" for k, v in data["notified"].items()]
+        if data["errors"]:
+            said.append("errors " + ", ".join(data["errors"]))
+        self.say("after the PRs: " + ", ".join(said))
 
     # -- memberrun.MemberRunner hooks --
     def member_flags(self):
@@ -1832,6 +1888,7 @@ def facts_object(gh, fp, *, segment=None, now=None, reads=FACTS_READS):
                 "tracker", "run", "state", "halt", "finish", "segment", "waits", "spent_usd", "limits")},
             "items": rows, "github": {"reads": r.count, "reads_max": reads, "skipped": skipped,
                                       "errors": errors},
+            "aftercare": aftercaremod.facts(fp),       # 1.5.6 G7: the ledger's numbers (None without one)
             "definitions": FACTS_DEFINITIONS}
 
 
@@ -1853,6 +1910,7 @@ def facts_text(obj):
     g = obj["github"]
     lines.append(f"- github reads {g['reads']} of {g['reads_max']}" + (f", not read: {', '.join('#%d' % n for n in g['skipped'])}"
                                                                       if g["skipped"] else ""))
+    lines += ["- " + x for x in aftercaremod.facts_lines(obj.get("aftercare"))]      # 1.5.6 G7
     return "\n".join(lines) + "\n"
 
 

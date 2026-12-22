@@ -7,7 +7,8 @@ replace or add an input file in `in_dir`, or change `session.model` / `session.e
 records (the replay gives it only its own copy).
 
 Names: `none` (the control group — the recorded session unchanged) and the parametric `model:<value>` and
-`effort:<value>`. The render still checks the value against the repository's allow-list (render.RenderInput), so
+`effort:<value>` (1.5.6 L2 A4: and `provider:local` — the judge sessions of a local review seat on the local
+model). The render still checks the value against the repository's allow-list (render.RenderInput), so
 an unknown model is a refused session, never a silent default. Later bundles add theirs here (a new frame section,
 a slim diff, `disclosure.report` as an extra input).
 
@@ -217,7 +218,7 @@ import json
 import os
 import re
 
-from . import codes, comments as commentsmod, instructions, knowsearch, roles, schema
+from . import codes, comments as commentsmod, defaults, instructions, knowsearch, localprovider, roles, schema
 from .policy import allowance, disclosure, judgment, reviewdiff, stages
 from .policy import knowledge as policyknowledge
 from .policy import lean as policylean
@@ -277,13 +278,15 @@ THIS_CALL = "\n\n## This call\n"
 
 
 def _explain_pairs(switches):
-    """1.2.0 A4: (off text, on text) of every allowance explain rule whose text differs with `switches`."""
+    """1.2.0 A4: (off text, on text) of every allowance explain rule whose text differs with `switches`. 1.5.6 G5
+    (E23): also the pair a leader text below from_stage holds (policy.allowance `below_from_stage`), when it differs."""
     out = []
+    below = allowance.table()["from_stage"] - 1
     for rule in allowance.table()["explain"]["rules"]:
-        off, on = allowance.explain(rule), allowance.explain(rule, {"switches": switches})
-        if on != off and off:            # 1.2.0 C1 / B2: an empty off text has no place to find (allow_foreign_file
-                                         # puts it; a B2 `section` rule is added, never replaced)
-            out.append((off, on))
+        for ctx in ({}, {"stage": below}):
+            off, on = allowance.explain(rule, ctx), allowance.explain(rule, dict(ctx, switches=switches))
+            if on != off and off and (off, on) not in out:      # 1.2.0 C1 / B2: an empty off text has no place to
+                out.append((off, on))     # find (allow_foreign_file puts it; a B2 `section` rule is added, never replaced)
     return out
 
 
@@ -1380,9 +1383,45 @@ def health(brief, in_dir):
 
 
 NAMED[HEALTH] = health
+PROVIDER = "provider"
+LOCAL_PROVIDER = f"{PROVIDER}:{localprovider.PROVIDER}"
+
+
+def _provider(value):
+    """1.5.6 L2 A4: `provider:local` — a recorded judge role session of a local review seat
+    (defaults.LOCAL_REVIEW_STEPS; result_kind review) as the local model would answer it: session.provider local, effort low
+    (defaults.LOCAL_REVIEW_EFFORT). replay.Runner gives it the rest from llm.json `review` (the model, num_ctx, the
+    seats it narrows to, the size check, the heavy-run lock, the unload). Not applicable (VariantError): a leader, a
+    writer or the developer, another step, a code-mode session (Bash)."""
+    if value != localprovider.PROVIDER:
+        raise VariantError(f"{PROVIDER}: only {LOCAL_PROVIDER} (anthropic is the control `{NONE}`)")
+
+    def transform(brief, in_dir):
+        sess = brief.setdefault("session", {})
+        if brief.get("kind") != codes.StepKind.ROLE.value or brief.get("role_class") != codes.RoleClass.JUDGE.value \
+                or brief.get("result_kind") != codes.ResultKind.REVIEW.value:
+            raise VariantError(f"{LOCAL_PROVIDER}: a review (judge) role session only")
+        if brief.get("step") not in defaults.LOCAL_REVIEW_STEPS:
+            raise VariantError(f"{LOCAL_PROVIDER}: {localprovider.CODE_STEP}: {brief.get('step')} is no local review "
+                               "seat")
+        if sess.get("code_mode") is True:
+            raise VariantError(f"{LOCAL_PROVIDER}: a code-mode session (Bash) is no local review seat")
+        sess["provider"] = localprovider.PROVIDER
+        sess["effort"] = defaults.LOCAL_REVIEW_EFFORT
+        return brief, in_dir
+    transform.__doc__ = f"session.provider = {value!r}, effort {defaults.LOCAL_REVIEW_EFFORT}"
+    return transform
+
+
+def is_local(name):
+    """1.5.6 L2 A4: the variant runs its sessions on the local model (replay.Runner's llm.json part)."""
+    return name == LOCAL_PROVIDER
+
+
 PARAMETRIC = {
     "model": _session_value("model"),
     "effort": _session_value("effort"),
+    PROVIDER: _provider,
 }
 _NAME = re.compile(r"\A[a-z][a-z0-9-]*(?::[A-Za-z0-9._-]+)?\Z")
 

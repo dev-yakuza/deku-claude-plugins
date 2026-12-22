@@ -266,6 +266,8 @@ def scenario2(answer="approve"):
          "reason": "real-defect", "cost_usd": 0.22, "counted": True, "failed": None},
         {"kind": "check", "k": 1, "sessions": [1], "situation": "done-gate", "step": None, "answer": answer,
          "reason": "acceptance-met", "cost_usd": 1.1, "counted": False, "failed": None}]
+    # 1.5.6 E17 (v150-m2bgold): the engine counts the `blocked` call (codes.LEADER_CALL_COUNTED) in totals too
+    state["totals"] = dict(state["totals"], leader_calls=sum(1 for c in state["leader_calls"] if c["counted"]))
     results = copy.deepcopy(results)
     results["done-gate"] = {
         "answer": answer, "reason": "acceptance-met", "step": None, "recommendation": None,

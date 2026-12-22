@@ -677,7 +677,7 @@ class History(unittest.TestCase):
             path = os.path.join(tmp, "in.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump({"text": self.tracker("0123456789ab")}, f, ensure_ascii=False)
-            p = subprocess.run([sys.executable, "-I", STABLE_DAG, "--input", path, "--mode", "hash"],
+            p = subprocess.run([sys.executable, "-I", "-B", STABLE_DAG, "--input", path, "--mode", "hash"],
                                capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         stored = p.stdout.split()[0]

@@ -620,12 +620,17 @@ def _proves_repro(template):
 TEST_CODE_DEFECT_NOTE = (
     "the analysis says type: bug with changes: tests-only — a template with repro-red runs the reproduce step's test "
     "files as they are at HEAD on the recorded base and needs them red: when the defect is the test code itself (a "
-    "test's wait, isolation or order; production behaviour right and unchanged), the fix changes that very file and "
-    "repro-red can never be red after it — rerun analyze naming type: refactor, safety_net: none (the existing "
-    "tests changed and declared); a defect in production code, or in a shared test helper a new reproduction test "
+    "test's wait, isolation or order, or an expected value, golden or snapshot out of date; production behaviour "
+    "right and unchanged), the fix changes that very file and repro-red can never be red after it — rerun analyze "
+    "naming type: refactor, safety_net: none (the existing tests changed and declared); an out-of-date expectation "
+    "only when the Issue or what it cites says today's output is the intended one, otherwise which side to change is "
+    "a human's decision (escalate); a defect in production code, or in a shared test helper a new reproduction test "
     "can show, keeps bug")
 """1.5.3 N6 (omc #706: bug template, the flaky test was the reproduction and the fix, reproduce 5 times, then a
-human's reclassification as refactor): leader.templates_note's line for a tests-only bug analysis."""
+human's reclassification as refactor): leader.templates_note's line for a tests-only bug analysis. 1.5.6 A1: the
+same line names an out-of-date expected value, golden or snapshot (the reproduce step may not change a golden, and
+the fix would change the expectation that shows the defect) — with the condition that tells it from an intended
+production change."""
 
 
 def _counter(state, name):

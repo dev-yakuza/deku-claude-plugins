@@ -26,6 +26,20 @@ def steps_of(state):
     return {s["id"]: s["status"] for s in state["steps"]}
 
 
+def wait_for_child(test, child, reached, what, timeout=600):
+    """1.5.6 B: poll `reached()` while the engine `child` runs — fail at once when the child has ended, else after
+    `timeout` s. A fixed deadline of 90 / 120 s was the time the child needs on a quiet machine, not on a loaded one
+    (load 18-37 while several worktrees run their suites)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if reached():
+            return
+        if child.poll() is not None:
+            test.fail(f"the engine ended (exit {child.returncode}) before {what}")
+        time.sleep(0.2)
+    test.fail(f"the engine never reached {what} in {timeout} s")
+
+
 def events(log, name):
     return [l for l in log if l["event"] == name]
 
@@ -672,14 +686,9 @@ class Lifecycle(Base):
         child = subprocess.Popen([sys.executable, "-I", "-B", "-c", self.CHILD, ENGINE, self.w.tmp],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            deadline = time.time() + 90
-            while time.time() < deadline:
-                st = self.w.state() if os.path.exists(self.w.paths().state) else None
-                if st and steps_of(st).get("implement") == "running":
-                    break
-                time.sleep(0.2)
-            else:
-                self.fail("the engine never reached implement")
+            wait_for_child(self, child, lambda: steps_of(self.w.state() if os.path.exists(self.w.paths().state)
+                                                         else {"steps": []}).get("implement") == "running",
+                           "implement")
             self.assertIsNotNone(lifecycle.lock_holder(self.w.paths()))
             os.kill(child.pid, signal.SIGKILL)
             child.wait()
@@ -709,8 +718,9 @@ class Lifecycle(Base):
         "        if inp.step != 'implement':\n"
         "            return super().run_session(inp, *a, **k)\n"
         "        p = subprocess.Popen(['sleep', '300'], start_new_session=True)\n"   # a claude in its own group
-        "        open(sys.argv[3], 'w').write(str(p.pid))\n"
         "        try:\n"
+        "            open(sys.argv[3] + '.tmp', 'w').write(str(p.pid))\n"         # whole, or not there (1.5.6 B)
+        "            os.rename(sys.argv[3] + '.tmp', sys.argv[3])\n"
         "            p.wait()\n"
         "        finally:\n"
         "            runner.kill_group(p)\n"                                       # as session.run_session does
@@ -726,11 +736,10 @@ class Lifecycle(Base):
         child = subprocess.Popen([sys.executable, "-I", "-B", "-c", self.TERM_CHILD, ENGINE, self.w.tmp, pid_file],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            deadline = time.time() + 90
-            while time.time() < deadline and not os.path.exists(pid_file):
-                time.sleep(0.2)
-            self.assertTrue(os.path.exists(pid_file), "the engine never reached implement")
-            time.sleep(0.3)
+            # 1.5.6 B: the pid file appears whole (renamed into place) inside the session's try, so the SIGTERM
+            # needs no head start (it was a 0.3 s sleep — a loaded machine could read an empty file, or signal
+            # before the child's `try:` that kills the group)
+            wait_for_child(self, child, lambda: os.path.exists(pid_file), "implement")
             with open(pid_file) as f:
                 grand = int(f.read())
             os.kill(child.pid, signal.SIGTERM)
@@ -782,16 +791,12 @@ class Lifecycle(Base):
         attempt 3 without the review's findings (returned stopped at attempt 2's start) and without the resume."""
         child = subprocess.Popen([sys.executable, "-I", "-B", "-c", self.RETURN_CHILD, ENGINE, self.w.tmp],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def attempt_2_runs():
+            st = self.w.state() if os.path.exists(self.w.paths().state) else None
+            imp = next((x for x in (st or {}).get("steps", ()) if x["id"] == "implement"), {})
+            return imp.get("status") == "running" and imp.get("latest_attempt") == 2
         try:
-            deadline = time.time() + 120
-            while time.time() < deadline:
-                st = self.w.state() if os.path.exists(self.w.paths().state) else None
-                imp = next((x for x in (st or {}).get("steps", ()) if x["id"] == "implement"), {})
-                if imp.get("status") == "running" and imp.get("latest_attempt") == 2:
-                    break
-                time.sleep(0.2)
-            else:
-                self.fail("the engine never reached implement attempt 2")
+            wait_for_child(self, child, attempt_2_runs, "implement attempt 2")
             os.kill(child.pid, signal.SIGKILL)
             child.wait()
         finally:

@@ -71,7 +71,6 @@ HEALTH_MARKER = "<!-- guild:health path={path} -->"     # 1.4.0 merge 1: health.
 OPEN, ADOPTED, DONE, DECLINED, DUPLICATE = "open", "adopted", "done", "declined", "duplicate"
 STATES = (OPEN, ADOPTED, DONE, DECLINED, DUPLICATE)
 CLOSED_STATES = (DONE, DECLINED, DUPLICATE)
-STALE_DAYS = 30                      # G-5: an open proposal nobody answered for this long is shown by evolve outcomes
 CREATE, SKIP = "create", "skip"
 EXIT_OK, EXIT_REFUSED = 0, 4
 _WORD = re.compile(r"[0-9A-Za-zㄱ-ㆎ가-힣]+")
@@ -89,7 +88,7 @@ def load_table(path=TABLE_FILE):
     except (OSError, ValueError) as e:
         raise IssuesError(f"{path}: {e}") from None
     ok = isinstance(t, dict) and t.get("format") == FORMAT and isinstance(t.get("kinds"), dict) and t["kinds"]
-    for k in ("total_open_max", "closed_days", "declined_new_evidence"):
+    for k in ("total_open_max", "closed_days", "declined_new_evidence", "stale_days"):
         ok = ok and isinstance(t.get(k), int) and t[k] >= 0
     for row in (t.get("kinds") or {}).values() if ok else ():
         ok = ok and isinstance(row, dict) and isinstance(row.get("label"), str) and \
@@ -103,7 +102,7 @@ def load_table(path=TABLE_FILE):
     if not ok:
         raise IssuesError(f"{path}: not a proposal issue table (format {FORMAT}, kinds with label, proposal_kind, "
                           "caps and a known switch — a guild:health row's required; total_open_max, closed_days, "
-                          "declined_new_evidence)")
+                          "declined_new_evidence, stale_days)")
     return t
 
 
@@ -536,20 +535,21 @@ def to_text(rep):
 
 # --- 1.4.0 G1 GP8: evolve outcomes ---------------------------------------------------------------------------------
 
-def outcomes(ledger, kind, now_day):
+def outcomes(ledger, kind, now_day, stale_days=None):
     """The adoption of a row's proposal issues from the ledger (pure): made, open (the label on), adopted (the label
     off, open), done (closed completed — adopted), declined (not planned), duplicate; adoption = (adopted + done) /
     made, decline = declined / made, the median days from the issue to the read that found it adopted, and the open
-    ones nobody answered for STALE_DAYS days (G-5: the engine never closes them)."""
+    ones nobody answered for `stale_days` days (default: the table's stale_days; G-5: the engine never closes them)."""
+    stale_days = load_table()["stale_days"] if stale_days is None else stale_days
     rows = [dict(e, issue=n) for n, e in sorted(ledger.items()) if e.get("kind", "goal") == kind]
     c = {s: sum(1 for e in rows if e["state"] == s) for s in STATES}
     made = len(rows)
     days = sorted(d for d in (_days_between(e.get("at"), e.get("adopted_at")) for e in rows) if d is not None)
-    stale = [e["issue"] for e in rows if e["state"] == OPEN and (_days_since(e.get("at"), now_day) or 0) >= STALE_DAYS]
+    stale = [e["issue"] for e in rows if e["state"] == OPEN and (_days_since(e.get("at"), now_day) or 0) >= stale_days]
     adopted = c[ADOPTED] + c[DONE]
     return {"made": made, **c, "adoption": round(adopted / made, 4) if made else None,
             "adoption_raw": f"{adopted}/{made}", "decline": round(c[DECLINED] / made, 4) if made else None,
-            "days_to_adopt_median": days[len(days) // 2] if days else None, "stale": stale}
+            "days_to_adopt_median": days[len(days) // 2] if days else None, "stale": stale, "stale_days": stale_days}
 
 
 def _days_between(a, b):
@@ -570,7 +570,7 @@ def run_outcomes(repo, environ, kind="goal", github_read=False, make_gh=None, no
     if github_read and ledger:
         gh = (make_gh or (lambda r: github.Gh(r, env=environ, plugin_root=plugin_root)))(repo)
         ledger = refresh(gh, home, repo, ledger, table["kinds"][kind]["label"], now, kind=kind)
-    got = outcomes(ledger, kind, datetime.date.fromisoformat(now[:10]))
+    got = outcomes(ledger, kind, datetime.date.fromisoformat(now[:10]), table["stale_days"])
     return {"format": FORMAT, "kind": "evolve-outcomes", "repo": repo, "row": kind, "generated_at": now,
             "github": bool(github_read), **got}
 
@@ -583,7 +583,7 @@ def outcomes_text(rep):
              f"  열림 {rep['open']} · 채택(열림) {rep['adopted']} · 완료 {rep['done']} · 거절 {rep['declined']} · "
              f"중복 {rep['duplicate']} · 채택까지 중앙 {rep['days_to_adopt_median'] if rep['days_to_adopt_median'] is not None else '—'}일"]
     if rep["stale"]:
-        lines.append(f"  {STALE_DAYS}일+ 미응답: " + ", ".join(f"#{n}" for n in rep["stale"]))
+        lines.append(f"  {rep['stale_days']}일+ 미응답: " + ", ".join(f"#{n}" for n in rep["stale"]))
     return "\n".join(lines) + "\n"
 
 

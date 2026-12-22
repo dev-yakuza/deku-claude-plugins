@@ -49,7 +49,10 @@ when that process is gone, and says who holds it when it lives.
 when the process ends however it ends; {pid, who, at} in it) for the whole run (evalset run, evalset hidden verify
 --write); a second one is refused before it starts (CasesBusy, naming the holder). lock_cases never takes over a
 marker of another live process (CasesBusy) and keeps the mode a stale marker recorded (not the 0 that marker's lock
-left); unlock_cases never gives a folder back a mode its owner cannot list.
+left); unlock_cases never gives a folder back a mode its owner cannot list. 1.5.6 E9: the marker also names the engine
+process group reading under it (mark_engine) — a runner killed outright leaves that engine running, and the marker
+stays in force (_holder) until the engine too is gone: before, the next run took the dead runner's marker as stale and
+opened the folder while that orphan could read it.
 
 A case (schemas/evalset-case.schema.json) is `<id>.json` + its frozen `<id>.issue.md`. 1.2.0 M10b: the cases live
 outside every repository, in <engine home>/evalset/cases (default_cases; DIR / --cases another folder) — the
@@ -69,8 +72,11 @@ scored as a miss. Scored per case (score_case):
   must_pass      every expected run step's last attempt exited 0
   done-gate      replay.compare_session (the M2 comparer) of the case's done-gate answer and the result's (each
                  the last answer the engine acted on — last_done_gate):
-                 the answer and the AC verdicts (agreement ≥ replay.PASS_AC) — matched by AC id, so only when the
-                 run's analysis has the original's AC id set (else `ac_comparable` false: counted apart, not judged)
+                 the answer and the AC verdicts (agreement ≥ replay.PASS_AC) — 1.5.6 E11: matched by AC text when the
+                 case's ACs and the run's analysis both have it (match_acs: one to one, each the other's single best,
+                 ≥ AC_TEXT_MIN alike; the numbers play no part — `ac_match` text), else by AC id, so only when the
+                 run's analysis has the original's AC id set (`ac_match` id); no pairing → `ac_comparable` false:
+                 counted apart, not judged (a not-judged result still passes — OE-3)
   pass           all of the above (the done-gate only when the case has one)
   writers        the writing roles' outputs as replay compares them — an analysis' AC id set, else the Jaccard of
                  the file paths the text names. M4 (v120/baseline/r0-noise.md): writing roles vary on the same
@@ -217,8 +223,9 @@ def load_cases(folder):
     if not os.path.isdir(folder):
         raise EvalsetError(f"no cases folder: {folder}")
     if not os.access(folder, os.R_OK | os.X_OK):
+        who = _holder(_marker(folder))
         raise EvalsetError(f"{folder}: not readable — an evaluation run holds it while its engine runs "
-                           f"({os.path.basename(folder)}{LOCK_SUFFIX} names it)")
+                           + (f"(locked by {who})" if who else f"({os.path.basename(folder)}{LOCK_SUFFIX} names it)"))
     out = {}
     for name in sorted(os.listdir(folder)):
         if not name.endswith(CASE_SUFFIX) or name.startswith("."):
@@ -333,16 +340,59 @@ def _alive(pid):
 OWNER_RX = 0o500
 
 
+def _group_alive(pgid):
+    """1.5.6 E9: does the process group `pgid` (an engine an evaluation run started in a session of its own) still
+    have a member? (evalrun.engine_alive's reading: EPERM — a group of only a zombie leader — is gone.)"""
+    if not isinstance(pgid, int) or isinstance(pgid, bool) or pgid <= 1:
+        return False
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
 def _marker(folder):
-    """(pid, mode) of the folder's lock marker, or None (none, or unreadable)."""
+    """(pid, mode, engine) of the folder's lock marker — engine: the process group of the engine reading under it
+    (1.5.6 E9, mark_engine), else None — or None (none, or unreadable)."""
     marker = os.path.realpath(folder) + LOCK_SUFFIX
     if not os.path.isfile(marker):
         return None
     try:
         got = json.loads(_read(marker).decode("utf-8"))
-        return int(got["pid"]), int(got["mode"])
-    except (OSError, ValueError, KeyError, TypeError):
+        eng = got.get("engine")
+        return int(got["pid"]), int(got["mode"]), eng if isinstance(eng, int) and not isinstance(eng, bool) else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def _holder(held):
+    """1.5.6 E9 (v150-m2fix §7, NEXT:90 — the gap since 1.3.0 V10): who keeps a lock marker in force, or None (stale,
+    or this process's): its process when that lives and is not this one; else the engine process group it names when
+    that lives — a runner killed outright (SIGKILL) leaves its engine running in a session of its own, an orphan that
+    still reads the cases, so the folder stays locked until it ends."""
+    if held is None:
+        return None
+    pid, _mode, engine = held
+    if pid == os.getpid():
+        return None
+    if _alive(pid):
+        return f"process {pid}"
+    if engine is not None and _group_alive(engine):
+        return (f"engine process group {engine} — its evaluation runner (pid {pid}) is gone, the engine still runs "
+                f"and can read the cases: stop it (kill -TERM -{engine}) or wait for it to end")
+    return None
+
+
+def mark_engine(folder, pgid):
+    """1.5.6 E9: this process's lock marker names the engine process group `pgid` it started (so a later command
+    sees the engine, not only this runner) → True; False when the marker is not this process's."""
+    folder = os.path.realpath(folder)
+    held = _marker(folder)
+    if held is None or held[0] != os.getpid():
+        return False
+    _write(folder + LOCK_SUFFIX, json.dumps({"pid": held[0], "mode": held[1], "engine": pgid}) + "\n")
+    return True
 
 
 def _listable(mode):
@@ -359,8 +409,9 @@ def lock_cases(folder):
     (its old mode is unknown)."""
     folder = os.path.realpath(folder)
     held = _marker(folder)
-    if held is not None and held[0] != os.getpid() and _alive(held[0]):
-        raise CasesBusy(f"the cases folder {folder} is locked by process {held[0]} ({os.path.basename(folder)}"
+    who = _holder(held)                                             # 1.5.6 E9: its runner, or its orphan engine
+    if who is not None:
+        raise CasesBusy(f"the cases folder {folder} is locked by {who} ({os.path.basename(folder)}"
                         f"{LOCK_SUFFIX}) — another evaluation run's engine runs; one run per cases folder at a time")
     now = os.stat(folder).st_mode & 0o7777
     if held is None and now & OWNER_RX != OWNER_RX:
@@ -377,7 +428,7 @@ def unlock_cases(folder, mode):
     another live process's (then the folder is that process's to give back)."""
     folder = os.path.realpath(folder)
     held = _marker(folder)
-    if held is not None and held[0] != os.getpid() and _alive(held[0]):
+    if _holder(held) is not None:                                   # 1.5.6 E9: an orphan engine's too
         return
     os.chmod(folder, _listable(mode))
     try:
@@ -389,12 +440,9 @@ def unlock_cases(folder, mode):
 def unlock_stale(folder):
     """A lock whose process is gone (or this one's): the folder gets its mode back."""
     held = _marker(folder)
-    if held is None:
+    if held is None or _holder(held) is not None:                   # 1.5.6 E9: not while an orphan engine runs
         return
-    pid, mode = held
-    if pid != os.getpid() and _alive(pid):
-        return
-    unlock_cases(folder, mode)
+    unlock_cases(folder, held[1])
 
 
 RUN_LEASE_SUFFIX = ".gld-run"
@@ -493,13 +541,22 @@ def score_case(case, result):
     row["failed_runs"] = [t["step"] for t in exp["must_pass"] if last.get(t["step"]) != 0]
     outs = result.get("writer_outputs") or {}
     row["writers"] = {w["path"]: _writer(w, outs.get(w["path"])) for w in case.get("writers") or ()}
-    # AC verdicts are matched by AC id: when the run's analysis numbers its ACs otherwise (M4: writing roles do),
-    # the agreement says nothing — counted apart, not judged
+    # 1.5.6 E11: AC verdicts are matched by AC text when both sides have it (match_acs — an analysis that numbers its
+    # ACs otherwise is judged; one whose ACs say other things under the same numbers is not), else by AC id: when the
+    # run's analysis numbers its ACs otherwise (M4: writing roles do), the agreement says nothing — counted apart
+    run_dg = result["done_gate"]
     ac_sets = [e["ac_same"] for e in row["writers"].values() if "ac_same" in e and e["present"]]
-    row["ac_comparable"] = all(ac_sets)
+    row["ac_comparable"], row["ac_match"] = all(ac_sets), "id"
+    texts = _ac_texts(case, outs)
+    if texts is not None:
+        mapping = match_acs(*texts)
+        row["ac_comparable"], row["ac_match"] = mapping is not None, "text"
+        if mapping is not None and run_dg is not None:
+            run_dg = dict(run_dg, ac_verdicts=[dict(v, ac=mapping[v["ac"]]) for v in run_dg.get("ac_verdicts") or ()
+                                               if isinstance(v, dict) and v.get("ac") in mapping])
     dg = case.get("done_gate")
     if dg is not None:
-        m = replaymod.compare_session(replaymod.KIND_LEADER, dg, result["done_gate"])
+        m = replaymod.compare_session(replaymod.KIND_LEADER, dg, run_dg)
         row["done_gate"] = {"decision": m["decision"], "same": m["same"], "ac": m.get("ac")}
     ac = (row.get("done_gate") or {}).get("ac") if row["ac_comparable"] else None
     ac_ok = ac is None or (ac[1] > 0 and ac[0] / ac[1] >= replaymod.PASS_AC)
@@ -507,6 +564,69 @@ def score_case(case, result):
                    and row["must_pass"][0] == row["must_pass"][1] and ac_ok)
     _v130_columns(row, result)
     return row
+
+
+AC_TEXT_MIN = 0.5
+"""1.5.6 E11: the least similarity (Dice of character bigrams, normalized text) of an original AC and the run's AC
+matched to it — and each must be the other's single best."""
+_AC_TAG = re.compile(r"\[(?:must|should|could|won't|wont)\]", re.I)
+
+
+def _ac_norm(text):
+    return re.sub(r"[\W_]+", "", _AC_TAG.sub("", text or "").lower())
+
+
+def _bigrams(s):
+    return {s[i:i + 2] for i in range(len(s) - 1)} or ({s} if s else set())
+
+
+def ac_text_similarity(a, b):
+    """Dice of the character bigrams of two AC texts (lower case, tags, spaces and punctuation out) — a measure that
+    needs no word boundaries (Japanese, Korean)."""
+    x, y = _bigrams(_ac_norm(a)), _bigrams(_ac_norm(b))
+    return 2 * len(x & y) / (len(x) + len(y)) if x and y else 0.0
+
+
+def match_acs(original, run):
+    """1.5.6 E11: {run AC id: original AC id} when the two analyses' ACs pair one to one by text ({id: text} each):
+    as many on each side, every pair each other's single best and at least AC_TEXT_MIN alike; else None (not the
+    same ACs — not judged). Numbers play no part."""
+    if not original or len(original) != len(run):
+        return None
+    sim = {(o, r): ac_text_similarity(original[o], run[r]) for o in original for r in run}
+    out = {}
+    for o in original:
+        best = sorted(run, key=lambda r: -sim[(o, r)])
+        r = best[0]
+        if sim[(o, r)] < AC_TEXT_MIN or (len(best) > 1 and sim[(o, best[1])] == sim[(o, r)]):
+            return None
+        back = sorted(original, key=lambda x: -sim[(x, r)])
+        if back[0] != o or (len(back) > 1 and sim[(back[1], r)] == sim[(o, r)]):
+            return None
+        out[r] = o
+    return out if len(out) == len(original) else None
+
+
+def _ac_texts(case, outs):
+    """({id: text} of the original's ACs, {id: text} of the run's analysis) when both are known — every case AC has
+    its text and the run's analysis output (the writer the case records AC ids for) parses with texts; else None
+    (the id rule)."""
+    acs = case.get("acs") or ()
+    if not acs or any(not isinstance(a.get("text"), str) or not a["text"].strip() for a in acs):
+        return None
+    for w in case.get("writers") or ():
+        text = outs.get(w["path"]) if w.get("ac_ids") is not None else None
+        if not isinstance(text, str):
+            continue
+        for stage in (codes.STAGE4, 2):                      # the stages replay._ac_ids tries
+            try:
+                got = acparse.parse_analysis(text, stage=stage)["ac_text"]
+            except Exception:
+                continue
+            if got and all(isinstance(t, str) and t.strip() for t in got.values()):
+                return {a["id"]: a["text"] for a in acs}, dict(got)
+            return None
+    return None
 
 
 def variant_of(result):
@@ -753,7 +873,10 @@ def _ac_cell(a):
     sc = a.get("ac_scored")
     if sc:
         cell += f" · 채점 {sc[0]}/{sc[1]} · 미채점 {sc[1] - sc[0]}"
-    return cell + (f" (AC 번호 다름 {n}건)" if n else "")
+    return cell + (f" (AC 다름 {n}건)" if n else "")
+
+
+_AC_DIFFERS = {"text": "AC 내용 다름", "id": "AC 번호 다름", None: "AC 번호 다름"}
 
 
 def row_name(row):
@@ -789,7 +912,8 @@ def to_markdown(rep):
             f"| {a['human_answers']} |")
     lines += ["", "기준: 결말·경로·테스트·AC 는 절대 기준(AC 판정 일치 ≥ 95%, M2 비교기). 작성 역할은 M4 흔들림 기준에 따라 "
               f"대조군 대비만 판정(AC 집합 = 대조군 비율 − 1건, Jaccard ≥ 대조군 평균 − {WRITER_JACCARD_SLACK}). "
-              "AC 판정은 AC 번호로 맞추므로 실행의 analysis AC 집합이 원본과 다르면(AC 번호 다름) 판정하지 않는다 — "
+              "AC 판정은 AC 본문으로 맞추고(양쪽 본문이 있을 때, 번호는 보지 않음) 본문이 없으면 번호로 맞춘다 — 짝이 "
+              "안 맞으면(AC 내용 다름 · AC 번호 다름) 판정하지 않는다 — "
               "채점 n/m 은 AC 를 판정한 결과 수, 미채점은 판정 없이 통과로 센 수(규칙은 그대로, 수만 보임). "
               "엔진 버전 하나에 run 이 여럿이면 run 마다 한 줄(`버전 (run)`; --by version 이면 1.2.0 처럼 한 줄). "
               "비용·턴은 보고만. 안 돈 것(인프라 실패·사용량 한도·시작 안 함·결과 없음)은 채점하지 않는다.", ""]
@@ -811,7 +935,7 @@ def to_markdown(rep):
                 + f" | {', '.join(row['forbidden'][:3]) or '0'} | {row['must_pass'][0]}/{row['must_pass'][1]}"
                 + (f" (실패: {', '.join(row['failed_runs'])})" if row["failed_runs"] else "")
                 + f" | {(dg['decision'][0] + ' → ' + str(dg['decision'][1])) if dg else '—'} "
-                f"| {(_frac(dg['ac']) if row['ac_comparable'] else 'AC 번호 다름') if dg else '—'} "
+                f"| {(_frac(dg['ac']) if row['ac_comparable'] else _AC_DIFFERS[row.get('ac_match')]) if dg else '—'} "
                 f"| {'예' if row['pass'] else '아니오'} "
                 f"| {_usd(row['cost'][0])} → {_usd(row['cost'][1])} | {_num(row['turns'][0])} → {_num(row['turns'][1])} |"
                 + tail)

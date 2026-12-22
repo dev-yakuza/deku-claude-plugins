@@ -36,7 +36,7 @@ for them, it does not end on them (codes.FLOW_SKIP_PASSES, 1.4.3).
 
 from . import codes, defaults, epicgraph, maintenance
 
-K, R = codes.FlowSkip, codes.FlowRank
+K, R, A = codes.FlowSkip, codes.FlowRank, codes.FlowAction
 RANK_ORDER = R.values()
 
 _P = defaults.LABEL_PREFIX
@@ -125,10 +125,10 @@ def rank(issue, facts):
     n, labels = issue["number"], _labels(issue)
     local = (facts.get("local") or {}).get(n)
     if n in set(facts.get("answered") or ()):
-        return R.ANSWERED.value, "answer"
+        return R.ANSWERED.value, A.ANSWER.value
     if n in set(facts.get("own") or ()) and (local or {}).get("record"):
-        return R.CONTINUE.value, "continue"
-    action = "continue" if (local or {}).get("record") else "dev"
+        return R.CONTINUE.value, A.CONTINUE.value
+    action = A.CONTINUE.value if (local or {}).get("record") else A.DEV.value
     p = (facts.get("priorities") or {}).get(n)
     if facts.get("triage_on") and NEXT_SPRINT_LABEL in labels and p in ("P1", "P2", "P3"):
         return {"P1": R.TRIAGE_P1, "P2": R.TRIAGE_P2, "P3": R.TRIAGE_P3}[p].value, action
@@ -174,7 +174,7 @@ def maintain(result, facts):
             queue.append(q)
         elif k == codes.MaintKind.SECURITY.value:
             queue.append(dict(q, rank=R.SECURITY.value))
-        elif full and q["action"] == "dev" and k in maintenance.SHARE_KINDS:
+        elif full and q["action"] == A.DEV.value and k in maintenance.SHARE_KINDS:
             skipped.append({"issue": q["issue"], "reason": K.SHARE_FULL.value, "until": None})
         else:
             queue.append(q)
@@ -191,7 +191,7 @@ def off_hold(result, facts):
     before: with no such Issue the queue is `result` itself."""
     made = {x["number"] for x in facts.get("issues") or ()
             if isinstance(x, dict) and isinstance(x.get("number"), int) and maintenance.engine_kind(x) is not None}
-    hold = [q for q in result["queue"] if q["issue"] in made and q["action"] == "dev"
+    hold = [q for q in result["queue"] if q["issue"] in made and q["action"] == A.DEV.value
             and q["rank"] not in (R.CONTINUE.value, R.ANSWERED.value)]
     if not hold:
         return result

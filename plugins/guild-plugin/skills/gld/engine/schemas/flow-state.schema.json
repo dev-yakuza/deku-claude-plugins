@@ -497,8 +497,7 @@
             "enum": [
               "dev",
               "continue",
-              "answer",
-              "evolve"
+              "answer"
             ]
           },
           "outcome": {

@@ -26,7 +26,7 @@ def fixture(name):
 
 
 def run_script(name, cwd, *args, env=None):
-    p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, name), *args], cwd=cwd, env=env,
+    p = subprocess.run([sys.executable, "-I", "-B", os.path.join(SCRIPTS, name), *args], cwd=cwd, env=env,
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     return p.returncode, p.stdout.splitlines(), p.stderr
 

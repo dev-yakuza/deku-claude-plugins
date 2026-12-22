@@ -32,7 +32,8 @@
           "kind": {"enum": ["experiment", "issue", "proposal", "contribute"]},
           "ref": {"type": "string", "minLength": 1},
           "state": {"enum": ["open", "adopted", "discarded", "inconclusive", "closed"]},
-          "at": {"type": "string"}
+          "at": {"type": "string"},
+          "count": {"type": "integer", "minimum": 1, "description": "1.5.6 E13 (an issue only): the finding's count the issue last said — its body or its last count comment; watch next offers file-issue again when the count rose above it."}
         }
       }
     },

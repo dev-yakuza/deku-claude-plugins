@@ -261,7 +261,7 @@ class RuleLists(unittest.TestCase):
             env = dict(os.environ, CLAUDE_PROJECT_DIR=d)
             for extra, expect_ledger in ((["--no-records"], False), ([], True)):
                 shutil.rmtree(os.path.join(d, ".claude"), ignore_errors=True)
-                subprocess.run(["python3", "-I", gate] + extra, input=ev, text=True, cwd=d, env=env,
+                subprocess.run(["python3", "-I", "-B", gate] + extra, input=ev, text=True, cwd=d, env=env,
                                capture_output=True, timeout=60)
                 found = os.path.exists(os.path.join(d, ".claude", "guild", "gates", "findings.json"))
                 self.assertEqual(found, expect_ledger, extra)
@@ -603,6 +603,114 @@ class Env(unittest.TestCase):
         env = self.env("work-developer.json", **{"config.cache_env": {"PUB_CACHE": "{cache}/pub", "GRADLE_USER_HOME": "{cache}"}})
         self.assertEqual(env["PUB_CACHE"], "/Users/u/.gld/cache/acme/app/pub")
         self.assertEqual(env["GRADLE_USER_HOME"], "/Users/u/.gld/cache/acme/app")
+
+
+class LocalProvider(unittest.TestCase):
+    """1.5.6 L2 A2 (v153/l2-local-llm-stage2-design.md §3.1, §3.7 test_render): provider local = the same argv,
+    settings and template with the loopback server and the CLI's own config folder; provider anthropic (or none) =
+    the render of before, byte for byte."""
+
+    BASE = dict(Env.BASE, ANTHROPIC_BASE_URL="https://evil.example", ANTHROPIC_API_KEY="sk-x",
+                ANTHROPIC_AUTH_TOKEN="t", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="0")
+    CFG = "/Users/u/.gld/llm/claude-config"
+    LOCAL = {"base_url": "http://127.0.0.1:11434", "model": defaults.LOCAL_REVIEW_MODEL, "num_ctx": 65536}
+
+    def inp(self, **changes):
+        base = {"role": "tester", "step": "review-tests", "model": defaults.LOCAL_REVIEW_MODEL, "effort": "low",
+                "provider": "local", "local": dict(self.LOCAL), "paths.local_config_dir": self.CFG}
+        base.update(changes)
+        return fx_input("judge-design.json", **{k: v for k, v in base.items() if v is not ...})
+
+    def build(self, **changes):
+        return render.RenderInput.from_json(self.inp(**changes))
+
+    def anthropic(self):
+        return build("judge-design.json", role="tester", step="review-tests", effort="low")
+
+    def test_env_golden(self):
+        env = render.render_env(self.build(), self.BASE)
+        want = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:11434", "ANTHROPIC_AUTH_TOKEN": "ollama",
+                "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CONFIG_DIR": self.CFG}
+        self.assertEqual({k: env[k] for k in want}, want)
+        plain = render.render_env(self.anthropic(), self.BASE)
+        self.assertEqual({k: v for k, v in env.items() if k not in want}, {k: v for k, v in plain.items()
+                                                                            if k not in want})
+        for k in want:
+            if k != "CLAUDE_CONFIG_DIR":
+                self.assertNotIn(k, plain, "the parent's ANTHROPIC_* / CLAUDE_CODE_* are scrubbed as before")
+        self.assertEqual(plain["CLAUDE_CONFIG_DIR"], "/Users/u/.claude-personal")
+
+    def test_the_person_s_config_dir_stays_checked_and_denied(self):
+        with self.assertRaises(RenderError):     # base_env names another config dir than paths.claude_config_dir
+            render.render_env(self.build(), dict(self.BASE, CLAUDE_CONFIG_DIR="/Users/u/.claude-other"))
+        st = render.render_settings(self.build())
+        deny = st["permissions"]["deny"]
+        for d in ("/Users/u/.claude-personal", "/Users/u/.claude", "/Users/u/.claude.json", self.CFG):
+            for tool in ("Read", "Edit"):
+                self.assertIn(f"{tool}(/{d})", deny, d)
+            self.assertIn(d, st["sandbox"]["filesystem"]["denyRead"])
+            self.assertIn(d, st["sandbox"]["filesystem"]["denyWrite"])
+        plain = render.render_settings(self.anthropic())
+        extra = [r for r in deny if r not in plain["permissions"]["deny"]]
+        self.assertTrue(extra and all(self.CFG in r for r in extra), extra)
+        self.assertEqual([r for r in deny if self.CFG not in r], plain["permissions"]["deny"])
+        self.assertEqual(st["permissions"]["allow"], plain["permissions"]["allow"])
+        self.assertEqual(st["hooks"], plain["hooks"])
+
+    def test_same_template_same_canary_key(self):
+        self.assertEqual(render.input_template_hash(self.build()), render.input_template_hash(self.anthropic()))
+
+    def test_argv_names_the_review_model(self):
+        argv = render.render_claude_argv(self.build(), "/usr/local/bin/claude", "/tmp/s.json")
+        self.assertEqual(argv[argv.index("--model") + 1], defaults.LOCAL_REVIEW_MODEL)
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        plain = render.render_claude_argv(self.anthropic(), "/usr/local/bin/claude", "/tmp/s.json")
+        self.assertEqual([a for i, a in enumerate(argv) if i != argv.index("--model") + 1],
+                         [a for i, a in enumerate(plain) if i != plain.index("--model") + 1])
+
+    def test_anthropic_is_the_render_of_before(self):
+        for name in ("judge-design.json", "work-developer.json"):
+            fx = fixture(name)
+            for prov in (None, "anthropic"):
+                with self.subTest(name=name, provider=prov):
+                    inp = dict(fx["input"], **({"provider": prov} if prov else {}))
+                    got = render.render(render.RenderInput.from_json(inp), fx["base_env"], fx["bins"], fx["files"])
+                    self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(fx["expected"], sort_keys=True))
+
+    def test_refused(self):
+        cases = {
+            "a work role": dict(role="developer", role_class="work", tools=["Bash", "Read", "Edit", "Write"]),
+            "another step": dict(step="review-audit"),
+            "the leader-like step": dict(step="design"),
+            "a Claude model": dict(model="sonnet"),
+            "another local model": dict(model="qwen4:35b"),
+            "an effort above low": dict(effort="high"),
+            "a resume": dict(resume="abc-1"),
+            "code mode": dict(code_mode=True, tools=["Read", "Write", "Bash"]),
+            "another host": dict(local=dict(self.LOCAL, base_url="http://10.0.0.2:11434")),
+            "num_ctx too large": dict(local=dict(self.LOCAL, num_ctx=131072)),
+            "num_ctx missing": dict(local={"base_url": self.LOCAL["base_url"], "model": self.LOCAL["model"]}),
+            "an unknown local key": dict(local=dict(self.LOCAL, api_key="x")),
+            "a flag-like model": dict(model="--x", local=dict(self.LOCAL, model="--x")),
+            "no config dir": {"paths.local_config_dir": None},
+            "the person's config dir": {"paths.local_config_dir": "/Users/u/.claude-personal"},
+            "under ~/.claude": {"paths.local_config_dir": "/Users/u/.claude/llm/claude-config"},
+            "another folder name": {"paths.local_config_dir": "/Users/u/.gld/llm/cfg"},
+            "under the records": {"paths.local_config_dir": "/Users/u/.gld/records/llm/claude-config"},
+            "an unknown provider": dict(provider="ollama"),
+        }
+        for why, ch in cases.items():
+            with self.subTest(why=why):
+                with self.assertRaises(RenderError):
+                    self.build(**ch)
+        for ch in ({"local": dict(self.LOCAL)}, {"paths.local_config_dir": self.CFG}):
+            with self.subTest(anthropic_with=list(ch)):
+                with self.assertRaises(RenderError):
+                    build("judge-design.json", **ch)
+
+    def test_a_run_has_no_provider(self):
+        with self.assertRaises(RenderError):
+            build("run-test.json", provider="local")
 
 
 class RunControlDenyPerFolder(unittest.TestCase):

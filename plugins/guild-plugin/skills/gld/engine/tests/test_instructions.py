@@ -447,8 +447,11 @@ class LeaderFiles(unittest.TestCase):
             with self.subTest(situation=situation):
                 self.assertEqual(instructions.leader_task_text(situation, stage=2),
                                  instructions.leader_task_text(situation, stage=1))
+        # 1.5.6 G5 (E20): the file as _read_text fills it — its {{limit-times:plan-gate-rerun}} is the cap's word
+        self.assertEqual(instructions.leader_task_text("plan-gate", stage=2),
+                         instructions._read_text("tasks/plan-gate.md").rstrip() + "\n")
         with open(os.path.join(instructions.DATA_DIR, "tasks", "plan-gate.md"), encoding="utf-8") as f:
-            self.assertEqual(instructions.leader_task_text("plan-gate", stage=2), f.read().rstrip() + "\n")
+            self.assertIn("{{limit-times:plan-gate-rerun}}", f.read())
         self.assertEqual(instructions.leader_task_text("plan-gate"), instructions.leader_task_text("plan-gate", stage=defaults.ENGINE_STAGE))
         for s3 in sorted(set(codes.STAGE3_LEADER_ANSWER_SCHEMAS) - set(codes.LEADER_ANSWER_SCHEMAS)):
             with self.subTest(stage3_situation=s3), self.assertRaises(ValueError):

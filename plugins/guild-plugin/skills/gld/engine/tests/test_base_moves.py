@@ -133,11 +133,11 @@ class ComparisonsFollowTheEffectiveBase(Base):
                             "gates", "gate_precommit.py")
         self.repo.git("rm", "-q", "tests/test_main.py", cwd=self.wt)
         env = dict(self.repo.env)
-        p = subprocess.run(["python3", "-I", gate, "--no-records", "--base", self.ctx.base_sha], cwd=self.wt, env=env,
+        p = subprocess.run(["python3", "-I", "-B", gate, "--no-records", "--base", self.ctx.base_sha], cwd=self.wt, env=env,
                            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit -m x"},
                                              "cwd": self.wt}), capture_output=True, text=True)
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
-        p = subprocess.run(["python3", "-I", gate, "--no-records", "--base", self.base], cwd=self.wt, env=env,
+        p = subprocess.run(["python3", "-I", "-B", gate, "--no-records", "--base", self.base], cwd=self.wt, env=env,
                            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git commit -m x"},
                                              "cwd": self.wt}), capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

@@ -44,6 +44,17 @@ class Tables(unittest.TestCase):
                          [(1, 5, 1), (1, 5, 1), (3, 10, 1), (0, 3, 1)])
         self.assertLessEqual(set(t["evaluate"]["halts_exempt"]), set(codes.FlowHalt.values()))
 
+    def test_every_halt_is_classified(self):
+        """1.5.6 E7 (the kind, every FlowHalt value): a halt since a change judges it worse only when a tuned cap or
+        the flow's own run can bring the flow to it — the open-PR and the human-wait caps held FLOW_WAIT_MAX_S, the
+        flow's engine-caused stops in a row (the design's flow-caused incident). Every other halt is exempt; a new
+        FlowHalt value fails here until it is put on one side."""
+        by_cap = {codes.FlowHalt.BACKPRESSURE.value, codes.FlowHalt.HUMAN_QUEUE.value,
+                  codes.FlowHalt.FAILURE_STREAK.value}
+        exempt = set(tune.load_tables()["evaluate"]["halts_exempt"])
+        self.assertEqual(exempt | by_cap, set(codes.FlowHalt.values()))
+        self.assertEqual(exempt & by_cap, set())
+
     def test_the_schema_names_the_codes_and_the_knobs(self):
         s = schema.load_schema("flow-tune-line")
         self.assertEqual(s["$defs"]["knob"]["enum"], tune.knob_names())
@@ -58,7 +69,8 @@ class Tables(unittest.TestCase):
                 good = json.load(f)
             for name, change in (("an unknown measure", lambda r: r["rules"]["every"]["up"].append(["luck", ">=", 1])),
                                  ("a knob without a rule", lambda r: r["rules"].pop("every")),
-                                 ("no evaluate", lambda r: r.pop("evaluate"))):
+                                 ("no evaluate", lambda r: r.pop("evaluate")),
+                                 ("a halt that is none", lambda r: r["evaluate"]["halts_exempt"].append("engine-eror"))):
                 bad = copy.deepcopy(good)
                 change(bad)
                 path = os.path.join(tmp, "r.json")
@@ -287,6 +299,12 @@ class Judge(unittest.TestCase):
         self.r.halts = [(AT.format(1), "engine-error"), (AT.format(2), "backpressure")]
         self.assertEqual(self.verdict(seg(3, merge=1, review=9)), ("worse", [("reverted", "max_open_prs", 4, 3)]))
         self.assertEqual(self.r.rows[-2]["why"], "halt:backpressure")
+
+    def test_a_halt_no_cap_brings_about_is_not(self):
+        """1.5.6 E7 (ops/v150-f1t-impl-report.md §7): a plugin update under the flow (engine-error), a red base, a
+        boundary check, a disk that cannot be written — none of them takes the change back."""
+        self.r.halts = [(AT.format(2), h) for h in ("engine-error", "base-red", "boundary", "marker-unwritable")]
+        self.assertEqual(self.verdict(seg(3, merge=1, review=9))[0], "kept")
 
     def test_a_persons_stop_the_quota_and_the_budget_are_not(self):
         """Nor 1.4.3's idle-wait (1.5.0 merge 4): another engine or a clock held the queue a day — not the caps' doing."""

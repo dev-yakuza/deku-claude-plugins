@@ -84,6 +84,9 @@ def load_tables(knobs_path=KNOBS_FILE, rules_path=RULES_FILE):
                         raise TuneError(f"{rules_path}: {k['name']}.{way}: unknown condition {measure} {op}")
                 if k["predict"][way]["metric"] not in MEASURES or k["predict"][way]["better"] not in ("lower", "higher"):
                     raise TuneError(f"{knobs_path}: {k['name']}: unknown prediction")
+        unknown = sorted(set(out["evaluate"]["halts_exempt"]) - set(codes.FlowHalt.values()))
+        if unknown:                                                   # 1.5.6 E7: a misspelt halt never exempts
+            raise TuneError(f"{rules_path}: evaluate.halts_exempt: not a flow halt: {', '.join(unknown)}")
     except (KeyError, TypeError, AttributeError) as e:
         raise TuneError(f"tune tables: {type(e).__name__}: {e}") from None
     if own:

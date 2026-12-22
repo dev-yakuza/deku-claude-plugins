@@ -33,6 +33,10 @@ Layout (P2-0 contract — see interfaces.md "해석한 곳" for the M6 choice):
       init/<owner>/<repo>/                  stage 4 (§2.9): init draft, decisions, check results
       incidents/<slug>/                     readiness R1: incident.json + evidence/ (incidents.py)
       heavy-run.lock                        stage 4 (H22): one repository command at a time (flock)
+      heavy-job.lock                        1.5.6 G1 N6: one heavy job of the machine at a time — tests/run_all,
+                                             an end-to-end test module, evalset run (flock, held for the whole job)
+      run-all/green-<commit>.json            1.5.6 G1 N5: a whole green tests/run_all of a clean plugin tree at that
+                                             commit (promote.py ship reads it — the same rule, standard library)
       srt/                                  plugin-managed `npm install --prefix` of srt (§7.6)
       canary/                               canary results by key (I9)
 
@@ -46,9 +50,12 @@ Every name that becomes a path component (owner, repo, step, attempt file) is ch
 here, so no value can climb out of its folder (`..`, `/`, leading `.`-only names).
 """
 
+import fcntl
 import hashlib
+import json
 import os
 import re
+import time
 
 from . import defaults
 
@@ -462,6 +469,86 @@ def init_dir(engine_home, repo):
 def heavy_run_lock(engine_home):
     """<home>/heavy-run.lock (H22, flock; the file stays)."""
     return os.path.join(EnginePaths(engine_home, "gld/lock", 1).engine_home, "heavy-run.lock")
+
+
+# --- 1.5.6 G1 N6: the machine's heavy job ------------------------------------------------------------------------------
+
+HEAVY_JOB_ENV = "GLD_HEAVY_JOB"
+"""Set in the environment of everything a heavy job starts: the path of the heavy-job lock that job holds. A heavy job
+started under it (run_all's shards running an end-to-end module, a nested run_all) does not take the lock again — its
+parent has it, and taking it would wait for itself."""
+
+HEAVY_JOB_KINDS = "tests/run_all, an end-to-end test module, evalset run"
+
+
+class HeavyJobBusy(RuntimeError):
+    """take_heavy_job(wait=False): another process holds the heavy-job lock — the text names it."""
+
+
+def heavy_job_lock(engine_home):
+    """<home>/heavy-job.lock (1.5.6 G1 N6, flock; the file stays): one heavy job of the machine at a time —
+    HEAVY_JOB_KINDS. Of the engine home a person's engines use (GLD_ENGINE_HOME or ~/.gld as the job was started),
+    never a home a test run isolates. Not heavy-run.lock: that one is held per repository command and its waiters wait
+    without limit (a job holding it for an hour would stop every engine of the machine for that hour), and an evalset
+    run's engines take it per command through a hard link to it (holding it for the run would wait for itself)."""
+    return os.path.join(EnginePaths(engine_home, "gld/lock", 1).engine_home, "heavy-job.lock")
+
+
+def run_all_green(engine_home, commit):
+    """<home>/run-all/green-<commit>.json (1.5.6 G1 N5): run_all's record of a whole green run of a clean plugin tree
+    at `commit` (40 or 64 hex) — tools/promote/promote.py ship reads it by the same rule (GREEN_DIR there)."""
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise ValueError(f"bad commit: {commit!r}")
+    return os.path.join(EnginePaths(engine_home, "gld/lock", 1).engine_home, "run-all", f"green-{commit}.json")
+
+
+def heavy_job_holder(path):
+    """The record the holder wrote into the lock file — {pid, who, cwd, at}; {} when there is none to read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.loads(f.read() or "{}")
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def heavy_job_text(path):
+    """Who holds the heavy-job lock at `path`, in one line (for a refusal or a wait)."""
+    h = heavy_job_holder(path)
+    return (f"the heavy-job lock {path} is held by {h.get('who') or 'another process'}"
+            + (f" (pid {h['pid']}" + (f", since {h['at']}" if h.get("at") else "")
+               + (f", in {h['cwd']}" if h.get("cwd") else "") + ")" if h.get("pid") else "")
+            + f" — one heavy job at a time on this machine ({HEAVY_JOB_KINDS})")
+
+
+def take_heavy_job(path, who, wait=False, say=None, poll_s=5.0):
+    """Hold the heavy-job lock at `path` (flock, the descriptor not inherited — PEP 446) → the fd; closing it (or the
+    process ending) releases it. Writes {pid, who, cwd, at} into the file for heavy_job_text. Another holder:
+    `wait` False → HeavyJobBusy(heavy_job_text) at once; True → `say(text)` once, then wait without limit (polled every
+    `poll_s`). The engine home is made when missing (0700)."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
+    try:
+        told = False
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not wait:
+                    raise HeavyJobBusy(heavy_job_text(path)) from None
+                if not told and say:
+                    say(heavy_job_text(path))
+                told = True
+                time.sleep(poll_s)
+        at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, (json.dumps({"pid": os.getpid(), "who": who, "cwd": os.getcwd(), "at": at}) + "\n")
+                  .encode("utf-8"), 0)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def engine_home(environ=None):

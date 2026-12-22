@@ -100,6 +100,28 @@ class Calls(unittest.TestCase):
         self.assertEqual(self.client.loaded(), ["other:7b"])
         self.assertEqual(self.srv.chats(), [], "a probe generates nothing")
 
+    def test_an_untagged_name_is_the_servers_latest(self):
+        """1.5.6: Ollama lists a model made without a tag as `<name>:latest`; `llm setup --review` with the default
+        `gld-review` answered no-model against a server that had `gld-review:latest`."""
+        with FakeOllama(models=("gld-review:latest", "qwen4:35b-a3b-q4_K_M")) as srv:
+            for name in ("gld-review", "gld-review:latest"):
+                with self.subTest(name=name):
+                    self.assertEqual(L.Client(srv.url, name, call_timeout=5).model_digest(), "d" * 63 + "0")
+            with self.assertRaises(L.LlmError) as cm:
+                L.Client(srv.url, "gld-review:7b", call_timeout=5).model_digest()
+            self.assertEqual(cm.exception.code, "no-model")
+            with self.assertRaises(L.LlmError) as cm:
+                L.Client(srv.url, "qwen4", call_timeout=5).model_digest()
+            self.assertEqual(cm.exception.code, "no-model", "an untagged name is :latest, not any tag")
+
+    def test_same_model(self):
+        for a, b, want in (("gld-review", "gld-review:latest", True), ("gld-review:latest", "gld-review", True),
+                           ("a/b", "a/b:latest", True), ("host:5000/a", "host:5000/a:latest", True),
+                           ("x:7b", "x:latest", False), ("x", "y", False), ("", "", False), (None, ":latest", False),
+                           ("qwen4:35b-a3b-q4_K_M", "qwen4:35b-a3b-q4_K_M", True)):
+            with self.subTest(a=a, b=b):
+                self.assertIs(L.same_model(a, b), want)
+
     def test_no_model(self):
         other = L.Client(self.srv.url, "absent:1b", call_timeout=5)
         with self.assertRaises(L.LlmError) as cm:

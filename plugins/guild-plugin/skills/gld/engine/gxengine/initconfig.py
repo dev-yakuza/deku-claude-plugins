@@ -416,14 +416,105 @@ KEPT_ANSWER = "a human's answer to `{}` — the draft without that answer has no
 READ_BACK_WHY = "read from the committed settings by `init propose --compare` (1.5.5 A)"
 
 
-def read_back(committed, plain, answers):
-    """1.5.5 A: the answers `--compare` reads from the committed settings → (decisions to add, kept entries). Only the
+NO_TRACKED_FILE = "matches no tracked file of HEAD — its reason in the repository is gone (or a human wrote it for a file to come)"
+"""1.5.6 E1: the note of a committed-only path rule line read_back could not take as a risk-add / narrow-glob answer
+because no tracked file matches it (the draft tool refuses such a line)."""
+MATCH_NEEDED = ("risk", "irreversible", "test-code")
+"""The kinds whose added line must match a tracked file (convert_config Review.added — safety-net names files to come)."""
+
+
+def _matches(g, files):
+    try:
+        return any(globs.match(g, f) for f in files)
+    except ValueError:
+        return False
+
+
+def _path_rule_read_back(committed, plain, answers, files, stale):
+    """1.5.6 E1 — read_back of the path rule answers (A15: risk-add, narrow-glob), the last keys 1.5.5 A left as rows. A
+    committed-only line was either added by a human (an answer the draft without answers does not have) or a line whose
+    reason in the repository is gone; the draft tool tells them apart by the files of HEAD, so read_back does too:
+      risk-add     a committed-only risk / irreversible line of an area / category init asks, that matches a tracked
+                   file → `include` (the draft then has it: kept). One that matches none stays a row, noted in `stale`.
+      narrow-glob  a test-code / safety-net candidate the committed rule lacks → narrowed to the committed-only globs
+                   PROVED inside it (narrowed), or `drop` when none is and no committed glob covers it — narrower is
+                   stricter (A15), so the committed side protects more.
+    Never read back (rows stay, a human sees them at every compare): a risk-rules `drop` (a dropped risk / irreversible
+    candidate lowers a protection, ⑤), a line of an area init never asks, a glob a recorded answer names (the recorded
+    answer wins), and a line the draft tool would refuse. → (stage3 review decisions or None, kept entries)."""
+    cfg = plain.get("config") or {}
+    ca, pa = _rules(committed), _rules(cfg)
+    named = set()
+    for a in answers:
+        if a["question"] == Q.RISK_ADD.value and a["item"]:
+            named.add(a["item"].split(":", 2)[-1])
+        elif a["question"] == Q.NARROW_GLOB.value and a["answer"] not in (KEEP, DROP):
+            named.update(a["answer"].split())
+    frozen = [g for r in cfg.get("path_rules") or [] if r["kind"] == "verification"
+              and r.get("category") in ("golden", "comparison-config") for g in r["globs"]]
+
+    def frozen_hit(g):
+        return any(_matches(g, [f]) and any(_matches(x, [f]) for x in frozen) for f in files)
+
+    def addable(kind, label, g):
+        if g in named or _glob_problem(g):
+            return False
+        if kind in MATCH_NEEDED and not _matches(g, files):
+            stale.append(("path_rules " + "/".join(x for x in (kind, label) if x), g))
+            return False
+        return not (kind == "test-code" and frozen_hit(g))
+
+    review, kept = {"exclude": [], "kept": [], "include": []}, []
+    for (kind, label), (ga, _) in sorted(ca.items()):
+        if kind not in RISK_ADD_LABELS or label not in RISK_ADD_LABELS[kind]:
+            continue
+        for g in sorted(ga - pa.get((kind, label), (set(), []))[0]):
+            if addable(kind, label, g):
+                review["include"].append({"kind": kind, "glob": g, "why": READ_BACK_WHY,
+                                          "area" if kind == "risk" else "category": label})
+                kept.append({"area": f"path_rules {kind}/{label}", "item": g, "committed": "rule",
+                             "source": KEPT_ANSWER.format(Q.RISK_ADD.value) + " (the line matches tracked files of HEAD)"
+                                       " — the draft was made with it"})
+    asked = {q["item"] for q in plain.get("questions") or [] if q["question"] == Q.NARROW_GLOB.value and not settled(q, answers)}
+    used = set()
+    stage3 = any(kind in NARROWABLE for kind, _ in ca)
+    for kind in NARROWABLE if stage3 else ():     # no committed test-code / safety-net rule at all: settings older than
+        ga, gp = ca.get((kind, ""), (set(), []))[0], pa.get((kind, ""), (set(), []))[0]    # the stage-3 rules — rows
+        for d in sorted(gp - ga):
+            if f"{kind}:{d}" not in asked or any(_proved(c, d) for c in ga):
+                continue
+            inside = [g for g in sorted(ga - gp) if g not in used and narrowed(d, g) == ([g], None)]
+            if inside and narrowed(d, " ".join(inside))[1]:
+                continue
+            if not all(addable(kind, "", g) for g in inside):
+                continue
+            used.update(inside)
+            review["exclude"].append({"kind": kind, "glob": d, "why": READ_BACK_WHY})
+            review["include"] += [{"kind": kind, "glob": g, "why": READ_BACK_WHY} for g in inside]
+            kept.append({"area": f"path_rules {kind}", "item": d, "committed": inside,
+                         "source": KEPT_ANSWER.format(Q.NARROW_GLOB.value) + (" (narrowed" if inside else " (dropped")
+                                   + " — narrower protects more) — the draft was made with it"})
+    if not (review["exclude"] or review["include"]):
+        return None, []
+    return dict(review, note=READ_BACK_WHY), kept
+
+
+def read_back(committed, plain, answers, files=None, stale=None):
+    """1.5.5 A: the answers `--compare` reads from the committed settings → (decisions to add, kept entries). The
     `toolchain` answer: the draft tool spreads it over several keys (toolchain_prepare, the SDK prefix of every
     command, cache_env), so the draft is made again with the committed choice instead of showing each key as a
     difference. Read only when the draft asks the question (no SDK folder or several on this machine) and no recorded
     answer settles it: the one `sync` entry with one source = that source, no `sync` entry = `none`; anything else
-    (several sources, a source the draft tool refuses) is not read — the rows stay."""
+    (several sources, a source the draft tool refuses) is not read — the rows stay.
+
+    1.5.6 E1: with `files` (the tracked files of HEAD) the path rule answers too (_path_rule_read_back) — decisions
+    `stage3.review`; `stale` (a list) gets the (compare area, glob) of each committed-only line no tracked file matches."""
     extra, kept = {}, []
+    if files is not None:
+        review, rule_kept = _path_rule_read_back(committed, plain, answers, files, stale if stale is not None else [])
+        if review:
+            extra["stage3"] = {"review": review}
+            kept += rule_kept
     syncs = [e for e in committed.get("toolchain_prepare") or [] if "sync" in e]
     for q in plain["questions"]:
         if q["question"] != Q.TOOLCHAIN.value or settled(q, answers):
@@ -634,6 +725,15 @@ class _Run:
                     "into the commands' settings and keeps a backup); nothing is overwritten")
         return None
 
+    def tracked_files(self):
+        """The tracked files of HEAD (1.5.6 E1: what read_back checks a committed path rule line against — the draft
+        tool's own list, GitSource.files), or None when git cannot list them (the path rules are then not read back)."""
+        try:
+            out = gitops.read_only(self.checkout, ["ls-tree", "-r", "--name-only", "-z", self.head()], base_env=self.environ)
+        except gitops.GitError:
+            return None
+        return sorted(p for p in out.decode("utf-8", "replace").split("\0") if p)
+
     def make_draft(self, answers, more=None):
         """The draft of HEAD with these answers (Refused when the tool refuses it). `more(plain draft)` → (decisions
         to add, anything) — `--compare` reads answers back from the committed settings (1.5.5 A, read_back); the
@@ -645,7 +745,13 @@ class _Run:
             today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
             dec = to_decisions(answers, plain, today)
             for k, v in extra.items():
-                dec.setdefault(k, {}).update(v)
+                if k == "stage3":        # 1.5.6 E1: path rule lines read back — next to the recorded answers' own
+                    s3 = dec.setdefault("stage3", {"note": READ_BACK_WHY})
+                    rv = s3.setdefault("review", {"exclude": [], "kept": [], "include": [], "note": READ_BACK_WHY})
+                    for field in ("exclude", "kept", "include"):
+                        rv[field] = rv.get(field, []) + v["review"][field]
+                else:
+                    dec.setdefault(k, {}).update(v)
             d = self.units.convert(self.checkout, sha, dec, self.environ)
         d = dict(d, answers_sha256=_digest(answers))
         return dict(d, read_back=back) if more else d
@@ -800,21 +906,35 @@ class _Run:
         except repoconfig.ConfigError as e:
             raise Refused(str(e)) from e
         answers = self.answers()
-        d = self.make_draft(answers, lambda plain: read_back(committed, plain, answers))
+        files, stale, notes = self.tracked_files(), [], []
+        try:
+            d = self.make_draft(answers, lambda plain: read_back(committed, plain, answers, files, stale))
+        except Refused as e:
+            if files is None:
+                raise
+            # 1.5.6 E1: the draft tool refused the path rule lines read back — compare without them (their rows stay)
+            notes.append(f"the committed path rule lines were not read back as answers (the draft tool refused them: {e})")
+            stale = []
+            d = self.make_draft(answers, lambda plain: read_back(committed, plain, answers))
         kept = list(d["read_back"])
         unanswered = {(q["question"], q["item"]) for q in d["questions"] if not settled(q, answers)}
         rows = compare(committed, d["config"], list((d.get("pr_title") or {}).values()), choices=d.get("choices"),
                        unanswered=unanswered, kept=kept)
+        for r in rows:
+            if r["committed"] is not None and r["draft"] is None and (r["area"], r["item"]) in stale:
+                r["note"] = NO_TRACKED_FILE
         loose = [r for r in rows if r["loosened"]]
         lines = [f"{len(rows)} difference(s) of the draft of {d['sha'][:12]} to the committed settings, {len(loose)} loosened"]
         mark = {True: "LOOSENED", False: "stricter", None: "changed"}
         lines += [f"[{mark[r['loosened']]}] {r['area']} {r['item']}: {json.dumps(r['committed'], ensure_ascii=False)} → "
-                  f"{json.dumps(r['draft'], ensure_ascii=False)}" for r in rows]
+                  f"{json.dumps(r['draft'], ensure_ascii=False)}" + (f" — {r['note']}" if r.get("note") else "") for r in rows]
         if kept:        # 1.5.5 A: a human's value the draft has no source for — kept as committed, no difference
             lines.append(f"{len(kept)} kept value(s) — a human gave them and no draft makes them; no difference:")
             lines += [f"[kept] {k['area']} {k['item']}: {json.dumps(k['committed'], ensure_ascii=False)} — {k['source']}"
                       for k in kept]
-        self.emit({"sha": d["sha"], "differences": rows, "loosened": len(loose), "kept": kept, "unusable": d["unusable"]},
+        lines += [f"note: {n}" for n in notes]
+        self.emit({"sha": d["sha"], "differences": rows, "loosened": len(loose), "kept": kept, "unusable": d["unusable"],
+                   "notes": notes},
                   "\n".join(lines))
         return EXIT_OK
 

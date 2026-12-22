@@ -147,19 +147,37 @@ def load_meta(home, repo, n):
 
 
 def base_repo(meta):
-    """1.4.0 P12/P13: check-proposal's `repo` ({"switch", "read"}) of the run's base commit, read in its worktree."""
+    """1.4.0 P12/P13: check-proposal's `repo` ({"switch", "read", "method", "triggers"}) of the run's base commit, read
+    in its worktree — the same keys check-proposal --repo-dir gives (1.5.6 E16: `triggers`,
+    features.knowledge-triggers)."""
     _rev, _sha, read, _ls = overridesmod.git_reader(meta["worktree"], meta["base_sha"])
     try:
         cfg = json.loads(read(defaults.ENGINE_SETTINGS) or "{}")
     except ValueError:
         cfg = {}
-    return {"switch": overridesmod.switch_on(cfg), "read": read,
-            "method": featuresmod.enabled(cfg if isinstance(cfg, dict) else None, evolvesig.METHOD_SWITCH)}
+    cfg = cfg if isinstance(cfg, dict) else None
+    return {"switch": overridesmod.switch_on(cfg or {}), "read": read,
+            "method": featuresmod.enabled(cfg, evolvesig.METHOD_SWITCH),
+            "triggers": featuresmod.enabled(cfg, evolvesig.KNOWLEDGE_TRIGGERS_SWITCH)}
+
+
+def _reads_base(p):
+    """1.5.6 E16: whether check-proposal needs the run's base for proposal `p` — an `override` or `method` proposal
+    (1.4.0 P13), or one that writes a ⑥ facts file (its new sections' Applies lines — `fact-applies` — are checked
+    when features.knowledge-triggers is on at the base)."""
+    if not isinstance(p, dict):
+        return False
+    if p.get("kind") in ("override", evolvesig.METHOD_KIND):
+        return True
+    return any(isinstance(f.get("path"), str) and f["path"].startswith(evolvesig.FACTS_PREFIX)
+               and f["path"].endswith(".md") and f.get("action") != "delete" for _, f in evolvesig.file_entries(p))
 
 
 def load_proposals(home, repo, n, meta=None):
     """(proposals, check rows) of the run's proposals.json — check-proposal's rows, with the run's engine reads when
-    they are there; 1.4.0 P13: an `override` proposal checked on the base of the run's worktree (`meta`)."""
+    they are there; 1.4.0 P13: an `override` proposal checked on the base of the run's worktree (`meta`); 1.5.6 E16:
+    so is one that writes a ⑥ facts file (`fact-applies` — apply / commit / pr checked it only when a person ran
+    check-proposal --repo-dir)."""
     rd = run_dir(home, repo, n)
     got = _read_json(os.path.join(rd, PROPOSALS), "proposals.json")
     props = got if isinstance(got, list) else [got]
@@ -173,8 +191,7 @@ def load_proposals(home, repo, n, meta=None):
         signal_ids = {s.get("id") for s in sig["signals"] + processed if isinstance(s, dict)}
     if isinstance(rul, dict) and isinstance(rul.get("rules"), list):
         rules = {r["id"]: r for r in rul["rules"] if isinstance(r, dict) and isinstance(r.get("id"), str)}
-    base = base_repo(meta) if meta is not None and any(p.get("kind") in ("override", evolvesig.METHOD_KIND)
-                                                       for p in props) else None
+    base = base_repo(meta) if meta is not None and any(_reads_base(p) for p in props) else None
     goals = _read_json(os.path.join(rd, GOALS), "goals.json", required=False)          # 1.4.0 G1
     goals = goals if isinstance(goals, dict) and goals.get("kind") == "goals" else None
     return props, evolvesig.check_proposals(props, signal_ids, rules, repo=base, goals=goals)

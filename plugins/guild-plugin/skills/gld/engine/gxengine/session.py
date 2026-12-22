@@ -12,6 +12,14 @@ Limits: --max-budget-usd reached → session-limit; wall clock or no stream even
 SESSION_NO_OUTPUT_S → the engine kills the whole group → infra (I13). At the end the
 whole group is killed either way (§6.2).
 
+1.5.6 L2 A2 (v153/l2-local-llm-stage2-design.md §3.1, §3.2): a provider-local input (render.RenderInput.provider
+"local") runs the same way with these differences: the CLI's config folder is paths.local_config_dir (it must be a
+0700 folder already); every stream line goes through localprovider.StreamWatch — a turn whose prompt reaches 0.95 ×
+num_ctx (`context-overflow`: Ollama cuts the front silently) or whose output passes 8192 tokens (`runaway`) kills the
+group at once (end error, killed = the code, no structured output used); the no-output limit has no Bash floor when
+the session has no Bash; SessionResult.provider / .local, and cost_usd None (the CLI's figure kept as local
+.cli_cost_usd).
+
 Resume: only when developer comes back (on_fail / infra resume), at most
 `developer-resume` times (data/policy/limits.json); a model change means a new session (§6.2, §7.9).
 The CLI is found as `claude` on PATH (tests put tests/fakes/bin first).
@@ -59,7 +67,7 @@ import subprocess
 import threading
 import time
 
-from . import codes, defaults, fsafe, ladder, render, roles, streamjson
+from . import codes, defaults, fsafe, ladder, localprovider, render, roles, streamjson
 
 PROVISIONAL_WALL_CLOCK_S = {codes.RoleClass.WORK.value: 4 * 3600, codes.RoleClass.JUDGE.value: 2 * 3600}
 """I13 wall clock until defaults.SESSION_WALL_CLOCK_S is derived from data (provisional)."""
@@ -87,7 +95,7 @@ BUDGET_TERMINAL_REASONS = ("max_budget_usd", "budget_exhausted")   # the second 
 _VERSION_RE = re.compile(r"(?<![0-9.])([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])")
 _SESSION_FIELDS = ("exit_code", "end", "structured", "result_event", "stream_file", "stderr_file",
                    "session_id", "cost", "denials", "duration_s", "cli_version", "model", "warnings",
-                   "quota_reset_at", "killed")
+                   "quota_reset_at", "killed", "provider", "local")
 
 
 class SessionError(Exception):
@@ -104,7 +112,11 @@ class SessionResult:
     U6 additions: cli_version, model (the init event's model — the model that really ran),
     warnings (stream lines that were not JSON), quota_reset_at (epoch seconds of a rejected
     rate limit, else None), killed (None, or why the engine killed the group:
-    "wall-clock", "no-output", "error").
+    "wall-clock", "no-output", "error", 1.5.6 L2 A2: "context-overflow", "runaway").
+
+    1.5.6 L2 A2: provider ("anthropic" — the default — or "local"), local (provider local only: {model,
+    model_digest, num_ctx, turns, prompt_tokens_max, output_tokens_max, code, cli_cost_usd} — what StreamWatch read
+    and the CLI's own cost figure, which is no money for a model it does not know; `cost.cost_usd` is None then).
     """
 
     def __init__(self, **fields):
@@ -117,6 +129,7 @@ class SessionResult:
         for k in _SESSION_FIELDS:
             setattr(self, k, fields.get(k))
         self.end = str(end)
+        self.provider = localprovider.provider_of(self.provider)
         if self.cost is None:
             self.cost = streamjson.cost_and_tokens(None)
         self.denials = list(self.denials or [])
@@ -163,6 +176,8 @@ def session_limits(inp, limits=None):
     if quiet is None:
         quiet = PROVISIONAL_NO_OUTPUT_S
     floor = int(inp.bash_timeout_ms) // 1000 + NO_OUTPUT_GRACE_S
+    if inp.is_local() and "Bash" not in inp.tools:     # 1.5.6 L2 A2: no Bash call to wait for (§3.3 no_output_s 300)
+        floor = 0
     for name, v in (("wall_clock_s", wall), ("no_output_s", quiet)):
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not v > 0:
             raise SessionError(f"session limit {name} must be a positive number, got {v!r}")
@@ -356,6 +371,16 @@ def run_session(inp, attempt_dir, base_env, claude_bin="claude", limits=None, ve
     _check_specs_dir(inp)
     if not os.path.isdir(inp.paths["claude_config_dir"]):
         raise SessionError(f"the CLI config dir {inp.paths['claude_config_dir']!r} does not exist")
+    watch = None
+    if inp.is_local():         # 1.5.6 L2 A2: the CLI's own config folder of a local session (no login, 0700)
+        cd = inp.paths["local_config_dir"]
+        try:
+            st = os.lstat(cd)
+        except FileNotFoundError:
+            raise SessionError(f"the local session's config dir {cd!r} does not exist") from None
+        if not stat.S_ISDIR(st.st_mode) or st.st_mode & 0o077:
+            raise SessionError(f"the local session's config dir {cd!r} is not a 0700 folder")
+        watch = localprovider.StreamWatch(inp.local["num_ctx"])
     attempt_dir = os.path.realpath(attempt_dir)
     if not os.path.isdir(attempt_dir):
         raise SessionError(f"attempt folder {attempt_dir!r} does not exist")
@@ -434,6 +459,9 @@ def run_session(inp, attempt_dir, base_env, claude_bin="claude", limits=None, ve
                 killed = "error"
                 break
             last = time.monotonic()
+            if watch is not None and watch.feed(raw) is not None:      # 1.5.6 L2 A2: its answer is no use now
+                killed = watch.code
+                break
     finally:
         try:
             kill_group(proc)
@@ -475,11 +503,19 @@ def run_session(inp, attempt_dir, base_env, claude_bin="claude", limits=None, ve
     else:
         end = codes.SessionEnd.ERROR.value
     model = init_ev.get("model") if isinstance(init_ev, dict) and isinstance(init_ev.get("model"), str) else None
+    local = None
+    if watch is not None:      # 1.5.6 L2 A2: what the turns used; the CLI's cost of an unknown model is no money
+        local = dict(watch.summary(), model=inp.local["model"], model_digest=inp.local.get("model_digest"),
+                     cli_cost_usd=cost.get("cost_usd"))
+        cost = dict(cost, cost_usd=None)
+        if killed in localprovider.STREAM_CODES:
+            structured = None
     return SessionResult(
         exit_code=rc, end=end, structured=structured, result_event=result,
         stream_file=stream_path, stderr_file=stderr_path, session_id=session_id, cost=cost,
         denials=streamjson.permission_denials(result), duration_s=duration, cli_version=version,
-        model=model, warnings=warns, quota_reset_at=quota, killed=killed)
+        model=model, warnings=warns, quota_reset_at=quota, killed=killed,
+        provider=localprovider.PROVIDER if watch is not None else None, local=local)
 
 
 def _budget_reached(result, cap, resumed=False):

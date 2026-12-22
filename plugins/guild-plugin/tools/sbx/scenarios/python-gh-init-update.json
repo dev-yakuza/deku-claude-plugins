@@ -23,6 +23,7 @@
         "guild:children",
         "guild:harness",
         "guild:needs-human",
+        "guild:ready",
         "guild:sprint"
       ]
     }

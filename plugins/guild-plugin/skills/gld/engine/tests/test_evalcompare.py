@@ -265,6 +265,63 @@ class Arms(Base):
         self.assertIn("one arm must be one condition", buf.getvalue())
 
 
+class Exclude(Base):
+    """1.5.6 E10: `--exclude RUN:CASE[:N]` — a void repeat left out of the verdict and the fit table before the
+    pooling; one naming no result refused; the left-out results listed."""
+
+    def test_a_void_repeat_left_out_of_the_control(self):
+        # m2-C2 / m2-C3 2146 (v150-measure2): a disk-full engine error and a runner that died collecting — both void
+        self.run_dir("A-r1", [result("app-1", 1, "A-r1", cost=4.0), result("app-2", 1, "A-r1", cost=0.5,
+                                                                            solved=False)], repeat=1)
+        self.run_dir("A-r2", [result("app-1", 1, "A-r2", cost=4.0), result("app-2", 1, "A-r2", cost=4.0)], repeat=1)
+        self.run_dir("V", [result(c, i, "V") for c in ("app-1", "app-2") for i in (1, 2)])
+        before = C.compare(C.load_arm("A-r1,A-r2", self.env), C.load_arm("V", self.env), self.cases)
+        self.assertEqual((before["f"], before["rows"][1]["control"]), (1, [0, 1]))
+        used = set()
+        arm = C.load_arm("A-r1,A-r2", self.env, [C.parse_exclude("A-r1:app-2")], used)
+        self.assertEqual(used, {0})
+        self.assertEqual(sorted((r["case"], r["repeat"], r["run_id"]) for r in arm["results"]),
+                         [("app-1", 1, "A-r1"), ("app-1", 2, "A-r2"), ("app-2", 1, "A-r2")])
+        rep = C.compare(arm, C.load_arm("V", self.env), self.cases)
+        self.assertEqual((rep["f"], rep["rows"][1]["control"], rep["rows"][1]["cost_mean"][0]), (0, [1], 4.0))
+        self.assertEqual(rep["excluded"], [{"run": "A-r1", "case": "app-2", "repeat": 1}])
+        fit = {r["case"]: r for r in rep["fit_rows"]}["app-2"]["control"]
+        self.assertEqual((fit["ending"]["runs"], fit["cost"]["value"]), (1, 4.0), "the fit table without it too")
+        buf, js = io.StringIO(), os.path.join(self.tmp, "c.json")
+        rc = cli.main(["evalset", "compare", "A-r1,A-r2", "V", "--cases", self.cases_dir, "--exclude", "A-r1:app-2",
+                       "--json", js, "--md", os.path.join(self.tmp, "c.md")], environ=self.env, out=buf)
+        self.assertEqual(rc, 0, buf.getvalue())
+        with open(js, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["excluded"], [{"run": "A-r1", "case": "app-2", "repeat": 1}])
+        with open(os.path.join(self.tmp, "c.md"), encoding="utf-8") as f:
+            self.assertIn("뺀 결과(--exclude, 판정·적합 표 모두에서 빠짐): A-r1 app-2 r1", f.read())
+
+    def test_one_repeat_only_and_the_variant_side(self):
+        self.run_dir("A", [result(c, i, "A") for c in ("app-1",) for i in (1, 2)])
+        self.run_dir("V", [result(c, i, "V", solved=i == 1) for c in ("app-1",) for i in (1, 2)])
+        used = set()
+        ex = [C.parse_exclude("V:app-1:2")]
+        a, v = C.load_arm("A", self.env, ex, used), C.load_arm("V", self.env, ex, used)
+        self.assertEqual((len(a["results"]), [r["repeat"] for r in v["results"]], used), (2, [1], {0}))
+        self.assertEqual(C.compare(a, v, self.cases)["rows"][0]["variant"], [1])
+
+    def test_refused(self):
+        self.run_dir("A", [result("app-1", 1, "A")])
+        self.run_dir("V", [result("app-1", 1, "V")])
+        for bad in ("A", "A:app-1:0", "A:app-1:x", ":app-1", "A:app-1:1:2"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(C.CompareError, "not RUN:CASE or RUN:CASE:N"):
+                    C.parse_exclude(bad)
+        self.assertEqual(C.parse_exclude("A:app-1:2"), ("A", "app-1", 2))
+        for idle in ("A:app-2", "A:app-1:2", "Z:app-1"):
+            with self.subTest(idle=idle):
+                buf = io.StringIO()
+                rc = cli.main(["evalset", "compare", "A", "V", "--cases", self.cases_dir, "--exclude", idle],
+                              environ=self.env, out=buf)
+                self.assertEqual(rc, cli.EXIT_REFUSED, buf.getvalue())
+                self.assertIn(f"--exclude names no result of the two arms: {idle}", buf.getvalue())
+
+
 class Command(Base):
     def test_cli_and_markdown(self):
         self.runs(Verdicts.BASE, {k: [(True, 4.0)] * 2 for k in CASES})

@@ -501,7 +501,9 @@ class Sweep(unittest.TestCase):
     source (string literals and f-strings, docstrings skipped); the uses stay as they are (no rewrite to the registry)."""
 
     SPECS_RE = re.compile(r"docs/specs/(\{[^}]*\}|\d+)/([A-Za-z0-9_.-]+)$")
-    NOT_ISSUE_ARTIFACTS = {"gx-canary-output.md": "canaryrun.CANARY_OUTPUT — the canary's own write probe in Issue 1"}
+    NOT_ISSUE_ARTIFACTS = {"gx-canary-output.md": "canaryrun.CANARY_OUTPUT — the canary's own write probe in Issue 1",
+                           "gx-llm-smoke-output.md": "llmwork.SMOKE_OUTPUT (1.5.6 L2 A3) — the review-model smoke's "
+                                                     "write in a scratch worktree"}
     BOOKKEEPING = {"state.json": "engine state (schemas/state), the step machine's own memory",
                    "log.jsonl": "the engine's event log (schemas/log-line)",
                    "engine.log": "the detached engine's stdout / stderr", "engine.rc": "its exit code",
