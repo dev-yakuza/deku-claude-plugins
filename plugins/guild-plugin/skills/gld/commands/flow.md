@@ -42,7 +42,8 @@ Resolve `OWNER/REPO` once with `gh repo view --json nameWithOwner -q .nameWithOw
   request closes it (another machine's too), or `gld/<N>` is on the remote with no records here — so it is never
   started twice. Nobody has to take the label off; starting it again after a pull request was closed unmerged is a
   person's `/gld rollback <N>` (the engine's rollback, section E).
-- It does not stack: an Issue whose `Depends on:` Issue is not merged waits (`dep-unmerged`).
+- It does not stack: an Issue whose `Depends on:` Issue is not merged waits (`dep-unmerged`; `dep-pr-open` while that
+  Issue's pull request is open — the flow then stays idle for it instead of ending drained).
 - It asks no new questions: a stop is the same stop `/gld dev` has; the flow goes on with the next item and the stop
   waits for a person (`needs-human`) — at most three at a time (`--max-human-waits`), then the flow waits too.
 - It does not merge, and it waits when three engine PRs are open (`--max-open-prs`) — the reviewer's load is one.

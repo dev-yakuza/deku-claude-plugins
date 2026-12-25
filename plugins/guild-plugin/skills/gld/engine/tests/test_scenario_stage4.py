@@ -236,7 +236,20 @@ class Settings(unittest.TestCase):
         # the current version (never downward), settings the commands' binaries, personas the roles and language. H13's
         # reason (stage4/scope.md: an LLM-settings edit must not change the engine settings' hash, the base check or a
         # run) holds while no run reaches it: one reader function, and only cli imports the module.
-        self.assertEqual(hits, ["defaults.py", "harnesswrite.py", "initharness.py", "triage.py"])
+        # 1.5.7 B (the user's decision of 12-24, features.board-cards): boardcards.board_config reads ONE key of it —
+        # `sprint.board`, where `/gld sprint board --setup` put the board — once per run, to know where to move cards.
+        # H13's reason still holds: the read feeds neither the engine settings' hash, nor the base check, nor a
+        # decision of the run (a member's start, stop, verdict); a missing or broken board only means no card moves.
+        self.assertEqual(hits, ["boardcards.py", "defaults.py", "harnesswrite.py", "initharness.py", "triage.py"])
+        with open(os.path.join(pkg, "boardcards.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        reader = text[text.index("def board_config(checkout):"):]
+        reader = reader[:reader.index("\ndef ", 1)]
+        self.assertEqual(text.count("defaults.HARNESS_SETTINGS"), reader.count("defaults.HARNESS_SETTINGS"),
+                         "boardcards names harness.json only in board_config")
+        self.assertEqual(reader.count("fsafe.read_bytes("), 1, "board_config reads it once")
+        self.assertEqual(sorted(set(re.findall(r'raw\.get\("(\w+)"\)', text))), ["sprint"], "boardcards reads sprint.*")
+        self.assertEqual(sorted(set(re.findall(r'sprint\.get\("(\w+)"\)', text))), ["board"], "only sprint.board")
         with open(os.path.join(pkg, "harnesswrite.py"), encoding="utf-8") as fh:
             text = fh.read()
         self.assertEqual(len(re.findall(r"_read\(top, HARNESS_REL\)", text)), 1, "harnesswrite reads harness.json once")

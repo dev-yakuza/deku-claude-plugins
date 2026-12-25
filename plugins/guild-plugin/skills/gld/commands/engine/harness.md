@@ -33,9 +33,10 @@ python3 -I <<SKILL_DIR>>/engine/engine.py harness version --repo-dir REPO_ROOT -
 | `guild/gates/rules/boundaries.md`, `guild/gates/dismissed.md`, `guild/evolution-log.md` | only when there is none | refused (local) |
 | `guild/knowledge/**.md` | the first seed only: no `knowledge/index.md` yet, a file that does not exist | refused (local — `/gld evolve`) |
 | `guild/readiness-report.md` | written | refused (`/gld audit`) |
+| `guild/roles/<role>.md` (a role with a plugin profile, 1.5.7 D) | only one that does not exist (`init profiles` writes them) | written. A profile (`---json` head) must parse, and only its `model` · `session_budget_usd` · `instructions` and its text may differ from the plugin profile — `class`, `tools`, `writes`, `judgment` stay the plugin's. A text without the head only at the path the plugin profile's `instructions` names (`leader`, `auditor`, `requirements-engineer`); no `{{` |
+| `guild/config.json` (1.5.7 D) | only over an existing file | only over an existing file (P2.9 `init write` makes it), valid settings, and **every key but `pr_title` and `source` exactly as committed** — a key that decides what runs or what is checked, protected, let out or allowed (`commands`, `path_rules`, `features`, `outside_checks`, `quarantine`, `sandbox_exceptions`, `registry_hosts`, `followups_dry_run`, `allowed_models` …) is refused: `init write`, or a person's own edit and merge |
 
-Never written by any of these: `config.json`, `procedures/`, `roles/` (the engine settings — `init write`, `init
-profiles`), `gates/scripts/local/` (the repository's gate extensions), `contracts/`, `overlay/`, `memory/`, an existing
+Never written by any of these: `procedures/` (the engine settings — `init write`, `init profiles`), `gates/scripts/local/` (the repository's gate extensions), `contracts/`, `overlay/`, `memory/`, an existing
 knowledge fact, a role file without a template (hired).
 
 **`install` — the parts** (`--mode init`: gate · skeleton · gitignore · settings · hook; `--mode update`: gate ·

@@ -188,6 +188,96 @@ class HumanCommits(Base):
                          ["tests/test_a.py"])
 
 
+class LocalCommits(Base):
+    """1.5.7 Q2 (word_app #2174 / #2416): a person commits in the Issue worktree itself while the engine is not
+    running — the next run takes the commits from the head the last run left (its engine-exit line) as a person's."""
+
+    def setUp(self):
+        super().setUp()
+        from gxengine import paths as pathsmod
+        self.left = self.issue_commit({"src/a.py": "a = 2\n"}, "a step's work")
+        self.ep = pathsmod.EnginePaths(os.path.join(self.tmp, "home"), "acme/app", 42)
+
+    def line(self, event, data):
+        from gxengine import store
+        store.append_log(self.ep, event, data=data)
+
+    def env(self, stage=3):
+        import types
+        logged = []
+        e = types.SimpleNamespace(stage=stage, ctx=self.ctx, state={}, paths=self.ep,
+                                  log=lambda ev, **k: logged.append((ev, k)), say=lambda *a: None, save=lambda: None)
+        return e, logged
+
+    def runs(self, exit_head):
+        """The run before (its start, its exit with `exit_head`) and this run's engine-start."""
+        self.line("engine-start", {"pid": 1})
+        self.line("engine-exit", {"rc": 0, **({"head": exit_head} if exit_head else {})})
+        self.line("engine-start", {"pid": 2})
+
+    def absorbed(self, stage=3):
+        from gxengine import driver
+        e, logged = self.env(stage)
+        return driver._absorb_local(e), e, logged
+
+    def test_a_persons_commits_since_the_last_exit_are_no_steps(self):
+        self.runs(self.left)
+        mine = self.issue_commit({"docs/specs/42/qa-report.md": "lint fixed by hand\n"}, "docs: by hand")
+        got, e, logged = self.absorbed()
+        self.assertEqual(got, {"from": self.left, "to": mine, "commits": 1})
+        self.assertEqual([(h["from"], h["to"]) for h in e.state["human_commits"]], [(self.left, mine)])
+        self.assertEqual(e.state["last_head"], mine)
+        self.assertEqual((logged[0][0], logged[0][1]["data"]["kind"]), ("warning", "local-commits"))
+
+    def test_no_commit_since_the_exit(self):
+        self.runs(self.left)
+        got, e, logged = self.absorbed()
+        self.assertEqual((got, e.state, logged), (None, {}, []))
+
+    def test_an_exit_line_without_a_head_before_1_5_7(self):
+        self.runs(None)
+        self.issue_commit({"src/b.py": "b = 1\n"}, "by hand")
+        got, e, logged = self.absorbed()
+        self.assertEqual((got, e.state, logged), (None, {}, []))
+
+    def test_below_stage_3(self):
+        self.runs(self.left)
+        self.issue_commit({"src/b.py": "b = 1\n"}, "by hand")
+        got, e, logged = self.absorbed(stage=2)
+        self.assertEqual((got, e.state, logged), (None, {}, []))
+
+    def test_a_killed_run_s_commits_stay_the_engine_s(self):
+        """The run before had no exit line (killed): its sessions' commits are never taken for a person's."""
+        self.runs(self.left)                                     # the third line is the killed run's start
+        self.issue_commit({"src/b.py": "b = 1\n"}, "a session's commit")
+        self.line("engine-start", {"pid": 3})                    # this run
+        got, e, _ = self.absorbed()
+        self.assertEqual((got, e.state), (None, {}))
+
+    def test_a_head_that_is_no_descendant_is_not_taken(self):
+        self.runs(self.left)
+        self.repo.git("reset", "-q", "--hard", self.base, cwd=self.wt)
+        self.issue_commit({"src/b.py": "b = 1\n"}, "rewritten")
+        got, e, _ = self.absorbed()
+        self.assertEqual((got, e.state), (None, {}))
+
+    def test_people_commits_of_a_round(self):
+        from gxengine import driver
+        a, b, c = "a" * 40, "b" * 40, "c" * 40
+        local, ff = {"from": a, "to": b, "commits": 1}, {"from": b, "to": c, "commits": 2}
+        self.assertIsNone(driver._people_commits(None, None))
+        self.assertEqual(driver._people_commits(None, ff), ff)
+        self.assertEqual(driver._people_commits(local, None), local)
+        self.assertEqual(driver._people_commits(local, ff), {"from": a, "to": c, "commits": 3})
+
+    def test_the_exit_line_says_the_head(self):
+        import types
+        from gxengine import driver
+        self.assertEqual(driver._exit_head(types.SimpleNamespace(ctx=self.ctx)), {"head": self.left})
+        self.assertEqual(driver._exit_head(types.SimpleNamespace(ctx=None)), {})
+        self.assertEqual(driver._exit_head(None), {})
+
+
 REVIEWS_NONE = [{"args": ["api", "repos/acme/app/pulls/77/reviews", "--paginate"], "json": []},
                 {"args": ["api", "repos/acme/app/pulls/77/comments", "--paginate"], "json": []},
                 {"args": ["api", "repos/acme/app/issues/77/comments", "--paginate"], "json": []}]

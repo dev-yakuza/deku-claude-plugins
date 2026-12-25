@@ -26,7 +26,9 @@ U7 decisions (see the P3-A report):
     makes the entry `regular: false` (→ output-format non-regular-output).
   * `attempt_changes` is the per-attempt change set (start_head..end_head + the end tree's
     dirty files) for the judge write-scope check: `changed_files` is cumulative since the
-    base, which would count the developer's earlier work against a later judge.
+    base, which would count the developer's earlier work against a later judge. 1.5.7 Q1: with
+    `before` (dirty_snapshot at the session's start — the leader session passes it) a file dirty
+    before and unchanged after is left out.
 
 Stage 3 (V4; review-q0 D1, D2, D5): a role attempt records `attempt_files` (a judgment fact),
 `step_files` nets them over the attempts of one step, and a work step's output globs are one
@@ -291,13 +293,29 @@ def _output_entry(ctx, tree, path):
     return {"path": path, "exists": exists, "regular": regular, "blob": entry[1] if entry is not None else None}
 
 
-def attempt_changes(ctx, start_head, end_head, end_tree):
+def attempt_changes(ctx, start_head, end_head, end_tree, before=None):
     """Paths changed DURING one attempt: start_head..end_head (both rename sides) + the end
-    tree's dirty files (tracked changes and untracked non-ignored files)."""
+    tree's dirty files (tracked changes and untracked non-ignored files).
+
+    1.5.7 Q1 (word_app #2174 / #2416): `before` (dirty_snapshot, taken right before the session) — a file that was
+    already dirty when the session started and holds the same content at its end was not changed during it: it is
+    left out. Without `before` every dirty file at the end counts, as before. A path whose disk entry git cannot
+    store (`other`) always counts."""
     paths = set(end_tree.get("dirty_files") or [])
+    if before:
+        algo = hash_algo(ctx)
+        paths -= {p for p in paths if p in before and (before[p] is None or before[p][0] != "other")
+                  and disk_entry(ctx, p, algo) == before[p]}
     if start_head != end_head:
         paths.update(gitops.changed_between(ctx, start_head, end_head))
     return sorted(paths)
+
+
+def dirty_snapshot(ctx, start_tree):
+    """1.5.7 Q1: {path: disk entry (disk_entry; None = missing)} of the files already dirty at a session's start
+    (`start_tree`, gitops.tree_state) — attempt_changes' `before`."""
+    algo = hash_algo(ctx)
+    return {p: disk_entry(ctx, p, algo) for p in (start_tree or {}).get("dirty_files") or ()}
 
 
 def finish_facts(ctx, start, procedure, step, session=None, run=None, config=None, stage=2, paths=None):

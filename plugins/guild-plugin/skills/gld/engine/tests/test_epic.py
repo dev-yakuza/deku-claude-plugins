@@ -341,7 +341,7 @@ class Wiring(unittest.TestCase):
             prbody._epic_lines("500")
 
     def test_the_epic_stops_and_their_answers(self):
-        self.assertEqual(set(codes.EPIC_ALLOWED_ANSWERS) - {"engine-error"},
+        self.assertEqual(set(codes.EPIC_ALLOWED_ANSWERS) - {"engine-error", "infra-stop"},      # 1.5.7 E P8
                          {"epic-waiting", "epic-no-children", "epic-unreadable", "integration-gap"})
         self.assertEqual(epic.allowed_answers({"reason": "integration-gap"}), ("rerun", "close-as-decided", "escalate"))
         self.assertEqual(epic.allowed_answers(None), ())

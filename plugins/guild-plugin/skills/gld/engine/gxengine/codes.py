@@ -284,6 +284,8 @@ class StopReason(_Str):
     NOT_REPRODUCED = "not-reproduced"             # readiness E4: repro-red not red after its retries — a human's
     ISSUE_CLOSED = "issue-closed"                 # 1.0.4 (D4): the Issue was closed on GitHub while the engine ran
     HUMAN_EVIDENCE = "human-evidence"             # 1.3.0 E2: a person runs the evidence helper outside the sandbox
+    PREREQUISITE_WAIT = "prerequisite-wait"       # 1.5.7 P5 (features.prerequisite-wait): the plan gate waits for an open
+                                                  # prerequisite to be merged — nobody is asked (WAITING_STOPS)
     # readiness T1 (first promotion guards; start refusals of stage >= 4 — never a state.stop, so no answer)
     UNSUPPORTED_EPIC = "unsupported-epic"     # P3: the Issue is an epic (<prefix>children) — develop its children
     OPEN_CLOSING_PR = "open-closing-pr"       # P2: an open pull request (any branch) already closes the new Issue
@@ -387,6 +389,9 @@ STAGE3_ALLOWED_ANSWERS = dict(STAGE2_ALLOWED_ANSWERS, **{
     # 1.3.0 E2 (features.human-evidence): a person's run request, no leader seat — the run itself is attached with
     # `resume --evidence` (no answer); rerun the author step with a note (another runner), or replan
     StopReason.HUMAN_EVIDENCE.value: ("rerun", "replan"),
+    # 1.5.7 P5 (features.prerequisite-wait): the plan gate's own human row — a person who does not want to wait answers
+    # the plan gate (plan / rerun analyze / close-as-decided / escalate); nobody has to (WAITING_STOPS)
+    StopReason.PREREQUISITE_WAIT.value: ("plan", "rerun", "close-as-decided", "escalate"),
 })
 """Stage-3 §6.3 table (E35), BOTH seats before narrowing. The stage-2 rows are unchanged but blocked
 (K8-3 close-as-decided; done-gate has no replan — E34). irreversible-change is a mechanical stop: the row is the human's only
@@ -1032,11 +1037,18 @@ class RiskKind(_Str):
     PERSONAL_DATA = "personal-data"             # personal data is handled, nothing published or weakened
     PREREQUISITE_OPEN = "prerequisite-open"     # an Issue this one depends on is not finished (prerequisite: open)
     OTHER = "other"
+    # 1.5.7 D2 P1b (ops/v157-q-report.md §3 P1b): a schema change that only adds — a new table or a new column, no
+    # existing row or column changed or removed, with a migration test; the analysis' `## Schema change` section says
+    # which (acparse). A human's like data-migration (HUMAN_RISK_KINDS) unless features.additive-schema is on:
+    # then the leader plans it with data-design and data-review (policy.judgment switched.additive-schema)
+    ADDITIVE_SCHEMA = "additive-schema"
 
 
 HUMAN_RISK_KINDS = frozenset({RiskKind.DATA_MIGRATION.value, RiskKind.EXTERNAL_PUBLISH.value,
-                              RiskKind.SECURITY_WEAKENING.value, RiskKind.PUBLIC_API_BREAK.value})
-"""1.1.6 (F1): the risk kinds that keep RISK_HIGH (a human decides at the plan gate) from stage 4."""
+                              RiskKind.SECURITY_WEAKENING.value, RiskKind.PUBLIC_API_BREAK.value,
+                              RiskKind.ADDITIVE_SCHEMA.value})
+"""1.1.6 (F1): the risk kinds that keep RISK_HIGH (a human decides at the plan gate) from stage 4. 1.5.7 D2 P1b:
+additive-schema too — without its switch (policy.judgment switched.additive-schema lowers it to the leader's)."""
 
 
 class PathRuleKind(_Str):
@@ -1202,6 +1214,8 @@ class LogEvent(_Str):
     STALE_SHADOW = "stale-shadow"                     # S4: a rerun / reuse / reset the input fingerprints judge otherwise
     # 1.4.1
     KNOWLEDGE_USED = "knowledge-used"                 # know ②: a session named the knowledge items it used
+    # 1.5.7
+    HUMAN_DECISION_REUSED = "human-decision-reused"   # A P1: a plan gate called the leader on a person's earlier plan
 
 
 class FileChange(_Str):
@@ -1330,6 +1344,7 @@ class SprintHalt(_Str):
     OTHER_HOST = "other-host"
     SIGNAL = "signal"
     ENGINE_ERROR = "engine-error"
+    INFRA_STOP = "infra-stop"            # 1.5.7 E P8: an outside transient failure (TransientKind) ended the supervisor
 
 
 BOUNDARY_STOPS = frozenset({StopReason.CANARY_FAILED.value, StopReason.SELF_CHECK_FAILED.value})
@@ -1338,6 +1353,30 @@ of these halts the sprint as `boundary`: the next member would stop at the same 
 
 STOP_DETAILS = frozenset(InfraReason.values())
 """`state.stop.detail` (H8) — InfraReason values, no enum of its own."""
+
+WAITING_STOPS = frozenset({StopReason.PREREQUISITE_WAIT.value})
+"""1.5.7 P5: needs_human stops (the step-state convention of a stop the engine does not run past, as epic-waiting) that
+wait for something outside — not for a person: no guild:needs-human label, no incident, not a flow's human wait, not
+the review inbox's needs-human. An answer still settles one (the stop's own row)."""
+
+
+def waits_for_person(stop):
+    """A state.stop that waits for a person: needs_human and not one of WAITING_STOPS."""
+    return bool(stop) and stop.get("status") == StepStatus.NEEDS_HUMAN.value and stop.get("reason") not in WAITING_STOPS
+
+
+class PrerequisiteState(_Str):
+    """1.5.7 P5: what GitHub says of one prerequisite of a prerequisite-wait stop (github.prerequisite_state)."""
+    OPEN = "open"                # an open Issue or pull request — the stop keeps waiting
+    DONE = "done"                # an Issue closed as completed (or with no reason), a merged pull request
+    DROPPED = "dropped"          # closed otherwise: not planned, a duplicate, a pull request closed without merge
+    MISSING = "missing"          # no Issue or pull request of this repository has the number
+
+
+PREREQUISITE_WAIT_MAX = 10
+"""1.5.7 P5: the prerequisites one prerequisite-wait stop waits for at most (one GitHub read each, every look); an
+analysis naming more is the plan gate of before."""
+
 
 SPRINT_RERUN_REASON = StopReason.INFRA_STOP.value
 SPRINT_RERUN_DETAIL = InfraReason.QUOTA.value
@@ -1355,6 +1394,7 @@ class SprintEvent(_Str):
     HALT = "halt"
     SPRINT_END = "sprint-end"
     WARNING = "warning"                  # e.g. a dependency outside the member table (0.98.7 rule, dropped)
+    TRIAGE = "triage"                    # 1.5.7 M: an automatic triage meeting R1 / R2 (features.triage-auto)
 
 
 class EpicState(_Str):
@@ -1401,6 +1441,7 @@ EPIC_ALLOWED_ANSWERS = {
     StopReason.EPIC_UNREADABLE.value: ("rerun", "escalate"),
     StopReason.INTEGRATION_GAP.value: ("rerun", "close-as-decided", "escalate"),
     StopReason.ENGINE_ERROR.value: ("rerun", "escalate"),
+    StopReason.INFRA_STOP.value: ("rerun", "escalate"),        # 1.5.7 E P8: an outside transient failure
 }
 """1.1.0 E4 (epic.md §4.9): a human's answers to an epic's stop (`/gld resume <parent> --answer …`). A resume without
 an answer looks at the children again (epic-waiting, epic-unreadable, epic-no-children; an escalated stop and
@@ -1428,6 +1469,7 @@ STOP_CAUSE = {
     StopReason.PR_REVIEW.value: StopCause.ISSUE.value,
     StopReason.ISSUE_CLOSED.value: StopCause.ISSUE.value,          # 1.0.4 (D4)
     StopReason.HUMAN_EVIDENCE.value: StopCause.ISSUE.value,        # 1.3.0 E2: the Issue needs a person's run
+    StopReason.PREREQUISITE_WAIT.value: StopCause.ISSUE.value,     # 1.5.7 P5: the Issue waits for its prerequisite
     # readiness T1: the Issue's own state on GitHub refuses the start (an epic, someone's open PR, a done label)
     StopReason.UNSUPPORTED_EPIC.value: StopCause.ISSUE.value,
     StopReason.OPEN_CLOSING_PR.value: StopCause.ISSUE.value,
@@ -1447,6 +1489,33 @@ def stop_cause(reason):
     if value not in StopReason.values():
         raise ValueError(f"unknown stop reason {reason!r}")
     return STOP_CAUSE.get(value, StopCause.LABEL.value)
+
+
+class TransientKind(_Str):
+    """1.5.7 E P8 (ops/v157-q-report.md P8, features.transient-infra-stop): an outside failure of the engine's moment
+    that a later try may not meet — an exception that says so carries one of these as `outside_transient`
+    (outside_transient); the catch-alls stop it infra-stop / op-failed (driver, epic) or halt infra-stop (sprint, flow)
+    instead of engine-error."""
+    GITHUB = "github"                    # a GitHub hiccup still there after github.RETRY_WAITS_S (github.transient)
+    SRT = "srt"                          # srt ended before it started the command SRT_START_TRIES times (runner)
+    GIT_REMOTE = "git-remote"            # the remote did not answer a git fetch / push (gitops.remote_transient)
+
+
+TRANSIENT_SWITCH = "transient-infra-stop"
+"""1.5.7 E P8: the feature switch (features.KNOWN, on by default) of the catch-alls' infra-stop."""
+TRANSIENT_WHAT = {TransientKind.GITHUB.value: "GitHub did not answer (still failing after the engine's retries)",
+                  TransientKind.SRT.value: "the sandbox (srt) did not start the command — a loaded machine",
+                  TransientKind.GIT_REMOTE.value: "the git remote did not answer"}
+"""1.5.7 E P8: what failed outside, the first words of the stop / halt note a person reads."""
+
+
+def outside_transient(exc):
+    """The TransientKind value an exception carries (its `outside_transient` attribute or property), else None."""
+    try:
+        kind = getattr(exc, "outside_transient", None)
+    except Exception:  # noqa: BLE001 — a property that fails says nothing
+        return None
+    return kind if kind in TransientKind.values() else None
 
 
 class InitQuestion(_Str):
@@ -1539,6 +1608,8 @@ class FlowHalt(_Str):
     BOUNDARY = "boundary"                # canary / srt / self check (as a sprint)
     OTHER_HOST = "other-host"            # another machine's run marker has not ended (--take-over)
     MARKER_UNWRITABLE = "marker-unwritable"
+    INFRA_STOP = "infra-stop"            # 1.5.7 E P8: an outside transient failure (TransientKind) — GitHub, srt, the
+                                         # git remote — the supervisor did not catch: flow run again once it answers
 
 
 class FlowFinish(_Str):
@@ -1557,12 +1628,16 @@ class FlowSkip(_Str):
     ATTENDED_RUN = "attended-run"        # a human's own `/gld dev` (state.mode attended)
     ENGINE_BUSY = "engine-busy"          # another engine of this repository runs (one Issue at a time, FL-9)
     DEP_UNMERGED = "dep-unmerged"        # a `Depends on:` Issue not merged yet — no stacking (FL-3)
+    DEP_PR_OPEN = "dep-pr-open"          # 1.5.7 D (H6): every unmerged `Depends on:` Issue has an open pull request
+                                         # that closes it — its merge may come; any one without → dep-unmerged
     UNSUPPORTED_EPIC = "unsupported-epic"
     RETRY_AFTER = "retry-after"          # an epic waiting / a quota stop before its reset
     SHARE_FULL = "share-full"            # 1.5.0 item 2 (features.maintenance): a dependency maintenance Issue while
                                          # the recent starts hold its share already — looked at again next boundary
     MAINTENANCE_OFF = "maintenance-off"  # 1.5.0 M2b-D1: a maintenance Issue the collector made (`file --once`) while
                                          # features.maintenance is off — the flow does not start it (a person's dev does)
+    PREREQUISITE_WAIT = "prerequisite-wait"  # 1.5.7 P5: stopped prerequisite-wait and a prerequisite is still open — once
+                                         # none is, the item goes on (the engine looks and starts analyze again)
 
 
 FLOW_SKIP_PASSES = {
@@ -1572,11 +1647,15 @@ FLOW_SKIP_PASSES = {
     FlowSkip.NEEDS_HUMAN.value: False,       # a person's answer (the human-wait cap is a wait of its own)
     FlowSkip.ATTENDED_RUN.value: False,      # a person's own `/gld dev`
     FlowSkip.ENGINE_BUSY.value: True,        # the other engine's run ends — nobody has to act (FL-9)
-    FlowSkip.DEP_UNMERGED.value: False,      # a person merges the dependency (no stacking, FL-3)
+    FlowSkip.DEP_UNMERGED.value: False,      # nobody is merging the dependency yet (no stacking, FL-3)
+    FlowSkip.DEP_PR_OPEN.value: True,        # 1.5.7 D (H6, decided 12-23): its pull request is open — the merge may come
+                                             # (this flow's own or a person's); the wait cap ends a merge that does not
     FlowSkip.UNSUPPORTED_EPIC.value: False,  # a person turns features.epics on
     FlowSkip.RETRY_AFTER.value: True,        # its `until` passes — the clock alone
     FlowSkip.SHARE_FULL.value: False,        # 1.5.0 item 2: another new start frees the share — never the clock
     FlowSkip.MAINTENANCE_OFF.value: False,   # 1.5.0 M2b-D1: a person turns the switch on (or runs the Issue)
+    FlowSkip.PREREQUISITE_WAIT.value: False,  # 1.5.7 P5: like dep-unmerged — a merge nobody may be making; the next
+                                              # boundary (or the next flow run) looks again
 }
 """1.4.3 (word_app flow run 2, 12-11: #2235 / #2239 engine-busy for an hour → finished:drained while a K6 engine ran):
 does the skip pass on its own — the engine or the clock, nobody acting (True: 'not now', the flow waits as idle, at most
@@ -1644,6 +1723,8 @@ class FlowEvent(_Str):
                                          # `engine.py maintenance file`
     AFTERCARE = "aftercare"              # 1.5.6 G7 (features.flow-aftercare): a tick after the pull requests that did
                                          # something (aftercare.tick — merged, closed, labels, notified, errors)
+    TRIAGE = "triage"                    # 1.5.7 E (features.triage-auto): an automatic triage meeting `flow-item` after
+                                         # an item that made new follow-up Issues (memberrun.Supervisor.hold_triage)
     HALT = "halt"
     FLOW_END = "flow-end"
     WARNING = "warning"

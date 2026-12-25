@@ -61,8 +61,8 @@ class FeedLlm(unittest.TestCase):
     def test_the_rules_kind_needs_no_model(self):
         doc = self.feed("issue", "--repo", W.REPO, "--issue", "3", "--attempts", "all")
         test = next(s for s in doc["data"]["steps"] if s["id"] == "test")
-        self.assertEqual([(a["attempt"], a["failure_kind"]) for a in test["all"]],
-                         [(2, {"kind": "unknown", "source": "rule"})])
+        self.assertEqual([(a["attempt"], a["failure_kind"]) for a in test["all"]],           # 1: the world's pass
+                         [(1, None), (2, {"kind": "unknown", "source": "rule"})])
         analyze = next(s for s in doc["data"]["steps"] if s["id"] == "analyze")
         self.assertEqual(analyze["all"][-1]["failure_kind"], {"kind": "missing-tool", "source": "rule"})
 

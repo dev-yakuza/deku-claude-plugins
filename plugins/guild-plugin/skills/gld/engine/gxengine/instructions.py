@@ -925,8 +925,9 @@ def binary_done_gate_section():
         "`done_gate.binary_unreviewed` lists changed files git calls binary (images, fonts, …) that the review left "
         "out of `reviewed` because its tools could not open them; the pull request lists each one for a person to "
         "open. No review judged their content: an acceptance criterion that rests on what such a file shows is not "
-        "`met` on a review's word — it is `manual` when the checklist names it (as always), otherwise say in its "
-        "`evidence` which file a person must open. A file you can open yourself (an image your Read tool shows) you "
+        "`met` on a review's word — it is `manual` when the checklist names it (as always), and without a checklist line "
+        "it may be `manual` only when its `evidence` names the file of this list a person must open (its path as "
+        "listed). A file you can open yourself (an image your Read tool shows) you "
         "may check, and say so. This is no reason to `escalate` or `rerun`: nothing in the sandbox can open them. "
         "A file the branch deleted has nothing to open (nor the old path of a move): the pull request asks a person to "
         "check that the deletion, the move or a mode change is intended, not its content."])

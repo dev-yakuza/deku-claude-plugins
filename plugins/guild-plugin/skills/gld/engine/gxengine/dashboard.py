@@ -146,7 +146,8 @@ def _card(i, up):
     if i["pr"]:
         meta.append(link(i["pr"]["url"], f"PR #{i['pr']['number']}"))
     if i["stop"]:
-        meta.append(esc(i["stop"]["reason"]))
+        meta.append(esc(i["stop"]["reason"]) + (" " + esc(_nums(i["stop"].get("prerequisites")))
+                                                 if i["stop"].get("prerequisites") else ""))
     tip = f' title="{esc(i["llm_story"])}"' if i.get("llm_story") else ""     # 1.3.0 L5: the story on hover
     return (f'<div class="card"{tip}><div class="t">{head}</div>'
             f'<div class="m">{" · ".join(m for m in meta if m)}</div></div>')
@@ -168,6 +169,12 @@ def index(snap, offset):
           "검증 결과</a>") if x["pr"] else ""] for x in d["review_inbox"]]))
     body.append("<h2>진행 중</h2>")
     body.append(_active_table(d["active"], gen, offset, ""))
+    waits = prerequisite_waits(d["issues"])
+    if waits:                       # 1.5.7 P5: the Issues that wait for a prerequisite — asked nobody, not forgotten
+        body.append("<h2>선행 머지 대기</h2>")
+        body.append(table(["이슈", "기다리는 선행", "멈춘 뒤 갱신"], [
+            [f'<a href="{esc(issue_page(i["repo"], i["issue"]))}">{esc(i["repo"])}#{i["issue"]}</a>',
+             esc(_nums(i["stop"]["prerequisites"])), esc(when(i["updated_at"], offset))] for i in waits]))
     for repo in d["repos"]:
         r = repo["repo"]
         mine = [i for i in d["issues"] if i["repo"] == r]
@@ -187,6 +194,17 @@ def index(snap, offset):
     if d["since"]:
         body.append(f'<p class="muted">{esc(d["since"])} 이후 바뀐 이슈와 실행 중 이슈만 보입니다.</p>')
     return page("보드", "\n".join(body), INDEX, True, gen, offset)
+
+
+def _nums(nums):
+    return ", ".join(f"#{n}" for n in nums or ())
+
+
+def prerequisite_waits(issues):
+    """1.5.7 P5: the snapshot's Issues whose stop is prerequisite-wait (feed Stop.prerequisites), the oldest update
+    first."""
+    got = [i for i in issues or () if (i.get("stop") or {}).get("reason") == codes.StopReason.PREREQUISITE_WAIT.value]
+    return sorted(got, key=lambda i: (str(i.get("updated_at") or ""), i["repo"], i["issue"]))
 
 
 COLUMNS = ("running", "needs-leader", "needs-human", "crashed", "in-review", "stopped", "idle", "done", "closed",

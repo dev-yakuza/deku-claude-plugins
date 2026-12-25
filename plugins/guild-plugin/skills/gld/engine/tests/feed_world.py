@@ -4,13 +4,14 @@
 
     #1 running        its lock held by this test process, implement attempt 2 running (brief + stream, no facts)
     #2 needs-human    stopped blocked at implement, an irreversible change waiting, security-findings.md
-    #3 needs-leader   stopped on-fail-exceeded at review-tests
+    #3 needs-leader   stopped on-fail-exceeded at review-design attempt 2 (review-design 1 failed too)
     #4 in-review      every step done, PR 41, reviews, a test run, mutations, disclosure, follow-ups
-    #5 closed         close-as-decided
+    #5 closed         close-as-decided at the plan gate
     #6 rolled-back    the folder 6.rolled-back-20261201T000000Z (and its digest line)
 
 plus the digest, sprint #9 and the texts the feed must not show (SECRET, absolute paths, the remote URL, session ids).
-`NOW` is the fixed --now of the goldens.
+`NOW` is the fixed --now of the goldens. Every step with an attempt has its runs/<step>/<n> folders up to its
+latest_attempt (1.5.7 W2: tests/test_feed.py FixtureSteps).
 """
 
 import json
@@ -120,7 +121,7 @@ def build(home):
     # #1 running
     p = _state(home, 1, [("done", 1), ("done", 1), ("running", 2), ("pending", None), ("pending", None),
                          ("pending", None), ("pending", None)],
-               totals={"attempts": 3, "cost_usd": 0.75, "cost_role_usd": 0.5, "cost_leader_usd": 0.25})
+               totals={"attempts": 4, "cost_usd": 0.75, "cost_role_usd": 0.5, "cost_leader_usd": 0.25})
     _attempt(p, "analyze", 1, role="requirements-engineer",
              result={"status": "done", "outputs": ["docs/specs/1/analysis.md"], "note": "analysis written"})
     _attempt(p, "plan", 1, kind="check", role=None, result={"answer": "plan", "reason": "fits-template"})
@@ -162,6 +163,13 @@ def build(home):
                      "at": "2026-12-08T12:00:00Z"},
                totals={"attempts": 6, "cost_usd": 2.0, "cost_role_usd": 2.0, "cost_leader_usd": 0.0})
     _attempt(p, "analyze", 1, role="requirements-engineer", result={"status": "done", "outputs": []})
+    _attempt(p, "plan", 1, kind="check", role=None, result={"answer": "plan", "reason": "fits-template"})
+    _attempt(p, "implement", 1, result={"status": "done", "outputs": [], "note": "paged the list"})
+    _attempt(p, "test", 1, kind="run", run={"name": "test", "cmd": "npm test", "plugin": None, "timeout_s": 600},
+             issue_md=False)
+    _attempt(p, "review-design", 1, role="tech-lead", outcome="failed",
+             result={"status": "done", "outputs": [], "verdict": "fail",
+                     "checks": [{"id": "simplicity-consistency", "result": "fail", "note": "x"}], "note": "first look"})
     _attempt(p, "review-design", 2, role="tech-lead", outcome="failed",
              result={"status": "done", "outputs": [], "verdict": "fail",
                      "checks": [{"id": "simplicity-consistency", "result": "fail", "note": "x"}], "note": "too clever"})
@@ -169,7 +177,7 @@ def build(home):
     run = {"name": "test", "cmd": f"npm test -- --token={SECRET}", "plugin": None, "timeout_s": 600}
     p = _state(home, 4, [("done", 1)] * 7, github={"pr_number": 41, "pr_url": "https://github.com/acme/app/pull/41"},
                totals={"attempts": 7, "cost_usd": 3.25, "cost_role_usd": 2.5, "cost_leader_usd": 0.75,
-                       "leader_calls": 2, "warnings": 0},
+                       "leader_calls": 0, "warnings": 0},
                leader_calls=[{"kind": "check", "k": 1, "sessions": [1], "situation": "plan-gate", "step": None,
                               "answer": "plan", "reason": "fits-template", "cost_usd": 0.25, "counted": False,
                               "failed": None},
@@ -207,12 +215,17 @@ def build(home):
     _log(p, ("2026-12-08T12:58:00Z", "pr-created", {"step": "pr", "attempt": 1}),
          ("2026-12-08T13:00:00Z", "engine-exit", {"data": {"rc": 0}}))
     # #5 closed
-    _state(home, 5, [("done", 1), ("done", 1)] + [("skipped", None)] * 5,
-           closed={"reason": "not-planned", "comment_id": 9200, "at": "2026-12-08T13:59:00Z"},
-           totals={"attempts": 2, "cost_usd": 0.5, "cost_role_usd": 0.25, "cost_leader_usd": 0.25})
+    p = _state(home, 5, [("done", 1), ("done", 1)] + [("skipped", None)] * 5,
+               closed={"reason": "not-planned", "comment_id": 9200, "at": "2026-12-08T13:59:00Z"},
+               totals={"attempts": 2, "cost_usd": 0.5, "cost_role_usd": 0.25, "cost_leader_usd": 0.25})
+    _attempt(p, "analyze", 1, role="requirements-engineer", result={"status": "done", "outputs": []})
+    _attempt(p, "plan", 1, kind="check", role=None, result={"answer": "close-as-decided", "reason": "already-decided"})
     # #6 rolled back (an archived folder)
     p6 = _state(home, 6, [("done", 1), ("done", 1), ("done", 1)] + [("pending", None)] * 4,
                 totals={"attempts": 3, "cost_usd": 0.9})
+    _attempt(p6, "analyze", 1, role="requirements-engineer", result={"status": "done", "outputs": []})
+    _attempt(p6, "plan", 1, kind="check", role=None, result={"answer": "plan", "reason": "fits-template"})
+    _attempt(p6, "implement", 1, changed=("src/undo.ts",), result={"status": "done", "outputs": [], "note": "undone"})
     os.rename(p6.issue_dir, p6.issue_dir + ".rolled-back-20261201T000000Z")
     # the digest
     dig = pathsmod.digest_file(home, REPO)

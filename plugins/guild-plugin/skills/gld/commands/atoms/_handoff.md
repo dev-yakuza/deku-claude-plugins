@@ -628,7 +628,7 @@ Every **human-readable string Guild emits is written in the repo's `config.langu
 
 ⚠ **`halted:<reason>` is a wildcard and the reasons are enumerated** — the engine's: `base-red` ·
 `boundary` · **`marker-unwritable`** · `plan-hash-mismatch` · `other-host` · `signal` ·
-`engine-error` (its other states: `starting` · `checking-base` · `running` · `waiting-for-window` ·
+`engine-error` · `infra-stop` (1.5.7) (its other states: `starting` · `checking-base` · `running` · `waiting-for-window` ·
 `waiting-for-quota` · `finished`); on an older tracker also `interrupted` · **`window-invalid`** ·
 **`container-lost`** · **`sigTERM`** · **`sigHUP`**.
 ⚠ **`window`** (the literal `HH:MM-HH:MM`) and **`completion`** (one object, written just

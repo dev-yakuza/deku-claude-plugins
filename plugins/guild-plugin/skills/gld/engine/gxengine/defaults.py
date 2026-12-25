@@ -166,6 +166,8 @@ TRIAGE_SHARED_WORDS_MIN = 2        # shared title words that make a "pair to loo
 TRIAGE_BODY_MAX = 3000             # characters of a candidate's body in the meeting input
 TRIAGE_LOCK_WAIT_S = 600           # records/<o>/<r>/triage.lock: wait this long, then the meeting is not held
 TRIAGE_MEETING_MAX_USD = 3.0       # a meeting stops (fails, the queue stays) before a session once it spent this
+                                   # 1.5.7 D (H14, decided 12-23): the default of the settings' triage_meeting_max_usd
+TRIAGE_MEETING_MAX_USD_CEILING = 30.0   # 1.5.7 D: the most the settings may set (schema `maximum`) — a typo is no $300 meeting
 TRIAGE_OPINION_BUDGET_KEY = "triage-opinion"
 TRIAGE_INPUT_FILE = "triage-input.json"   # the one in/ file every meeting session reads
 TRIAGE_SEATS = ("product-owner", "tech-lead", "qa")   # the opinion seats (QT2); "security" joins for a security follow-up
@@ -529,6 +531,7 @@ DONE_LABEL_NAME = "done"                    # readiness T1 R4-12: LABEL_PREFIX +
 REF_RANGE_MAX = 20                          # H20: `#a~#b` is expanded when a < b and b - a <= this
 ENGINE_SETTINGS = ".claude/guild/config.json"     # H13: the engine's only (schemas/repo-config)
 HARNESS_SETTINGS = ".claude/guild/harness.json"   # H13: the LLM commands' settings; the engine never reads it
+                                                  # (1.5.7 B: but for `sprint.board` — boardcards, where cards go)
 # Readiness T2 (R4-13 K2): the ⑥ knowledge folder BOTH channels read (role frames, LLM commands); only the stable
 # channel writes it (channel.VALUES writes_knowledge). The same path in both trees — never renamed by promotion.
 KNOWLEDGE_DIR = ".claude/guild/knowledge"
@@ -606,3 +609,9 @@ AFTERCARE_NOTIFIED_MAX = 200                # the ledger keeps this many notific
 AFTERCARE_LINES_MAX = 30                    # notification lines in one tracker comment (the rest: a count)
 AFTERCARE_MARKER_NAME = "flow-aftercare"    # github.post_comment's marker: <!-- guild:flow-aftercare -->
 AFTERCARE_DESKTOP_TIMEOUT_S = 10            # the macOS notification (osascript) at most
+# 1.5.7 B (user decision 12-24; features.board-cards): the sprint run and the flow move the sprint board's cards
+BOARD_WRITE_TRIES = 3                       # a card whose write failed this many chances is given up (counted)
+BOARD_RESOLVE_TRIES = 3                     # the project's ids not read this many times → no card write in this run
+BOARD_SWEEP_S = 600                         # In review cards' pull requests read at most this often (merged → Done)
+BOARD_SWEEP_READS_MAX = 10                  # pull requests read in one sweep (the longest unchecked first)
+BOARD_ERRORS_MAX = 10                       # the ledger keeps this many errors (newest)

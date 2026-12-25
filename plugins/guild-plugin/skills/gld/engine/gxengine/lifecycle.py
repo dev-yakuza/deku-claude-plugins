@@ -574,6 +574,8 @@ def stop_comment(issue, stop, q, request=None, settings=None):
     Issue's base: a `settings:` line says this Issue reads its base's and what works (features.after_base_note)."""
     if request is not None and stop.get("reason") == R.HUMAN_EVIDENCE.value:
         return human_evidence_comment(issue, request, q)
+    if stop.get("reason") in codes.WAITING_STOPS:
+        return prerequisite_wait_comment(issue, stop, q)
     rec = stop.get("recommendation")
     failed = stop.get("leader_failed")
     leader_turn = stop["status"] == codes.StepStatus.NEEDS_LEADER.value
@@ -589,6 +591,19 @@ def stop_comment(issue, stop, q, request=None, settings=None):
             + (f"- answers: {', '.join(q['allowed_answers']) if q else '—'}\n\n" if not leader_turn else
                "- waiting for the leader: resume calls the leader again (no answer needed)\n\n")
             + f"Continue with `/gld resume {issue}` in the repository's conversation.\n")
+
+
+def prerequisite_wait_comment(issue, stop, q):
+    """1.5.7 P5: the comment of a prerequisite-wait stop — what it waits for, that nobody has to answer, who looks
+    again and what happens then, and the answers a person who does not want to wait may give (the plan gate's)."""
+    waiting = ", ".join(f"#{n}" for n in stop.get("prerequisites") or ()) or "—"
+    return (f"**Guild (gld) waits — `{stop['reason']}`**\n\n"
+            f"- the plan gate waits for the prerequisite(s) {waiting} to be merged (closed as completed). Nobody has "
+            "to answer.\n"
+            f"- a resume without an answer (`/gld resume {issue}`), the sprint run and the flow look again: once every "
+            "one is merged, `analyze` runs again on the default branch as it is then; one closed without merge goes "
+            "to a person (the plan gate's question, as before)\n"
+            f"- not waiting: answer the plan gate now — {', '.join(q['allowed_answers']) if q else '—'}\n")
 
 
 def human_evidence_comment(issue, request, q):
@@ -666,6 +681,12 @@ def _write_decision(paths, entry, stage=1):
     root = store._root(paths)
     fsafe.make_dirs(paths.issue_dir, root=root)
     fsafe.write_text(leader_decision_path(paths), text, root=root, mode=0o600)
+
+
+def engine_entry(paths, entry, stage=1):
+    """1.5.7 P5: one leader-decision.md entry the engine writes itself (no answer of a seat — e.g. the prerequisites a
+    prerequisite-wait stop waited for are merged: the next analysis reads why it runs again)."""
+    _write_decision(paths, entry, stage)
 
 
 def _sstep(state, step_id):

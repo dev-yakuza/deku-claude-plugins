@@ -178,12 +178,13 @@ class Steps(unittest.TestCase):
                 with self.subTest(step=step):
                     self.assertEqual([i.instruction for i in got], [i.instruction for i in self.base[1][step]])
 
-    def test_always_kept(self):
-        class Env:
-            overrides = {"entries": [entry("ov-1", "stage-select.always", "add", value=["reproduce"])]}
-        self.assertEqual(driver._always_kept(Env()), {"reproduce"})
-        Env.overrides = None
-        self.assertEqual(driver._always_kept(Env()), set())
+    def test_always_is_retired(self):                       # 1.5.7 D (H9)
+        self.assertFalse(hasattr(driver, "_always_kept"))
+        old = {"id": "ov-1", "target": "stage-select.always", "op": "add", "value": ["reproduce"],
+               "against": {"plugin": "1.4.0", "sha256": "0" * 64}, "why": "kept qa", "by": "evolve #41"}
+        report = O.evaluate({"entries": [old], "texts": {}, "problems": [], "sha256": "x"})
+        self.assertFalse(report["invalid"])
+        self.assertEqual((report["applied"], report["skipped"]), ([], [{"id": "ov-1", "reason": "unknown-target"}]))
 
 
 class Limits(unittest.TestCase):

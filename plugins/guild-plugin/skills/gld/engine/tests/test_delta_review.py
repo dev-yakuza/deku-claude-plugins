@@ -166,9 +166,9 @@ def _read(path):
 
 
 class World(unittest.TestCase):
-    go = RE.Worlds.go
-    assert_own_changes = RE.Worlds.assert_own_changes
-    assert_inputs_recorded = RE.Worlds.assert_inputs_recorded
+    go = RE.WorldRun.go
+    assert_own_changes = RE.WorldRun.assert_own_changes
+    assert_inputs_recorded = RE.WorldRun.assert_inputs_recorded
 
     def test_the_reviews_after_a_done_gate_rerun_are_delta_sessions(self):
         # 1.2.0 K1: every other switch on by default written off — the world's scripted sessions are of before

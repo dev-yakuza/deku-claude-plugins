@@ -332,6 +332,7 @@ or left-over argument is refused.
 """
 
 import argparse
+import calendar
 import json
 import os
 import shutil
@@ -696,7 +697,9 @@ def status_report(paths, stage=None):
            "requests": [], "irreversible": None, "raised": [], "included_fixes": [], "followups": [],
            "security_findings": None, "notices": _notices(log),
            "exists": state is not None,   # readiness T1 P5: this machine has engine records (a state.json) of the Issue
-           "features": None, "epic": None}
+           "features": None, "epic": None,
+           # 1.5.7 P5: every Issue of the repository here that waits for a prerequisite (local records only)
+           "prerequisite_waits": driver.prerequisite_waits(paths.engine_home, paths.repo)}
     try:
         out["epic"] = epicmod.status_object(paths.engine_home, paths.repo, paths.issue)     # 1.1.0 E8: a parent
     except (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath) as e:
@@ -840,6 +843,11 @@ def _format_status(rep):
             if failed:
                 lines.append(f"- the leader could not answer: {failed['code']}"
                              + (f" / {failed['detail']}" if failed.get("detail") else ""))
+            if st["reason"] == codes.StopReason.PREREQUISITE_WAIT.value:        # 1.5.7 P5
+                lines.append(f"- waiting for {_numbers(st.get('prerequisites'))} to be merged since {st.get('at')}"
+                             + (f" (looked {st['checked_at']})" if st.get("checked_at") else "")
+                             + " — nobody has to answer: resume WITHOUT an answer looks again (merged → analyze again; "
+                               "closed without merge → a person's plan gate)")
             req = (rep["state"] or {}).get("human_evidence")
             if st["reason"] == codes.StopReason.HUMAN_EVIDENCE.value and isinstance(req, dict):
                 # 1.3.0 E2: the line a person runs in a terminal (the Issue comment names no engine path)
@@ -872,8 +880,28 @@ def _format_status(rep):
         for s in rep["steps"]:
             lines.append(f"  {s['id']:<16} {s['status']:<12} attempt {s['latest_attempt'] or '—'}"
                          + (f"  on_fail {s['on_fail_count']}" if s["on_fail_count"] else ""))
+    waits = rep.get("prerequisite_waits") or []
+    if waits:                                            # 1.5.7 P5: so that a long wait is not forgotten
+        lines.append(f"- waiting for a prerequisite in {rep['repo']} on this machine ({len(waits)}):")
+        for w in waits:
+            days = _days_since(w.get("since"))
+            lines.append(f"  #{w['issue']} waits for {_numbers(w.get('prerequisites'))} since {w.get('since') or '?'}"
+                         + (f" ({days} days)" if days is not None else ""))
     lines.append(f"- records: {rep['records']}")
     return "\n".join(lines) + "\n"
+
+
+def _numbers(nums):
+    return ", ".join(f"#{n}" for n in nums or ()) or "—"
+
+
+def _days_since(ts, now=None):
+    """Whole days from a record time (UTC `…Z`) to now, or None when it does not read."""
+    try:
+        at = calendar.timegm(time.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return None
+    return max(0, int(((time.time() if now is None else now) - at) // 86400))
 
 
 def _status(args, environ, out, stage=None):
@@ -1125,7 +1153,8 @@ def _triage_meeting(args, environ, out, units, gh):
     factory = getattr(units, "triage_seats", None) or (lambda t, k: triagemod.SessionSeats(
         t, k, environ=environ, plugin_root=_plugin_root(), config_raw=cfg.raw))
     say = (lambda line: None) if args.json else (lambda line: out.write(line + "\n"))
-    rep = triagemod.run(gh, tp, trigger=triagemod.MANUAL, dry_run=dry, seats_factory=factory, say=say)
+    rep = triagemod.run(gh, tp, trigger=triagemod.MANUAL, dry_run=dry, seats_factory=factory, say=say,
+                        max_usd=cfg.triage_meeting_max_usd())                  # 1.5.7 D (H14)
     if args.json:
         out.write(json.dumps(dict(rep, dry_run=dry), ensure_ascii=False, indent=2) + "\n")
     else:
@@ -1355,9 +1384,12 @@ def _dev(args, environ, out, units=None, stage=None):
             return EXIT_REFUSED
     if not args.foreground:
         return _detach(paths, tail, environ, out)
-    return driver.run_issue(args.repo, args.issue, args.mode, _plugin_root(), environ, checkout=checkout,
-                            units=units, out=out, stage=stage, **({"start": start} if start is not None else {}),
-                            **({"epic_run": epic_run} if epic_run is not None else {}))
+    before = _made(paths)
+    rc = driver.run_issue(args.repo, args.issue, args.mode, _plugin_root(), environ, checkout=checkout,
+                          units=units, out=out, stage=stage, **({"start": start} if start is not None else {}),
+                          **({"epic_run": epic_run} if epic_run is not None else {}))
+    _triage_run_end(args, environ, out, units, paths, before, member=start is not None or epic_run is not None)
+    return rc
 
 
 def _start_options(args):
@@ -1453,6 +1485,7 @@ def _resume(args, environ, out, units=None, stage=None):
         answer = {"dismiss": args.dismiss, "note": note}
     elif args.evidence:
         answer = {"evidence": os.path.realpath(os.path.abspath(args.evidence))}      # 1.3.0 E2
+    before = _made(paths)
     rc = driver.run_issue(args.repo, args.issue, codes.RunMode.ATTENDED.value, _plugin_root(), environ,
                           units=units, out=out, answer=answer, stage=defaults.ENGINE_STAGE if stage is None else stage)
     if args.note_from_records:
@@ -1460,7 +1493,50 @@ def _resume(args, environ, out, units=None, stage=None):
             os.unlink(_note_path(paths))
         except FileNotFoundError:
             pass
+    _triage_run_end(args, environ, out, units, paths, before, member=bool(args.sprint or args.epic))
     return rc
+
+
+def _made(paths):
+    """1.5.7 M: triage.waiting_made of the Issue's state.json now (0 when there is none or it cannot be read)."""
+    try:
+        return triagemod.waiting_made(store.load_state(paths))
+    except (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath, OSError, ValueError):
+        return 0
+
+
+def _triage_run_end(args, environ, out, units, paths, before, member):
+    """1.5.7 M R3 (readiness/v110/triage.md §2.3; features.triage-auto): after a foreground `dev` / `resume` — its
+    Issue lock released — one triage meeting when this run made new follow-up Issues (waiting_made after minus
+    `before`). Never for a supervisor's member (`member`: a start input, a sprint / epic seat's rerun, a sprint's epic
+    run), nor while the repository's supervisor runs (a sprint's or a flow's, the repository's sprint.lock — a
+    sprint's R1 / R2 and, 1.5.7 E, a flow's `flow-item` take the queue). The switch is the default branch's settings,
+    as `engine.py triage` reads them (one GitHub read, only after a run that made a follow-up). Says what happened;
+    never changes the run's exit code."""
+    say = lambda line: out.write(line + "\n")                                   # noqa: E731
+    try:
+        new = _made(paths) - before
+        if new <= 0 or member:
+            return
+        home, u = pathsmod.engine_home(environ), units or driver.Units()
+        gh = u.make_gh(args.repo, environ, _plugin_root())
+        try:
+            text = github.default_branch_file(gh, repoconfig.CONFIG_PATH)
+            raw = json.loads(text) if text is not None else None
+        except (github.GhError, ValueError) as e:
+            say(f"triage (run-end) not held: the engine settings of the default branch are not readable: {e}"[:1000])
+            return
+        if not featuresmod.enabled(raw, triagemod.AUTO_SWITCH):
+            return
+        if lifecycle.sprint_lock_holder(pathsmod.FlowPaths(home, args.repo)) is not None:
+            say("triage (run-end): a sprint or flow supervisor runs in this repository — no meeting after this run "
+                "(the follow-ups keep waiting)")
+            return
+        triagemod.auto(gh, pathsmod.TriagePaths(home, args.repo), trigger=triagemod.RUN_END, config=raw, new=new,
+                       environ=environ, plugin_root=_plugin_root(), seats_factory=getattr(u, "triage_seats", None),
+                       say=say)
+    except Exception as e:  # noqa: BLE001 — §2.3: the meeting never changes the run that triggered it
+        say(f"triage (run-end) not held: error — {type(e).__name__}: {e}"[:1000])
 
 
 def _canary_summary(rec):
@@ -1579,7 +1655,8 @@ def _sprint(args, environ, out, stage, units=None):
         engine_home=home, environ=environ, out=out, window=args.window, allow_red_base=args.allow_red_base,
         take_over=args.take_over, srt=srt, user_tmp=user_tmp, stage=stage)
     return sprintmod.run(options, units or sprintmod.default_units(
-        lambda: _sprint_self_check(args.repo, args.tracker, home, environ, out, stage)))
+        lambda: _sprint_self_check(args.repo, args.tracker, home, environ, out, stage),
+        meetings=triagemod))                                                  # 1.5.7 M: R1 / R2
 
 
 def _sprint_self_check(repo, tracker, home, environ, out, stage):
@@ -1740,7 +1817,8 @@ def _flow_run(args, environ, out, stage, home, gh, units=None):
             retro=args.retro, take_over=args.take_over, srt=srt, user_tmp=user_tmp, stage=stage)
         return flowmod.run(options, (getattr(units, "flow", None) if units is not None else None)
                            or flowmod.default_units(lambda: _sprint_self_check(args.repo, args.tracker, home, environ,
-                                                                               out, stage)), config=config)
+                                                                               out, stage),
+                                                    meetings=triagemod), config=config)     # 1.5.7 E: flow-item
     holder = lifecycle.sprint_lock_holder(fp)
     if holder is not None:
         out.write(f"locked: a supervisor (pid {holder.get('pid')}, tracker {holder.get('issue')}) runs for this "

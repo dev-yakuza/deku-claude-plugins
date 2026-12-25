@@ -18,10 +18,11 @@ subcommand routes to.
 > - **Facts first**: `python3 -I <<SKILL_DIR>>/engine/engine.py sprint status --repo OWNER/REPO --tracker T --json`
 >   is the original (`sprint.json` + each member's `state.json`); the `<!-- guild:sprint:run -->` marker is its copy.
 >   The marker's keys are `host` `pid` `state` `started` `heartbeat` `window` `completion` `run` `allow_red_base`
->   `members` — no `board_*` key, no per-issue retries, no ledger, no `.sprint-logs/`.
+>   `members` — no `board_*` key, no per-issue retries, no ledger, no `.sprint-logs/` (the board cards' record is
+>   `sprint status … --json` → `board`, below).
 > - **`state` tokens** (`codes.SprintState`): `starting` · `checking-base` · `running` · `waiting-for-window` ·
 >   `waiting-for-quota` · `finished` · `halted:<halt>` with `<halt>` ∈ `base-red` · `boundary` · `marker-unwritable` ·
->   `plan-hash-mismatch` · `other-host` · `signal` · `engine-error`. The 0.98.7 shapes listed below
+>   `plan-hash-mismatch` · `other-host` · `signal` · `engine-error` · `infra-stop` (1.5.7). The 0.98.7 shapes listed below
 >   (`rate-limited-*`, `installing-deps`, `waiting-for-window-<HHMM>`, `halted:sigTERM` …) are never written.
 > - **Is it alive?** `sprint status … --json` → `running` (the sprint lock: pid + process start time). Do not use the
 >   `ps … .gld-sprint-` table below for an engine run: its pid is a `python3 … engine.py sprint run` process, so the
@@ -31,7 +32,16 @@ subcommand routes to.
 > - **Done** is the engine's fact, not the `guild:done` label (the engine never writes it): a member is done when its
 >   `state.json` has no stop, every step done and a PR. `completion` is `{outcome: [issue …]}` in the marker, and
 >   `engine.py sprint report --repo OWNER/REPO --tracker T --json` has costs, stops and kept worktrees.
-> - **The board**: the engine's supervisor projects nothing (U5); render the board line as *"보드 투영 없음 (실험판 엔진)"*.
+> - **The board** (1.5.7, `features.board-cards`): the engine's supervisor moves the cards (`board.md`'s engine box).
+>   Step 5's board line reads the `board` object of the same `sprint status … --json` instead of the marker's
+>   `board_*` keys — first match wins: `board` is `null` → `보드: <url> · 투영 기록 없음`; `off` set →
+>   `⚠ 보드: <url> — 이 run 은 보드를 쓰지 못했습니다 (<off>). 카드는 지난 상태 그대로입니다 — /gld sprint board`;
+>   `gave_up` > 0 → `⚠ 보드: <url> — 카드 <gave_up>장을 옮기지 못하고 포기했습니다 · 마지막 성공 <last_write>. 원인은
+>   /gld sprint board 로 확인하십시오`; `failed` > 0 or `pending` > 0 → `⚠ 보드: <url> — 투영 실패 <failed>건 ·
+>   대기 <pending>장(다음 기회에 다시 씁니다) · 마지막 성공 <last_write>`; `last_write` set → `보드: <url> · 마지막
+>   투영 <last_write>`; otherwise `보드: <url> · 투영 기록 없음`. The `board_reason_disabled` · `board_bugs` · account
+>   clauses do not exist for the engine — append only ` · 컬럼 기준 미확인 — /gld sprint board` as written below.
+>   `waiting-for-window` suspends the freshness clause the same way.
 > - **▎엔진 결함 의심 — where engine incidents are shown** (readiness R1; `/gld monitoring` renders this repo's the same way). The same `sprint status … --json`
 >   output has `incidents` (a list) and `incidents_problem` (null or a text). **Render the list as it is — daily judges
 >   nothing**: no reordering, no merging, no guess at a cause, and never open the folder it names (it holds copied session
@@ -51,10 +61,12 @@ subcommand routes to.
 >   session, no write, whatever the switch says) and
 >   `python3 -I <<SKILL_DIR>>/engine/engine.py records digest --repo OWNER/REPO --kind triage --json` (local).
 >   - **대기**: `input.candidates` non-empty → `▎트리아지 대기 <n>건 — 회의: python3 -I <<SKILL_DIR>>/engine/engine.py triage
->     --repo OWNER/REPO (유료, 약 $1–3)`. ⚠ This edition opens a meeting **only when a human runs that command** — nothing
->     starts it on its own yet (not between sprint members, not at a run's end), so say the command and never "the
->     meeting will run". `features.triage` false → add ` — 스위치 꺼짐: 회의는 거부됩니다(/gld config 로 켜거나 라벨을
->     떼세요)`. `input.skipped` is not shown. Empty → no line. Exit 4 → `▎트리아지 — 대기열을 읽지 못했습니다`.
+>     --repo OWNER/REPO (유료, 약 $1–3)`. ⚠ Unless `features.triage-auto` is in effect (the output's
+>     `features.known["triage-auto"].enabled`), a meeting opens **only when a human runs that command** — say the command
+>     and never "the meeting will run". In effect (1.5.7) → add ` — 자동 회의 켜짐: 새 후속이 생기면 스프린트 멤버 사이·실행
+>     끝·흐름 아이템 뒤·dev/resume 끝에 열림` (the engine opens one only for follow-ups made after its last meeting — the ones already
+>     waiting still need that command or a new follow-up). `features.triage` false → add ` — 스위치 꺼짐: 회의는
+>     거부됩니다(/gld config 로 켜거나 라벨을 떼세요)`. `input.skipped` is not shown. Empty → no line. Exit 4 → `▎트리아지 — 대기열을 읽지 못했습니다`.
 >   - **회의**: each `lines[]` entry whose `at` is within the last 24 hours, one line: `  회의 <meeting>: <held → 열림 ·
 >     failure → 실패(<failure>)> · 후보 <candidates> · 결정 <decisions 를 "<결정> <n>" 으로, ·로> · 적용 <applied> ·
 >     $<cost_usd>` (+ ` · dry-run` when `dry_run`). A failed meeting left its candidates waiting — they show in 대기 above.

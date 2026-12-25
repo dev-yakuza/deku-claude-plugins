@@ -383,7 +383,7 @@ class _Tick:
             except (store.CorruptFile, store.FormatMismatch, ValueError, OSError, fsafe.UnsafePath):
                 continue
             stop = (st or {}).get("stop") or {}
-            if stop.get("status") != codes.StepStatus.NEEDS_HUMAN.value:
+            if not codes.waits_for_person(stop):      # 1.5.7 P5: a prerequisite-wait asks nobody
                 continue
             self.add(note(K.HUMAN_WAIT, issue=issue, pr=r.get("pr") if isinstance(r.get("pr"), int) else None,
                           key=f"human:{issue}:{stop.get('at')}", stop=str(stop.get("reason") or "")[:40] or None))

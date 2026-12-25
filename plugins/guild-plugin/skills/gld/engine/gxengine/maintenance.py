@@ -546,6 +546,13 @@ POD_LINE = ("- iOS 네이티브 플러그인이 있는 패키지면 `ios/Podfile
 """1.5.0 M2b-D2: the bundle's draft line when it has a row of POD_ECOSYSTEMS (word_app #2320: Podfile.lock stayed)."""
 
 
+EXACT_LINE = ("- 목표 버전은 정확히 표의 값이다 — 그 뒤에 나온 patch·minor 는 넣지 않는다(`^목표` 같은 범위 제약이 더 높게 "
+              "풀리면 lockfile 을 표의 버전에 맞춘다; 더 새 버전은 다음 묶음의 몫).")
+"""1.5.7 D (H12, decided 12-23): the bundle's draft says exactly the target — word_app #2319 (v150-m2maint2 관찰 4):
+`^target` and `flutter pub get` resolved above the table's target (a release after the Dependabot PR), and nothing in
+the draft said whether "at least" was enough. A security Issue keeps "이상" (any fixed version closes the alert)."""
+
+
 def bundle_draft(rows, waiting=0):
     """The rolling dependency Issue {kind, key, title, labels, body, tail} (the tail: the engine's real `#N` line of
     the Dependabot pull requests it covers — added after neutralising). 1.5.0 M2b-D2: a row of POD_ECOSYSTEMS adds
@@ -557,6 +564,7 @@ def bundle_draft(rows, waiting=0):
         body += ["", f"이 밖에 {waiting}개는 이 묶음이 머지된 뒤 다음 묶음으로 갑니다."]
     body += ["", "**인수 기준 초안**", "",
              "- 표의 각 패키지가 목표 버전이다(manifest·lockfile).",
+             EXACT_LINE,
              "- 기존 테스트·lint·build 가 초록이다.",
              "- lockfile·manifest 만 바뀌고, 코드 변경은 깨진 API 를 고치는 것뿐이다."]
     if any(r["ecosystem"] in POD_ECOSYSTEMS for r in rows):

@@ -298,14 +298,24 @@ def _verdict_lines(proc, results_by_step, an):
     res = _leader_answer(_latest(results_by_step.get(st.id)))
     reasons = res is not None and isinstance(res.get("ac_verdicts"), list) and any(
         isinstance(v, dict) and _why_not_automated(v) for v in res["ac_verdicts"])
-    lines = ["리더(LLM)가 쓴 판정입니다 — 엔진이 확인한 사실이 아닙니다. 엔진은 모든 AC의 판정 유무, `unmet` 없음, "
-             "`manual` AC의 체크리스트 참조" + (", `manual` AC의 자동화하지 않은 이유 유무" if reasons else "")
+    unmet = sorted(v["ac"] for v in (res or {}).get("ac_verdicts") or () if isinstance(v, dict)
+                   and isinstance(v.get("ac"), int) and v.get("status") == codes.AcVerdict.UNMET.value) \
+        if res is not None and res.get("answer") == codes.LeaderAnswer.APPROVE.value \
+        and isinstance(res.get("ac_verdicts"), list) else []
+    # 1.5.7 A P2 (plan-notes-to-done-gate): an approve with unmet ACs exists only for ACs a person's plan-gate note
+    # deferred (leader.check_answer) — the sentence says what the engine checked then
+    lines = ["리더(LLM)가 쓴 판정입니다 — 엔진이 확인한 사실이 아닙니다. 엔진은 모든 AC의 판정 유무, "
+             + ("`unmet` AC가 사람이 plan gate note 로 미룬 AC뿐임" if unmet else "`unmet` 없음")
+             + ", `manual` AC의 체크리스트 참조" + (", `manual` AC의 자동화하지 않은 이유 유무" if reasons else "")
              + "만 확인했습니다."]
     if res is None or not isinstance(res.get("ac_verdicts"), list):
         return lines + ["", "- 리더의 AC 판정이 기록되지 않았습니다(사람이 승인했거나 기록을 읽지 못했습니다)."]
     if res["answer"] != codes.LeaderAnswer.APPROVE.value:
         lines += ["", f"- 이 판정은 리더가 `{res['answer']}`(이유 `{res.get('reason')}`)로 답한 것이며 `approve`가 "
                       "아닙니다. 이 PR은 사람이 승인해 진행했습니다."]
+    if unmet:
+        lines += ["", "- " + ", ".join(f"AC #{n}" for n in unmet) + " 은(는) 이 PR 에 없습니다 — plan gate 에서 사람이 "
+                      "note 로 미룬 인수 기준이며, 엔진이 후속 이슈 하나로 남깁니다."]
     by_ac = {}
     for v in res["ac_verdicts"]:
         if isinstance(v, dict) and isinstance(v.get("ac"), int):
@@ -608,6 +618,8 @@ def _irreversible_rows(state):
             continue
         seen.add(key)
         what = f"코드 `{d['code']}`" if d.get("code") else f"`{_one_line(d.get('path') or '?')}`"
+        if d.get("code") and d.get("path"):                 # 1.5.7 D2 P1b: the engine's additive-schema check
+            what += f" `{_one_line(d['path'])}`" + (f" — {_one_line(d['note'])}" if d.get("note") else "")
         tail = ""
         if d.get("level") == L.HUMAN_DECISION.value:
             a = approved.get(key)
@@ -620,7 +632,7 @@ def _irreversible_rows(state):
             else:
                 tail = f" — 사람 승인 {a.get('at')}" if a else " — 사람 승인 기록 없음"
         lines.append((f"- 되돌리기 어려운 변경 ({d.get('category')}, {d.get('level')}): {what} ({d.get('step')}){tail}",
-                      None if d.get("code") else d.get("path")))
+                      d.get("path")))
     for cat, (default, level) in lowered.items():
         lines.append((f"{LOWERED_PREFIX}: {cat} 기본 {default} → {level}", None))
     return lines
@@ -808,6 +820,22 @@ def deferred_body(issue, pr_number, rows):
     return "\n".join(lines + [""])
 
 
+def deferred_acs_body(issue, pr_number, acs):
+    """1.5.7 A P2 (plan-notes-to-done-gate): the follow-up Issue of the acceptance criteria a person deferred at the plan
+    gate and the done gate left unmet — one Issue for all of them; `acs` [{ac, text, at, note}]."""
+    lines = ["**Guild (gld) 후속 이슈 — 사람이 미룬 인수 기준**", "",
+             f"- 원래 이슈: #{issue}", f"- PR: #{pr_number}" if pr_number else "- PR: (없음)", "",
+             "원래 이슈의 plan gate 에서 사람이 `plan` 으로 답하며 note 로 미룬 인수 기준입니다. 리더가 done gate 에서 "
+             "`unmet` 으로 판정했고, 이번 PR 에는 들어 있지 않습니다:", ""]
+    lines += [f"- AC #{a.get('ac')}: {_one_line(a.get('text') or '')}" for a in acs]
+    notes = []
+    for a in acs:
+        line = f"> {a.get('at') or ''} — {_cut(_one_line(a.get('note') or ''), EVIDENCE_MAX)}"
+        if line not in notes:
+            notes.append(line)
+    return "\n".join(lines + ["", "사람의 note:", ""] + notes + [""])
+
+
 def finding_discovery(o):
     """1.2.0 L8: an open review finding (done_gate.open_findings entry) in the shape followup_body reads — the finder role,
     kind defaults.REVIEW_FINDING_KIND, where = file:line, note = the finding's text with its step and attempt."""
@@ -816,7 +844,7 @@ def finding_discovery(o):
             "note": f"[{o.get('severity')} — {o.get('step')} attempt {o.get('attempt')}] {str(o.get('text') or '').strip()}"}
 
 
-def followup_items(issue, pr_number, index, answer, *, is_private, deferred_rows=None, findings=None):
+def followup_items(issue, pr_number, index, answer, *, is_private, deferred_rows=None, findings=None, deferred_acs=None):
     """The `create-followups` work list (E19–E21) from the engine-numbered discoveries and the
     accepted done-gate answer — pure; github.apply_followups runs it.
 
@@ -829,6 +857,9 @@ def followup_items(issue, pr_number, index, answer, *, is_private, deferred_rows
     findings    1.2.0 L8: the done-gate call's `done_gate.open_findings` (O1…On) — each answer `findings` entry with
                 disposition followup is one more item (kind review-finding, finding_discovery), counted with the
                 discoveries' follow-ups against the `followups` cap
+    deferred_acs  1.5.7 A P2 (plan-notes-to-done-gate): [{ac, text, at, note}] — the ACs a person's plan-gate note
+                deferred that the approving answer left `unmet` (driver._human_deferred_acs); one more item like
+                deferred_rows (kind deferred-requirement, source `deferred`, its own key), not counted against the cap
     Each item: {key, source, kind, disposition, title, body, labels, type_label, target, private_path}.
     PrBodyError when the answer breaks a rule the leader check guarantees (fail-closed).
     """
@@ -887,6 +918,15 @@ def followup_items(issue, pr_number, index, answer, *, is_private, deferred_rows
                       "source": "deferred", "kind": kind, "disposition": D.FOLLOWUP.value,
                       "title": f"미룬 요구 — Issue {issue} ({', '.join(r['row'] for r in rows)})",
                       "body": deferred_body(issue, pr_number, rows), "labels": [github.FOLLOWUP_LABEL],
+                      "type_label": defaults.FOLLOWUP_TYPE_LABELS.get(kind), "target": None, "private_path": False})
+    acs = [a for a in deferred_acs or () if isinstance(a, dict) and isinstance(a.get("ac"), int)]
+    if acs:                                          # 1.5.7 A P2
+        kind, named = defaults.DEFERRED_REQUIREMENT_KIND, ", ".join(f"AC #{a['ac']}" for a in acs)
+        items.append({"key": github.followup_key("deferred", {"human_deferred_acs": [[a["ac"], a.get("text")]
+                                                                                   for a in acs]}),
+                      "source": "deferred", "kind": kind, "disposition": D.FOLLOWUP.value,
+                      "title": f"사람이 미룬 인수 기준 — Issue {issue} ({named})",
+                      "body": deferred_acs_body(issue, pr_number, acs), "labels": [github.FOLLOWUP_LABEL],
                       "type_label": defaults.FOLLOWUP_TYPE_LABELS.get(kind), "target": None, "private_path": False})
     return items
 
@@ -1033,6 +1073,7 @@ class Disclosure(typing.NamedTuple):
 
 
 DISCLOSURE_RANK = {
+    "additive-schema": 0,
     "test-change-human": 0, "test-change-leader": 0, "golden-config": 0, "denied-write": 0, "flaky": 0,
     "dismissed": 0,
     "risk-high": 1, "irreversible-path-rule": 1, "security-followup": 1,
@@ -1407,6 +1448,10 @@ def _disclosures(proc, state, facts_by_step, results_by_step, cfg, analysis, an,
     def add(kind, line, source, listed=True, paths=()):
         out.append(Disclosure(kind, DISCLOSURE_RANK[kind], line, source, listed, tuple(paths)))
 
+    if stage4 is not None:
+        line = additive_schema_line(an)                        # 1.5.7 D2 P1b: the schema change first of all
+        if line:
+            add("additive-schema", line, "analysis")
     for a in an.get("assumptions") or []:
         add("assumption", f"- 가정: {_one_line(a)}", "analysis")
     lead = len(out)
@@ -1443,8 +1488,9 @@ def _disclosures(proc, state, facts_by_step, results_by_step, cfg, analysis, an,
     if stage4 is not None and an.get("risk") == codes.Risk.HIGH.value:
         # 1.1.6 (F1): from stage 4 the leader plans a high risk outside codes.HUMAN_RISK_KINDS — the PR names it
         kinds = acparse.machine_field(analysis, "risk_kinds") if isinstance(analysis, str) else an.get("risk_kinds")
-        add("risk-high", "- 위험 high: " + (", ".join(f"`{k}`" for k in kinds) if kinds else "종류 미기재")
-            + " — 분석이 높은 위험으로 표시한 변경입니다. 이 부분을 검토해 주세요.", "analysis")
+        if not (kinds and set(kinds) == {codes.RiskKind.ADDITIVE_SCHEMA.value}):   # 1.5.7 D2 P1b: additive_schema_line
+            add("risk-high", "- 위험 high: " + (", ".join(f"`{k}`" for k in kinds) if kinds else "종류 미기재")
+                + " — 분석이 높은 위험으로 표시한 변경입니다. 이 부분을 검토해 주세요.", "analysis")
     grants = {g.get("path"): g for g in s4.get("test_change_grants") or () if isinstance(g, dict)}
     for p in s4.get("allowed_test_changes") or ():              # H21 (E9-2)
         here = "이 PR에서 바뀌었습니다" if p in changed else "이 PR에서 바뀌지 않았습니다"
@@ -1982,6 +2028,25 @@ WORK_LOG_HEADING = ("**Guild 작업 기록** — 엔진이 관리하는 댓글�
 BODY_PARTS = (P_HUMAN, P_OUTSIDE, P_FOUND, P_FOLLOWUPS, P_INCLUDED)
 """1.1.6: the parts of a stage-4 PR body below the checklist (what a person does or decides around the merge, and what
 the PR leaves out); every other part is in the work log (work_log)."""
+
+
+def additive_schema_line(an):
+    """1.5.7 D2 P1b: the 「리뷰어가 볼 것」 line of a schema change that only adds (the analysis's risk_kinds names
+    additive-schema, its `## Schema change` section — acparse) — listed before everything else (rank 0, first in the
+    list), so a reviewer reads it first. None when the analysis names no such change."""
+    if codes.RiskKind.ADDITIVE_SCHEMA.value not in (an.get("risk_kinds") or ()):
+        return None
+    sc = an.get("schema_change") or {}
+
+    def ticks(xs):
+        return ", ".join(f"`{_one_line(x)}`" for x in xs) or "미기재"
+    return (f"- 스키마 변경(추가만, `additive-schema`): {'; '.join(_one_line(a) for a in sc.get('adds') or ()) or '미기재'}"
+            f" — 마이그레이션 {ticks(sc.get('migrations') or ())}, 마이그레이션 테스트 {ticks(sc.get('tests') or ())}. "
+            "분석은 기존 테이블·컬럼·행을 바꾸지 않는다고 밝혔습니다 — features.additive-schema 가 켜져 있으면 엔진이 구현 "
+            "diff 에서 삭제·이름 변경·기존 정의 수정·행 재작성을 찾아 사람에게 묻습니다(되돌리기 어려운 변경 줄). "
+            "이 변경을 먼저 검토해 주세요.")
+
+
 def _review_top(items):
     """1.1.6: at most REVIEW_TOP_MAX items of 「리뷰어가 볼 것」 by importance, then one line naming how many more are in
     the work log. Never empty: says so when nothing needs a look. 1.2.0 S6: picks from the Disclosure list

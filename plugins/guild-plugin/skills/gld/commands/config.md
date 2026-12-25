@@ -44,8 +44,10 @@ Parse `$1` onward:
                window=<HH:MM-HH:MM|미설정>
                board=<#n (<column_field>) · 마지막 시딩(plan) <last_projected>|미설정>
                ⚠ `last_projected` 는 `plan --create` 만 쓴다 — **"마지막 투영"이 아니다.**
-               카드가 마지막으로 움직인 시각은 run 마커의 `board_last_write` 이고
-               `sprint daily`·`sprint board` 가 그것을 렌더한다
+               카드가 마지막으로 움직인 시각은 엔진의 `sprint status --json` → `board.last_write`
+               (flow 는 `flow facts --json` → `board`; 1.5.7 `features.board-cards`)이고
+               `sprint daily`·`sprint board` 가 그것을 렌더한다. run 마커의 `board_last_write` 는
+               0.98.7 감독자의 것 — 엔진의 마커에는 board 키가 없다
    ```
    Render `roles` from the array in the file — **do not enumerate the roster from memory or from this document.** The installed roster is whatever `.claude/guild/harness.json` lists and `.claude/agents/` contains; a repo may have grown or pruned it via `evolve` HR, so a hardcoded 16-name list would silently misreport it. Spine roles always run; specialists are convened per task by the leader (participation model: `_handoff.md` Section G).
 
@@ -95,7 +97,8 @@ but each extra level means one more PR that a change request on the bottom of th
 to catch up — and `retro` measures how often that happened before recommending a change.
 `sprint.board` is **written by `/gld sprint board --setup`** (03-sprint-board.md §6) and is
 `null` until then — a repo without a board is not in an error state (D2). Its `last_projected`
-is refreshed by `sprint plan --create`.
+is refreshed by `sprint plan --create`. The engine's `sprint run` and `flow run` read it once per run
+and move the cards (1.5.7 `features.board-cards`, on by default) — with `null` they write nothing.
 
 ### `--refactor-slot=<on|off>`
 

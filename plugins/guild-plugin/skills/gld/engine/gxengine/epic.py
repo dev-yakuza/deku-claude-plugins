@@ -432,11 +432,15 @@ class _Run(memberrun.MemberRunner):
             return self.stop(SR.EPIC_WAITING.value, [EW.HALT.value] + self.wait_kinds(), e.note)
         except Exception as e:  # noqa: BLE001 — the epic's record says engine-error, the driver records the incident
             self.o.out.write(traceback.format_exc())
-            if self.s is not None:
+            kind = codes.outside_transient(e) if featuresmod.enabled(self.o.config, codes.TRANSIENT_SWITCH) else None
+            if self.s is not None:              # 1.5.7 E P8: an outside transient failure is infra-stop, not engine-error
                 try:
-                    self.stop(SR.ENGINE_ERROR.value, (), f"{type(e).__name__}: {e}")
+                    if kind is not None:
+                        self.stop(SR.INFRA_STOP.value, (), f"{codes.TRANSIENT_WHAT[kind]} — {type(e).__name__}: {e}")
+                    else:
+                        self.stop(SR.ENGINE_ERROR.value, (), f"{type(e).__name__}: {e}")
                 except Exception:  # noqa: BLE001
-                    self.o.out.write("the epic's engine-error stop could not be recorded\n")
+                    self.o.out.write("the epic's stop could not be recorded\n")
             raise
 
     def keep(self, prev):

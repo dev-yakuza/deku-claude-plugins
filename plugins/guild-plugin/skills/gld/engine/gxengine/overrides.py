@@ -44,7 +44,7 @@ import re
 
 from . import codes, defaults, features as featuresmod, gitops, globs, instructions, repoconfig, roles, schema
 from . import paths as pathsmod                              # 1.4.0 P14: contracts report's records
-from .policy import limits as limitsmod, methods as methodsmod, stages as stagesmod
+from .policy import limits as limitsmod, methods as methodsmod
 
 SWITCH = "repo-contracts"
 CONTRACTS_DIR = ".claude/guild/contracts"
@@ -59,9 +59,13 @@ VERDICTS = (CURRENT, STALE, REDUNDANT, UNKNOWN_TARGET, INVALID)
 APPLIED = (CURRENT, STALE)
 """The verdicts the engine applies (design §2.2: a stale add / append keeps its meaning on the new plugin)."""
 
-TASK, STEP_CHECKS, STEP_READS, ALWAYS, LIMIT, METHOD = (
-    "task", "step.checks", "step.reads", "stage-select.always", "limit", "method")
-KINDS = (TASK, STEP_CHECKS, STEP_READS, ALWAYS, LIMIT, METHOD)
+TASK, STEP_CHECKS, STEP_READS, LIMIT, METHOD = ("task", "step.checks", "step.reads", "limit", "method")
+KINDS = (TASK, STEP_CHECKS, STEP_READS, LIMIT, METHOD)
+ALWAYS = "stage-select.always"
+"""1.5.7 D (H9, decided 12-23): a retired target, read as `unknown-target` (not applied, reported in `contracts check`
+and the run's `skipped`, the run goes on) — it kept no step today (a step a rule or the leader may drop was refused,
+the others are never dropped) and a later plugin rule on its step would have made the repository's whole file invalid
+(Refused). split_target still names it, so an old entry is a cleanup evolve proposes, never a broken file."""
 APPEND, ADD, SET = "append", "add", "set"
 
 SECTION_HEAD = "## Repository guidance (repository contract {ids})"
@@ -168,7 +172,7 @@ def known_names(kind):
 def plugin_contract(target):
     """The plugin's own contract of `target` (JSON-able), what plugin_sha hashes. KeyError for an unknown target."""
     kind, name = split_target(target)
-    if kind is None or (kind != ALWAYS and name not in known_names(kind)):
+    if kind is None or kind == ALWAYS or name not in known_names(kind):
         raise KeyError(target)
     if kind == TASK:
         return {"task": instructions.task_text(name),
@@ -176,8 +180,6 @@ def plugin_contract(target):
     if kind in (STEP_CHECKS, STEP_READS):
         field = "checks" if kind == STEP_CHECKS else "inputs"
         return [[src, s.get(field)] for src, s in _sources() if s["id"] == name]
-    if kind == ALWAYS:
-        return list(stagesmod.table().get("always") or ())
     if kind == LIMIT:
         return limitsmod.table()["limits"][name]
     return methodsmod.table()[name]
@@ -259,7 +261,7 @@ def allowed(entry):
     entry is outside the allow-list (an op that removes or replaces, a value the target cannot take)."""
     kind, name = split_target(entry.get("target"))
     spec = catalog()["targets"].get(kind) if kind else None
-    if spec is None or (kind != ALWAYS and name not in known_names(kind)):
+    if spec is None or kind == ALWAYS or name not in known_names(kind):
         return False, []
     op, probs = entry.get("op"), []
     if op not in spec["ops"]:
@@ -268,7 +270,7 @@ def allowed(entry):
     needs_text = kind in (TASK, METHOD)
     if needs_text != ("text" in entry):
         probs.append(f"{entry.get('id')}: {kind} {'needs' if needs_text else 'takes no'} text")
-    if kind in (STEP_CHECKS, STEP_READS, ALWAYS) and not isinstance(entry.get("value"), list):
+    if kind in (STEP_CHECKS, STEP_READS) and not isinstance(entry.get("value"), list):
         probs.append(f"{entry.get('id')}: {kind} add needs a list `value`")
     elif kind == LIMIT and not isinstance(entry.get("value"), (int, float, dict)):
         probs.append(f"{entry.get('id')}: a limit set needs a number `value`")
@@ -283,17 +285,6 @@ def allowed(entry):
             probs.append(f"{entry.get('id')}: unknown check(s) {', '.join(bad)} (the plugin's check catalog only)")
     elif kind == STEP_READS:
         probs += [f"{entry.get('id')}: {p}" for p in (_read_problem(v, spec["prefixes"]) for v in vals) if p]
-    elif kind == ALWAYS:
-        bad = sorted(set(vals) - set(template_steps()))
-        if bad:
-            probs.append(f"{entry.get('id')}: {', '.join(bad)} is no role step of the plugin's templates")
-        else:
-            t = dict(stagesmod.table())
-            t["always"] = sorted(set(t.get("always") or ()) | set(vals))
-            try:
-                stagesmod._check(t)
-            except ValueError as e:
-                probs.append(f"{entry.get('id')}: the stage selection table with these steps always kept: {e}")
     elif kind == METHOD:
         mid = method_id(entry)
         if mid is None:
@@ -653,11 +644,6 @@ def apply_steps(raw, entries):
                 s[field] = have + new
                 touched.setdefault(s["id"], []).append(e["id"])
     return out, touched
-
-
-def always_added(entries):
-    """The step ids the `stage-select.always` adds of `entries` keep (no rule and no leader drops them)."""
-    return sorted({v for e in entries or () if split_target(e["target"])[0] == ALWAYS for v in e["value"]})
 
 
 def limit_values(entries):

@@ -107,7 +107,8 @@ NEVER_A_STOP = frozenset({SR.UNSUPPORTED_EPIC.value, SR.OPEN_CLOSING_PR.value, S
 """Start refusals (readiness T1) and the epic supervisor's stops (epic.json, epic.allowed_answers) — never a state.stop."""
 STEP_OF = dict(TL.STEP_OF, **{SR.STEP_ADD_LIMIT.value: "design", SR.STEP_REMOVAL_REQUEST.value: "design",
                               SR.PR_REVIEW.value: "pr", SR.LIMIT_REACHED.value: "test", SR.NOT_REPRODUCED.value: "test",
-                              SR.BASE_RED.value: "test"})
+                              SR.BASE_RED.value: "test",
+                              SR.PREREQUISITE_WAIT.value: "plan"})     # 1.5.7 P5: the plan gate waits
 LIMITS = {"on-fail-rerun": {"cap": "on-fail-rerun", "from": SR.ON_FAIL_EXCEEDED.value, "used": 1, "max": 1},
           "catalog-adds": {"cap": "catalog-adds", "from": SR.STEP_ADD_LIMIT.value, "used": 3, "max": 3}}
 IRR_ITEM = {"category": "external-side-effect", "code": "deploy-or-release", "path": None, "step": "implement",
@@ -232,8 +233,11 @@ def seat_problems(paths, state, stage, soft, proc, rec=None):
     want = J.answers(q["reason"], human_facts(state, stage, soft, proc))
     if want != got:
         out.append(("b", f"lifecycle {got} != policy.judgment {want}"))
-    line = [x for x in lifecycle.stop_comment(TL.ISSUE, state["stop"], q).splitlines() if x.startswith("- answers: ")]
-    if line != ["- answers: " + ", ".join(got)]:
+    head = "- answers: "
+    if state["stop"]["reason"] in codes.WAITING_STOPS:     # 1.5.7 P5: nobody has to answer; the plan gate's answers
+        head = "- not waiting: answer the plan gate now — "
+    line = [x for x in lifecycle.stop_comment(TL.ISSUE, state["stop"], q).splitlines() if x.startswith(head)]
+    if line != [head + ", ".join(got)]:
         out.append(("c", f"comment {line}"))
     for a in got:
         work = copy.deepcopy(state)

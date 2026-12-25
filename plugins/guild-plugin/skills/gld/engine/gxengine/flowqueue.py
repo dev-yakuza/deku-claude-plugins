@@ -16,13 +16,19 @@ Facts (one dict, every key optional but `issues`):
   closing         {N: [pull requests]} — an open pull request closes N (any branch)
   branches        numbers whose gld/<N> is on the remote
   local           {N: {record, mode, stop: {status, reason, detail, reset_at} | None, finished, running,
-                       epic_waiting_until}} — this machine's engine state of N (absent: none)
+                       epic_waiting_until[, prerequisites]}} — this machine's engine state of N (absent: none);
+                  1.5.7 P5: `prerequisites` = what a prerequisite-wait stop waits for (codes.WAITING_STOPS)
   busy            numbers whose engine runs now in this repository (an Issue lock is live)
   priorities      {N: "P1" | "P2" | "P3"} — the last applied triage decision of N (local meeting records)
   own             numbers this flow started that have not ended (its ledger) — continued first
   answered        numbers with an answer in the flow's inbox (§4.2)
   deps            {N: [D]} — the `Depends on:` / `선행:` numbers of N (epicgraph.depends_of)
   dep_merged      numbers (of the deps) closed as completed — every other dependency is not merged yet
+  prereq_settled  1.5.7 P5: numbers (of the local `prerequisites`) GitHub says are no longer open (merged, closed, gone)
+                  — a prerequisite-wait item with one still open is skipped `prerequisite-wait`, else it goes on
+                  (continue: the engine reads them again and starts analyze, or asks a person)
+  prereq_dropped  1.5.7 P5: those of them closed without being merged or gone — the item goes on at once, also while
+                  another is open (the engine hands the plan gate to a person)
   now             epoch seconds (a quota reset / an epic's retry time against it)
   maintenance     1.5.0 item 2 (features.maintenance): {on, kinds: {N: MaintKind} (the collector's issues.json),
                   recent: [N] (the last new starts, oldest first), share_max (optional)} — absent / off: no rank, no
@@ -31,7 +37,8 @@ Facts (one dict, every key optional but `issues`):
 Result: {"queue": [{"issue", "rank", "action"}], "skipped": [{"issue", "reason", "until"}]} — the queue in order
 (FlowRank, then the number ascending), the skips by number. `action`: dev (a new start) · continue (engine state, no
 answer) · answer (the inbox answer, `resume --answer`). passing(): the skips that pass on their own — the flow waits
-for them, it does not end on them (codes.FLOW_SKIP_PASSES, 1.4.3).
+for them, it does not end on them (codes.FLOW_SKIP_PASSES, 1.4.3; 1.5.7 D: `dep-pr-open`, a dependency whose open pull
+request closes it, is one of them — `dep-unmerged` stays for one nobody has a pull request for).
 """
 
 from . import codes, defaults, epicgraph, maintenance
@@ -103,13 +110,21 @@ def skip_reason(issue, facts):
     epic_until = (local or {}).get("epic_waiting_until")
     if EPIC_LABEL in labels and isinstance(epic_until, (int, float)) and now is not None and now < epic_until:
         return K.RETRY_AFTER.value, epic_until
-    waiting = bool(stop) and stop.get("status") == codes.StepStatus.NEEDS_HUMAN.value and not _quota_stop(stop)
+    parked = bool(stop) and stop.get("reason") in codes.WAITING_STOPS and not answered
+    mine = (local or {}).get("prerequisites") or ()
+    if (parked and [d for d in mine if d not in set(facts.get("prereq_settled") or ())]
+            and not [d for d in mine if d in set(facts.get("prereq_dropped") or ())]):
+        return K.PREREQUISITE_WAIT.value, None  # 1.5.7 P5: once none is open (or one is dropped), it goes on — the
+        #                                         engine looks itself
+    waiting = codes.waits_for_person(stop) and not _quota_stop(stop)
     if not answered and (waiting or NEEDS_HUMAN_LABEL in labels):
         return K.NEEDS_HUMAN.value, None
     deps = (facts.get("deps") or {}).get(n) or ()
     merged = set(facts.get("dep_merged") or ())
-    if any(d not in merged for d in deps):
-        return K.DEP_UNMERGED.value, None
+    unmerged = [d for d in deps if d not in merged]
+    if unmerged:                                # 1.5.7 D (H6): 'not now' only while each has an open closing PR
+        closing = facts.get("closing") or {}
+        return (K.DEP_PR_OPEN if all(closing.get(d) for d in unmerged) else K.DEP_UNMERGED).value, None
     if facts.get("busy"):                       # FL-9: another engine of this repository runs — any Issue
         return K.ENGINE_BUSY.value, None
     return None, None
@@ -234,7 +249,7 @@ def depends(issue):
 
 
 def passing(result):
-    """The skips of a build() that pass on their own (codes.FLOW_SKIP_PASSES: engine-busy, retry-after) — an empty queue
+    """The skips of a build() that pass on their own (codes.FLOW_SKIP_PASSES: engine-busy, retry-after, dep-pr-open) — an empty queue
     with one of these is 'not now', never drained (1.4.3)."""
     return [s for s in result["skipped"] if codes.FLOW_SKIP_PASSES.get(s["reason"])]
 

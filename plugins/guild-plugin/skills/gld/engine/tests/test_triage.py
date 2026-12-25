@@ -203,7 +203,7 @@ class FactsOnly(unittest.TestCase):
         gh = world()
         rc, text = self.run_cli(gh, "--facts-only")
         self.assertEqual(rc, cli.EXIT_OK)
-        self.assertIn("features (default branch settings): epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default), review-lean off (default), knowledge-triggers off (default), knowledge-usage off (default), maintenance off (default), retro-tune off (default), delete-orphan-goldens off (default), flow-aftercare off (default)\n", text)
+        self.assertIn("features (default branch settings): epics off (default), triage off (default), disclosure on (default), slim-review-diff on (default), allow-test-change on (default), allow-config-change off (default), allow-foreign-file on (default), risk-to-leader on (default), role-text-v2 on (default), code-mode off (default), work-notes off (default), methods off (default), leader-limits on (default), stage-select off (default), delta-review on (default), code-comments on (default), test-files-not-irreversible on (default), dashboard off (default), review-feed off (default), evidence-facts on (default), e2e-evidence off (default), evolve-aftermath off (default), local-llm off (default), knowledge off (default), human-evidence off (default), repo-contracts off (default), goal-proposals off (default), watch-issues off (default), flow off (default), flow-evolve off (default), health-facts off (default), health-propose off (default), evolve-method off (default), review-lean off (default), knowledge-triggers off (default), knowledge-usage off (default), maintenance off (default), retro-tune off (default), delete-orphan-goldens off (default), flow-aftercare off (default), board-cards on (default), triage-auto off (default), transient-infra-stop on (default), prerequisite-wait off (default), plan-decision-reuse off (default), plan-notes-to-done-gate off (default), bug-route on (default), additive-schema off (default)\n", text)
         self.assertIn("triage queue of acme/app: 3 engine follow-up(s) waiting\n", text)
         self.assertIn("  #201 Parser drops trailing comma in config loader — from #42 (PR #77 open) · bug · "
                       "src/config.ts:12\n    search: #150 (open)\n", text)
@@ -373,6 +373,26 @@ class Meeting(unittest.TestCase):
         self.assertEqual(got["failure"]["code"], triage.FAIL_MEETING_BUDGET)
         self.assertEqual(got["cost_usd"], 3.0)
         self.assertEqual(len(seats.calls), 3)
+
+    def test_the_cap_is_the_settings(self):
+        """1.5.7 D (H14, decided 12-23): $3 a meeting to start with, the settings' triage_meeting_max_usd changes it
+        (0.5–30); the cap reaches hold() through run()."""
+        from gxengine import repoconfig, schema
+        base = {"format": 1, "commands": {"test": {"cmd": "t"}}}
+        self.assertEqual(defaults.TRIAGE_MEETING_MAX_USD, 3.0)
+        self.assertEqual(repoconfig.RepoConfig(dict(base)).triage_meeting_max_usd(), 3.0)
+        self.assertEqual(repoconfig.RepoConfig(dict(base, triage_meeting_max_usd=5)).triage_meeting_max_usd(), 5.0)
+        prop = schema.load_schema("repo-config")["properties"]["triage_meeting_max_usd"]
+        self.assertEqual(prop["maximum"], defaults.TRIAGE_MEETING_MAX_USD_CEILING)
+        for bad in (0, 0.1, 31, "3"):
+            with self.subTest(bad=bad), self.assertRaises(repoconfig.ConfigError):
+                repoconfig.RepoConfig(dict(base, triage_meeting_max_usd=bad))
+        seats = Seats({"product-owner": [ok(AGREE, 1.0)], "tech-lead": [ok(AGREE, 1.0)], "qa": [ok(AGREE, 1.0)]})
+        got = triage.hold(meeting_input(), seats, max_usd=2.0)
+        self.assertEqual((got["failure"]["code"], got["cost_usd"], len(seats.calls)),
+                         (triage.FAIL_MEETING_BUDGET, 2.0, 2))
+        import inspect
+        self.assertEqual(inspect.signature(triage.run).parameters["max_usd"].default, defaults.TRIAGE_MEETING_MAX_USD)
 
     def test_a_session_that_writes_ends_the_meeting(self):
         seats = Seats({"product-owner": [dict(ok(AGREE), boundary_ok=False)]})
@@ -737,6 +757,273 @@ class Command(unittest.TestCase):
                     mock.patch.object(triage.run, "__kwdefaults__", dict(triage.run.__kwdefaults__, lock_wait_s=0)):
                 rc, text = self.run_cli(Seats(script()))
         self.assertEqual(rc, cli.EXIT_LOCKED, text)
+
+
+# === 1.5.7 M (TR6): the automatic meetings R1–R3 — triage.auto ==========================================================
+
+AUTO_CFG = {"format": 1, "commands": {"test": {"cmd": "true"}}, "features": {"triage": True, "triage-auto": True}}
+
+
+class Auto(unittest.TestCase):
+    """auto() opens a meeting only with features.triage-auto in effect and new follow-ups; the cap and every failure
+    end as a report — it never raises (§2.3: a meeting never changes the run that triggered it)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.t = pathsmod.TriagePaths(os.path.join(os.path.realpath(self._tmp.name), "engine"), W.REPO)
+        self.gh = world()
+        self.gh.plugin_root = cli._plugin_root()
+        self.gh.labels = {github.FOLLOWUP_LABEL, github.TRIAGE_LABEL}
+        self.said = []
+
+    def auto(self, seats, config=AUTO_CFG, new=2, trigger=triage.RUN_END, **kw):
+        return triage.auto(self.gh, self.t, trigger=trigger, config=config, new=new, environ={}, plugin_root=None,
+                           seats_factory=lambda t, k: seats, say=self.said.append, **kw)
+
+    def test_the_switch(self):
+        spec = features.KNOWN[triage.AUTO_SWITCH]
+        self.assertEqual((spec["default"], spec["built"], spec["requires"]), (False, True, ("triage",)))
+        self.assertEqual(triage.AUTO_TRIGGERS, (triage.MEMBER, triage.SPRINT_END, triage.RUN_END, triage.FLOW_ITEM),
+                         "R1–R3 and 1.5.7 E's flow-item; R4 is engine.py triage")
+        self.assertEqual(triage.allowed(triage.FLOW_ITEM)["narrowed"],
+                         [[triage.THIS_SPRINT, triage.NARROW_NOT_BETWEEN_MEMBERS]], "a flow has no sprint to add to")
+
+    def test_switched_off_reads_and_spends_nothing(self):
+        seats = Seats(script())
+        base = {k: v for k, v in AUTO_CFG.items() if k != "features"}
+        for cfg in (None, base, dict(base, features={"triage": True}), dict(base, features={"triage-auto": True}),
+                    repoconfig.RepoConfig(dict(base, features={"triage": True}))):
+            with self.subTest(cfg=cfg):
+                rep = self.auto(seats, config=cfg)
+                self.assertEqual((rep["skipped"], rep["meeting"], rep["held"], rep["failure"]),
+                                 (triage.SKIP_OFF, None, False, None))
+        self.assertEqual((self.gh.reads, self.gh.writes, seats.calls), ([], [], []))
+        self.assertFalse(os.path.exists(self.t.root))
+
+    def test_nothing_new_no_meeting(self):
+        seats = Seats(script())
+        for new in (0, -1, None):
+            self.assertEqual(self.auto(seats, new=new)["skipped"], triage.SKIP_NOTHING_NEW)
+        self.assertEqual((self.gh.reads, self.gh.writes, seats.calls), ([], [], []))
+
+    def test_a_meeting_is_held_with_the_settings(self):
+        for i, (trigger, cfg) in enumerate(((triage.RUN_END, AUTO_CFG),
+                                            (triage.MEMBER, repoconfig.RepoConfig(AUTO_CFG)))):
+            with self.subTest(trigger=trigger):
+                self.gh = world()
+                self.gh.plugin_root, self.gh.labels = cli._plugin_root(), {github.FOLLOWUP_LABEL, github.TRIAGE_LABEL}
+                rep = self.auto(Seats(script()), config=cfg, trigger=trigger)
+                self.assertEqual((rep["trigger"], rep["skipped"], rep["meeting"], rep["held"], rep["failure"],
+                                  rep["candidates"], rep["decisions"]),
+                                 (trigger, None, i + 1, True, None, [201, 202, 203], 3))
+                self.assertAlmostEqual(rep["cost_usd"], 1.1)
+                with open(self.t.meeting_json(i + 1), encoding="utf-8") as f:
+                    self.assertEqual(json.load(f)["trigger"], trigger)
+                self.assertIn(github.NEXT_SPRINT_LABEL, self.gh.issues[201]["labels"])
+
+    def test_unattended_writes_only_comments_and_guild_labels(self):
+        """An automatic meeting writes what the unattended scope allows (12-22: comments, guild labels; closing only a
+        merged PR's Issue): `close` / `duplicate` get their decision comment and leave the queue, but stay open — no
+        close, no `Duplicate of`, no note on the target —, and the origin PR's body is not edited. The meeting record
+        names each withheld write."""
+        self.gh.prs[77]["body"] = PR77
+        rep = self.auto(Seats(script()))
+        self.assertTrue(rep["held"])
+        for n in (202, 203):
+            issue = self.gh.issues[n]
+            self.assertEqual((issue["state"], issue["labels"]), ("open", [github.FOLLOWUP_LABEL]), n)
+            body = issue["comments"][-1]["body"]
+            self.assertIn(triage.UNATTENDED_CLOSE_LINE.split(" — ")[0], body)
+            self.assertNotIn("Duplicate of", body)
+            self.assertNotIn("닫았습니다", body)
+        self.assertEqual(len(self.gh.issues[201]["comments"]), 1, "#201: its decision comment, no duplicate note")
+        self.assertEqual(self.gh.issues[201]["labels"], [github.FOLLOWUP_LABEL, github.NEXT_SPRINT_LABEL])
+        self.assertFalse([w for w in self.gh.writes if w[0] == "PATCH"], "no close, no PR body edit")
+        with open(self.t.meeting_json(1), encoding="utf-8") as f:
+            rec = json.load(f)
+        schemamod.validate(rec, "triage-meeting")
+        self.assertEqual({r["number"]: (r["status"], r.get("withheld")) for r in rec["applied"]},
+                         {201: ("applied", None), 202: ("applied", ["close not_planned", "comment #201"]),
+                          203: ("applied", ["close not_planned"])})
+        self.assertEqual([(p["number"], p["status"]) for p in rec["prs"]], [(77, "withheld"), (78, "withheld")])
+        self.assertEqual(self.gh.prs[77]["body"], PR77)
+
+    def test_a_persons_meeting_still_closes(self):
+        """engine.py triage (R4, a person's command) is not unattended: the decision comment says it closed."""
+        body = triage.decision_comment(1, dec(203, "close"), [])
+        self.assertIn("회의가 이 이슈를 닫았습니다", body)
+        self.assertNotIn(triage.UNATTENDED_CLOSE_LINE, body)
+        self.assertIn(triage.UNATTENDED_CLOSE_LINE, triage.decision_comment(1, dec(203, "close"), [], True))
+        self.assertEqual(inspect.signature(triage.run).parameters["unattended"].default, False)
+
+    def test_the_settings_dry_run(self):
+        rep = self.auto(Seats(script()), config=dict(AUTO_CFG, followups_dry_run=True))
+        self.assertTrue(rep["held"])
+        self.assertEqual(self.gh.writes, [])
+
+    def test_over_the_cap_the_queue_waits(self):
+        """The settings' triage_meeting_max_usd (1.5.7 D H14) holds: a meeting that reached it is not held — no
+        decision reaches GitHub, the follow-ups keep `guild:triage` for the next trigger."""
+        dear = {"product-owner": [ok(AGREE, 0.3)], "tech-lead": [ok(AGREE, 0.3)], "qa": [ok(AGREE, 0.3)],
+                "leader": [ok(DECIDE, 0.5)]}
+        seats = Seats(dear)
+        rep = self.auto(seats, config=dict(AUTO_CFG, triage_meeting_max_usd=0.5))
+        self.assertEqual((rep["held"], rep["failure"]["code"], rep["decisions"]), (False, triage.FAIL_MEETING_BUDGET, 0))
+        self.assertEqual([c["seat"] for c in seats.calls], ["product-owner", "tech-lead"])
+        self.assertEqual(self.gh.writes, [])
+        self.assertIn(github.TRIAGE_LABEL, self.gh.issues[201]["labels"])
+        self.assertTrue(any("not held: meeting-budget" in line for line in self.said), self.said)
+
+    def test_a_failure_never_raises(self):
+        class Boom:
+            def __call__(self, *a):
+                raise RuntimeError("seat exploded")
+        rep = self.auto(Boom())
+        self.assertEqual((rep["held"], rep["failure"]["code"]), (False, triage.FAIL_AUTO_ERROR))
+        self.assertIn("RuntimeError: seat exploded", rep["failure"]["detail"])
+        self.gh.fail[("GET", "issues?labels=")] = 1
+        rep = self.auto(Seats(script()))
+        self.assertEqual(rep["failure"]["code"], "gh-read")
+        rep = self.auto(Seats(script()), config=dict(AUTO_CFG, triage_meeting_max_usd="x"))
+        self.assertEqual(rep["failure"]["code"], triage.FAIL_AUTO_ERROR, "settings the schema refuses")
+        rep = self.auto(Seats(script()), trigger=triage.MANUAL)
+        self.assertEqual(rep["failure"]["code"], triage.FAIL_AUTO_ERROR, "R4 is engine.py triage, not auto")
+        self.assertEqual(self.gh.writes, [])
+
+    def test_waiting_made(self):
+        row = {"key": "D1:x", "kind": "bug", "disposition": "followup", "number": 9, "dry_run": False,
+               "private_path": False}
+        st = {"followups": [row, dict(row, number=10), dict(row, disposition="duplicate", number=4),
+                            dict(row, number=None, dry_run=True), dict(row, number=None, private_path=True)]}
+        self.assertEqual(triage.waiting_made(st), 2)
+        for empty in (None, {}, {"followups": None}, "x"):
+            self.assertEqual(triage.waiting_made(empty), 0)
+
+    def test_r1_without_an_added_table_says_so(self):
+        """R1 gives no capacity (the supervisor reads no harness.json while TR5 is not built): the leader is told the
+        build cannot add a member, not that the capacity is unknown."""
+        unknown = triage.sprint_facts(9, [{"issue": 1, "outcome": None}], capacity=None)
+        self.assertEqual(triage.allowed("member", unknown)["narrowed"], [["this-sprint", triage.NARROW_NO_ADDED_TABLE]])
+        self.assertEqual(triage.allowed("member", unknown, can_add=True)["narrowed"],
+                         [["this-sprint", triage.NARROW_CAPACITY_UNKNOWN]])
+
+
+
+class RunEnd(unittest.TestCase):
+    """R3 (cli._triage_run_end): after a foreground `dev` / `resume` outside a supervisor that made new follow-ups, one
+    meeting with the default branch's settings; never for a member or while a supervisor runs; the exit code stays."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = os.path.join(os.path.realpath(self._tmp.name), "engine")
+        self.gh = world()
+        self.gh.plugin_root = cli._plugin_root()
+        self.gh.labels = {github.FOLLOWUP_LABEL, github.TRIAGE_LABEL}
+        self.gh.files[".claude/guild/config.json"] = json.dumps(AUTO_CFG)
+        self.seats = Seats(script())
+        self.runs = []
+
+    @staticmethod
+    def st(n):
+        return None if n is None else {"followups": [{"key": f"D{i}:x", "kind": "bug", "disposition": "followup",
+                                                      "number": 300 + i, "dry_run": False, "private_path": False}
+                                                     for i in range(n)]}
+
+    def cli(self, argv, made=(0, 2), rc=10, stage=None):
+        out = io.StringIO()
+        units = types.SimpleNamespace(make_gh=lambda repo, environ, root: self.gh,
+                                      triage_seats=lambda t, k: self.seats)
+
+        def run_issue(*a, **kw):
+            self.runs.append(kw)
+            return rc
+        with mock.patch.object(cli.driver, "run_issue", run_issue), \
+                mock.patch.object(cli.store, "load_state", lambda paths: self.st(made[1 if self.runs else 0])):
+            got = cli.main(argv, environ={"GLD_ENGINE_HOME": self.home}, out=out, units=units,
+                           **({"stage": stage} if stage else {}))
+        return got, out.getvalue()
+
+    DEV = ["dev", "--repo", W.REPO, "--issue", "42", "--foreground"]
+
+    def test_a_dev_that_made_follow_ups_holds_one_meeting(self):
+        for argv, made in ((self.DEV, (0, 2)), (self.DEV, (None, 1)),
+                           (["resume", "--repo", W.REPO, "--issue", "42", "--foreground", "--answer", "rerun"], (1, 3))):
+            with self.subTest(argv=argv[0], made=made):
+                self.setUp()
+                rc, text = self.cli(argv, made=made)
+                self.assertEqual(rc, 10, "the run's exit code, not the meeting's")
+                self.assertEqual(len(self.runs), 1)
+                self.assertIn(f"triage (run-end): {made[1] - (made[0] or 0)} new follow-up(s) — a meeting", text)
+                self.assertIn("triage meeting 1: 3 follow-up(s) — #201, #202, #203\n", text)
+                self.assertIn("triage meeting held: 3 decision(s)", text)
+                with open(pathsmod.TriagePaths(self.home, W.REPO).meeting_json(1), encoding="utf-8") as f:
+                    rec = json.load(f)
+                self.assertEqual((rec["trigger"], rec["held"]), ("run-end", True))
+                self.assertIn(github.NEXT_SPRINT_LABEL, self.gh.issues[201]["labels"])
+
+    def test_nothing_new_reads_nothing(self):
+        for made in ((2, 2), (None, None), (3, 1)):
+            with self.subTest(made=made):
+                self.setUp()
+                rc, text = self.cli(self.DEV, made=made, rc=0)
+                self.assertEqual((rc, text, self.gh.reads, self.seats.calls), (0, "", [], []))
+
+    def test_switched_off_one_settings_read_only(self):
+        for feats in ({}, {"triage": True}, {"triage-auto": True}):
+            with self.subTest(features=feats):
+                self.setUp()
+                self.gh.files[".claude/guild/config.json"] = json.dumps(dict(AUTO_CFG, features=feats))
+                rc, text = self.cli(self.DEV)
+                self.assertEqual((rc, text, self.gh.writes, self.seats.calls), (10, "", [], []))
+                self.assertEqual([r[1] for r in self.gh.reads], ["contents/.claude/guild/config.json"])
+        self.setUp()
+        del self.gh.files[".claude/guild/config.json"]
+        self.assertEqual(self.cli(self.DEV)[1], "", "no settings file: every switch at its default (off)")
+
+    def test_a_supervisors_member_never(self):
+        for argv in (self.DEV + ["--mode", "unattended", "--base-sha", "a" * 40, "--base-branch", "main",
+                                 "--sprint", "700"],
+                     ["resume", "--repo", W.REPO, "--issue", "42", "--foreground", "--answer", "rerun",
+                      "--sprint", "700"]):
+            with self.subTest(argv=argv[0]):
+                self.setUp()
+                rc, text = self.cli(argv, stage=4)
+                self.assertEqual((rc, self.gh.reads, self.seats.calls), (10, [], []), text)
+
+    def test_a_running_supervisor_takes_the_queue(self):
+        fp = pathsmod.FlowPaths(self.home, W.REPO)
+        os.makedirs(os.path.dirname(fp.repo_lock), exist_ok=True)
+        from gxengine import lifecycle
+        with open(fp.repo_lock, "w") as f:
+            json.dump({"format": 1, "pid": os.getpid(), "started": lifecycle.process_start(os.getpid()), "issue": 7}, f)
+        rc, text = self.cli(self.DEV)
+        self.assertEqual((rc, self.seats.calls, self.gh.writes), (10, [], []))
+        self.assertIn("a sprint or flow supervisor runs in this repository — no meeting", text)
+
+    def test_a_failure_never_changes_the_run(self):
+        self.gh.fail[("GET", "contents/")] = 1
+        rc, text = self.cli(self.DEV, rc=0)
+        self.assertEqual(rc, 0)
+        self.assertIn("triage (run-end) not held: the engine settings of the default branch are not readable", text)
+        self.setUp()
+        self.seats = Seats({"product-owner": [ok(AGREE, 2.0)], "tech-lead": [ok(AGREE, 2.0)]})
+        self.gh.files[".claude/guild/config.json"] = json.dumps(dict(AUTO_CFG, triage_meeting_max_usd=3))
+        rc, text = self.cli(self.DEV, rc=0)
+        self.assertEqual(rc, 0)
+        self.assertIn("not held: meeting-budget", text)
+        self.assertEqual(self.gh.writes, [], "over the cap: no decision applied, the queue waits")
+        self.setUp()
+        with mock.patch.object(triage, "auto", side_effect=RuntimeError("bug")):
+            rc, text = self.cli(self.DEV, rc=0)
+        self.assertEqual(rc, 0)
+        self.assertIn("triage (run-end) not held: error — RuntimeError: bug", text)
+
+
+import inspect  # noqa: E402
+
+from gxengine import features, repoconfig  # noqa: E402
 
 
 if __name__ == "__main__":

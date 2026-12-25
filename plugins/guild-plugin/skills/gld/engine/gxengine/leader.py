@@ -52,7 +52,10 @@ Session A decisions (fail-closed; the V2 · V3 report lists them):
   * The leader's security boundary is judged here, in this order: init mismatch → a
     control-file change during the session → ANY path changed during the session (the
     leader has no outputs, so every write is `judge-wrote-outside-outputs`) → the session
-    end. `results` (L3) is not importable from here (test_contracts.SAME_LAYER), so the
+    end. 1.5.7 Q1: "during" is exact — a file already dirty when the session started (the
+    draft a failed judge attempt left, a file a run left behind) that holds the same content
+    at its end is not the leader's write (facts.dirty_snapshot / attempt_changes `before`);
+    one it changed still is. `results` (L3) is not importable from here (test_contracts.SAME_LAYER), so the
     control-file fact is a before / after snapshot of every control entry on disk
     (ignored and untracked included, links never followed); HEAD / index changes show up
     as attempt changes. A contract change to use results.check_control_files is requested.
@@ -199,6 +202,13 @@ _REQUEST_FIELDS = (
     # 1.5.1 SW-B1: the stopped situations — {"base", "branch", "tip", "switches"} of the switches on in the default
     # branch's latest settings and not in the base's this Issue reads (driver._settings_after_base), else None
     "settings_after_base",
+    # 1.5.7 A P1: the plan gate with features.plan-decision-reuse on — the person's earlier plan decision this analysis
+    # may take (driver._human_plan_reuse: {"reuse", "at", "rolled_back", "note", "template", "add", "acs",
+    # "risk_kinds"}), else None
+    "human_plan",
+    # 1.5.7 A P2: the done gate with features.plan-notes-to-done-gate on — the person's plan-gate `plan` decisions of
+    # this analysis with their notes (driver._human_plan_decisions: [{"at", "note", "acs", "rolled_back"}]), else None
+    "human_plan_decisions",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -309,6 +319,20 @@ class LeaderRequest:
     methods         1.2.0 R8b: the plan gate (stage 3+) with features.methods on — method_rows of the committed
                     analysis and the repository's facts (driver._method_rows; [] when it cannot be read). Given: the
                     input's `plan_gate.methods` and methods_section after the task text. None (off): as before.
+    human_plan      1.5.7 A P1: the plan gate (stage 3+) with features.plan-decision-reuse on, when a person's last
+                    plan-gate answer of this Issue (this records folder or a rolled-back one) was `plan` and
+                    policy.judgment.plan_reuse takes it for this analysis — {"reuse": same | narrowed, "at", "rolled_back",
+                    "note", "template", "add", "acs": {"decided", "now"}, "risk_kinds": {"decided", "now"}}. Given: the
+                    fact human_plan of allowed_answers (risk-high takes close-as-decided only), the input's
+                    `plan_gate.human_decision`, the risk-high sentence's plan-decision-reuse part, and _plan_rules'
+                    check that a plan keeps the person's template and added steps. None (off, or none): as before.
+    human_plan_decisions  1.5.7 A P2: the done gate (stage 3+) with features.plan-notes-to-done-gate on — every `plan`
+                    answer a person gave at this Issue's plan gate with a note (this records folder, and the rolled-back
+                    one plan-decision-reuse took), [{"at", "note", "acs", "rolled_back"}]; `acs` = the AC ids the note
+                    names whose criterion text is still the one the person read (driver._human_plan_decisions). Given:
+                    the input's `done_gate.human_plan_decisions`, the done gate's human-deferral sentence when some
+                    decision names an AC, and check_answer's approve with an `unmet` AC of some decision's `acs`. None
+                    (off): as before.
     """
 
     def __init__(self, **fields):
@@ -478,7 +502,7 @@ def rerun_targets(situation, state, procedure, step, *, human=False, stage=2):
 def allowed_answers(situation, state, procedure, step, *, mode, analysis=None, decision_marker=False,
                     soft_acknowledged=False, origin_template=None, stage=2, templates=None, models=(),
                     efforts=(), skippable_steps=None, close_risk=False, bug_issue=None, test_change=False,
-                    committed_analysis=None, switches=(), per_round=False, limit=None):
+                    committed_analysis=None, switches=(), per_round=False, limit=None, human_plan=None, route_bug=False):
     """The Allowed of one call — a pure function of its arguments (table test: every cell).
 
     `analysis` = acparse.parse_analysis(...) for plan-gate (its type / split /
@@ -505,6 +529,9 @@ def allowed_answers(situation, state, procedure, step, *, mode, analysis=None, d
     1.2.0 A3: `test_change` (features.allow-test-change in effect — _test_change_on): a `changes: tests-only` analysis
     keeps the templates that freeze the base tests in stage 3 too (_row_templates) — TESTS_ONLY_FROZEN no longer
     applies: their test changes are disclosed, not refused at verification-frozen.
+    1.5.7 D2 P7: `route_bug` (features.bug-route in effect — _bug_route_on): a bug whose fix changes no production
+    code has its routed row when one of it can run (template_row, _row_templates) — no bug-without-repro-red then (the switch needs
+    risk-to-leader, whose policy row takes that narrowing off).
 
     `narrowed` lists every rule that applies with the answers of the leader's row it removes
     (two rules may name the same answer — both are listed); a rule that removes nothing of the
@@ -524,6 +551,9 @@ def allowed_answers(situation, state, procedure, step, *, mode, analysis=None, d
     stop's limit record — `split` stays only for the catalog-adds cap while the round's follow-ups are under theirs
     (NO_SPLIT), and the human's row and rerun targets are those of the stop it came from (escalate hands that stop
     back, statemachine.to_human).
+    1.5.7 A P1: `human_plan` (plan-gate, with policy.judgment.PLAN_DECISION_REUSE among `switches` — _allowed_fields):
+    policy.judgment.plan_reuse's verdict on the person's earlier plan decision — risk-high then removes only
+    close-as-decided (the table's switched.plan-decision-reuse), so the leader is called instead of D9.
     """
     if isinstance(stage, bool) or not isinstance(stage, int) or stage < 2:
         raise ValueError(f"leader answers exist from stage 2 (got stage {stage!r})")
@@ -538,16 +568,18 @@ def allowed_answers(situation, state, procedure, step, *, mode, analysis=None, d
     if stage >= 3:
         holds = _narrow_conditions_s3(holds, situation, state, analysis, templates, origin_template,
                                       skippable_steps, stage=stage, test_change=test_change, per_round=per_round,
-                                      limit=limit)
+                                      limit=limit, route_bug=route_bug)
         bug = situation == SR.PLAN_GATE.value and bug_blocks_plan(
-            bug_issue, mode, _row_templates(analysis, templates, origin_template, stage=stage, test_change=test_change))
+            bug_issue, mode, _row_templates(analysis, templates, origin_template, stage=stage, test_change=test_change,
+                                            route_bug=route_bug))
     facts = {"stage": stage, "seat": judgment.LEADER, "mode": mode, "analysis": analysis,
              "irreversible": (state or {}).get("irreversible"), "decision_marker": decision_marker,
              "close_allowed": statemachine.close_allowed(state),
              "committed_analysis": UNREADABLE if close_risk and committed_analysis is None else committed_analysis,
              "bug_without_repro": bug,
              "plan_done": _step_status(state, defaults.REPLAN_TARGET) == codes.StepStatus.DONE.value,
-             "soft_answered": soft_acknowledged, "holds": sorted(holds), "switches": tuple(switches)}
+             "soft_answered": soft_acknowledged, "holds": sorted(holds), "switches": tuple(switches),
+             "human_plan": human_plan if situation == SR.PLAN_GATE.value else None}
     answers = judgment.answers(situation, facts)
     narrowed = judgment.narrowed(situation, facts)
     human = limit["from"] if situation == SR.LIMIT_REACHED.value and limit else situation          # 1.2.0 L2
@@ -585,7 +617,44 @@ def _session_offered(situation, answers, origin_template):
     return codes.STAGE3_LEADER_ANSWER_SCHEMAS[situation] == _S3_ENVELOPE and A.RERUN.value in answers
 
 
-def _row_templates(analysis, templates, origin_template=None, stage=3, test_change=False):
+BUG_ROUTE = "bug-route"
+"""1.5.7 D2 P7: the switch (features.KNOWN) of a bug's row when its fix changes no production code (template_row)."""
+
+BUG_ROUTES = {
+    codes.Changes.TESTS_ONLY.value: (codes.AnalysisType.REFACTOR.value, codes.SafetyNet.NONE.value),
+    codes.Changes.DOCS_ONLY.value: (codes.AnalysisType.FEATURE.value, codes.SafetyNet.NONE.value),
+    codes.Changes.CONFIG_ONLY.value: (codes.AnalysisType.FEATURE.value, codes.SafetyNet.NONE.value),
+}
+"""1.5.7 D2 P7 (omc #706): a `type: bug` analysis whose `changes` says the fix changes no production code → the
+(type, safety_net) whose row it is offered instead of bug's. The bug template proves a fix with a new test that is red
+on the base and that the fix leaves alone; with only existing tests changing, the defect's only reproduction may be the
+file the fix changes (1.5.3 N6: refactor, its existing tests the net); a fix of documents or configuration alone
+(docs-only / config-only — with features.stage-select only) leaves every test as it was, so nothing can turn green
+(1.1.6 / 1.1.14: documents and configuration are `feature`; refactor would freeze CI and test configuration)."""
+
+
+def bug_route(analysis):
+    """1.5.7 D2 P7: the (type, safety_net) of BUG_ROUTES a `type: bug` analysis is routed to by its `changes`, or None
+    (not a bug, or a fix that changes production code, or no `changes`)."""
+    if not isinstance(analysis, dict) or analysis.get("type") != codes.AnalysisType.BUG.value:
+        return None
+    return BUG_ROUTES.get(analysis.get("changes"))
+
+
+def template_row(analysis, route_bug=False):
+    """The TYPE_TEMPLATES row of an analysis (codes.templates_for of its type and safety_net). 1.5.7 D2 P7: with
+    `route_bug` (features.bug-route in effect) a bug whose fix changes no production code (bug_route) has the row of
+    its BUG_ROUTES entry — refactor's for tests-only (its existing tests the net, verification-frozen discloses their
+    change), feature's for docs-only / config-only; no repro-red in either. driver._type_templates offers both rows'
+    templates; _row_templates falls back to bug's when none of the routed row can run (taken out, unusable, or the
+    Issue already runs bug)."""
+    to = bug_route(analysis) if route_bug else None
+    if to is not None:
+        return codes.templates_for(*to)
+    return codes.templates_for(analysis["type"], analysis.get("safety_net") or codes.SafetyNet.NONE.value)
+
+
+def _row_templates(analysis, templates, origin_template=None, stage=3, test_change=False, route_bug=False):
     """Stage 3 (E2): the usable templates this analysis may choose — the TYPE_TEMPLATES row of its
     type / safety_net, and only the Issue's own template when it already runs one (L22).
 
@@ -593,16 +662,33 @@ def _row_templates(analysis, templates, origin_template=None, stage=3, test_chan
     stage 4 (1.1.5, jli #283) they stay: the leader may plan one with `allow_test_changes` (check_answer refuses
     such a plan without it, _tests_only_plan_rules), so the narrowing tests-only-frozen no longer applies there.
     1.2.0 A3: with `test_change` (features.allow-test-change in effect) they stay in stage 3 too — verification-frozen
-    discloses a test file's change instead of failing (plan-e-3 §2.2 ③-a `TESTS_ONLY_FROZEN`)."""
+    discloses a test file's change instead of failing (plan-e-3 §2.2 ③-a `TESTS_ONLY_FROZEN`).
+    1.5.7 D2 P7: with `route_bug` a bug whose fix changes no production code gets its routed row (template_row) when
+    one of it is left after those rules; otherwise its own row, as before."""
     if not isinstance(analysis, dict) or "safety_net" not in analysis:
         raise ValueError("stage 3 plan-gate needs the analysis safety_net field (acparse.parse_analysis stage 3)")
     if templates is None:
         raise ValueError("stage 3 plan-gate needs the usable templates ([] when there is none)")
-    row = codes.templates_for(analysis["type"], analysis["safety_net"])
-    got = [t for t in templates if t["name"] in row and origin_template in (None, t["name"])]
-    if analysis.get("changes") == codes.Changes.TESTS_ONLY.value and stage < codes.STAGE4 and not test_change:
-        got = [t for t in got if not _freezes_tests(t)]          # 1.2.0 C1: it would block at verification-frozen
-    return got
+
+    def offered(row):
+        got = [t for t in templates if t["name"] in row and origin_template in (None, t["name"])]
+        if analysis.get("changes") == codes.Changes.TESTS_ONLY.value and stage < codes.STAGE4 and not test_change:
+            got = [t for t in got if not _freezes_tests(t)]      # 1.2.0 C1: it would block at verification-frozen
+        return got
+
+    if route_bug and bug_route(analysis):
+        routed = offered(template_row(analysis, route_bug=True))
+        if routed:
+            return routed
+    return offered(codes.templates_for(analysis["type"], analysis["safety_net"]))
+
+
+def routed_bug(analysis, offered, route_bug=False):
+    """1.5.7 D2 P7: True when the plan gate offers a bug its routed row (template_row; `offered`: the templates
+    _row_templates gave, dicts or names)."""
+    names = {t["name"] if isinstance(t, dict) else t for t in offered or ()}
+    return bool(route_bug and bug_route(analysis)
+                and names & set(template_row(analysis, route_bug=True)))
 
 
 def _freezes_tests(template):
@@ -630,7 +716,28 @@ TEST_CODE_DEFECT_NOTE = (
 human's reclassification as refactor): leader.templates_note's line for a tests-only bug analysis. 1.5.6 A1: the
 same line names an out-of-date expected value, golden or snapshot (the reproduce step may not change a golden, and
 the fix would change the expectation that shows the defect) — with the condition that tells it from an intended
-production change."""
+production change. 1.5.7 D2 P7: not with features.bug-route in effect when the refactor row is offered
+(TESTS_ONLY_BUG_NOTE instead)."""
+
+TESTS_ONLY_BUG_NOTE = (
+    "the analysis says type: bug with changes: tests-only — the engine offers the refactor template in place of bug "
+    "(features.bug-route): only existing test files change, and when the defect is the test code itself (a "
+    "test's wait, isolation or order, or an expected value, golden or snapshot out of date) the bug template's "
+    "repro-red would run the very file the fix changes and could never be red after it. Plan it: the existing tests are "
+    "the net, the developer declares fix-without-repro and each changed test, the pull request lists both. An "
+    "out-of-date expectation only when the Issue or what it cites says today's output is the intended one, otherwise "
+    "which side to change is a human's decision (escalate); when the Issue asks for a production change after all, "
+    "rerun analyze naming the changes")
+"""1.5.7 D2 P7 (ops/v157-q-report.md §3 P7, omc #706): leader.templates_note's line when a tests-only bug is offered
+the refactor row (routed_bug)."""
+
+NO_PRODUCTION_BUG_NOTE = (
+    "the analysis says type: bug with changes: {changes} — the engine offers the feature template in place of bug "
+    "(features.bug-route): the fix changes no code or test, so no test can be red before it and green after it, and "
+    "the bug template's repro-red could never pass. Plan it: the developer declares fix-without-repro, the pull request "
+    "lists it; when a test should show the defect after all, rerun analyze naming the changes")
+"""1.5.7 D2 P7: leader.templates_note's line when a docs-only / config-only bug is offered the feature row (BUG_ROUTES —
+the same kind as TESTS_ONLY_BUG_NOTE's: the bug template's evidence cannot exist for the declared change)."""
 
 
 def _counter(state, name):
@@ -685,14 +792,15 @@ def _narrow_conditions(situation, state, procedure, mode, analysis, decision_mar
 
 
 def _narrow_conditions_s3(out, situation, state, analysis, templates, origin_template, skippable_steps, stage=3,
-                          test_change=False, per_round=False, limit=None):
+                          test_change=False, per_round=False, limit=None, route_bug=False):
     """`out` (the stage-2 conditions) with the stage-3 rules that are not a judgment added (scope §2.1, §2.4, §2.5:
     templates, skippable steps, follow-ups, defer). 1.2.0 D1: the risk-high lift (risk_after_merge_only,
     risk_is_leaders) is policy.judgment's."""
     N = codes.NarrowReason
     out = set(out)
     if situation == SR.PLAN_GATE.value:
-        usable = _row_templates(analysis, templates, origin_template, stage=stage, test_change=test_change)
+        usable = _row_templates(analysis, templates, origin_template, stage=stage, test_change=test_change,
+                                route_bug=route_bug)
         if not codes.templates_for(analysis["type"], analysis["safety_net"]):
             out.add(N.NO_TEMPLATE_FOR_TYPE.value)
         elif not usable and analysis.get("changes") == codes.Changes.TESTS_ONLY.value and \
@@ -867,6 +975,7 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
         if _stage3(stage) and plan is not None:
             out += _plan_rules(plan, inp)
             out += _tests_only_plan_rules(plan, answer, inp, stage, test_change)
+            out += _additive_schema_plan_rules(plan, inp)                    # 1.5.7 D2 P1b
     elif situation == SR.DONE_GATE.value:
         verdicts = answer["ac_verdicts"]
         disc = answer.get("discoveries", [])        # dropped from the schema when there is none
@@ -892,7 +1001,8 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
                 out.append((F.APPROVE_WITH_OUT_OF_SCOPE.value, f"approve with out-of-scope fixes {foreign}: rerun the "
                             "developer step to take them out, or escalate"))
         if a == A.APPROVE.value:
-            unmet = [v["ac"] for v in verdicts if v["status"] == codes.AcVerdict.UNMET.value]
+            deferred = human_deferred_acs(inp)          # 1.5.7 A P2 — off: empty, the rule of before
+            unmet = [v["ac"] for v in verdicts if v["status"] == codes.AcVerdict.UNMET.value and v["ac"] not in deferred]
             if unmet:
                 out.append((F.APPROVE_WITH_UNMET.value, "approve with unmet AC " + _ac_list(unmet)))
             inc = [d["id"] for d in disc if d["disposition"] == codes.DiscoveryDisposition.INCLUDE.value]
@@ -900,11 +1010,13 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
                 out.append((F.APPROVE_WITH_INCLUDE.value, f"approve with discoveries to include {inc}: "
                             "a fix for this PR is `rerun implement`"))
             listed = set(checklist_acs or ())
+            binary = ((inp or {}).get("done_gate") or {}).get("binary_unreviewed") or ()
             manual = [v["ac"] for v in verdicts if v["status"] == codes.AcVerdict.MANUAL.value
-                      and v["ac"] not in listed]
+                      and v["ac"] not in listed and not _names_binary(v.get("evidence"), binary)]
             if manual:
                 out.append((F.MANUAL_NOT_IN_CHECKLIST.value, "manual AC " + _ac_list(manual)
-                            + " not referenced by the Manual Test Checklist"))
+                            + " not referenced by the Manual Test Checklist"
+                            + (" and its evidence names no file of binary_unreviewed" if binary else "")))
     elif situation == SR.NEW_COMMENT.value:
         comments = answer["comments"]
         out += _covering(F.COMMENTS_NOT_COVERING.value, "comment", [c["id"] for c in comments],
@@ -923,6 +1035,27 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
         if a == A.CONTINUE.value and asked:
             out.append((F.CONTINUE_WITH_CHANGE_REQUEST.value, f"continue although {asked} asks for a change"))
     return out
+
+
+def human_deferred_acs(inp):
+    """1.5.7 A P2 (plan-notes-to-done-gate): the AC ids a person's plan-gate note deferred as far as the engine can bound it
+    — the union of `done_gate.human_plan_decisions[].acs` of the call's input (present only with the switch on). An
+    `unmet` verdict of one of them does not stop `approve`; whether the note really defers it is the leader's judgment
+    (the done gate's human-deferral sentence), the engine only keeps every other AC out."""
+    out = set()
+    for d in ((inp or {}).get("done_gate") or {}).get("human_plan_decisions") or ():
+        if isinstance(d, dict):
+            out.update(a for a in d.get("acs") or () if isinstance(a, int) and not isinstance(a, bool))
+    return out
+
+
+def _names_binary(evidence, binary):
+    """1.5.7 D (H7, decided 12-23): a done-gate `manual` verdict the checklist does not reference is allowed only when
+    its `evidence` names a changed binary file no review opened (done_gate.binary_unreviewed, stage 3+) — the one
+    thing no role in the sandbox could judge; the pull request lists the file for a person to open. Any other
+    `manual` still needs the checklist (or a registered outside check, manual_refs)."""
+    text = evidence if isinstance(evidence, str) else ""
+    return any(isinstance(p, str) and p and p in text for p in binary)
 
 
 def manual_reason_problems(verdicts):
@@ -991,6 +1124,7 @@ def _plan_rules(plan, inp):
         if sorted(set(drops) - set(ok)):
             out.append((F.ADJUST_INVALID.value, f"drop names step(s) {sorted(set(drops) - set(ok))}, which template "
                         f"{name!r} does not let the leader drop (only {ok or 'none'})"))
+    out += _human_decision_rules(plan, inp, steps, adds)
     named = [m["step"] for m in plan.get("models", [])]
     if _twice(named):
         out.append((F.MODELS_INVALID.value, f"models names step(s) more than once: {_twice(named)}"))
@@ -998,6 +1132,46 @@ def _plan_rules(plan, inp):
     if foreign:
         out.append((F.MODELS_INVALID.value, f"models names step(s) {foreign}, which template {name!r} does not have"))
     return out
+
+
+def _human_decision_rules(plan, inp, steps, adds):
+    """1.5.7 A P1: a plan made on a person's earlier decision (plan_gate.human_decision) keeps what that person decided —
+    the template they named when it is offered, and every step they added (`--add`) that the catalog still offers and
+    the chosen template does not already run. A step the catalog no longer offers is not asked for (nothing can add it)."""
+    hd = (inp.get("plan_gate") or {}).get("human_decision")
+    if not hd:
+        return []
+    F = codes.LeaderFormatReason
+    out = []
+    offered = [t["name"] for t in inp["plan_gate"]["templates"]]
+    if hd.get("template") in offered and plan["template"] != hd["template"]:
+        out.append((F.ADJUST_INVALID.value, f"the person's plan decision ({hd['at']}) named template "
+                    f"{hd['template']!r}, not {plan['template']!r}"))
+    usable = {c["id"] for c in inp["plan_gate"].get("catalog") or () if c.get("usable")}
+    missing = [x for x in hd.get("add") or () if x in usable and x not in steps and x not in adds]
+    if missing:
+        out.append((F.ADJUST_INVALID.value, f"the person's plan decision ({hd['at']}) added step(s) {missing}: "
+                    "keep them in adjust"))
+    return out
+
+
+def _additive_schema_plan_rules(plan, inp):
+    """1.5.7 D2 P1b: a `plan` of an analysis the additive-schema switch lifted to the leader (plan_gate.additive_schema)
+    adds every one of its `steps` (data-design, data-review) in `adjust` unless the template has it — the schema is
+    designed and its migration reviewed by the database role. Refused otherwise (ADJUST_INVALID)."""
+    add = (inp.get("plan_gate") or {}).get("additive_schema")
+    if not add:
+        return []
+    name = plan["template"]
+    steps = [s for t in inp["plan_gate"]["templates"] if t["name"] == name for s in t["steps"]]
+    adds = [a["step"] for a in plan.get("adjust", [])]
+    missing = [s for s in add["steps"] if s not in steps and s not in adds]
+    if not missing:
+        return []
+    return [(codes.LeaderFormatReason.ADJUST_INVALID.value,
+             f"plan {name!r} of an additive-schema analysis without {missing} in adjust: a schema change the leader "
+             "plans is designed and reviewed by the database role — add them (trigger and note naming the schema "
+             "change), or escalate when they cannot be added")]
 
 
 def _tests_only_plan_rules(plan, answer, inp, stage, test_change=False):
@@ -1285,11 +1459,16 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
                 obj["plan_gate"]["stage_select"] = json.loads(json.dumps(r.stage_select))
             if getattr(r, "health", None) is not None:                               # 1.4.0 H1
                 obj["plan_gate"]["health"] = json.loads(json.dumps(r.health))
+            if _plan_reuse_on(r):                                                     # 1.5.7 A P1
+                obj["plan_gate"]["human_decision"] = _human_decision(r.human_plan)
+            if additive_schema_lifted(r, analysis):                                   # 1.5.7 D2 P1b
+                obj["plan_gate"]["additive_schema"] = _additive_schema_section(analysis)
             obj["plan_gate"]["current_template"] = r.current_template
             obj["plan_gate"]["templates_note"] = templates_note(analysis, obj["plan_gate"]["templates"],
                                                                 obj["plan_gate"]["templates_unusable"],
                                                                 r.current_template, stage=r.stage,
-                                                                test_change=_test_change_on(r))
+                                                                test_change=_test_change_on(r),
+                                                                route_bug=_bug_route_on(r))
     elif sit == SR.DONE_GATE.value:
         obj["done_gate"] = _done_gate_section(r, head, analysis, prior, opened)
     elif sit == SR.SOFT_BUDGET.value:
@@ -1314,6 +1493,16 @@ def build_input(request, allowed, call_attempt, format_retry=0, errors=()):
 
 
 # --- leader-input.json pieces (V3) ------------------------------------------------------------
+
+def _human_decision(hp):
+    """1.5.7 A P1: plan_gate.human_decision — the person's earlier plan decision (LeaderRequest.human_plan) as the input
+    shows it: the reuse verdict, when, whether it was made before a rollback of this Issue, the note (cut), the template
+    and the added steps it named, and how many criteria / which risk kinds it decided on against the analysis now."""
+    return {"reuse": hp["reuse"], "at": hp["at"], "rolled_back": bool(hp.get("rolled_back")),
+            "note": _clip(hp.get("note") or ""), "template": hp.get("template"), "add": list(hp.get("add") or ()),
+            "acs": {"decided": hp["acs"]["decided"], "now": hp["acs"]["now"]},
+            "risk_kinds": {"decided": list(hp["risk_kinds"]["decided"]), "now": list(hp["risk_kinds"]["now"])}}
+
 
 _CHECK_SITUATIONS = (SR.PLAN_GATE.value, SR.DONE_GATE.value)
 
@@ -1344,7 +1533,7 @@ def _need(r, name):
     return value
 
 
-def templates_note(analysis, offered, unusable, current, stage=3, test_change=False):
+def templates_note(analysis, offered, unusable, current, stage=3, test_change=False, route_bug=False):
     """1.0.4: why the plan gate offers the templates it offers — one line per fact the leader cannot see in the
     lists alone ([] when the analysis' template is simply offered). Before this the input could hold
     `templates: []` without a word (word_app #2041: the Issue ran safety-net, a rerun analyze made it a
@@ -1355,11 +1544,16 @@ def templates_note(analysis, offered, unusable, current, stage=3, test_change=Fa
     are declared and judged instead (instructions.TEST_CHANGE_TEMPLATE_NOTE).
     1.5.3 N6 (omc #706): a `type: bug` analysis that says `changes: tests-only` gets TEST_CODE_DEFECT_NOTE beside an
     offered template with a repro-red run — where a refactor template of a tests-only analysis can run (stage 4, or
-    the switch on); the note decides nothing."""
-    row = codes.templates_for(analysis["type"], analysis.get("safety_net") or codes.SafetyNet.NONE.value)
+    the switch on); the note decides nothing. 1.5.7 D2 P7: with `route_bug` (features.bug-route in effect) and the
+    routed row offered (routed_bug), TESTS_ONLY_BUG_NOTE (tests-only) or NO_PRODUCTION_BUG_NOTE (docs-only /
+    config-only) first and the routed row is the row the other lines speak of; TEST_CODE_DEFECT_NOTE is not given (no
+    bug template is offered)."""
+    routed = routed_bug(analysis, offered, route_bug)
+    row = template_row(analysis, route_bug=routed)
     names = [t["name"] for t in offered]
     bad = {u["name"]: u["reasons"] for u in unusable}
-    out = []
+    out = [] if not routed else [TESTS_ONLY_BUG_NOTE] if analysis.get("changes") == codes.Changes.TESTS_ONLY.value \
+        else [NO_PRODUCTION_BUG_NOTE.format(changes=analysis.get("changes"))]
     if not row:
         out.append(f"the analysis type {analysis['type']!r} has no template in this stage: `plan` is not offered "
                    "(rerun analyze when the type is wrong; otherwise close-as-decided or escalate)")
@@ -1387,6 +1581,9 @@ def templates_note(analysis, offered, unusable, current, stage=3, test_change=Fa
         if current in names:
             out.append(f"this Issue already runs template {current!r}: plan {current!r} keeps its steps as they are "
                        "(no new revision)")
+        elif routed:                                   # 1.5.7 D2 P7
+            out.append(f"this Issue runs template {current!r}, which a bug of changes: {analysis.get('changes')} no "
+                       f"longer takes (features.bug-route: the {'/'.join(row)} row)")
         else:
             out.append(f"this Issue runs template {current!r}, which the analysis type {analysis['type']!r} (safety_net "
                        f"{analysis.get('safety_net')!r}) no longer takes")
@@ -1786,7 +1983,8 @@ def _referenced(r):
 
 def _templates(r, analysis):
     got = _row_templates(analysis, _need(r, "templates"), r.origin_template, stage=r.stage,
-                         test_change=_test_change_on(r)) if r.stage >= 3 else r.templates
+                         test_change=_test_change_on(r), route_bug=_bug_route_on(r)) \
+        if r.stage >= 3 else r.templates
     if not got and r.stage < 3:
         raise LeaderError("plan-gate: the request lists no usable template")
     out = [{"name": t["name"], "version": str(t["version"]), "steps": list(t["steps"])} for t in got]
@@ -2177,6 +2375,10 @@ def _done_gate_section(r, head, analysis, prior, opened=()):
         binary = binary_unreviewed(r.state)
         if binary:                                   # 1.4.3 (jli #331)
             extra["binary_unreviewed"] = binary
+        if _plan_notes_on(r):                        # 1.5.7 A P2 — off: the input of before
+            extra["human_plan_decisions"] = [
+                {"at": d["at"], "note": _clip(d["note"]), "acs": sorted(d["acs"]), "rolled_back": bool(d["rolled_back"])}
+                for d in r.human_plan_decisions]
     if r.stage >= codes.STAGE4:
         extra.update({"mutations": _mutations(r), "commits": [
             {"sha": sha, "message": _clip(msg)} for sha, msg in _fact("commit_messages", gitops.commit_messages,
@@ -2711,12 +2913,19 @@ def _allowed_fields(r):
         out["bug_issue"] = r.bug_issue
         if _test_change_on(r):
             out["test_change"] = True            # 1.2.0 A3
+        if _bug_route_on(r):
+            out["route_bug"] = True         # 1.5.7 D2 P7
     elif r.situation == SR.STEP_REMOVAL_REQUEST.value:
         out["skippable_steps"] = _removal_section(r)["skippable_steps"]
     elif r.situation == SR.BLOCKED.value:
         out["committed_analysis"] = _committed_analysis(r)
-    if _risk_to_leader_on(r):
-        out["switches"] = (judgment.RISK_TO_LEADER,)          # 1.2.0 D1
+    sw = ((judgment.RISK_TO_LEADER,) if _risk_to_leader_on(r) else ()) \
+        + ((judgment.ADDITIVE_SCHEMA,) if _additive_schema_on(r) else ())
+    if sw:
+        out["switches"] = sw                                  # 1.2.0 D1; 1.5.7 D2 P1b
+    if _plan_reuse_on(r):                                     # 1.5.7 A P1
+        out["switches"] = out.get("switches", ()) + (judgment.PLAN_DECISION_REUSE,)
+        out["human_plan"] = r.human_plan["reuse"]
     if _leader_limits_on(r):
         out["per_round"] = True                               # 1.2.0 L2
     if r.situation == SR.LIMIT_REACHED.value:
@@ -2724,10 +2933,67 @@ def _allowed_fields(r):
     return out
 
 
+def _plan_reuse_on(r):
+    """1.5.7 A P1: features.plan-decision-reuse is in effect for this plan-gate call (stage 3+, the request's settings) and
+    the request carries a person's earlier decision this analysis may take (LeaderRequest.human_plan). Off or none: the
+    plan gate of before."""
+    return (r.situation == SR.PLAN_GATE.value and _stage3(r.stage) and isinstance(getattr(r, "human_plan", None), dict)
+            and features.enabled(r.config, judgment.PLAN_DECISION_REUSE))
+
+
+PLAN_NOTES = "plan-notes-to-done-gate"
+"""1.5.7 A P2: the switch that carries a person's plan-gate notes to the done gate (features.KNOWN)."""
+
+
+def _plan_notes_on(r):
+    """1.5.7 A P2: features.plan-notes-to-done-gate is in effect for this done-gate call (stage 3+, the request's settings)
+    and the request carries the person's plan decisions (LeaderRequest.human_plan_decisions, a list — empty when there is
+    none). Off: the done gate of before."""
+    return (r.situation == SR.DONE_GATE.value and _stage3(r.stage)
+            and isinstance(getattr(r, "human_plan_decisions", None), list) and features.enabled(r.config, PLAN_NOTES))
+
+
 def _leader_limits_on(r):
     """1.2.0 L2 (plan-4-5 §3.2): features.leader-limits is in effect for this call (stage 3+, the request's settings):
     the count caps count this review round (statemachine.round_used)."""
     return _stage3(r.stage) and features.enabled(r.config, "leader-limits")
+
+
+def additive_schema_steps():
+    """1.5.7 D2 P1b: the catalog steps a leader's plan of an additive-schema analysis has (policy.judgment's
+    switched.additive-schema `steps`: data-design, data-review — data, not names in the code)."""
+    return tuple(judgment.table()["switched"][judgment.ADDITIVE_SCHEMA]["steps"])
+
+
+def _additive_schema_on(r):
+    """1.5.7 D2 P1b: features.additive-schema is in effect for this plan-gate call (stage 3+, the request's settings)
+    and every additive_schema_steps step is usable in this repository's catalog (a plan could not add one otherwise —
+    the risk stays a human's, no session spent on an escalate only). policy.judgment then gives additive-schema the
+    leader's level (switched.additive-schema)."""
+    if not (_stage3(r.stage) and r.situation == SR.PLAN_GATE.value
+            and features.enabled(r.config, judgment.ADDITIVE_SCHEMA)):
+        return False
+    usable = {c.get("id") for c in getattr(r, "catalog", None) or () if isinstance(c, dict) and c.get("usable")}
+    return set(additive_schema_steps()) <= usable
+
+
+def additive_schema_lifted(r, analysis):
+    """1.5.7 D2 P1b: the plan gate reaches the leader because of the switch — _additive_schema_on, a risk-high
+    analysis whose risk_kinds names additive-schema and no other human kind (codes.HUMAN_RISK_KINDS)."""
+    kinds = (analysis or {}).get("risk_kinds") or ()
+    return bool(_additive_schema_on(r) and (analysis or {}).get("risk") == codes.Risk.HIGH.value
+                and codes.RiskKind.ADDITIVE_SCHEMA.value in kinds
+                and not (set(kinds) & codes.HUMAN_RISK_KINDS) - {codes.RiskKind.ADDITIVE_SCHEMA.value})
+
+
+def _additive_schema_section(analysis):
+    """1.5.7 D2 P1b: plan_gate.additive_schema — the steps the plan adds and the analysis' `## Schema change`."""
+    sc = analysis.get("schema_change") or {}
+    return {"steps": list(additive_schema_steps()),
+            "migrations": [_clip(x) for x in sc.get("migrations") or ()],
+            "adds": [_clip(x) for x in sc.get("adds") or ()],
+            "tests": [_clip(x) for x in sc.get("tests") or ()],
+            "unchanged": [_clip(x) for x in sc.get("unchanged") or ()]}
 
 
 def _risk_to_leader_on(r):
@@ -2754,9 +3020,15 @@ def _rule_switches(r):
 def _text_switches(r):
     """The switches the leader's task text is read with: _rule_switches, then 1.2.0 L6 stage-select at a plan gate
     whose request carries the engine's selection (features.stage-select in effect — the {{stage-select:…}} sentences
-    on). Off: _rule_switches alone, the text of before."""
-    return _rule_switches(r) + ((stages.SWITCH,) if r.situation == SR.PLAN_GATE.value
-                                and getattr(r, "stage_select", None) is not None else ())
+    on). Off: _rule_switches alone, the text of before. 1.5.7 D2 P7: then bug-route at a plan gate
+    (_bug_route_on — the {{allowance:leader.bug-route}} sentence). 1.5.7 D2 P1b: then additive-schema
+    (_additive_schema_on — the {{allowance:leader.additive-schema}} sentence)."""
+    return (_rule_switches(r) + ((stages.SWITCH,) if r.situation == SR.PLAN_GATE.value
+                                 and getattr(r, "stage_select", None) is not None else ())
+            + ((judgment.PLAN_DECISION_REUSE,) if _plan_reuse_on(r) else ())          # 1.5.7 A P1
+            + ((PLAN_NOTES,) if _plan_notes_on(r) and any(d["acs"] for d in r.human_plan_decisions) else ())
+            + ((BUG_ROUTE,) if r.situation == SR.PLAN_GATE.value and _bug_route_on(r) else ())
+            + ((judgment.ADDITIVE_SCHEMA,) if _additive_schema_on(r) else ()))
 
 
 def _code_comments_on(r):
@@ -2764,6 +3036,13 @@ def _code_comments_on(r):
     with disclosure and role-text-v2 on): the done gate's disclosure section ends with the comments paragraph
     (instructions.disclosure_review_section(comments=True)). Off: the text of before."""
     return _stage3(r.stage) and features.enabled(r.config, "code-comments")
+
+
+def _bug_route_on(r):
+    """1.5.7 D2 P7: features.bug-route is in effect for this call (stage 3+, the request's settings — enabled only
+    with disclosure and risk-to-leader on): a bug whose fix changes no production code is offered its routed row
+    (template_row). Off: bug's."""
+    return _stage3(r.stage) and features.enabled(r.config, BUG_ROUTE)
 
 
 def _test_change_on(r):
@@ -3067,6 +3346,9 @@ def _session(r, allowed, n, retry, errors, inp, ids, answer_schema, sysprompt, s
     _write_brief(r, n, brief)
     start = facts.start_facts(ctx, r.step, n, issue, codes.StepKind.CHECK.value)
     before = _fact("control_files", _control_snapshot, ctx, issue)
+    # 1.5.7 Q1 (word_app #2174 / #2416): a judge attempt that failed (analyze, foreign-output) leaves its draft dirty
+    # and the stop comes here — that file was not written by this session; one it changes still is.
+    dirty_before = _fact("start_tree", facts.dirty_snapshot, ctx, start["start_tree"])
     sres = session.run_session(rin, _folder(r, n), r.environ, limits=r.limits, version=version)
     structured = sres.structured
     if structured is not None:
@@ -3080,7 +3362,7 @@ def _session(r, allowed, n, retry, errors, inp, ids, answer_schema, sysprompt, s
         fx["session"] = sess
         fx["exit_code"] = sres.exit_code
         fx["judge_writes_outside"] = _fact("attempt_changes", facts.attempt_changes, ctx, fx["start_head"],
-                                           fx["end_head"], fx["end_tree"])
+                                           fx["end_head"], fx["end_tree"], dirty_before)
         after = _fact("control_files", _control_snapshot, ctx, issue)
         moved = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
         fx["control_files"] = {"ok": not moved, "changed": moved}

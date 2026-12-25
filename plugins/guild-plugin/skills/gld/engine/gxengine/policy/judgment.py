@@ -57,12 +57,21 @@ pinned equal by tests/test_policy_judgment. The judges it repeats:
                       when it is listed here — lifecycle.allowed_answers computes it itself (skippable_steps)
   costless_budget_stop  human seat, absolute-limit: lifecycle.budget_stop_at_costless_step
   repro_not_red       on-fail-exceeded: the stopped step is the repro-red run, its last failure repro-not-red
+  human_plan          1.5.7 A P1: plan-gate — plan_reuse(…) of the person's last plan-gate answer (SAME / NARROWED), else
+                      None; read only with PLAN_DECISION_REUSE among `switches`
   switches            1.2.0 D1: the ③ rule switches in effect (names; features.enabled) — RISK_TO_LEADER from its row's
                       from_stage: the table's switched.risk-to-leader values (risk kinds from stage 3, no split /
                       prerequisite / bug-without-repro narrowing, not-reproduced to the leader). Absent = today's
   "irreversible" only: category, code (None = a path rule), path, rule (the path rule), levels (repo-config
                       irreversible_levels), item (a role code's {"where", "by"}), deleted_in_repo (driver.
                       _in_repo_deletion's count)
+
+1.5.7 A P1 (features.plan-decision-reuse, ops/v157-q-report.md §3 P1): `plan_basis(analysis)` — what a person's plan-gate
+`plan` answer decided on (type, risk kinds, the acceptance criteria as hashes of their normalised text), written on that
+answer's log line; `plan_reuse(basis, analysis)` — SAME / NARROWED when a new risk-high analysis of the Issue has that
+type, and risk kinds and criteria that are all in the basis (fail-closed: anything unreadable, missing or new → None).
+The fact `human_plan` (one of those two) with the switch among `switches` makes the table's switched.plan-decision-reuse
+`removes` apply in place of a rule's own (risk-high: close-as-decided only — the leader may plan or rerun analyze).
 
 1.2.0 L10 (direction 4-E, output only): `large(situation, answer)` — the kind of a leader decision of large effect
 (table `large`: a step skipped, requested steps declined, a step run once more past its limit, a split, the soft
@@ -74,9 +83,11 @@ Not here: the leader-call caps and the budget (`limits`, plan-e-3 ⑤), the reru
 Pure module: no git, no files but the table, no state written. The table is read once.
 """
 
+import hashlib
 import json
 import os
 import re
+import unicodedata
 
 from .. import codes, globs
 from . import paths as policypaths
@@ -91,6 +102,13 @@ GIVEN = "given"
 RISK_TO_LEADER = "risk-to-leader"
 """1.2.0 D1: the ③-d rule switch (features.KNOWN) — the name a caller puts in facts["switches"] when it is in effect
 (features.enabled: with features.disclosure on). Its values are the table's switched.risk-to-leader row."""
+PLAN_DECISION_REUSE = "plan-decision-reuse"
+"""1.5.7 A P1: the switch (features.KNOWN) — the name a caller puts in facts["switches"] when it is in effect. Its values
+are the table's switched.plan-decision-reuse row."""
+SAME, NARROWED = "same", "narrowed"
+"""plan_reuse verdicts: the new analysis decides exactly what the person decided on / a part of it (no new criterion,
+no new risk kind)."""
+BASIS_FORMAT = 1
 ESCALATE = codes.LeaderAnswer.ESCALATE.value
 REPLAN = codes.LeaderAnswer.REPLAN.value
 
@@ -162,6 +180,12 @@ def grade(category, rule=None, levels=None):
     return level, default, order.index(level) < order.index(default)
 
 
+ADDITIVE_SCHEMA = "additive-schema"
+"""1.5.7 D2 P1b: the switch (features.KNOWN) — the name a caller puts in facts["switches"] when it is in effect (the
+leader's plan gate: features.enabled and data-design / data-review usable). Its values are the table's
+switched.additive-schema row (_risk_kinds_human)."""
+
+
 TEST_FILES_NOT_IRREVERSIBLE = "test-files-not-irreversible"
 """1.3.0 C2 (jli #278): the switch (features.KNOWN) — the name a caller puts in `switches` when it is in effect. Its
 values are the table's switched.test-files-not-irreversible row."""
@@ -213,12 +237,51 @@ def kind_level(kind, stage):
     return table()["irreversible"]["grades"][table()["irreversible"]["categories"][row["category"]]]
 
 
-def _risk_kinds_human(kinds):
+def _risk_kinds_human(kinds, facts=None, stage=None):
+    """True when one of `kinds` is a human's (its level 3). 1.5.7 D2 P1b: with additive-schema in effect (facts
+    switches, _switched) its row's `kinds` give their own level — additive-schema 2, the leader's."""
+    sw = _switched(facts or {}, stage or 0, ADDITIVE_SCHEMA) if facts is not None and stage is not None else None
+    lowered = (sw or {}).get("kinds") or {}
     for k in kinds:
         row = table()["kinds"].get(k)
-        if row is not None and row["family"] == RISK and row["level"] >= _level(HUMAN):
+        if row is None or row["family"] != RISK:
+            continue
+        if lowered.get(k, row["level"]) >= _level(HUMAN):
             return True
     return False
+
+
+def additive_schema_breach_row():
+    """1.5.7 D2 P1b: the table's switched.additive-schema.breach row — category, code and the three pattern lists."""
+    return table()["switched"][ADDITIVE_SCHEMA]["breach"]
+
+
+def additive_schema_breaches(lines, migrations, is_test):
+    """1.5.7 D2 P1b: what in a branch's diff says an additive-schema change alters what exists — [(path, kind, text)]
+    in diff order, kind "destructive" / "rewrite" / "removed" (the breach row's lists). `lines` is
+    gitops.diff_lines (path, "+"/"-", text); `migrations` the paths the analysis's `## Schema change` names (posix,
+    from the repository root); `is_test(path)` the repository's test-file reading. destructive reads the added lines of
+    the named migrations and of every file the row's `scan` globs match that is not a test (a test may write DROP
+    TABLE to set up its world; a build script of a bundled database is no migration); rewrite the added and removed
+    the removed lines of the named migrations; a document (`skip`) is never read. Pure — the caller reads git."""
+    row = additive_schema_breach_row()
+    pats = {k: [re.compile(p, re.IGNORECASE) for p in row[k]] for k in ("destructive", "rewrite", "removed")}
+    named = {str(m).strip().lstrip("./") for m in migrations or () if str(m).strip()}
+    out = []
+    for path, sign, text in lines:
+        mig = path in named
+        if not mig and globs.match_any(row["skip"], path) is not None:
+            continue
+        if sign == "+":
+            scanned = mig or (globs.match_any(row["scan"], path) is not None and not is_test(path))
+            kinds = (["destructive"] if scanned else []) + (["rewrite"] if mig else [])
+        else:
+            kinds = ["removed"] if mig else []
+        for kind in kinds:
+            if any(p.search(text) for p in pats[kind]):
+                out.append((path, kind, text.strip()))
+                break
+    return out
 
 
 def _after_merge_only(analysis, facts):
@@ -245,7 +308,7 @@ def _risk_level(analysis, facts, stage):
         kinds = analysis.get("risk_kinds")
         if not isinstance(kinds, list) or not kinds:
             return r["no_kinds_level"]
-        return _level(HUMAN) if _risk_kinds_human(kinds) else _level(LEADER)
+        return _level(HUMAN) if _risk_kinds_human(kinds, facts, stage) else _level(LEADER)
     return _level(HUMAN)
 
 
@@ -327,19 +390,96 @@ def _leader(situation, facts):
                 _CONDS[row["cond"]](facts, stage):
             applies.add(reason)
     leader_row = _leader_static(situation, stage)
+    reuse = _reuse_removes(facts, stage)
     out, drop = [], set()
     for reason, row in rules.items():
         if reason not in applies:
             continue
         if situation not in row["situations"]:
             raise ValueError(f"narrowing {reason!r} does not apply to {situation!r}")
-        gone = [a for a in leader_row if a in row["removes"]]
+        gone = [a for a in leader_row if a in reuse.get(reason, row["removes"])]
         if gone or "field" in row:
             out.append((reason, tuple(gone)))
             drop.update(gone)
     answers = [a for a in leader_row if a not in drop]
     out = [(r, g) for r, g in out if rules[r].get("field_needs") in (None, *answers)]
     return answers, out
+
+
+def _reuse_removes(facts, stage):
+    """1.5.7 A P1: {rule: the answers it removes instead of its own} — the table's switched.plan-decision-reuse
+    `removes` when the switch is in effect and facts["human_plan"] is SAME / NARROWED, else {} (every rule as before)."""
+    sw = _switched(facts, stage, PLAN_DECISION_REUSE)
+    if sw is None or facts.get("human_plan") not in (SAME, NARROWED):
+        return {}
+    return sw["removes"]
+
+
+def _ac_hash(text):
+    """sha256 of an acceptance criterion's text, NFC-normalised and with its runs of white space made one space (the
+    line breaks of a long criterion, trailing spaces) — every other character counts, the priority tag too."""
+    norm = " ".join(unicodedata.normalize("NFC", text).split())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+def plan_basis(analysis):
+    """1.5.7 A P1: what a person's plan-gate `plan` decided on — {"format", "type", "risk", "risk_kinds" (sorted, [] when
+    none), "acs" (the sorted unique _ac_hash of every criterion)} of an acparse.parse_analysis result (stage 3).
+    ValueError when it is not one."""
+    if not isinstance(analysis, dict) or not isinstance(analysis.get("ac_text"), dict) or not analysis.get("acs"):
+        raise ValueError("plan_basis needs a parsed analysis (acparse.parse_analysis)")
+    texts = [analysis["ac_text"].get(n) for n in analysis["acs"]]
+    if not all(isinstance(t, str) and t.strip() for t in texts):
+        raise ValueError("plan_basis: an acceptance criterion without text")
+    return {"format": BASIS_FORMAT, "type": analysis.get("type"), "risk": analysis.get("risk"),
+            "risk_kinds": sorted(set(analysis.get("risk_kinds") or ())), "acs": sorted({_ac_hash(t) for t in texts})}
+
+
+def ac_hashes(analysis, ids):
+    """1.5.7 A P2 (plan-notes-to-done-gate): {str(AC id): _ac_hash of its text} for every id of `ids` the parsed analysis
+    has with a text — the criteria a person's plan note named, as the person read them (an id the analysis lacks is
+    left out). ValueError when `analysis` is no parsed analysis."""
+    if not isinstance(analysis, dict) or not isinstance(analysis.get("ac_text"), dict):
+        raise ValueError("ac_hashes needs a parsed analysis (acparse.parse_analysis)")
+    out = {}
+    for n in ids:
+        t = analysis["ac_text"].get(n)
+        if isinstance(n, int) and not isinstance(n, bool) and isinstance(t, str) and t.strip():
+            out[str(n)] = _ac_hash(t)
+    return out
+
+
+_HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
+
+
+def _basis_ok(basis):
+    return (isinstance(basis, dict) and basis.get("format") == BASIS_FORMAT and isinstance(basis.get("type"), str)
+            and isinstance(basis.get("risk_kinds"), list) and all(isinstance(k, str) for k in basis["risk_kinds"])
+            and isinstance(basis.get("acs"), list) and bool(basis["acs"])
+            and all(isinstance(h, str) and _HEX64.match(h) for h in basis["acs"]))
+
+
+def plan_reuse(basis, analysis):
+    """1.5.7 A P1: may the plan-gate of `analysis` (acparse.parse_analysis, stage 3) take the decision a person made on
+    `basis` (plan_basis of the analysis they answered `plan` to)? SAME — the same type, risk kinds and criteria; NARROWED
+    — the same type, and the risk kinds and the criteria are each a part of the basis' (fewer, none new); None
+    otherwise. Fail-closed, None too: the analysis is not `risk: high` (nothing to reuse — no risk stop) or names no
+    risk kinds (an analysis that does not say why it is high), the basis is not a well-formed plan_basis (an older line,
+    a hand-edited one), a criterion has no text. A criterion whose text changed in any character but white space is a new
+    criterion."""
+    if not _basis_ok(basis) or not isinstance(analysis, dict) or analysis.get("risk") != codes.Risk.HIGH.value:
+        return None
+    kinds = analysis.get("risk_kinds")
+    if not isinstance(kinds, list) or not kinds or analysis.get("type") != basis["type"]:
+        return None
+    try:
+        now = plan_basis(analysis)
+    except ValueError:
+        return None
+    if not set(now["risk_kinds"]) <= set(basis["risk_kinds"]) or not set(now["acs"]) <= set(basis["acs"]):
+        return None
+    return SAME if (now["risk_kinds"], now["acs"]) == (sorted(set(basis["risk_kinds"])), sorted(set(basis["acs"]))) \
+        else NARROWED
 
 
 def _human(situation, facts):

@@ -288,10 +288,12 @@ class Switch(unittest.TestCase):
         spec = features.KNOWN["delete-orphan-goldens"]
         self.assertEqual((spec["default"], spec["built"], spec["requires"]),
                          (False, True, ("disclosure", "allow-test-change")))
-        self.assertEqual(list(features.KNOWN)[-4:], ["maintenance", "retro-tune", "delete-orphan-goldens",
-                                                     "flow-aftercare"])      # 1.5.6 G7 after it
-        self.assertTrue(features.describe(features.state({})).endswith(
-            "retro-tune off (default), delete-orphan-goldens off (default), flow-aftercare off (default)"))
+        names = list(features.KNOWN)                       # 1.5.7 D2: later switches follow, the order of these stays
+        at = names.index("maintenance")
+        self.assertEqual(names[at:at + 6], ["maintenance", "retro-tune", "delete-orphan-goldens",
+                                            "flow-aftercare", "board-cards", "triage-auto"])   # 1.5.6 G7, 1.5.7 B, M
+        self.assertIn("retro-tune off (default), delete-orphan-goldens off (default), flow-aftercare off (default), "
+                      "board-cards on (default), triage-auto off (default)", features.describe(features.state({})))
         self.assertFalse(features.enabled({"features": {"delete-orphan-goldens": True, "allow-test-change": False}},
                                           "delete-orphan-goldens"))
         self.assertTrue(features.enabled({"features": {"delete-orphan-goldens": True}}, "delete-orphan-goldens"))

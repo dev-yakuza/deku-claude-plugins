@@ -29,7 +29,7 @@
     "repo": "acme/app",
     "issue": 6,
     "archived": "20261201T000000Z",
-    "title": null,
+    "title": "An undone attempt",
     "column": "rolled-back",
     "running": false,
     "step": "test",
@@ -62,7 +62,7 @@
     "repo": "acme/app",
     "issue": 5,
     "archived": null,
-    "title": null,
+    "title": "Duplicate of #4",
     "column": "closed",
     "running": false,
     "step": null,
@@ -139,7 +139,8 @@
      "status": "needs_leader",
      "reason": "on-fail-exceeded",
      "step": "review-design",
-     "detail": null
+     "detail": null,
+     "prerequisites": null
     },
     "question": {
      "allowed_answers": [
@@ -185,7 +186,8 @@
      "status": "needs_human",
      "reason": "blocked",
      "step": "implement",
-     "detail": null
+     "detail": null,
+     "prerequisites": null
     },
     "question": {
      "allowed_answers": [
@@ -237,7 +239,7 @@
      "warnings": 0,
      "partial": true
     },
-    "attempts": 3,
+    "attempts": 4,
     "mode": "unattended",
     "sprint": null,
     "epic": null,

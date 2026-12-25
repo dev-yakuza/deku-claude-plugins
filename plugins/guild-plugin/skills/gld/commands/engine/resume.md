@@ -30,6 +30,9 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
    - `engine running` → an engine is already on it; follow `commands/engine/dev.md` section 2. Stop.
    - `the engine died while … was running` → resume WITHOUT an answer (step 3 without
      `--answer`/`--note-file`).
+   - `waiting for #… to be merged` (1.5.7 P5, reason `prerequisite-wait`) → resume WITHOUT an answer (step 3 without
+     `--answer`/`--note-file`): the engine reads the prerequisites again (`commands/engine/dev.md` section 3) — ask
+     nothing unless the human said themselves that they want to decide the plan gate now.
    - `stopped: needs_human …` with `answers: …` → ask the human exactly as
      `commands/engine/dev.md` section 3 describes (reason, step, the leader recommendation when
      shown, allowed answers, optional note).

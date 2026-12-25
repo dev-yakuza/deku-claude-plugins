@@ -230,6 +230,14 @@ ASSUMPTIONS_HEADING = re.compile(r"^(?:\d+[.)][ \t]*)?(?:assumptions?|가정)(?:
 METHODS_HEADING = re.compile(r"^(?:\d+[.)][ \t]*)?(?:methods?|방법론?)(?:[ \t]*[(（][^)）]*[)）])?[ \t]*:?$", re.I)
 """1.2.0 R8b: the `## Methods` section an analysis has when the caller reads it with `methods` (features.methods)."""
 _METHOD_ITEM_RE = re.compile(r"^[`*_]*([a-z][a-z0-9]*(?:-[a-z0-9]+)*)[`*_]*[ \t]*(?:[:：—–]|--?)[ \t]*(.*)$")
+SCHEMA_HEADING = re.compile(
+    r"^(?:\d+[.)][ \t]*)?(?:schema[ \t]+changes?|스키마[ \t]*변경)(?:[ \t]*[(（][^)）]*[)）])?[ \t]*:?$", re.I)
+"""1.5.7 D2 P1b: the `## Schema change` section an analysis with `risk_kinds: additive-schema` has (parse_schema_change)."""
+SCHEMA_LABELS = ("migration", "adds", "test", "unchanged")
+"""1.5.7 D2 P1b: the item labels of `## Schema change` — `migration:` a migration file the change adds or edits (a
+repository path), `adds:` one new table or column, `test:` the migration test (a repository path), `unchanged:` what
+stays as it is (optional). Any other label (drops, renames, changes …) is an error: such a change is data-migration."""
+_SCHEMA_ITEM_RE = re.compile(r"^[`*_]*([A-Za-z]+)[`*_]*[ \t]*[:：][ \t]*(.*)$")
 
 
 # Stage 3 (E30): the section of the deferred requirement rows and its tag, `(deferred R3)`.
@@ -358,6 +366,21 @@ def _tokens(s, line):
                 continue
             raise
     return out
+
+
+def named_acs(text):
+    """1.5.7 A P2: every AC id an AC token of free text names (`AC #19, #20, #22`, `AC #3-#5`, prose included — unlike
+    the reference parser, which counts tags only), sorted. A line with an unparseable token names nothing (fail-closed:
+    fewer ids, never a guessed one). For a person's note, never for a document the engine checks."""
+    out = set()
+    for no, line in enumerate((text or "").split("\n"), 1):
+        try:
+            toks = _tokens(line, no)
+        except AcError:
+            continue
+        for _a, _b, ids in toks:
+            out.update(ids)
+    return sorted(out)
 
 
 # A case tag candidate: one bracket pair on one line. Parentheses are the written form;
@@ -563,6 +586,38 @@ def machine_field(text, name, stage_select=False):
             except AcError:
                 continue
     return None
+
+
+_PREREQ_REF = re.compile(r"(?<![A-Za-z0-9_/.&-])#([1-9][0-9]{0,9})(?![0-9])")
+
+
+def prerequisite_numbers(text, own=None):
+    """1.5.7 P5: the `#N` written after `open` on the first `prerequisite:` line of an analysis.md text — the open
+    prerequisites the analysis names (`prerequisite: open — #2008, #2007`), in order, once each, `own` dropped; [] when
+    the line says no number, the value is not `open`, or there is no such line before the first `##` heading.
+    `owner/repo#N` (another repository) is not read. Never raises (the reader of every recorded analysis)."""
+    if not isinstance(text, str):
+        return []
+    for no, line in enumerate(text.split("\n"), 1):
+        m = HEADING_RE.match(line)
+        if m and len(m.group(1)) >= 2:
+            return []
+        fm = _FIELD_RE.match(line)
+        if not fm or fm.group(1).lower() != "prerequisite":
+            continue
+        try:
+            value = _field_value("prerequisite", fm.group(2), no)
+        except AcError:
+            return []
+        if value != "open":
+            return []
+        out = []
+        for r in _PREREQ_REF.finditer(_strip_markup(fm.group(2))):
+            n = int(r.group(1))
+            if n != own and n not in out:
+                out.append(n)
+        return out
+    return []
 
 
 def _parse_fields(lines, stage, stage_select=False):
@@ -771,6 +826,58 @@ def _parse_methods(sections, methods):
     return out
 
 
+def _schema_path(value, no, line):
+    """A `migration:` / `test:` value: one repository path, code ticks allowed; never absolute or with `..`."""
+    words = value.strip().split()
+    path = re.sub(r"^[`*]+|[`*,;]+$", "", words[0]) if words else ""      # not _strip_markup: `_` is a path's
+    if not path or path.startswith("/") or ".." in path.split("/") or "\\" in path:
+        raise AcError("`## Schema change`: `migration:` and `test:` name one repository path each", no, line)
+    return path[2:] if path.startswith("./") else path
+
+
+def _parse_schema_change(sections):
+    """1.5.7 D2 P1b: {"migrations": [path], "adds": [text], "tests": [path], "unchanged": [text]} of the
+    `## Schema change` section (one top-level item per line, `- <label>: <value>`, SCHEMA_LABELS) — at least one
+    migration, one adds and one test. None without the section. Read only for an analysis whose risk_kinds names
+    additive-schema (parse_analysis): what the leader plans from and what the engine compares the change with
+    (driver._additive_schema_breaches). Anything else in it is an error (fail-closed)."""
+    found = [s for s in sections if s[1] == 2 and SCHEMA_HEADING.match(_strip_markup(s[2]))]
+    if not found:
+        return None
+    if len(found) > 1:
+        raise AcError("`## Schema change` is given twice", found[1][0])
+    out = {"migrations": [], "adds": [], "tests": [], "unchanged": []}
+    key = {"migration": "migrations", "adds": "adds", "test": "tests", "unchanged": "unchanged"}
+    last = None
+    for no, line in found[0][3]:
+        if not line.strip():
+            continue
+        if not LIST_ITEM_RE.match(line):
+            if last is not None and last[0] in ("adds", "unchanged") and line.startswith((" ", "\t")):
+                out[last[0]][-1] = (out[last[0]][-1] + " " + line.strip()).strip()
+                continue
+            raise AcError("`## Schema change` holds list items `- <migration|adds|test|unchanged>: <value>` only",
+                          no, line)
+        m = _SCHEMA_ITEM_RE.match(LIST_ITEM_RE.sub("", line, 1).strip())
+        label = m.group(1).lower() if m else None
+        if label not in SCHEMA_LABELS:
+            raise AcError("`## Schema change`: an item is `- migration: <path>`, `- adds: <new table or column>`, "
+                          "`- test: <path>` or `- unchanged: <what stays>` — a change that drops, renames or alters "
+                          "what exists is data-migration, not additive-schema", no, line)
+        value = m.group(2).strip()
+        if not _strip_markup(value):
+            raise AcError(f"`## Schema change`: `{label}:` has no value", no, line)
+        if label in ("migration", "test"):
+            value = _schema_path(value, no, line)
+        out[key[label]].append(value)
+        last = (key[label], no)
+    missing = [lab for lab, k in (("migration", "migrations"), ("adds", "adds"), ("test", "tests")) if not out[k]]
+    if missing:
+        raise AcError("`## Schema change` needs at least one " + ", ".join(f"`{m}:`" for m in missing) + " item",
+                      found[0][0])
+    return out
+
+
 def parse_analysis(text, stage=2, stage_select=False, methods=None):
     """{"acs": [ids], "ac_text": {id: text}, "type": AnalysisType, "size": Size, "risk": Risk,
     "split": bool, "prerequisite_open": bool, "requirement_map": [(requirement, [ac ids])],
@@ -817,6 +924,8 @@ def parse_analysis(text, stage=2, stage_select=False, methods=None):
     }
     if methods is not None:
         out["methods"] = _parse_methods(sections, methods)            # 1.2.0 R8b
+    if codes.RiskKind.ADDITIVE_SCHEMA.value in (out["risk_kinds"] or ()):
+        out["schema_change"] = _parse_schema_change(sections)          # 1.5.7 D2 P1b
     return out
 
 
@@ -831,6 +940,34 @@ def _deferred_problems(analysis, deferred):
             out.append(f"the requirement map tags {d['row']} as deferred, which the `## 미룬 요구` section does not list")
         if d["acs"]:
             out.append(f"the deferred row {d['row']} still names an AC in the requirement map: {d['text']!r}")
+    return out
+
+
+def schema_change_of(text):
+    """1.5.7 D2 P1b: the `## Schema change` section of an analysis.md text (_parse_schema_change), or None — no
+    section, or one that does not parse (the ac-format step refused it already; a reader of a committed text only)."""
+    try:
+        return _parse_schema_change(_sections(_clean_lines(text or "")))
+    except AcError:
+        return None
+
+
+def _additive_schema_problems(analysis):
+    """1.5.7 D2 P1b: `risk_kinds: additive-schema` comes with its evidence — the `## Schema change` section (the
+    migration files, the new tables / columns, the migration test) — and never with data-migration (a change that
+    also alters what exists is data-migration alone)."""
+    kinds = analysis.get("risk_kinds") or ()
+    if codes.RiskKind.ADDITIVE_SCHEMA.value not in kinds:
+        return []
+    out = []
+    if analysis.get("schema_change") is None:
+        out.append("risk_kinds: additive-schema needs a `## Schema change` section — `- migration: <path>` (each "
+                   "migration file the change adds or edits), `- adds: <new table or column>` (each), `- test: <path>` "
+                   "(the migration test) and optionally `- unchanged: <what stays as it is>`")
+    if codes.RiskKind.DATA_MIGRATION.value in kinds:
+        out.append("risk_kinds names both additive-schema and data-migration — additive-schema only when nothing that "
+                   "exists changes (no column or table altered, dropped or renamed, no existing row rewritten); "
+                   "otherwise data-migration alone")
     return out
 
 
@@ -861,6 +998,7 @@ def check_analysis(analysis, stage=2, deferred=(), need_template=True):
         problems += _deferred_problems(analysis, deferred)
     if stage >= 3 and analysis.get("risk_kinds") and analysis["risk"] != codes.Risk.HIGH.value:
         problems.append("risk_kinds says why the risk is high — it goes only with risk: high (leave it out for low)")
+    problems += _additive_schema_problems(analysis) if stage >= 3 else []
     if stage >= 3 and analysis["safety_net"] != codes.SafetyNet.NONE.value \
             and analysis["type"] != codes.AnalysisType.REFACTOR.value:
         problems.append(f"safety_net: {analysis['safety_net']} needs type: refactor (type is {analysis['type']})")

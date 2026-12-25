@@ -443,10 +443,13 @@ class Desktop(unittest.TestCase):
 
 class Switch(unittest.TestCase):
     def test_the_switch(self):
-        """§9: off by default, built, needs flow — the last of KNOWN."""
+        """§9: off by default, built, needs flow — after delete-orphan-goldens in KNOWN (1.5.7 B's board-cards and M's
+        triage-auto after it; later switches after those)."""
         spec = features.KNOWN["flow-aftercare"]
         self.assertEqual((spec["default"], spec["built"], spec["requires"]), (False, True, ("flow",)))
-        self.assertEqual(list(features.KNOWN)[-1], "flow-aftercare")
+        names = list(features.KNOWN)                       # 1.5.7 D2: later switches follow, the order of these stays
+        at = names.index("flow-aftercare")
+        self.assertEqual(names[at:at + 3], ["flow-aftercare", "board-cards", "triage-auto"])
         self.assertFalse(features.enabled({"features": {"flow-aftercare": True}}, "flow-aftercare"))
         self.assertTrue(features.enabled({"features": {"flow-aftercare": True, "flow": True}}, "flow-aftercare"))
         self.assertEqual(aftercare.SWITCH, "flow-aftercare")

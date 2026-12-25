@@ -29,7 +29,7 @@
           "required": ["status", "reason", "detail", "note", "at", "escalated", "recommendation"],
           "properties": {
             "status": {"const": "needs_human"},
-            "reason": {"enum": ["epic-waiting", "epic-no-children", "epic-unreadable", "integration-gap", "engine-error"]},
+            "reason": {"enum": ["epic-waiting", "epic-no-children", "epic-unreadable", "integration-gap", "engine-error", "infra-stop"], "description": "1.5.7 E P8: infra-stop = an outside transient failure (GitHub after its retries, srt not started, the git remote) the run did not catch — features.transient-infra-stop; answers rerun / escalate (codes.EPIC_ALLOWED_ANSWERS)"},
             "detail": {"type": "array", "uniqueItems": true, "items": {"enum": ["merge", "answer", "outside", "quota", "window", "halt"]}},
             "note": {"type": "string", "maxLength": 1000},
             "at": {"$ref": "#/$defs/ts"},

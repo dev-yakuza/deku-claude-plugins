@@ -151,7 +151,8 @@ class Base(unittest.TestCase):
         self.ghlog = os.path.join(self.tmp, "ghlog")
         self.environ = fakes.fake_env(dict(self.repo.env, HOME=self.home, GIT_CONFIG_GLOBAL=cfg,
                                            GLD_ENGINE_HOME=os.path.join(self.tmp, "gld")),
-                                      gh_fixtures=labels_fixture(self.tmp, [P + n for n in initharness.LABELS if n != "harness"]),
+                                      gh_fixtures=labels_fixture(self.tmp, [P + n for n in initharness.LABELS if n != "harness"]
+                                                                + [P + "execute", P + "test"]),  # 0.98.7 kept them
                                       gh_log=self.ghlog)
         self.engine_home = pathsmod.engine_home(self.environ)
         install_0987(self.repo, gates_on=self.gates_on)
@@ -204,7 +205,7 @@ class DryRun(Base):
         self.assertEqual(kept["docs/standards/"], "5 file(s)")
         self.assertEqual(kept[defaults.KNOWLEDGE_DIR + "/"], "index.md + 2 fact file(s)")
         self.assertEqual(rep["labels"]["missing"], [P + "harness"])
-        self.assertEqual(len(rep["labels"]["exist"]), 10)
+        self.assertEqual(len(rep["labels"]["exist"]), 11)   # the 0.98.7 execute / test too (kept, never missing)
 
     def test_the_text_a_human_reads(self):
         rc, text = self.cli("init", "migrate", "--repo", REPO, "--checkout", self.top)
@@ -215,11 +216,11 @@ class DryRun(Base):
                      "bumps it), language ko, 16 role(s), commands test · lint · build · e2e, "
                      "sprint capacity 14, history 10 entries copied as they are (the newest #1889)",
                      f"  change  {defaults.ENGINE_SETTINGS} — `gates` taken out (gates.enabled was false: the commit gate "
-                     "was OFF and is ON from now — it has no off-switch any more)",
+                     "was OFF and is ON from now — turning it off again is a person's emergency switch, not a setting)",
                      f"  update  {initharness.GATE_REL} — this plugin's commit gate (the old copy is backed up)",
                      f"  add     {initharness.GITIGNORE_REL} — .gld-sprint-*.window, .gld-sprint-*.board",
                      f"  keep    .claude/agents/ — 16 role file(s) — never written over",
-                     f"  labels  10 {P} label(s) exist — kept; init step 7 creates {P}harness and refreshes their color "
+                     f"  labels  11 {P} label(s) exist — kept; init step 7 creates {P}harness and refreshes their color "
                      "and description (--force)",
                      "nothing was changed (dry run) — `init migrate --apply` makes the migration"):
             self.assertIn(line + "\n", text)
@@ -419,6 +420,44 @@ class Inherit(Base):
         self.assertEqual(snapshot(self.top, self.hook), before)
 
 
+class LabelSet(unittest.TestCase):
+    """1.5.7 D: the migration reports init §7's labels as missing — the same set as init.md's `gh label create` block
+    (1.5.6 G5 added guild:ready there and not here; 1.5.7 D took the 0.98.7 guild:execute / guild:test out of both)."""
+
+    def test_labels_are_the_init_block(self):
+        with open(os.path.join(PLUGIN_ROOT, "skills", "gld", "commands", "init.md"), encoding="utf-8") as f:
+            made = re.findall(r'^gh label create "([^"]+)"', f.read(), re.M)
+        self.assertEqual(sorted(made), sorted(P + n for n in initharness.LABELS))
+
+    def test_no_0987_execute_or_test_label(self):
+        self.assertFalse({"execute", "test"} & set(initharness.LABELS))
+
+
+class EmergencySwitch(unittest.TestCase):
+    """1.5.7 D (H3, decided 12-23): `gates.enabled: false` stays a person's emergency switch — the gate reads it
+    (tests/gate_test.sh E) while the engine settings have no `gates` key, so the engine refuses to run beside it."""
+
+    def test_the_engine_settings_refuse_a_gates_key(self):
+        from gxengine import repoconfig
+        cfg = {"format": 1, "commands": {"test": {"cmd": "node --test"}}}
+        repoconfig.RepoConfig(dict(cfg))
+        with self.assertRaises(repoconfig.ConfigError):
+            repoconfig.RepoConfig(dict(cfg, gates={"enabled": False}))
+
+    def test_the_gate_still_reads_it(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gate_h3", os.path.join(PLUGIN_ROOT, "skills", "gld", "gates",
+                                                                              "gate_precommit.py"))
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        with tempfile.TemporaryDirectory() as top:
+            self.assertTrue(gate.gates_enabled(top))
+            os.makedirs(os.path.join(top, ".claude", "guild"))
+            with open(os.path.join(top, ".claude", "guild", "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"gates": {"enabled": False}}, f)
+            self.assertFalse(gate.gates_enabled(top))
+
+
 class DropTopKey(unittest.TestCase):
     def test_the_last_member(self):
         t = '{\n  "a": 0.10,\n  "b": {"x": 1},\n  "followups_dry_run": true\n}\n'
@@ -444,7 +483,7 @@ class GatesOn(Base):
     def test_an_on_gate_key_is_taken_out_too(self):
         rep = self.migrate()
         line = next(c["line"] for c in rep["changes"] if c["path"] == defaults.ENGINE_SETTINGS)
-        self.assertIn("`gates` taken out (removed on purpose — the commit gate has no off-switch any more", line)
+        self.assertIn("`gates` taken out (removed on purpose — the engine settings have no `gates` key", line)
 
 
 class Apply(Base):
@@ -662,7 +701,8 @@ class NumberTexts(unittest.TestCase):
 class History(unittest.TestCase):
     """H1 against R4-11: a 0.98.7 tracker such as app_a #1923 (14 members, the plan hash the 0.98.7 `sprint_dag.py
     --mode hash` stored) is read by the engine's sprintdag as it is; the history the migration carries lives in
-    harness.json, which the engine never reads (H13) — so the migration cannot change what `sprint run` reads."""
+    harness.json, which the engine never reads (H13; 1.5.7 B boardcards reads `sprint.board` alone, never the history) —
+    so the migration cannot change what `sprint run` reads."""
 
     MEMBERS = (1056, 1823, 1874, 1875, 1878, 1898, 1903, 1908, 1915, 1916, 1918, 1919, 999, 1912)
 
@@ -688,12 +728,18 @@ class History(unittest.TestCase):
 
     def test_the_engine_never_reads_the_harness(self):
         """H13: no engine module but init's own names harness.json — the carried history cannot change a sprint run.
-        (1.4.2 harnesswrite is init / update's writer — `harness install|put|version` — and no run reads it.)"""
+        (1.4.2 harnesswrite is init / update's writer — `harness install|put|version` — and no run reads it.)
+        1.5.7 B: boardcards reads `sprint.board` alone — where to move cards, never the carried history."""
         pkg = os.path.join(ENGINE, "gxengine")
         for f in sorted(os.listdir(pkg)):
-            if f.endswith(".py") and f not in ("initharness.py", "channel.py", "defaults.py", "harnesswrite.py"):
+            if f.endswith(".py") and f not in ("initharness.py", "channel.py", "defaults.py", "harnesswrite.py",
+                                               "boardcards.py"):
                 with open(os.path.join(pkg, f), encoding="utf-8") as fh:
                     self.assertNotIn("HARNESS_SETTINGS", fh.read(), f)
+        with open(os.path.join(pkg, "boardcards.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("history", text)
+        self.assertEqual(sorted(set(re.findall(r'sprint\.get\("(\w+)"\)', text))), ["board"])
 
 
 class SettingsAfterMigration(World):

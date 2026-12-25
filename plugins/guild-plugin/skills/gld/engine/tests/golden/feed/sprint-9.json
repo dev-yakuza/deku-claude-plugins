@@ -87,7 +87,8 @@
       "status": "needs_human",
       "reason": "blocked",
       "step": "implement",
-      "detail": null
+      "detail": null,
+      "prerequisites": null
      },
      "cost_split": {
       "role": 1.0,
@@ -118,7 +119,8 @@
       "status": "needs_leader",
       "reason": "on-fail-exceeded",
       "step": "review-design",
-      "detail": null
+      "detail": null,
+      "prerequisites": null
      },
      "cost_split": {
       "role": 2.0,

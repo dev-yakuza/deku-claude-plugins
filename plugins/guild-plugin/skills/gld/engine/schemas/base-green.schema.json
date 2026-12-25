@@ -120,9 +120,10 @@
         "config",
         "srt-canary",
         "engine-error",
+        "srt-not-started",
         null
       ],
-      "description": "A fact that could not be collected — refused exactly like red."
+      "description": "A fact that could not be collected — refused exactly like red. 1.5.7 E P8: srt-not-started = srt did not start a command SRT_START_TRIES times (a loaded machine — runner.SrtNotStarted); the sprint and flow supervisors halt infra-stop on it (features.transient-infra-stop)."
     },
     "prepare_missing": {
       "type": "array",

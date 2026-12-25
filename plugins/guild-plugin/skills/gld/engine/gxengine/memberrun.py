@@ -22,6 +22,15 @@ output line, the heartbeat of its tracker marker, the signals, the base check, t
 uncaught exception — moved out of sprint._Run unchanged (the sprint's output byte for byte). A supervisor names its
 codes (ST: its state enum, HALT: its halt enum — the values the pieces use are the same words in both), and gives
 log / save / write_marker(); `self.sp` is its paths (SprintPaths or FlowPaths). Halt is the exception that ends it.
+
+1.5.7 B (features.board-cards): the sprint board's cards — MemberRunner calls card(row, column) at a member's start
+and its end and card_tick() before it (no-ops: the epic's children have no card, 03-sprint-board.md D8); Supervisor
+gives them boardcards.Cards, opened once after the base's settings were read. They never raise.
+
+1.5.7 E (features.triage-auto): the automatic triage meeting's count and call, moved out of sprint._Run (1.5.7 M) so
+the flow holds the same one after its items — member_counted (a member and the follow-up Issues it made) and
+hold_triage(trigger, sprint) through the optional unit `meetings` (the triage module the caller passes; neither
+supervisor imports it). It never raises.
 """
 
 import hashlib
@@ -32,7 +41,7 @@ import subprocess
 import threading
 import time
 
-from . import (basecheck, codes, defaults, fsafe, gitops, github, incidents, instructions, lifecycle, outbound,
+from . import (basecheck, boardcards, codes, defaults, fsafe, gitops, github, incidents, instructions, lifecycle, outbound,
                paths as pathsmod, repoconfig, sprintdag, sprinttracker, store)
 
 MEMBER_OK, MEMBER_LOCKED, MEMBER_REFUSED, MEMBER_STOPPED = 0, 3, 4, (10, 11)      # driver.EXIT_* of a member engine
@@ -208,6 +217,7 @@ class MemberRunner:
     def member(self, issue):
         """Look at one member once (§2.2). Waits (H5) start over from fresh facts."""
         row, deadline, quick = self.rows[issue], None, False
+        self.card_tick()                                    # 1.5.7 B: the cards' writes that failed, the merged sweep
         while True:
             try:
                 got = self.attempt(row)
@@ -229,6 +239,7 @@ class MemberRunner:
             if got is not None or quick:
                 self.sleep()
             quick = got is None
+        self.card(row)                                      # 1.5.7 B: what its outcome comes to (boardcards.column_of)
         self.record(row)
 
     def stopped_without_change(self, issue, dep):
@@ -309,6 +320,10 @@ class MemberRunner:
                 self.blocked(row, B.QUOTA)
                 row.update(stop_reason=stop["reason"], stop_detail=stop["detail"])
                 return None
+        if stop and stop.get("reason") in codes.WAITING_STOPS:
+            # 1.5.7 P5: no answer — the engine looks at the prerequisites itself (analyze again, a person's plan gate,
+            # or the same wait: the member is stopped again, at no LLM cost). No seat flag: --sprint / --epic answer
+            return ["resume", "--repo", self.o.repo, "--issue", str(issue), "--foreground"]
         if stop and stop["status"] == codes.StepStatus.NEEDS_HUMAN.value:
             if lifecycle.sprint_rerun_problem(state, codes.LeaderAnswer.RERUN.value, self.u.now()) is None:
                 return ["resume", "--repo", self.o.repo, "--issue", str(issue), "--foreground",
@@ -362,6 +377,7 @@ class MemberRunner:
             {"base": None if base is None else dict(base), "draft": row["draft"]}, **extra))
         self.say(f"#{issue}: {argv[0]}" + (f" on {base['branch']}@{base['sha'][:12]}" if base else ""))
         self.beat(force=first)
+        self.card(row, boardcards.IN_PROGRESS)              # 1.5.7 B (P1)
         fsafe.make_dirs(paths.issue_dir, root=store._root(paths))
         seen = sum(1 for _ in store.read_log(paths))
         before = _total_cost(self.state(issue)) or 0.0
@@ -393,6 +409,13 @@ class MemberRunner:
         """(MemberOutcome value, MemberBlock value or None) of a member that ran — judge() unless the supervisor
         judges some members its own way (the sprint's epic members, E6)."""
         return judge(rc, state)
+
+    # -- 1.5.7 B: the sprint board's cards (Supervisor's; none for an epic's children) --
+    def card(self, row, column=None):
+        pass
+
+    def card_tick(self, force=False):
+        pass
 
     def tick(self, paths):
         """While a member runs: the heartbeat; `waiting-for-quota` is shown while its last log line is a wait."""
@@ -559,7 +582,105 @@ class Supervisor(MemberRunner):
         self.marker_fails, self.marker_max = 0, defaults.SPRINT_MARKER_FAILS_MAX
         self.set_state(self.ST.RUNNING)
 
+    # -- 1.5.7 B: the sprint board's cards (boardcards; features.board-cards) --
+    _cards = False                        # not opened yet; None = no card in this run
+
+    def cards(self):
+        """The run's boardcards.Cards — opened once, after the base's settings were read (s.base_check), with their
+        switches (feature_config) — or None."""
+        if self._cards is False:
+            if self.s is None or self.s.get("base_check") is None:
+                return None
+            self._cards = boardcards.open_cards(self.gh, self.sp, self.o.checkout, getattr(self, "feature_config", None),
+                                                now=self.u.now, say=self.say)
+        return self._cards
+
+    def card(self, row, column=None):
+        """Move the card of `row`: to `column`, or to what its outcome comes to (boardcards.column_of; None = no
+        write). Never raises — the board is a view (an unexpected error turns the cards off for the run)."""
+        try:
+            c = self.cards()
+            got = (column, None) if column is not None else boardcards.column_of(row)
+            if c is not None and got is not None:
+                c.want(row["issue"], got[0], got[1], pr=row.get("pr"))
+        except Exception as e:  # noqa: BLE001
+            self.card_failed(e)
+
+    def card_tick(self, force=False):
+        """The writes that failed before, and the merged sweep (In review → Done; every BOARD_SWEEP_S unless
+        `force` — the run's end). Never raises."""
+        try:
+            c = self.cards()
+            if c is not None:
+                c.sweep(force)
+        except Exception as e:  # noqa: BLE001
+            self.card_failed(e)
+
+    def card_failed(self, e):
+        self._cards = None
+        self.say(f"warning: board: {type(e).__name__}: {e} — no card is moved in the rest of this run"[:300])
+
+    # -- 1.5.7 M / E: the automatic triage meetings (readiness/v110/triage.md §2.3; features.triage-auto) --
+    triage_new = 0                       # follow-up Issues the members made since this run's last numbered meeting
+    triage_tries = 0                     # 1.5.7 E: the meetings this run asked triage.auto for that it did not skip
+
+    def triage_made(self, issue):
+        """triage.waiting_made of the Issue's state.json now — 0 without the `meetings` unit or a readable state."""
+        if getattr(self.u, "meetings", None) is None:
+            return 0
+        try:
+            return self.u.meetings.waiting_made(self.state(issue))
+        except UNREADABLE:
+            return 0
+
+    def member_counted(self, issue):
+        """member(issue), and the follow-up Issues it made (waiting_made after minus before) added to triage_new — even
+        when the member ends the run (a halt): the run's end takes them."""
+        before = self.triage_made(issue)
+        try:
+            self.member(issue)
+        finally:
+            self.triage_new += max(0, self.triage_made(issue) - before)
+
+    def hold_triage(self, trigger, sprint=None):
+        """One triage.auto meeting of the `meetings` unit (it reads nothing with the switch off) beside the heartbeat, for
+        the follow-ups counted in triage_new; `sprint` = the sprint facts (R1 / R2) or None (a flow). A meeting that was
+        numbered (its sessions looked at the queue, held or not — e.g. over its cap) or found nothing waiting starts
+        the count again: the next one opens only for follow-ups made after it, never again for the same queue alone.
+        One that failed before any session (lock-busy, a GitHub read, an error) keeps the count for the next trigger.
+        No meeting while the account waits for its quota (its sessions would not run). Logged (`triage`) when one
+        opened. Never raises: a meeting never changes the run (§2.3). → auto's report, or None (none asked)."""
+        t = getattr(self.u, "meetings", None)
+        if t is None or not self.triage_new or self.s is None or self.quota_waits():
+            return None
+        try:
+            rep = self.in_thread(lambda: t.auto(
+                self.gh, pathsmod.TriagePaths(self.o.engine_home, self.o.repo), trigger=trigger,
+                config=getattr(self, "feature_config", None), new=self.triage_new, environ=self.o.environ,
+                plugin_root=self.o.plugin_root, sprint=sprint, say=self.say))
+        except Exception as e:  # noqa: BLE001 — auto never raises; a unit that does changes nothing either
+            self.warn(f"triage ({trigger}) not held: {type(e).__name__}: {e} (the follow-ups keep waiting)"[:500])
+            return None
+        if rep["skipped"] is not None:
+            return rep
+        self.triage_tries += 1
+        if rep["meeting"] is not None or rep["failure"] is None:
+            self.triage_new = 0
+        self.log(EV.TRIAGE, note=(rep["failure"] or {}).get("detail"), data={
+            k: rep[k] for k in ("trigger", "meeting", "held", "failure", "candidates", "decisions", "cost_usd")})
+        return rep
+
     # -- the end --
+    def uncaught(self, e, transient_on):
+        """(Halt, defect) of an exception the run did not catch: engine-error and a defect incident — 1.5.7 E P8
+        (features.transient-infra-stop, `transient_on` = the switch in the base's settings): an outside transient one
+        (codes.outside_transient: GitHub still failing after its retries, srt that did not start the command, the git
+        remote) halts infra-stop with what failed outside, and no incident (no engine defect)."""
+        kind = codes.outside_transient(e) if transient_on else None
+        if kind is not None:
+            return Halt(self.HALT.INFRA_STOP, f"{codes.TRANSIENT_WHAT[kind]} — {type(e).__name__}: {e}"), False
+        return Halt(self.HALT.ENGINE_ERROR, f"{type(e).__name__}: {e}"), True
+
     def incident(self, tb, note):
         """Readiness R1: the uncaught exception becomes a defect incident; a failure here changes nothing."""
         try:

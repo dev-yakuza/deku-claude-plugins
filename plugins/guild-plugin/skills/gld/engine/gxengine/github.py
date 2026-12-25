@@ -106,6 +106,13 @@ class GhError(Exception):
     def not_found(self):
         return "HTTP 404" in (self.stderr or "") or "Not Found" in (self.stderr or "")
 
+    @property
+    def outside_transient(self):
+        """1.5.7 E P8: codes.TransientKind.GITHUB when this failure is a GitHub hiccup (transient — after the retries
+        Gh.call gave it, or a write tried once), else None: the engine's catch-all stops it infra-stop, not
+        engine-error (word_app #1918: a 503 longer than RETRY_WAITS_S at the start)."""
+        return "github" if transient(self) else None
+
 
 def transient(e):
     """1.4.3: True when GhError `e` is a GitHub hiccup worth one more try — a 5xx, a gateway / unavailable answer, a
@@ -126,7 +133,10 @@ def transient(e):
 
 READ, REPEATABLE, DELETE, CREATE_LABEL, ONCE = "read", "repeatable", "delete", "create-label", "once"
 _READ_COMMANDS = {("issue", "view"), ("issue", "list"), ("pr", "view"), ("pr", "list"), ("repo", "view"),
-                  ("search", "issues"), ("search", "prs")}
+                  ("search", "issues"), ("search", "prs"), ("project", "view"), ("project", "field-list")}
+_REPEATABLE_COMMANDS = {("issue", "close"), ("project", "item-add"), ("project", "item-edit")}
+"""1.5.7 B: `project item-add` answers the card a project has (measured 03-sprint-board.md §1.1e: the same item id,
+exit 0 — no second card), `project item-edit` writes the same value again."""
 _FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
 _ISSUE_LABELS_RE = re.compile(r"^repos/[^/]+/[^/]+/issues/[0-9]+/labels$")
 _LABELS_RE = re.compile(r"^repos/[^/]+/[^/]+/labels$")
@@ -136,7 +146,7 @@ def call_kind(args):
     """1.4.3: what one more try of `gh <args>` does on GitHub —
       READ          nothing (gh api GET / graphql query, issue|pr|repo view, issue|pr list, search)
       REPEATABLE    the same again (PATCH / PUT: the same fields; POST issues/<N>/labels: a label it has is kept;
-                    `gh issue close`: a closed Issue stays closed)
+                    `gh issue close`: a closed Issue stays closed; 1.5.7 B `gh project item-add` / `item-edit`)
       DELETE        nothing more — a 404 on a later try means an earlier one landed
       CREATE_LABEL  POST labels — a 422 already_exists on a later try means an earlier one landed
       ONCE          a second comment / Issue / PR (or anything not known): Gh.call never tries it again."""
@@ -144,7 +154,7 @@ def call_kind(args):
     if a[:1] != ["api"]:
         if tuple(a[:2]) in _READ_COMMANDS:
             return READ
-        return REPEATABLE if tuple(a[:2]) == ("issue", "close") else ONCE
+        return REPEATABLE if tuple(a[:2]) in _REPEATABLE_COMMANDS else ONCE
     method, path, query, i = None, None, None, 1
     while i < len(a):
         x = a[i]
@@ -488,6 +498,30 @@ def _ref_info(gh, n):
         "stateReason": (row.get("state_reason") or "").upper() or None,
         "labels": _label_names(row.get("labels")),
     }
+
+
+def prerequisite_state(gh, n):
+    """1.5.7 P5: codes.PrerequisiteState value of `#n` of this repository — one `issues/<n>` read (it answers for a
+    pull request too, with `pull_request.merged_at`). open; done = an Issue closed as completed (or with no reason, an
+    older close) or a merged pull request; dropped = closed otherwise (not planned, a duplicate, a pull request closed
+    without merge); missing = 404 / 410. Any other error raises GhError (the caller keeps waiting)."""
+    P = codes.PrerequisiteState
+    try:
+        row = gh.api("GET", gh.path("issues", _number(n)))
+    except GhError as e:
+        if e.not_found or "HTTP 410" in (e.stderr or ""):
+            return P.MISSING.value
+        raise
+    if not isinstance(row, dict) or row.get("number") != n or str(row.get("state") or "").lower() not in ("open",
+                                                                                                         "closed"):
+        raise GhError(f"issues/{n}: no state in the answer")
+    if str(row["state"]).lower() == "open":
+        return P.OPEN.value
+    pr = row.get("pull_request")
+    if isinstance(pr, dict):
+        return P.DONE.value if pr.get("merged_at") else P.DROPPED.value
+    reason = str(row.get("state_reason") or "").lower()
+    return P.DONE.value if reason in ("", "completed") else P.DROPPED.value
 
 
 def build_issue_md(gh, issue, engine_comment_ids, stage=1, stacked_on=None):
@@ -1664,20 +1698,101 @@ def close_completed(gh, number):
 
 
 def create_child(gh, title, body, marker):
-    """1.1.0 E5 (Q2): a supplement child (guild:child + guild:analyze) once — a child whose first body line is
-    `marker` is returned as it is. Returns its number."""
+    """1.1.0 E5 (Q2): a supplement child (guild:child only) once — a child whose first body line is `marker` is
+    returned as it is. Returns its number. 1.5.7 D: no stage label — the 0.98.7 `guild:analyze` it carried is the
+    0.98.7 spine's start, while the epic supervisor runs its children itself (child_issues finds them by guild:child)
+    and its step labels are set_stage_label's; `/gld plan`'s children lost the same label in 1.5.6 E24."""
     def find():
         return next((r["number"] for r in child_issues(gh) if _first_line_is(r.get("body"), marker)), None)
 
     found = find()
     if found is not None:
         return found
-    known = label_names(gh)
-    for name in (CHILD_LABEL, ANALYZE_LABEL):
-        ensure_label(gh, name, known)
+    ensure_label(gh, CHILD_LABEL, label_names(gh))
     text = _outgoing(gh, body, head=marker + "\n")
-    return _create_issue(gh, {"title": _title(gh, title), "body": text, "labels": [CHILD_LABEL, ANALYZE_LABEL]},
-                         find)["number"]
+    return _create_issue(gh, {"title": _title(gh, title), "body": text, "labels": [CHILD_LABEL]}, find)["number"]
 
 
-ANALYZE_LABEL = defaults.LABEL_PREFIX + "analyze"
+# --- 1.5.7 B: the sprint board's cards (features.board-cards; boardcards) ---------------------------------------------
+#
+#   read   project view <P> --owner <O> --format json                       (the project's node id)
+#          project field-list <P> --owner <O> --limit 100 --format json     (field ids, the column field's option ids)
+#   write  project item-add <P> --owner <O> --url <issue url> --format json (the card; the one it has when it has one)
+#          project item-edit --id <item> --project-id <id> --field-id <f> (--single-select-option-id <o> | --text <t> |
+#          --clear)
+# The node-id form only (03-sprint-board.md §1.1e: 1 GraphQL point a write against the name form's 104). The project's
+# owner is this repository's owner (board.md D10) — any other owner is refused before gh runs.
+
+PROJECT_FIELDS_MAX = 100
+"""`field-list --limit` — the same as board_write.py's resolve_ids and `sprint board` (a short read is refused)."""
+
+
+def _project_owner(gh, owner, number):
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        raise ValueError(f"project number must be a positive int, got {number!r}")
+    if not isinstance(owner, str) or owner.lower() != gh.owner.lower():
+        raise ValueError(f"project owner {owner!r} is not this repository's owner {gh.owner!r}")
+    return [str(number), "--owner", owner]
+
+
+def _json_obj(text, what):
+    try:
+        got = json.loads(text or "{}")
+    except ValueError:
+        raise GhError(f"{what}: unparsable output") from None
+    if not isinstance(got, dict):
+        raise GhError(f"{what}: not an object")
+    return got
+
+
+def project_ids(gh, owner, number, column_field):
+    """(project node id, {field name: field id}, {option name of `column_field`: option id}) of project `number`.
+    GhError when GitHub does not answer, the answer has no id, or the field list is short (never a partial map)."""
+    where = _project_owner(gh, owner, number)
+    pid = _json_obj(gh.call("project", "view", *where, "--format", "json"), "project view").get("id")
+    if not isinstance(pid, str) or not pid:
+        raise GhError(f"project {number}: no node id")
+    data = _json_obj(gh.call("project", "field-list", *where, "--limit", str(PROJECT_FIELDS_MAX), "--format", "json"),
+                     "project field-list")
+    rows = data.get("fields") if isinstance(data.get("fields"), list) else []
+    total = data.get("totalCount")
+    if isinstance(total, int) and len(rows) != total:
+        raise GhError(f"project {number}: field-list gave {len(rows)} of {total} fields")
+    fields, options = {}, {}
+    for f in rows:
+        if not isinstance(f, dict) or not isinstance(f.get("name"), str) or not isinstance(f.get("id"), str):
+            continue
+        fields[f["name"]] = f["id"]
+        if f["name"] == column_field:
+            for o in f.get("options") or ():
+                if isinstance(o, dict) and isinstance(o.get("name"), str) and isinstance(o.get("id"), str):
+                    options[o["name"]] = o["id"]
+    return pid, fields, options
+
+
+def issue_url(gh, number):
+    return f"https://github.com/{gh.repo}/issues/{_number(number)}"
+
+
+def project_item_add(gh, owner, number, issue):
+    """The project item (card) of this repository's Issue `issue` — added when the project has none; the one it has
+    otherwise (item-add answers the existing card). Returns its node id. GhError."""
+    where = _project_owner(gh, owner, number)
+    got = _json_obj(gh.call("project", "item-add", *where, "--url", issue_url(gh, issue), "--format", "json"),
+                    "project item-add")
+    if not isinstance(got.get("id"), str) or not got["id"]:
+        raise GhError(f"project item-add #{issue}: no item id")
+    return got["id"]
+
+
+def project_item_set(gh, project_id, item_id, field_id, *, option_id=None, text=None):
+    """Set one field of one card: a single-select option (`option_id`), a text (`text`), or clear it (neither).
+    GhError."""
+    args = ["project", "item-edit", "--id", item_id, "--project-id", project_id, "--field-id", field_id]
+    if option_id is not None:
+        args += ["--single-select-option-id", option_id]
+    elif text is not None and str(text).strip():
+        args += ["--text", str(text)]
+    else:
+        args.append("--clear")
+    gh.call(*args)

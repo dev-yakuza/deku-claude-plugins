@@ -83,6 +83,7 @@
         "boundary",
         "other-host",
         "marker-unwritable",
+        "infra-stop",
         null
       ],
       "description": "Set exactly when state = halted."
@@ -426,10 +427,12 @@
                       "attended-run",
                       "engine-busy",
                       "dep-unmerged",
+                      "dep-pr-open",
                       "unsupported-epic",
                       "retry-after",
                       "share-full",
-                      "maintenance-off"
+                      "maintenance-off",
+                      "prerequisite-wait"
                     ]
                   },
                   "until": {
@@ -574,6 +577,7 @@
               "not-reproduced",
               "issue-closed",
               "human-evidence",
+              "prerequisite-wait",
               "unsupported-epic",
               "open-closing-pr",
               "done-unconfirmed",

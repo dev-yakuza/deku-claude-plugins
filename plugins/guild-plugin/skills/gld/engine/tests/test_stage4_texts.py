@@ -45,15 +45,23 @@ class Texts(unittest.TestCase):
     def test_f1_risk_kinds_are_told_from_stage_4(self):
         """1.1.6 (F1): analyze writes `risk_kinds`, the plan-gate leader plans a high risk without a human kind."""
         an, an3 = instructions.task_text("analyze", 4), instructions.task_text("analyze", 3)
+        switched = {codes.RiskKind.ADDITIVE_SCHEMA.value}    # 1.5.7 D2 P1b: told only with features.additive-schema
         for kind in codes.RiskKind.values():
+            if kind in switched:
+                self.assertNotIn(f"`{kind}`", an)
+                self.assertIn(f"`{kind}`", instructions.task_text("analyze", 4, switches=("additive-schema",)))
+                continue
             self.assertIn(f"`{kind}`", an)
         self.assertNotIn("risk_kinds", an3)
         self.assertIn("stacked on", an)
         pg = instructions.leader_task_text("plan-gate", 4)
         self.assertNotIn("risk_kinds", instructions.leader_task_text("plan-gate", 3))
         risk = pg.split("**Risk** (1.1.6)")[1]
-        for kind in codes.HUMAN_RISK_KINDS:
+        for kind in codes.HUMAN_RISK_KINDS - switched:
             self.assertIn(f"`{kind}`", risk)
+        on = instructions.leader_task_text("plan-gate", 4, switches=("additive-schema",)).split("**Risk** (1.1.6)")[1]
+        self.assertIn("`additive-schema`", on)
+        self.assertNotIn("`additive-schema`", risk)
         self.assertIn("rerun analyze", risk)
 
     def test_f11_every_work_step_knows_an_allowance(self):

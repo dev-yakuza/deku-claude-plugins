@@ -9,9 +9,12 @@ import os
 import signal
 import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 
-from gxengine import basecheck, cli, codes, defaults, flow, lifecycle, paths as pathsmod, sprinttracker, store, tune
+from gxengine import (basecheck, cli, codes, defaults, flow, lifecycle, paths as pathsmod, sprinttracker, store, triage,
+                      tune)
 from tests import test_sprint as TS
 from tests.helpers import fakes
 
@@ -1220,6 +1223,150 @@ class StatusStop(Case):
             self.assertIsNone(flow.running(pathsmod.FlowPaths(self.home, REPO)))
         finally:
             lifecycle.release_sprint_lock(sp)
+
+
+class FlowTriage(Case):
+    """1.5.7 E (features.triage-auto): the `flow-item` meeting — R1's rule at the flow's boundary: after an item that
+    made new follow-up Issues, one meeting before the next item; none without a new one, the unit or the switch; a
+    meeting not held never stops the flow, one that ran no session is asked again at the next boundary up to the cap;
+    the flow's end takes what the last items made (not after a signal)."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.reports = [], []
+
+    def fake_auto(self, gh, tpaths, **kw):
+        self.calls.append(dict(kw, repo=tpaths.repo, before=len(self.spawned)))
+        rep = {"trigger": kw["trigger"], "skipped": None, "meeting": len(self.calls), "held": True, "failure": None,
+               "candidates": [1], "decisions": 1, "cost_usd": 1.25}
+        rep.update(self.reports.pop(0) if self.reports else {})
+        return rep
+
+    def triage_unit(self):
+        return types.SimpleNamespace(waiting_made=triage.waiting_made, FLOW_ITEM=triage.FLOW_ITEM, auto=self.fake_auto)
+
+    def met(self):
+        return [(c["trigger"], c["new"], c["before"]) for c in self.calls]
+
+    def test_an_item_that_made_follow_ups_then_one_meeting_before_the_next(self):
+        self.script[101] = [(0, TS.made(101, 2))]
+        self.run_flow(self.units(meetings=self.triage_unit()))
+        self.ended("finished", "drained")
+        self.assertEqual(self.met(), [("flow-item", 2, 1)], "after #101, before #102 starts; #102 and #103 made none")
+        events = [x["event"] for x in self.log() if x["event"] in ("member-start", "member-end", "triage")]
+        self.assertEqual(events, ["member-start", "member-end", "triage", "member-start", "member-end",
+                                  "member-start", "member-end"])
+        self.assertEqual(self.log("triage")[0]["data"], {"trigger": "flow-item", "meeting": 1, "held": True,
+                                                         "failure": None, "candidates": [1], "decisions": 1,
+                                                         "cost_usd": 1.25})
+        c = self.calls[0]
+        self.assertEqual((c["repo"], c["plugin_root"], c["sprint"]), (REPO, self.plugin, None), "no sprint facts")
+        self.assertEqual(self.outcomes(), [(101, "done"), (102, "done"), (103, "done")])
+
+    def test_no_new_follow_up_no_unit_no_meeting(self):
+        self.run_flow(self.units(meetings=self.triage_unit()))
+        self.ended("finished", "drained")
+        self.assertEqual((self.calls, self.log("triage")), ([], []))
+        self.setUp()
+        self.script[101] = [(0, TS.made(101, 2))]
+        self.run_flow()                                         # the default units: no meetings unit
+        self.ended("finished", "drained")
+        self.assertEqual(self.log("triage"), [])
+
+    def test_a_meeting_not_held_never_stops_the_flow(self):
+        """Over its cap (numbered): only later follow-ups open the next; lock-busy (no session): the next boundary asks
+        again with the same count — up to started items + 1 asked meetings in the run."""
+        self.script[101] = [(0, TS.made(101, 2))]
+        self.script[102] = [(0, TS.made(102, 1))]
+        self.reports = [{"held": False, "meeting": 1, "failure": {"code": "meeting-budget", "detail": "$3.10 spent"},
+                         "decisions": 0}] + [{"held": False, "meeting": None,
+                                             "failure": {"code": "lock-busy", "detail": "another meeting"}}] * 20
+        self.run_flow(self.units(meetings=self.triage_unit()))
+        self.ended("finished", "drained")
+        self.assertEqual(self.outcomes(), [(101, "done"), (102, "done"), (103, "done")])
+        self.assertEqual(self.met()[:3], [("flow-item", 2, 1), ("flow-item", 1, 2), ("flow-item", 1, 3)],
+                         "meeting 1 was numbered: #102's one alone opens the next; lock-busy keeps it for the next")
+        self.assertEqual(len(self.calls), 4, "3 items started: at most 4 meetings asked in the run")
+        self.assertEqual([(x["data"]["held"], (x["data"]["failure"] or {}).get("code")) for x in self.log("triage")],
+                         [(False, "meeting-budget")] + [(False, "lock-busy")] * 3)
+
+    def test_a_unit_that_raises_never_stops_the_flow(self):
+        self.script[101] = [(0, TS.made(101, 2))]
+
+        def boom(gh, tpaths, **kw):
+            self.calls.append(kw)
+            raise RuntimeError("boom")
+        self.run_flow(self.units(meetings=types.SimpleNamespace(waiting_made=triage.waiting_made,
+                                                                FLOW_ITEM=triage.FLOW_ITEM, auto=boom)))
+        self.ended("finished", "drained")
+        self.assertEqual(self.outcomes(), [(101, "done"), (102, "done"), (103, "done")])
+        self.assertTrue(self.calls)
+        self.assertIn("triage (flow-item) not held: RuntimeError: boom", self.out.getvalue())
+
+    def test_the_end_takes_the_last_items_follow_ups_but_not_after_a_signal(self):
+        self.issues = [ready(101)]
+        self.script[101] = [(10, TS.made(101, 1, done=False, stop={"reason": "canary-failed"}))]
+        self.run_flow(self.units(meetings=self.triage_unit()))
+        self.ended("halted", "boundary")
+        self.assertEqual(self.met(), [("flow-item", 1, 1)], "the halting item's follow-up: at the flow's end")
+        self.assertLess([x["event"] for x in self.log()].index("triage"),
+                        [x["event"] for x in self.log()].index("flow-end"))
+        self.setUp()
+        self.script[101] = [(0, TS.made(101, 2))]
+
+        def spawn_then_term(issue, tail):
+            os.kill(os.getpid(), signal.SIGTERM)
+        self.on_spawn = spawn_then_term
+        self.run_flow(self.units(meetings=self.triage_unit()))
+        self.ended("halted", "signal")
+        self.assertEqual(self.calls, [], "a person asked the flow to stop: no meeting")
+
+    def test_no_meeting_while_the_quota_waits(self):
+        """The account waits for its quota once #101 ended: neither the boundary nor the flow's end holds one."""
+        self.script[101] = [(0, TS.made(101, 2))]
+        with mock.patch.object(flow._Run, "quota_waits", lambda run: bool(run.rows.get(101, {}).get("outcome"))):
+            self.run_flow(self.units(meetings=self.triage_unit()))
+        self.ended("halted", "quota")
+        self.assertEqual(self.calls, [])
+
+    def test_the_switch_and_the_settings_with_the_real_auto(self):
+        """The real triage.auto behind the unit: the base's settings (the fetched default branch's config.json) decide;
+        off, triage.run is never called and nothing is logged; on, triage.run gets `flow-item`, the settings' dry run
+        and cap, no sprint facts; a meeting that raises never stops the flow (failure `error`)."""
+        self.script[101] = [(0, TS.made(101, 2))]
+        with mock.patch.object(triage, "run") as run:
+            self.run_flow(self.units(meetings=triage))
+        self.ended("finished", "drained")
+        run.assert_not_called()
+        self.assertEqual(self.log("triage"), [])
+        for raise_it in (False, True):
+            with self.subTest(raise_it=raise_it):
+                self.setUp()
+                self.script[101] = [(0, TS.made(101, 2))]
+                self.git.config = ("100644", "x", TS.AUTO.replace(
+                    b'"format": 1', b'"format": 1, "followups_dry_run": true, "triage_meeting_max_usd": 2.5'))
+                rep = {"meeting": 4, "held": True, "failure": None, "candidates": [7], "applied": [{}], "prs": [],
+                       "cost_usd": 2.0}
+                with mock.patch.object(triage, "run", side_effect=RuntimeError("boom") if raise_it else None,
+                                       return_value=rep) as run:
+                    self.run_flow(self.units(meetings=triage))
+                self.ended("finished", "drained")
+                self.assertEqual(self.outcomes(), [(101, "done"), (102, "done"), (103, "done")])
+                kw = run.call_args_list[0].kwargs
+                self.assertEqual((kw["trigger"], kw["dry_run"], kw["max_usd"], kw["sprint"], kw["unattended"]),
+                                 ("flow-item", True, 2.5, None, True))
+                line = self.log("triage")[0]["data"]
+                if raise_it:
+                    self.assertEqual((line["held"], line["failure"]["code"]), (False, "error"))
+                    self.assertEqual(run.call_count, 4, "no session ran: asked again at each boundary up to the cap")
+                else:
+                    self.assertEqual((line["meeting"], line["held"], line["decisions"]), (4, True, 1))
+                    self.assertEqual(run.call_count, 1, "held: nothing left for the next boundary or the end")
+
+    def test_cli_gives_the_flow_the_triage_module(self):
+        units = flow.default_units(lambda: (True, ""), meetings=triage)
+        self.assertIs(units.meetings, triage)
+        self.assertIsNone(flow.default_units(lambda: (True, "")).meetings)
 
 
 if __name__ == "__main__":

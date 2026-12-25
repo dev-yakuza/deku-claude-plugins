@@ -1351,5 +1351,151 @@ class Small(unittest.TestCase):
         self.assertIs(u.base_check, basecheck.check)
 
 
+# === 1.5.7 M: the automatic triage meetings R1 / R2 (readiness/v110/triage.md §2.3; features.triage-auto) ===============
+
+import types                                                                                   # noqa: E402
+from unittest import mock                                                                      # noqa: E402
+
+from gxengine import triage                                                                    # noqa: E402
+
+AUTO = json.dumps({"format": 1, "commands": {"test": {"cmd": "true"}},
+                   "features": {"triage": True, "triage-auto": True}}).encode()
+
+
+def made(issue, n, **kw):
+    """A member that finished and made `n` follow-up Issues (create-followups rows of state.followups)."""
+    return state(issue, pr=900 + issue, followups=[
+        {"key": f"D{i}:0000aaaa", "kind": "bug", "disposition": "followup", "number": 5000 + issue * 10 + i,
+         "comment_id": None, "dry_run": False, "private_path": False, "at": "2026-11-25T01:02:03Z"}
+        for i in range(1, n + 1)], **kw)
+
+
+class TriageMeetings(Case):
+    """R1 between two members when a member made new follow-ups, R2 before the run ends with what no meeting took; a
+    meeting that ran no session keeps the count, none ever stops the run; nothing without the unit, the switch or a
+    new follow-up."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.reports = [], []
+
+    def fake_auto(self, gh, tpaths, **kw):
+        self.calls.append(dict(kw, repo=tpaths.repo))
+        rep = {"trigger": kw["trigger"], "skipped": None, "meeting": len(self.calls), "held": True, "failure": None,
+               "candidates": [1], "decisions": 1, "cost_usd": 1.25}
+        rep.update(self.reports.pop(0) if self.reports else {})
+        return rep
+
+    def triage_unit(self):
+        return types.SimpleNamespace(waiting_made=triage.waiting_made, sprint_facts=triage.sprint_facts,
+                                     MEMBER=triage.MEMBER, SPRINT_END=triage.SPRINT_END, auto=self.fake_auto)
+
+    def met(self):
+        return [(c["trigger"], c["new"]) for c in self.calls]
+
+    def test_r1_between_members_and_r2_at_the_end(self):
+        self.script[101] = [(0, made(101, 2))]
+        self.script[103] = [(0, made(103, 1))]
+        self.run_sprint(self.units(meetings=self.triage_unit()))
+        self.finished_ok()
+        self.assertEqual(self.met(), [("member", 2), ("sprint-end", 1)],
+                         "after #101 (before #102); #102 made none; #103 is the last member — R2 takes it")
+        events = [l["event"] for l in self.log()]
+        self.assertEqual(events, ["sprint-start", "base-check", "member-start", "member-end", "triage",
+                                  "member-start", "member-end", "member-start", "member-end", "triage", "sprint-end"])
+        r1 = self.log("triage")[0]
+        self.assertEqual(r1["data"], {"trigger": "member", "meeting": 1, "held": True, "failure": None,
+                                      "candidates": [1], "decisions": 1, "cost_usd": 1.25})
+        sp = self.calls[0]["sprint"]
+        self.assertEqual((sp["tracker"], sp["capacity"], sp["capacity_left"], sp["not_started"]), (T, None, None, 2))
+        self.assertEqual(sp["members"][0], {"issue": 101, "outcome": "done"})
+        self.assertEqual((self.calls[0]["repo"], self.calls[0]["plugin_root"]), (REPO, self.plugin))
+
+    def test_a_meeting_not_held_never_stops_the_run(self):
+        self.script[101] = [(0, made(101, 2))]
+        self.script[102] = [(0, made(102, 1))]
+        self.reports = [{"held": False, "meeting": 1, "failure": {"code": "meeting-budget", "detail": "$3.10 spent"},
+                         "decisions": 0}, {"held": False, "meeting": None,
+                                           "failure": {"code": "lock-busy", "detail": "another meeting"}}]
+        self.run_sprint(self.units(meetings=self.triage_unit()))
+        self.finished_ok()
+        self.assertEqual(self.outcomes(), {101: "done", 102: "done", 103: "done"})
+        self.assertEqual(self.met(), [("member", 2), ("member", 1), ("sprint-end", 1)],
+                         "meeting 1 looked at the queue (over its cap): only #102's new one opens the next; the "
+                         "lock-busy one ran no session, so R2 takes the same count again")
+        lines = self.log("triage")
+        self.assertEqual([(l["data"]["held"], (l["data"]["failure"] or {}).get("code"), l.get("note")) for l in lines],
+                         [(False, "meeting-budget", "$3.10 spent"), (False, "lock-busy", "another meeting"),
+                          (True, None, None)])
+
+    def test_nothing_new_or_no_unit_no_meeting(self):
+        self.run_sprint(self.units(meetings=self.triage_unit()))
+        self.finished_ok()
+        self.assertEqual((self.calls, self.log("triage")), ([], []))
+        self.setUp()
+        self.script[101] = [(0, made(101, 2))]
+        self.run_sprint()                                       # the default: no triage unit
+        self.finished_ok()
+        self.assertEqual(self.log("triage"), [])
+
+    def test_r2_after_a_halt_but_not_after_a_signal(self):
+        self.script[101] = [(10, made(101, 1, done=False, stop={"reason": sorted(codes.BOUNDARY_STOPS)[0]}))]
+        self.run_sprint(self.units(meetings=self.triage_unit()))
+        self.halted("boundary")
+        self.assertEqual(self.met(), [("sprint-end", 1)], "what the halting member made goes to R2")
+        self.setUp()
+
+        def act(on_tick):
+            os.kill(os.getpid(), signal.SIGTERM)
+            on_tick()
+            return 0, made(101, 2)
+        self.script[101] = [act]
+        self.run_sprint(self.units(meetings=self.triage_unit()))
+        self.halted("signal")
+        self.assertEqual(self.calls, [], "a person asked the run to stop: neither R1 nor R2")
+
+    def test_no_meeting_while_the_quota_waits(self):
+        self.script[101] = [(0, made(101, 2))]
+        units = self.units(meetings=self.triage_unit())
+        with mock.patch.object(sprint._Run, "quota_waits", lambda self: True):
+            self.run_sprint(units)
+        self.assertEqual(self.calls, [])
+
+    def test_the_switch_and_the_settings_with_the_real_auto(self):
+        """The real triage.auto behind the unit: the base's settings (the fetched default branch's config.json) decide;
+        off, nothing is read; on, triage.run gets the trigger, the settings' dry run and cap; a meeting that raises
+        never stops the run."""
+        self.script[101] = [(0, made(101, 2))]
+        with mock.patch.object(triage, "run") as run:
+            self.run_sprint(self.units(meetings=triage))
+        self.finished_ok()
+        run.assert_not_called()
+        self.assertEqual(self.log("triage"), [])
+        for raise_it in (False, True):
+            with self.subTest(raise_it=raise_it):
+                self.setUp()
+                self.script[101] = [(0, made(101, 2))]
+                self.git.config = ("100644", "x", AUTO.replace(b'"format": 1', b'"format": 1, "followups_dry_run": true, '
+                                                                                  b'"triage_meeting_max_usd": 2.5'))
+                rep = {"meeting": 4, "held": True, "failure": None, "candidates": [7], "applied": [{}], "prs": [],
+                       "cost_usd": 2.0}
+                with mock.patch.object(triage, "run", side_effect=RuntimeError("boom") if raise_it else None,
+                                       return_value=rep) as run:
+                    self.run_sprint(self.units(meetings=triage))
+                self.finished_ok()
+                self.assertEqual(self.outcomes(), {101: "done", 102: "done", 103: "done"})
+                kw = run.call_args_list[0].kwargs
+                self.assertEqual((kw["trigger"], kw["dry_run"], kw["max_usd"], kw["sprint"]["tracker"]),
+                                 ("member", True, 2.5, T))
+                line = self.log("triage")[0]["data"]
+                if raise_it:
+                    self.assertEqual((line["held"], line["failure"]["code"]), (False, "error"))
+                    self.assertEqual([c.kwargs["trigger"] for c in run.call_args_list],
+                                     ["member", "member", "sprint-end"], "no session ran: the count waits for the next")
+                else:
+                    self.assertEqual((line["meeting"], line["held"], line["decisions"]), (4, True, 1))
+                    self.assertEqual(run.call_count, 1, "held: nothing left for R2")
+
+
 if __name__ == "__main__":
     unittest.main()

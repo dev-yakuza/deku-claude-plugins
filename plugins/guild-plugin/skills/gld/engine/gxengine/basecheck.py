@@ -26,8 +26,10 @@ import sys
 
 from . import catalog as catalogmod, defaults, fsafe, gitops, globs, paths as pathsmod, render, repoconfig, runner, store
 
-PROBLEMS = ("worktree", "prepare", "config", "srt-canary", "engine-error")
-"""base-green `problem`: a fact that could not be collected, refused like red."""
+PROBLEMS = ("worktree", "prepare", "config", "srt-canary", "engine-error", "srt-not-started")
+"""base-green `problem`: a fact that could not be collected, refused like red. 1.5.7 E P8: `srt-not-started` — srt did not start
+a command SRT_START_TRIES times (runner.SrtNotStarted, a loaded machine), no engine error: the supervisors halt
+infra-stop on it (features.transient-infra-stop)."""
 
 EXIT_OK = 0
 EXIT_REFUSED = 4
@@ -397,6 +399,8 @@ def _run(request, record, prepare_from=None, only=None, collect=None):
             chk.close()
     except _Problem as e:
         problem, note = e.code, str(e)
+    except runner.SrtNotStarted as e:       # 1.5.7 E P8: a loaded machine, not the engine (before RunnerError)
+        problem, note = "srt-not-started", str(e)
     except (runner.RunnerError, render.RenderError, gitops.GitError, fsafe.UnsafePath, OSError, ValueError) as e:
         problem, note = "engine-error", f"{type(e).__name__}: {e}"
     if problem is not None and request.out is not None:

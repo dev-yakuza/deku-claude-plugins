@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 from gxengine import codes, defaults, github, maintenance as M, maintscan as MS, paths as pathsmod
+from tests.helpers.gitrepo import NO_MAINTENANCE_ENV
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_ROOT = os.path.realpath(os.path.join(ENGINE, "..", "..", ".."))
@@ -766,7 +767,8 @@ class Command(unittest.TestCase):
         repo = os.path.join(self.tmp, "app")
         os.makedirs(repo)
         env = dict(self.env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_NAME="t",
-                   GIT_COMMITTER_EMAIL="t@x", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+                   GIT_COMMITTER_EMAIL="t@x", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   **NO_MAINTENANCE_ENV)
 
         def git(*a):
             subprocess.run(["git", *a], cwd=repo, env=env, check=True, capture_output=True)
@@ -803,7 +805,8 @@ class Command(unittest.TestCase):
         repo = os.path.join(self.tmp, "app")
         os.makedirs(repo)
         env = dict(self.env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_NAME="t",
-                   GIT_COMMITTER_EMAIL="t@x", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+                   GIT_COMMITTER_EMAIL="t@x", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   **NO_MAINTENANCE_ENV)
 
         def git(*a):
             subprocess.run(["git", *a], cwd=repo, env=env, check=True, capture_output=True)

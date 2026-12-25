@@ -548,6 +548,22 @@ class AnswerRules(unittest.TestCase):
                                                                       {"ac": 2, "status": "unmet", "evidence": ""}])),
                          [])
 
+    def test_done_gate_manual_by_the_binary_list_only(self):                     # 1.5.7 D (H7)
+        """A `manual` the checklist does not reference passes only when its evidence names a file of
+        done_gate.binary_unreviewed (stage 3+ input); any other unreferenced `manual` is refused as before."""
+        inp = {"done_gate": {"binary_unreviewed": ["assets/hero.avif", "fonts/a.ttf"]}}
+        open_it = [{"ac": 1, "status": "met", "evidence": "e"},
+                   {"ac": 2, "status": "manual", "evidence": "a person opens assets/hero.avif"}]
+        self.assertEqual(self.chk(SR.DONE_GATE.value, dg(ac_verdicts=open_it), checklist_acs={1}, inp=inp), [])
+        self.assertEqual(self.chk(SR.DONE_GATE.value, dg(ac_verdicts=open_it), checklist_acs=None, inp=inp), [])
+        tap = [{"ac": 1, "status": "met", "evidence": "e"}, {"ac": 2, "status": "manual", "evidence": "tap the button"}]
+        self.assertEqual(self.chk(SR.DONE_GATE.value, dg(ac_verdicts=tap), checklist_acs={1}, inp=inp),
+                         [F.MANUAL_NOT_IN_CHECKLIST.value])
+        self.assertEqual(self.chk(SR.DONE_GATE.value, dg(ac_verdicts=open_it), checklist_acs={1}),
+                         [F.MANUAL_NOT_IN_CHECKLIST.value])                    # no binary list: the checklist alone
+        self.assertEqual(self.chk(SR.DONE_GATE.value, dg(ac_verdicts=open_it), checklist_acs={1},
+                                  inp={"done_gate": {"binary_unreviewed": []}}), [F.MANUAL_NOT_IN_CHECKLIST.value])
+
     def test_new_comment_rules(self):                                            # L11, D16
         self.assertEqual(self.chk(SR.NEW_COMMENT.value, nc(comments=[{"id": 9101, "effect": "none"}])),
                          [F.COMMENTS_NOT_COVERING.value])
@@ -1038,6 +1054,25 @@ class Call(unittest.TestCase):
         res = leader.call(w.request(SR.PLAN_GATE.value, "check", "plan", scenarios=["l-writes-file.json"]))
         self.assertEqual(res.stop, SR.JUDGE_WROTE_OUTSIDE.value)
         self.assertIsNone(res.answer)
+        self.assertEqual(store.read_facts(w.ep, "plan", 1)["judge_writes_outside"], [f"{SPECS}/leader-notes.md"])
+
+    def test_a_draft_dirty_before_the_session_is_not_the_leaders_write(self):      # 1.5.7 Q1
+        """word_app #2174 / #2416: analyze failed (foreign-output) and left its draft analysis.md dirty; the leader
+        called for that stop was charged with it (judge-wrote-outside-outputs, a human's stop twice per Issue). A file
+        dirty before the session and the same after it is not the leader's write."""
+        w = plan_world(self.tmp)
+        w.lay.write(f"{SPECS}/qa-report.md", "a judge's draft\n")                  # untracked, before the call
+        res = leader.call(w.request(SR.PLAN_GATE.value, "check", "plan", scenarios=["l-plan-gate-plan.json"]))
+        self.assertEqual((res.stop, res.answer), (None, "plan"))
+        fx = store.read_facts(w.ep, "plan", 1)
+        self.assertEqual(fx["judge_writes_outside"], [])
+        self.assertEqual(fx["start_tree"]["dirty_files"], [f"{SPECS}/qa-report.md"])
+
+    def test_a_dirty_file_the_leader_changes_is_still_its_write(self):            # 1.5.7 Q1 (fail-closed)
+        w = plan_world(self.tmp)
+        w.lay.write(f"{SPECS}/leader-notes.md", "dirty before the call\n")       # the scenario writes "# notes"
+        res = leader.call(w.request(SR.PLAN_GATE.value, "check", "plan", scenarios=["l-writes-file.json"]))
+        self.assertEqual(res.stop, SR.JUDGE_WROTE_OUTSIDE.value)
         self.assertEqual(store.read_facts(w.ep, "plan", 1)["judge_writes_outside"], [f"{SPECS}/leader-notes.md"])
 
     def test_leader_changes_a_control_file(self):                                   # L15 / S3

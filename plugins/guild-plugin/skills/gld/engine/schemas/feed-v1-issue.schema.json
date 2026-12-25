@@ -1846,7 +1846,8 @@
         "status",
         "reason",
         "step",
-        "detail"
+        "detail",
+        "prerequisites"
       ],
       "properties": {
         "status": {
@@ -1872,6 +1873,19 @@
             },
             {
               "type": "string"
+            }
+          ]
+        },
+        "prerequisites": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
             }
           ]
         }

@@ -4345,6 +4345,24 @@ PYX
 case "$TPLCP" in OK) ok "commands/**(D4): 템플릿 Bash 복사·/tmp mkdir 지시가 없다" ;;
   *) bad "commands/**(D4): 템플릿 Bash 복사·/tmp mkdir 지시" "none" "$TPLCP" ;; esac
 
+# 1.5.7 B — 엔진 감독자(sprint run · flow run)가 보드 카드를 옮긴다 (사용자 결정 12-24, U5 철회).
+# U5 를 전제로 한 문장이 한 파일에라도 남으면 사람은 "엔진은 보드를 안 건드린다" 와 "옮긴다" 를 둘 다 읽는다.
+B157_ENG_SPRINT="$GLD/commands/engine/sprint.md"
+B157_ENG_FLOW="$GLD/commands/engine/flow.md"
+for f in "$BOARD" "$DAILY" "$RUNMD2" "$B157_ENG_SPRINT" "$B157_ENG_FLOW"; do
+  lacksfx "board-cards(1.5.7): $(basename "$(dirname "$f")")/$(basename "$f") 에 U5 문장이 없다" "$f" "projects nothing"
+done
+lacksfx "board-cards(1.5.7): daily 가 '보드 투영 없음 (실험판 엔진)' 을 찍지 않는다" "$DAILY" "보드 투영 없음 (실험판 엔진)"
+lacksfx "board-cards(1.5.7): run.md 가 카드가 안 움직인다고 말하지 않는다" "$RUNMD2" "실행 중 보드 카드는 움직이지 않습니다"
+hasfx "board-cards(1.5.7): board.md 엔진 상자가 스위치를 말한다" "$BOARD" "**both move the cards** (1.5.7, \`features.board-cards\`"
+hasfx "board-cards(1.5.7): board.md 엔진 상자가 기록 위치를 말한다" "$BOARD" "shown by \`engine.py sprint status --repo O/R --tracker T --json\` → \`board\`"
+hasfx "board-cards(1.5.7): daily 보드 줄이 sprint status 의 board 를 읽는다" "$DAILY" "Step 5's board line reads the \`board\` object of the same \`sprint status … --json\`"
+hasfx "board-cards(1.5.7): engine/sprint.md 에 카드 문단" "$B157_ENG_SPRINT" "**The board's cards** (1.5.7, \`features.board-cards\`"
+hasfx "board-cards(1.5.7): engine/flow.md 에 카드 문단" "$B157_ENG_FLOW" "**The board's cards** (1.5.7, \`features.board-cards\`"
+# 같은 종류: config.md 의 board 렌더가 "카드 시각 = run 마커의 board_last_write" 를 전제했다 (엔진 마커엔 board 키가 없다).
+lacksfx "board-cards(1.5.7): config.md 가 카드 시각을 run 마커에서만 찾지 않는다" "$CONFMD" "카드가 마지막으로 움직인 시각은 run 마커의 \`board_last_write\` 이고"
+hasfx "board-cards(1.5.7): config.md 가 엔진의 board.last_write 를 가리킨다" "$CONFMD" "\`sprint status --json\` → \`board.last_write\`"
+
 echo "결과: PASS=$PASS FAIL=$FAIL"
 
 # ⚠ A FLOOR ON THE CHECK COUNT. This file is a long list of `hasfx`/`lacksfx` calls, and an
@@ -4352,7 +4370,7 @@ echo "결과: PASS=$PASS FAIL=$FAIL"
 # then reports FAIL=0 over silently skipped checks. That happened: PASS fell from 62 to 38 with
 # zero failures, which is the exact "green over a hole" shape these tests exist to prevent.
 # Raise the floor whenever checks are added on purpose.
-BOARD_MIN_CHECKS=1947  # 1.2.0 K2: 8 stage-command files removed (2111 → 1947: 2153 − 206 checks removed − 0 net new) # ⚠ 실측 PASS 와 같게 유지한다 (04-sprint-window-tests.md T9)
+BOARD_MIN_CHECKS=1961  # 1.5.7 B: +14 board-cards checks (1972 → 1986 measured). 1.2.0 K2: 8 stage-command files removed (2111 → 1947: 2153 − 206 checks removed − 0 net new) # ⚠ 실측 PASS 와 같게 유지한다 (04-sprint-window-tests.md T9)
 if [ "$((PASS + FAIL))" -lt "$BOARD_MIN_CHECKS" ]; then
   echo "FAIL  실행된 검사가 $((PASS + FAIL))건뿐입니다 (최소 ${BOARD_MIN_CHECKS}건) —"
   echo "      어딘가에서 인용이 닫히지 않아 이후 검사가 문자열로 삼켜졌을 가능성이 큽니다."

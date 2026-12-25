@@ -949,9 +949,13 @@ class SrtNotStarted(Base):
         self.assertEqual(r.run["exit_code"], 0)
         self.assertEqual(self.starts(), 3)
 
-    def test_never_started_is_an_engine_error_not_a_red_run(self):
-        with self.assertRaises(runner.RunnerError) as cm:
+    def test_never_started_is_an_infra_stop_not_a_red_run(self):
+        """1.5.7 E P8: SrtNotStarted (a RunnerError — every RunnerError catch still takes it) carries the outside
+        transient kind `srt`: the driver's catch-all stops it infra-stop, not engine-error."""
+        with self.assertRaises(runner.SrtNotStarted) as cm:
             self.run_with(self.front(9), "green")
+        self.assertIsInstance(cm.exception, runner.RunnerError)
+        self.assertEqual(cm.exception.outside_transient, "srt")
         self.assertIn(f"srt ended before it started the command, {runner.SRT_START_TRIES} times "
                       "(Error: Shell 'bash' not found in PATH)", str(cm.exception))
         self.assertEqual(self.starts(), runner.SRT_START_TRIES)

@@ -68,6 +68,7 @@
         "other-host",
         "signal",
         "engine-error",
+        "infra-stop",
         null
       ],
       "description": "Set exactly when state = halted."
@@ -292,6 +293,7 @@
               "issue-closed",
               "limit-reached",
               "human-evidence",
+              "prerequisite-wait",
               "unsupported-epic",
               "open-closing-pr",
               "done-unconfirmed",

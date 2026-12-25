@@ -41,6 +41,24 @@ repository's flow with it).
 v143/delete-dead-tests-design.md §4, user decision 12-12: a person turns it on in word_app first, then its default is set).
 1.5.6 G7 adds flow-aftercare (requires flow), off by default (v156/flow-aftercare-design.md, user decision 12-22: the
 work after the pull request is the flow's only, behind a switch a person turns on).
+1.5.7 B adds board-cards, on by default (the user's decision of 12-24: the sprint run and the flow move the sprint
+board's cards; the board itself is the opt-in — nothing happens without `/gld sprint board --setup`'s sprint.board).
+1.5.7 M adds triage-auto (requires triage), off by default (user decision 12-24: the meetings R1–R3
+open by themselves, each one paid sessions). 1.5.7 E: the same switch holds the flow's `flow-item` meeting (after an item that
+made new follow-ups — v157-m-report §7-1, user decision 12-24).
+1.5.7 E adds transient-infra-stop, on by default (ops/v157-q-report.md P8, user decision 12-24: a misclassification
+fix — word_app #1918 / #2515 were outside transient failures reported as engine-error).
+1.5.7 P5 adds prerequisite-wait, off by default (user decision 12-24: the plan gate parks an Issue whose prerequisite
+is open instead of asking a person, and starts analyze again once it is merged).
+1.5.7 A adds plan-decision-reuse, off by default (user decision 12-24 on ops/v157-q-report.md P1: a human's plan-gate
+decision handed to the leader when the same analysis comes back).
+1.5.7 A also adds plan-notes-to-done-gate, off by default (the same decision, P2: the acceptance criteria a person's
+plan-gate note deferred are not asked about again at the done gate).
+1.5.7 D2 P7 adds bug-route (requires disclosure, risk-to-leader), on by default (user decision 12-24: a tests-only
+bug is planned on the refactor template — the bug template's repro-red cannot be red after a fix of the same file;
+a docs-only / config-only bug on the feature template).
+1.5.7 D2 P1b adds additive-schema, off by default (user decision 12-24: a repository opts in — a schema change that
+only adds is the leader's to plan, and the engine checks the real diff against the analysis' word).
 
   - `built`: whether THIS version has the capability's code. A switch that is on for a capability this version
     does not have changes nothing (fail-closed): `enabled` is False and the reason says why.
@@ -449,6 +467,107 @@ KNOWN = {
                 "guild:needs-human and step labels are taken off; a merge, a review asking for changes, new review "
                 "comments, a failed CI run and a stop waiting for a person are said in one flow tracker comment and "
                 "one macOS notification (1.5.6). No push, merge, retarget or branch deletion",
+    },
+    # 1.5.7 B (the user's decision of 12-24, ops/v157-b-report.md): on by default — its on is "a board is set up": a
+    # repository without the LLM commands' sprint.board (null until `/gld sprint board --setup`, a person's step) gets no
+    # call at all; `false` turns it off with a board set up. No requires: the sprint run and the flow both write.
+    "board-cards": {
+        "default": True,
+        "built": True,           # 1.5.7 B: boardcards.Cards through memberrun's card hooks (a member / item start and
+                                 # end, the merged sweep at the boundaries and the run's end); records/…/board.json
+        "what": "the sprint board's cards: with a board set up (/gld sprint board --setup), the sprint run and the flow "
+                "move an Issue's card when it starts (In progress), stops for a person or fails (Blocked + the Needs "
+                "human token), opens its pull request (In review) and is merged or closed (Done); a failed write never "
+                "stops the run and is tried again at the next chance (1.5.7). Only the board's column and Needs human "
+                "fields",
+    },
+    # 1.5.7 M (readiness/v110/triage.md §2.3 TR6, user decision 12-24): off by default — every meeting is paid
+    # sessions (opinion seats and the leader, at most triage_meeting_max_usd a meeting)
+    "triage-auto": {
+        "default": False,
+        "built": True,           # triage.auto: R1 / R2 sprint._Run.member_then_triage / finish, R3 cli._triage_run_end,
+                                 # 1.5.7 E flow-item flow._Run.triage_after_items (memberrun.Supervisor.hold_triage)
+        "requires": ("triage",),
+        "what": "automatic triage meetings: between two sprint members (R1), at a sprint run's end (R2), after a "
+                "dev / resume outside a sprint or flow (R3) and after a flow item (flow-item), when that work made new "
+                "follow-up Issues",
+    },
+    # 1.5.7 E P8 (ops/v157-q-report.md P8, user decision 12-24): on by default — a misclassification fix (as
+    # test-files-not-irreversible): the stop's code and note say what failed; `false` brings engine-error back
+    "transient-infra-stop": {
+        "default": True,
+        "built": True,           # codes.outside_transient: driver._engine_error → _transient_stop (infra-stop /
+                                 # op-failed), epic's catch-all, memberrun.Supervisor.uncaught (sprint / flow halt
+                                 # infra-stop, no incident), basecheck problem `srt-not-started` (the supervisors halt infra-stop)
+        "what": "an outside failure that may pass — GitHub still failing after the engine's retries, srt that did not "
+                "start a command three times on a loaded machine, a git remote that did not answer — stops the Issue "
+                "infra-stop (and halts a sprint or flow infra-stop) with what failed, not engine-error (1.5.7)",
+    },
+    # 1.5.7 P5 (ops/v157-q-report.md §3 P5, user decision 12-24): off by default — a person turns it on with a settings
+    # pull request; stage 4 only. No requires: a resume, the sprint run and the flow all look again.
+    "prerequisite-wait": {
+        "default": False,
+        "built": True,           # driver._park_on_prerequisites (the plan gate's leader turn) / _look_at_prerequisites
+                                 # (a resume without an answer; memberrun.continue_argv for the sprint and the flow;
+                                 # flowqueue's prerequisite-wait skip), github.prerequisite_state
+        "what": "the plan gate waits for an open prerequisite instead of asking a person: when the analysis says "
+                "`prerequisite: open` and names its open Issues / pull requests (or the Issue's `Depends on:` line "
+                "does), the Issue stops prerequisite-wait (no guild:needs-human label); a resume without an answer, "
+                "the sprint run and the flow look again — every one merged (closed as completed) → analyze runs again "
+                "on the moved base, one closed without merge → the plan gate goes to a person as before (1.5.7)",
+    },
+    # 1.5.7 A P1 (ops/v157-q-report.md §3 P1, user decision 12-24 "P1·P1b(설정, 기본 꺼짐)"): off by default — it
+    # hands a human's earlier plan-gate decision to the leader in place of asking the human again
+    "plan-decision-reuse": {
+        "default": False,
+        "built": True,           # driver._human_plan_reuse (the plan gate's leader request) → leader.allowed_answers
+                                 # human_plan (policy.judgment switched.plan-decision-reuse); driver.apply_answer
+                                 # writes the decided analysis' basis on a human's plan answer line
+        "what": "a human's plan-gate decision reused: when the plan gate comes again for the same Issue (a rerun of "
+                "analyze, a pull request review, a rollback and a new dev) and the new analysis has the same type, "
+                "its risk kinds and acceptance criteria are the ones a person last answered `plan` to or fewer, the "
+                "leader is called with that decision and its note instead of the risk-high stop going to a person "
+                "again (1.5.7)",
+    },
+    "plan-notes-to-done-gate": {
+        "default": False,
+        "built": True,           # driver.apply_answer records the AC ids a person's plan note names (note_acs);
+                                 # driver._human_plan_decisions → leader done_gate.human_plan_decisions →
+                                 # leader.check_answer / driver._followup_work (prbody.followup_items deferred_acs)
+        "what": "a human's plan-gate notes at the done gate: the done-gate leader sees every `plan` note a person wrote "
+                "with the acceptance criteria it names, and may approve with a criterion that note deferred left "
+                "unmet — the engine opens one follow-up Issue for it instead of asking the person again (1.5.7)",
+    },
+    # 1.5.7 D2 P7 (ops/v157-q-report.md §3 P7, user decision 12-24; omc #706): on by default — a routing fix of the
+    # combinations whose bug template cannot finish: a fix that changes no production code leaves the bug template's
+    # reproduction nothing to turn green (tests-only: its only reproduction may be the file the fix changes). Needs
+    # risk-to-leader (the leader plans a bug Issue on a template without repro-red, the pull request discloses
+    # fix-without-repro) and so disclosure.
+    "bug-route": {
+        "default": True,
+        "built": True,           # D2 P7: leader.BUG_ROUTES / template_row — the plan gate offers a `type: bug` analysis
+                                 # of `changes: tests-only` the refactor row, of docs-only / config-only (stage-select)
+                                 # the feature row (driver._type_templates, leader._row_templates, templates_note's
+                                 # TESTS_ONLY_BUG_NOTE / NO_PRODUCTION_BUG_NOTE); bug's row again when none can run here
+        "requires": ("disclosure", "risk-to-leader"),
+        "what": "a bug whose fix changes no production code is planned on a template without repro-red, not on bug's: "
+                "`changes: tests-only` on refactor (the existing tests the net), docs-only / config-only on feature — "
+                "no reproduction that could never be red before the fix and green after it; the change is declared "
+                "fix-without-repro",
+    },
+    # 1.5.7 D2 P1b (ops/v157-q-report.md §3 P1b, user decision 12-24; word_app #1611 / #1998 / #2005 / #2170): off by
+    # default, a repository's opt-in — the risk kind additive-schema (a new table or column only, a migration test)
+    # is the leader's (judgment.json switched.additive-schema), not a human's like data-migration.
+    "additive-schema": {
+        "default": False,
+        "built": True,           # D2 P1b: acparse `## Schema change`, policy.judgment switched.additive-schema (level 2,
+                                 # the leader's plan gate with data-design / data-review — leader.additive_schema_lifted,
+                                 # _additive_schema_plan_rules), prbody.additive_schema_line (first in 「리뷰어가 볼 것」),
+                                 # driver._additive_schema_breaches (the diff that alters what exists → a human)
+        "requires": (),
+        "what": "a schema change that only adds (a new table or column, a migration test — risk kind additive-schema "
+                "with its `## Schema change`) is planned by the leader with data-design and data-review, listed first "
+                "for the reviewer; a diff that drops, renames or alters what exists still stops for a human",
     },
 }
 

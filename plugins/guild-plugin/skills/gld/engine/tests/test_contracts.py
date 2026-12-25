@@ -105,7 +105,9 @@ class SchemaFiles(unittest.TestCase):
                 # 1.5.0 item 1
                 "flow-tune-line",
                 # 1.5.6 G7
-                "flow-aftercare"}
+                "flow-aftercare",
+                # 1.5.7 B
+                "board-cards"}
 
     def test_every_schema_present_and_keyword_checked(self):
         self.assertEqual(set(S.schema_names()), self.EXPECTED)
@@ -652,11 +654,13 @@ class Stage3Tables(unittest.TestCase):
         for sit, row in codes.STAGE2_ALLOWED_ANSWERS.items():
             self.assertEqual(t[sit], row if sit != "blocked" else ("rerun", "replan", "close-as-decided", "escalate"), sit)
         self.assertEqual([s for s, r in t.items() if "close-as-decided" in r],
-                         ["plan-gate", "blocked", "not-reproduced"])                  # K8-3, readiness E4 (a human's)
+                         ["plan-gate", "blocked", "not-reproduced", "prerequisite-wait"])  # K8-3, readiness E4 (a
+        # human's); 1.5.7 P5: the plan gate's row for its wait
         self.assertNotIn("close-as-decided", codes.STAGE2_ALLOWED_ANSWERS["blocked"])
         self.assertEqual(set(t) - set(codes.STAGE2_ALLOWED_ANSWERS),
                          {"step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced",
-                          "issue-closed", "limit-reached", "human-evidence"})          # + 1.2.0 L2, 1.3.0 E2
+                          "issue-closed", "limit-reached", "human-evidence", "prerequisite-wait"})  # + 1.2.0 L2,
+        # 1.3.0 E2, 1.5.7 P5
         self.assertNotIn("replan", t["done-gate"])                                            # E34
         self.assertEqual([s for s, r in t.items() if "skip" in r], ["step-removal-request"])   # E13
         self.assertEqual([s for s, r in t.items() if "approve" in r], ["done-gate"], "§6.3")
@@ -902,10 +906,10 @@ class Stage4Tables(unittest.TestCase):
         self.assertIs(codes.leader_answer_schemas(4), codes.STAGE3_LEADER_ANSWER_SCHEMAS)
         self.assertIs(codes.result_schemas(4), codes.STAGE3_RESULT_SCHEMAS)
         self.assertEqual(codes.stage_ops(4), codes.STAGE3_OPS)
-        self.assertEqual(len(codes.StopReason.values()), 38,
+        self.assertEqual(len(codes.StopReason.values()), 39,
                          "no new stop reason but readiness E4's not-reproduced, readiness T1's three, 1.0.4's "
                          "issue-closed (D4), 1.1.0 E4's four epic stops, 1.2.0 L2's limit-reached and 1.3.0 E2's "
-                         "human-evidence; init-mismatch removed (FC decision D)")
+                         "human-evidence, 1.5.7 P5's prerequisite-wait; init-mismatch removed (FC decision D)")
         self.assertNotIn("init-mismatch", codes.StopReason.values())
         t1 = ("unsupported-epic", "open-closing-pr", "done-unconfirmed")
         for reason in t1:              # T1: start refusals of stage >= 4 — never a leader situation, never answered
@@ -1410,6 +1414,7 @@ LAYERS = {
     "flow": 4,                                                                  # 1.4.0 F1: engine.py flow
     "tune": 3,                                                                  # 1.5.0: the flow's small adjustments
     "aftercare": 3,                                                             # 1.5.6 G7: the flow's after-the-PR work
+    "boardcards": 3,                                                            # 1.5.7 B: the sprint board's cards
     "healthscan": 4,                                                            # 1.4.0 H1: engine.py health
     "maintenance": 1,                                                           # 1.5.0 item 2: the maintenance slot
                                                                                 # (pure: codes, defaults only)
@@ -1615,6 +1620,7 @@ TARGET_LAYERS = {
     "flow": "apps",                                              # 1.4.0 F1: engine.py flow (the supervisor, its views)
     "tune": "apps",                                              # 1.5.0 item 1: the flow's small adjustments (pure, its ledger)
     "aftercare": "apps",                                         # 1.5.6 G7: the flow's after-the-PR work (GitHub, its ledger)
+    "boardcards": "apps",                                        # 1.5.7 B: the sprint board's cards (GitHub, its ledger)
     "health": "apps",                                            # 1.4.0 H1: code health of a tree (pure, as llmtasks)
     "healthscan": "apps",                                        # 1.4.0 H1: engine.py health (snapshots, engine home)
     "methodstats": "apps",                                       # 1.4.0 H1: template x step statistics (records)

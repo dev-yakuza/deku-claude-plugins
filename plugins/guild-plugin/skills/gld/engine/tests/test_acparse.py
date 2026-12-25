@@ -144,7 +144,7 @@ class RiskKinds(unittest.TestCase):
                                                "risk_kinds"), ["other", "personal-data"])
         self.assertNotIn("risk_kinds", acparse.machine_fields(3), "optional: never a missing field")
         self.assertEqual(codes.HUMAN_RISK_KINDS, {"data-migration", "external-publish", "security-weakening",
-                                                  "public-api-break"})
+                                                  "public-api-break", "additive-schema"})   # 1.5.7 D2 P1b
         self.assertTrue(codes.HUMAN_RISK_KINDS < set(codes.RiskKind.values()))
 
 

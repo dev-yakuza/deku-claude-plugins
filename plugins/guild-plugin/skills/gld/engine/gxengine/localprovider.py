@@ -141,6 +141,18 @@ def size_eligible(estimate, num_ctx, ratio=defaults.LOCAL_REVIEW_SIZE_RATIO):
     return estimate <= ratio * num_ctx
 
 
+WINDOW_FULL_ERRORS = ("max_output_tokens",)
+"""The CLI's result `api_error` when the server ended a turn at its length limit. Ollama ends one there once the
+turn's prompt + output reaches num_ctx (stop "length", the CLI reads max_tokens) — far below the CLI's own output
+maximum — so for a local session it is the window that is full: context-overflow (1.5.6 fit20: two review-tests /
+i18n sessions at 55k of 64k prompt ended so and were counted a plain error)."""
+
+
+def window_full(result):
+    """True when a local session's result event says the server cut a turn at the window's end."""
+    return isinstance(result, dict) and result.get("is_error") is True and result.get("api_error") in WINDOW_FULL_ERRORS
+
+
 def overflow_at(num_ctx):
     """The prompt tokens of one turn that make it context-overflow (Ollama cuts the front silently above num_ctx)."""
     return int(math.ceil(defaults.LOCAL_REVIEW_OVERFLOW_RATIO * num_ctx))

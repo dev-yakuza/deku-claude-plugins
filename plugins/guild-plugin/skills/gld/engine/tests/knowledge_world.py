@@ -3,11 +3,17 @@
 `build(home)` writes records/acme/widgets/ with:
 
     #11 done        plan-gate and done-gate leader answers, an analyze discovery the done gate sent to follow-up #30,
-                    a review-design major finding fixed by its second attempt, a kept work note, PR 41, issue.md
+                    a review-design major finding fixed by its second attempt (review-design 1 failed, on_fail sent
+                    it back to implement: implement 2, review-design 2 passed), a kept work note, PR 41, issue.md
                     naming #7, implement changed src/cache.py, src/locale.py (+ its docs/specs file)
-    #12 stopped     a human answer, a discovery with a secret and a home path in its note, a minor finding (left out),
+    #12 stopped     needs_leader on-fail-exceeded at review-design 1 (done-gate never ran), a human answer, a discovery
+                    with a secret and a home path in its note, a minor finding (left out),
                     implement changed src/cache.py, src/locale.py, src/ui.py
     #13             a folder without state.json (nothing to collect)
+
+The states are what the engine writes for those runs/ folders (1.5.7 W1): each step's status and latest_attempt agree
+with its runs/<step>/<n> folders (statemachine.mark_running / store.new_attempt), a step after the stopped one has not
+run, and totals count the attempts and leader calls (tests/test_feed.py FixtureTotals · FixtureSteps check both).
 
 `ANALYSIS`, `SDD_ANALYSIS` and `FACTS` are the docs/specs and ⑥ texts of the specs and fact collectors.
 """
@@ -30,7 +36,16 @@ def _write(path, obj):
         f.write(obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, indent=1) + "\n")
 
 
-def _state(home, n, head, updated, **free):
+def check_call(situation, answer, reason):
+    """A leader_calls entry of a check step's one leader session (driver._record_call: never counted; no cost — the
+    attempts' facts.json carry none, budget.issue_cost_split counts from them)."""
+    return {"kind": "check", "k": 1, "sessions": [1], "situation": situation, "step": None, "answer": answer,
+            "reason": reason, "cost_usd": 0.0, "counted": False, "failed": None}
+
+
+def _state(home, n, head, updated, steps=None, **free):
+    """Save the state of Issue `n`. `steps` = {step id: (status, latest_attempt, extra fields)} — a step left out is
+    pending without an attempt, as store.new_state makes it; a step with an attempt started at `head`."""
     p = pathsmod.EnginePaths(home, REPO, n)
     st = store.new_state(n, 2, STEPS, head, repo=REPO, mode="unattended", plugin_version="1.3.0-dev.1",
                          base_sha=BASE, branch=f"gld/{n}", remote_url="git@example:acme/widgets.git",
@@ -43,7 +58,11 @@ def _state(home, n, head, updated, **free):
                                  "leader_calls": 0, "warnings": 0},
                          stop=None, leader_calls=[], created_at="2026-12-01T09:00:00Z", updated_at=updated)
     for s in st["steps"]:
-        s["status"], s["latest_attempt"] = "done", 1
+        if s["id"] in (steps or {}):
+            status, latest, extra = steps[s["id"]]
+            s.update(status=status, latest_attempt=latest, **extra)
+            if latest is not None:
+                s["start_head"] = head
     for k, v in free.items():
         if isinstance(v, dict) and isinstance(st.get(k), dict):
             st[k].update(v)
@@ -96,8 +115,16 @@ Keep the locale fallback in src/locale.py; do not touch src/ui.py.
 """
 
 
+FAILED_REVIEW = {"on_fail_count": 1, "reason": "check-failed", "detail": "verdict-block"}
+
+
 def build(home):
     p = _state(home, 11, HEAD11, "2026-12-01T12:00:00Z",
+               steps={"analyze": ("done", 1, {}), "plan": ("done", 1, {}), "implement": ("done", 2, {}),
+                      "review-design": ("done", 2, FAILED_REVIEW), "done-gate": ("done", 1, {})},
+               totals={"attempts": 7},
+               leader_calls=[check_call("plan-gate", "plan", "fits-template"),
+                             check_call("done-gate", "approve", "acceptance-met")],
                github={"pr_number": 41}, followups=[{"key": "D1:0a1b2c3d", "kind": "debt", "disposition": "followup",
                                                       "number": 30, "comment_id": None, "dry_run": False,
                                                       "private_path": False, "at": "2026-12-01T11:00:05Z"}])
@@ -123,6 +150,8 @@ def build(home):
         "findings": [{"severity": "major", "file": "src/cache.py", "line": 44,
                       "text": "The key drops the region part of the locale (en-GB and en-US collide)."},
                      {"severity": "minor", "file": "src/cache.py", "line": 3, "text": "a name could be clearer"}]})
+    _attempt(p, "implement", 2, result={"status": "done", "discoveries": [], "note": "the key keeps the region"},
+             changed=["src/cache.py"])
     _attempt(p, "review-design", 2, role="tech-lead", result={"status": "done", "verdict": "pass", "discoveries": [],
                                                                "findings": []})
     _attempt(p, "done-gate", 1, kind="check", result={
@@ -132,9 +161,16 @@ def build(home):
             dict(disc, id="D1", role="requirements-engineer")]}}})
 
     p = _state(home, 12, HEAD12, "2026-12-02T12:00:00Z",
-               stop={"status": "needs_leader", "reason": "on-fail-exceeded", "step": "review-design",
+               steps={"analyze": ("done", 1, {}), "plan": ("done", 1, {}), "implement": ("done", 1, {}),
+                      "review-design": ("needs_leader", 1, FAILED_REVIEW)},
+               totals={"attempts": 4},
+               leader_calls=[check_call("plan-gate", "plan", "fits-template")],
+               stop={"status": "needs_leader", "reason": "on-fail-exceeded", "step": "review-design", "attempt": 1,
                      "at": "2026-12-02T11:00:00Z"})
     _write(os.path.join(p.issue_dir, "leader-decision.md"), DECISIONS_12)
+    _attempt(p, "analyze", 1, role="requirements-engineer", result={"status": "done", "discoveries": [], "note": "ok"},
+             changed=["docs/specs/12/analysis.md"])
+    _attempt(p, "plan", 1, kind="check")
     _attempt(p, "implement", 1, result={"status": "done", "note": "x", "discoveries": [
         {"kind": "security", "where": "src/ui.py", "blocks_current_ac": False,
          "note": f"The debug panel prints the token {SECRET} from /Users/someone/.config/widgets/env."}]},

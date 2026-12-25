@@ -64,6 +64,17 @@ unloads the model after every session; a session whose estimated input is above 
 output tokens (`runaway`); cost is none. `engine.py replay compare RUN [--repeat RUN2 …]` adds the seat table: per
 seat, per context band of the original (≤32k · ≤64k · ≤96k · >96k) and both — completion, Claude's blocks blocked too,
 wrong pass, wrong block, minutes median / p90, overflow, skips, and with `--repeat` the decisions that flip.
+1.5.7: `--variant provider:local+slim-review-diff` replays the same seats as the engine with
+`features.slim-review-diff` on would give them to the local model — in/review.diff without the session's own
+documents under docs/specs/<N>/ first, so the 0.6 × num_ctx size check reads the slim input. A session whose diff has
+none of those documents is skipped (`skip: variant: slim-review-diff: …` — its input would be provider:local's) after
+its size is estimated. The dry run (no `--yes`, free) prints `slim-review-diff: N/M 로컬 좌석 세션에 적용 · 크기 적합 전
+a/M → 후 b/M` (M = the sessions of the seats in `review.steps` the size check reached); run.json has `variants`
+[slim-review-diff, provider:local], compare the 「변형 조합」 and slim lines; `compare RUN --against <a provider:local run
+of the same plan>` gives the verdicts slim changed. This is the only combination: another name with `+` is refused.
+`replay run … --json OUT` without `--yes` writes the dry run's rows (`variant_status`, `local_estimate` with
+`unslimmed`, `slim`) — the ids of the sessions slim brings into the window (`unslimmed.tokens` > `limit` ≥ `tokens`)
+pick a plan's `items` for the local run; with `--yes` it is refused (the run's rows are its run.json).
 
 Files (all in the engine home, never in the records): `llm.json` (the settings), `llm/cache/<task>/<owner>/<repo>/
 <key>.json` (one answer; the key is the task, its input, the prompt and schema, the model's digest and options —

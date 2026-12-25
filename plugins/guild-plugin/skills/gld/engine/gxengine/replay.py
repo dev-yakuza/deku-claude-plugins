@@ -3,6 +3,7 @@ and compare the answers (design/guild/24-redesign/v120/plan-1-2.md §4).
 
     engine.py replay plan    [selection] [--json OUT]                  the sample and its expected cost (read only)
     engine.py replay run     (--plan FILE | [selection]) [--variant V] [--max-total-usd 40] [--yes] [--run-id ID]
+                             [--json OUT]                          1.5.7: the dry run's rows (no --yes; dry_run_json)
                              [--resume]                            continue run ID: only its sessions not started
                                                                    (and a `quota` one) run; 1.2.0 RR1: also a run
                                                                    that was killed — the session it was running
@@ -51,6 +52,11 @@ Rebuilding one session (§4.1 ①–⑥), never writing into the records:
   1.2.0 R5: for replay_variants.NEEDS_NOTES (work-notes) ⑤ gets the optional `notes` property (with_notes), and the
      notes the session returns are checked in its worktree before it is removed (worktree_notes — worknotes.check on
      the files there: start_head plus what the session wrote) — replay.json `notes`, compare's 「작업 노트」 line
+  1.5.7: `--variant provider:local+slim-review-diff` (replay_variants.COMBOS — the only names with "+"): the parts'
+     transforms in order (Runner.parts), so the local size check reads the slim in/ (local_estimate `unslimmed`: the
+     same input with the whole diff); a session slim-review-diff does not apply to is skipped after the estimate
+     (DEFERRED). Row `slim` {applied, diff_bytes | why}, run.json / compare `variants`, slim_fit — "N/M applied, fit
+     before → after" in the dry run and compare's Markdown
 
 Boundary of the replayed session = the engine's, with these paths: engine_records = <engine home>/replay (every
 run of every replay, so one run never reads another's results; its in/ is re-opened as usual), and the real
@@ -1161,6 +1167,14 @@ def _collect_outputs(wt, globs_, sdir):
     return got
 
 
+def _size(path):
+    """The byte size of a file (lstat), None when it cannot be read."""
+    try:
+        return os.lstat(path).st_size
+    except OSError:
+        return None
+
+
 def _writes(wt, environ):
     p = _git(wt, "status", "--porcelain", "--untracked-files=all", environ=environ, check=False)
     return [line[3:] for line in p.stdout.decode("utf-8", "replace").splitlines() if len(line) > 3]
@@ -1179,6 +1193,7 @@ class Runner:
         self.environ = dict(environ)
         self.variant = variant
         self.transform = replay_variants.get(variant)
+        self.parts = [(p, replay_variants.get(p)) for p in replay_variants.parts(variant)]    # 1.5.7: COMBOS
         self.cap = float(max_total_usd)
         self.claude_bin = claude_bin
         self.engine_home = pathsmod.engine_home(self.environ)
@@ -1216,6 +1231,11 @@ class Runner:
             if rv.get("num_ctx") is None:
                 raise ReplayError(f"{variant}: llm.json review.num_ctx unknown (engine.py llm setup --review)")
             self.local = rv
+
+    def variants_record(self):
+        """1.5.7: run.json `variants` of a combination — its parts in the order they ran (a single variant: none, the
+        format of before)."""
+        return {"variants": [p for p, _ in self.parts]} if len(self.parts) > 1 else {}
 
     def say(self, text):
         if self.out is not None:
@@ -1267,24 +1287,26 @@ class Runner:
         return {"base_url": r["base_url"], "model": r["model"], "num_ctx": r["num_ctx"],
                 **({"model_digest": r["model_digest"]} if isinstance(r.get("model_digest"), str) else {})}
 
-    def local_fit(self, work, rb, in_dir, row):
+    def local_fit(self, work, rb, in_dir, row, slim_cut=None):
         """1.5.6 L2 A4 (§3.2 시작 전): None when a provider:local session starts — its step is one of llm.json
         review.steps and its estimated input (in/ files + instruction + system prompt bytes, localprovider.estimate_tokens)
         fits 0.6 × num_ctx — else the skip's code and why. The estimate goes into the row (`local_estimate`) either
-        way; the model of the session becomes review.model."""
+        way; the model of the session becomes review.model. It reads in/ after every transform: 1.5.7 in a combination
+        with slim-review-diff (`slim_cut` = the bytes it took out of in/review.diff, 0 when it did not apply) the slim
+        input's — and the estimate also has `unslimmed` {bytes, tokens}, the same input with the whole diff."""
         r = self.local
         if work.get("step") not in r["steps"]:
             return f"{localprovider.CODE_STEP}: {work.get('step')} is not in llm.json review.steps"
         size = len((work.get("instruction") or "").encode("utf-8")) + len((rb.system_prompt or "").encode("utf-8"))
         for dirpath, _dirs, files in os.walk(in_dir):
             for f in files:
-                try:
-                    size += os.lstat(os.path.join(dirpath, f)).st_size
-                except OSError:
-                    continue
+                size += _size(os.path.join(dirpath, f)) or 0
         est = localprovider.estimate_tokens(size)
         limit = int(defaults.LOCAL_REVIEW_SIZE_RATIO * r["num_ctx"])
         row["local_estimate"] = {"bytes": size, "tokens": est, "limit": limit, "num_ctx": r["num_ctx"]}
+        if slim_cut is not None:
+            whole = size + slim_cut
+            row["local_estimate"]["unslimmed"] = {"bytes": whole, "tokens": localprovider.estimate_tokens(whole)}
         if not localprovider.size_eligible(est, r["num_ctx"]):
             return f"{localprovider.CODE_SIZE}: about {est} tokens > {limit} ({defaults.LOCAL_REVIEW_SIZE_RATIO} × num_ctx)"
         work.setdefault("session", {})["model"] = r["model"]
@@ -1339,6 +1361,7 @@ class Runner:
                     try:
                         got = self.prepare(n, item, os.path.join(tmp, str(n)))
                         row["variant_status"] = got[0]["status"] if got[1] is None else VARIANT_APPLIES
+                        row.update({k: got[0][k] for k in ("slim", "local_estimate") if k in got[0]})   # 1.5.7
                     except (ReplayError, OSError) as e:
                         row["variant_status"] = f"error: {e}"[:500]
                 rows.append(row)
@@ -1403,7 +1426,8 @@ class Runner:
                 if got.get("variant") not in (None, self.variant):
                     raise ReplayError(f"replay run {self.run_id} is variant {got.get('variant')!r}, not "
                                       f"{self.variant!r}")
-        return {"format": 1, "run_id": self.run_id, "variant": self.variant, "max_total_usd": self.cap,
+        return {"format": 1, "run_id": self.run_id, "variant": self.variant, **self.variants_record(),
+                "max_total_usd": self.cap,
                 **({"from_run": self.from_run} if self.from_run else {}),
                 **({"overrides": self.override_record()} if self.overrides else {}),
                 "instruction": (INSTRUCTION_REBUILT if self.variant in replay_variants.REBUILT
@@ -1450,7 +1474,8 @@ class Runner:
             if report is None:
                 os.makedirs(os.path.join(self.run_dir, "sessions"))
                 lock = lock_run(self.run_dir, f"replay run {self.run_id}")
-                report = {"format": 1, "run_id": self.run_id, "variant": self.variant, "max_total_usd": self.cap,
+                report = {"format": 1, "run_id": self.run_id, "variant": self.variant, **self.variants_record(),
+                          "max_total_usd": self.cap,
                           **({"from_run": self.from_run} if self.from_run else {}),
                           **({"overrides": self.override_record()} if self.overrides else {}),
                           "instruction": (INSTRUCTION_REBUILT if self.variant in replay_variants.REBUILT
@@ -1640,16 +1665,30 @@ class Runner:
                                    self.environ)
             _write_json(os.path.join(sdir, replay_variants.FINDINGS_FILE), got)
             rb.differences.append(FINDINGS_DIFFERENCE)
-        try:
-            work, in_dir2 = self.transform(work, in_dir)
-        except replay_variants.VariantError as e:
-            return stop(f"skip: variant: {e}")
-        if os.path.realpath(in_dir2) != os.path.realpath(in_dir):
-            raise ReplayError(f"variant {self.variant}: in_dir may not move")
+        deferred, slim_cut = None, 0
+        for part, fn in self.parts:                                 # 1.5.7: a combination's parts in order
+            diff = os.path.join(in_dir, replay_variants.REVIEW_DIFF)
+            size = _size(diff) if part == replay_variants.SLIM_REVIEW_DIFF else None
+            try:
+                work, in_dir2 = fn(work, in_dir)
+            except replay_variants.VariantError as e:
+                if len(self.parts) > 1 and part in replay_variants.DEFERRED and self.local is not None:
+                    deferred = str(e)                               # after the size estimate (COMBOS)
+                    row["slim"] = {"applied": False, "why": deferred[:300]}
+                    continue
+                return stop(f"skip: variant: {e}")
+            if os.path.realpath(in_dir2) != os.path.realpath(in_dir):
+                raise ReplayError(f"variant {self.variant}: in_dir may not move")
+            if size is not None and len(self.parts) > 1:
+                after = _size(diff)
+                row["slim"] = {"applied": True, "diff_bytes": [size, after]}
+                slim_cut = size - after
         if self.local is not None:                                  # 1.5.6 L2 A4: §3.2 before the start
-            why = self.local_fit(work, rb, in_dir, row)
+            why = self.local_fit(work, rb, in_dir, row, slim_cut if "slim" in row else None)
             if why is not None:
                 return stop(f"skip: variant: {why}")
+        if deferred is not None:
+            return stop(f"skip: variant: {deferred}")
         if self.variant in replay_variants.REWRITTEN:               # 1.2.0 L9: written again from the changed brief
             try:
                 work["instruction"] = rebuilt_instruction(item, work, rb.instruction, in_dir, rb.config, checkout,
@@ -2638,7 +2677,8 @@ def seat_row(src, rj):
            "orig": _side(orig), "replay": None, "started": False, "completed": False, "code": None, "skip": None,
            "error": None, "minutes": None,
            "estimate": (rj.get("local_estimate") or {}).get("tokens"),
-           "local_prompt_max": loc.get("prompt_tokens_max")}
+           "local_prompt_max": loc.get("prompt_tokens_max"),
+           "slim": (rj["slim"].get("applied") if isinstance(rj.get("slim"), dict) else None)}   # 1.5.7
     if status.startswith("skip"):
         row["skip"] = next((v for k, v in SEAT_SKIP_CODES.items() if k in status), "other")
         return row
@@ -2724,6 +2764,31 @@ def seats(sessions):
             "by_step_band": _seat_groups(rows, lambda r: f"{r['step']} · {r['band']}"), "sessions": rows}
 
 
+def slim_fit(rows):
+    """1.5.7 (variant provider:local+slim-review-diff): over the rows of a run or a dry run (replay.json / dry-run rows)
+    that have a local size estimate and a slim mark — the local seat sessions — {"sessions": M, "applied": N (slim
+    took something out), "fit_before": with the whole diff, "fit_after": with the slim one (≤ 0.6 × num_ctx,
+    localprovider.size_eligible)}; None when no row has both (another variant)."""
+    rs = [r for r in rows if isinstance(r, dict) and isinstance(r.get("slim"), dict)
+          and isinstance(r.get("local_estimate"), dict)]
+    if not rs:
+        return None
+
+    def fits(est, tokens):
+        return tokens is not None and localprovider.size_eligible(tokens, est["num_ctx"])
+    return {"sessions": len(rs), "applied": sum(1 for r in rs if r["slim"].get("applied")),
+            "fit_before": sum(1 for r in rs if fits(r["local_estimate"],
+                                                    (r["local_estimate"].get("unslimmed") or {}).get("tokens"))),
+            "fit_after": sum(1 for r in rs if fits(r["local_estimate"], r["local_estimate"].get("tokens")))}
+
+
+def slim_fit_line(s):
+    """The one line of slim_fit for the dry run and compare's Markdown."""
+    return (f"slim-review-diff: {s['applied']}/{s['sessions']} 로컬 좌석 세션에 적용 · 크기 적합(≤ "
+            f"{defaults.LOCAL_REVIEW_SIZE_RATIO} × num_ctx) 전 {s['fit_before']}/{s['sessions']} → 후 "
+            f"{s['fit_after']}/{s['sessions']}")
+
+
 def repeat_flips(runs):
     """§4.3 5: [(run id, sessions)] of the same sample run again → the sessions every run completed with a decision,
     those whose decision differs between the runs (`flipped`), and the pass (flipped / sessions ≤ SEAT_FLIPS)."""
@@ -2796,6 +2861,8 @@ def compare(run_dir, against=None, repeats=(), withs=()):
     inst = rep.get("instruction") or INSTRUCTION_RECORDED
     out = {"format": 1, "run": rep.get("run_id"), "variant": rep.get("variant"), "instruction": inst,
            "basis": BASIS_ORIGINAL, "groups": {}}
+    if rep.get("variants"):                                  # 1.5.7: a combination's parts
+        out["variants"] = list(rep["variants"])
     if withs:
         out["with"] = [_read_json(os.path.join(w, "run.json")).get("run_id") for w in withs]
     rows = _rows_vs_original(sessions)
@@ -2804,6 +2871,9 @@ def compare(run_dir, against=None, repeats=(), withs=()):
     out["skipped"] = {src: rj.get("status") for src, rj in sorted(sessions.items()) if not _ran(rj) and not _quota(rj)}
     out["quota"] = {src: {"status": rj.get("status"), "reset_at": rj.get("quota_reset_at")}
                     for src, rj in sorted(sessions.items()) if _quota(rj)}
+    sf = slim_fit(sessions.values())                         # 1.5.7: provider:local+slim-review-diff
+    if sf is not None:
+        out["slim"] = sf
     st = seats(sessions)                                     # 1.5.6 L2 A4
     if st is not None:
         out["seats"] = st
@@ -2893,6 +2963,10 @@ def _yn(x):
 def compare_markdown(rep):
     lines = [f"# R0 재생 비교 — {' + '.join([str(rep['run'])] + [str(w) for w in rep.get('with') or ()])} "
              f"({rep['variant']})", ""]
+    if rep.get("variants"):                                  # 1.5.7: a combination
+        lines += [f"변형 조합: {' → '.join(rep['variants'])} (이 순서로 적용)", ""]
+    if rep.get("slim"):
+        lines += [slim_fit_line(rep["slim"]), ""]
     if rep.get("control"):
         lines += [f"대조군: {rep['control']}", ""]
     lines += ["판정 일치는 엔진의 실효 판정(results.review_rules — 필수 check fail 은 block)으로 센다. "
@@ -3082,6 +3156,14 @@ def _plan_from_args(args, environ, records, checkouts):
                 all_tagged=args.all_tagged, after_pass=args.after_pass)
 
 
+def dry_run_json(runner, rows, slim=None):
+    """1.5.7: `replay run --json OUT` without --yes — the dry run's rows (Runner.dry_run: the rebuild check,
+    `variant_status`, and for a local variant `local_estimate` / `slim`) with the run's variant and parts and slim_fit;
+    the ids pick a sample of a plan (its `items[].id`)."""
+    return {"format": 1, "dry_run": True, "created_at": _now(), "variant": runner.variant, **runner.variants_record(),
+            **({"slim": slim} if slim is not None else {}), "sessions": rows}
+
+
 def run_cli(args, environ, out, plugin_root):
     """engine.py replay plan|run|compare → exit code (0 ok, 4 refused — cli maps ReplayError)."""
     records = _records_arg(args, environ)
@@ -3118,6 +3200,8 @@ def run_cli(args, environ, out, plugin_root):
         items = _plan_from_args(args, environ, records, checkouts)["items"]
     if args.resume and not args.run_id:
         raise ReplayError("--resume needs the --run-id of the run to continue")
+    if args.json and args.yes:                              # 1.5.7: a run's rows are its run.json
+        raise ReplayError("--json OUT goes with the dry run (no --yes); a run writes run.json")
     runner = Runner(environ, variant=args.variant, max_total_usd=args.max_total_usd, claude_bin=args.claude,
                     run_id=args.run_id, records=records, checkouts=checkouts, plugin_root=plugin_root, out=out,
                     from_run=os.path.abspath(args.from_run) if args.from_run else None,
@@ -3138,6 +3222,12 @@ def run_cli(args, environ, out, plugin_root):
                       f"{'; '.join(r['differences']) or '—'} |\n")
         applies = sum(1 for n, _ in todo if rows[n - 1].get("variant_status") == VARIANT_APPLIES)
         out.write(f"variant {args.variant}: applies to {applies} of {len(todo)} session(s)\n")
+        sf = slim_fit([rows[n - 1] for n, _ in todo])          # 1.5.7: provider:local+slim-review-diff
+        if sf is not None:
+            out.write(slim_fit_line(sf) + "\n")
+        if args.json:                                       # 1.5.7: the rows, to pick a sample from (dry_run_json)
+            _write_out(args.json, json.dumps(dry_run_json(runner, [rows[n - 1] for n, _ in todo], sf),
+                                             ensure_ascii=False, indent=1) + "\n", records)
         return 0
     rep = runner.run(items, resume=args.resume)
     stop = rep.get("stopped")
@@ -3201,6 +3291,8 @@ def add_parsers(sub, repo_type, parser_class):
                         "replayed role sessions get instead of the ones they had. 1.5.0 M1-D2: a session gets its "
                         "repository's — O/N, else the file's checkout's origin, else the sample's one repository; "
                         "a sample of several repositories needs one each")
+    x.add_argument("--json", metavar="OUT",
+                   help="1.5.7: the dry run's rows (no --yes): variant_status, local_estimate, slim — to pick a sample")
     x.add_argument("--max-total-usd", type=float, default=DEFAULT_MAX_TOTAL_USD)
     x.add_argument("--yes", action="store_true", help="really run (paid sessions)")
     x.add_argument("--claude", default="claude", help=argparse.SUPPRESS)

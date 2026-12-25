@@ -459,7 +459,9 @@ class Pieces(unittest.TestCase):
         # with no GitHub repository the label set is n/a and `bumped` is right.
         labels = sbx.central_labels()
         self.assertIn("guild:done", labels)
-        self.assertEqual(len(labels), 12)                               # 1.5.6 G5: guild:ready
+        self.assertEqual(len(labels), 10)                               # 1.5.6 G5: guild:ready; 1.5.7 D: no execute/test
+        self.assertNotIn("guild:execute", labels)
+        self.assertNotIn("guild:test", labels)
         self.assertEqual(sbx.check_scenario(scenario(github={"repo": "o/r", "labels": labels})), [])
         self.assertEqual(sbx.check_scenario(scenario(github=None)), [])
         probs = sbx.check_scenario(scenario(github={"repo": "o/r", "labels": labels[1:]}))

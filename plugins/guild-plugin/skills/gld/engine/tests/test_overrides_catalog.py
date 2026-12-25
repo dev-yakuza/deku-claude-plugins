@@ -7,7 +7,7 @@ import unittest
 from gxengine import defaults, overrides as O
 from gxengine.policy import limits as limitsmod
 
-V1_TARGETS = {"task": ["append"], "step.checks": ["add"], "step.reads": ["add"], "stage-select.always": ["add"],
+V1_TARGETS = {"task": ["append"], "step.checks": ["add"], "step.reads": ["add"],   # 1.5.7 D (H9): no stage-select.always
               "limit": ["set"], "method": ["add"]}
 
 NEVER = (

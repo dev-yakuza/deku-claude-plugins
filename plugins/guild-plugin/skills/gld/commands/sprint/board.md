@@ -14,9 +14,33 @@ Phase 0 step 0.
 > Machine tokens (column tokens, reason tokens, `state:` values) stay ASCII.
 
 > ⚠ **The engine (stage 4).** "The supervisor" below is the 0.98.7 generated bash supervisor. This
-> edition's supervisor is the engine (`commands/engine/sprint.md`) and it **projects nothing onto a board** (U5 —
-> no card writes, no `board_*` keys in the run marker, no `.board` file read at launch). A board set up here is
-> written by `plan` and `sync` only; tell the human so when they set one up for a sprint the engine will run.
+> edition's supervisors are the engine's — `sprint run` (`commands/engine/sprint.md`) and `flow run`
+> (`commands/engine/flow.md`) — and **both move the cards** (1.5.7, `features.board-cards`, on by default; the user's
+> decision of 12-24). Where this box and the text below disagree, **this box wins**:
+> - **What they write**: the column field (`column_field`) and, when `owned` names it, `fields.needs_human` — never
+>   `Order` · `Depends on` · `Sprint` (still `plan`'s seeding only), never `Status` or a field off `owned`. A member /
+>   item that starts → `in_progress` (Needs human cleared); stops for a person → `blocked` + `needs-human`; fails or is
+>   refused after it started → `blocked` + `failed:<code>` / `refused:<code>`; cannot start for a person's reason →
+>   `blocked` + `attended-run` · `remote-branch-exists` · `unsupported-epic`; done → `in_review` (`pr-unknown` without
+>   a PR); closed → `done`; its pull request merged → `done` (In review cards' PRs are read at most every 10 minutes
+>   while a run is alive, and once more at its end). A dependency wait, the quota, another engine on the Issue: no
+>   write — the card stays where `plan` put it (`Ready`). A card the board lacks is added (`item-add`, which answers
+>   the card the project has — never a second one); the engine never reads a card's value, archives or deletes.
+> - **When it reads the board settings**: `sprint.board` of the checkout's `.claude/guild/harness.json`, **once per
+>   run, at its start** (after the base check). There is no `.gld-sprint-<tracker>.board` file — a board set up while a
+>   run is alive is the **next** run's (Phase 7's *"이 run 은 이 보드에 투영하지 않습니다"* line stays true; the cure is
+>   the next `sprint run` / `flow run`, not waiting). `features.board-cards: false` in
+>   the engine settings `.claude/guild/config.json` turns it off with a board set up.
+> - **Failures never stop a run.** A failed write is recorded and tried again at the next chance (the next member or
+>   item, the flow's next boundary, the run's end, the next run), given up after three; a board that does not match
+>   its settings (step 3's mismatch) or a project not read three times turns the cards off for that run with one
+>   `warning:` line in the supervisor's output.
+> - **Where its record is**: not in the run marker (no `board_*` key there) but in the engine's ledger,
+>   shown by `engine.py sprint status --repo O/R --tracker T --json` → `board` (`flow facts --json` → `board` for the
+>   flow): `number` (the project the run wrote to — step 3b compares it with config), `last_write` (step 1's
+>   freshness), `writes`, `failed`, `gave_up`, `pending`, `off` (`mismatch` · `unreadable` — the run wrote no card),
+>   `columns` (cards per column as last written). Step 1 and step 4 read these in place of the marker's `board_*`
+>   counters; `null` (no ledger) is *"투영 기록 없음"*.
 
 ---
 

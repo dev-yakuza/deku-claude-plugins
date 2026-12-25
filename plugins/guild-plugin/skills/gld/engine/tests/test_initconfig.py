@@ -1160,3 +1160,14 @@ class EndToEnd(World):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TriageCapKept(unittest.TestCase):
+    """1.5.7 D (H14): init never drafts triage_meeting_max_usd — a committed one is kept, never a `→ null` row."""
+
+    def test_kept(self):
+        base = {"format": 1, "commands": {"test": {"cmd": "t"}}}
+        kept = []
+        rows = I.compare(dict(base, triage_meeting_max_usd=5), dict(base), kept=kept)
+        self.assertEqual(rows, [])
+        self.assertEqual([(k["area"], k["committed"]) for k in kept], [("triage_meeting_max_usd", 5)])

@@ -164,6 +164,26 @@ class AfterPr(S.Stage3):
         self.assertEqual(len(self.log("pr-updated")), 1)
         self.assertTrue(os.path.isfile(os.path.join(self.w.worktree, "src", "human.py")))
 
+    def test_q2_a_commit_made_in_the_issue_worktree_is_a_persons(self):
+        """1.5.7 Q2 (word_app #2174 / #2416): a person fixes a file in the Issue worktree after the PR and commits
+        there (nothing to fast-forward). Before: `--pr-review` said "no new commit" and the commit belonged to no one —
+        the next step that ran was charged with it. Now it is a person's like a pushed one: recorded, verified, pushed."""
+        self.finished(**{"pr-review": [answer("continue", "none", ids=())]})
+        with open(os.path.join(self.w.worktree, "src", "human.py"), "w", encoding="utf-8") as f:
+            f.write("h = 1\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.w.worktree, env=self.w.repo.env, check=True)
+        subprocess.run(["git", "-c", "user.name=h", "-c", "user.email=h@x", "commit", "-qm", "fix: by hand"],
+                       cwd=self.w.worktree, env=self.w.repo.env, check=True)
+        mine = self.w.wt_git("rev-parse", "HEAD").strip()
+        self.ok(self.pr_review())
+        self.assertEqual(self.calls("pr-review")[0].pr_review["fast_forward"]["commits"], 1)
+        st = self.state()
+        self.assertEqual([h["to"] for h in st["human_commits"]], [mine])
+        self.assertEqual(self.sstep("test")["latest_attempt"], 2, "judged again like a pushed commit")
+        self.assertEqual(self.sstep("implement")["latest_attempt"], 1)
+        self.assertEqual(len(self.log("pr-updated")), 1)
+        self.assertEqual(self.w.repo.remote_head("gld/42"), self.w.wt_git("rev-parse", "HEAD").strip())
+
     def test_tp3_a_diverged_branch_stops(self):
         self.finished()
         self.human_commit(force=True)

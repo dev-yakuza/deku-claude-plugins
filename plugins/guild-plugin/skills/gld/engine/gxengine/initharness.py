@@ -20,8 +20,8 @@
                by sprint, the engine never reads it, so a 0.98.x tracker such as word_app #1923 runs on unchanged);
                `version` stays the 0.98.x one (1.5.3 C1, carried_version) so the next `/gld update` brings what the
                migration does not write (the CLAUDE.md block, the personas, settings.json, the labels) and bumps it;
-             - takes `gates` out of the 0.98.x config.json (F13: removed on purpose — the commit gate reads
-               `gates.enabled` and has no off-switch any more); everything else stays in that file for P2.9, whose draft
+             - takes `gates` out of the 0.98.x config.json (F13: removed on purpose — the engine settings have no
+               `gates` key; `gates.enabled: false` stays only a person's emergency switch, 1.5.7 D H3); everything else stays in that file for P2.9, whose draft
                tool reads the 0.98.x commands, visual and engine keys from it; P2.9 `init write` replaces it;
              - puts this plugin's commit gate script in place and points the pre-commit hook at it (channel.plan_hook —
                the switch's hook code, T1);
@@ -291,12 +291,13 @@ PLUGIN_GATE = channel.DETECTOR                    # the plugin's gate_precommit.
 GITIGNORE_REL = f"{SELF_DIR}/.gitignore"
 GITIGNORE_LINES = ("memory/", ".gld-sprint-*.window", ".gld-sprint-*.board",
                    "gates/scripts/local/__pycache__/")
-LABELS = ("analyze", "design", "execute", "test", "qa", "done", "child", "children", "harness", "needs-human", "sprint")
-"""init §7's labels (without the prefix)."""
+LABELS = ("analyze", "design", "qa", "done", "child", "children", "harness", "needs-human", "sprint", "ready")
+"""init §7's labels (without the prefix) — the same set as its `gh label create` block (test_t2_migrate holds them
+equal): 1.5.6 G5 added `ready` there, 1.5.7 D took the 0.98.7 `execute` / `test` out."""
 SPRINT_KEYS = ("capacity", "max_stack_depth", "refactor_slot", "history", "board", "window")
 SPRINT_DEFAULTS = {"capacity": None, "max_stack_depth": 3, "refactor_slot": True, "history": [], "board": None,
                    "window": None}
-REMOVED = {"gates": "removed on purpose — the commit gate has no off-switch any more (parity F13)"}
+REMOVED = {"gates": "removed on purpose — the engine settings have no `gates` key (parity F13); `gates.enabled: false` is only a person's emergency switch (1.5.7 D)"}
 NOT_CARRIED = {"visual": "P2.9's draft tool makes the engine's verification rules from it",
                "engine": "P2.9's draft tool reads its irreversible globs and copy list",
                "local_developer": "no counterpart in this Guild"}
@@ -733,8 +734,8 @@ def plan_migration(top, repo, plugin_root, home, environ, gh=None, now=None, lab
             if k in cfg:
                 off = isinstance(cfg[k], dict) and cfg[k].get("enabled") is False
                 rep["removed"].append({"key": k, "value": cfg[k], "why": REMOVED[k]})
-                why = ("gates.enabled was false: the commit gate was OFF and is ON from now — it has no off-switch any "
-                       "more" if off else f"{REMOVED[k]}")
+                why = ("gates.enabled was false: the commit gate was OFF and is ON from now — turning it off again is "
+                       "a person's emergency switch, not a setting" if off else f"{REMOVED[k]}")
                 if not inherit:
                     change(defaults.ENGINE_SETTINGS, _without_keys(raw, REMOVED), None, top, "change",
                            f"`{k}` taken out ({why})")
@@ -751,7 +752,7 @@ def plan_migration(top, repo, plugin_root, home, environ, gh=None, now=None, lab
         deletes = plan_inherit(top, plugin_root, change, rep, have_harness=(state == "legacy"))
         if state == "none" and not rep["inherit"].get("harness"):
             rep["notes"].append(f"no {defaults.HARNESS_SETTINGS} is written (no 0.98.x settings, none in {OLD_DIR}/) — "
-                                "`/gld init` writes it (the engine never reads it)")
+                                "`/gld init` writes it (the engine reads only its `sprint.board`)")
     with open(os.path.join(plugin_root, PLUGIN_GATE), "rb") as f:
         gate = f.read()
     old_gate = _read_bytes(top, GATE_REL)

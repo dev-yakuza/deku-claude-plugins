@@ -78,6 +78,18 @@ _SCP_RE = re.compile(r"^(?:[^@/\s]+@)?[^:/\s]+:[^\s]+$")
 _REGULAR_MODES = ("100644", "100755")
 
 
+_REMOTE_COMMANDS = ("fetch", "push", "ls-remote")
+_REMOTE_TRANSIENT_RE = re.compile(
+    r"Could(?:n't| not) resolve host|Temporary failure in name resolution|Failed to connect to|Connection timed out"
+    r"|Operation timed out|Connection refused|Connection reset by peer|Network is unreachable|No route to host"
+    r"|The remote end hung up unexpectedly|early EOF|unexpected disconnect|RPC failed|returned error: 5[0-9][0-9]"
+    r"|HTTP/2 stream [0-9]+ was not closed cleanly|SSL_ERROR_SYSCALL|ssh: connect to host|kex_exchange_identification"
+    r"|Connection closed by remote host", re.IGNORECASE)
+_REMOTE_NEVER_RE = re.compile(
+    r"Permission denied|Authentication failed|could not read (?:Username|Password)|Repository not found"
+    r"|returned error: 4[0-9][0-9]|protected branch|hook declined|push refused", re.IGNORECASE)
+
+
 class GitError(Exception):
     """A git call failed. `.args_`, `.returncode`, `.stderr`. Judgment-fact failures → infra (§9.3)."""
 
@@ -86,6 +98,30 @@ class GitError(Exception):
         self.args_ = tuple(args_)
         self.returncode = returncode
         self.stderr = stderr
+
+    @property
+    def outside_transient(self):
+        """1.5.7 E P8: codes.TransientKind.GIT_REMOTE when a fetch / push / ls-remote failed because the remote did not
+        answer (remote_transient), else None."""
+        return "git-remote" if remote_transient(self) else None
+
+
+def remote_transient(e):
+    """1.5.7 E P8: True when GitError `e` is a network command (fetch, push, ls-remote) the remote did not answer — a
+    name that did not resolve, a refused / reset / timed-out connection, a hung-up remote, an HTTP 5xx, git killed
+    after its time limit. Never an authentication or permission refusal, a missing repository, a 4xx, a protected
+    branch or a declined hook (those stay what they are), nor any other git command."""
+    if not isinstance(e, GitError) or isinstance(e, (UnsafePath,)):
+        return False
+    args = [a for a in e.args_ if isinstance(a, str)]
+    if not any(a in _REMOTE_COMMANDS for a in args[:len(SAFE_CONFIG) + 2]):
+        return False
+    text = e.stderr or ""
+    if e.returncode is None and text == "timeout":
+        return True
+    if _REMOTE_NEVER_RE.search(text) or _REMOTE_NEVER_RE.search(str(e)):
+        return False
+    return bool(_REMOTE_TRANSIENT_RE.search(text))
 
 
 class RemoteDiverged(Exception):
@@ -734,6 +770,33 @@ def added_lines(ctx, old_sha, new_sha):
         elif not header and line.startswith("+") and path is not None:
             out.append((path, n, line[1:]))
             n += 1
+    return out
+
+
+def diff_lines(ctx, old_sha, new_sha):
+    """1.5.7 D2 P1b: the lines `old_sha..new_sha` adds and removes — [(path, sign, text)], sign "+" (the new path of the
+    file) or "-" (its old path), text files only (a binary file has no lines), renames with only their changed lines.
+    Same sha → []."""
+    if old_sha == new_sha:
+        return []
+    raw = git(ctx, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--find-renames",
+              "--ignore-submodules=none", f"{_need_sha(old_sha, 'old sha')}..{_need_sha(new_sha, 'new sha')}")
+    out, old, new, header = [], None, None, False
+    for line in raw.splitlines():
+        if line.startswith("diff --git "):
+            header, old, new = True, None, None
+        elif header and line.startswith("--- "):      # in the header only (as added_lines)
+            t = line[4:].strip('"')
+            old = t[2:] if t.startswith("a/") else None
+        elif header and line.startswith("+++ "):
+            t = line[4:].strip('"')
+            new = t[2:] if t.startswith("b/") else None
+        elif line.startswith("@@"):
+            header = False
+        elif not header and line.startswith("+") and new is not None:
+            out.append((new, "+", line[1:]))
+        elif not header and line.startswith("-") and old is not None:
+            out.append((old, "-", line[1:]))
     return out
 
 

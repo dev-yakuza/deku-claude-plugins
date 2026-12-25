@@ -68,6 +68,33 @@ AFTER_E2 = {
 leader seat). Without its rows (_without_human_evidence) they are AFTER_H1 / AFTER_L2 — every answer of before stays."""
 
 
+AFTER_P5 = {
+    "human": (5768, "d04377799f28e54402921da3913d664b41f95e8e72a4cd8ad5cde47637961a91"),
+    "stops": (294, "bc8621563e3827cd21b731fa4a54efdcd89f23e86647c8fad6bc925d58e2da51"),
+}
+"""1.5.7 P5: the human and stops matrices grew by the new stop reason prerequisite-wait (a human's row — the plan
+gate's — no leader seat). Without its rows (_without_prerequisite_wait) they are AFTER_E2 — every answer of before
+stays."""
+
+
+def _without_prerequisite_wait(rows):
+    """The rows of a matrix less those that name the stop reason prerequisite-wait (1.5.7 P5)."""
+    return [r for r in rows if SR.PREREQUISITE_WAIT.value not in json.dumps(_norm(r[1]), default=repr)]
+
+
+AFTER_P1B = {
+    "kinds": (84, "3f40643d0d20f71fa79305f1c9cec5c455a61e2d5a0cefd24e9cd49736c02ea4"),
+}
+"""1.5.7 D2 P1b: the kinds matrix grew by the new risk kind additive-schema (level 3 at every stage — without its
+switch a human's like data-migration). Without its rows (_without_additive_schema) it is BEFORE_D1 — every answer of
+before stays."""
+
+
+def _without_additive_schema(rows):
+    """The rows of a matrix less those that name the risk kind additive-schema (1.5.7 D2 P1b)."""
+    return [r for r in rows if codes.RiskKind.ADDITIVE_SCHEMA.value not in json.dumps(_norm(r[1]), default=repr)]
+
+
 def _without_human_evidence(rows):
     """The rows of a matrix less those that name the stop reason human-evidence (1.3.0 E2)."""
     return [r for r in rows if SR.HUMAN_EVIDENCE.value not in json.dumps(_norm(r[1]), default=repr)]
@@ -124,6 +151,12 @@ class CallPathAsBefore(unittest.TestCase):
         for name, fn in PJ.MATRICES.items():
             rows = fn()
             with self.subTest(matrix=name):
+                if name in AFTER_P5:
+                    self.assertEqual((len(rows), digest(rows)), AFTER_P5[name])
+                    rows = _without_prerequisite_wait(rows)
+                if name in AFTER_P1B:
+                    self.assertEqual((len(rows), digest(rows)), AFTER_P1B[name])
+                    rows = _without_additive_schema(rows)
                 if name in AFTER_E2:
                     self.assertEqual((len(rows), digest(rows)), AFTER_E2[name])
                     rows = _without_human_evidence(rows)

@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "repo": "acme/app",
+  "owner": "acme",
+  "number": 7,
+  "cards": {
+    "101": {"want": "done", "why": null, "have": "done", "have_why": null, "pr": 901, "item": "PVTI_101",
+            "tries": 0, "gave_up": false, "error": null, "at": "2026-12-24T03:00:00Z", "checked": "2026-12-24T02:50:00Z"},
+    "102": {"want": "blocked", "why": "needs-human", "have": "in_progress", "have_why": null, "pr": null,
+            "item": "PVTI_102", "tries": 1, "gave_up": false, "error": "rate-limited", "at": "2026-12-24T02:00:00Z",
+            "checked": null}
+  },
+  "writes": 4,
+  "failed": 1,
+  "gave_up": 0,
+  "last_write": "2026-12-24T03:00:00Z",
+  "off": null,
+  "errors": [{"at": "2026-12-24T03:05:00Z", "code": "rate-limited", "issue": 102}]
+}

@@ -15,8 +15,6 @@
       "labels": [
         "guild:analyze",
         "guild:design",
-        "guild:execute",
-        "guild:test",
         "guild:qa",
         "guild:done",
         "guild:child",

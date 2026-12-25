@@ -25,7 +25,7 @@ as **that file's** `$1, $2, …` (shift by one).
 | `daily` | `commands/sprint/daily.md` — read-only status; merge order; what is stuck |
 | `sync` | `commands/sprint/sync.md` — after a merge: on a squash/rebase-only repo, bring the stacked PRs above it level with the default branch (`_sprint_dag.md` Section G); with a board, move the merged members' cards to `Done` (any merge strategy) |
 | `retro` | `commands/sprint/retro.md` — metrics, capacity calibration, evolve, close the sprint, clean up its worktrees and branches |
-| `board` | `commands/sprint/board.md` — set up / inspect / reset the GitHub Projects kanban. **Optional infrastructure**: every other subcommand works without it (03-sprint-board.md D2) |
+| `board` | `commands/sprint/board.md` — set up / inspect / reset the GitHub Projects kanban. **Optional infrastructure**: every other subcommand works without it (03-sprint-board.md D2). Written by `plan`, `sync` and — 1.5.7 `features.board-cards` — the engine's `sprint run` / `flow run` |
 | *(empty)* | route to **`daily`** — the most-used read-only action. A bare invocation must never start something destructive |
 | a number or comma-list (e.g. `837,840`) | do **not** run. Report: *"`/gld sprint run 837,840`으로 실행하세요"* — this was the pre-sprint-subcommand form (`help.md`), and silently mapping it to `run` would start an unattended run the user did not ask for |
 | `--readiness` | do **not** run. Report: *"`/gld sprint run --readiness`"* — the flag moved onto `run` |

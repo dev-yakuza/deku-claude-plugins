@@ -50,7 +50,11 @@ class Skips(unittest.TestCase):
                             dict(issue=row(1, "guild:ready", "guild:needs-human"))],
             K.ATTENDED_RUN: [dict(issue=row(1), local={1: local(mode="attended")})],
             K.ENGINE_BUSY: [dict(issue=row(1), busy=[7])],
-            K.DEP_UNMERGED: [dict(issue=row(1, body="Depends on: #5\n"), deps={1: [5]})],
+            K.DEP_UNMERGED: [dict(issue=row(1, body="Depends on: #5\n"), deps={1: [5]}),
+                             dict(issue=row(1, body="Depends on: #5, #6\n"), deps={1: [5, 6]}, closing={5: [90]})],
+            K.DEP_PR_OPEN: [dict(issue=row(1, body="Depends on: #5\n"), deps={1: [5]}, closing={5: [90]}),   # 1.5.7 D
+                            dict(issue=row(1, body="Depends on: #5, #6\n"), deps={1: [5, 6]}, dep_merged=[6],
+                                 closing={5: [90]})],
             K.UNSUPPORTED_EPIC: [dict(issue=row(1, "guild:ready", "guild:children"))],
             K.RETRY_AFTER: [dict(issue=row(1), local={1: local(stop=needs_human("infra-stop", "quota", NOW + 60))}),
                             dict(issue=row(1, "guild:ready", "guild:children"), epics_on=True,
@@ -59,6 +63,10 @@ class Skips(unittest.TestCase):
                                 maintenance={"on": True, "kinds": {7: "deps", 8: "deps"}, "recent": [7, 8]})],
             K.MAINTENANCE_OFF: [dict(issue=maint(1, "deps")), dict(issue=maint(1, "security"), maintenance=None),
                                 dict(issue=maint(1, "deps"), maintenance={"on": False})],     # 1.5.0 M2b-D1
+            K.PREREQUISITE_WAIT: [dict(issue=row(1), local={1: local(stop=needs_human("prerequisite-wait"),    # 1.5.7 P5
+                                                                     prerequisites=[5])}),
+                                  dict(issue=row(1), local={1: local(stop=needs_human("prerequisite-wait"),
+                                                                     prerequisites=[5, 6])}, prereq_settled=[6])],
         }
         self.assertEqual(set(cases), set(K), "every reason has a case")
         for reason, rows in cases.items():
@@ -89,6 +97,28 @@ class Skips(unittest.TestCase):
         self.assertIsNone(self.one(row(1, "guild:ready", "guild:children"), epics_on=True,
                                    local={1: local(epic_waiting_until=NOW - 1)}))
 
+    def test_a_prerequisite_wait_goes_on_once_none_is_open(self):
+        """1.5.7 P5: a prerequisite-wait item whose prerequisites GitHub says are all settled (merged, closed, gone) is
+        no skip — it goes on (continue: the engine reads them again itself); it is never a needs-human skip, and an
+        inbox answer takes it as any stop."""
+        wait = needs_human("prerequisite-wait")
+        got = Q.build({"issues": [row(1)], "local": {1: local(stop=wait, prerequisites=[5, 6])},
+                       "prereq_settled": [5, 6], "now": NOW})
+        self.assertEqual((got["queue"], got["skipped"]), ([{"issue": 1, "rank": "ready", "action": "continue"}], []))
+        got = Q.build({"issues": [row(1)], "local": {1: local(stop=wait, prerequisites=[5])}, "answered": [1],
+                       "now": NOW})
+        self.assertEqual(got["queue"], [{"issue": 1, "rank": "answered", "action": "answer"}])
+        self.assertEqual(self.one(row(1), local={1: local(stop=wait, prerequisites=[])}), None)
+        # one closed without a merge: it goes on at once, although another is still open (a person's plan gate)
+        got = Q.build({"issues": [row(1)], "local": {1: local(stop=wait, prerequisites=[5, 6])},
+                       "prereq_settled": [5], "prereq_dropped": [5], "now": NOW})
+        self.assertEqual(got["queue"], [{"issue": 1, "rank": "ready", "action": "continue"}])
+        self.assertEqual(self.one(row(1), local={1: local(stop=wait, prerequisites=[5, 6])}, prereq_settled=[5]),
+                         ("prerequisite-wait", None), "one merged, one still open: it waits")
+        # its own `Depends on:` line still counts as before
+        self.assertEqual(self.one(row(1, body="Depends on: #9"), local={1: local(stop=wait, prerequisites=[5])},
+                                  prereq_settled=[5], deps={1: [9]})[0], "dep-unmerged")
+
     def test_retry_after_says_until(self):
         self.assertEqual(self.one(row(1), local={1: local(stop=needs_human("infra-stop", "quota", NOW + 60))}),
                          ("retry-after", NOW + 60))
@@ -104,12 +134,23 @@ class Passing(unittest.TestCase):
 
     TABLE = {"excluded-kind": False, "in-sprint": False, "taken": False, "needs-human": False, "attended-run": False,
              "engine-busy": True, "dep-unmerged": False, "unsupported-epic": False, "retry-after": True,
+             "dep-pr-open": True,                                 # 1.5.7 D (H6): its pull request is open
              "share-full": False,                                 # 1.5.0 item 2: only another new start frees it
-             "maintenance-off": False}                            # 1.5.0 M2b-D1: a person turns the switch on
+             "maintenance-off": False,                            # 1.5.0 M2b-D1: a person turns the switch on
+             "prerequisite-wait": False}                          # 1.5.7 P5: like dep-unmerged
 
     def test_every_reason_is_sorted(self):
         self.assertEqual(set(codes.FLOW_SKIP_PASSES), set(codes.FlowSkip.values()), "a new reason must be sorted")
         self.assertEqual(codes.FLOW_SKIP_PASSES, self.TABLE)
+
+    def test_a_dependency_with_an_open_pull_request_passes(self):
+        """1.5.7 D (H6, decided 12-23): `dep-unmerged` is 'not now' only while the dependency's pull request is open —
+        the flow waits (the wait cap ends a merge that never comes); with none it stays 'not for this flow'."""
+        facts = {"issues": [row(3, body="Depends on: #9")], "deps": {3: [9]}, "closing": {9: [50]}, "now": NOW}
+        self.assertEqual([(s["issue"], s["reason"]) for s in Q.passing(Q.build(facts))], [(3, "dep-pr-open")])
+        facts["closing"] = {}
+        got = Q.build(facts)
+        self.assertEqual((got["skipped"][0]["reason"], Q.passing(got)), ("dep-unmerged", []))
 
     def test_passing_of_a_build(self):
         facts = {"issues": [row(1), row(2, "guild:ready", "type:docs"), row(3, body="Depends on: #9"),
@@ -367,6 +408,24 @@ class Gather(unittest.TestCase):
         self.assertEqual([(q["issue"], q["rank"]) for q in rep["queue"]], [(20, "security"), (12, "ready"), (14, "ready")])
         facts, _extra = flow.gather(FakeGh(self.routes()), self.home, "acme/app", now=NOW)
         self.assertIsNone(facts["maintenance"], "no settings: off")
+
+    def test_the_prerequisites_of_a_waiting_item(self):
+        """1.5.7 P5: each prerequisite of a prerequisite-wait stop here is read once (an Issue or a pull request):
+        settled = no longer open, dropped = closed without a merge or gone; a read error counts as open."""
+        from unittest import mock
+        wait = {"stop": {"status": "needs_human", "reason": "prerequisite-wait"}, "prerequisites": [5, 6, 7, 8, 9]}
+        routes = self.routes(**{"issues/5": gh_issue(5),
+                                "issues/6": {"number": 6, "state": "closed", "pull_request": {"merged_at": "2026-12-24"}},
+                                "issues/7": gh_issue(7, state="closed", reason="not_planned"),
+                                "issues/9": github.GhError("boom", returncode=1, stderr="HTTP 502")})
+        real = flow.local_of
+        with mock.patch.object(flow, "local_of", lambda home, repo, n: wait if n == 14 else real(home, repo, n)):
+            facts, extra = flow.gather(FakeGh(routes), self.home, "acme/app", now=NOW)
+        self.assertEqual((facts["prereq_settled"], facts["prereq_dropped"]), ([6, 7, 8], [7, 8]))
+        self.assertTrue(any("#9" in w for w in extra["warnings"]), extra["warnings"])
+        got = Q.build(facts)
+        self.assertNotIn(14, [x["issue"] for x in got["skipped"]], "#7 was dropped: it goes on (a person's plan gate)")
+        self.assertIn(14, [x["issue"] for x in got["queue"]])
 
     def test_read_limit(self):
         gh = FakeGh(self.routes())

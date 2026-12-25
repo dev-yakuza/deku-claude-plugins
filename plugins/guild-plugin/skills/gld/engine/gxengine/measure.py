@@ -76,7 +76,8 @@ MAX_FILE_BYTES = 64 * 1024 * 1024
 CATEGORY_MAX = 60                  # 1.2.0 R9: an `other` blocker's category in a stop key, as the role wrote it
 
 DEFINITIONS = {
-    "human-questions": ("사람 질문 수", "stop 줄 to=needs_human 수(코드별·codes.stop_cause 별) + answer 줄 who=human 수",
+    "human-questions": ("사람 질문 수", "stop 줄 to=needs_human 수(코드별·codes.stop_cause 별; 1.5.7 P5: codes.WAITING_STOPS — "
+                        "prerequisite-wait 는 아무에게도 묻지 않으므로 빼고 셈) + answer 줄 who=human 수",
                         "log.jsonl"),
     "rule-stops": ("규칙 멈춤", "needs_human·needs_leader stop 줄을 data/measure/stop-classes.json 으로 분류 "
                    "(관문/절대 선/3등급/3등급(리더 주장)/3등급(역할 주장)/환경/규칙 후보/기계/엔진 결함/옛 기록/미분류(base-red)/"
@@ -416,7 +417,8 @@ def _human_wait(log):
     waits, pending = [], None
     for l in log:
         ev = l.get("event")
-        if ev == codes.LogEvent.STOP.value and l.get("to") == NEEDS_HUMAN and pending is None:
+        if (ev == codes.LogEvent.STOP.value and l.get("to") == NEEDS_HUMAN and pending is None
+                and l.get("code") not in codes.WAITING_STOPS):        # 1.5.7 P5: a prerequisite wait asks nobody
             pending = _epoch(l.get("ts"))
         elif ev == codes.LogEvent.ANSWER.value and l.get("who") == codes.Actor.HUMAN.value and pending is not None:
             at = _epoch(l.get("ts"))
@@ -600,7 +602,7 @@ def metrics(issues):
             if s["class"] == "unclassified":
                 rs["unclassified"].append({"issue": i["issue"], "folder": i["folder"], "ts": s["ts"], "to": s["to"],
                                            "code": s["code"], "step": s["step"], "key": s["key"], "why": s["basis"]})
-            if s["to"] == NEEDS_HUMAN:
+            if s["to"] == NEEDS_HUMAN and s["code"] not in codes.WAITING_STOPS:    # 1.5.7 P5: asks nobody
                 hq["stops"] += 1
                 _add(hq["by_code"], str(s["code"]))
                 _add(hq["by_cause"], s["cause"])
@@ -732,7 +734,8 @@ def report(scanned, *, records, since=None, until=None, now=None, quality=None):
             "digest_check": digest_check(iss, r["digest"]),
             "per_issue": [{k: i[k] for k in ("issue", "version", "outcome", "template", "size", "cost",
                                              "human_answers", "attempt_duration_s", "elapsed_s")}
-                          | {"stops_needs_human": sum(1 for s in i["stops"] if s["to"] == NEEDS_HUMAN)}
+                          | {"stops_needs_human": sum(1 for s in i["stops"] if s["to"] == NEEDS_HUMAN
+                                                    and s["code"] not in codes.WAITING_STOPS)}         # 1.5.7 P5
                           for i in iss],
         }
         if quality is not None:

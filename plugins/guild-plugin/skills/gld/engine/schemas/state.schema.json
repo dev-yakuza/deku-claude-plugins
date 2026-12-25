@@ -101,6 +101,8 @@
                 "max": {"type": "integer", "minimum": 0}
               }
             },
+            "prerequisites": {"type": "array", "maxItems": 10, "items": {"type": "integer", "minimum": 1}, "description": "1.5.7 P5 (features.prerequisite-wait): the open prerequisites (Issue / pull request numbers of this repository) a prerequisite-wait stop waits for — driver._park_on_prerequisites; kept on the needs_human plan-gate stop one of them closed without merge made (driver._look_at_prerequisites). codes.PREREQUISITE_WAIT_MAX."},
+            "checked_at": {"$ref": "#/$defs/ts", "description": "1.5.7 P5: when the engine last read the prerequisites of a prerequisite-wait stop (its start, then every look)."},
             "cap": {"enum": ["attempts", "budget_usd"], "description": "1.1.11: the cap an absolute-limit stop reached (statemachine.LIMIT_KEYS). Absent = another stop, or an earlier engine's (lifecycle.budget_stop_at_costless_step reads the totals then). A budget_usd stop at a costless step (statemachine.costless: a run step, create-pr / create-followups) may be continued."},
             "recommendation": {
               "anyOf": [
@@ -306,7 +308,7 @@
               "level": {"enum": ["human-decision", "notify", "proceed"]},
               "default_level": {"enum": ["human-decision", "notify", "proceed"]},
               "lowered": {"type": "boolean", "description": "E24: the settings lowered the level (shown in every PR)."},
-              "source": {"enum": ["path-rule", "role-code"]},
+              "source": {"enum": ["path-rule", "role-code", "additive-schema"], "description": "1.5.7 D2 P1b: additive-schema = the engine's check of an additive-schema change (driver._additive_schema_breaches; code destructive-migration, path the file, note the line)."},
               "code": {"enum": ["deploy-or-release", "external-api-effect", "shared-db-execution", "iac-apply", "resource-deletion", "destructive-migration", "data-transform", "breaking-api", "storage-format-change", "major-dependency-upgrade", "migration-file", null]},
               "path": {"type": ["string", "null"]},
               "step": {"$ref": "#/$defs/name"},
@@ -513,7 +515,7 @@
       "unsafe-path", "secret-detected", "close-keyword", "remote-diverged", "absolute-limit", "infra-stop",
       "engine-error", "format-mismatch", "stable-label",
       "step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced", "issue-closed",
-      "limit-reached", "human-evidence",
+      "limit-reached", "human-evidence", "prerequisite-wait",
       "unsupported-epic", "open-closing-pr", "done-unconfirmed",
       "epic-waiting", "epic-no-children", "epic-unreadable", "integration-gap"
     ]},

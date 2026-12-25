@@ -77,6 +77,22 @@ class Metrics(unittest.TestCase):
         self.assertEqual(hq["human_answers"], 3)
         self.assertEqual(hq["test_change_allowed"], 1)
 
+    def test_a_prerequisite_wait_is_no_human_question(self):
+        """1.5.7 P5: a `prerequisite-wait` stop (needs_human, nobody asked) is not counted as a question, and no human
+        wait opens at it; the plan gate a person gets after it is."""
+        import copy
+        issues = copy.deepcopy(_scan()["issues"])
+        before = measure.metrics(issues)["human-questions"]["stops"]
+        issues[0]["stops"].append({"ts": "2026-12-24T00:00:00Z", "to": measure.NEEDS_HUMAN, "code": "prerequisite-wait",
+                                   "step": "plan-gate", "cause": "issue", "class": "machine", "basis": "", "key": ""})
+        got = measure.metrics(issues)["human-questions"]
+        self.assertEqual(got["stops"], before)
+        self.assertNotIn("prerequisite-wait", got["by_code"])
+        stop = {"event": codes.LogEvent.STOP.value, "to": measure.NEEDS_HUMAN, "ts": "2026-12-24T00:00:00Z"}
+        human = {"event": codes.LogEvent.ANSWER.value, "who": codes.Actor.HUMAN.value, "ts": "2026-12-24T01:00:00Z"}
+        self.assertEqual(measure._human_wait([dict(stop, code="prerequisite-wait"), human]), ([], False))
+        self.assertEqual(measure._human_wait([dict(stop, code="plan-gate"), human]), ([3600.0], False))
+
     def test_rule_stops(self):
         rs = self.all["rule-stops"]
         self.assertEqual(rs["stops"], 9)

@@ -188,7 +188,7 @@ check("stage derivation: no live command keeps the four-label form",
       not [rel for rel in ("commands/atoms/_handoff.md", "commands/monitoring.md", "commands/rollback.md")
            if old in read(rel)])
 init = read("commands/init.md")
-check("init.md P2 §7 creates guild:ready", 'gh label create "guild:ready"' in init and "the twelve `guild:*` labels" in init)
+check("init.md P2 §7 creates guild:ready", 'gh label create "guild:ready"' in init and "the ten `guild:*` labels" in init)
 
 print(f"결과: PASS={ok} FAIL={bad}")
 sys.exit(1 if bad else 0)

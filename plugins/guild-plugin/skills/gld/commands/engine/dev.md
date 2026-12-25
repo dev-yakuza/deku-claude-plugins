@@ -56,12 +56,16 @@ records here are taken off and the work starts from analyze — the engine label
 A `- notice:` line (stage 4: the Issue is a child of an
 epic — `guild:child`; it runs as a single Issue) is relayed to the human once, as it is, with the parent's
 number and state it names; it asks nothing and changes nothing. An epic (1.1.0, `features.epics` on): section 4.
+1.5.7, `features.triage-auto` on (with `features.triage`): a run that made new follow-up Issues holds one triage meeting
+after its Issue is released (outside a sprint or flow — their supervisor does it then, 1.5.7 a flow's item too, or nobody; paid sessions, at most
+the settings' `triage_meeting_max_usd`, default $3; it writes only comments and guild labels — it closes nothing). Its result is final before that: the exit code and the PR or stop
+are the run's, never the meeting's — relay them as below and say nothing about the meeting.
 
 | exit | meaning | what to do |
 |---|---|---|
 | 0 (and `engine running`) | still running | call it again |
 | 0 | finished — the PR line shows the pull request | report the PR and stop |
-| 10 | stopped `needs_human` | run section 3 |
+| 10 | stopped `needs_human` | run section 3 (1.5.7: an `infra-stop` whose note begins *GitHub did not answer*, *the sandbox (srt) did not start the command* or *the git remote did not answer* is an outside failure that may pass — say so and that `rerun` once it answers continues; it is no engine error) |
 | 11 | stopped `needs_leader` (stage 2 only): the leader could not be reached — a quota stop past the wait limit, an infra failure of its session, or a judgment fact the engine could not collect | do **not** ask the human for an answer; tell them the leader will be called again and run `resume` without `--answer` (section 3, "Stage 2") once the cause is gone (quota reset, network) |
 | 4 | the engine refused to start (self check, closed Issue, settings, a leftover worktree; stage 4 also a leftover `gld/N` branch or open PR on the remote without engine state here — removing it is the human's; and `unsupported-epic`: the Issue is an epic (`guild:children`) and the repository switch `features.epics` is off — say *"이 저장소는 에픽 기능이 꺼져 있음(`features.epics`) — 자식을 하나씩 `/gld dev <자식>`"* (or the epic has a single-Issue engine run of its own — the line says so); with the switch on a child whose sibling it depends on is not merged is refused without a code — relay the line (it names `/gld dev <parent>`, which stacks the children, or the sibling to merge first); `open-closing-pr`: an open pull request on any branch already closes the Issue and this machine has no engine record of it — name the pull request(s) from the line and say the human reviews and merges or closes them first, the engine does not start a second one; `done-unconfirmed`: the Issue carries `guild:done`, is open, and no open pull request closes it — ask the human to close it when it is done or to remove `guild:done` to develop it again; 1.4.0 G1, any stage, without a code: the Issue carries `guild:proposal` — work the engine proposed that no person adopted yet: say *"엔진 제안 이슈입니다 — 채택하려면 `guild:proposal` 라벨을 떼고 다시 `/gld dev N`"*) | show the `refused:` reason from `status --json` (`last_events`) and stop. A self-check failure means the engine ran inside the sandbox: register the pattern from step 1.3 or approve the unsandboxed call, then run `/gld dev N` again |
 
@@ -71,6 +75,15 @@ The status output shows the stop reason, the step and the allowed answers. **Att
 (default): put the reason, the step and the allowed answers to the human with
 `AskUserQuestion`, plus an optional note. **Unattended** (`GLD_UNATTENDED=1`): do not ask —
 report the stop and end; the Issue stays stopped until a human runs `/gld resume N`.
+
+A `prerequisite-wait` stop (1.5.7, `features.prerequisite-wait` on, stage 4) is not a question: the plan gate found the
+Issue's named prerequisites (`prerequisite: open — #N` of the analysis, else its `Depends on` line) all still open, so it
+waits — no `guild:needs-human` label, status says `waiting for #N to be merged`. Do **not** ask the human; say
+*"선행 #N 이 머지될 때까지 기다림 — 머지 뒤 `/gld resume N`(답 없이)"* and end. `resume` WITHOUT an answer looks again
+(one GitHub read): all merged → it starts again from analyze on the merged base (exit 0 path, section 2); one closed
+as not planned / a pull request closed without a merge → the usual plan-gate stop for a person (exit 10 again with
+reason `plan-gate`); still open → it waits on, nothing else happens. A human who wants to decide anyway answers it
+like a plan gate (`plan`, `rerun`, `close-as-decided`, `escalate`).
 
 A `canary-failed` stop means the boundary canary of this CLI version and render template (I9)
 did not pass. The engine runs a missing one itself (haiku, cents, `canary` lines of log.jsonl),
@@ -144,6 +157,22 @@ follow-ups and (public repository) the security findings - relay those lines wit
   step to it - when the leader recommends adding a step (a role's request waits for the plan), pass it, or the
   step does not run (the engine prints the requested steps left out). A stop note `templates unusable: …` says
   which ones this repository cannot run and why (usually a missing path rule or role file).
+- 1.5.7, `features.bug-route` (on by default; needs `disclosure` and `risk-to-leader`): an analysis that says
+  `type: bug` with a fix that changes no production code is offered another template in place of `bug`, and the
+  leader plans it — `changes: tests-only` (only existing tests change: a test's own wait, isolation or order, an
+  out-of-date expected value) the `refactor` template, `docs-only` / `config-only` (with `stage-select`) `feature`.
+  The bug template's reproduction would be the file the fix changes, or nothing a fix could turn green, so `repro-red`
+  could never pass (omc #706 ended in a person's `rerun analyze`). The developer declares `fix-without-repro` (and each
+  changed test); the PR lists them. When no template of that row can run in the repository (or the Issue already
+  runs `bug`), `bug` as before.
+- 1.5.7, `features.additive-schema` (off by default; a repository opts in): an analysis whose only high risk of the
+  human kinds is `additive-schema` (a new table or column only, a migration test, its `## Schema change` section)
+  reaches the leader's plan gate instead of a `risk-high` stop for you; the plan must add `data-design` and
+  `data-review`. The PR lists the schema change first. A later stop `irreversible change: hard-to-revert
+  destructive-migration <file>` is the engine's check of that word — the branch's diff drops, renames or alters
+  what exists (the note and the PR line quote the line): answer `continue` when the hit is wrong (a comment, a test
+  setup), otherwise `rerun` with `--step` the step that wrote it and the instruction in the note. Off, `additive-schema` is a human's like
+  `data-migration`.
 
 **A bug Issue keeps its red reproduction** (readiness E4, both modes; the leader never answers these):
 - `plan-gate` with a note starting `bug-without-repro-red:` — the Issue is a bug Issue (a bug label such as
@@ -222,6 +251,17 @@ lists every answer). They change which stops reach a human, never how one is ans
 - `delete-orphan-goldens` (1.5.0, with `allow-test-change`): a golden only the deleted / changed tests of the Issue
   named goes with them as a declared `golden-orphaned` item — no stop, no `--allow-test-change` (an allowance still
   never covers a deleted file). A golden something else still names stops as before.
+- `plan-decision-reuse` (1.5.7): after the human answered `plan` at a plan-gate, the next plan-gate of the same
+  Issue (a rerun of `analyze`, a PR review, `/gld rollback` and a new `/gld dev`) whose analysis has the same type and
+  the risk kinds and acceptance criteria decided then, or fewer, goes to the leader with that decision (its note, the
+  template and the `--add` steps) instead of to the human again — the log says `human-decision-reused`. A changed or
+  new criterion, a new risk kind or another type is a `plan-gate` for the human as before. So the note of a `plan`
+  answer is the instruction a later plan-gate keeps: put in it what should hold the next time too.
+- `plan-notes-to-done-gate` (1.5.7): the acceptance criteria a `plan` note names (`AC #2 goes to a follow-up`) are
+  kept with their text; the done-gate leader sees the note and may approve with such a criterion left `unmet` when
+  the note deferred it — only an AC the note named whose text did not change since. The engine opens one follow-up
+  Issue for them and the PR's AC section says they are not in it. So write a deferral in the `plan` note with the AC
+  ids; a criterion the note does not name is a rerun or a question at the done-gate as before.
 
 After the pull request (stage 3), only when the human asks for it:
 - **PR reviews**: `--pr-review` (no answer) — the engine fast-forwards to commits people pushed on
@@ -229,6 +269,9 @@ After the pull request (stage 3), only when the human asks for it:
   SAME pull request when a step has to run again; nothing new → it ends at once. Branches that
   diverged stop as `remote-diverged` (a remote branch that is only ahead — "Update branch", a person's push — is
   fast-forwarded and verified again, also when the engine updates the pull request without `--pr-review`).
+  A commit a person made in the Issue worktree itself while the engine was not running (from the head the last run
+  left) is a person's the same way on any resume (1.5.7 Q2): no step is charged with it, the final verification
+  sees it, and `--pr-review` counts it as a new commit.
 - **A human overrules a review**: when a review's block stopped the Issue (`on-fail-exceeded` at
   that review step, `needs_human`), `--dismiss` with the review step id and `--reason-file` with
   the human's own reason (it is shown in the PR). It counts for that HEAD only; a red run, a

@@ -158,7 +158,8 @@ approving at 21:00 otherwise cannot know they are approving 03:00 three days lat
    ⑤ 실행 시간 창은 --window 로 직접 주세요. 엔진은 0.98.7 마커의 window 를 읽지 않습니다
       (harness.json 의 sprint.window 가 있으면 그 값을 넘깁니다).
    ⑥ 0.98.7 마커 댓글의 원장 키(retries·board_* 등)는 엔진의 첫 마커 갱신에서 사라집니다. 남겨 둘
-      것이 있으면 시작 전에 그 댓글을 복사해 두세요. 실행 중 보드 카드는 움직이지 않습니다.
+      것이 있으면 시작 전에 그 댓글을 복사해 두세요. 보드가 설정돼 있으면 엔진이 카드를 옮기고, 그 기록은
+      마커가 아니라 `sprint status --json` 의 board 에 남습니다.
    ⑦ 시작한 뒤 daily·retro 는 0.98.7 의 .sprint-logs/<T>/failures.jsonl 을 이 스프린트의 실패로
       읽지 않습니다(엔진 실행 전 기록).
    ```
@@ -236,6 +237,7 @@ When the status output says `finished` or `halted`:
 | `other-host` | Phase 1 step 3 |
 | `signal` | Someone stopped it. The running member finished first; re-run to continue |
 | `engine-error` | An engine failure, or the engine's files changed during the run (an update). The supervisor log has the traceback; re-run after it is fixed |
+| `infra-stop` | 1.5.7 (`features.transient-infra-stop`): something outside the engine did not answer — GitHub still failing after the engine's retries, srt not starting a command on a loaded machine (the base check's problem `srt-not-started` too), or the git remote. The halt note says which. Re-run once it answers (or the machine is less loaded); no engine incident is recorded |
 
 ⚠ **Never report a `halted:*` run with the normal counts alone.**
 

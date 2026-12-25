@@ -11,7 +11,7 @@
     "format": {"enum": [1]},
     "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
     "meeting": {"type": "integer", "minimum": 1},
-    "trigger": {"enum": ["member", "sprint-end", "run-end", "manual"]},
+    "trigger": {"enum": ["member", "sprint-end", "run-end", "manual", "flow-item"]},
     "dry_run": {"type": "boolean"},
     "started_at": {"type": "string"},
     "ended_at": {"type": ["string", "null"]},
@@ -82,7 +82,9 @@
           "status": {"enum": ["applied", "dry-run", "human-changed", "failed"]},
           "actions": {"type": "array", "items": {"type": "string"}},
           "comment_id": {"type": ["integer", "null"]},
-          "error": {"type": ["string", "null"]}
+          "error": {"type": ["string", "null"]},
+          "withheld": {"type": "array", "items": {"type": "string"},
+                       "description": "1.5.7 M: the actions an automatic meeting (trigger member / sprint-end / run-end / flow-item) did not write — no unattended GitHub write (triage.WITHHELD: close not_planned, the note on a duplicate's target); a person's engine.py triage writes them. Absent: none withheld."}
         }
       }
     },
@@ -94,7 +96,7 @@
         "required": ["number", "status", "notes"],
         "properties": {
           "number": {"type": "integer", "minimum": 1},
-          "status": {"enum": ["updated", "dry-run", "not-open", "unchanged", "edited-by-a-human", "failed"]},
+          "status": {"enum": ["updated", "dry-run", "not-open", "unchanged", "edited-by-a-human", "failed", "withheld"]},
           "notes": {"type": "array", "items": {"type": "string"}}
         }
       }

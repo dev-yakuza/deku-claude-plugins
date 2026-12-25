@@ -23,7 +23,8 @@
    "status": "needs_leader",
    "reason": "on-fail-exceeded",
    "step": "review-design",
-   "detail": null
+   "detail": null,
+   "prerequisites": null
   },
   "question": {
    "allowed_answers": [
@@ -118,35 +119,50 @@
    {
     "id": "plan",
     "status": "done",
-    "kind": null,
+    "kind": "check",
     "role": null,
     "latest_attempt": 1,
-    "attempts": 0,
+    "attempts": 1,
     "on_fail_count": 0,
     "reason": null,
     "latest": {
      "step": "plan",
      "attempt": 1,
-     "kind": null,
+     "kind": "check",
      "role": null,
      "role_class": null,
-     "model": null,
-     "effort": null,
-     "state": "no-facts",
-     "started_at": null,
-     "ended_at": null,
-     "duration_s": null,
-     "cost_usd": null,
-     "num_turns": null,
-     "end": null,
-     "inputs": [],
-     "in_files": [],
-     "outcome": null,
-     "result": null,
+     "model": "claude-sonnet-5-5",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": 0.25,
+     "num_turns": 7,
+     "end": "completed",
+     "inputs": [
+      "docs/specs/3/analysis.md",
+      "$RECORDS/acme/app/3/runs/plan/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": {
+      "status": null,
+      "verdict": null,
+      "blocked_by": null,
+      "outputs": [],
+      "checks": []
+     },
      "note": null,
      "last_line": null,
      "run": null,
-     "changed_files": null,
+     "changed_files": 0,
      "failure_kind": null
     },
     "all": null
@@ -154,35 +170,50 @@
    {
     "id": "implement",
     "status": "done",
-    "kind": null,
-    "role": null,
+    "kind": "role",
+    "role": "developer",
     "latest_attempt": 1,
-    "attempts": 0,
+    "attempts": 1,
     "on_fail_count": 0,
     "reason": null,
     "latest": {
      "step": "implement",
      "attempt": 1,
-     "kind": null,
-     "role": null,
-     "role_class": null,
-     "model": null,
-     "effort": null,
-     "state": "no-facts",
-     "started_at": null,
-     "ended_at": null,
-     "duration_s": null,
-     "cost_usd": null,
-     "num_turns": null,
-     "end": null,
-     "inputs": [],
-     "in_files": [],
-     "outcome": null,
-     "result": null,
-     "note": null,
+     "kind": "role",
+     "role": "developer",
+     "role_class": "work",
+     "model": "claude-sonnet-5-5",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
+     "cost_usd": 0.25,
+     "num_turns": 7,
+     "end": "completed",
+     "inputs": [
+      "docs/specs/3/analysis.md",
+      "$RECORDS/acme/app/3/runs/implement/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
+     "result": {
+      "status": "done",
+      "verdict": null,
+      "blocked_by": null,
+      "outputs": [],
+      "checks": []
+     },
+     "note": "paged the list",
      "last_line": null,
      "run": null,
-     "changed_files": null,
+     "changed_files": 0,
      "failure_kind": null
     },
     "all": null
@@ -190,35 +221,49 @@
    {
     "id": "test",
     "status": "done",
-    "kind": null,
+    "kind": "run",
     "role": null,
     "latest_attempt": 1,
-    "attempts": 0,
+    "attempts": 1,
     "on_fail_count": 0,
     "reason": null,
     "latest": {
      "step": "test",
      "attempt": 1,
-     "kind": null,
+     "kind": "run",
      "role": null,
      "role_class": null,
-     "model": null,
-     "effort": null,
-     "state": "no-facts",
-     "started_at": null,
-     "ended_at": null,
-     "duration_s": null,
+     "model": "sonnet",
+     "effort": "high",
+     "state": "done",
+     "started_at": "2026-12-08T09:01:00Z",
+     "ended_at": "2026-12-08T09:01:40Z",
+     "duration_s": 40.0,
      "cost_usd": null,
      "num_turns": null,
      "end": null,
-     "inputs": [],
-     "in_files": [],
-     "outcome": null,
+     "inputs": [
+      "docs/specs/3/analysis.md",
+      "$RECORDS/acme/app/3/runs/test/1/in/issue.md"
+     ],
+     "in_files": [
+      "issue.md"
+     ],
+     "outcome": {
+      "status": "done",
+      "code": null,
+      "detail": null
+     },
      "result": null,
      "note": null,
      "last_line": null,
-     "run": null,
-     "changed_files": null,
+     "run": {
+      "name": "test",
+      "exit_code": 0,
+      "timed_out": false,
+      "source": "engine"
+     },
+     "changed_files": 0,
      "failure_kind": null
     },
     "all": null
@@ -229,7 +274,7 @@
     "kind": "role",
     "role": "tech-lead",
     "latest_attempt": 2,
-    "attempts": 1,
+    "attempts": 2,
     "on_fail_count": 0,
     "reason": null,
     "latest": {

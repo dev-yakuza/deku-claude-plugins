@@ -78,7 +78,7 @@
     "cost_usd": 3.25,
     "cost_role_usd": 2.5,
     "cost_leader_usd": 0.75,
-    "leader_calls": 2,
+    "leader_calls": 0,
     "warnings": 0
   },
   "pr": {
@@ -180,5 +180,6 @@
   "notices": [],
   "exists": true,
   "features": null,
-  "epic": null
+  "epic": null,
+  "prerequisite_waits": []
 }

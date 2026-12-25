@@ -138,5 +138,54 @@ class Usage(KE.Store):
             self.assertEqual(V.NEEDS_KNOWLEDGE_USED, {V.KNOWLEDGE_USAGE})
 
 
+class Combination(unittest.TestCase):
+    """1.5.7: `provider:local+slim-review-diff` — the only defined combination (COMBOS); its transform is its parts'
+    in their order, every other name with "+" is refused."""
+
+    DIFF = ("diff --git a/docs/specs/7/analysis.md b/docs/specs/7/analysis.md\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/docs/specs/7/analysis.md\n@@ -0,0 +1,2 @@\n+AC 1\n+AC 2\n"
+            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n")
+    BRIEF = {"kind": "role", "role_class": "judge", "result_kind": "review", "step": "review-tests", "issue": 7,
+             "checks": ["test-quality"], "in_files": ["review.diff"], "inputs": ["docs/specs/7/analysis.md"],
+             "session": {"model": "sonnet", "effort": "medium"}, "instruction": "Review."}
+
+    def test_both_parts_in_order(self):
+        self.assertEqual(V.LOCAL_SLIM, "provider:local+slim-review-diff")
+        self.assertEqual(V.parts(V.LOCAL_SLIM), (V.SLIM_REVIEW_DIFF, V.LOCAL_PROVIDER))
+        self.assertEqual(V.parts(V.SLIM_REVIEW_DIFF), (V.SLIM_REVIEW_DIFF,))
+        self.assertIn(V.LOCAL_SLIM, V.names())
+        self.assertTrue(V.is_local(V.LOCAL_SLIM))
+        self.assertFalse(V.is_local(V.SLIM_REVIEW_DIFF))
+        self.assertEqual(V.slug(V.LOCAL_SLIM), "provider-local-slim-review-diff")
+        with tempfile.TemporaryDirectory() as t:
+            in_dir = os.path.join(t, "in")
+            os.makedirs(in_dir)
+            with open(os.path.join(in_dir, "review.diff"), "w", encoding="utf-8") as f:
+                f.write(self.DIFF)
+            got, d = V.get(V.LOCAL_SLIM)(json.loads(json.dumps(self.BRIEF)), in_dir)
+            self.assertEqual(d, in_dir)
+            self.assertEqual((got["session"]["provider"], got["session"]["effort"]), ("local", "low"))
+            with open(os.path.join(in_dir, "review.diff"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertTrue(text.startswith("Left out of this diff"))
+            self.assertNotIn("diff --git a/docs/specs/7/analysis.md", text)
+            # a part that does not apply stops the whole transform (the Runner defers slim's: replay.Runner.prepare)
+            with self.assertRaisesRegex(V.VariantError, "slim-review-diff: the recorded diff has none"):
+                V.get(V.LOCAL_SLIM)(json.loads(json.dumps(self.BRIEF)), in_dir)
+            with open(os.path.join(in_dir, "review.diff"), "w", encoding="utf-8") as f:
+                f.write(self.DIFF)
+            with self.assertRaisesRegex(V.VariantError, "provider:local: a review \\(judge\\) role session only"):
+                V.get(V.LOCAL_SLIM)(dict(json.loads(json.dumps(self.BRIEF)), role_class="writer"), in_dir)
+
+    def test_undefined_combinations_are_refused(self):
+        for bad in ("slim-review-diff+provider:local", "provider:local+none", "none+slim-review-diff",
+                    "provider:local+slim-review-diff+model:opus", "model:opus+effort:low", "provider:local+",
+                    "+slim-review-diff", "provider:local+rebuilt", "provider:local+code-mode"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(V.VariantError, "undefined variant combination .* "
+                                                                               "\\(defined: provider:local\\+slim"):
+                V.get(bad)
+        self.assertFalse(V.is_local("slim-review-diff+provider:local"))
+
+
 if __name__ == "__main__":
     unittest.main()

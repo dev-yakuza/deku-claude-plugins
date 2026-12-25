@@ -37,6 +37,12 @@ message after the work folder is gone.
 1.5.6 G1 N5 — a green run of the whole suite (no --only / --modules / --shell-tests) on a clean plugin tree writes its
 record <engine home>/run-all/green-<commit>.json (paths.run_all_green: commit, tests, wall time, at) — what
 `promote.py ship` looks for before it releases that commit. A red, partial or dirty run writes none (and says why).
+
+1.5.7 K2 — an interrupted run (Ctrl-C) stops its jobs for good: SIGTERM to each job's process group, then SIGKILL to
+a group still there after STOP_GRACE_S (named). A shard whose test runs the engine in its own process (the test
+worlds) does not die of SIGTERM: the engine's handler (driver._interruptible) ends that run with 128 + 15, the test
+fails on it and the shard goes on with the next test — it would outlive run_all (1.5.6 G1's `kill` of a test module
+showed the same: an F, and the process ran on until kill -9).
 """
 import argparse
 import fcntl
@@ -44,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,6 +71,8 @@ SHELL_FAIL = re.compile(r"^\s*(FAIL|ERROR|not ok)\b")
 BLOCK_END = re.compile(r"^(={20,}|Ran \d+ tests? in )")
 
 EXIT_BUSY = 3
+STOP_GRACE_S = 10.0
+"""1.5.7 K2: how long an interrupted run's jobs get after SIGTERM before their groups are killed."""
 """1.5.6 G1 N6: another heavy job holds the machine's heavy-job lock — nothing was started."""
 SHARDS = os.path.join(HERE, "unit_shards.py")
 TIMES = os.path.join(HERE, "test_times.json")
@@ -347,11 +356,10 @@ def main(argv=None):
     try:
         schedule(a, work, t0, pending, running, done, folders, lock)
     except KeyboardInterrupt:
-        for j in running:
-            try:
-                os.killpg(j["proc"].pid, 15)
-            except OSError:
-                pass
+        for name in stop_jobs(running):
+            print(f"run_all: {name} did not stop on SIGTERM within {STOP_GRACE_S:.0f} s — its group was killed "
+                  "(a test running the engine in its own process turns SIGTERM into a failure and goes on)",
+                  file=sys.stderr)
         print(f"run_all: interrupted — logs in {work}", file=sys.stderr)
         return 130
     wall = time.monotonic() - t0
@@ -364,6 +372,35 @@ def main(argv=None):
         path, why = green_record(a, rc == 0, state, expected, wall, home)            # 1.5.6 G1 N5
     print(f"run_all: green record {path}" if path else f"run_all: no green record ({why})")
     return rc
+
+
+def _signal_group(pid, sig):
+    try:
+        os.killpg(pid, sig)
+        return True
+    except OSError:                    # gone (macOS: EPERM for a group left with only its zombie leader)
+        return False
+
+
+def stop_jobs(running, grace=STOP_GRACE_S):
+    """1.5.7 K2: SIGTERM to each running job's process group; a job still running after `grace` seconds gets its group
+    killed (SIGKILL), and so does a group whose leader ended but whose other processes may not have. The names of the
+    jobs SIGTERM did not stop."""
+    for j in running:
+        _signal_group(j["proc"].pid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    for j in running:
+        try:
+            j["proc"].wait(timeout=max(deadline - time.monotonic(), 0.01))
+        except subprocess.TimeoutExpired:
+            pass
+    killed = []
+    for j in running:
+        if j["proc"].poll() is None:
+            killed.append(j["name"])
+        _signal_group(j["proc"].pid, signal.SIGKILL)
+        j["proc"].wait()
+    return killed
 
 
 def schedule(a, work, t0, pending, running, done, folders, lock=None):

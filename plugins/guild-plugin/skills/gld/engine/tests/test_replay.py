@@ -911,7 +911,7 @@ class LocalProvider(unittest.TestCase):
         ok_canary(env)
         return replay.Runner(env, claude_bin=fakes.FAKE_CLAUDE, plugin_root=W.PLUGIN_ROOT, records=records,
                              checkouts={"acme/app": self.w.repo.path}, out=io.StringIO(),
-                             variant=replay_variants.LOCAL_PROVIDER, **kw)
+                             **dict({"variant": replay_variants.LOCAL_PROVIDER}, **kw))
 
     def unloads(self, srv):
         return [r for r in srv.requests if r == ("POST", "/api/chat", localprovider.unload_body(self.MODEL))]
@@ -1072,6 +1072,149 @@ class LocalProvider(unittest.TestCase):
                 os.close(fd)
             self.assertEqual(self.unloads(srv), [])
         self.assertEqual(self.calls(), [])
+
+    def whole_diff(self, folder, doc_bytes=30000):
+        """The copied record's in/review.diff as an engine with slim off wrote it: the session's input
+        docs/specs/42/analysis.md (`doc_bytes` of it; 0: no document at all) and a source change."""
+        doc = ""
+        if doc_bytes:
+            lines = ["+AC line %05d " % i + "x" * 40 for i in range(doc_bytes // 56)]
+            doc = ("diff --git a/docs/specs/42/analysis.md b/docs/specs/42/analysis.md\nnew file mode 100644\n"
+                   f"--- /dev/null\n+++ b/docs/specs/42/analysis.md\n@@ -0,0 +1,{len(lines)} @@\n" + "\n".join(lines) + "\n")
+        with open(os.path.join(folder, "in", "review.diff"), "w", encoding="utf-8") as f:
+            f.write(doc + "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n"
+                          "-x = 1\n+x = 2\n")
+
+    def test_local_with_slim_review_diff_judges_the_size_of_the_slim_input(self):
+        """1.5.7: `provider:local+slim-review-diff` — slim-review-diff's transform first, then provider:local's, and
+        the size check (local_fit) on the slim input: a review whose whole diff is above 0.6 × num_ctx and whose slim
+        one fits runs on the local model (provider:local alone skips it ineligible-size). The dry run counts it
+        (slim_fit: applied, fit before → after), run.json / compare name both parts. A session slim-review-diff does
+        not apply to is skipped after its size estimate. The records stay byte for byte."""
+        records, folder = self.seat_records()
+        self.whole_diff(folder)
+        before = snapshot(records)
+        items = replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+        judge_n = 1 + [it["step"] for it in items].index("review-tests")
+        with self.server() as srv:
+            self.llm_json(srv, num_ctx=32768)
+            alone = self.local_runner(records, run_id="alone").dry_run(items)[judge_n - 1]
+            self.assertTrue(alone["variant_status"].startswith("skip: variant: ineligible-size"), alone)
+            self.assertNotIn("slim", alone)
+            self.assertIsNone(replay.slim_fit([alone]))
+
+            scn = self.local_scenario("local-slim.json", review(verdict="pass"))
+            r = self.local_runner(records, [scn], run_id="slim", variant=replay_variants.LOCAL_SLIM)
+            dry = r.dry_run(items)
+            row = dry[judge_n - 1]
+            self.assertEqual(row["variant_status"], replay.VARIANT_APPLIES)
+            self.assertTrue(row["slim"]["applied"])
+            whole, slim = row["slim"]["diff_bytes"]
+            self.assertGreater(whole - slim, 25000)
+            est = row["local_estimate"]
+            self.assertEqual(est["unslimmed"]["bytes"] - est["bytes"], whole - slim)
+            self.assertEqual(est["unslimmed"]["tokens"], alone["local_estimate"]["tokens"], "the same whole input")
+            self.assertGreater(est["unslimmed"]["tokens"], est["limit"])
+            self.assertLessEqual(est["tokens"], est["limit"])
+            self.assertTrue(dry[2 - judge_n]["variant_status"].startswith(
+                "skip: variant: provider:local: a review (judge) role session only"), dry[2 - judge_n])
+            self.assertEqual(replay.slim_fit(dry), {"sessions": 1, "applied": 1, "fit_before": 0, "fit_after": 1})
+
+            rep = r.run(items)
+            self.assertEqual(self.unloads(srv), [("POST", "/api/chat", localprovider.unload_body(self.MODEL))])
+        st = {s["n"]: s for s in rep["sessions"]}
+        self.assertEqual(st[judge_n]["status"], "done", st[judge_n])
+        self.assertEqual(st[judge_n]["variant"], "provider:local+slim-review-diff")
+        got = st[judge_n]["local_estimate"]                   # the instruction names the run's in/, not the dry run's
+        self.assertEqual(got["unslimmed"]["bytes"] - got["bytes"], whole - slim)
+        self.assertLessEqual(got["tokens"], got["limit"])
+        self.assertGreater(got["unslimmed"]["tokens"], got["limit"])
+        self.assertEqual((rep["variant"], rep["variants"]), ("provider:local+slim-review-diff",
+                                                             ["slim-review-diff", "provider:local"]))
+        self.assertEqual(r.run_id, "slim")
+        sdir = os.path.join(r.run_dir, "sessions", str(judge_n))
+        with open(os.path.join(sdir, "in", "review.diff"), encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("Left out of this diff: this Issue's documents under docs/specs/42/"))
+        with open(os.path.join(sdir, "brief.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["session"]["provider"], "local")
+        (call,) = self.calls()
+        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], self.MODEL)
+        cmp = replay.compare(r.run_dir)
+        self.assertEqual(cmp["variants"], ["slim-review-diff", "provider:local"])
+        self.assertEqual(cmp["slim"], {"sessions": 1, "applied": 1, "fit_before": 0, "fit_after": 1})
+        self.assertEqual(cmp["seats"]["sessions"][0]["slim"], True)
+        md = replay.compare_markdown(cmp)
+        self.assertIn("# R0 재생 비교 — slim (provider:local+slim-review-diff)", md)
+        self.assertIn("변형 조합: slim-review-diff → provider:local (이 순서로 적용)", md)
+        self.assertIn("slim-review-diff: 1/1 로컬 좌석 세션에 적용 · 크기 적합(≤ 0.6 × num_ctx) 전 0/1 → 후 1/1", md)
+        self.assertEqual(snapshot(records), before, "the records are read only")
+
+        # the CLI's dry run (no --yes) prints the count; an undefined combination is refused (exit 4)
+        env, plan_file = self.env(), os.path.join(self.tmp, "slim-plan.json")
+        ok_canary(env)
+        sel = ["--records", records, "--checkout", f"acme/app={self.w.repo.path}"]
+        self.assertEqual(cli.main(["replay", "plan", *sel, "--json", plan_file], environ=env, out=io.StringIO()), 0)
+        with self.server() as srv:
+            self.llm_json(srv, num_ctx=32768)
+            out = io.StringIO()
+            rc = cli.main(["replay", "run", "--plan", plan_file, *sel, "--run-id", "slim-dry",
+                           "--variant", "provider:local+slim-review-diff"], environ=env, out=out)
+            self.assertEqual(rc, 0, out.getvalue())
+            self.assertIn("variant provider:local+slim-review-diff: applies to 1 of 2 session(s)\n"
+                          "slim-review-diff: 1/1 로컬 좌석 세션에 적용 · 크기 적합(≤ 0.6 × num_ctx) 전 0/1 → 후 1/1\n",
+                          out.getvalue())
+            # --json OUT: the dry run's rows, to pick a sample (the ids of the sessions slim brings into the window)
+            dry_file = os.path.join(self.tmp, "slim-dry.json")
+            self.assertEqual(cli.main(["replay", "run", "--plan", plan_file, *sel, "--run-id", "slim-dry", "--json",
+                                       dry_file, "--variant", replay_variants.LOCAL_SLIM], environ=env,
+                                      out=io.StringIO()), 0)
+            with open(dry_file, encoding="utf-8") as f:
+                got = json.load(f)
+            self.assertEqual((got["dry_run"], got["variant"], got["variants"], got["slim"]),
+                             (True, replay_variants.LOCAL_SLIM, ["slim-review-diff", "provider:local"],
+                              {"sessions": 1, "applied": 1, "fit_before": 0, "fit_after": 1}))
+            new = [s["id"] for s in got["sessions"] if s.get("slim", {}).get("applied")
+                   and s["local_estimate"]["unslimmed"]["tokens"] > s["local_estimate"]["limit"]
+                   >= s["local_estimate"]["tokens"]]
+            self.assertEqual(new, [items[judge_n - 1]["id"]])
+            self.assertEqual(cli.main(["replay", "run", "--plan", plan_file, *sel, "--json", dry_file, "--yes",
+                                       "--variant", replay_variants.LOCAL_SLIM], environ=env, out=io.StringIO()), 4,
+                             "a run's rows are its run.json")
+            err = io.StringIO()
+            self.assertEqual(cli.main(["replay", "run", "--plan", plan_file, *sel, "--variant",
+                                       "slim-review-diff+provider:local"], environ=env, out=err), 4)
+        self.assertEqual(len(self.calls()), 1, "the dry run starts no session")
+
+        # no document of the session in its diff: the input would be provider:local's — skipped, its size kept
+        self.whole_diff(folder, doc_bytes=0)
+        judge = [it for it in items if it["step"] == "review-tests"]
+        with self.server() as srv:
+            self.llm_json(srv, num_ctx=32768)
+            r2 = self.local_runner(records, run_id="slim-none", variant=replay_variants.LOCAL_SLIM)
+            row = r2.run(judge)["sessions"][0]
+            self.assertEqual(self.unloads(srv), [])
+        self.assertTrue(row["status"].startswith("skip: variant: slim-review-diff: the recorded diff has none"), row)
+        self.assertEqual(row["slim"]["applied"], False)
+        self.assertEqual(row["local_estimate"]["unslimmed"]["tokens"], row["local_estimate"]["tokens"])
+        self.assertEqual(len(self.calls()), 1, "no second session")
+        self.assertEqual(replay.compare(r2.run_dir)["slim"], {"sessions": 1, "applied": 0, "fit_before": 1,
+                                                               "fit_after": 1})
+
+    def test_a_combination_part_is_in_no_set_the_runner_reads_by_name(self):
+        """1.5.7: replay.Runner reads the per-variant sets (REBUILT, REWRITTEN, NEEDS_*, …) by the run's name, which
+        for a combination is in none of them — so each part must be in none either (else a part would lose its
+        Runner side). A new combination of such a part needs those reads by part first."""
+        sets = {k: v for k, v in vars(replay_variants).items()
+                if isinstance(v, frozenset) and k != "DEFERRED"}
+        self.assertIn("REBUILT", sets)
+        self.assertIn("NEEDS_SUMMARY", sets)
+        for name, parts in replay_variants.COMBOS.items():
+            for p in parts + (name,):
+                for k, v in sets.items():
+                    with self.subTest(combo=name, part=p, set=k):
+                        self.assertNotIn(p, v)
+            self.assertNotIn(replay_variants.CODE_MODE, parts)          # Runner.code_mode reads the name too
+            self.assertNotIn(replay_variants.NONE, parts)
 
     def test_the_variant_takes_only_a_judge_of_a_local_seat(self):
         t = replay_variants.get("provider:local")

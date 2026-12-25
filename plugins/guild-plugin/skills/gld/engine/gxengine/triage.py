@@ -12,6 +12,9 @@ also carries `guild:triage` (TR1) and waits here: a meeting decides WHEN each is
   TR3  the meeting: one opinion session per seat (product-owner, tech-lead, qa; security when a candidate is a
        security follow-up), then one leader decision, checked by the engine.
   TR4  applying the decisions to GitHub, the meeting record, the repository lock and `engine.py triage`.
+  TR6  (1.5.7 M) the automatic meetings `auto` — R1 / R2 from the sprint supervisor, R3 from cli after a `dev` /
+       `resume` outside a supervisor; 1.5.7 E `flow-item` from the flow supervisor after an item — behind
+       `features.triage-auto` (off: sessions cost money).
 
 Nothing here asks a human: an unclear case is the leader's `backlog`; a meeting that cannot be held leaves the queue
 as it is for the next trigger.
@@ -30,10 +33,11 @@ DECISIONS = ("this-sprint", "next-sprint", "backlog", "close", "duplicate")
 THIS_SPRINT, NEXT_SPRINT, BACKLOG, CLOSE, DUPLICATE = DECISIONS
 PRIORITIES = ("P1", "P2", "P3")
 SIZES = ("S", "M", "L")
-TRIGGERS = ("member", "sprint-end", "run-end", "manual")
+TRIGGERS = ("member", "sprint-end", "run-end", "manual", "flow-item")
 """R1 between two sprint members · R2 the end of a sprint run · R3 the end of a `/gld dev|resume` outside a sprint ·
-R4 `engine.py triage` (triage.md §2.3)."""
-MEMBER, SPRINT_END, RUN_END, MANUAL = TRIGGERS
+R4 `engine.py triage` (triage.md §2.3) · 1.5.7 E `flow-item`: the flow supervisor's boundary after an item (or the
+flow's end after its last one) — R1's rule in a flow, which has no sprint to add a member to."""
+MEMBER, SPRINT_END, RUN_END, MANUAL, FLOW_ITEM = TRIGGERS
 
 # Why the engine took a decision out of the allowed list (the leader instruction shows these).
 NARROW_NOT_BETWEEN_MEMBERS = "not between two members of a running sprint (R1)"
@@ -209,18 +213,19 @@ def sprint_facts(tracker, members, *, capacity, added=0, window_left_min=None):
 def allowed(trigger, sprint=None, *, can_add=False):
     """{"decisions": [...], "narrowed": [[decision, why]], "this_sprint_max": n} — §2.5 rule 1. `this-sprint` stays
     only for R1 with the sprint's capacity known and above zero, and only when this build can add a member to a running
-    sprint (`can_add`, the added table — TR5); the leader may then put at most capacity_left there."""
+    sprint (`can_add`, the added table — TR5); the leader may then put at most capacity_left there. 1.5.7 M: a build
+    that cannot add one says so first — the supervisor's R1 reads no capacity (harness.json) while that is so."""
     if trigger not in TRIGGERS:
         raise TriageError(f"unknown trigger {trigger!r}")
     why = None
     if trigger != MEMBER or not sprint:
         why = NARROW_NOT_BETWEEN_MEMBERS
+    elif not can_add:
+        why = NARROW_NO_ADDED_TABLE
     elif sprint.get("capacity_left") is None:
         why = NARROW_CAPACITY_UNKNOWN
     elif sprint["capacity_left"] <= 0:
         why = NARROW_NO_CAPACITY
-    elif not can_add:
-        why = NARROW_NO_ADDED_TABLE
     if why:
         return {"decisions": [d for d in DECISIONS if d != THIS_SPRINT], "narrowed": [[THIS_SPRINT, why]],
                 "this_sprint_max": 0}
@@ -297,7 +302,7 @@ COMPLETED = "completed"
 BUDGET_END = "budget"
 
 # Why a meeting was not held (meeting.json `failure.code`). The queue stays; the next trigger tries again (§2.3).
-FAIL_MEETING_BUDGET = "meeting-budget"     # the meeting spent TRIAGE_MEETING_MAX_USD before a session
+FAIL_MEETING_BUDGET = "meeting-budget"     # the meeting spent its cap (settings triage_meeting_max_usd, default $3)
 FAIL_NO_OPINION = "no-opinion"             # no seat gave a usable opinion
 FAIL_LEADER_FORMAT = "leader-format"       # the leader's answer was refused TRIAGE_LEADER_FORMAT_TRIES times
 FAIL_LEADER_BUDGET = "leader-budget"       # the leader session reached its --max-budget-usd
@@ -694,15 +699,18 @@ def _opinion_line(seats, number):
     return " · ".join(parts) or "(없음)"
 
 
-def decision_comment(meeting, d, seats):
+def decision_comment(meeting, d, seats, unattended=False):
     """The decision comment body (§2.6) — engine text, no `#` headings (github neutralises it; the marker and the
-    `Duplicate of #M` line are added after)."""
+    `Duplicate of #M` line are added after). 1.5.7 M: `unattended` (an automatic meeting) closes nothing — the comment
+    says a person closes it (WITHHELD)."""
     word = WORDS[d["decision"]] + (f" #{d['duplicate_of']}" if d["decision"] == DUPLICATE else "")
     lines = [f"**Guild (gld) 트리아지 회의 {meeting} — 결정: {word} ({d['priority']})**", "",
              f"- 이유: {_short(d.get('reason'))}", f"- 참석자 의견: {_opinion_line(seats, d['id'])}"]
     if d.get("dissent"):
         lines.append(f"- 이견: {_short(d['dissent'])}")
-    if d["decision"] in (CLOSE, DUPLICATE):
+    if d["decision"] in (CLOSE, DUPLICATE) and unattended:
+        lines.append(UNATTENDED_CLOSE_LINE)
+    elif d["decision"] in (CLOSE, DUPLICATE):
         lines.append("- 회의가 이 이슈를 닫았습니다(not planned). 다시 열면 회의는 이 이슈를 다시 다루지 않습니다.")
     else:
         lines.append("- 라벨을 바꾸면 사람의 결정이 이깁니다 — 회의는 이 이슈를 다시 다루지 않습니다.")
@@ -713,9 +721,26 @@ def duplicate_note(meeting, number, origin):
     return (f"**Guild (gld) 트리아지 회의 {meeting}** — #{number}(#{origin}의 후속)을 이 이슈의 중복으로 닫았습니다.\n")
 
 
-def _row(d, status, actions=(), comment_id=None, error=None):
-    return {"number": d["id"], "decision": d["decision"], "priority": d["priority"], "status": status,
-            "actions": list(actions), "comment_id": comment_id, "error": error}
+def _row(d, status, actions=(), comment_id=None, error=None, withheld=()):
+    row = {"number": d["id"], "decision": d["decision"], "priority": d["priority"], "status": status,
+           "actions": list(actions), "comment_id": comment_id, "error": error}
+    if withheld:
+        row["withheld"] = list(withheld)
+    return row
+
+
+# 1.5.7 M: what an automatic meeting (R1–R3, nobody at the keyboard) does not write. The unattended GitHub writes the
+# user allowed (12-22, v156 G7; 12-24 the board's Status) are comments, guild labels and closing an Issue whose pull
+# request merged — closing a follow-up as not planned / a duplicate, the duplicate marking (`Duplicate of #M` and the
+# note on #M, which says it was closed) and editing the origin PR's body are not among them: the meeting record keeps
+# them (`withheld`), the decision comment says a person closes it. `engine.py triage` (a person's command) writes them.
+WITHHELD = ("close not_planned", "comment #")
+UNATTENDED_CLOSE_LINE = ("- 자동 회의는 이슈를 닫지 않습니다 — 닫을지는 사람이 정합니다(`gh issue close <번호> --reason "
+                         "\"not planned\"`). 회의는 이 이슈를 다시 다루지 않습니다.")
+
+
+def _withheld(action):
+    return any(action == w or action.startswith(w) for w in WITHHELD)
 
 
 def _plan(d):
@@ -736,12 +761,13 @@ def _plan(d):
     return acts
 
 
-def apply(gh, inp, held, *, meeting, dry_run, on_this_sprint=None, on_row=None):
+def apply(gh, inp, held, *, meeting, dry_run, on_this_sprint=None, on_row=None, unattended=False):
     """Apply the leader's decisions (§2.6) → applied rows in decision order. Each follow-up is read again first: one a
     human closed or took off the queue is left alone (`human-changed`, a human wins). A GitHub failure or a secret in
     the text fails that row only (`failed` — it stays in the queue for the next meeting). Dry run: nothing written,
     the rows say what would be. `on_this_sprint(candidate, decision)` adds a member to the running sprint (TR5); a
-    `this-sprint` without it fails its row (the allowed list never offers it then)."""
+    `this-sprint` without it fails its row (the allowed list never offers it then). 1.5.7 M `unattended` (R1–R3):
+    the WITHHELD actions are not written — each row lists them as `withheld`."""
     from . import outbound
     cands = {c["number"]: c for c in inp["candidates"]}
     out = []
@@ -749,30 +775,36 @@ def apply(gh, inp, held, *, meeting, dry_run, on_this_sprint=None, on_row=None):
     for d in held["decisions"]:
         c = cands[d["id"]]
         acts = _plan(d)
+        withheld = [a for a in acts if _withheld(a)] if unattended else []
+        acts = [a for a in acts if a not in withheld]
         if dry_run:
-            row = _row(d, "dry-run", acts)
+            row = _row(d, "dry-run", acts, withheld=withheld)
         else:
             try:
                 now = github.issue_now(gh, d["id"])
                 if now["state"] != "open" or github.TRIAGE_LABEL not in now["labels"]:
-                    row = _row(d, "human-changed", [], error=f"{now['state']}, labels {', '.join(now['labels'])}")
+                    row = _row(d, "human-changed", [], error=f"{now['state']}, labels {', '.join(now['labels'])}",
+                               withheld=withheld)
                 else:
                     if labels_known is None:
                         labels_known = github.label_names(gh)
-                    row = _apply_one(gh, c, d, meeting, held.get("seats"), acts, labels_known, on_this_sprint)
+                    row = _apply_one(gh, c, d, meeting, held.get("seats"), acts, labels_known, on_this_sprint,
+                                     withheld)
             except (github.GhError, outbound.SecretDetected, outbound.ScanError, TriageError) as e:
-                row = _row(d, "failed", acts, error=_short(str(e), 300))
+                row = _row(d, "failed", acts, error=_short(str(e), 300), withheld=withheld)
         out.append(row)
         if on_row is not None:
             on_row(row)
     return out
 
 
-def _apply_one(gh, c, d, meeting, seats, acts, known, on_this_sprint):
+def _apply_one(gh, c, d, meeting, seats, acts, known, on_this_sprint, withheld=()):
     done = []
-    tail = f"\nDuplicate of #{d['duplicate_of']}\n" if d["decision"] == DUPLICATE else ""
-    cid = github.comment_once(gh, d["id"], decision_comment(meeting, d, seats), decision_marker(meeting, c["origin"]["key"]),
-                              tail=tail, same=_decided_before(c["origin"]["key"]))
+    unattended = bool(withheld)
+    tail = f"\nDuplicate of #{d['duplicate_of']}\n" if d["decision"] == DUPLICATE and not unattended else ""
+    cid = github.comment_once(gh, d["id"], decision_comment(meeting, d, seats, unattended),
+                              decision_marker(meeting, c["origin"]["key"]), tail=tail,
+                              same=_decided_before(c["origin"]["key"]))
     done.append("comment")
     for a in acts[1:]:
         if a.startswith("label "):
@@ -789,7 +821,7 @@ def _apply_one(gh, c, d, meeting, seats, acts, known, on_this_sprint):
         elif a.startswith("unlabel "):
             github.remove_label(gh, d["id"], a[len("unlabel "):])
         done.append(a)
-    return _row(d, "applied", done, comment_id=cid)
+    return _row(d, "applied", done, comment_id=cid, withheld=withheld)
 
 
 # --- the origin PR's line ------------------------------------------------------------------------------------------------
@@ -814,9 +846,10 @@ def noted_body(body, notes):
     return body, changed
 
 
-def note_prs(gh, inp, applied, held, *, dry_run):
+def note_prs(gh, inp, applied, held, *, dry_run, unattended=False):
     """§2.6: the origin PR's 「분리한 후속 이슈」 line gets a word on the decision — only while the PR is open and its body
-    is still the engine's (re-sending it would neutralise a human's `#N`). Rows {number, status, notes}."""
+    is still the engine's (re-sending it would neutralise a human's `#N`). Rows {number, status, notes}. 1.5.7 M
+    `unattended` (R1–R3): a PR body edit is no unattended write — every row is `withheld` (no read, no write)."""
     from . import outbound
     cands = {c["number"]: c for c in inp["candidates"]}
     by_pr = {}
@@ -828,8 +861,8 @@ def note_prs(gh, inp, applied, held, *, dry_run):
     out = []
     for pr, notes in sorted(by_pr.items()):
         shown = [f"#{n}{t}" for n, t in sorted(notes.items())]
-        if dry_run:
-            out.append({"number": pr, "status": "dry-run", "notes": shown})
+        if dry_run or unattended:
+            out.append({"number": pr, "status": "withheld" if unattended else "dry-run", "notes": shown})
             continue
         try:
             state, body = github.pr_body(gh, pr)
@@ -923,11 +956,14 @@ class repo_lock:
 
 
 def run(gh, tpaths, *, trigger, dry_run, seats_factory, sprint=None, can_add=False, on_this_sprint=None,
-        lock_wait_s=defaults.TRIAGE_LOCK_WAIT_S, sleep=time.sleep, say=None):
+        lock_wait_s=defaults.TRIAGE_LOCK_WAIT_S, sleep=time.sleep, say=None, max_usd=defaults.TRIAGE_MEETING_MAX_USD,
+        unattended=False):
     """One triage meeting from the lock to the record. Never raises for a meeting that cannot be held — the report
     says why (`failure`), the queue stays (§2.3: a meeting's failure never changes the run that triggered it).
 
-    seats_factory(tpaths, k) → run_seat (SessionSeats in production; it may have check_canary()).
+    seats_factory(tpaths, k) → run_seat (SessionSeats in production; it may have check_canary()). `max_usd` = the
+    meeting's cap (1.5.7 D H14: RepoConfig.triage_meeting_max_usd, default $3). `unattended` (1.5.7 M, auto): the
+    WITHHELD writes are recorded, not made (apply, note_prs).
     Returns {meeting: k | None, held, failure: {code, detail} | None, candidates, applied, prs, cost_usd}."""
     from . import fsafe
     say = say or (lambda line: None)
@@ -953,12 +989,12 @@ def run(gh, tpaths, *, trigger, dry_run, seats_factory, sprint=None, can_add=Fal
             _log(tpaths, k, "triage-start", trigger=trigger, candidates=report["candidates"], dry_run=bool(dry_run))
             say(f"triage meeting {k}: {len(inp['candidates'])} follow-up(s) — "
                 + ", ".join(f"#{n}" for n in report["candidates"]))
-            held = _hold(tpaths, k, inp, seats_factory, say)
+            held = _hold(tpaths, k, inp, seats_factory, say, max_usd)
             applied, prs = [], []
             if held["held"]:
                 applied = apply(gh, inp, held, meeting=k, dry_run=dry_run, on_this_sprint=on_this_sprint,
-                                on_row=lambda r: _log(tpaths, k, "triage-applied", **r))
-                prs = note_prs(gh, inp, applied, held, dry_run=dry_run)
+                                on_row=lambda r: _log(tpaths, k, "triage-applied", **r), unattended=unattended)
+                prs = note_prs(gh, inp, applied, held, dry_run=dry_run, unattended=unattended)
             rec = record(inp, held, applied, prs, meeting=k, dry_run=dry_run, started_at=started)
             fsafe.write_json(tpaths.meeting_json(k), rec, root=root)
             _log(tpaths, k, "triage-end", held=rec["held"], failure=rec["failure"], cost_usd=rec["cost_usd"])
@@ -979,13 +1015,13 @@ def _digest(tpaths, rec, say):
         say(f"triage: digest line not recorded: {type(e).__name__}: {e}"[:500])
 
 
-def _hold(tpaths, k, inp, seats_factory, say):
+def _hold(tpaths, k, inp, seats_factory, say, max_usd=defaults.TRIAGE_MEETING_MAX_USD):
     from . import render, session
     try:
         seats = seats_factory(tpaths, k)
         if hasattr(seats, "check_canary"):
             seats.check_canary()
-        return hold(inp, seats, say=say)
+        return hold(inp, seats, max_usd=max_usd, say=say)
     except TriageError as e:
         code = FAIL_CANARY if "canary" in str(e) else FAIL_SESSION_START
         return {"held": False, "failure": {"code": code, "detail": _short(str(e), 500)}, "seats": [], "leader": [],
@@ -993,3 +1029,61 @@ def _hold(tpaths, k, inp, seats_factory, say):
     except (session.SessionError, render.RenderError) as e:
         return {"held": False, "failure": {"code": FAIL_SESSION_START, "detail": _short(str(e), 500)}, "seats": [],
                 "leader": [], "decisions": None, "note": None, "cost_usd": 0.0}
+
+
+# === 1.5.7 M (TR6, triage.md §2.3): the automatic meetings R1–R3 ===========================================================
+
+AUTO_SWITCH = "triage-auto"
+AUTO_TRIGGERS = (MEMBER, SPRINT_END, RUN_END, FLOW_ITEM)
+SKIP_OFF = "switched-off"            # features.triage-auto is not in effect in the settings read
+SKIP_NOTHING_NEW = "nothing-new"     # no follow-up Issue was made since the caller's last held meeting
+FAIL_AUTO_ERROR = "error"            # something raised on the way (a settings or code error) — said, never raised
+
+
+def waiting_made(state):
+    """How many follow-up Issues the runs of one state.json (None = none) put in the queue: create-followups rows
+    (state.followups) of disposition `followup` with an Issue number — not a dry run, not a security item kept off a
+    public repository, not a comment on an existing Issue. A caller takes the difference before / after a run."""
+    rows = (state or {}).get("followups") if isinstance(state, dict) else None
+    return sum(1 for r in rows or () if isinstance(r, dict) and r.get("disposition") == "followup"
+               and isinstance(r.get("number"), int) and not r.get("dry_run") and not r.get("private_path"))
+
+
+def auto(gh, tpaths, *, trigger, config, new, environ, plugin_root, sprint=None, seats_factory=None, say=None):
+    """One automatic meeting — R1 `member` between two sprint members, R2 `sprint-end` at a sprint run's end, R3
+    `run-end` at the end of a `dev` / `resume` outside a supervisor (§2.3), 1.5.7 E `flow-item` at the flow's boundary
+    after an item (no sprint facts: `this-sprint` is narrowed away as for R2 / R3). It opens only when `features.triage-auto`
+    is in effect in `config` (a RepoConfig, its raw dict or None) and `new` > 0 (follow-ups made since the caller's
+    last held meeting); otherwise nothing is read and no session runs (`skipped`). The meeting is run(…) with the
+    settings' dry run (followups_dry_run) and cap (triage_meeting_max_usd — a meeting over it is not held, the queue
+    waits), unattended: what is no unattended GitHub write (WITHHELD — a close, a duplicate marking, a PR body edit) is
+    recorded, not made. Never raises: a meeting that cannot be held never changes the run that triggered it — anything raised is
+    the failure `error`. Returns {trigger, skipped, meeting, held, failure, candidates, decisions, cost_usd}."""
+    say = say or (lambda line: None)
+    out = {"trigger": trigger, "skipped": None, "meeting": None, "held": False, "failure": None, "candidates": [],
+           "decisions": 0, "cost_usd": 0.0}
+    try:
+        from . import features as featuresmod, repoconfig
+        if trigger not in AUTO_TRIGGERS:
+            raise TriageError(f"{trigger!r} is no automatic trigger")
+        raw = getattr(config, "raw", config)
+        if not featuresmod.enabled(raw, AUTO_SWITCH):
+            out["skipped"] = SKIP_OFF
+            return out
+        if not isinstance(new, int) or new <= 0:
+            out["skipped"] = SKIP_NOTHING_NEW
+            return out
+        cfg = config if isinstance(config, repoconfig.RepoConfig) else repoconfig.RepoConfig(raw)
+        factory = seats_factory or (lambda t, k: SessionSeats(t, k, environ=environ, plugin_root=plugin_root,
+                                                              config_raw=cfg.raw))
+        say(f"triage ({trigger}): {new} new follow-up(s) — a meeting of the waiting queue")
+        rep = run(gh, tpaths, trigger=trigger, dry_run=bool(cfg.followups_dry_run()), seats_factory=factory,
+                  sprint=sprint, say=say, max_usd=cfg.triage_meeting_max_usd(), unattended=True)
+        out.update(meeting=rep["meeting"], held=bool(rep["held"]), failure=rep["failure"],
+                   candidates=list(rep["candidates"]), decisions=len(rep["applied"]), cost_usd=rep["cost_usd"])
+    except Exception as e:  # noqa: BLE001 — §2.3: the meeting never changes the run that triggered it
+        out["failure"] = {"code": FAIL_AUTO_ERROR, "detail": _short(f"{type(e).__name__}: {e}", 500)}
+    if out["failure"]:
+        say(f"triage ({trigger}) not held: {out['failure']['code']} — {out['failure']['detail']} "
+            "(the follow-ups keep waiting)")
+    return out

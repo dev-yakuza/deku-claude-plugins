@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import defaults, fsafe, jsontext
+from . import defaults, fsafe, jsontext, repoconfig, roles as rolesmod
 
 D = None
 """What this module takes from the edition (initharness.harness_deps(): the commit gate's hook plan, the checkout's
@@ -744,6 +744,73 @@ def _harness_problems(text, plugin_root):
     return None
 
 
+CONFIG_REL = "guild/config.json"                                  # the stage's name of defaults.ENGINE_SETTINGS
+CONFIG_PUT_KEYS = ("pr_title", "source")
+"""1.5.7 D (H1): the engine settings' keys `put` may change — the ones no protection reads. `pr_title` only shapes the
+PR title (init.md P2.9: "a title rule protects nothing"; the PR step never fails over its title) and `source` is
+provenance. Every other key stays as committed: what runs (`commands`, `toolchain_prepare`, `worktree_prepare`,
+`run_env`, `cache_env`, `run_timeout_min`), what is checked or protected (`path_rules`, `irreversible_levels`,
+`secret_paths`, `quarantine`, `not_checked_locally`, `outside_checks` — `init propose --compare` keeps each a `stricter`
+row), what the sandbox lets out (`registry_hosts`, `sandbox_exceptions`), what the engine writes outside
+(`followups_dry_run`) and what is allowed (`features`, `allowed_models`, `allowed_efforts`, the triage meeting's cap
+`triage_meeting_max_usd`, `format`) — `init write` or
+a person's own edit and merge (tests/test_harnesswrite.py PutHumanKeys holds the split)."""
+PROFILE_PUT_KEYS = ("model", "session_budget_usd", "instructions")
+"""1.5.7 D (H1): a role profile's head keys `put` may change = initharness.LOCAL_PROFILE_KEYS (the repository's — evolve
+tunes them, `init profiles` keeps them); class, tools, writes and judgment stay the plugin profile's."""
+
+
+def _profile_problems(role, text, mode, exists):
+    """Why a staged `.claude/guild/roles/<role>.md` may not be written, or None (1.5.7 D, H1)."""
+    plugin = rolesmod.plugin_profiles().get(role)
+    if plugin is None:
+        return "no plugin profile for this role — a hired role is evolve's"
+    if mode == "init" and exists:
+        return "the profile exists — init never writes over one (`init profiles`)"
+    if "{{" in text:
+        return "a `{{…}}` placeholder is left"
+    where = rolesmod.repo_path(role)
+    if not text.startswith(rolesmod.HEAD):
+        if plugin.instructions != where:
+            return (f"not a profile (no `---json` head) — only {where} itself is a role text, when the plugin profile "
+                    "points there")
+        return None if text.strip() else "an empty role text"
+    try:
+        rolesmod.parse(text, where, rolesmod.REPO, role)
+    except rolesmod.ProfileError as e:
+        return f"does not parse ({e})"
+    head, _ = rolesmod.split(text, where)
+    with open(rolesmod._plugin_path(role), encoding="utf-8") as f:
+        want, _ = rolesmod.split(f.read(), role)
+    keys = (set(head) | set(want)) - set(PROFILE_PUT_KEYS) - {"instructions_default"}   # parse refuses it in a repo's
+    changed = sorted(k for k in keys if head.get(k) != want.get(k))
+    if changed:
+        return f"keys {changed} are the plugin profile's — put changes only {', '.join(PROFILE_PUT_KEYS)} and the text"
+    return None
+
+
+def _config_problems(text, current):
+    """Why a staged engine settings file may not be written, or None (1.5.7 D, H1): an existing, valid file whose keys
+    off CONFIG_PUT_KEYS stay exactly as committed."""
+    if current is None:
+        return "no engine settings yet — P2.9 `init write` makes them"
+    try:
+        new, old = json.loads(text), json.loads(current.decode("utf-8"))
+    except ValueError as e:
+        return f"not JSON ({e})"
+    if not isinstance(new, dict) or not isinstance(old, dict):
+        return "not a JSON object"
+    changed = sorted(k for k in set(new) | set(old) if k not in CONFIG_PUT_KEYS and new.get(k, KeyError) != old.get(k, KeyError))
+    if changed:
+        return (f"keys {changed} protect or decide what runs — put changes only {', '.join(CONFIG_PUT_KEYS)} "
+                "(`init write`, or a person's own edit)")
+    try:
+        repoconfig.RepoConfig(new)
+    except repoconfig.ConfigError as e:
+        return str(e)
+    return None
+
+
 def _put_rule(rel, data, mode, top, plugin_root, staged):
     """(target, None) or (target, why it is refused) — the closed list (PUT_RULES in the design)."""
     if ".." in rel.split("/") or rel.startswith("/") or any(p.startswith(".") for p in rel.split("/")):
@@ -795,6 +862,11 @@ def _put_rule(rel, data, mode, top, plugin_root, staged):
         if idx is not None and staged.get("guild/knowledge/index.md") != idx:
             return target, "the knowledge exists already (index.md) — init seeds it only when there is none"
         return target, None
+    m = re.match(r"^guild/roles/([a-z][a-z0-9-]*)\.md$", rel)
+    if m:
+        return target, _profile_problems(m.group(1), text, mode, exists)
+    if rel == CONFIG_REL:
+        return target, _config_problems(text, current)
     if rel == "guild/readiness-report.md":
         return target, None if mode == "init" else "update does not write the readiness report (/gld audit does)"
     return target, "not on the closed list of what init / update write (commands/engine/harness.md)"

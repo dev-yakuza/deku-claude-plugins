@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "gld/flow-log-line",
   "title": "One line of the flow's log.jsonl (1.4.0 F1)",
-  "description": "Append only, engine-local, records/<owner>/<repo>/flow/log.jsonl. Codes and numbers; `note` is for humans and never branched on. The member events are MemberRunner's (the sprint log's shape). `data`: flow-start {limits, window, unattended, take_over, plugin_version}; base-check {sha, ok, red, flaky}; queue {items, skipped, counts, reads}; member-start {base, draft, resumed, rerun, action, rank}; member-end / member-blocked {rc, cost_usd, pr, stop_reason, stop_detail, log_code}; wait {for: window|quota|base|merge|human|idle|issue-lock, until, pid}; backpressure {open, max}; checkpoint {segment, done, closed, evolve_due, evolve_signals, health? — 1.4.0 merge 2, features.health-facts: {scan, action, allowed, blocked_by, made, error, backpressure}, tune? — 1.5.0, features.retro-tune: the ledger lines it added [{kind, id, knob, from, to, verdict}]}; answer {answer}; evolve {segment, rc, cost_usd, counted_usd} (F1-11, features.flow-evolve); maintenance {at: start|checkpoint, made, updated, security_open, deps_issue, human_issue, counts, error} (1.5.0 item 2, features.maintenance; the segment file's `maintenance` is the same object, with `share` {used, max, starts, skipped} at a checkpoint — rt7: the dependency share and the Issues held back share-full in the segment); aftercare {checked, merged, closed, labels: {issue: [names]}, notified: {kind: n}, errors, stopped, reads} (1.5.6 G7, features.flow-aftercare — a tick that did something; flow/aftercare.json is the ledger, schemas/flow-aftercare); flow-end {counts, spent_usd}.",
+  "description": "Append only, engine-local, records/<owner>/<repo>/flow/log.jsonl. Codes and numbers; `note` is for humans and never branched on. The member events are MemberRunner's (the sprint log's shape). `data`: flow-start {limits, window, unattended, take_over, plugin_version}; base-check {sha, ok, red, flaky}; queue {items, skipped, counts, reads}; member-start {base, draft, resumed, rerun, action, rank}; member-end / member-blocked {rc, cost_usd, pr, stop_reason, stop_detail, log_code}; wait {for: window|quota|base|merge|human|idle|issue-lock, until, pid}; backpressure {open, max}; checkpoint {segment, done, closed, evolve_due, evolve_signals, health? — 1.4.0 merge 2, features.health-facts: {scan, action, allowed, blocked_by, made, error, backpressure}, tune? — 1.5.0, features.retro-tune: the ledger lines it added [{kind, id, knob, from, to, verdict}]}; answer {answer}; evolve {segment, rc, cost_usd, counted_usd} (F1-11, features.flow-evolve); maintenance {at: start|checkpoint, made, updated, security_open, deps_issue, human_issue, counts, error} (1.5.0 item 2, features.maintenance; the segment file's `maintenance` is the same object, with `share` {used, max, starts, skipped} at a checkpoint — rt7: the dependency share and the Issues held back share-full in the segment); aftercare {checked, merged, closed, labels: {issue: [names]}, notified: {kind: n}, errors, stopped, reads} (1.5.6 G7, features.flow-aftercare — a tick that did something; flow/aftercare.json is the ledger, schemas/flow-aftercare); triage {trigger flow-item, meeting (its number under records/<o>/<r>/triage/, null when none was numbered), held, failure {code, detail} | null, candidates, decisions, cost_usd} (1.5.7 E, features.triage-auto — an automatic meeting after items that made new follow-up Issues, at the next boundary or the flow's end; nothing is logged when the switch is off or no item made one), note = the failure's detail; flow-end {counts, spent_usd}.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -41,6 +41,7 @@
         "evolve",
         "maintenance",
         "aftercare",
+        "triage",
         "halt",
         "flow-end",
         "warning"
@@ -94,7 +95,8 @@
         "failure-streak",
         "boundary",
         "other-host",
-        "marker-unwritable"
+        "marker-unwritable",
+        "infra-stop"
       ]
     },
     "finish": {

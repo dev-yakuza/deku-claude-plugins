@@ -4,7 +4,7 @@ sprint plan (candidates: `guild:triage` out, `guild:next-sprint` first with the 
 daily (the queue, the meetings, what a meeting closed), retro (the meetings' line), review (the PR line's note) quote
 strings the engine writes; every quoted fragment here is built by the engine's own functions, so a renamed label, a
 changed comment line or a new CLI flag shows. And the documents must not promise what this edition does not do (no
-automatic meeting — TR6; no member added to a running sprint — TR5).
+automatic meeting unless features.triage-auto is on — TR6, 1.5.7 M; no member added to a running sprint — TR5).
 """
 
 import inspect
@@ -69,9 +69,12 @@ class Quotes(unittest.TestCase):
             self.assertIn(field, self.daily, field)
 
     def test_no_promise_this_edition_does_not_keep(self):
-        for doc in (self.plan, self.daily):
+        for doc in (self.plan, self.daily, self.retro):
             self.assertIn("only when a human runs", doc)
             self.assertNotIn("the meeting will run\" ", doc)
+            self.assertIn("`features.triage-auto`", doc, "1.5.7 M: the switch that opens them on their own")
+        self.assertIn('features.known["triage-auto"].enabled', self.daily)
+        self.assertEqual(triage.AUTO_SWITCH, "triage-auto")
         self.assertIn("a meeting cannot add a member to a running sprint", self.retro)
         # what the retro sentence rests on: nothing in this build passes can_add=True (TR5 will)
         self.assertIs(inspect.signature(triage.allowed).parameters["can_add"].default, False)

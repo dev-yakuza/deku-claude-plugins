@@ -19,7 +19,7 @@
         "id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64,
                "description": "Unique in the file; an append's text is text/<id>.md by convention."},
         "target": {"type": "string", "pattern": "^[a-z][a-z0-9.:-]*$", "maxLength": 128,
-                   "description": "task:<step> | step:<step>.checks | step:<step>.reads | stage-select.always | limit:<name> | method:<kind> (catalog.json targets)."},
+                   "description": "task:<step> | step:<step>.checks | step:<step>.reads | limit:<name> | method:<kind> (catalog.json targets)."},
         "op": {"type": "string", "pattern": "^[a-z][a-z-]*$", "maxLength": 32,
                "description": "append | add | set — whatever the catalog allows for the target (never remove or replace)."},
         "text": {"type": "string", "pattern": "^text/[a-z0-9][a-z0-9-]*\\.md$",

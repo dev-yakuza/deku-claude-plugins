@@ -453,3 +453,48 @@ class GateDisclosure(_GateRepo):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GoldenPaths(_GateRepo):
+    """1.5.7 D (H13, decided 12-23): B1 treats a deleted file under the engine settings' golden paths (`path_rules`
+    verification / category golden) as a deleted test file, also outside a test folder; no golden rule → as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit_on_branch({"goldens/home.png": "PNG-bytes-home\n", "assets/icon.png": "PNG-bytes-icon\n"}, "base")
+        self.base = self.repo.git("rev-parse", "HEAD")
+
+    def settings(self, globs, raw=None):
+        rules = [{"kind": "verification", "category": "golden", "globs": globs},
+                 {"kind": "verification", "category": "test", "globs": ["assets/**"]}]   # not golden: B1 ignores it
+        text = raw if raw is not None else json.dumps({"format": 1, "commands": {"test": {"cmd": "t"}},
+                                                       "path_rules": rules})
+        self.commit_on_branch({".claude/guild/config.json": text}, "settings")
+
+    def test_no_golden_rule_lets_the_deletion_through_as_before(self):
+        self.repo.git("rm", "-q", "goldens/home.png")
+        self.assert_allowed(self.hook())
+
+    def test_a_golden_path_deletion_is_refused(self):
+        for globs in (["goldens/**"], ["goldens/"], ["**/*.png"]):
+            with self.subTest(globs=globs):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                self.settings(globs)
+                self.repo.git("rm", "-q", "goldens/home.png")
+                self.assert_blocked(self.hook(), "테스트 파일 삭제: goldens/home.png")
+
+    def test_only_the_golden_category_and_only_its_paths(self):
+        self.settings(["goldens/**"])
+        self.repo.git("rm", "-q", "assets/icon.png")
+        self.assert_allowed(self.hook())
+
+    def test_a_golden_the_issue_added_may_go(self):
+        self.settings(["goldens/**"])
+        self.commit_on_branch({"goldens/new.png": "PNG-new\n"}, "new golden")
+        self.repo.git("rm", "-q", "goldens/new.png")
+        self.assert_allowed(self.hook())
+
+    def test_unreadable_settings_change_nothing(self):
+        self.settings(None, raw="{ not json")
+        self.repo.git("rm", "-q", "goldens/home.png")
+        self.assert_allowed(self.hook())

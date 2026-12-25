@@ -17,6 +17,7 @@ import urllib.parse
 
 from gxengine import cli, features, github, watchrun as R
 from tests.test_watch import issue, stop_line
+from tests.helpers.gitrepo import NO_MAINTENANCE_ENV
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_ROOT = os.path.realpath(os.path.join(ENGINE, "..", "..", ".."))
@@ -76,7 +77,7 @@ class FakeGh(github.Gh):
 
 def git(cwd, *args):
     subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True,
-                   env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1"))
+                   env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", **NO_MAINTENANCE_ENV))
 
 
 class Base(unittest.TestCase):

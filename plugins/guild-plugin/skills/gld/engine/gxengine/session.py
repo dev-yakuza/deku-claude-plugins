@@ -16,7 +16,8 @@ whole group is killed either way (§6.2).
 "local") runs the same way with these differences: the CLI's config folder is paths.local_config_dir (it must be a
 0700 folder already); every stream line goes through localprovider.StreamWatch — a turn whose prompt reaches 0.95 ×
 num_ctx (`context-overflow`: Ollama cuts the front silently) or whose output passes 8192 tokens (`runaway`) kills the
-group at once (end error, killed = the code, no structured output used); the no-output limit has no Bash floor when
+group at once (end error, killed = the code, no structured output used); a result whose api_error says the server
+cut a turn at its length limit (localprovider.window_full — prompt + output reached num_ctx) is context-overflow too; the no-output limit has no Bash floor when
 the session has no Bash; SessionResult.provider / .local, and cost_usd None (the CLI's figure kept as local
 .cli_cost_usd).
 
@@ -508,6 +509,9 @@ def run_session(inp, attempt_dir, base_env, claude_bin="claude", limits=None, ve
         local = dict(watch.summary(), model=inp.local["model"], model_digest=inp.local.get("model_digest"),
                      cli_cost_usd=cost.get("cost_usd"))
         cost = dict(cost, cost_usd=None)
+        if local["code"] is None and localprovider.window_full(result):     # the server cut it at num_ctx
+            local["code"] = localprovider.CODE_OVERFLOW
+            structured = None
         if killed in localprovider.STREAM_CODES:
             structured = None
     return SessionResult(

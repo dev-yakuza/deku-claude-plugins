@@ -458,6 +458,16 @@ def _pick(obj, keys, conv=_str):
     return {k: conv(obj.get(k)) for k in keys}
 
 
+def stop_fields(stop):
+    """Stop (data/feed/v1-fields.json): state.stop without its note — minor 5 (1.5.7 P5): `prerequisites`, the numbers a
+    prerequisite-wait stop waits for (null for every other stop)."""
+    out = _pick(stop, ("status", "reason", "step", "detail"))
+    nums = stop.get("prerequisites") if isinstance(stop, dict) else None
+    out["prerequisites"] = ([n for n in nums if isinstance(n, int) and not isinstance(n, bool)]
+                            if isinstance(nums, list) else None)
+    return out
+
+
 class IssueView:
     """One Issue folder read once: state.json (store.load_state — the engine writes it atomically), the lock, the
     stop's question. `state` None = no readable state (a problem says why, unless the folder was just made)."""
@@ -532,7 +542,7 @@ class IssueView:
             return "running"
         if stop.get("status") == codes.StepStatus.NEEDS_LEADER.value or q.get("leader_turn"):
             return "needs-leader"
-        if stop.get("status") == codes.StepStatus.NEEDS_HUMAN.value or self.waiting():
+        if codes.waits_for_person(stop) or self.waiting():     # 1.5.7 P5: a prerequisite-wait is `stopped`
             return "needs-human"
         if q.get("crashed"):
             return "crashed"
@@ -580,7 +590,7 @@ class IssueView:
         return {
             "repo": self.repo, "issue": self.issue, "archived": self.archived, "title": self.title(),
             "column": self.column(), "running": self.running, "step": self.step(),
-            "stop": _pick(stop, ("status", "reason", "step", "detail")) if stop else None,
+            "stop": stop_fields(stop) if stop else None,
             "question": ({"allowed_answers": [a for a in q.get("allowed_answers") or () if isinstance(a, str)],
                           "leader_turn": bool(q.get("leader_turn")), "crashed": bool(q.get("crashed"))} if q else None),
             "pr": self.pr(), "cost": self.cost(), "attempts": _int((st.get("totals") or {}).get("attempts")) or 0,
@@ -1107,7 +1117,7 @@ def sprint_doc(home, repo, tracker, environ=None, now=None, plugin_root=None, sw
             "started": norm_ts(m.get("started")), "ended": norm_ts(m.get("ended")),
             "engine": ({"finished": bool(e.get("finished")), "closed": bool(e.get("closed")), "step": _str(e.get("step")),
                         "running": bool(e.get("running")),
-                        "stop": _pick(e["stop"], ("status", "reason", "step", "detail")) if e.get("stop") else None,
+                        "stop": stop_fields(e["stop"]) if e.get("stop") else None,
                         "cost_split": ({"role": e["cost_split"]["role"], "leader": e["cost_split"]["leader"]}
                                        if isinstance(e.get("cost_split"), dict) else None)} if e else None)})
     bc = (sj or {}).get("base_check")
@@ -1298,7 +1308,7 @@ class Snapshot:
     def _inbox(summ, facts):
         """The review inbox's reason (§1.4, the first that holds) or None."""
         stop = summ["stop"] or {}
-        if stop.get("status") == codes.StepStatus.NEEDS_HUMAN.value:
+        if codes.waits_for_person(stop):                # 1.5.7 P5: a prerequisite-wait is no one's to review
             return "needs-human"
         if stop.get("status") == codes.StepStatus.NEEDS_LEADER.value:
             return "needs-leader"

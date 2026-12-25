@@ -12,9 +12,13 @@ merges brings them in. The engine reads them at the Issue's base commit, and onl
 | `task:<step>` | `append` (`text`) | a text after the step's task text, in a section `## Repository guidance (repository contract <id>)` that says the frame wins | 2 KB an entry, 6 KB a step; no `{{`, no weakening words, no heading of level 1–2 or one named like the engine's |
 | `step:<step>.checks` | `add` (`value`: check ids) | checks added to a review step of the procedure | the plugin's check catalog only |
 | `step:<step>.reads` | `add` (`value`: paths) | inputs added to a role step | `docs/…` (no control file) or `in:<engine file>` |
-| `stage-select.always` | `add` (`value`: step ids) | steps no rule and no leader may drop | a role step of the plugin's templates no selection rule names |
 | `limit:<name>` | `set` (`value`) | a cap lowered | counts: plugin value or less, at least 1; `soft-budget`: `{mode: usd}`, at most the plugin's, at least half of it; never `absolute-budget` |
 | `method:<kind>` | `add` (`text`: `text/method-<id>.md`) | a repository method among the kind's candidates | — |
+
+`stage-select.always` is retired (1.5.7 D, H9 — decided 2026-12-23): it kept no step (a step a selection rule or the
+leader may drop was refused, the others are never dropped), and a later plugin rule on its step would have made the
+whole file invalid and the start refused. An entry that still names it is `unknown-target` — not applied, listed in
+`contracts check` and the run's skipped overrides, the run goes on; evolve proposes deleting it.
 
 Each entry carries `against: {plugin, sha256}` — the plugin's own contract of the target when it was written
 (`overrides.plugin_sha`) — `why`, `evidence` and `by` (`evolve #n`, or `human` for a hand-written one).
@@ -25,7 +29,6 @@ Each entry carries `against: {plugin, sha256}` — the plugin's own contract of 
 |---|---|
 | `task:<step>` | the session's instruction: the section right after the task text, before the attempt's part |
 | `step:<step>.checks` / `.reads` | the start procedure and every template (a repository procedure copy too), after the switches' checks — the template rules check the result again, a template that fails them is unusable |
-| `stage-select.always` | the steps `features.stage-select` would skip on the plan: neither a rule, a run that follows a skipped step nor the leader's `plan.drop` skips them |
 | `limit:<name>` | the cap while the Issue runs — the lower of the plugin's (a soft-budget shape row included) and the entry's: every count the engine keeps, the leader's sentences of the caps, every step's `on_fail` max (`limit:on-fail`), the soft budget (`limit:soft-budget`). A cap whose plugin value is the floor already (1: `on-fail-rerun`, `soft-budget-rerun`, `defer`) can only be `redundant` |
 | `method:<kind>` | with `features.methods` on too: the method `<id>` of `text/method-<id>.md` among the kind's candidates — always offered after the plugin's (in:methods.md of the step that writes analysis.md), accepted by `ac-format` (`--repo-methods <id>:<kind>`), its text the procedure the later steps get when the Issue uses it. An id of the plugin's methods is invalid |
 
@@ -100,7 +103,7 @@ no model): the Issues that ran with it (`state.overrides.applied` — only the I
 the sessions it touched (the brief's `overrides.ids`), both within the last `--last N` such Issues (default 10), the
 review sessions whose result fails a check a `step:<id>.checks` entry added (candidates for 「맞음」 — whether the
 leader or a person took them is the reader's), and **unreached**: with at least N such Issues, an entry that touched no
-session in them (no Issue for a `limit:`, `method:` or `stage-select.always`) — a deletion to propose. `--repo-dir`
+session in them (no Issue for a `limit:` or `method:`) — a deletion to propose. `--repo-dir`
 (at `--rev`) lists the file's entries, an entry the records never name included; without it, every id the records
 name (target `?`). `--json` the report as JSON. Exit 0; 4 when the records folder or the commit is not there.
 

@@ -177,6 +177,8 @@ class Lines(unittest.TestCase):
         self.assertEqual(digest.outcome_of({"steps": done, "closed": {"reason": "completed"}}), "closed-as-decided")
         self.assertEqual(digest.outcome_of({"steps": done, "stop": {"status": "needs_leader"}}), "stopped")
         self.assertEqual(digest.outcome_of({"steps": done, "stop": {"status": "needs_human"}}), "needs_human")
+        self.assertEqual(digest.outcome_of({"steps": done, "stop": {"status": "needs_human", "reason": "prerequisite-wait"}}),
+                         "stopped", "1.5.7 P5: a prerequisite wait asks nobody")
         self.assertIsNone(digest.outcome_of({"steps": [{"id": "a", "status": "pending"}]}))
 
     def test_the_triage_line_counts_the_decisions(self):

@@ -252,9 +252,10 @@ creation date>`. One metrics line from `lines[]`: *트리아지 회의 <n>회(�
 백로그 b · 닫음 c · 중복 d> · $<cost_usd 합>* — the meetings' cost is theirs, not any member's (it is not in the member
 costs above); none → no line. Then `gh issue list --label guild:next-sprint --state open --json number --jq length` →
 *다음 plan 의 우선 후보 <n>건 (`guild:next-sprint`)* — the next `/gld sprint plan` starts its candidate list with them.
-⚠ In this edition a meeting cannot add a member to a running sprint (`this-sprint` is never decided) and opens only when
-a human runs `engine.py triage` — so there are no added members to count, and a sprint with follow-ups but no meeting
-is normal: say *"회의 없음 — 대기 <n>건"* with the `guild:triage` count
+⚠ In this edition a meeting cannot add a member to a running sprint (`this-sprint` is never decided) and, unless
+`features.triage-auto` is on (1.5.7: between members and at the run's end, after a flow item, for new follow-ups), it opens
+only when a human runs `engine.py triage` — so there are no added members to count, and a sprint with follow-ups but no
+meeting is normal: say *"회의 없음 — 대기 <n>건"* with the `guild:triage` count
 (`gh issue list --label guild:triage --state open --json number --jq length`) when it is above 0.
 
 Sources, and **what each is honestly derived from**:

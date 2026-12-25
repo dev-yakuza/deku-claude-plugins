@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gld/board-cards",
+  "title": "The engine's sprint board cards ledger (1.5.7 B, features.board-cards)",
+  "description": "Engine-local, <the supervisor's records folder>/board.json (records/<o>/<r>/sprints/<tracker>/ or .../flow/), written whole by boardcards.Cards after a change. `cards`: each Issue whose card the supervisor moved, by number — the column it should be in (`want`, a config.sprint.board.columns token) and its Needs human token (`why`), what was last written (`have`, `have_why`), its pull request, its project item id, the failed tries of the newest wish (given up past BOARD_WRITE_TRIES) and when the pull request was last read (`checked`, the merged sweep). `off`: why this run writes no card (null = it does). Codes and numbers only.",
+  "$defs": {
+    "ts": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "nts": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "col": {
+      "enum": [
+        "in_progress",
+        "blocked",
+        "in_review",
+        "done",
+        null
+      ]
+    },
+    "why": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9:-]{0,59}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,40}$"
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "want",
+        "why",
+        "have",
+        "have_why",
+        "pr",
+        "item",
+        "tries",
+        "gave_up",
+        "error",
+        "at",
+        "checked"
+      ],
+      "properties": {
+        "want": {
+          "$ref": "#/$defs/col"
+        },
+        "why": {
+          "$ref": "#/$defs/why"
+        },
+        "have": {
+          "$ref": "#/$defs/col"
+        },
+        "have_why": {
+          "$ref": "#/$defs/why"
+        },
+        "pr": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "item": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tries": {
+          "$ref": "#/$defs/count"
+        },
+        "gave_up": {
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/code"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "$ref": "#/$defs/nts"
+        },
+        "checked": {
+          "$ref": "#/$defs/nts"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "code",
+        "issue"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/ts"
+        },
+        "code": {
+          "$ref": "#/$defs/code"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "repo",
+    "owner",
+    "number",
+    "cards",
+    "writes",
+    "failed",
+    "gave_up",
+    "last_write",
+    "off",
+    "errors"
+  ],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "cards": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[1-9][0-9]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/card"
+      }
+    },
+    "writes": {
+      "$ref": "#/$defs/count"
+    },
+    "failed": {
+      "$ref": "#/$defs/count"
+    },
+    "gave_up": {
+      "$ref": "#/$defs/count"
+    },
+    "last_write": {
+      "$ref": "#/$defs/nts"
+    },
+    "off": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/code"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "errors": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "$ref": "#/$defs/error"
+      }
+    }
+  }
+}

@@ -94,6 +94,18 @@ tool build --src "$P" --out "$T/dirty" --allow-dirty >/dev/null 2>&1 && grep -q 
 g "$E" checkout -q -- .
 mkdir -p "$T/rel"; cp -R "$P" "$T/rel/released"; sed -i.bak 's/1.2.0-dev.3/1.2.0/' "$T/rel/released/.claude-plugin/plugin.json"; rm "$T/rel/released/.claude-plugin/plugin.json.bak"
 tool build --src "$T/rel/released" --out "$T/rel/o" >/dev/null 2>&1; same "a released tree is no build source" "$?" 2
+RCS="$T/rcs"; mkdir -p "$RCS/1.1.0-rc.9"
+tool build --src "$P" --out "$RCS" --rc --json > "$T/rc1.json" 2>"$T/rc1.err" \
+  && same "build --rc: OUT/X.Y.Z-rc.1/guild-plugin (another version's rc folder does not count)" \
+       "$(jq_ "$T/rc1.json" 'd["rc"]') $(jq_ "$RCS/1.2.0-rc.1/guild-plugin/.claude-plugin/plugin.json" 'd["version"]')" "1.2.0-rc.1 1.2.0" \
+  || bad "build --rc" "$(cat "$T/rc1.err")"
+tool build --src "$P" --out "$RCS" --rc > "$T/rc2.out" 2>&1; rc=$?
+same "build --rc of the same clean commit as the last rc is refused (use it)" \
+  "$rc $(grep -c '1.2.0-rc.1 is commit' "$T/rc2.out") $([ -e "$RCS/1.2.0-rc.2" ] && echo made || echo none)" "2 1 none"
+mkdir -p "$RCS/1.2.0-rc.3/guild-plugin"; printf -- '- promoted from: guild-plugin 1.2.0-dev.2 (`x`) at commit `%s`\n' "0123456789abcdef0123456789abcdef01234567" > "$RCS/1.2.0-rc.3/guild-plugin/PROMOTED.md"
+tool build --src "$P" --out "$RCS" --rc >/dev/null 2>&1 && [ -d "$RCS/1.2.0-rc.4/guild-plugin" ] \
+  && ok "build --rc after an rc of another commit: the next number after the highest (rc.4)" || bad "build --rc numbering" "$(ls "$RCS")"
+tool build --src "$P" --out "$RCS" --rc --replace >/dev/null 2>&1; same "--rc with --replace is refused" "$?" 2
 
 echo "== compare"
 tool compare "$D" --src "$P" >/dev/null && ok "the release copy = the development tree" || bad "compare" "$(tool compare "$D" --src "$P")"
@@ -125,6 +137,11 @@ a, b = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
 strip = lambda m: dict(m, plugins=[p for p in m["plugins"] if p["name"] != "guild-plugin"])
 print(strip(a) == strip(b))' "$T/public-pristine/.claude-plugin/marketplace.json" "$U/.claude-plugin/marketplace.json")" True
 same "nothing pushed: the push command is printed" "$(jq_ "$T/r.json" 'd["push"]')" "git -C $U push --atomic origin main guild-plugin--v1.2.0"
+U7="$T/public7"; cp -R "$T/public-pristine" "$U7"; g "$U7" checkout -q -b release/guild-1.2.0
+tool release --src "$P" --public "$U7" --branch release/guild-1.2.0 --json > "$T/r7.json" 2>"$T/r7.err" \
+  || bad "release on a release branch" "$(cat "$T/r7.err")"
+same "a release made on a local release branch is pushed to main" "$(jq_ "$T/r7.json" 'd["push"]')" \
+  "git -C $U7 push --atomic origin release/guild-1.2.0:main guild-plugin--v1.2.0"
 [ -z "$(g "$U" status --porcelain)" ] && ok "the public checkout is clean after the commit" || bad "left changes" "$(g "$U" status --porcelain)"
 (cd "$U" && "$PY" -I -B plugins/guild-plugin/tools/promote/promote.py check-version plugins/guild-plugin --marketplace .claude-plugin/marketplace.json >/dev/null) \
   && ok "the public CI's check-version passes on the release" || bad "check-version on the release"
@@ -141,6 +158,41 @@ tool release --src "$P" --public "$U3" >/dev/null 2>&1; rc=$?
 same "a marketplace file not in the 2-space form is refused before anything is written" \
   "$rc $(g "$U3" rev-parse HEAD) $(g "$U3" status --porcelain | wc -l | tr -d ' ')" "2 $H3 0"
 
+echo "== public-worktree and the release branch (1.5.7 R)"
+U9="$T/public9"; cp -R "$T/public-pristine" "$U9"; g "$U9" checkout -q -b release/guild-9.9.9
+tool release --src "$P" --public "$U9" >/dev/null 2>&1; same "a release branch of another version is refused" "$?" 2
+R="$T/remote.git"; git clone -q --bare "$T/public-pristine" "$R"
+C="$T/clone"; git clone -q "$R" "$C"
+W0="$T/w0"; git clone -q "$R" "$W0"; printf 'ci\n' >> "$W0/.github/workflows/guild-channel.yml"
+g "$W0" commit -q -am "the remote main moves on after the clone"; PUB1="$(g "$W0" rev-parse HEAD)"; g "$R" fetch -q "$W0" main:main
+tool public-worktree --src "$P" --repo "$C" --path "$T/pubwt" --json > "$T/w.json" 2>"$T/w.err" \
+  && ok "public-worktree" || bad "public-worktree" "$(cat "$T/w.err")"
+same "the worktree is on release/guild-1.2.0 at the fetched origin/main" \
+  "$(g "$T/pubwt" rev-parse --abbrev-ref HEAD) $(g "$T/pubwt" rev-parse HEAD)" "release/guild-1.2.0 $PUB1"
+same "the checkout it was made from is untouched" "$(g "$C" rev-parse --abbrev-ref HEAD) $(g "$C" rev-parse HEAD)" "main $PUB0"
+grep -q "ship --src $P --public $T/pubwt --out" "$T/w.json" && ok "public-worktree names the release command" \
+  || bad "public-worktree next" "$(cat "$T/w.json")"
+tool public-worktree --src "$P" --repo "$C" --path "$T/pubwt" >/dev/null 2>&1; same "an existing path is refused" "$?" 2
+tool public-worktree --src "$P" --repo "$C" --path "$T/pubwt2" >/dev/null 2>&1; rc=$?
+same "an existing release branch is refused, nothing made" "$rc $([ -e "$T/pubwt2" ] && echo made || echo none)" "2 none"
+tool release --src "$P" --public "$C" > "$T/r9.out" 2>&1; rc=$?
+same "a checkout behind origin/main is refused (its push would be refused)" "$rc $(grep -c '0 ahead, 1 behind' "$T/r9.out")" "2 1"
+tool release --src "$P" --public "$T/pubwt" --json > "$T/r8.json" 2>"$T/r8.err" \
+  && ok "release takes the worktree's release branch without --branch" || bad "release in the public worktree" "$(cat "$T/r8.err")"
+same "its push line puts the release branch on main" "$(jq_ "$T/r8.json" 'd["push"]')" \
+  "git -C $T/pubwt push --atomic origin release/guild-1.2.0:main guild-plugin--v1.2.0"
+( eval "$(jq_ "$T/r8.json" 'd["push"]')" ) >/dev/null 2>&1      # the human's line, run on this test's local bare remote
+same "the printed push line works: the remote's main is the release commit, the tag is there" \
+  "$(g "$R" rev-parse main) $(g "$R" rev-parse 'guild-plugin--v1.2.0^{commit}')" "$(jq_ "$T/r8.json" 'd["commit"]') $(jq_ "$T/r8.json" 'd["commit"]')"
+RC="$(jq_ "$T/r8.json" 'd["commit"]')"
+same "the printed confirm line shows the remote's main and the tag's commit = the release commit" \
+  "$( ( eval "$(jq_ "$T/r8.json" 'd["confirm"]')" ) 2>&1 | tr '\t\n' ' ')" "$RC refs/heads/main $RC refs/tags/guild-plugin--v1.2.0^{} "
+tool public-worktree --src "$P" --repo "$C" --path "$T/pubwt3" >/dev/null 2>&1; rc=$?
+same "public-worktree of a released version is refused" "$rc $([ -e "$T/pubwt3" ] && echo made || echo none)" "2 none"
+C3="$T/clone3"; git clone -q "$R" "$C3"; g "$C3" commit -q --allow-empty -m "a local commit nobody released"
+tool release --src "$P" --public "$C3" > "$T/r10.out" 2>&1; rc=$?
+same "a checkout ahead of origin/main is refused (its push would publish more)" "$rc $(grep -c '1 ahead, 0 behind' "$T/r10.out")" "2 1"
+
 echo "== ship (1.5.6 G1 N5)"
 GD="$T/green"; mkdir -p "$GD"
 green() { printf '{"format": 1, "commit": "%s", "ok": true, "full": true, "dirty": %s, "tests": 9}\n' "$1" "${2:-false}" > "$GD/green-$1.json"; }
@@ -156,13 +208,28 @@ same "a record of a dirty tree is no green record" "$rc $(grep -c 'no whole gree
 green "$DEV_SHA"
 tool ship --src "$P" --public "$U4" --out "$T/ship1" --green-dir "$GD" --json > "$T/s1.json" 2>"$T/s1.err"; rc=$?
 same "ship: every step in order, each ok" "$rc $(jq_ "$T/s1.json" '" ".join(s["step"].replace(" ", "_") + ("" if s["ok"] else "!") for s in d["steps"])')" \
-  "0 run_all_green build compare check-names check-excluded check-version_(build) release check-version_(public)"
+  "0 version_unreleased run_all_green build compare check-names check-excluded check-version_(build) release check-version_(public)"
 same "ship: one release commit and its tag in the public checkout, nothing else" \
   "$(g "$U4" rev-list --count "$PUB0"..HEAD) $(g "$U4" cat-file -t guild-plugin--v1.2.0) $(g "$U4" status --porcelain | wc -l | tr -d ' ')" "1 tag 0"
 same "ship: the build is kept where --out says" "$(jq_ "$T/ship1/guild-plugin/.claude-plugin/plugin.json" 'd["version"]')" "1.2.0"
 same "ship: never pushes — the push for a human first among the next steps" "$(jq_ "$T/s1.json" 'd["next"][0]')" \
   "git -C $U4 push --atomic origin main guild-plugin--v1.2.0"
-grep -q "next-dev $P" "$T/s1.json" && ok "ship: the next development version named" || bad "ship next steps" "$(cat "$T/s1.json")"
+grep -q "next-dev $P --worktree <DIR> --patch" "$T/s1.json" && ok "ship: the next development version named (a new line, next-dev --worktree)" || bad "ship next steps" "$(cat "$T/s1.json")"
+same "ship: the push line also on the report's top level" "$(jq_ "$T/s1.json" 'd["push"]')" "$(jq_ "$T/s1.json" 'd["next"][0]')"
+grep -q "ls-remote origin refs/heads/main 'refs/tags/guild-plugin--v1.2.0^{}'" "$T/s1.json" && ok "ship: how to see the push landed is named" \
+  || bad "ship confirm line" "$(cat "$T/s1.json")"
+tool ship --src "$P" --public "$U4" --out "$T/ship3" --green-dir "$GD" > "$T/s3.out" 2>&1; rc=$?
+same "a released version (its tag exists): stopped before anything (exit 1, no build, no new commit)" \
+  "$rc $(grep -c 'FAIL version unreleased — the tag guild-plugin--v1.2.0 exists' "$T/s3.out") $([ -e "$T/ship3" ] && echo built || echo none) $(g "$U4" rev-list --count "$PUB0"..HEAD)" \
+  "1 1 none 1"
+U6="$T/public6"; cp -R "$T/public-pristine" "$U6"
+tool ship --src "$P" --public "$U6" --out "$T/ship4" --green-dir "$GD" > "$T/s4.out" 2>&1 \
+  && same "ship's text output: the push command alone on the last line" "$(tail -n 1 "$T/s4.out")" \
+       "git -C $U6 push --atomic origin main guild-plugin--v1.2.0" || bad "ship text" "$(cat "$T/s4.out")"
+U8="$T/public8"; cp -R "$T/public-pristine" "$U8"
+tool release --src "$P" --public "$U8" > "$T/r11.out" 2>&1 \
+  && same "release's text output: the push command alone on the last line" "$(tail -n 1 "$T/r11.out")" \
+       "git -C $U8 push --atomic origin main guild-plugin--v1.2.0" || bad "release text" "$(cat "$T/r11.out")"
 U5="$T/public5"; cp -R "$T/public-pristine" "$U5"
 printf 'refuse %s\n' 'gx:analyze' > "$P/skills/gld/old.md"     # old-channel: the test input
 g "$E" add -A && g "$E" commit -q -m "an old name" && green "$(g "$E" rev-parse HEAD)"
@@ -170,6 +237,36 @@ tool ship --src "$P" --public "$U5" --out "$T/ship2" --green-dir "$GD" > "$T/s2.
 same "a failed check stops ship before release (exit 1, the public checkout untouched)" \
   "$rc $(grep -c 'FAIL check-names' "$T/s2.out") $(g "$U5" rev-parse HEAD) $(g "$U5" tag | wc -l | tr -d ' ')" "1 1 $PUB0 0"
 g "$E" reset -q --hard "$DEV_SHA"
+
+echo "== next-dev --worktree (1.5.7 R)"
+tool next-dev "$P" --worktree "$T/nd0" --patch > "$T/nd0.out" 2>&1; rc=$?
+same "a version not released (no tag) is refused, nothing made" "$rc $([ -e "$T/nd0" ] && echo made || echo none)" "2 none"
+g "$E" fetch -q "$U" "refs/tags/guild-plugin--v1.2.0:refs/tags/guild-plugin--v1.2.0"   # the tag of the release above
+TAGC="$(g "$E" rev-parse 'guild-plugin--v1.2.0^{commit}')"
+tool build --src "$P" --out "$RCS" --rc > "$T/rc5.out" 2>&1; rc=$?
+same "build --rc of a released version (its tag exists) is refused" "$rc $(grep -c '1.2.0 is released' "$T/rc5.out")" "2 1"
+tool next-dev "$P" --worktree "$T/nd1" >/dev/null 2>&1; same "--worktree without --minor / --patch is refused" "$?" 2
+tool next-dev "$P" --worktree "$T/nd1" --n >/dev/null 2>&1; same "--worktree with --n is refused" "$?" 2
+tool next-dev "$P" --worktree "$T/nd1" --patch > "$T/nd1.out" 2>&1 && ok "next-dev --worktree --patch" || bad "next-dev --worktree" "$(cat "$T/nd1.out")"
+same "a new branch feat/gld-1.2.1 at the commit the release was made from, one commit on it" \
+  "$(g "$T/nd1" rev-parse --abbrev-ref HEAD) $(g "$T/nd1" rev-parse HEAD~1)" "feat/gld-1.2.1 $DEV_SHA"
+same "plugin.json and the marketplace entry at 1.2.1-dev.1 in the worktree" \
+  "$(jq_ "$T/nd1/plugins/guild-plugin/.claude-plugin/plugin.json" 'd["version"]') $(jq_ "$T/nd1/.claude-plugin/marketplace.json" '[p["version"] for p in d["plugins"]]')" \
+  "1.2.1-dev.1 ['9.9.9', '1.2.1-dev.1']"
+same "the commit: those two files, the standard message" \
+  "$(g "$T/nd1" show --name-only --format=%s HEAD | tr '\n' '|')" \
+  "chore(gld): open 1.2.1-dev.1 after the 1.2.0 release (guild-plugin--v1.2.0, public ${TAGC:0:8})||.claude-plugin/marketplace.json|plugins/guild-plugin/.claude-plugin/plugin.json|"
+same "the checkout it ran from is untouched" "$(g "$E" rev-parse --abbrev-ref HEAD) $(g "$E" rev-parse HEAD) $(g "$E" status --porcelain | wc -l | tr -d ' ')" "main $DEV_SHA 0"
+tool next-dev "$P" --worktree "$T/nd1b" --patch >/dev/null 2>&1; rc=$?
+same "the branch exists: refused, nothing made" "$rc $([ -e "$T/nd1b" ] && echo made || echo none)" "2 none"
+ORPH="$(g "$E" commit-tree "$DEV_SHA^{tree}" -m "a commit without the released one")"
+tool next-dev "$P" --worktree "$T/nd2" --minor --from "$ORPH" > "$T/nd2.out" 2>&1; rc=$?
+same "--from a commit that does not hold the released commit is refused" "$rc $(grep -c 'does not hold' "$T/nd2.out")" "2 1"
+LATER="$(g "$E" commit-tree "$DEV_SHA^{tree}" -p "$DEV_SHA" -m "the development line went on after the release")"
+tool next-dev "$P" --worktree "$T/nd3" --minor --from "$LATER" > "$T/nd3.out" 2>&1 \
+  && same "--from a later commit of the line, --minor: feat/gld-1.3.0 on it at 1.3.0-dev.1" \
+       "$(g "$T/nd3" rev-parse --abbrev-ref HEAD) $(g "$T/nd3" rev-parse HEAD~1) $(jq_ "$T/nd3/plugins/guild-plugin/.claude-plugin/plugin.json" 'd["version"]')" \
+       "feat/gld-1.3.0 $LATER 1.3.0-dev.1" || bad "next-dev --from" "$(cat "$T/nd3.out")"
 
 echo "== next-dev"
 tool next-dev "$P" >/dev/null && same "minor: X.(Y+1).0-dev.1 in plugin.json and the marketplace" \

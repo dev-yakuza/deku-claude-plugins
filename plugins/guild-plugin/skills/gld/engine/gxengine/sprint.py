@@ -29,12 +29,16 @@ import traceback
 from . import (basecheck, codes, defaults, epic as epicmod, features as featuresmod, fsafe, github, gitops, incidents,
                lifecycle, memberrun, paths as pathsmod,
                repoconfig, sprintdag, sprinttracker, store)
+from . import boardcards                    # 1.5.7 B: the board cards' facts of `sprint status`
 from .memberrun import (CODE_ROOTS, CODE_SKIP, DONE_STATUSES, MEMBER_LOCKED, MEMBER_OK,  # noqa: F401 — E3: these
                         MEMBER_REFUSED, MEMBER_STOPPED, UNREADABLE, _cost_split, _refused_code,  # lived here
                         _total_cost, engine_sha256, finished, judge, local_facts, plugin_version, spawn_member)
 
 EXIT_OK, EXIT_LOCKED, EXIT_REFUSED = 0, 3, 4
 UNIT_NAMES = ("spawn_member", "base_check", "tracker", "git", "self_check", "now", "sleep")
+OPTIONAL_UNITS = ("meetings",)
+"""1.5.7 M: seams a caller may leave out — `meetings` (the triage module, the caller's like self_check: R1 / R2 hold
+its meetings; None = no automatic meeting)."""
 
 O, B, H, S, EV = codes.MemberOutcome, codes.MemberBlock, codes.SprintHalt, codes.SprintState, codes.SprintEvent
 MARKER_ERRORS = memberrun.MARKER_ERRORS
@@ -66,19 +70,23 @@ class SprintUnits:
     git           the gitops functions of VA3 (main_context, fetch_branches, control_changes, blob, is_regular_mode;
                   1.0.4: changed_between, local_branch_sha)
     self_check()  → (ok, message): srt + gate hook once before the first member (D3)
-    now() / sleep(seconds)"""
+    now() / sleep(seconds)
+    meetings      1.5.7 M, optional (OPTIONAL_UNITS): the triage module (waiting_made, sprint_facts, auto, MEMBER,
+                  SPRINT_END) or None — no automatic meeting"""
 
     def __init__(self, **units):
-        if set(units) != set(UNIT_NAMES):
-            raise TypeError(f"SprintUnits needs exactly {UNIT_NAMES}")
+        if set(units) - set(OPTIONAL_UNITS) != set(UNIT_NAMES):
+            raise TypeError(f"SprintUnits needs exactly {UNIT_NAMES} (and may have {OPTIONAL_UNITS})")
+        self.meetings = None
         for k, v in units.items():
             setattr(self, k, v)
 
 
-def default_units(self_check):
-    """The real units; `self_check` is the caller's (it belongs to the driver, which this module never imports)."""
+def default_units(self_check, meetings=None):
+    """The real units; `self_check` is the caller's (it belongs to the driver, which this module never imports), and
+    so is `meetings` (1.5.7 M: the triage module — its meetings are judge sessions this module never starts itself)."""
     return SprintUnits(spawn_member=spawn_member, base_check=basecheck.check, tracker=sprinttracker, git=gitops,
-                       self_check=self_check, now=time.time, sleep=time.sleep)
+                       self_check=self_check, now=time.time, sleep=time.sleep, meetings=meetings)
 
 
 _Halt = memberrun.Halt         # 1.4.0 F1-2: the run ends before its last member (codes.SprintHalt value + a text)
@@ -188,6 +196,8 @@ class _Run(memberrun.Supervisor):
             return
         if problem == "srt-canary":
             raise _Halt(H.BOUNDARY, "base check: the srt canary failed")
+        if problem == "srt-not-started" and featuresmod.enabled(self.feature_config, codes.TRANSIENT_SWITCH):
+            raise _Halt(H.INFRA_STOP, f"base check: {codes.TRANSIENT_WHAT[codes.TransientKind.SRT.value]}")  # 1.5.7 E P8
         if problem is None and self.s["allow_red_base"]:
             self.warn(f"red base allowed by a human: {', '.join(red)}")
             return
@@ -331,8 +341,41 @@ class _Run(memberrun.Supervisor):
     def engine_changed(self):
         return _Halt(H.ENGINE_ERROR, "the engine's files changed during the run")
 
+    # -- 1.5.7 M: the automatic triage meetings R1 / R2 (readiness/v110/triage.md §2.3; features.triage-auto) --
+    # (1.5.7 E: the count and the meeting itself — triage_new, triage_made, member_counted, hold_triage — are
+    # memberrun.Supervisor's, shared with the flow's `flow-item` meeting)
+    def member_then_triage(self, issue):
+        """member(issue), then R1: when members made new follow-up Issues (a member's state.json, waiting_made after
+        minus before) and another member comes after this one, inside the window, one meeting of the waiting queue
+        before that member starts. What a member made counts even when it ends the run (a halt): R2 takes it."""
+        self.member_counted(issue)
+        order = self.s["order"]
+        if self.u.meetings is not None and self.pending is None and order.index(issue) < len(order) - 1 \
+                and sprintdag.in_window(self.s["window"], self.clock()):
+            self.triage(self.u.meetings.MEMBER)
+
+    def triage_at_end(self, halt):
+        """R2: before the run ends — finished, past its window or halted — one meeting when follow-ups made in this
+        run have not been through a held one. Not after a signal (a person asked the run to stop) or another
+        machine's run."""
+        if self.u.meetings is not None and (halt is None or halt.halt not in (H.SIGNAL.value, H.OTHER_HOST.value)):
+            self.triage(self.u.meetings.SPRINT_END)
+
+    def triage(self, trigger):
+        """One meeting (memberrun.Supervisor.hold_triage — the count rules, the quota, the log line) with the sprint's
+        facts and no capacity: this build adds no member to a running sprint (TR5), so `this-sprint` is never offered."""
+        if not self.triage_new or self.s is None or self.quota_waits():
+            return
+        t, now = self.u.meetings, self.u.now()
+        end = sprintdag.window_end(self.s["window"], now)
+        sp = t.sprint_facts(self.o.tracker, [{"issue": r["issue"], "outcome": r["outcome"]} for r in self.s["members"]],
+                            capacity=None, window_left_min=None if end is None else max(0, int((end - now) // 60)))
+        self.hold_triage(trigger, sp)
+
     # -- the end --
     def finish(self, halt=None):
+        self.card_tick(force=True)                         # 1.5.7 B: the board's last moves (memberrun; never raises)
+        self.triage_at_end(halt)                         # 1.5.7 M: R2
         if halt is not None:
             self.log(EV.HALT, halt=halt.halt, note=halt.note[:1000] or None)
             self.say(f"halted: {halt.halt} — {halt.note}")
@@ -362,7 +405,7 @@ class _Run(memberrun.Supervisor):
                     self.check()
                     if not self.quota_waits():           # nothing more starts in this run: no reason to wait
                         self.wait_window()
-                    self.member(issue)
+                    self.member_then_triage(issue)       # 1.5.7 M: R1 after the member
                 self.check()
             except _Halt as e:
                 return self.finish(e)
@@ -375,13 +418,16 @@ class _Run(memberrun.Supervisor):
             self.o.out.write(tb)
             if self.s is None:
                 return EXIT_REFUSED
+            halt, defect = self.uncaught(e, featuresmod.enabled(getattr(self, "feature_config", None),
+                                                                codes.TRANSIENT_SWITCH))   # 1.5.7 E P8
             try:
-                return self.finish(_Halt(H.ENGINE_ERROR, f"{type(e).__name__}: {e}"))
+                return self.finish(halt)
             except Exception:  # noqa: BLE001
                 self.o.out.write("the halt could not be recorded:\n" + traceback.format_exc())
                 return EXIT_REFUSED
             finally:
-                self.incident(tb, f"{type(e).__name__}: {e}")
+                if defect:
+                    self.incident(tb, f"{type(e).__name__}: {e}")
 
     # incident(tb, note): memberrun.Supervisor
 
@@ -452,6 +498,7 @@ def status_report(sp):
                       "stop": None if not stop else {k: stop.get(k) for k in ("status", "reason", "detail", "step")},
                       "cost_split": _cost_split(state)}
         out["members"].append(dict(row, engine=engine, engine_problem=problem))
+    out["board"] = boardcards.facts(sp)          # 1.5.7 B: the board cards' ledger (None without one)
     try:                                         # readiness R1: what daily shows under "엔진 결함 의심", as it is
         out["incidents"], out["incidents_problem"] = incidents.summaries(sp.engine_home), None
     except (ValueError, OSError, fsafe.UnsafePath) as e:
@@ -496,6 +543,8 @@ def _status_text(rep):
         kinds = {k: sum(1 for i in inc if i.get("kind") == k) for k in incidents.KINDS}
         lines.append(f"- engine incidents: {len(inc)} (defect {kinds['defect']} · suspect {kinds['suspect']}) — "
                      "engine.py incidents list")
+    if rep.get("board") is not None:
+        lines.append("- " + boardcards.facts_line(rep["board"]))                      # 1.5.7 B
     lines.append(f"- records: {rep['records']}")
     return "\n".join(lines) + "\n"
 

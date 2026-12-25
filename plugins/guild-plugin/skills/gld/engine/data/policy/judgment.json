@@ -8,7 +8,7 @@
   "answers": {
     "1": {"plan-gate": ["plan", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"]},
     "2": {"plan-gate": ["plan", "rerun", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"], "rule-unfillable": ["escalate"], "base-red": ["rerun", "escalate"]},
-    "3": {"plan-gate": ["plan", "rerun", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "close-as-decided", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"], "rule-unfillable": ["escalate"], "base-red": ["rerun", "escalate"], "step-add-limit": ["continue", "escalate"], "step-removal-request": ["skip", "continue", "escalate"], "pr-review": ["continue", "rerun", "escalate"], "irreversible-change": ["continue", "rerun"], "not-reproduced": ["rerun", "close-as-decided", "escalate"], "issue-closed": ["rerun", "escalate"], "limit-reached": ["once-more", "split", "escalate"], "human-evidence": ["rerun", "replan"]}
+    "3": {"plan-gate": ["plan", "rerun", "close-as-decided", "escalate"], "blocked": ["rerun", "replan", "close-as-decided", "escalate"], "output-format-twice": ["rerun", "replan", "escalate"], "session-limit": ["rerun", "replan", "escalate"], "on-fail-exceeded": ["rerun", "replan", "escalate"], "soft-budget": ["rerun", "replan", "escalate"], "new-collaborator-comment": ["continue", "rerun", "replan", "escalate"], "done-gate": ["approve", "rerun", "escalate"], "rule-unfillable": ["escalate"], "base-red": ["rerun", "escalate"], "step-add-limit": ["continue", "escalate"], "step-removal-request": ["skip", "continue", "escalate"], "pr-review": ["continue", "rerun", "escalate"], "irreversible-change": ["continue", "rerun"], "not-reproduced": ["rerun", "close-as-decided", "escalate"], "issue-closed": ["rerun", "escalate"], "limit-reached": ["once-more", "split", "escalate"], "human-evidence": ["rerun", "replan"], "prerequisite-wait": ["plan", "rerun", "close-as-decided", "escalate"]}
   },
   "leader_situations": {
     "2": ["base-red", "blocked", "done-gate", "new-collaborator-comment", "on-fail-exceeded", "output-format-twice", "plan-gate", "rule-unfillable", "session-limit", "soft-budget"],
@@ -55,6 +55,7 @@
     "external-publish": {"family": "risk", "level": 3},
     "security-weakening": {"family": "risk", "level": 3},
     "public-api-break": {"family": "risk", "level": 3},
+    "additive-schema": {"family": "risk", "level": 3},
     "touches-security": {"family": "risk", "level": 2},
     "personal-data": {"family": "risk", "level": 2},
     "prerequisite-open": {"family": "risk", "level": 2},
@@ -98,9 +99,48 @@
       "narrowing_off": ["split-proposed", "prerequisite-open", "bug-without-repro-red"],
       "not_reproduced": false
     },
+    "additive-schema": {
+      "_about": "1.5.7 D2 P1b (ops/v157-q-report.md §3 P1b, user decision 12-24): with the switch in effect (facts switches — features.additive-schema, a repository's setting, off by default; the leader's call passes it only when data-design and data-review can be added here) the risk kinds of `kinds` have that level: a risk-high analysis whose only level-3 kind is additive-schema is the leader's to plan. data-migration and the other level-3 kinds stay a human's; the leader's plan adds data-design and data-review (leader.check_answer), and a change that alters or drops an existing column or table, or rewrites an existing migration, stops for a human as an irreversible change (driver._additive_schema_breaches).",
+      "from_stage": 3,
+      "kinds": {"additive-schema": 2},
+      "steps": ["data-design", "data-review"],
+      "breach": {
+        "_about": "policy.judgment.additive_schema_breaches: what in the branch's diff (merge-base..HEAD) says the change alters what exists — each a case-insensitive regular expression. destructive: an added line of a migration file the analysis names, or of a file that is no test and that `scan` matches (SQL files and the common migration / schema places, wherever the analysis did not look), that drops, renames or alters a table or column (SQL and the common migration libraries). `skip`: documents are never read (a spec that writes about DROP TABLE is no change of the schema — word_app's docs/specs/*/data.md, calibration). rewrite: an added line of a named migration file that rewrites existing rows. removed: a removed line of a named migration file that held a table or column definition (an existing migration step edited). A hit is an irreversible change of category hard-to-revert, code destructive-migration, a human's decision (driver._detect_paths). Fail-closed: a hit that is no breach still asks — the human answers continue.",
+        "category": "hard-to-revert",
+        "code": "destructive-migration",
+        "scan": ["**/*.sql", "**/migrations/**", "**/migration/**", "**/migrate/**", "**/*migrat*", "**/*schema*"],
+        "skip": ["**/*.md", "**/*.markdown", "**/*.rst", "**/*.txt", "**/*.adoc"],
+        "destructive": [
+          "\\bDROP\\s+(TABLE|COLUMN|INDEX|VIEW|TRIGGER|CONSTRAINT|SCHEMA|DATABASE)\\b",
+          "\\bALTER\\s+TABLE\\b.*\\b(DROP|RENAME|MODIFY|CHANGE)\\b",
+          "\\bALTER\\s+COLUMN\\b",
+          "\\bRENAME\\s+(TABLE|COLUMN)\\b",
+          "\\bTRUNCATE\\s+TABLE\\b",
+          "\\b(drop_table|drop_column|remove_column|rename_column|change_column|rename_table|remove_index)\\b",
+          "\\b(RemoveField|AlterField|RenameField|DeleteModel|RenameModel)\\b",
+          "\\.(dropColumn|dropTable|dropIfExists|renameColumn|renameTable|alterColumn|deleteTable|alterTable)\\s*\\("
+        ],
+        "rewrite": [
+          "\\bUPDATE\\s+[`\"\\[]?\\w+[`\"\\]]?\\s+SET\\b",
+          "\\bDELETE\\s+FROM\\b",
+          "\\bINSERT\\s+OR\\s+REPLACE\\b",
+          "\\bREPLACE\\s+INTO\\b"
+        ],
+        "removed": [
+          "\\b(CREATE|ALTER)\\s+TABLE\\b",
+          "\\bADD\\s+COLUMN\\b",
+          "\\bCREATE\\s+(UNIQUE\\s+)?INDEX\\b"
+        ]
+      }
+    },
     "test-files-not-irreversible": {
       "_about": "1.3.0 C2 (jli #240 / #256 / #257 / #278): with the switch in effect, a test file (policy.disclosure.is_test) an irreversible path rule of these categories covers is not that rule's irreversible change — unless a glob of the rule that matches it names the test itself (an exact path, a test-shaped glob). hard-to-revert / human-executed: a test is not shipped, run by a person or migrated after the merge. external-side-effect is not listed: a test under a deploy / IaC rule may be run by that tooling against the real thing (terraform test applies). policy.judgment.test_file_exempt.",
       "categories": ["hard-to-revert", "human-executed"]
+    },
+    "plan-decision-reuse": {
+      "_about": "1.5.7 A P1 (ops/v157-q-report.md §3 P1, word_app #2005 / #1965): with the switch in effect (facts switches, from from_stage) and the fact human_plan (driver._human_plan_reuse: a person's last plan-gate answer of this Issue was `plan` to an analysis of the same type whose risk kinds and acceptance criteria hold the new one's — plan_reuse same / narrowed), a narrowing rule named in `removes` takes only these answers: risk-high keeps close-as-decided away (the person decided to do the work) and gives plan and rerun back, so the leader is called with that decision instead of the D9 stop going to a person again. Every other rule as before; the level-3 risk kinds stay named in the PR (risk-high).",
+      "from_stage": 3,
+      "removes": {"risk-high": ["close-as-decided"]}
     }
   },
   "large": {

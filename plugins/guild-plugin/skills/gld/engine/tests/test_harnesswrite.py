@@ -521,6 +521,98 @@ class Put(Base):
 
 # --- the CLI and its document --------------------------------------------------------------------------------------------
 
+def engine_settings(**extra):
+    cfg = {"format": 1, "commands": {"test": {"cmd": "node --test"}}}
+    cfg.update(extra)
+    return json.dumps(cfg, indent=2) + "\n"
+
+
+def plugin_profile(role):
+    with open(os.path.join(ENGINE, "data", "roles", "profiles", role + ".md"), encoding="utf-8") as f:
+        return f.read()
+
+
+class PutHumanKeys(Base):
+    """1.5.7 D (H1): a coordinator session writes a role profile and the engine settings' unprotected keys through
+    `put` (Claude Code's `.claude/` protection refuses the Edit tool there); every protected key stays refused."""
+
+    CFG = ".claude/guild/config.json"
+
+    def test_the_split_of_the_settings_keys(self):
+        import json as _json
+        with open(os.path.join(ENGINE, "schemas", "repo-config.schema.json"), encoding="utf-8") as f:
+            keys = set(_json.load(f)["properties"])
+        self.assertEqual(set(hw.CONFIG_PUT_KEYS), {"pr_title", "source"})
+        self.assertLessEqual(set(hw.CONFIG_PUT_KEYS), keys)
+        for k in ("commands", "path_rules", "features", "outside_checks", "not_checked_locally", "quarantine",
+                  "sandbox_exceptions", "registry_hosts", "irreversible_levels", "followups_dry_run", "allowed_models",
+                  "allowed_efforts", "run_env", "toolchain_prepare", "secret_paths", "format"):
+            self.assertNotIn(k, hw.CONFIG_PUT_KEYS)
+
+    def test_pr_title_is_written_in_both_modes(self):
+        self.put_file(self.CFG, engine_settings())
+        title = {"pattern": "^(feat|fix): ", "prefix": {"feature": "feat", "bug": "fix"}}
+        for mode in ("update", "init"):
+            with self.subTest(mode):
+                text = engine_settings(pr_title=title, source={"by": mode})
+                rep = self.put(mode, self.stage({"guild/config.json": text}))
+                self.assertFalse(rep.get("refused"), rep)
+                self.assertEqual(self.read(self.CFG), text)
+
+    def test_a_protected_key_is_refused_and_nothing_written(self):
+        self.put_file(self.CFG, engine_settings(features={"triage": False}))
+        before = self.read(self.CFG)
+        for name, text in (("added", engine_settings(features={"triage": False}, outside_checks=[
+                                {"name": "apk", "what": "size", "cmd": "make apk"}])),
+                           ("changed", engine_settings(features={"triage": True})),
+                           ("removed", engine_settings()),
+                           ("command", engine_settings(features={"triage": False}).replace("node --test", "rm -rf .")),
+                           ("both", engine_settings(features={"triage": True}, pr_title={"pattern": "x"}))):
+            with self.subTest(name):
+                rep = self.put("update", self.stage({"guild/config.json": text}))
+                self.assertIn("protect or decide what runs", rep["refused"][0])
+                self.assertEqual(self.read(self.CFG), before)
+
+    def test_settings_must_exist_and_stay_valid(self):
+        rep = self.put("update", self.stage({"guild/config.json": engine_settings(pr_title={"pattern": "x"})}))
+        self.assertIn("init write", rep["refused"][0])
+        self.put_file(self.CFG, engine_settings())
+        rep = self.put("update", self.stage({"guild/config.json": engine_settings(pr_title={"pattern": "("})}))
+        self.assertTrue(rep.get("refused"))
+        rep = self.put("update", self.stage({"guild/config.json": "{ nope"}))
+        self.assertIn("not JSON", rep["refused"][0])
+
+    def test_a_role_profile_text_and_local_keys(self):
+        text = plugin_profile("developer").replace('"session_budget_usd": 15.0', '"session_budget_usd": 12.0')
+        rep = self.put("update", self.stage({"guild/roles/developer.md": text}))
+        self.assertFalse(rep.get("refused"), rep)
+        self.assertEqual(self.read(".claude/guild/roles/developer.md"), text)
+        rep = self.put("init", self.stage({"guild/roles/developer.md": text.replace("12.0", "11.0")}))
+        self.assertIn("init never writes over", rep["refused"][0])
+
+    def test_a_role_profile_keeps_the_plugin_keys(self):
+        good = plugin_profile("developer")
+        for name, text in (("tools", good.replace('"tools": ["Bash", "Read", "Edit", "Write"]', '"tools": ["Bash", "Read"]')),
+                           ("writes", good.replace('"writes": ["{path:safety-net}", "{path:test-code}"]', '"writes": []')),
+                           ("judgment", good.replace('"judgment": 1', '"judgment": 2'))):
+            with self.subTest(name):
+                self.assertNotEqual(text, good)
+                rep = self.put("update", self.stage({"guild/roles/developer.md": text}))
+                self.assertIn("plugin profile's", rep["refused"][0])
+        for name, text in (("parse", good.replace('"role": "developer"', '"role": "tester"')),
+                           ("placeholder", good + "{{X}}\n")):
+            with self.subTest(name):
+                self.assertTrue(self.put("update", self.stage({"guild/roles/developer.md": text})).get("refused"))
+        rep = self.put("update", self.stage({"guild/roles/my-role.md": good}))
+        self.assertIn("hired role", rep["refused"][0])
+
+    def test_a_role_text_only_where_the_plugin_profile_points(self):
+        rep = self.put("update", self.stage({"guild/roles/leader.md": "# Leader\n\n## 프로젝트 특화\n- x\n"}))
+        self.assertFalse(rep.get("refused"), rep)
+        rep = self.put("update", self.stage({"guild/roles/developer.md": "# Developer\n"}))
+        self.assertIn("not a profile", rep["refused"][0])
+
+
 class Cli(Base):
     DOC = os.path.join(SKILL, "commands", "engine", "harness.md")
 

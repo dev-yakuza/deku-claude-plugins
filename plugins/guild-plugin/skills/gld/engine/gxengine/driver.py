@@ -11,7 +11,8 @@ One Issue, one path:
   end     §4.4-3 re-verification → push checks → push → PR (body from facts) → completion
           comment; or a stop: record, summary comment, exit.
 Any uncaught exception: traceback to engine.log and log.jsonl, step states untouched,
-stop ENGINE_ERROR (I14).
+stop ENGINE_ERROR (I14) — 1.5.7 E P8 (features.transient-infra-stop): an outside transient one (codes.TransientKind:
+GitHub after its retries, srt not started, the git remote) stops INFRA_STOP / op-failed instead.
 
 Stage 2 (scope §2, V6): a needs_leader stop is answered in the same engine process — the
 loop's leader turn checks D9 (escalate only → needs_human, no call), the leader-call cap
@@ -337,6 +338,7 @@ class IssueEnv:
         self._catalog = None
         self._templates = None
         self.overrides = None            # 1.4.0 P4: {"manifest", "report", "entries"} with features.repo-contracts on
+        self.local_commits = None        # 1.5.7 Q2: people's commits in the Issue worktree since the last exit
 
     @property
     def catalog(self):
@@ -597,12 +599,6 @@ def _step_override_ids(env, step_id):
     return [e["id"] for e in ov["entries"]
             if overridesmod.split_target(e["target"])[0] in (overridesmod.STEP_CHECKS, overridesmod.STEP_READS)
             and overridesmod.split_target(e["target"])[1] == step_id]
-
-
-def _always_kept(env):
-    """1.4.0 P6: the steps the repository's `stage-select.always` overrides keep — no rule and no leader drop them."""
-    ov = getattr(env, "overrides", None)
-    return set(overridesmod.always_added(ov["entries"])) if ov else set()
 
 
 def _start_step_ids(stage):
@@ -1510,6 +1506,7 @@ def _reopen(env):
     if events:
         env.log_events(events)
         env.save()
+    env.local_commits = _absorb_local(env)                        # 1.5.7 Q2: before the base is re-pinned
     _refresh_base(env)
     if _refresh_prepared(env, "resume"):                          # 1.1.6 (F8)
         env.save()
@@ -1765,7 +1762,7 @@ def _stopped(env):
         except (github.GhError, outbound.ScanError, outbound.SecretDetected) as e:
             env.log(codes.LogEvent.WARNING.value, note=f"stop comment not posted: {e}")
         env.save()
-    if stop["status"] == codes.StepStatus.NEEDS_HUMAN.value:
+    if codes.waits_for_person(stop):                    # 1.5.7 P5: a stop of WAITING_STOPS asks nobody
         _needs_human_label(env, True)
         _record_incident(env)
     return EXIT_NEEDS_LEADER if stop["status"] == codes.StepStatus.NEEDS_LEADER.value else EXIT_NEEDS_HUMAN
@@ -1897,7 +1894,8 @@ def _pending_stop(env):
                                                                   {"path": d["path"]})} for d in asked]
         issue_stop(env, SR.IRREVERSIBLE_CHANGE.value, asked[0]["step"], data={"irreversible": what},
                    note=("irreversible change: " + ", ".join(
-                       f"{d['category']} {d['code'] or d['path']} (step {d['step']})" for d in asked))[:1000])
+                       f"{d['category']} {d['code'] or d['path']}" + (f" {d['path']}" if d["code"] and d["path"] else "")
+                       + f" (step {d['step']})" for d in asked))[:1000])
         return True
     for situation in (SR.STEP_ADD_LIMIT.value, SR.STEP_REMOVAL_REQUEST.value):
         wait = lifecycle.pending_requests(env.state, situation)
@@ -2283,12 +2281,14 @@ def _irreversible(env):
     return env.state.setdefault("irreversible", {"detected": [], "approved": []})
 
 
-def _detect(env, category, level, code, path, step_id, attempt, note=None, item=None):
+def _detect(env, category, level, code, path, step_id, attempt, note=None, item=None, source=None):
     """One irreversible change (E22) → state.irreversible.detected, once per (category, code, path).
     `item` (a role code): the role's {"where", "note", "by"}. 1.0.4: a human-decision role code is not asked when
     the role says a person does it by hand after the merge (by human-after-merge), or when a human already
     answered `continue` for the same category and the same target (_same_target) — it is approved by the
     engine with that reason and the pull request lists it as the human's work (prbody "머지 뒤 사람이 할 작업").
+    1.5.7 D2 P1b: `source` ADDITIVE_SOURCE — the engine's additive-schema check (_additive_schema_breaches): a code
+    with the path of the file and `note` the line, kept on the entry (no role item, so always asked).
     An effect of this branch itself (by engine, a path rule) is asked as before — except a `resource-deletion`
     whose target is only files this branch deleted inside the repository (_in_repo_deletion, word_app #1946: a
     merge does that, a git revert undoes it): not asked, the pull request shows how many files.
@@ -2299,9 +2299,11 @@ def _detect(env, category, level, code, path, step_id, attempt, note=None, item=
     key = (category, code, path)
     prior = next((d for d in found if (d["category"], d["code"], d["path"]) == key), None)
     value, default, lowered = level
-    source = "role-code" if code is not None else "path-rule"
+    source = source or ("role-code" if code is not None else "path-rule")
     entry = {"category": category, "level": value, "default_level": default, "lowered": bool(lowered),
              "source": source, "code": code, "path": path, "step": step_id, "attempt": attempt}
+    if source == ADDITIVE_SOURCE and note:
+        entry["note"] = str(note)[:1000]
     if item is not None:
         entry.update({"where": str(item.get("where") or "")[:500], "note": str(item.get("note") or "")[:1000],
                       "by": item.get("by") if item.get("by") in IRR_BY else IRR_BY[0]})
@@ -2433,13 +2435,60 @@ def _detect_paths(env, step_id):
                     continue
             if key not in hits or order.index(level[0]) > order.index(hits[key][0]):
                 hits[key] = level
+    breaches = _additive_schema_breaches(env)
+    found = {(b["category"], b["code"], b["path"]) for b in breaches}
     irr = env.state.get("irreversible")
     if irr:
-        irr["detected"] = [d for d in irr["detected"] if d["path"] is None or (d["category"], d["path"]) in hits]
+        irr["detected"] = [d for d in irr["detected"] if d["path"] is None
+                           or ((d["category"], d["code"], d["path"]) in found if d.get("source") == ADDITIVE_SOURCE
+                               else (d["category"], d["path"]) in hits)]
     attempt = _sstate(env, step_id).get("latest_attempt")
     _log_exempt(env, step_id, attempt, {k: v for k, v in exempt.items() if k not in hits})
     for (category, path), level in sorted(hits.items()):
         _detect(env, category, level, None, path, step_id, attempt)
+    for b in breaches:
+        _detect(env, b["category"], b["level"], b["code"], b["path"], step_id, attempt, note=b["note"],
+                source=ADDITIVE_SOURCE)
+
+
+ADDITIVE_SOURCE = "additive-schema"
+"""1.5.7 D2 P1b: state.irreversible.detected[].source of the engine's additive-schema check."""
+
+
+def _additive_schema_breaches(env):
+    """1.5.7 D2 P1b (features.additive-schema): the analysis said the schema change only adds (risk_kinds
+    additive-schema, the leader planned it) — the branch's committed diff (merge-base..HEAD, gitops.diff_lines) is
+    read for what alters what exists (policy.judgment.additive_schema_breaches: a drop / rename / alter of a table or
+    column, a rewrite of rows or an edited table definition in a named migration file). One irreversible item per
+    file, its first hit as the note: hard-to-revert, code destructive-migration, always a human's decision (not
+    lowered by the repository's levels — the leader planned it on the analysis's word; this is the engine's check of
+    that word). [] when off, before stage 3, no such analysis, or git unreadable."""
+    if env.stage < 3 or not featuresmod.enabled(env.config, judgment.ADDITIVE_SCHEMA):
+        return []
+    try:
+        head = gitops.head(env.ctx)
+        an = _analysis(env, head)
+    except (acparse.AcError, gitops.GitError, gitops.UnsafePath):
+        return []
+    if judgment.ADDITIVE_SCHEMA not in (an.get("risk_kinds") or ()):
+        return []
+    try:
+        lines = gitops.diff_lines(env.ctx, gitops.merge_base(env.ctx, head), head)
+    except gitops.GitError:
+        return []
+    ctx = disclosure.Context(settings=env.config, issue=env.issue)
+    row = judgment.additive_schema_breach_row()
+    HD = codes.IrreversibleLevel.HUMAN_DECISION.value
+    level = (HD, _grade(env, row["category"])[1], False)
+    out, seen = [], set()
+    for path, kind, text in judgment.additive_schema_breaches(
+            lines, (an.get("schema_change") or {}).get("migrations") or (), lambda p: disclosure.is_test(p, ctx)):
+        if path in seen:
+            continue
+        seen.add(path)
+        out.append({"category": row["category"], "code": row["code"], "path": path, "level": level,
+                    "note": f"{kind}: {text}"[:1000]})
+    return out
 
 
 def _irreversible_switches(env):
@@ -3906,12 +3955,17 @@ def _text_switches(env):
     (_rule_switches) and, when it is in effect, role-text-v2 (_role_text_v2). Only the texts read it: every other
     caller of _rule_switches is unchanged. 1.2.0 L5: then stage-select when it is in effect (_stage_select). 1.3.0
     C1: then code-comments when it is in effect (_code_comments — the {{code-comments:…}} sentences). 1.4.1 lean ③:
-    then review-lean (stage 3+, the base commit's settings — the audit task's {{review-lean:audit}} paragraph)."""
+    then review-lean (stage 3+, the base commit's settings — the audit task's {{review-lean:audit}} paragraph). 1.5.7
+    P5: then prerequisite-wait (stage 4+ — the stage-4 analyze task's {{allowance:analyze.prerequisite-numbers}}).
+    D2 P1b: then additive-schema (stage 3+ — analyze's {{allowance:analyze.additive-schema}} format paragraph)."""
     return (_rule_switches(env) + ((instructions.ROLE_TEXT_V2,) if _role_text_v2(env) else ())
             + ((stagesmod.SWITCH,) if _stage_select(env) else ())
             + ((instructions.CODE_COMMENTS,) if _code_comments(env) else ())
             + ((instructions.REVIEW_LEAN,) if env.stage >= 3 and featuresmod.enabled(env.config,
-                                                                                        instructions.REVIEW_LEAN) else ()))
+                                                                                        instructions.REVIEW_LEAN) else ())
+            + ((PREREQUISITE_SWITCH,) if _prerequisite_wait_on(env) else ())
+            + ((judgment.ADDITIVE_SCHEMA,) if env.stage >= 3 and featuresmod.enabled(env.config,
+                                                                                      judgment.ADDITIVE_SCHEMA) else ()))
 
 
 def _stage_select(env):
@@ -3970,8 +4024,8 @@ def _stage_select_plan(env, plan, note=None):
             dropped.append({"step": st.id, "by": stagesmod.BY_ENGINE, "rules": ["follows"],
                             "why": f"it goes back to {back}"})
             have.add(st.id)
-    ids, kept_always = set(env.proc.step_ids), _always_kept(env)          # 1.4.0 P6: the repository keeps these
-    dropped = [d for d in dropped if d["step"] in ids and d["step"] not in kept_always
+    ids = set(env.proc.step_ids)                    # 1.5.7 D (H9): no repository `stage-select.always` any more
+    dropped = [d for d in dropped if d["step"] in ids
                and _sstate(env, d["step"])["status"] == codes.StepStatus.PENDING.value]
     if not dropped:
         return
@@ -3994,14 +4048,12 @@ def _stage_select_offer(env):
     out = []
     for n in names:
         kept, reasons = stagesmod.select(usable[n], fields, None, env.issue)
-        gone = [s["id"] for s in usable[n]["steps"] if kept is not None and s["id"] not in kept
-                and s["id"] not in _always_kept(env)]                    # 1.4.0 P6: the repository keeps these
+        gone = [s["id"] for s in usable[n]["steps"] if kept is not None and s["id"] not in kept]
         why = {i: [x for x in reasons if x.get("step") == i and x["action"] == stagesmod.DROP] for i in gone}
         rows = [{"step": i, "rules": [x["rule"] for x in why[i]], "why": why[i][0]["why"] if why[i] else ""}
                 for i in gone]
         out.append({"name": n, "dropped": rows,
-                    "droppable": [i for i in stagesmod.leader_droppable(usable[n]) if i not in gone
-                                  and i not in _always_kept(env)]})
+                    "droppable": [i for i in stagesmod.leader_droppable(usable[n]) if i not in gone]})
     return {"templates": out}
 
 
@@ -5043,11 +5095,14 @@ def _followup_work(env, step, attempt):
 
     found = _done_gate_discoveries(env, "open_findings")         # 1.2.0 L8
 
+    deferred_acs = _human_deferred_acs(env, answer)              # 1.5.7 A P2 — off: none, the call of before
+
     def work(ans):
         return env.units.prbody.followup_items(env.issue, env.gstate.get("pr_number"), index, ans,
                                                is_private=env.gstate.get("is_private"),
                                                deferred_rows=env.state.get("deferred_rows") or None,
-                                               **({"findings": found} if found else {}))
+                                               **({"findings": found} if found else {}),
+                                               **({"deferred_acs": deferred_acs} if deferred_acs and ans else {}))
     try:
         items = work(answer)
     except prbodymod.PrBodyError as e:
@@ -6013,12 +6068,18 @@ def _usable_templates(env):
 
 
 def _type_templates(env):
-    """E2: the TYPE_TEMPLATES row of the committed analysis. FactMissing when it cannot be read."""
+    """E2: the TYPE_TEMPLATES row of the committed analysis. FactMissing when it cannot be read.
+    1.5.7 D2 P7 (features.bug-route enabled — the base commit's settings): a bug whose fix changes no production code
+    (leadermod.bug_route) has its routed row first (leadermod.template_row), then its own — the leader's _row_templates
+    offers the routed one when it can run."""
     try:
         an = _analysis(env, gitops.head(env.ctx))
     except acparse.AcError as e:
         raise factsmod.FactMissing("analysis", str(e)[:500]) from e
-    return codes.templates_for(an.get("type"), an.get("safety_net") or codes.SafetyNet.NONE.value)
+    own = codes.templates_for(an.get("type"), an.get("safety_net") or codes.SafetyNet.NONE.value)
+    if not featuresmod.enabled(env.config, leadermod.BUG_ROUTE) or not leadermod.bug_route(an):
+        return own
+    return tuple(dict.fromkeys(leadermod.template_row(an, route_bug=True) + own))
 
 
 def _plan_gate_facts(env):
@@ -6321,6 +6382,9 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
         lifecycle.validate_answer(env.state, answer, step=step, reason=reason, note=note or "", procedure=env.proc,
                                   stage=env.stage, soft_answered=lifecycle.soft_budget_answered(env.paths, env.state), who=who)
         human_plan = plan is None
+        if human_plan and who == lifecycle.HUMAN:
+            log_data = _with_plan_basis(env, log_data, template, adds or ())       # 1.5.7 A P1
+            log_data = _with_note_acs(env, log_data, note)                          # 1.5.7 A P2
         plan = _human_plan(env, template, adds or ()) if plan is None else plan
         new_proc, added = _plan_procedure_s3(env, plan)
         _check_models(env, new_proc or env.proc, plan.get("models") or ())
@@ -6638,7 +6702,8 @@ def start_pr_review(env):
     except (gitops.RemoteDiverged, gitops.GitError) as e:
         issue_stop(env, SR.REMOTE_DIVERGED.value, step, note=f"--pr-review: {e}"[:500])
         return "stopped"
-    if not items and ff is None:
+    local = env.local_commits                                    # 1.5.7 Q2: committed in the worktree, not pushed
+    if not items and ff is None and local is None:
         return "nothing"
     for i in items:
         kind, _, n = i["id"].partition(":")
@@ -6657,9 +6722,13 @@ def start_pr_review(env):
         _refresh_prepared(env, "pull-request fast-forward")      # 1.1.6 (F8)
         _record_human_commits(env, ff)                           # P2: no step's work
         _reverify(env)                                           # the humans' commits are judged like any other
+    elif local is not None:
+        _reverify(env)                                           # 1.5.7 Q2: judged like a pushed one
+    people = _people_commits(local, ff)
     issue_stop(env, SR.PR_REVIEW.value, step, note=f"{len(items)} new review item(s)"
-               + (f", {ff['commits']} commit(s) fast-forwarded" if ff else ""),
-               data={"fast_forward": ff, "items": [
+               + (f", {ff['commits']} commit(s) fast-forwarded" if ff else "")
+               + (f", {local['commits']} commit(s) made in the Issue worktree" if local else ""),
+               data={"fast_forward": people, "items": [
                    {k: i.get(k) for k in ("id", "author_association", "created_at", "state", "path")} for i in items]})
     return "stop"
 
@@ -6712,6 +6781,78 @@ def _record_human_commits(env, ff):
     reaches back over a lost attempt skips their range (facts.attempt_windows, N4) — while the final
     verification (verify-gate, the test runs, the reviews, the done-gate) sees them like any other change."""
     env.state.setdefault("human_commits", []).append({"from": ff["from"], "to": ff["to"], "at": store.now_ts()})
+
+
+def _exit_head(env):
+    """1.5.7 Q2: {"head": <sha>} of the Issue worktree when this engine run ends (the engine-exit line), {} when there
+    is none to read — the next run tells people's commits from its own by it (_absorb_local)."""
+    try:
+        return {"head": gitops.head(env.ctx)} if env is not None and env.ctx is not None else {}
+    except Exception:  # noqa: BLE001 — the exit line must never become a second failure
+        return {}
+
+
+def _last_exit_head(env):
+    """1.5.7 Q2: the head the run before this one left — the head of its engine-exit line, which must come right
+    after that run's engine-start (this run's own engine-start is the last one). None when there is none to trust: no
+    run before, an exit line without a head (an engine before 1.5.7), or a run killed before its exit line (what its
+    sessions committed is the engine's work, never taken for a person's)."""
+    starts = 0
+    for line in reversed(list(store.read_log(env.paths))):
+        ev = line.get("event")
+        if ev == codes.LogEvent.ENGINE_START.value:
+            starts += 1
+            if starts > 1:
+                return None                       # the run before this one has no exit line
+        elif ev == codes.LogEvent.ENGINE_EXIT.value and starts == 1:
+            h = (line.get("data") or {}).get("head")
+            return h if isinstance(h, str) and h else None
+    return None
+
+
+def _absorb_local(env):
+    """1.5.7 Q2 (word_app #2174 / #2416): a person committed in the Issue worktree itself while the engine was not
+    running (a markdown-lint fix of the qa report after the PR was opened) and the next run — `resume --pr-review`
+    (nothing to fast-forward: the worktree already holds it) or an answer — took the commit for a step's: every step
+    after was charged with it (analyze foreign-output on qa's file, twice per Issue, a human's stop each time). The
+    commits from the head the last run left (its engine-exit line) to HEAD, when HEAD descends from it, are a
+    person's like a pushed one (_record_human_commits): ownership's reference becomes what the person left, the step
+    scope checks leave them out, the final verification sees them. Stage 3 on (the P2 rule). Returns
+    {"from", "to", "commits"} or None (nothing moved, HEAD not a descendant, no exit head, a git failure — logged)."""
+    if env.stage < 3 or env.ctx is None or env.state is None:
+        return None
+    left = _last_exit_head(env)
+    if left is None:
+        return None
+    try:
+        head = gitops.head(env.ctx)
+        if head == left or not gitops.is_forward(env.ctx, left, head):
+            return None
+        n = len(gitops.commits_between(env.ctx, left, head))
+    except gitops.UnsafePath:
+        raise
+    except gitops.GitError as e:
+        env.log(codes.LogEvent.WARNING.value, note=f"commits made in the Issue worktree not looked for: {e}"[:500])
+        return None
+    got = {"from": left, "to": head, "commits": n}
+    env.state["last_head"] = head
+    _record_human_commits(env, got)
+    env.log(codes.LogEvent.WARNING.value, note=f"{n} commit(s) made in the Issue worktree since the last run "
+                                               f"({left[:12]} → {head[:12]}) — a person's, no step's (P2)",
+            data={"kind": "local-commits", **got})
+    env.say(f"{n} commit(s) made in the Issue worktree since the last run — a person's ({left[:12]} → {head[:12]})")
+    env.save()
+    return got
+
+
+def _people_commits(local, ff):
+    """1.5.7 Q2: the pr-review stop's `fast_forward` — the people's commits of this round: those made in the worktree
+    (local) and those fast-forwarded from the remote after them (ff), as one range; None when neither."""
+    if local is None:
+        return ff
+    if ff is None:
+        return dict(local)
+    return {"from": local["from"], "to": ff["to"], "commits": local["commits"] + ff["commits"]}
 
 
 def _pr_review_facts(env):
@@ -6821,6 +6962,12 @@ def leader_request(env, situation, kind, step_id):
         fields["evidence"] = _evidence_of(env, _offered_e2e_steps(env))   # 1.5.1 D6: the offered templates' e2e
     if situation == SR.PLAN_GATE.value and _stage_select(env):   # 1.2.0 L6 — off: the request of before
         fields["stage_select"] = _stage_select_offer(env)
+    if situation == SR.PLAN_GATE.value and _plan_reuse_on(env):   # 1.5.7 A P1 — off: the request of before
+        reuse = _human_plan_reuse(env)
+        if reuse is not None:
+            fields["human_plan"] = reuse
+    if situation == SR.DONE_GATE.value and _plan_notes_on(env):   # 1.5.7 A P2 — off: the request of before
+        fields["human_plan_decisions"] = _human_plan_decisions(env)
     if situation in (SR.PLAN_GATE.value, SR.DONE_GATE.value):    # 1.4.0 H1 — off or a failure: the request of before
         health = _health_plan(env) if situation == SR.PLAN_GATE.value else _health_done(env)
         if health is not None:
@@ -6839,6 +6986,200 @@ def leader_request(env, situation, kind, step_id):
     # a test double of the leader may bring its own request class (the stage-3 situations)
     req = getattr(env.units.leader, "LeaderRequest", leadermod.LeaderRequest)(**fields)
     return req, cli_version
+
+
+PLAN_BASIS = "plan_basis"
+"""1.5.7 A P1: the `answer` log line data key of a person's plan-gate `plan` (features.plan-decision-reuse on) —
+policy.judgment.plan_basis of the analysis at HEAD with the answer's `template` and `add`."""
+
+
+def _plan_reuse_on(env):
+    """1.5.7 A P1: features.plan-decision-reuse is in effect (stage 3+, the base commit's settings)."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, judgment.PLAN_DECISION_REUSE)
+
+
+def _with_plan_basis(env, log_data, template, adds):
+    """1.5.7 A P1: `log_data` with PLAN_BASIS when a person answers `plan` at a plan gate with the switch on — the basis a
+    later plan gate of this Issue compares its analysis with (_human_plan_reuse). Another stop, the switch off or an
+    analysis that cannot be read (said, never a refusal of the answer): `log_data` as it was."""
+    if not _plan_reuse_on(env) or (env.state.get("stop") or {}).get("reason") != SR.PLAN_GATE.value:
+        return log_data
+    try:
+        basis = judgment.plan_basis(_analysis(env, gitops.head(env.ctx)))
+    except (acparse.AcError, ValueError) as e:
+        env.say(f"plan-decision-reuse: this decision is not kept for a later plan gate — the analysis: {e}"[:300])
+        return log_data
+    return dict(log_data or {}, **{PLAN_BASIS: dict(basis, template=template, add=list(adds))})
+
+
+def _archived_records(env):
+    """1.5.7 A P1: EnginePaths copies of this Issue's rolled-back records folders (`<N>.rolled-back-<stamp>` beside its
+    own, rollback.archived_names — oldest first). Read only, for the person's earlier decisions."""
+    parent = os.path.dirname(env.paths.issue_dir)
+    try:
+        names = sorted(n for n in os.listdir(parent) if n.startswith(f"{env.issue}{ARCHIVED_INFIX}"))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        folder = os.path.join(parent, n)
+        if os.path.islink(folder) or not os.path.isdir(folder):
+            continue
+        p = pathsmod.EnginePaths(env.paths.engine_home, env.paths.repo, env.issue)
+        p.issue_dir, p.log = folder, os.path.join(folder, "log.jsonl")
+        out.append((n, p))
+    return out
+
+
+ARCHIVED_INFIX = ".rolled-back-"
+"""rollback.ARCHIVE_INFIX (driver does not import rollback — the same layer)."""
+
+
+def _last_human_plan_answer(env):
+    """1.5.7 A P1: (records folder name, rolled back?, the line) of the person's LAST plan-gate answer of this Issue — any
+    answer, in this records folder and every rolled-back one (oldest first, this one last) — or None. A log that cannot
+    be read counts as no answer of its own (its earlier folders still count; this folder's own unreadable log → None)."""
+    last = None
+    for name, paths, own in [(n, p, False) for n, p in _archived_records(env)] + [(str(env.issue), env.paths, True)]:
+        try:
+            lines = list(store.read_log(paths))
+        except (store.CorruptFile, store.FormatMismatch, ValueError, OSError):
+            if own:
+                return None
+            continue
+        for line in lines:
+            if line.get("event") == codes.LogEvent.ANSWER.value and line.get("who") == lifecycle.HUMAN \
+                    and line.get("code") == SR.PLAN_GATE.value:
+                last = (name, not own, line)
+    return last
+
+
+def _human_plan_reuse(env):
+    """1.5.7 A P1 (ops/v157-q-report.md §3 P1, word_app #2005 / #1965): the person's earlier plan decision this plan gate's
+    analysis may take — LeaderRequest.human_plan — or None. Fail-closed, None: no person's plan-gate answer, their last
+    one was not `plan`, its line has no PLAN_BASIS (the switch was off, an engine before 1.5.7), the analysis at HEAD
+    does not parse, or policy.judgment.plan_reuse does not take it (another type, a new risk kind or a new or changed
+    criterion, not risk high). Logged once per stop (codes.LogEvent.HUMAN_DECISION_REUSED)."""
+    last = _last_human_plan_answer(env)
+    if last is None:
+        return None
+    name, rolled, line = last
+    data = line.get("data") or {}
+    basis = data.get(PLAN_BASIS)
+    if data.get("answer") != codes.LeaderAnswer.PLAN.value or not isinstance(basis, dict):
+        return None
+    try:
+        analysis = _analysis(env, gitops.head(env.ctx))
+    except acparse.AcError:
+        return None
+    reuse = judgment.plan_reuse(basis, analysis)
+    if reuse is None:
+        return None
+    now = judgment.plan_basis(analysis)
+    add = [a for a in basis.get("add") or () if isinstance(a, str)]
+    out = {"reuse": reuse, "at": line.get("ts"), "rolled_back": rolled, "note": line.get("note") or "",
+           "template": basis.get("template") if isinstance(basis.get("template"), str) else None, "add": add,
+           "acs": {"decided": len(basis["acs"]), "now": len(now["acs"])},
+           "risk_kinds": {"decided": list(basis["risk_kinds"]), "now": list(now["risk_kinds"])}}
+    stop_at = (env.state.get("stop") or {}).get("at")
+    if getattr(env, "_plan_reuse_logged", None) != (stop_at, line.get("ts")):
+        env._plan_reuse_logged = (stop_at, line.get("ts"))
+        env.log(codes.LogEvent.HUMAN_DECISION_REUSED.value, step=(env.state.get("stop") or {}).get("step"),
+                code=SR.PLAN_GATE.value,
+                data={"reuse": reuse, "from": {"records": name, "rolled_back": rolled, "at": line.get("ts")},
+                      "acs": out["acs"], "risk_kinds": out["risk_kinds"], "template": out["template"], "add": add})
+    return out
+
+
+NOTE_ACS = "note_acs"
+"""1.5.7 A P2: the `answer` log line data key of a person's plan-gate `plan` with a note (features.plan-notes-to-done-gate
+on) — {AC id (string): policy.judgment.ac_hash of its text in the analysis at HEAD} for every AC id the note names."""
+
+
+def _plan_notes_on(env):
+    """1.5.7 A P2: features.plan-notes-to-done-gate is in effect (stage 3+, the base commit's settings)."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, leadermod.PLAN_NOTES)
+
+
+def _with_note_acs(env, log_data, note):
+    """1.5.7 A P2: `log_data` with NOTE_ACS when a person answers `plan` at a plan gate with a note that names AC ids of the
+    analysis at HEAD (acparse.named_acs) and the switch is on — so the done gate knows which criterion text the person
+    read. Another stop, the switch off, no AC named or an analysis that cannot be read (said): `log_data` as it was."""
+    if not _plan_notes_on(env) or (env.state.get("stop") or {}).get("reason") != SR.PLAN_GATE.value:
+        return log_data
+    named = acparse.named_acs(note or "")
+    if not named:
+        return log_data
+    try:
+        acs = judgment.ac_hashes(_analysis(env, gitops.head(env.ctx)), named)
+    except (acparse.AcError, ValueError) as e:
+        env.say(f"plan-notes-to-done-gate: the criteria this note names are not kept for the done gate — the analysis: "
+                f"{e}"[:300])
+        return log_data
+    return dict(log_data or {}, **{NOTE_ACS: acs}) if acs else log_data
+
+
+def _human_plan_decisions(env):
+    """1.5.7 A P2 (ops/v157-q-report.md §3 P2, word_app #2014 / #2208): every `plan` answer a person gave with a note at a
+    plan gate of this Issue — in this records folder, and the rolled-back one whose answer plan-decision-reuse took (its
+    `human-decision-reused` line) — oldest first: [{"at", "note", "acs", "rolled_back"}]. `acs`: the AC ids of the
+    answer's NOTE_ACS whose text hash is the one of the same id in the analysis at HEAD (another or a renumbered criterion
+    is left out — fail-closed; no NOTE_ACS → []). An unreadable log or analysis → [] (the done gate of before)."""
+    try:
+        an = _analysis(env, gitops.head(env.ctx))
+        now = judgment.ac_hashes(an, an["acs"])
+        own = list(store.read_log(env.paths))
+    except (acparse.AcError, ValueError, store.CorruptFile, store.FormatMismatch, OSError):
+        return []
+
+    def plans(lines):
+        return [x for x in lines if x.get("event") == codes.LogEvent.ANSWER.value and x.get("who") == lifecycle.HUMAN
+                and x.get("code") == SR.PLAN_GATE.value and (x.get("data") or {}).get("answer") == codes.LeaderAnswer.PLAN.value
+                and str(x.get("note") or "").strip()]
+    reused = {((x.get("data") or {}).get("from") or {}).get("at") for x in own
+              if x.get("event") == codes.LogEvent.HUMAN_DECISION_REUSED.value
+              and ((x.get("data") or {}).get("from") or {}).get("rolled_back") is True}
+    picked = []
+    if reused - {None}:
+        for _name, paths in _archived_records(env):
+            try:
+                picked += [(True, x) for x in plans(store.read_log(paths)) if x.get("ts") in reused]
+            except (store.CorruptFile, store.FormatMismatch, ValueError, OSError):
+                continue
+    picked += [(False, x) for x in plans(own)]
+    out = []
+    for rolled, x in picked:
+        named = (x.get("data") or {}).get(NOTE_ACS)
+        named = named if isinstance(named, dict) else {}
+        out.append({"at": str(x.get("ts") or ""), "note": str(x.get("note")), "rolled_back": rolled,
+                    "acs": sorted(int(k) for k, h in named.items() if isinstance(k, str) and k.isdigit()
+                                  and now.get(k) == h)})
+    return out
+
+
+def _human_deferred_acs(env, answer):
+    """1.5.7 A P2: the follow-up rows of the ACs an approving done-gate answer left `unmet` — each one an AC of the call's
+    `done_gate.human_plan_decisions` (leader.check_answer allows no other) — [{"ac", "text", "at", "note"}], [] when there
+    is none. An unmet AC no decision names (a check the engine guarantees) → FactMissing (fail-closed)."""
+    if not isinstance(answer, dict) or answer.get("answer") != codes.LeaderAnswer.APPROVE.value:
+        return []
+    unmet = sorted({v["ac"] for v in answer.get("ac_verdicts") or () if isinstance(v, dict)
+                    and v.get("status") == codes.AcVerdict.UNMET.value and isinstance(v.get("ac"), int)})
+    if not unmet:
+        return []
+    decisions = [d for d in _done_gate_discoveries(env, "human_plan_decisions") or () if isinstance(d, dict)]
+    try:
+        texts = _analysis(env, gitops.head(env.ctx)).get("ac_text") or {}
+    except acparse.AcError:
+        texts = {}
+    out = []
+    for ac in unmet:
+        d = next((d for d in decisions if ac in (d.get("acs") or ())), None)
+        if d is None:
+            raise factsmod.FactMissing("done-gate deferred criteria",
+                                       f"AC #{ac} is unmet in an approve and no person's plan note deferred it")
+        out.append({"ac": ac, "text": texts.get(ac) or "", "at": d.get("at"), "note": d.get("note")})
+    return out
 
 
 def _hand_to_human(env, reason=None, note=None, recommendation=None, leader_failed=None, detail=None):
@@ -7057,6 +7398,157 @@ def _once_more_adds(env):
     env.save()
 
 
+PREREQUISITE_SWITCH = "prerequisite-wait"
+PREREQUISITE_MERGED = "prerequisite-merged"
+"""1.5.7 P5: the back-to reason of the analyze the engine starts again once every prerequisite is merged."""
+
+
+def _prerequisite_wait_on(env):
+    """1.5.7 P5: features.prerequisite-wait is in effect — stage 4+ and the base commit's settings."""
+    return env.stage >= codes.STAGE4 and featuresmod.enabled(env.config, PREREQUISITE_SWITCH)
+
+
+def _prerequisites_named(env):
+    """1.5.7 P5: the prerequisites a prerequisite-wait stop would wait for — the `#N` the committed analysis writes after
+    `prerequisite: open` (acparse.prerequisite_numbers), else the Issue body's first dependency line (`Depends on:` /
+    `선행:`, epicgraph.depends_of). [] when the analysis does not parse, does not say `prerequisite: open`, names
+    nothing, or names more than codes.PREREQUISITE_WAIT_MAX (the plan gate of before)."""
+    try:
+        head = gitops.head(env.ctx)
+        analysis = _analysis(env, head)
+        text = _blob_text(env.ctx, head, f"{_specs(env.issue)}/analysis.md")
+    except (acparse.AcError, gitops.GitError, gitops.UnsafePath):
+        return []
+    if not analysis.get("prerequisite_open"):
+        return []
+    got = acparse.prerequisite_numbers(text, own=env.issue) or \
+        epicgraph.depends_of((env.issue_data or {}).get("body"), issue=env.issue)
+    return got if len(got) <= codes.PREREQUISITE_WAIT_MAX else []
+
+
+def _prerequisite_states(env, numbers):
+    """{N: codes.PrerequisiteState value} of every number (github.prerequisite_state, one read each), or None when
+    GitHub did not answer one (the caller does what it did before: no wait, or the wait goes on)."""
+    out = {}
+    for n in numbers:
+        try:
+            out[n] = env.units.github.prerequisite_state(env.gh, n)
+        except (github.GhError, outbound.ScanError, ValueError) as e:
+            env.log(codes.LogEvent.WARNING.value, note=f"prerequisite #{n} not read: {e}"[:500])
+            return None
+    return out
+
+
+def _prerequisite_list(numbers):
+    return ", ".join(f"#{n}" for n in numbers)
+
+
+def _park_on_prerequisites(env, step_id):
+    """1.5.7 P5 (features.prerequisite-wait): the plan gate of an analysis that says `prerequisite: open` and names its
+    prerequisites (_prerequisites_named), at least one of them open on GitHub and none closed without merge or missing,
+    stops prerequisite-wait (needs_human by the step-state convention, codes.WAITING_STOPS: nobody is asked, no leader
+    call) with `stop.prerequisites` = the open ones. True when it stopped; False = the plan gate of before (no number,
+    GitHub did not answer, every one merged already — the analysis is out of date and the leader sees that —, or one
+    dropped / missing: a person's call, as before)."""
+    numbers = _prerequisites_named(env)
+    if not numbers:
+        return False
+    states = _prerequisite_states(env, numbers)
+    P = codes.PrerequisiteState
+    if states is None or any(s in (P.DROPPED.value, P.MISSING.value) for s in states.values()):
+        return False
+    waiting = [n for n in numbers if states[n] == P.OPEN.value]
+    if not waiting:
+        return False
+    note = (f"waiting for the prerequisite(s) {_prerequisite_list(waiting)} to be merged — nobody is asked; the "
+            "engine starts analyze again once every one is (a resume without an answer, the sprint run and the flow "
+            "look); one closed without merge goes to a person")
+    events = statemachine.to_human(env.state, env.stage, now=env.units.now(), reason=SR.PREREQUISITE_WAIT.value,
+                                   note=note)
+    for ev, fields in events:
+        if ev == codes.LogEvent.STOP.value:
+            fields["data"] = dict(fields.get("data") or {}, prerequisites=waiting)
+    env.state["stop"]["prerequisites"] = waiting
+    env.state["stop"]["checked_at"] = store.now_ts(env.units.now())
+    env.log_events(events)
+    env.save()
+    env.say(f"plan gate: waiting for {_prerequisite_list(waiting)} (prerequisite-wait)")
+    return True
+
+
+def _look_at_prerequisites(env):
+    """1.5.7 P5: a run without an answer at a prerequisite-wait stop (resume; the sprint run and the flow continue an
+    item this way — memberrun.continue_argv) reads every prerequisite again:
+      - every one done (merged / closed as completed) → analyze again: back to it (back_to reason
+        PREREQUISITE_MERGED), the stop cleared, one leader-decision.md entry saying so, and the base branch merged in
+        as on a person's rerun of analyze (_merge_base_for_analyze) — the loop goes on;
+      - one dropped (closed without merge) or missing → the plan gate is a person's, as before the switch: a
+        needs_human plan-gate stop (its own comment and the guild:needs-human label);
+      - else (still open, or GitHub did not answer) → the stop stays; `checked_at` is the time of this look.
+    Whatever the switch says now: a stop that waits is never left without a way on."""
+    stop = env.state["stop"]
+    numbers = [n for n in stop.get("prerequisites") or () if isinstance(n, int) and not isinstance(n, bool)]
+    states = _prerequisite_states(env, numbers) if numbers else {}
+    P = codes.PrerequisiteState
+    if states is None:
+        env.say(f"prerequisite-wait: GitHub did not answer — still waiting for {_prerequisite_list(numbers)}")
+        return
+    stop["checked_at"] = store.now_ts(env.units.now())
+    gone = [n for n in numbers if states[n] in (P.DROPPED.value, P.MISSING.value)]
+    if gone:
+        what = ", ".join(f"#{n} ({states[n]})" for n in gone)
+        rec = statemachine.stop_record(env.state, stop.get("step"), SR.PLAN_GATE.value, env.stage, env.units.now(),
+                                       note=f"the prerequisite {what} was closed without being merged — the plan "
+                                            "gate is a person's decision"[:1000])
+        rec.update(status=codes.StepStatus.NEEDS_HUMAN.value, recommendation=None, leader_failed=None,
+                   prerequisites=numbers)
+        env.state["stop"] = rec
+        env.log(codes.LogEvent.STOP.value, step=rec["step"], attempt=rec["attempt"], to=rec["status"],
+                code=rec["reason"], note=rec["note"], data={"prerequisites": numbers, "dropped": gone})
+        env.save()
+        return
+    still = [n for n in numbers if states[n] == P.OPEN.value]
+    if still:
+        env.save()
+        env.say(f"prerequisite-wait: {_prerequisite_list(still)} still open")
+        return
+    target = defaults.PLAN_GATE_RERUN_TARGET
+    cause = stop.get("step") or target
+    env.log_events(statemachine.back_to(env.state, env.proc, target, cause=cause,
+                                        data={"reason": PREREQUISITE_MERGED, "prerequisites": numbers}))
+    env.state["stop"] = None
+    lifecycle.engine_entry(env.paths, f"**{store.now_ts()} — engine: the prerequisite(s) {_prerequisite_list(numbers)} "
+                                      f"are merged** (the plan gate waited for them since {stop.get('at')}) — "
+                                      f"`{target}` runs again on the base as origin has it now: the prerequisite is "
+                                      "met", env.stage)
+    env.save()
+    env.say(f"prerequisites {_prerequisite_list(numbers)} merged — {target} again")
+    _merge_base_for_analyze(env)
+
+
+def prerequisite_waits(home, repo):
+    """1.5.7 P5: [{issue, prerequisites, since, checked_at}] — every Issue of `repo` on this machine whose state.json
+    stops prerequisite-wait, the longest waiting first (`engine.py status` lists them so a wait is not forgotten). Reads
+    local records only; a state that does not read is left out."""
+    owner, name = pathsmod.split_repo(repo)
+    root = os.path.join(pathsmod.EnginePaths(home, repo, 1).records, owner, name)
+    try:
+        names = sorted(int(x) for x in os.listdir(root) if x.isdigit())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    out = []
+    for n in names:
+        try:
+            st = store.load_state(pathsmod.EnginePaths(home, repo, n))
+        except (store.CorruptFile, store.FormatMismatch, fsafe.UnsafePath, ValueError, OSError):
+            continue
+        stop = (st or {}).get("stop") or {}
+        if stop.get("reason") == SR.PREREQUISITE_WAIT.value:
+            out.append({"issue": n, "prerequisites": list(stop.get("prerequisites") or ()), "since": stop.get("at"),
+                        "checked_at": stop.get("checked_at")})
+    return sorted(out, key=lambda w: (str(w["since"] or ""), w["issue"]))
+
+
 def _leader_turn(env):
     """Stage 2: the Issue stopped at needs_leader — call the leader (or do not: D9, D14, the
     absolute caps) and apply its answer through lifecycle.apply_answer(…, who=leader).
@@ -7068,6 +7560,8 @@ def _leader_turn(env):
     stop = env.state["stop"]
     situation, step_id = stop["reason"], stop.get("step")
     kind = CHECK if situation in CHECK_SITUATIONS else LEADER_KIND
+    if situation == SR.PLAN_GATE.value and _prerequisite_wait_on(env) and _park_on_prerequisites(env, step_id):
+        return None                                 # 1.5.7 P5: nobody is asked — the Issue waits for its prerequisite
     direct = _to_human(env, situation, step_id)     # 1.2.0 D1: policy.judgment
     if direct == SR.NOT_REPRODUCED.value:
         _hand_not_reproduced(env, step_id)          # readiness E4 rule 2: no leader decision, a human's
@@ -7413,9 +7907,61 @@ def _loop(env):
 
 # --- entry ------------------------------------------------------------------------------------
 
+
+
+def _transient(env, exc):
+    """1.5.7 E P8: the codes.TransientKind value of an uncaught exception when features.transient-infra-stop is in
+    effect (the Issue's settings once read, else the switch's default), else None."""
+    kind = codes.outside_transient(exc)
+    if kind is None or not featuresmod.enabled(getattr(env, "config", None), codes.TRANSIENT_SWITCH):
+        return None
+    return kind
+
+
+def _transient_stop(env, paths, exc, tb, kind):
+    """1.5.7 E P8 (word_app #1918, #2515): an uncaught outside transient failure — a GitHub hiccup still there after the
+    retries (at the start too), srt that did not start the command SRT_START_TRIES times, a git remote that did not
+    answer — is no engine error: the log's `error` line has code `infra` (with the traceback), the Issue stops
+    infra-stop / op-failed with a note that says what failed outside and that `resume` runs the step again (step
+    states untouched, as an engine-error leaves them; the answers are the mechanical stop's — rerun / escalate). No
+    state yet (the start failed before it): the log's refused stop line says so. The incident is infra-stop:op-failed
+    @ <step>, as any other infra stop."""
+    what = codes.TRANSIENT_WHAT[kind]
+    note = f"{what} — {type(exc).__name__}: {exc}"[:500]
+    data = dict(github.failure_data(exc) or {}, transient=kind)
+    try:
+        store.append_log(paths, codes.LogEvent.ERROR.value, code=codes.FailureCode.INFRA.value,
+                         note=f"{type(exc).__name__}: {exc}"[:1000], data={"transient": kind, "traceback": tb[-20000:]})
+    except Exception:  # noqa: BLE001 — the log itself may be the problem
+        pass
+    recorded = False
+    if env is not None and env.state is not None:
+        try:
+            issue_stop(env, SR.INFRA_STOP.value, lifecycle.running_step(env.state), note=note, detail=OP_FAILED,
+                       data=data)
+            recorded = True
+            _needs_human_label(env, True)
+        except Exception:  # noqa: BLE001
+            env.out.write("infra-stop could not be recorded:\n" + traceback.format_exc())
+    elif env is not None:
+        try:
+            env.log(codes.LogEvent.STOP.value, to=codes.StepStatus.NEEDS_HUMAN.value, code=SR.INFRA_STOP.value,
+                    note=note, data=dict(data, refused=True))
+        except Exception:  # noqa: BLE001
+            pass
+    if env is not None:
+        _record_incident(env, refused=None if recorded else {"reason": SR.INFRA_STOP.value, "detail": OP_FAILED,
+                                                             "note": note})
+    env.out.write(f"infra-stop: {note} — `resume` runs it again once that answers\n")
+    return EXIT_NEEDS_HUMAN
+
+
 def _engine_error(env, paths, exc):
     tb = traceback.format_exc()
     env.out.write(tb)                     # engine.log when detached
+    kind = _transient(env, exc)
+    if kind is not None:
+        return _transient_stop(env, paths, exc, tb, kind)
     try:
         store.append_log(paths, codes.LogEvent.ERROR.value, code=codes.FailureCode.ENGINE_ERROR.value,
                          note=f"{type(exc).__name__}: {exc}"[:1000], data={"traceback": tb[-20000:]})
@@ -7616,6 +8162,8 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
                     return rc
                 if answer["answer"] == codes.LeaderAnswer.RERUN.value and not (answer.get("sprint") or answer.get("epic")):
                     _supersede_mutation_proof(env)
+            elif (env.state.get("stop") or {}).get("reason") == SR.PREREQUISITE_WAIT.value:
+                _look_at_prerequisites(env)        # 1.5.7 P5: no answer — the engine looks at the prerequisites
         if (env.state.get("stop") or {}).get("status") != codes.StepStatus.NEEDS_HUMAN.value:
             _needs_human_label(env, False)
         _sync_knowledge(env)                       # 1.3.0 K1: never changes the run
@@ -7644,15 +8192,16 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         rc = EXIT_SIGNAL_BASE + e.signum
         _interrupted(env, paths, e.signum)
         return rc
-    except Exception as e:  # noqa: BLE001 — I14: every uncaught exception stops as engine-error
-        out.write(f"engine error: {type(e).__name__}: {e}\n")
+    except Exception as e:  # noqa: BLE001 — I14: every uncaught exception stops as engine-error (1.5.7 E P8: an outside
+        if _transient(env, e) is None:              # transient one infra-stop — _engine_error says it)
+            out.write(f"engine error: {type(e).__name__}: {e}\n")
         rc = _engine_error(env, paths, e)
         return rc
     finally:
         _record_digest(env, rc)
         _record_knowledge(env, rc)                 # 1.3.0 K1: never changes the result
         try:
-            env.log(codes.LogEvent.ENGINE_EXIT.value, data={"rc": rc})
+            env.log(codes.LogEvent.ENGINE_EXIT.value, data={"rc": rc, **_exit_head(env)})
         except Exception:  # noqa: BLE001
             pass
         lifecycle.release_lock(paths)

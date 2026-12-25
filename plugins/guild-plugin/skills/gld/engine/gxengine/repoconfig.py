@@ -269,6 +269,12 @@ class RepoConfig:
         rule = self.raw.get("pr_title")
         return copy.deepcopy(rule) if rule is not None else None
 
+    def triage_meeting_max_usd(self):
+        """1.5.7 D (H14): what one triage meeting may spend before its next session — the settings'
+        `triage_meeting_max_usd` (schema: 0.5 to defaults.TRIAGE_MEETING_MAX_USD_CEILING), else
+        defaults.TRIAGE_MEETING_MAX_USD ($3, decided 12-23). A manual meeting and any automatic one alike."""
+        return float(self.raw.get("triage_meeting_max_usd", defaults.TRIAGE_MEETING_MAX_USD))
+
     def followups_dry_run(self):
         """Stage 3 (A4): True = create-followups only records what it would write."""
         return self.raw.get("followups_dry_run", defaults.FOLLOWUPS_DRY_RUN_DEFAULT)

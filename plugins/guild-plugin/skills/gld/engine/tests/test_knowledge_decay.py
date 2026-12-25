@@ -10,11 +10,13 @@ import unittest
 from gxengine import knowingest as I
 from gxengine import knowledge as K
 from gxengine import knowsearch as S
+from tests.helpers.gitrepo import NO_MAINTENANCE_ENV
 
 REPO = "acme/widgets"
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_AUTHOR_DATE": "2026-12-01T00:00:00Z",
-           "GIT_COMMITTER_DATE": "2026-12-01T00:00:00Z", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+           "GIT_COMMITTER_DATE": "2026-12-01T00:00:00Z", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           **NO_MAINTENANCE_ENV}
 NOW = 1796731200.0            # 2026-12-08T12:00:00Z
 DAY = 86400
 

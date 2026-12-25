@@ -1,12 +1,12 @@
 """1.3.0 K1-2: knowledge search (gxengine/knowsearch.py) — tokens, scores, ties, the budget, the omitted list."""
 
 import json
-import time
 import unittest
 
 from gxengine import knowledge as K
 from gxengine import knowsearch as S
 from gxengine import schema
+from tests.helpers import workcount
 
 SRC = {"type": "discovery", "ref": "1/runs/x/1/result.json", "at": None}
 
@@ -150,24 +150,50 @@ class Omitted(unittest.TestCase):
         self.assertEqual(r["items"], [])
 
 
-class Speed(unittest.TestCase):
-    def test_five_thousand_items(self):
-        words = "cache locale token refresh quiz card ledger charge refund retry backoff session".split()
-        items = {}
-        for i in range(5000):
-            it = mk(" ".join(words[(i + j) % len(words)] for j in range(30)) + f" 캐시 로케일 {i}",
-                    path=f"src/m{i % 50}/f{i}.py", issue=1 + i % 300)
-            items[it["id"]] = it
-        best = None
-        for _ in range(3):
-            t0 = time.perf_counter()
-            r = S.Index(items).search("cache refresh 로케일", paths=["src/m3/f3.py"], budget=1200)
-            best = min(best or 9, time.perf_counter() - t0)
+def corpus(n):
+    """n items of 30 words and a Hangul tail each, 50 folders, 300 Issues (the design's 5000-item case)."""
+    words = "cache locale token refresh quiz card ledger charge refund retry backoff session".split()
+    items = {}
+    for i in range(n):
+        it = mk(" ".join(words[(i + j) % len(words)] for j in range(30)) + f" 캐시 로케일 {i}",
+                path=f"src/m{i % 50}/f{i}.py", issue=1 + i % 300)
+        items[it["id"]] = it
+    return items
+
+
+class Work(unittest.TestCase):
+    """The design's 0.2 s for 5000 items (k1-knowledge-design §3.2) is guarded by the work the code does, counted —
+    not by a time (1.5.7 K1: a 0.8 s bound failed at load 31 with no change in the code — 1.18 s in 1.5.6 run_all-1).
+    Lines executed in knowsearch.py per item, measured on Python 3.9-3.15 at this commit: building 685-741, a search
+    72-75 (0.2 s for both at 5000 items on an idle M-series machine). The budgets leave room for the versions, not for
+    a change: a change that adds work per item raises them on purpose, with the time it measured by hand."""
+
+    QUERY = dict(query="cache refresh 로케일", paths=["src/m3/f3.py"], budget=1200)
+    BUILD_LINES_PER_ITEM = 1000
+    SEARCH_LINES_PER_ITEM = 100
+    GROWTH = 1.05            # per item at 5000 items over per item at 1000: the work grows with the items, no faster
+
+    def measure(self, n):
+        items = corpus(n)
+        index, build = workcount.count([S], lambda: S.Index(items))
+        result, search = workcount.count([S], lambda: index.search(**self.QUERY))
+        return result, build, search
+
+    def test_five_thousand_items_cost_a_fixed_work_per_item(self):
+        r, build, search = self.measure(5000)
         self.assertTrue(r["items"])
-        self.assertLess(best, 0.2 * 4, best)          # the design's 0.2 s goal, with room for a slow test machine
-        t0 = time.perf_counter()
-        S.Index(items).search("cache refresh 로케일", paths=["src/m3/f3.py"])
-        self.assertLess(time.perf_counter() - t0, 2.0)
+        self.assertEqual(r["candidates_seen"], 5000)
+        self.assertEqual(build.calls.get("tokenize"), 5000, "each item is tokenized once, when the index is built")
+        self.assertEqual(search.calls.get("tokenize"), 1, "a search tokenizes its query only")
+        self.assertEqual(search.calls.get("bm25"), 5000, "a search scores each item once")
+        self.assertLessEqual(build.per(5000), self.BUILD_LINES_PER_ITEM, build)
+        self.assertLessEqual(search.per(5000), self.SEARCH_LINES_PER_ITEM, search)
+
+    def test_the_work_grows_with_the_items_and_no_faster(self):
+        _, build1k, search1k = self.measure(1000)
+        _, build5k, search5k = self.measure(5000)
+        self.assertLessEqual(build5k.per(5000), build1k.per(1000) * self.GROWTH, (build1k, build5k))
+        self.assertLessEqual(search5k.per(5000), search1k.per(1000) * self.GROWTH, (search1k, search5k))
 
 
 if __name__ == "__main__":

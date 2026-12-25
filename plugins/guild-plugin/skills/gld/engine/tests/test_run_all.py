@@ -6,9 +6,11 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -17,6 +19,7 @@ PLUGIN_TESTS = os.path.realpath(os.path.join(ENGINE, "..", "..", "..", "tests"))
 if PLUGIN_TESTS not in sys.path:
     sys.path.insert(0, PLUGIN_TESTS)
 import run_all as RA  # noqa: E402
+from tests.helpers.gitrepo import NO_MAINTENANCE_ENV  # noqa: E402
 
 UNITTEST_LOG = """\
 ..F.E.
@@ -142,7 +145,7 @@ class GreenRecord(unittest.TestCase):
         self.root = os.path.join(self.tmp, "plugin")
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.root)
-        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", **NO_MAINTENANCE_ENV)
         self.git = lambda *a: subprocess.run(["git", "-C", self.root, *a], check=True, capture_output=True, env=env)
         self.git("init", "-q")
         with open(os.path.join(self.root, "a.md"), "w") as f:
@@ -200,6 +203,56 @@ class NoDetachedGitMaintenance(unittest.TestCase):
         from gxengine import gitops
         i = gitops.SAFE_CONFIG.index("maintenance.auto=false")
         self.assertEqual(gitops.SAFE_CONFIG[i - 1], "-c")
+
+
+STUBBORN = """
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, lambda *a: None)      # as a test running the engine in-process: SIGTERM -> a failure
+kid = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"])
+open(sys.argv[1] + ".tmp", "w").write(str(kid.pid)); os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+end = time.monotonic() + 120
+while time.monotonic() < end:
+    time.sleep(0.05)
+"""
+POLITE = """
+import os, sys, time
+open(sys.argv[1], "w").close()
+time.sleep(120)
+"""
+
+
+class StopJobs(unittest.TestCase):
+    """1.5.7 K2: Ctrl-C of run_all — SIGTERM to every job's group, SIGKILL to a group SIGTERM did not end (a shard
+    whose test runs the engine in-process goes on after SIGTERM: 1.5.6 G1's F)."""
+
+    def start(self, name, code, ready):
+        p = subprocess.Popen([sys.executable, "-I", "-c", code, ready], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: p.poll() is None and (os.killpg(p.pid, 9), p.wait()))
+        deadline = time.monotonic() + 120                   # a bound, not a timing: the marker is the fact
+        while not os.path.exists(ready) and p.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(ready), f"{name} did not start")
+        return {"name": name, "proc": p}
+
+    def test_sigterm_then_sigkill_for_a_group_that_goes_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            polite = self.start("engine-0", POLITE, os.path.join(tmp, "polite"))
+            stubborn = self.start("engine-1", STUBBORN, os.path.join(tmp, "stubborn"))
+            with open(os.path.join(tmp, "stubborn")) as f:
+                kid = int(f.read())
+            self.assertEqual(RA.stop_jobs([polite, stubborn], grace=1.0), ["engine-1"])
+            self.assertEqual(polite["proc"].returncode, -signal.SIGTERM)
+            self.assertEqual(stubborn["proc"].returncode, -signal.SIGKILL)
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:                  # the group's other process went with it
+                try:
+                    os.kill(kid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(kid, 0)
 
 
 if __name__ == "__main__":

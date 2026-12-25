@@ -8,7 +8,8 @@ records (the replay gives it only its own copy).
 
 Names: `none` (the control group — the recorded session unchanged) and the parametric `model:<value>` and
 `effort:<value>` (1.5.6 L2 A4: and `provider:local` — the judge sessions of a local review seat on the local
-model). The render still checks the value against the repository's allow-list (render.RenderInput), so
+model; 1.5.7: and the combination `provider:local+slim-review-diff` — COMBOS, the only names with "+").
+The render still checks the value against the repository's allow-list (render.RenderInput), so
 an unknown model is a refused session, never a silent default. Later bundles add theirs here (a new frame section,
 a slim diff, `disclosure.report` as an extra input).
 
@@ -1414,8 +1415,9 @@ def _provider(value):
 
 
 def is_local(name):
-    """1.5.6 L2 A4: the variant runs its sessions on the local model (replay.Runner's llm.json part)."""
-    return name == LOCAL_PROVIDER
+    """1.5.6 L2 A4: the variant runs its sessions on the local model (replay.Runner's llm.json part). 1.5.7: a
+    combination with provider:local among its parts too."""
+    return LOCAL_PROVIDER in parts(name)
 
 
 PARAMETRIC = {
@@ -1425,9 +1427,48 @@ PARAMETRIC = {
 }
 _NAME = re.compile(r"\A[a-z][a-z0-9-]*(?::[A-Za-z0-9._-]+)?\Z")
 
+# --- 1.5.7: a combination of variants (`replay run --variant A+B`) -------------------------------------------------
+
+COMBINE = "+"
+LOCAL_SLIM = LOCAL_PROVIDER + COMBINE + SLIM_REVIEW_DIFF
+COMBOS = {LOCAL_SLIM: (SLIM_REVIEW_DIFF, LOCAL_PROVIDER)}
+"""1.5.7: the combinations `replay run --variant` takes — {name: its parts in the order their transforms run}; any
+other name with COMBINE is refused. `provider:local+slim-review-diff`: a recorded review session of a local seat as the
+engine with features.slim-review-diff on would give it to the local model — in/review.diff through slim-review-diff's
+transform first, so replay.Runner.local_fit estimates the size of the slim input (the share of the local seats the
+switch adds). A session slim-review-diff does not apply to (no document of the session in its diff — the input would
+be the provider:local run's) is skipped like that variant's, after the size estimate (replay.Runner: DEFERRED — the
+dry run counts the fit of every local seat session). Each part must be in none of the per-variant sets replay.Runner
+reads by the run's name (REBUILT, REWRITTEN, NEEDS_*, …: tests/test_replay holds it) — those sets know single names
+only."""
+DEFERRED = frozenset({SLIM_REVIEW_DIFF})
+"""1.5.7: the parts of a combination whose not-applicable skip replay.Runner writes after the local size estimate
+(the row keeps `local_estimate` and `slim`); any other part's VariantError stops the session at once."""
+
+
+def parts(name):
+    """1.5.7: the variant names a run's variant consists of — a combination's parts (COMBOS), else (name,)."""
+    return COMBOS.get(name, (name,))
+
+
+def _combined(name):
+    fns = [get(p) for p in COMBOS[name]]
+
+    def transform(brief, in_dir):
+        for fn in fns:
+            brief, in_dir = fn(brief, in_dir)
+        return brief, in_dir
+    transform.__doc__ = f"{' then '.join(COMBOS[name])}"
+    return transform
+
 
 def get(name):
-    """The transform of a variant name. VariantError for an unknown one."""
+    """The transform of a variant name. VariantError for an unknown one. 1.5.7: a COMBOS name → its parts' transforms
+    in order; another name with COMBINE (a reversed order, an undefined pair) is refused."""
+    if isinstance(name, str) and name in COMBOS:
+        return _combined(name)
+    if isinstance(name, str) and COMBINE in name:
+        raise VariantError(f"undefined variant combination {name!r} (defined: {', '.join(sorted(COMBOS))})")
     if not isinstance(name, str) or not _NAME.match(name):
         raise VariantError(f"bad variant name {name!r}")
     if name in NAMED:
@@ -1439,7 +1480,7 @@ def get(name):
 
 
 def names():
-    return sorted(NAMED) + [f"{k}:<value>" for k in sorted(PARAMETRIC)]
+    return sorted(NAMED) + [f"{k}:<value>" for k in sorted(PARAMETRIC)] + sorted(COMBOS)
 
 
 def slug(name):

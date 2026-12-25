@@ -229,6 +229,22 @@ class Writes(Base):
         with self.assertRaises(ValueError):
             github.set_stage_label(self.gh(path), 42, "Bad Step")
 
+    def test_supplement_child_carries_guild_child_and_no_stage_label(self):
+        # 1.5.7 D: the 0.98.7 guild:analyze is gone (the same shape as /gld plan's children, 1.5.6 E24) — and the
+        # label is not created either (a repository without it gets no 0.98.7 stage label from this path).
+        path = self.rules([
+            {"args": ["api", "repos/acme/app/issues?labels=guild%3Achild&state=all&per_page=100", "--paginate"],
+             "json": []},
+            {"args": ["api", "repos/acme/app/labels?per_page=100", "--paginate"], "json": [{"name": "guild:child"}]},
+            {"args": ["api", "-X", "POST", "repos/acme/app/issues", "--input", "-"],
+             "json": {"number": 93, "html_url": "https://github.com/acme/app/issues/93"}},
+        ])
+        self.assertEqual(github.create_child(self.gh(path), "Gap", "Parent Issue: #7\n", "<!-- guild:child p=7 k=a -->"),
+                         93)
+        w = self.writes()
+        self.assertEqual([c["argv"][:4] for c in w], [["api", "-X", "POST", "repos/acme/app/issues"]])
+        self.assertEqual(self.body_of(w[0])["labels"], ["guild:child"])
+
     def test_pr_created_once_with_the_engine_closing_line(self):
         g = self.gh()
         pr = github.create_pr(g, BRANCH, "main", "Issue #42: show @state",

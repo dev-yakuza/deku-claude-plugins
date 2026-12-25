@@ -7,7 +7,7 @@ in this order (§2.1), at a stop asked (signal), a changed engine (R8), the wind
 when the default branch's sha moved — red waits), the open engine pull requests (>= max → waits), the stopped items
 waiting for a person (>= max → waits), the budget (spent + the next item's absolute cap > max → halts, so it never
 spends over it), max-issues, the queue (empty → idle, then finished:drained; 1.4.3: empty with a skip that passes on
-its own — engine-busy, retry-after — idles without draining, FLOW_WAIT_MAX_S → halted:idle-wait) — and starts the head
+its own — engine-busy, retry-after, dep-pr-open — idles without draining, FLOW_WAIT_MAX_S → halted:idle-wait) — and starts the head
 of the queue (`dev --foreground --mode unattended`, or the continue / answer command). A wait longer than
 FLOW_WAIT_MAX_S halts.
 After an item (§2.2): done / closed reset the failure streak, an engine-caused stop or a failure adds one (two in a row
@@ -62,9 +62,9 @@ import traceback
 
 import subprocess
 
-from . import (aftercare as aftercaremod, basecheck, codes, defaults, features as featuresmod, flowqueue, fsafe, github,
-               gitops, incidents, lifecycle, maintenance, memberrun, paths as pathsmod, repoconfig, schema, sprintdag,
-               sprintfacts, sprinttracker, store, tune)
+from . import (aftercare as aftercaremod, basecheck, boardcards, codes, defaults, features as featuresmod, flowqueue,
+               fsafe, github, gitops, incidents, lifecycle, maintenance, memberrun, paths as pathsmod, repoconfig, schema,
+               sprintdag, sprintfacts, sprinttracker, store, tune)
 
 EXIT_OK, EXIT_LOCKED, EXIT_REFUSED = 0, 3, 4
 ENGINE_HEAD = re.compile(r"\Agld/(?:evolve-)?[1-9][0-9]*\Z")
@@ -215,6 +215,8 @@ def local_of(home, repo, n):
     out = {"record": True, "mode": state.get("mode"), "finished": memberrun.finished(state),
            "running": lifecycle.lock_holder(paths) is not None, "epic_waiting_until": None,
            "stop": None if not stop else {k: stop.get(k) for k in ("status", "reason", "detail", "reset_at")}}
+    if stop and stop.get("reason") in codes.WAITING_STOPS:       # 1.5.7 P5: what the prerequisite-wait waits for
+        out["prerequisites"] = [n for n in stop.get("prerequisites") or () if isinstance(n, int)]
     try:
         epic = store.load_epic(paths)
     except UNREADABLE:
@@ -293,11 +295,24 @@ def gather(gh, home, repo, *, own=(), answered=(), now, limit=defaults.FLOW_GH_R
             continue
         if got["state"] == "CLOSED" and got.get("state_reason") in (None, "COMPLETED"):
             merged.add(d)
+    settled, dropped = set(), set()
+    for d in sorted({d for x in local.values() for d in x.get("prerequisites") or ()}):
+        try:                                    # 1.5.7 P5: an Issue or a pull request — the engine reads it exactly
+            got = github.prerequisite_state(r, d)
+            if got != codes.PrerequisiteState.OPEN.value:
+                settled.add(d)
+            if got in (codes.PrerequisiteState.DROPPED.value, codes.PrerequisiteState.MISSING.value):
+                dropped.add(d)
+        except ReadLimit:
+            warnings.append(f"prerequisite #{d}: over the read limit — counted as open")
+        except github.GhError as e:
+            warnings.append(f"prerequisite #{d}: not read ({e}) — counted as open")
     facts = {"issues": [rows[n] for n in sorted(rows)], "triage_on": triage_on, "epics_on": epics_on,
              "sprint_members": members, "closing": closing_of(prs, repo), "branches": branches, "local": local,
              "busy": busy(home, repo), "priorities": priorities(home, repo) if triage_on else {}, "own": sorted(own),
              "answered": sorted(answered), "deps": {n: d for n, d in deps.items() if d},
-             "dep_merged": sorted(merged), "now": now, "maintenance": maintenance_facts(config, home, repo)}
+             "dep_merged": sorted(merged), "prereq_settled": sorted(settled),
+             "prereq_dropped": sorted(dropped), "now": now, "maintenance": maintenance_facts(config, home, repo)}
     return facts, {"open_prs": engine_prs(prs), "features": {"triage_on": triage_on, "epics_on": epics_on,
                                                               "read": read_ok},
                    "warnings": warnings, "reads": r.count}
@@ -478,9 +493,10 @@ pass on their own, flowqueue.passing) is the state idle and waits.idle, but its 
 clock (`idle`) starts again after it."""
 UNIT_NAMES = ("spawn_member", "base_check", "tracker", "git", "self_check", "facts", "evolve_open", "health", "now",
               "sleep", "maintenance")
-OPTIONAL_UNITS = ("aftercare",)
+OPTIONAL_UNITS = ("aftercare", "meetings")
 """1.5.6 G7: seams a caller may leave out — `aftercare` defaults to aftercare.tick (it does nothing with
-features.flow-aftercare off)."""
+features.flow-aftercare off); 1.5.7 E: `meetings` (the triage module, the caller's like self_check — the `flow-item`
+meetings; None = no automatic meeting)."""
 MARKER_ITEM_KEYS = ("issue", "outcome", "block", "stop_reason", "pr", "draft")
 
 
@@ -507,12 +523,14 @@ class FlowUnits:
     health(repo, checkout, environ, plugin_root, *, propose, backpressure) → the checkpoint's health facts (1.4.0
     merge 2, health_checkpoint); maintenance(repo, checkout, environ, plugin_root) → the collector's numbers (1.5.0
     item 2, maintenance_file); aftercare(gh, fp, items, *, home, now, environ) → {log, reads, warnings} (1.5.6 G7,
-    aftercare.tick — optional, OPTIONAL_UNITS)."""
+    aftercare.tick — optional, OPTIONAL_UNITS); meetings (1.5.7 E, optional): the triage module (waiting_made, auto,
+    FLOW_ITEM) or None — no automatic meeting."""
 
     def __init__(self, **units):
         if set(units) - set(OPTIONAL_UNITS) != set(UNIT_NAMES):
             raise TypeError(f"FlowUnits needs exactly {UNIT_NAMES} (and may have {OPTIONAL_UNITS})")
         self.aftercare = aftercaremod.tick
+        self.meetings = None
         for k, v in units.items():
             setattr(self, k, v)
 
@@ -738,12 +756,13 @@ def evolve_cost(fp, k):
     return None
 
 
-def default_units(self_check):
-    """The real units; `self_check` is the caller's (the driver's, which this module never imports)."""
+def default_units(self_check, meetings=None):
+    """The real units; `self_check` is the caller's (the driver's, which this module never imports), and so is
+    `meetings` (1.5.7 E: the triage module — its meetings are judge sessions this module never starts itself)."""
     return FlowUnits(spawn_member=memberrun.spawn_member, base_check=basecheck.check, tracker=FlowTracker,
                      git=gitops, self_check=self_check, facts=gather, evolve_open=evolve_open,
                      health=health_checkpoint, now=time.time,
-                     sleep=time.sleep, maintenance=maintenance_file, aftercare=aftercaremod.tick)
+                     sleep=time.sleep, maintenance=maintenance_file, aftercare=aftercaremod.tick, meetings=meetings)
 
 
 # -- the ledger --
@@ -1020,6 +1039,8 @@ class _Run(memberrun.Supervisor):
             ok, red, problem = self.run_base_check(sha, got)
             if problem == "srt-canary":
                 raise Halt(HL.BOUNDARY, "base check: the srt canary failed")
+            if problem == "srt-not-started" and featuresmod.enabled(self.feature_config, codes.TRANSIENT_SWITCH):
+                raise Halt(HL.INFRA_STOP, f"base check: {codes.TRANSIENT_WHAT[codes.TransientKind.SRT.value]}")  # E P8
             if ok:
                 self.set_state(ST.RUNNING)
         if self.s["base_check"] is not None and self.s["base_check"]["sha"] == sha and self.s["base_check"]["ok"]:
@@ -1051,7 +1072,7 @@ class _Run(memberrun.Supervisor):
                 st = self.state(issue)
             except UNREADABLE:
                 continue
-            if (st or {}).get("stop") and st["stop"].get("status") == codes.StepStatus.NEEDS_HUMAN.value:
+            if codes.waits_for_person((st or {}).get("stop")):     # 1.5.7 P5: a prerequisite-wait asks nobody
                 n += 1
         self.s["human_waits"] = n
         return n
@@ -1089,6 +1110,8 @@ class _Run(memberrun.Supervisor):
         if memberrun.engine_sha256(self.o.plugin_root) != self.s["engine_sha256"]:
             raise self.engine_changed()
         self.aftercare_tick()
+        self.card_tick()                                   # 1.5.7 B: failed card writes again, the merged sweep
+        self.triage_after_items()                          # 1.5.7 E: `flow-item` — the last items' new follow-ups
         if not self.quota_waits():
             t0 = self.u.now()
             self.wait_window()
@@ -1125,7 +1148,7 @@ class _Run(memberrun.Supervisor):
         if lim["max_issues"] is not None and self.started_items >= lim["max_issues"]:
             raise _Finish(FN.MAX_ISSUES)
         q = self.next_item()
-        if q is None and self.passing:               # 1.4.3: 'not now' (engine-busy, retry-after) is no drained
+        if q is None and self.passing:               # 1.4.3: 'not now' (engine-busy, retry-after, dep-pr-open) is no drained
             untils = [s["until"] for s in self.passing if s["until"] is not None]
             self.hold("skip", "nothing to start now — " + ", ".join(f"#{s['issue']} {s['reason']}" for s in self.passing),
                       until=min(untils) if untils else None)
@@ -1155,7 +1178,7 @@ class _Run(memberrun.Supervisor):
         self.started_items += 1
         self.save()
         try:
-            self.member(row["issue"])
+            self.member_counted(row["issue"])        # 1.5.7 E: its new follow-ups go to the next boundary's meeting
         finally:
             self.s["current"] = None
         self.after(row)
@@ -1560,6 +1583,23 @@ class _Run(memberrun.Supervisor):
             said.append("errors " + ", ".join(data["errors"]))
         self.say("after the PRs: " + ", ".join(said))
 
+    # -- 1.5.7 E: the automatic triage meeting after a flow item (readiness/v110/triage.md §2.3; features.triage-auto) --
+    def triage_after_items(self, at_end=False):
+        """Trigger `flow-item` — the sprint's R1 rule at the flow's boundary: when the items since the last numbered
+        meeting made new follow-up Issues (triage_new — memberrun.Supervisor.member_counted), one meeting of the waiting
+        queue before the next item starts, inside the window; `at_end` (the flow's end, not after a signal or another
+        machine's run — finish) whatever the window, for what the last items made. At most started_items + 1 meetings
+        asked a run (a meeting that ran no session keeps the count, so the next boundary would ask again — the cap ends
+        that). hold_triage reads nothing with the switch off, holds none during a quota wait and never raises: a
+        meeting never stops or changes the flow."""
+        if self.u.meetings is None or not self.triage_new or self.s is None:
+            return
+        if self.triage_tries > self.started_items:
+            return
+        if not at_end and not sprintdag.in_window(self.s["window"], self.clock()):
+            return
+        self.hold_triage(self.u.meetings.FLOW_ITEM)
+
     # -- memberrun.MemberRunner hooks --
     def member_flags(self):
         return ["--sprint", str(self.o.tracker)]   # the sprint seat: a quota stop's `rerun` after its reset only (D6)
@@ -1579,6 +1619,9 @@ class _Run(memberrun.Supervisor):
 
     # -- the end --
     def finish(self, halt=None, finish=None):
+        self.card_tick(force=True)                         # 1.5.7 B: the board's last moves (memberrun; never raises)
+        if halt is None or halt.halt not in (HL.SIGNAL.value, HL.OTHER_HOST.value):
+            self.triage_after_items(at_end=True)           # 1.5.7 E: what the last items made (never raises)
         if halt is not None:
             self.log(EV.HALT, halt=halt.halt, note=halt.note[:1000] or None)
             self.say(f"halted: {halt.halt} — {halt.note}")
@@ -1622,13 +1665,16 @@ class _Run(memberrun.Supervisor):
             self.o.out.write(tb)
             if self.s is None:
                 return EXIT_REFUSED
+            halt, defect = self.uncaught(e, featuresmod.enabled(getattr(self, "feature_config", None),
+                                                                codes.TRANSIENT_SWITCH))   # 1.5.7 E P8
             try:
-                return self.finish(Halt(HL.ENGINE_ERROR, f"{type(e).__name__}: {e}"))
+                return self.finish(halt)
             except Exception:  # noqa: BLE001
                 self.o.out.write("the halt could not be recorded:\n" + traceback.format_exc())
                 return EXIT_REFUSED
             finally:
-                self.incident(tb, f"{type(e).__name__}: {e}")
+                if defect:
+                    self.incident(tb, f"{type(e).__name__}: {e}")
 
 
 def switch_problem(config):
@@ -1889,6 +1935,7 @@ def facts_object(gh, fp, *, segment=None, now=None, reads=FACTS_READS):
             "items": rows, "github": {"reads": r.count, "reads_max": reads, "skipped": skipped,
                                       "errors": errors},
             "aftercare": aftercaremod.facts(fp),       # 1.5.6 G7: the ledger's numbers (None without one)
+            "board": boardcards.facts(fp),              # 1.5.7 B: the board cards' ledger (None without one)
             "definitions": FACTS_DEFINITIONS}
 
 
@@ -1911,6 +1958,8 @@ def facts_text(obj):
     lines.append(f"- github reads {g['reads']} of {g['reads_max']}" + (f", not read: {', '.join('#%d' % n for n in g['skipped'])}"
                                                                       if g["skipped"] else ""))
     lines += ["- " + x for x in aftercaremod.facts_lines(obj.get("aftercare"))]      # 1.5.6 G7
+    if obj.get("board") is not None:                                                  # 1.5.7 B
+        lines.append("- " + boardcards.facts_line(obj["board"]))
     return "\n".join(lines) + "\n"
 
 

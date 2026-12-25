@@ -51,13 +51,18 @@ python3 -I <<SKILL_DIR>>/engine/engine.py flow tune reset --repo OWNER/REPO
 open sprint tracker) · `taken` (an open pull request closes it, `gld/<N>` on the remote without engine records here,
 `guild:done`, or its run here already has a pull request) · `needs-human` (stopped here waiting for a person, or
 `guild:needs-human`) · `attended-run` (a person's own `/gld dev`) · `engine-busy` (another engine of this repository
-runs — one Issue at a time) · `dep-unmerged` (a `Depends on:` / `선행:` Issue is not closed as completed — no
-stacking; one that could not be read counts as not merged) · `unsupported-epic` (`guild:children` with `features.epics`
+runs — one Issue at a time) · `dep-unmerged` (a `Depends on:` / `선행:` Issue is not closed as completed and no open pull request closes it — no
+stacking; one that could not be read counts as not merged) · `dep-pr-open` (1.5.7 D: every such Issue has an open pull
+request that closes it — its merge may come) · `prerequisite-wait` (1.5.7 P5, `features.prerequisite-wait`: its run
+here is parked at the plan gate on prerequisites that were all open — one GitHub read each per queue; once none is
+open, or at once when one was closed without a merge or is gone, the flow continues it like an interrupted item,
+`resume` without an answer: all merged → analyze again, one closed without a merge → the plan gate for a person; it
+does not count against `--max-human-waits`) · `unsupported-epic` (`guild:children` with `features.epics`
 off) · `retry-after` (a quota stop before its reset, a waiting epic; `until` says when) · `share-full` (1.5.0 item 2,
 `features.maintenance`: a dependency maintenance Issue while 2 of the last 10 new starts were one — the next boundary
 looks again) · `maintenance-off` (1.5.0 M2b-D1: a maintenance Issue the collector made — `guild:maintenance` and the
 engine's first line, filed by a person's `maintenance file --once` — while `features.maintenance` is off: the flow does
-not start it, a person's `/gld dev` runs it). `engine-busy` and `retry-after` pass on their own (the other engine ends, the time comes): the flow waits
+not start it, a person's `/gld dev` runs it). `engine-busy`, `retry-after` and `dep-pr-open` pass on their own (the other engine ends, the time comes, the open pull request is merged — or the wait cap ends it): the flow waits
 for them; every other reason — `share-full` too, which only another new start frees — takes a person's act or another
 run's, and a queue of those alone is drained (1.4.3).
 
@@ -69,12 +74,16 @@ files changed → `halted:engine-error` · outside the window → `waiting-for-w
 day: `halted:backpressure`) · stops waiting for a person ≥ `--max-human-waits` → `waiting-for-human` (a day:
 `halted:human-queue`) · spent + $36.88 > `--max-usd` → `halted:budget` · `--max-issues` items → `finished:max-issues`
 · the queue is empty → `idle` (`--idle-exit`: `finished:drained`); empty but an Issue is skipped `engine-busy` /
-`retry-after` → `idle` without draining (a day: `halted:idle-wait`) · else the head of the queue starts (`running`).
+`retry-after` / `dep-pr-open` → `idle` without draining (a day: `halted:idle-wait`) · else the head of the queue starts (`running`).
 
 **After an item**: `done` / `closed` reset the failure count; an engine-caused stop (`codes.stop_cause` engine) or a
 `failed` item adds one — two in a row: `halted:failure-streak`; a stop the Issue demands (a person's question) and a
 `refused` / `blocked` item add none (the flow goes on with the next item). A canary / self-check stop:
-`halted:boundary`. A flow and a sprint hold the same repository lock — never both at once.
+`halted:boundary`. 1.5.7 (`features.transient-infra-stop`, on by default): GitHub still failing after the engine's
+retries, srt not starting a command on a loaded machine (the base check's problem `srt-not-started` too) or a git remote that
+does not answer, which the flow itself did not catch → `halted:infra-stop` with what failed (not `engine-error`, no
+engine incident) — run it again once it answers; an item's own such stop is `infra-stop` (engine-caused: it counts in
+the failure streak as `engine-error` did). A flow and a sprint hold the same repository lock — never both at once.
 
 **Checkpoints** (F1-6): every `--every` done / closed items (default 5) close a segment — nobody is asked and the flow
 goes on: `flow/segments/<k>.json` (the segment's items as `sprint report`'s members, its waits by reason, the most open
@@ -96,7 +105,7 @@ whole window of 10 new starts left the share unused and held nothing back (it ha
 revert` / `reset` / `freeze` reach it). The next checkpoint
 compares the number the change was for: better → `kept`, worse by more than 20 % or a halt of the flow since that a
 cap or the flow's own run brings about (`backpressure`, `human-queue`, `failure-streak` — no other halt: not a person's
-stop, the quota, the budget, another machine, `idle-wait`, `engine-error` such as a plugin update under the flow,
+stop, the quota, the budget, another machine, `idle-wait`, `engine-error` such as a plugin update under the flow, `infra-stop`,
 `base-red`, `boundary`, `marker-unwritable`; `data/tune/rules.json` `halts_exempt`) → taken back at once, else it stays (`inconclusive`). Taken back
 twice → `frozen` until a person's `flow tune unfreeze`. A cap is left alone for two checkpoints after a change; a value
 farther than two from its default is only said (`suggested`). **A flag of `flow run` always wins** — that cap is not
@@ -184,3 +193,31 @@ is tried again at the next ticks, anything else is a `warning` line. Records: fl
 pending ones, counts, the last errors as codes), one `aftercare` log line for a tick that did something, `flow facts`'
 `aftercare` block, the feed's `flows[].aftercare` and the dashboard's flow page. A ledger that does not read turns it
 off for the run (never overwritten — a person looks at it).
+
+**The board's cards** (1.5.7, `features.board-cards` — on by default, read from the base's settings; no `requires`):
+with a sprint board set up (`sprint.board` of the checkout's `.claude/guild/harness.json`, `/gld sprint board
+--setup`), the flow moves its items' cards exactly as `sprint run` moves its members' (`commands/engine/sprint.md`):
+`In progress` at an item's start, `Blocked` with the `Needs human` token at a stop for a person, a failure or a refusal
+after it started, `In review` when it is done, `Done` when it is closed or its pull request merged (read at the item
+boundaries at most every 10 minutes, at most 10 a time, and at the run's end). Only the board's column field and
+`Needs human` are written; a card the board lacks is added, never twice. A failed write is recorded and tried again at
+the next boundary (three times); a board that does not match its settings turns the cards off for the run with one
+warning — never a halt, never a failure streak. Records: flow/board.json (schema `board-cards`), `flow facts`' `board`
+block (`- board #<n>: …`). The flow tracker's run marker has no board key.
+
+**Automatic triage meetings** (1.5.7, `features.triage-auto` — off by default; it requires `features.triage`, read
+from the base's settings like the others): when an item made new follow-up Issues (its state.json's create-followups
+rows that made an Issue, after minus before the item), the flow holds the triage meeting itself at the next boundary,
+before the next item starts — trigger `flow-item`, the sprint's R1 rule (`commands/engine/sprint.md`): inside the
+window, not while the account waits for its quota; at the flow's end (finished or halted — not after `flow stop` or
+another machine's run) for what the last items made. No new follow-up, no meeting: nothing is read and no session
+runs. Each meeting is paid sessions, at most the settings' `triage_meeting_max_usd` (default $3; over it the meeting
+is not held and the queue waits), and does not count in the flow's `--max-usd`. A meeting that ran no session (another
+meeting holds the lock, a GitHub read failed) is asked again at the next boundary — at most one more meeting than
+items started in the run. A meeting that cannot be held never stops the flow, never counts in its failure streak and
+never changes an item. `this-sprint` is never offered (a flow has no sprint). It writes only decision comments and
+guild labels: a `close` / `duplicate` decision is commented but the Issue stays open for a person to close, and no
+pull request body is edited (`withheld` in the meeting record). Records: one `triage` flow log line per meeting that
+opened (trigger, meeting number, held, failure, cost); the meeting itself in `engine.py records digest --kind
+triage`. A `/gld dev` / `resume` a person runs while the flow runs holds none (R3 sees the supervisor) — its follow-ups
+wait for the next meeting.

@@ -158,12 +158,13 @@ def prune(engine_home, repo, older_than_days, apply=False, now=None):
 # --- the issue line --------------------------------------------------------------------------------------------------
 
 def outcome_of(state):
-    """done | stopped (waiting for the leader) | needs_human | closed-as-decided | None (still running / never ran)."""
+    """done | stopped (waiting for the leader; 1.5.7 P5: or for a prerequisite — codes.waits_for_person) | needs_human |
+    closed-as-decided | None (still running / never ran)."""
     if state.get("closed"):
         return OUTCOME_CLOSED
     stop = state.get("stop")
     if stop:
-        return OUTCOME_NEEDS_HUMAN if stop.get("status") == codes.StepStatus.NEEDS_HUMAN.value else OUTCOME_STOPPED
+        return OUTCOME_NEEDS_HUMAN if codes.waits_for_person(stop) else OUTCOME_STOPPED
     done = (codes.StepStatus.DONE.value, codes.StepStatus.SKIPPED.value)
     if state.get("steps") and all(s.get("status") in done for s in state["steps"]):
         return OUTCOME_DONE

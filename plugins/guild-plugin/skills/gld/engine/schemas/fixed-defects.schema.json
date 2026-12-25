@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "gld/fixed-defects",
   "title": "The engine defects this engine has fixed (readiness R1)",
-  "description": "engine/data/fixed-defects.json, shipped with the engine code it describes. Retro (`incidents prune`) removes an incident whose every occurrence happened on an engine that did not have one of its signature's entries yet. Every entry needs a reproduction test that declares it (@fixes_defect, tests/test_fixed_defects.py); several entries may share one signature.",
+  "description": "engine/data/fixed-defects.json, shipped with the engine code it describes. Retro (`incidents prune`) removes an incident whose every occurrence happened on an engine that did not have one of its signature's entries yet. Every entry needs a reproduction test that declares it (@fixes_defect, tests/test_fixed_defects.py); several entries may share one signature. 1.5.7 D (H4, decided 2026-12-23): the 1.5.x defects are not entered — their signatures (e.g. `escalate:env-problem @ blocked/transform`) group other causes too, so an entry would let `incidents prune` count those occurrences as explained; a later entry is a per-signature decision with its commit.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "defects"],

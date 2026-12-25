@@ -6,6 +6,7 @@ temporary folder (status only — the feed has no absolute path); a running engi
 known switches (features.KNOWN, checked on its own) are [].
 """
 
+import contextlib
 import io
 import json
 import os
@@ -14,7 +15,7 @@ import tempfile
 import unittest
 
 from gxengine import cli, codes, comments, feed, features, paths as pathsmod, schema as S
-from tests import feed_world as W
+from tests import feed_world as W, knowledge_world as KW
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GOLDEN = os.path.join(HERE, "golden", "feed")
@@ -358,6 +359,201 @@ class MinorThree(unittest.TestCase):
         doc, details = snapshot.build(W.NOW_EPOCH, doc["cursor"])                # the watcher's own cache
         self.assertEqual([(i["issue"], i["human_runs"]) for i in doc["data"]["issues"]], [(4, 1), (1, None)])
         self.assertTrue(details[f"{W.REPO}#4"]["changed"])
+
+
+def totals_problems(state):
+    """What in a fixture state's `totals` the engine would have counted differently from the same state: a
+    leader call adds to totals.leader_calls only when counted (driver._record_call), and every started attempt
+    adds to totals.attempts (statemachine.mark_running; a check step's leader sessions, _record_call) — so
+    attempts is at least the sum of the steps' latest_attempt. A state without a leader_calls list keeps its
+    counter (prbody.leader_count_text)."""
+    totals = state.get("totals") or {}
+    out = []
+    calls = state.get("leader_calls")
+    if isinstance(calls, list):
+        counted = sum(1 for c in calls if isinstance(c, dict) and c.get("counted") is True)
+        if totals.get("leader_calls", 0) != counted:
+            out.append(f"totals.leader_calls {totals.get('leader_calls', 0)} != {counted} counted leader calls")
+    started = sum(s.get("latest_attempt") or 0 for s in state.get("steps") or () if isinstance(s, dict))
+    if isinstance(totals.get("attempts"), int) and totals["attempts"] < started:
+        out.append(f"totals.attempts {totals['attempts']} < {started} started (the steps' latest_attempt)")
+    return out
+
+
+def fixture_states(obj, where):
+    """(where, state) for every state-shaped dict (steps + totals) in a fixture JSON value."""
+    if isinstance(obj, dict):
+        if isinstance(obj.get("steps"), list) and isinstance(obj.get("totals"), dict):
+            yield where, obj
+        for k, v in obj.items():
+            yield from fixture_states(v, f"{where}/{k}")
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from fixture_states(v, f"{where}[{i}]")
+
+
+@contextlib.contextmanager
+def world_states(build):
+    """With: (records-relative folder, folder path, state) of every state.json a world module's build(home) writes
+    (the home is removed after the with block)."""
+    with tempfile.TemporaryDirectory() as t:
+        home = os.path.join(os.path.realpath(t), "gld")
+        build(home)
+        out = []
+        for dirpath, _, files in os.walk(os.path.join(home, "records")):
+            if "state.json" in files:
+                with open(os.path.join(dirpath, "state.json"), encoding="utf-8") as f:
+                    out.append((os.path.relpath(dirpath, home), dirpath, json.load(f)))
+        yield sorted(out, key=lambda x: x[0])
+
+
+class FixtureTotals(unittest.TestCase):
+    """1.5.7 P1 (1.5.6 G3 E17 #4): a fixture's totals agree with what the same state counts — feed_world #4 had
+    totals.leader_calls 2 for two gate calls that never count, #1 totals.attempts 3 for four started attempts.
+    1.5.7 W1: tests/knowledge_world.py too, once its steps were what the engine writes for its runs/ folders (they
+    were placeholders: every step done at attempt 1, totals.attempts 0)."""
+
+    def test_feed_world(self):
+        with world_states(W.build) as states:
+            self.assertEqual([(where, p) for where, _, st in states for p in totals_problems(st)], [])
+
+    def test_knowledge_world(self):
+        with world_states(KW.build) as states:
+            self.assertEqual([w for w, _, _ in states], ["records/acme/widgets/11", "records/acme/widgets/12"])
+            self.assertEqual([(where, p) for where, _, st in states for p in totals_problems(st)], [])
+
+    def test_fixture_json(self):
+        found, seen = [], 0
+        for dirpath, _, files in os.walk(os.path.join(HERE, "fixtures")):
+            for name in sorted(files):
+                if not name.endswith(".json"):
+                    continue
+                path = os.path.join(dirpath, name)
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        doc = json.load(f)
+                except ValueError:
+                    continue
+                for where, st in fixture_states(doc, os.path.relpath(path, HERE)):
+                    seen += 1
+                    found += [(where, p) for p in totals_problems(st)]
+        self.assertEqual(found, [])
+        self.assertGreaterEqual(seen, 9)                   # contracts · records · incidents · prbody states
+
+    def test_the_rule(self):
+        gate = {"kind": "check", "situation": "done-gate", "counted": False}
+        blocked = {"kind": "leader", "situation": "blocked", "counted": True}
+        steps = [{"id": "a", "latest_attempt": 1}, {"id": "b", "latest_attempt": 2}, {"id": "c", "latest_attempt": None}]
+        self.assertEqual(totals_problems({"steps": steps, "totals": {"attempts": 3, "leader_calls": 1},
+                                          "leader_calls": [gate, blocked]}), [])
+        self.assertEqual(len(totals_problems({"steps": steps, "totals": {"attempts": 2, "leader_calls": 2},
+                                              "leader_calls": [gate, gate]})), 2)
+        self.assertEqual(totals_problems({"steps": steps, "totals": {"attempts": 9, "leader_calls": 5}}), [])
+        self.assertEqual(totals_problems({"steps": [], "totals": {}, "leader_calls": [blocked]}),
+                         ["totals.leader_calls 0 != 1 counted leader calls"])
+
+
+RAN = frozenset({codes.StepStatus.RUNNING.value, codes.StepStatus.DONE.value, codes.StepStatus.FAILED.value,
+                 codes.StepStatus.NEEDS_LEADER.value, codes.StepStatus.NEEDS_HUMAN.value})
+HELD = RAN - {codes.StepStatus.DONE.value}
+
+
+def steps_problems(state, issue_dir):
+    """(kind, text) for each way a state's steps disagree with the runs/<step>/<n>/ folders of `issue_dir`, as the
+    engine writes them: store.new_attempt makes runs/<step>/<n> and sets latest_attempt n (never below a folder on
+    disk), statemachine.mark_running / mark_reused / apply move a step out of pending only with an attempt, and
+    next_runnable runs nothing after a running / failed / needs_* step (back_to resets every later step to pending).
+      newer     a runs/<step>/<n> folder newer than latest_attempt (or folders, latest_attempt null)
+      missing   latest_attempt n without its runs/<step>/<n> folder
+      unrun     a running / done / failed / needs_* step without an attempt
+      order     a step after a running / failed / needs_* step that ran in this round (running, done, …)"""
+    out, held = [], None
+    for s in state.get("steps") or ():
+        if not isinstance(s, dict):
+            continue
+        sid, status, latest = s.get("id"), s.get("status"), s.get("latest_attempt")
+        d = os.path.join(issue_dir, "runs", str(sid))
+        ns = sorted(int(n) for n in (os.listdir(d) if os.path.isdir(d) else ())
+                    if n.isdigit() and n == str(int(n)) and int(n) >= 1)
+        if ns and (latest is None or ns[-1] > latest):
+            out.append(("newer", f"{sid}: latest_attempt {latest} < folder runs/{sid}/{ns[-1]}"))
+        if latest is not None and latest not in ns:
+            out.append(("missing", f"{sid}: latest_attempt {latest} without runs/{sid}/{latest}"))
+        if status in RAN and latest is None:
+            out.append(("unrun", f"{sid}: {status} without an attempt"))
+        if held is not None and status in RAN:
+            out.append(("order", f"{sid}: {status} after {held}"))
+        if held is None and status in HELD:
+            held = f"{sid} ({status})"
+    return out
+
+
+def fixture_record_states():
+    """(tests-relative folder, folder, state) of every tests/fixtures state.json with a steps list."""
+    out = []
+    for dirpath, _, files in os.walk(os.path.join(HERE, "fixtures")):
+        if "state.json" in files:
+            with open(os.path.join(dirpath, "state.json"), encoding="utf-8") as f:
+                st = json.load(f)
+            if isinstance(st.get("steps"), list):
+                out.append((os.path.relpath(dirpath, HERE), dirpath, st))
+    return sorted(out, key=lambda x: x[0])
+
+
+STEPS_ALLOWED = {
+    "fixtures/incidents/vw2_1938": ({"missing"}, "a real record cut to the stop and its run (test_incidents: only "
+                                                 "runs/done-gate/2) — the other steps' folders are left out on purpose"),
+    "fixtures/incidents/vw3_1938": ({"missing"}, "the same cut as vw2_1938"),
+}
+"""Folders whose steps disagree with their runs/ on purpose: the problem kinds allowed there, and why."""
+
+
+class FixtureSteps(unittest.TestCase):
+    """1.5.7 W2: a world's or a fixture's state.json steps agree with its runs/ folders (steps_problems) — the kind
+    of tests/knowledge_world.py's placeholders (every step done at attempt 1: #11 had a review-design/2 folder, #12
+    stopped at review-design with done-gate done). A folder cut on purpose is in STEPS_ALLOWED with its reason."""
+
+    def found(self, states):
+        out = []
+        for where, folder, st in states:
+            allowed = STEPS_ALLOWED.get(where, (set(), ""))[0]
+            out += [(where, text) for kind, text in steps_problems(st, folder) if kind not in allowed]
+        return out
+
+    def test_feed_world(self):
+        with world_states(W.build) as states:
+            self.assertEqual(self.found(states), [])
+
+    def test_knowledge_world(self):
+        with world_states(KW.build) as states:
+            self.assertEqual(self.found(states), [])
+
+    def test_fixture_records(self):
+        states = fixture_record_states()
+        self.assertEqual(self.found(states), [])
+        self.assertGreaterEqual(len(states), 5)            # records #10 #11 #12 · incidents vw2 vw3
+        wheres = {w for w, _, _ in states}
+        self.assertEqual(sorted(set(STEPS_ALLOWED) - wheres), [])             # no allowance outlives its folder
+        for where, folder, st in states:                    # an allowance that hides nothing goes
+            if where in STEPS_ALLOWED:
+                self.assertTrue({k for k, _ in steps_problems(st, folder)} & STEPS_ALLOWED[where][0], where)
+
+    def test_the_rule(self):
+        with tempfile.TemporaryDirectory() as t:
+            for step, n in (("a", 1), ("b", 1), ("b", 2), ("c", 1)):
+                os.makedirs(os.path.join(t, "runs", step, str(n)))
+
+            def kinds(*steps):
+                return [k for k, _ in steps_problems({"steps": [dict(zip(("id", "status", "latest_attempt"), s))
+                                                                for s in steps]}, t)]
+            self.assertEqual(kinds(("a", "done", 1), ("b", "needs_leader", 2), ("c", "pending", 1),
+                                   ("d", "pending", None)), [])         # back_to keeps c's latest_attempt
+            self.assertEqual(kinds(("a", "done", 1), ("b", "done", 1)), ["newer"])
+            self.assertEqual(kinds(("a", "done", 2)), ["missing"])
+            self.assertEqual(kinds(("a", "done", None)), ["newer", "unrun"])
+            self.assertEqual(kinds(("d", "running", None)), ["unrun"])
+            self.assertEqual(kinds(("a", "failed", 1), ("b", "done", 2), ("c", "skipped", 1)), ["order"])
+            self.assertEqual(kinds(("a", "done", 1), ("b", "skipped", None)), ["newer"])
 
 
 if __name__ == "__main__":

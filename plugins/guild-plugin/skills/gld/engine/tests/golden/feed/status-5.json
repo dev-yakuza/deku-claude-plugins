@@ -20,7 +20,7 @@
       "id": "analyze",
       "status": "done",
       "latest_attempt": 1,
-      "attempts": 0,
+      "attempts": 1,
       "on_fail_count": 0,
       "reason": null
     },
@@ -28,7 +28,7 @@
       "id": "plan",
       "status": "done",
       "latest_attempt": 1,
-      "attempts": 0,
+      "attempts": 1,
       "on_fail_count": 0,
       "reason": null
     },
@@ -98,5 +98,6 @@
   "notices": [],
   "exists": true,
   "features": null,
-  "epic": null
+  "epic": null,
+  "prerequisite_waits": []
 }

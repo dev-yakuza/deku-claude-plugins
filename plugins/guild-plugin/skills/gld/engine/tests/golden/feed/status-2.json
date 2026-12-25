@@ -172,5 +172,6 @@
   "notices": [],
   "exists": true,
   "features": null,
-  "epic": null
+  "epic": null,
+  "prerequisite_waits": []
 }

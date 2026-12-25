@@ -340,6 +340,8 @@ class LocalProvider(Base):
     kill the session at once; cost null; the CLI's own config folder."""
 
     NUM_CTX = 65536
+    HANG_S = 600            # longer than LIMITS: a session not killed at the turn ends by the no-output limit
+    LIMITS = {"no_output_s": 120}
 
     def setUp(self):
         super().setUp()
@@ -365,19 +367,31 @@ class LocalProvider(Base):
                                                  "usage": {"input_tokens": 1000, "cache_read_input_tokens": prompt - 1000,
                                                            "cache_creation_input_tokens": 0, "output_tokens": out}}}
 
-    def scenario(self, name, turns, delay=0.0):
+    def scenario(self, name, turns, delay=0.0, hang_after_turn=None):
+        """`hang_after_turn` k: the fake writes init and the first k turns, then writes nothing for HANG_S — the
+        session it is in can only end before that by the engine's kill (1.5.7 K1: a fact, not a time bound)."""
         events = [{"type": "system", "subtype": "init", "session_id": "x", "tools": [], "model": "m"}] + turns + [
             {"type": "result", "subtype": "success", "is_error": False, "num_turns": len(turns),
              "total_cost_usd": 0.4321, "usage": {"cache_read_input_tokens": 5, "cache_creation_input_tokens": 0}}]
+        hang = {} if hang_after_turn is None else {"hang_after": 1 + hang_after_turn, "hang_s": self.HANG_S}
         return self.lay.scenario(name, {"format": 1, "events": events, "init_from_argv": True, "line_delay_s": delay,
+                                        **hang,
                                         "structured_output": {"status": "done", "outputs": [], "requests": [],
                                                               "blocked_by": None, "discoveries": [], "note": "ok"}})
 
-    def run_local(self, scn, inp=None):
+    def run_local(self, scn, inp=None, limits=None):
         env = self.lay.env(scenarios=[scn], log=self.log)
         env["CLAUDE_CONFIG_DIR"] = self.lay.config_dir
         return session.run_session(inp or self.inp(), self.lay.attempt_dir("review-tests", 1), env,
-                                   claude_bin=fakes.FAKE_CLAUDE)
+                                   claude_bin=fakes.FAKE_CLAUDE, limits=limits)
+
+    def assertKilledWhileHanging(self, r, code, turns):
+        """Killed at the turn that crossed the line, not after the stream: the watch read `turns` turns, the fake
+        still hung after them (no result event, ended by a signal), and the no-output limit did not end it."""
+        self.assertEqual((r.end, r.killed, r.local["code"]), (codes.SessionEnd.ERROR.value, code, code))
+        self.assertEqual(r.local["turns"], turns)
+        self.assertIsNone(r.result_event)
+        self.assertLess(r.exit_code, 0, "the fake ended by the engine's signal, not by itself")
 
     def test_a_local_session_completes_with_no_cost(self):
         r = self.run_local(self.scenario("ok.json", [self.turn("m1", 20000), self.turn("m2", 31000, out=700)]))
@@ -400,20 +414,39 @@ class LocalProvider(Base):
         self.assertEqual(schema.errors({"session": sf}, _facts_session_schema()), [])
 
     def test_context_overflow_kills_at_once(self):
-        t = time.monotonic()
         turns = [self.turn("m1", 40000), self.turn("m2", 62260)] + [self.turn(f"n{i}", 1000) for i in range(30)]
-        r = self.run_local(self.scenario("over.json", turns, delay=0.3))
-        self.assertLess(time.monotonic() - t, 8, "killed at the overflowing turn, not after the stream")
-        self.assertEqual((r.end, r.killed), (codes.SessionEnd.ERROR.value, "context-overflow"))
-        self.assertEqual(r.local["code"], "context-overflow")
+        r = self.run_local(self.scenario("over.json", turns, hang_after_turn=2), limits=self.LIMITS)
+        self.assertKilledWhileHanging(r, "context-overflow", 2)
         self.assertIsNone(r.structured)
         self.assertIsNone(r.cost["cost_usd"])
         self.assertEqual(facts.session_facts(r)["local"]["code"], "context-overflow")
 
+    def test_a_turn_cut_at_the_window_is_context_overflow(self):
+        events = [{"type": "system", "subtype": "init", "session_id": "x", "tools": [], "model": "m"},
+                  self.turn("m1", 45000), self.turn("m2", 55600, out=0),
+                  {"type": "result", "subtype": "success", "is_error": True, "num_turns": 2, "total_cost_usd": 0.4,
+                   "api_error": "max_output_tokens", "terminal_reason": "api_error",
+                   "result": "API Error: Claude's response exceeded the 128000 output token maximum.",
+                   "usage": {"cache_read_input_tokens": 5, "cache_creation_input_tokens": 0}}]
+        scn = self.lay.scenario("cut.json", {"format": 1, "events": events, "init_from_argv": True})
+        r = self.run_local(scn)
+        self.assertEqual((r.end, r.killed, r.local["code"]), (codes.SessionEnd.ERROR.value, None, "context-overflow"))
+        self.assertIsNone(r.structured)
+        self.assertEqual(facts.session_facts(r)["local"]["code"], "context-overflow")
+
+    def test_another_api_error_is_no_code(self):
+        events = [{"type": "system", "subtype": "init", "session_id": "x", "tools": [], "model": "m"},
+                  self.turn("m1", 45000),
+                  {"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "total_cost_usd": 0.4,
+                   "api_error": "overloaded", "usage": {"cache_read_input_tokens": 5, "cache_creation_input_tokens": 0}}]
+        r = self.run_local(self.lay.scenario("other.json", {"format": 1, "events": events, "init_from_argv": True}))
+        self.assertEqual((r.end, r.local["code"]), (codes.SessionEnd.ERROR.value, None))
+
     def test_runaway(self):
         r = self.run_local(self.scenario("run.json", [self.turn("m1", 9000, out=8193)] +
-                                         [self.turn(f"n{i}", 1000) for i in range(30)], delay=0.3))
-        self.assertEqual((r.end, r.killed, r.local["code"]), (codes.SessionEnd.ERROR.value, "runaway", "runaway"))
+                                         [self.turn(f"n{i}", 1000) for i in range(30)], hang_after_turn=1),
+                           limits=self.LIMITS)
+        self.assertKilledWhileHanging(r, "runaway", 1)
 
     def test_just_below_the_lines_is_no_code(self):
         r = self.run_local(self.scenario("edge.json", [self.turn("m1", 62259, out=8192)]))

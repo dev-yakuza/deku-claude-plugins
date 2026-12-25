@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "_about": "1.4.0 P1 (v140/p1-contract-override-design.md §1.1): the allow-list v1 of repository contract overrides — every target a repository's .claude/guild/contracts/overrides.json may name, the ops it may use and their limits. Anything not here is not overridable (INV-1..9: the frames, the absolute lines, policy/judgment, allowance, ownership, loosening, the control and secret globs, the mandatory steps and a step's kind / role / tools / judgment / writes / on_fail, the result schemas and the brief, evolve / evalset / fitness — tests/test_overrides_catalog fixes it). Every op only adds or tightens: no remove, no replace, no raise. `task` appends a text after the step's task text; `step.checks` / `step.reads` add to a step of the assembled procedure; `stage-select.always` adds steps no rule or leader may drop; `limit` lowers a cap (counts: plugin value or less, at least `count_floor`; `usd` caps: plugin value or less, at least `usd_floor_ratio` of it); `method` adds a repository method document to a kind's candidates.",
+  "_about": "1.4.0 P1 (v140/p1-contract-override-design.md §1.1): the allow-list v1 of repository contract overrides — every target a repository's .claude/guild/contracts/overrides.json may name, the ops it may use and their limits. Anything not here is not overridable (INV-1..9: the frames, the absolute lines, policy/judgment, allowance, ownership, loosening, the control and secret globs, the mandatory steps and a step's kind / role / tools / judgment / writes / on_fail, the result schemas and the brief, evolve / evalset / fitness — tests/test_overrides_catalog fixes it). Every op only adds or tightens: no remove, no replace, no raise. `task` appends a text after the step's task text; `step.checks` / `step.reads` add to a step of the assembled procedure; `limit` lowers a cap (counts: plugin value or less, at least `count_floor`; `usd` caps: plugin value or less, at least `usd_floor_ratio` of it); `method` adds a repository method document to a kind's candidates. 1.5.7 D (H9, decided 2026-12-23): `stage-select.always` is gone — it kept nothing (a step a rule or the leader may drop could not be listed, the others are never dropped) and a later rule on its step would have refused the repository's whole file; an entry naming it is `unknown-target` now: not applied, reported, the run goes on.",
   "targets": {
     "task": {
       "ops": [
@@ -21,11 +21,6 @@
       "prefixes": [
         "docs/",
         "in:"
-      ]
-    },
-    "stage-select.always": {
-      "ops": [
-        "add"
       ]
     },
     "limit": {

@@ -30,6 +30,7 @@
   {
    "id": "implement",
    "status": "needs_human",
+   "latest_attempt": 1,
    "on_fail_count": 2
   }
  ]

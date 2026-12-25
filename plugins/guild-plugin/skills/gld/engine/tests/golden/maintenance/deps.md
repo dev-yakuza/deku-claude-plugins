@@ -13,6 +13,7 @@ labels: guild:maintenance, type:feature, guild:ready
 **인수 기준 초안**
 
 - 표의 각 패키지가 목표 버전이다(manifest·lockfile).
+- 목표 버전은 정확히 표의 값이다 — 그 뒤에 나온 patch·minor 는 넣지 않는다(`^목표` 같은 범위 제약이 더 높게 풀리면 lockfile 을 표의 버전에 맞춘다; 더 새 버전은 다음 묶음의 몫).
 - 기존 테스트·lint·build 가 초록이다.
 - lockfile·manifest 만 바뀌고, 코드 변경은 깨진 API 를 고치는 것뿐이다.
 - iOS 네이티브 플러그인이 있는 패키지면 `ios/Podfile.lock` 갱신(`pod install`)은 사람이 한다 — CocoaPods 는 샌드박스에서 레지스트리에 닿지 않는다(직접 DNS). 필요하면 PR 체크리스트에 남긴다.

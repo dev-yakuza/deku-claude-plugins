@@ -171,7 +171,7 @@ class Catalogue(unittest.TestCase):
         missing = sorted({edge_class(e) for e in edges} - set(WORLD) - set(NOT_RUN))
         self.assertEqual(missing, [], "a new kind of return edge: add a world run for it (or the reason it has none)")
         for cls, test in WORLD.items():
-            self.assertTrue(hasattr(Worlds, test), (cls, test))
+            self.assertTrue(any(hasattr(c, test) for c in WORLD_CLASSES), (cls, test))
 
     def test_the_jli_224_and_word_app_2016_edges_are_enumerated(self):
         edges = set(return_edges())
@@ -483,7 +483,12 @@ class FastWorld(Z.Z3World):
         return super().units(**over)
 
 
-class Worlds(unittest.TestCase):
+class WorldRun(unittest.TestCase):
+    """One world run and what every run checks (`go`); no test of its own. The worlds are split into the classes
+    below (1.5.7 P2) so run_all's shards, which split by class, can share them — as one class `Worlds` (19 runs,
+    2,372 s in 1.5.6 run_all-1) it set its shard's time. Each run builds its own world (no setUpClass), so the split
+    shares nothing and adds nothing but the module import per shard."""
+
     def go(self, template, source, target, how, cfg=None):
         tmp = Z.new_tmp()
         if os.environ.get("GLD_KEEP_WORLD") != "1":
@@ -549,7 +554,10 @@ class Worlds(unittest.TestCase):
             self.assertEqual(last["run"]["evidence"]["scope"]["outside"], [], sid)
         self.assertTrue(roles)
 
-    # on-fail: run → developer / judge
+
+class WorldsOnFailFeature(WorldRun):
+    """On-fail: run → developer / judge, the feature template."""
+
     def test_lint_back_to_implement(self):
         self.go("feature", "lint", "implement", "lint")
 
@@ -570,6 +578,15 @@ class Worlds(unittest.TestCase):
     def test_ac_coverage_back_to_test_cases(self):
         self.go("feature", "ac-coverage", "test-cases", "ac-coverage")
 
+    def test_verify_gate_back_to_implement(self):
+        """1.2.0 K1: allow-test-change is on by default (a base test deleted is declared, not refused — an undeclared
+        one goes back through R: test_disclosure_return) — this is the gate's refusal with the switches written off."""
+        self.go("feature", "verify-gate", "implement", "verify-gate", cfg=Z.config3({"features": pinned()}))
+
+
+class WorldsOnFailEvidence(WorldRun):
+    """On-fail: an evidence / git-fact run → its work step (bug, refactor, safety-net, refactor-net)."""
+
     def test_repro_red_back_to_reproduce(self):
         self.go("bug", "repro-red", "reproduce", "repro-red")
 
@@ -584,12 +601,10 @@ class Worlds(unittest.TestCase):
     def test_net_proof_back_to_safety_net(self):
         self.go("refactor-net", "safety-net-proof", "safety-net", "net-proof")
 
-    def test_verify_gate_back_to_implement(self):
-        """1.2.0 K1: allow-test-change is on by default (a base test deleted is declared, not refused — an undeclared
-        one goes back through R: test_disclosure_return) — this is the gate's refusal with the switches written off."""
-        self.go("feature", "verify-gate", "implement", "verify-gate", cfg=Z.config3({"features": pinned()}))
 
-    # on-fail: review → developer
+class WorldsOnFailReview(WorldRun):
+    """On-fail: review → developer."""
+
     def test_review_tests_back_to_implement(self):
         self.go("feature", "review-tests", "implement", "review")
 
@@ -599,21 +614,28 @@ class Worlds(unittest.TestCase):
     def test_qa_block_back_to_implement(self):
         self.go("feature", "qa", "implement", "review")
 
-    # I3: review → the earlier owner of the finding's file
+
+class WorldsOwnerFeature(WorldRun):
+    """I3: review → the earlier owner of the finding's file, the feature template."""
+
     def test_review_audit_finding_on_the_skeleton_back_to_design(self):
         self.go("feature", "review-audit", "design", "owner")
 
     def test_review_design_finding_on_the_analysis_back_to_analyze(self):
         self.go("feature", "review-design", "analyze", "owner")
 
+    def test_qa_finding_on_the_test_cases_back_to_test_cases(self):
+        self.go("feature", "qa", "test-cases", "owner")
+
+
+class WorldsOwnerNetAndBug(WorldRun):
+    """I3: review → the earlier owner of the finding's file, refactor-net and bug."""
+
     def test_review_tests_finding_on_the_net_back_to_safety_net(self):
         self.go("refactor-net", "review-tests", "safety-net", "owner")
 
     def test_review_design_finding_on_the_diagnosis_back_to_diagnose(self):
         self.go("bug", "review-design", "diagnose", "owner")
-
-    def test_qa_finding_on_the_test_cases_back_to_test_cases(self):
-        self.go("feature", "qa", "test-cases", "owner")
 
     def test_review_tests_finding_on_the_regression_test_back_to_reproduce(self):
         """jli #224's edge, the returned reproduce changing its test only (#224's stop came from reverting the fix:
@@ -632,7 +654,10 @@ class Worlds(unittest.TestCase):
         self.assertEqual(reviews["review-design"].get("reused_from"), ran_at)
         self.assertNotIn("reused_from", reviews["review-tests"])
 
-    # leader: the done-gate answers rerun --step
+
+class WorldsLeaderRerun(WorldRun):
+    """Leader: the done-gate answers rerun --step."""
+
     def test_done_gate_rerun_back_to_implement(self):
         self.go("feature", "done-gate", "implement", "leader")
         # the rerun reworked the production code: every review runs again (1.1.12: because src/app.py is in its
@@ -665,6 +690,10 @@ class Worlds(unittest.TestCase):
         for sid in ("review-design", "review-tests", "review-audit"):
             self.assertEqual(reviews[sid].get("reused_from"), store.read_facts(p, sid, 1)["start_head"], sid)
         self.assertNotIn("reused_from", reviews["qa"])
+
+
+WORLD_CLASSES = (WorldsOnFailFeature, WorldsOnFailEvidence, WorldsOnFailReview, WorldsOwnerFeature,
+                 WorldsOwnerNetAndBug, WorldsLeaderRerun)
 
 
 if __name__ == "__main__":

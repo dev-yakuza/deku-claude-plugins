@@ -132,6 +132,13 @@ class RunnerError(Exception):
     temporary tree …). Never a pass: the driver stops the step (infra / engine-error)."""
 
 
+class SrtNotStarted(RunnerError):
+    """1.5.7 E P8: srt ended before it started the command SRT_START_TRIES times (_spawn_srt) — a loaded machine (srt
+    looks its shell up under a 1 s limit; word_app #2515), not the command and not the engine: the catch-all stops it
+    infra-stop (codes.TransientKind.SRT), not engine-error."""
+    outside_transient = "srt"
+
+
 class TreeError(RunnerError):
     """A temporary git tree could not be made or read (stage 3 evidence runs: infra fact-collection;
     the I8 base run: a RunnerError like any other)."""
@@ -711,7 +718,7 @@ def _spawn_srt(argv, cwd, env, timeout_s, log_path, records, output_fd, sleep=No
     """_spawn_group for an srt run, started again (SRT_START_TRIES in all) when srt ended before it started the command
     (srt_not_started): such a command never ran, so a second start changes nothing it did. The log of each such end is
     kept beside the run's (`<log>.srt-not-started-<n>`), and the run's log says so. Still not started after the last
-    try → RunnerError (the run is an engine error a person resumes, never the command's exit 1)."""
+    try → SrtNotStarted, a RunnerError (1.5.7 E P8: an infra-stop a person resumes, never the command's exit 1)."""
     sleep = time.sleep if sleep is None else sleep
     ends = []
     for n in range(1, SRT_START_TRIES + 1):
@@ -733,7 +740,7 @@ def _spawn_srt(argv, cwd, env, timeout_s, log_path, records, output_fd, sleep=No
                               f"aside: {e}") from e
         if n < SRT_START_TRIES:
             sleep(SRT_START_RETRY_S * n)
-    raise RunnerError(f"srt ended before it started the command, {SRT_START_TRIES} times ({ends[-1]}) — a loaded "
+    raise SrtNotStarted(f"srt ended before it started the command, {SRT_START_TRIES} times ({ends[-1]}) — a loaded "
                       "machine (srt looks its shell up under a 1 s limit); the logs are beside "
                       f"{os.path.basename(log_path)}")
 

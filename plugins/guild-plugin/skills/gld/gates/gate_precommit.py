@@ -54,6 +54,9 @@ Two gates (the only M3 set — structure/boundary gates are v2):
                     deletion, a net assertion drop and a skip directive as info lines instead of
                     blocking — the role declares them, the engine's leader judges. A focus directive
                     is still blocked; a commit made outside the engine never has the variable.
+                    1.5.7 D (H13): a deleted file under the engine settings' golden paths
+                    (`path_rules` verification / category `golden`) is a deleted test file for B1
+                    even outside a test folder; no such rule → only the test-path names, as before.
 
 Safety / status model:
 - **Off-switch**: `.claude/guild/config.json` `gates.enabled: false` → allow all.
@@ -1272,6 +1275,7 @@ def check_verification(root, dismiss, scope):
     findings = []
     disclose = engine_discloses()
     vtests = visual_test_globs(root)
+    goldens = golden_globs(root)                                  # 1.5.7 D (H13): B1 only
     deleted = changed_names(root, diff_filter="D", include_unstaged=include_unstaged)
     _base = []
 
@@ -1283,7 +1287,7 @@ def check_verification(root, dismiss, scope):
 
     # (B1) deleted test files — the base's own; a file this Issue added is its own to delete
     for n in deleted:
-        if is_test_path(n, vtests) and not dismiss_matches(n, dismiss):
+        if (is_test_path(n, vtests) or baseline_matches(n, goldens)) and not dismiss_matches(n, dismiss):
             base = get_base()
             if base is not None and base.is_new(n):
                 _BASE_INFO.append(finding(
@@ -1528,6 +1532,28 @@ def visual_matcher_re(root):
 def visual_test_globs(root):
     try:
         return _str_list(_visual_cfg(root).get("tests"))
+    except Exception:
+        return []
+
+
+def golden_globs(root):
+    """1.5.7 D (H13, decided 12-23): the golden paths the engine settings name — `path_rules` entries of kind
+    `verification`, category `golden` (`.claude/guild/config.json`, the file the engine reads). B1 treats a deleted file
+    there as a deleted test file even outside a test folder (`goldens/` at the root, `assets/golden/` …), so the gate
+    no longer lets such a deletion through as "not a test" while the engine's verification-frozen refuses it. Only
+    B1: B2/B3 count assertion lines, which an image or snapshot does not have. No rule → [] — the gate is what it was
+    (no built-in default: where goldens live differs per stack, and a guessed glob would block an ordinary asset's
+    deletion). An engine glob's trailing `/` (everything inside) is `/**` here. Any error → [] (fail-open like
+    the other visual settings: this widens a block, it must never take the gate down)."""
+    try:
+        with open(os.path.join(root, ".claude", "guild", "config.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        rules = cfg.get("path_rules") if isinstance(cfg, dict) else None
+        out = []
+        for r in rules if isinstance(rules, list) else ():
+            if isinstance(r, dict) and r.get("kind") == "verification" and r.get("category") == "golden":
+                out += [g + "**" if g.endswith("/") else g for g in _str_list(r.get("globs"))]
+        return out
     except Exception:
         return []
 

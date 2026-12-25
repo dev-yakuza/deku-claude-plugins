@@ -155,6 +155,7 @@
       "additionalProperties": {"enum": ["human-decision", "notify", "proceed"]}
     },
     "followups_dry_run": {"type": "boolean", "description": "Stage 3 (user decision A4): true = create-followups only records what it would write (no Issue, comment or label). Absent = false = really create."},
+    "triage_meeting_max_usd": {"type": "number", "minimum": 0.5, "maximum": 30, "description": "1.5.7 D (H14, decided 2026-12-23): what one triage meeting (features.triage — `engine.py triage`, and an automatic one once it is wired) may spend before its next session; spent → the meeting stops `meeting-budget`, the queue stays. Absent = 3 (defaults.TRIAGE_MEETING_MAX_USD). From 0.5 (less runs no session) to 30 (defaults.TRIAGE_MEETING_MAX_USD_CEILING — a typo is no $300 meeting)."},
     "pr_title": {
       "type": "object",
       "additionalProperties": false,

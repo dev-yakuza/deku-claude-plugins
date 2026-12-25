@@ -406,7 +406,9 @@ def _pr_title_rows(committed, draft, candidates, row, keep):
 
 NO_DRAFT_SOURCE = {"features": "set by the repository after `init write` — init never drafts it",
                    "allowed_models": "set by the repository after `init write` — init never drafts it",
-                   "allowed_efforts": "set by the repository after `init write` — init never drafts it"}
+                   "allowed_efforts": "set by the repository after `init write` — init never drafts it",
+                   "triage_meeting_max_usd": "set by the repository after `init write` — init never drafts it "
+                                             "(1.5.7 D: the triage meeting's cap, default $3)"}
 """1.5.5 A: settings keys no init draft has (no file of the repository and no question gives them): a committed value
 is a kept value, never `→ null`."""
 ANSWER_ONLY = {"followups_dry_run": Q.FOLLOWUPS_DRY_RUN.value}

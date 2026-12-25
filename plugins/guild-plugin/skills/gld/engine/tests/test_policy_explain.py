@@ -164,7 +164,18 @@ D1_RULES = {"leader.risk-high", "leader.prerequisite-open", "leader.prerequisite
             "leader.not-reproduced"}
 """1.2.0 D1: the ③-d sentences of the leader's plan gate and on-fail-exceeded — their `on` rows are risk-to-leader's."""
 RISK = "risk-to-leader"
+P5_RULES = {"analyze.prerequisite-numbers"}
+"""1.5.7 P5: the stage-4 analysis's numbers after `prerequisite: open` — its `on` row is prerequisite-wait's, off nothing
+(tests/test_prerequisite_wait.SwitchOff)."""
 ON_RISK = {"switches": (RISK,)}
+BUG_ROUTE = "bug-route"
+P7_RULES = {"leader.bug-route"}
+"""1.5.7 D2 P7: the plan gate's sentence of a bug offered a row without repro-red — its `on` row is bug-route's
+(an empty `off`: the text of before)."""
+ADDITIVE = "additive-schema"
+P1B_RULES = {"leader.additive-schema", "analyze.additive-schema"}
+"""1.5.7 D2 P1b: the stage-4 plan gate's and analyze's sentences of a schema change that only adds — their `on` rows
+are additive-schema's (an empty `off`)."""
 
 
 class On(unittest.TestCase):
@@ -179,7 +190,7 @@ class On(unittest.TestCase):
                 self.assertNotIn("{", on)
                 self.assertEqual(A.explain(rid, ON), A.explain(rid), "allow-test-change leaves it as it was")
                 self.assertEqual(A.explain(rid, {"switches": (A.TEST_CHANGE, FOREIGN)}), on)
-        for rid in sorted(set(rules) - C1_RULES - D1_RULES):
+        for rid in sorted(set(rules) - C1_RULES - D1_RULES - P5_RULES - P2_RULES - P7_RULES - P1B_RULES):
             if A.TEST_CHANGE not in rules[rid].get("on", {}):    # 1.2.0 B2: a section of another switch
                 self.assertTrue(rules[rid].get("section"), rid)
                 continue
@@ -323,6 +334,44 @@ class On(unittest.TestCase):
                 self.assertEqual(driver._rule_switches(types.SimpleNamespace(stage=stage, config=S.config())), want)
 
 
+P2_RULES = {"leader.human-deferral"}     # 1.5.7 A P2: plan-notes-to-done-gate's sentence (test_plan_notes_to_done_gate)
+
+
+class TestsOnlyBug(unittest.TestCase):
+    """1.5.7 D2 P7: the sentence is there only with bug-route; no other switch writes it."""
+
+    def test_only_its_switch(self):
+        rules = A.table()["explain"]["rules"]
+        self.assertEqual({r for r, row in rules.items() if set(row.get("on") or ()) == {BUG_ROUTE}}, P7_RULES)
+        for rid in sorted(P7_RULES):
+            self.assertEqual(A.explain(rid), "")
+            on = A.explain(rid, {"switches": (BUG_ROUTE,)})
+            self.assertIn("features.bug-route", on)
+            self.assertIn("`changes: tests-only` the `refactor` row", on)
+            self.assertIn("`docs-only` / `config-only` the `feature` row", on)
+            for other in (ON, ON_FOREIGN, ON_RISK):
+                self.assertEqual(A.explain(rid, other), "")
+        for rid in sorted(set(rules) - P7_RULES):
+            self.assertEqual(A.explain(rid, {"switches": (BUG_ROUTE,)}), A.explain(rid))
+
+
+class AdditiveSchema(unittest.TestCase):
+    """1.5.7 D2 P1b: the two sentences are there only with additive-schema; no other switch writes them."""
+
+    def test_only_its_switch(self):
+        rules = A.table()["explain"]["rules"]
+        self.assertEqual({r for r, row in rules.items() if set(row.get("on") or ()) == {ADDITIVE}}, P1B_RULES)
+        for rid in sorted(P1B_RULES):
+            self.assertEqual(A.explain(rid), "")
+            on = A.explain(rid, {"switches": (ADDITIVE,)})
+            self.assertIn("features.additive-schema", on)
+            self.assertIn("## Schema change" if rid.startswith("analyze.") else "plan_gate.additive_schema", on)
+            for other in (ON, ON_FOREIGN, ON_RISK, {"switches": (BUG_ROUTE,)}):
+                self.assertEqual(A.explain(rid, other), "")
+        for rid in sorted(set(rules) - P1B_RULES):
+            self.assertEqual(A.explain(rid, {"switches": (ADDITIVE,)}), A.explain(rid))
+
+
 class RiskToLeader(unittest.TestCase):
     """1.2.0 D1 (plan-e-3 §2.2 ③-d): with risk-to-leader the plan gate keeps `plan` for a risk of no level-3 kind,
     an open prerequisite, a split proposal and a bug Issue offered no repro-red template; a not-reproduced repro-red
@@ -330,7 +379,11 @@ class RiskToLeader(unittest.TestCase):
 
     def test_every_rule_reads_otherwise_with_its_switch_only(self):
         rules = A.table()["explain"]["rules"]
-        self.assertEqual({r for r, row in rules.items() if set(row.get("on") or ()) == {RISK}}, D1_RULES)
+        self.assertEqual({r for r, row in rules.items() if RISK in (row.get("on") or ())}, D1_RULES)
+        # 1.5.7 A: leader.risk-high also carries the plan-decision-reuse sentence (test_plan_decision_reuse) — every
+        # other D1 rule reads risk-to-leader only
+        self.assertEqual({r: sorted(set(rules[r]["on"]) - {RISK}) for r in D1_RULES if set(rules[r]["on"]) != {RISK}},
+                         {"leader.risk-high": ["plan-decision-reuse"]})
         for rid in sorted(D1_RULES):
             with self.subTest(rule=rid):
                 on = A.explain(rid, ON_RISK)

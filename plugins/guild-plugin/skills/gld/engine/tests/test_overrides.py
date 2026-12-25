@@ -63,13 +63,13 @@ class Parse(unittest.TestCase):
 class Allowed(unittest.TestCase):
     def test_unknown_targets_are_skipped_not_refused(self):
         for target in ("frames:work", "policy:judgment", "task:no-such-step", "limit:absolute-budget",
-                       "limit:no-such", "step:review-tests.on_fail", "step:review-tests.role", "method:no-kind"):
+                       "limit:no-such", "step:review-tests.on_fail", "step:review-tests.role", "method:no-kind",
+                       "stage-select.always"):                                    # 1.5.7 D (H9): retired
             with self.subTest(target=target):
                 self.assertEqual(O.allowed(entry(target=target, op="set", value=1)), (False, []))
 
     def test_removals_replacements_and_raises_are_invalid(self):
         for e in (entry(op="replace"), entry(target="step:review-tests.checks", op="remove", value=["test-quality"]),
-                  entry(target="stage-select.always", op="remove", value=["qa"]),
                   entry(target="limit:on-fail", op="add", value=["3"])):
             with self.subTest(e=e):
                 known, probs = O.allowed(e)
@@ -80,7 +80,6 @@ class Allowed(unittest.TestCase):
         ok = [entry(target="step:review-tests.checks", op="add", value=["regression-proof"]),
               entry(target="step:review-tests.reads", op="add", value=["docs/testing.md", "in:repo-facts.md",
                                                                        "docs/specs/{issue}/design.md"]),
-              entry(target="stage-select.always", op="add", value=["reproduce"]),
               entry(target="limit:on-fail", op="set", value=1),
               entry(target="method:test", op="add", text="text/method-golden-first.md")]
         for e in ok:
@@ -91,7 +90,6 @@ class Allowed(unittest.TestCase):
                entry(target="step:review-tests.reads", op="add", value=["docs/../.claude/x"]),
                entry(target="step:review-tests.reads", op="add", value=["lib/a.dart"]),
                entry(target="step:review-tests.reads", op="add", value=["in:secret.md"]),
-               entry(target="stage-select.always", op="add", value=["verify-gate"]),
                entry(target="method:test", op="add", text="text/golden.md"),
                entry(target="method:test", op="add", text="text/method-tdd.md"),          # P8: a plugin method's id
                entry(target="method:test", op="add", text="text/method-Bad_Id.md"),
@@ -103,13 +101,14 @@ class Allowed(unittest.TestCase):
                 self.assertTrue(known)
                 self.assertTrue(probs, e)
 
-    def test_always_rechecks_the_stage_table(self):
-        t = O.stagesmod.table()
-        named = sorted({s for r in t.get("rules") or () for s in r["steps"]} & set(O.template_steps()))
-        self.assertTrue(named, "a rule names a template step")
-        known, probs = O.allowed(entry(target="stage-select.always", op="add", value=named[:1]))
-        self.assertTrue(known)
-        self.assertTrue(any("always kept" in p for p in probs), probs)
+    def test_always_is_retired(self):                                          # 1.5.7 D (H9)
+        self.assertNotIn(O.ALWAYS, O.catalog()["targets"])
+        self.assertNotIn(O.ALWAYS, O.KINDS)
+        self.assertEqual(O.split_target("stage-select.always"), (O.ALWAYS, None))
+        for value in (["reproduce"], ["verify-gate"]):
+            self.assertEqual(O.allowed(entry(target="stage-select.always", op="add", value=value)), (False, []))
+        with self.assertRaises(KeyError):
+            O.plugin_contract("stage-select.always")
 
 
 class Direction(unittest.TestCase):
@@ -220,11 +219,6 @@ class Apply(unittest.TestCase):
         self.assertEqual(O.apply_steps(raw, [es[-1]]), (raw, {}))
         from gxengine import procedure
         self.assertEqual(procedure.template_errors(got, 4), [], "the result passes the template rules")
-
-    def test_always(self):
-        self.assertEqual(O.always_added([entry("ov-1", "stage-select.always", "add", value=["reproduce", "fix"]),
-                                         entry("ov-2", "task:qa", "append")]), ["fix", "reproduce"])
-        self.assertEqual(O.always_added(None), [])
 
     def test_limit_values(self):
         """1.4.0 P7: {cap: value} of the limit sets — a count as an integer, a USD cap by mode."""

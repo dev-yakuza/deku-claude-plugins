@@ -30,6 +30,11 @@ whether the separate Bash text guard refuses any Bash call, a commit too — see
 it is not an authorisation to *apply* a verification-weakening change. evolve's Phase 6
 step 3 hard-block and the adversarial panel's degradation-lens veto are both absolute.
 *Mechanically*: `gate_precommit.py` gate B (git hook + PreToolUse); evolve P4 veto + P6 block.
+*Which files are tests* (1.5.7 D, H13): the test-path names (`test/`, `*_test.*`, `*.spec.*` …), and for a
+whole deleted file (B1) also the golden paths the engine settings name — `path_rules` entries of kind `verification`,
+category `golden` — so a golden kept outside a test folder is protected exactly where the settings say goldens are.
+No such rule → no golden path (no built-in default: a guessed glob would block an ordinary image's deletion); a
+repository without one commits as before.
 *What it protects* (1.0.2): the verification the change starts from. In a gld engine Issue the
 gate is given the Issue's recorded base (`--base`): a test file or assertion the Issue itself
 added (absent from the base) may be changed or deleted; the base's tests — including one renamed
@@ -99,6 +104,11 @@ The commit gate constrains commits made through git **in this working copy**:
 - It **does not** inspect history that is already written, or anything pushed elsewhere.
 - Its off-switch and control files are guarded by an `ask`, not a block (`--guard-config`):
   turning the gate off is a legitimate action that should be a human's, on the record.
+  **The off-switch stays, as a person's emergency switch** (1.5.7 D, H3 — decided 2026-12-23): `gates.enabled: false`
+  in the engine settings `.claude/guild/config.json`, written by a person's own edit and merge. Nothing of Guild writes it — not init,
+  update, `init migrate` (which takes a 0.98.x `gates` key out) nor `harness put` — and the engine settings have no
+  `gates` key, so while it stands the engine refuses to run an Issue (the settings do not validate): it stops the gate
+  and the engine together, until the person takes it out.
 - A repo-local refiner (`scripts/local/`) that suppresses on a record it reads is only as strong
   as that record: `--guard-config` asks on Edit/Write, not on a Bash write, and nothing verifies
   an approver line — review such a record's additions as you would `dismissed.md` (each

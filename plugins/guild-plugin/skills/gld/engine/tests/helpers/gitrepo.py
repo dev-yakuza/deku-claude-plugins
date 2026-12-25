@@ -1,8 +1,8 @@
 """Temporary git repositories with a local bare remote, for engine tests (scope §6.2).
 
 Real git, isolated from the user's configuration: every call runs with
-GIT_CONFIG_GLOBAL=<tmp>/gitconfig (user, init.defaultBranch=main, no signing, hooks off),
-GIT_CONFIG_NOSYSTEM=1, and no inherited GIT_* variables. Paths are realpaths (macOS
+GIT_CONFIG_GLOBAL=<tmp>/gitconfig (user, init.defaultBranch=main, no signing, hooks off, no auto
+maintenance), GIT_CONFIG_NOSYSTEM=1, and no inherited GIT_* variables. Paths are realpaths (macOS
 /var → /private/var), so they compare equal to what git prints.
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -29,7 +29,21 @@ _GITCONFIG = """[user]
 \tfsmonitor = false
 [advice]
 \tdetachedHead = false
+[maintenance]
+\tauto = false
 """
+"""1.5.7 K2 `[maintenance] auto = false`: git 2.54 starts a detached `git maintenance run --auto` (geometric repack,
+reflog expiry, worktree prune) after a commit, a merge and — in the bare remote's receive-pack — every local push. It
+outlives the call and works on the repository while the test (or the engine under test) goes on, and a test's tearDown
+can be removing it (1.5.6 run_all-3). run_all's GIT_CONFIG_PARAMETERS (0a12266c) never reached these calls: git_env
+drops every inherited GIT_* variable, and git clears GIT_CONFIG_PARAMETERS for the receive-pack of a local push (so
+the engine's own `-c maintenance.auto=false` does not reach it either). The global config file reaches all three —
+the engine of a test world inherits GIT_CONFIG_GLOBAL (gitops.ENV_KEEP)."""
+
+NO_MAINTENANCE_ENV = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false"}
+"""For a test git env of its own with GIT_CONFIG_GLOBAL=/dev/null (no config file to put the line in): no auto
+maintenance after its commits, whether run_all started it or not. It does not reach a local push's receive-pack (git
+clears it there) — a test that pushes uses git_env."""
 
 
 def git_env(tmp, extra=None):
