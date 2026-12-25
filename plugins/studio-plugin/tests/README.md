@@ -550,3 +550,11 @@ without the sandbox. `make_harness.make(answers=…)` takes init's kinds, platfo
 through the guard and must not be refused; which calls it allows without a prompt is not checked here (a call that would
 prompt runs as if allowed) — that is `test_guard_autoallow`'s.
 Review 1: reels allows 60 s, so the shared output's `maxDuration` is 60 (no longer the format's 90).
+
+**0.2.7** (`SCRIPTS_VERSION` 34, fix-0207-plan, the M2 sandbox self-check): `test_fix0207.py` — `next`'s `doc:` line
+(each stage group, the `--enter` refusal, none for held or done) and `approve`'s next line (by scope, ask-before);
+status's step from state.json (no inspect; stale approvals stay history) and its guard-ran reading, which must agree with
+the commit check's; the proxy approval line from `shown` (only in the proxy mode, only with a hash); the proxy harness
+commit's terminal line (only with protected changes) and the overlay record message; `setup.py show-copy` and the
+guard's allow for it (also before a harness exists); a local-folder remote. structure_test checks every stage has a
+document and every make.md section it names exists; `stdo/commit/checks.py` is in `LEGACY_DEPS_CHANGED` (text only).

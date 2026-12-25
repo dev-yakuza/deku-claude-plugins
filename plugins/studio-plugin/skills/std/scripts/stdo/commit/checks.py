@@ -115,6 +115,11 @@ def local_link_problem(ctx):
     return Problem(1, why) if why else None
 
 
+OVERLAY_NO_RECORD = ("the internal overlay has no record of its sha under %s — if Studio was set up from a session "
+                     "with another CLAUDE_CONFIG_DIR, commit with that CLAUDE_CONFIG_DIR set; otherwise ask the user "
+                     "to confirm the overlay (/std config) before a Studio commit")
+
+
 def guard_ran_problem(ctx):
     claude, sid = session(ctx.env)
     if not claude:
@@ -147,6 +152,12 @@ def overlay_problem(ctx):
             want = f.read().strip()
     except (OSError, RuntimeError, ValueError):
         want = None
+    if want is None:  # 0.2.7 F8: the record, not the overlay, is missing (often another CLAUDE_CONFIG_DIR)
+        try:
+            where = paths.backup_root(ctx.env)
+        except (RuntimeError, ValueError):
+            where = "the Studio config folder"
+        return Problem(4, OVERLAY_NO_RECORD % where)
     if want != have:
         return Problem(4, "the internal overlay does not match its recorded sha (or the record is missing) — ask "
                           "the user to confirm it (/std config) before a Studio commit")

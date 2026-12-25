@@ -723,7 +723,7 @@ class InitText(StudioTestCase):
                   "Only after the language is answered: the default narrator",
                   "never put a question in the same call as a question it depends on",
                   "**in a plain message**", "One value only → do not ask", "`#2563EB` (Studio's default)",
-                  "`로고 없음`", "`도메인 없음`", "`multiSelect`", "open up to two logo candidates",
+                  "`로고 없음`", "`도메인 없음`", "`multiSelect`", "show up to two logo candidates for the person from copies", "show-copy <path>",
                   "never mention hooks in a question", "edit `.claude/studio/brand.json`",
                   "which writing is public is always asked", "`공개 글 없음`"):
             self.assertIn(s, self.text)

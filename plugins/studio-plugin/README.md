@@ -415,6 +415,18 @@ the repository): [docs/removing.md](docs/removing.md).
   question; one approval approves all; the ③ and ④a question also names every output's stills folder or mp4, since
   the printed block names only the last). `/std platform`'s question shows the preview's hash, which the guard already
   required. `/std help` lists `platform`. No `/std update` needed (scripts version 33).
+- **0.2.7**: fixes from the M2 sandbox self-check. `state.py next` prints a `doc:` line with the document (and for
+  make the section) of the stage to go to, also when `--enter` is refused, and `state.py approve` names the next stage
+  and its document — cast, tts, audition and ② are sections of `/std make`, so `/std resume` no longer stops at the
+  `/std cast` placeholder. `status` no longer warns in every session that the guard has not run (it looked the session up
+  in the wrong place of the record) and shows the last approved gate instead of a stage that was never updated. In the sandbox proxy mode,
+  `shown` and `credit-preview` print the approval command, and a harness commit that changes protected settings
+  prints the command a person runs in a terminal (with the session's `CLAUDE_CONFIG_DIR` when it is not the
+  default); the commit check names a missing overlay record. `setup.py show-copy` shows repository pictures from
+  temporary copies (a viewer that saves the file it opens can no longer change a committed logo or capture). The
+  writing's public address is no longer guessed, a picture the person asks for at `make` reaches the script and the
+  board, a remote that is a local folder is no project name, and lines for the person are in the repository's
+  language. Needs `/std update` (scripts version 34).
 
 ## License
 

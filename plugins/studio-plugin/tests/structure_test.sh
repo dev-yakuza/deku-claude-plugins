@@ -428,7 +428,8 @@ LEGACY_DEPS_HEAD = {
 # commit/video.py lazily, and video.py loads credits.py; the closure test below runs them). Intended changes since
 # d2028cc, each with a one-line reason:
 LEGACY_DEPS_CHANGED = {
-    "stdo/__init__.py": "0.1.1: SCRIPTS_VERSION 26 · 0.1.2: SCRIPTS_VERSION 27 · 0.2.0: SCRIPTS_VERSION 28 · 0.2.1: 29 · 0.2.2: 30 · 0.2.3: 31 · 0.2.4: 32 · 0.2.5: 33",
+    "stdo/__init__.py": "0.1.1: SCRIPTS_VERSION 26 · 0.1.2: SCRIPTS_VERSION 27 · 0.2.0: SCRIPTS_VERSION 28 · 0.2.1: 29 · 0.2.2: 30 · 0.2.3: 31 · 0.2.4: 32 · 0.2.5: 33 · 0.2.7: 34",
+    "stdo/commit/checks.py": "0.2.7 (fix-0207 §5.2): overlay_problem names a missing sha record (text only)",
     "stdo/commit/approvals.py": "0.2.0: light_check(local_done=True) for a local video's done (the default unchanged)",
     "stdo/commit/video.py": "0.2.0: the copy path through stdo/vpaths.py (unchanged for a public video); a public "
                             "video's assets.json from a check_scope without the internal flag is not checked · 0.2.4: "
@@ -494,7 +495,7 @@ for d in ("commit", "hooks"):
 _bg = open(os.path.join(skill, "templates", "guides", "board.md")).read()
 check("otherwise a text card" not in _bg,
       "guides/board.md does not send board to a text card (blocks are in the content hash: script stage, 0.0.22)")
-check(sv and sv.group(1) == "33", "SCRIPTS_VERSION is 33 (0.2.5: board captures as pictures — stdo/capture/shots.py, "
+check(sv and sv.group(1) == "34", "SCRIPTS_VERSION is 34 (0.2.7: the M2 self-check fixes — state/ next, approve, shown, status, stagedoc, credit; commit/ cli and checks; source/scope; 0.2.5: board captures as pictures — stdo/capture/shots.py, "
       "capture.py shot's internal-page and final-address rules, board.py, claims/ check and cli, state/ credit, gates, "
       "shown and stagechecks, commit/video.py's ③ binding; 0.2.4: URL sources — capture.py source and recheck, "
       "stdo/capture/files.py, source/page.py, state/urlsource.py, flow.py begin --url and record-source, collect.py, "
@@ -578,6 +579,18 @@ for st, d in sorted(_stage_doc.items()):
     if st in _schema.DONE_STAGES:
         check(re.search(r"state\.py stage-done <video> %s\b" % re.escape(st), body) is not None,
               "commands/%s.md records %s with `state.py stage-done`" % (d, st))
+
+
+# 0.2.7 (fix-0207 §1): every stage has its document, and each make.md section named exists as a `## ` heading
+from stdo.state import stagedoc as _sd
+check(set(_sd.STAGE_DOC) == set(_schema.STAGES), "stagedoc.STAGE_DOC names every stage")
+_heads = set(re.findall(r"(?m)^## (.+)$", _mk))
+for st, (d, h) in sorted(list(_sd.STAGE_DOC.items()) + [("internal-end", _sd.INTERNAL_END)]):
+    check(d in IMPLEMENTED_CMDS and os.path.exists(os.path.join(_cmd, d + ".md")), "stage %s: commands/%s.md" % (st, d))
+    check(h is None or (d == "make" and h in _heads), "stage %s: make.md has the section %r" % (st, h))
+check(all(_sd.STAGE_DOC[s][0] == d for s, d in _stage_doc.items()), "stagedoc.STAGE_DOC agrees with the M1j table")
+check(set(_sd.AFTER_GATE) == set(_schema.GATES) and set(_sd.AFTER_GATE.values()) <= set(_schema.STAGES),
+      "stagedoc.AFTER_GATE names a stage after every gate")
 
 
 def _item(body, pos):

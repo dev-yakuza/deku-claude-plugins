@@ -10,8 +10,8 @@ later version.
 
 **Making a video** — `make <source> --kind <kind>` one video end to end (a file of the repository, or the
 https address of a public page for `youtube` and `sns`) ·
-`source|brief|script|verify|board|render|copy <video-id>` one stage; `cast` comes later (for now the voice section of
-`make`)
+`source|brief|script|verify|board|render|copy <video-id>` one stage; a video's cast, tts, audition and ② are the
+sections of `make` (`state.py next` names them)
 
 **State** — `status [--unlock]` · `resume <video-id>` · `abandon <video-id> [--lang <l>]` ·
 `move <video-id>` (later)

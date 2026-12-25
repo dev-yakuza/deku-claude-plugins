@@ -135,7 +135,20 @@ def shown(vdir, state, lang, ctx, o, providers, hooks):
     if gate == "1" and box.get("hash12"):  # 0.0.26: the images the script does not show, and why (not hashed)
         for line in unused_lines(vdir, lang):
             _out(line)
+    if box.get("hash12") and gate in schema.GATES:  # not source-diff
+        line = proxy_line(ctx["repo"], "approve %s %s%s --expect %s" % (
+            state["video"], gate, "" if lang == state["source_lang"] else " --lang %s" % lang, box["hash12"]))
+        if line:
+            _out(line)
     return C.OK
+
+
+def proxy_line(repo, args, env=None):
+    """0.2.7 F14: in the sandbox proxy mode, the approval command (no question is asked); None outside it."""
+    from .. import sandbox
+    if not sandbox.active(dict(os.environ) if env is None else env, repo):
+        return None
+    return "proxy mode: no question — approve with python3 .claude/studio/scripts/state.py %s --proxy" % args
 
 
 def gate3_lines(state, lang):
@@ -450,7 +463,20 @@ def approve(repo, vdir, state, lang, ctx, o, providers, hooks, argv):
     _with_evidence(repo, vdir, state["video"], argv, "approve", lambda s: labels.approve(s["video"], expect), check_state,
                    change, events, proxy, hooks, ev_check=ev_check)
     _out("approved %s %s" % (gate, lang))
+    _out(next_line(box.get("state") or state, gate, lang))
     return C.OK
+
+
+def next_line(s, gate, lang=None):
+    """0.2.7 F11 · F12: after an approval, the next stage and its document — static (no second collect; `next
+    --enter`, which every stage runs first, still decides). scope and ask_before from the state read under the lock."""
+    from . import stagedoc
+    stage = stagedoc.AFTER_GATE[gate]
+    asked = stage in (s.get("ask_before") or [])
+    lang_opt = " --lang %s" % lang if lang and lang != s.get("source_lang") else ""
+    return "next: %s (state.py next %s --enter %s%s first) — %s — %s" % (
+        stage, s.get("video"), stage, lang_opt, stagedoc.line(stage, s.get("scope")),
+        "ask the person first (they asked)" if asked else "continue in this turn")
 
 
 def _pronounce_approved(vdir, lang):

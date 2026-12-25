@@ -11,6 +11,7 @@ Exit: 0 ok · 1 refused (a check failed) · 2 usage/setup · 3 not supported yet
 
 import json
 import os
+import shlex
 import sys
 
 from . import checks, kinds, rangecheck, stage
@@ -19,6 +20,21 @@ from .gitx import Git, GitError
 INV9 = ("Do not bypass this check (--no-verify, HUSKY=0, LEFTHOOK=0, removing session markers): stop and ask the "
         "user (INV9).")
 MAX_LIST = 10
+
+
+def proxy_commit_line(top, env, data):
+    """0.2.7 F7 · F8: in the sandbox proxy mode a harness commit that changes protected settings is the person's (the
+    guard refuses it, guard/judge.py G-COMMIT): the command they run in a terminal — with this session's
+    CLAUDE_CONFIG_DIR when it is not the default (the pre-commit hook reads the overlay record under it)."""
+    from .. import sandbox
+    if data.get("kind") != "harness" or not data.get("protected_changes") or not sandbox.active(env, top):
+        return None
+    cfg = env.get("CLAUDE_CONFIG_DIR")
+    default = os.path.join(os.path.expanduser("~"), ".claude")
+    prefix = "CLAUDE_CONFIG_DIR=%s " % shlex.quote(cfg) if cfg and os.path.realpath(cfg) != os.path.realpath(default) \
+        else ""
+    return ("proxy mode: this commit changes protected settings — a person makes it in a terminal (not in this "
+            "session): %sgit -C %s commit -m \"studio: harness\"" % (prefix, shlex.quote(top)))
 
 
 def _report(head, problems, warnings=(), stream=None):
@@ -86,6 +102,9 @@ def main(argv, cwd=None, env=None, extra_kinds=None):
                         sys.stdout.write("%s\n" % l)
                 for w in data.get("warnings") or []:
                     sys.stderr.write("Studio stage: warning: %s\n" % w)
+                pl = proxy_commit_line(ctx.top, env, data)
+                if pl:
+                    sys.stdout.write(pl + "\n")
                 for p in data["paths"][:10]:
                     sys.stdout.write("  %s\n" % p)
                 if len(data["paths"]) > 10:

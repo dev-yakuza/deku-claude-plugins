@@ -2938,7 +2938,10 @@ def doc_call(ctx, cmd):
     if sc is None or not isinstance(sc.path, dict):
         return None
     args = sc.args
-    if not args or len(args) > 2 or args[0].value != "doc" or any(w.value is None for w in args):
+    if not args or any(w.value is None for w in args):
+        return None
+    show = args[0].value == "show-copy"  # 0.2.7 F1: copies of repository pictures (fix-0207 §6)
+    if not show and (len(args) > 2 or args[0].value != "doc"):
         return None
     # exactly two spellings of the plugin's own setup.py (resolved, and as ${CLAUDE_PLUGIN_ROOT} spells it),
     # never a symbolic link to it (a link elsewhere may sit next to a planted stdo/)
@@ -2952,9 +2955,9 @@ def doc_call(ctx, cmd):
         return None
     if os.path.realpath(text) != DOC_SCRIPTS[0]:
         return None
-    name = args[1].value if len(args) == 2 else None
+    name = args[1].value if len(args) == 2 and not show else None
     from ..setup import doc
-    if name is not None and name != "help" and name not in doc.NAMES:
+    if not show and name is not None and name != "help" and name not in doc.NAMES:
         return None
     # the run folder's root: the `cd <dir>` target, else the hook's cwd; its git top level, else the folder itself
     run = run_folders(cmd) if (cmd.run_cwds or "run-unknown" in cmd.flags) else [ctx.cwd]
@@ -2988,6 +2991,14 @@ def doc_call(ctx, cmd):
             if os.path.exists(os.path.join(folder, "pyvenv.cfg")) and (inside(folder) or
                                                                        inside(os.path.realpath(folder))):
                 return None
+    if show:
+        from ..setup import showcopy
+        here = ctx.where.git_repo(ctx.cwd) if ctx.fs.exists(ctx.cwd) else None
+        if repo is None or here is None or os.path.realpath(here.worktree) != os.path.realpath(repo.worktree):
+            return None  # only the session's own repository (no `cd` into another one; review m2)
+        if showcopy.problems(root, [w.value for w in args[1:]], run[0]):
+            return None
+        return "copies pictures of this repository to a temporary folder to show them (setup.py show-copy, plugin only)"
     return "prints Studio's document %s (setup.py doc: read-only, plugin only)" % (name or "list")
 
 

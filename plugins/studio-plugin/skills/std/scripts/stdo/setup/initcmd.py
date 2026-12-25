@@ -66,6 +66,9 @@ def logo_problem(top, logo):
     bad = flow.uncommitted(top, [logo])
     if bad:
         why = "the repository has no commit yet" if bad[0][1] == "no commit yet" else "%s is %s" % (logo, bad[0][1])
+        if bad[0][1] == "changed since the last commit":  # 0.2.7 F1: a viewer may have saved it when it was shown
+            why += (" (if it changed after it was opened to show it, the person restores it: git checkout -- %s; "
+                    "show pictures with setup.py show-copy)" % logo)
         raise SetupError(USAGE, "brand.logo: %s — %s" % (why, LOGO_UNCOMMITTED))
 
 

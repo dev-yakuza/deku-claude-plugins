@@ -87,8 +87,13 @@ def preview(repo, root, vdir, state, o):
     if credits.unsupported(e):
         sys.stdout.write("warning: %s — check_assets will refuse it\n" % credits.unsupported(e))
     sys.stdout.write("label 출처 %s %s\n" % (state["video"], h))
+    from .gates import proxy_line
+    import shlex
+    pl = proxy_line(repo, "credit %s %s --expect %s" % (state["video"], shlex.quote(o["_"][1]), h))
     for line in labels.question_block("[%s] 출처 — %s · hash %s" % (state["video"], o["_"][1], h), entry_lines(e)):
         sys.stdout.write("%s\n" % line)  # the block to paste unchanged (pilot-1 P4)
+    if pl:
+        sys.stdout.write(pl + "\n")
     return C.OK
 
 

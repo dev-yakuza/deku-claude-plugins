@@ -19,6 +19,8 @@
     setup.py update plan [--take <path>=new|local,…]
     setup.py update apply --expect <h12> [--take …]               갱신 <h12>
     setup.py doc [<name>]                                         print a Studio document (read-only, works anywhere)
+    setup.py show-copy <path>…                                    copy repository pictures/PDFs to a temporary folder
+                                                                  and print the copies' paths (open those, F1)
 
 Output: JSON on stdout. Exit: 0 ok · 1 refused (a check failed) · 2 usage/setup (no harness: everything but init) ·
 3 refused (a harness exists, a conflict, a video in progress) · 6 no evidence of the person's answer."""
@@ -68,10 +70,34 @@ def _load(path, what):
         raise SetupError(USAGE, "the %s %s is not JSON (%s)" % (what, path, e))
 
 
+def _show_copy(paths_, cwd):
+    """0.2.7 F1: copies of repository pictures to show the person (a viewer that saves cannot change the originals)."""
+    from . import showcopy
+    try:
+        top = toplevel(cwd)
+    except SetupError as e:
+        sys.stderr.write("std setup: %s\n" % e)
+        return USAGE
+    bad = showcopy.problems(top, paths_, cwd)
+    if bad:
+        sys.stderr.write("std setup: show-copy refused: %s\n" % "; ".join(bad))
+        return USAGE
+    try:
+        out = showcopy.copy(top, paths_, cwd)
+    except OSError as e:
+        sys.stderr.write("std setup: show-copy: %s\n" % e)
+        return 1
+    import shlex
+    _print({"copies": out, "open": "open " + " ".join(shlex.quote(x) for x in out)})
+    return 0
+
+
 def main(argv, cwd=None, env=None, version=None):
     env = dict(os.environ if env is None else env)
     if argv[:1] == ["doc"]:
         return doc.main(argv[1:])  # no repository needed, nothing written (pilot-1 P6)
+    if argv[:1] == ["show-copy"]:
+        return _show_copy(argv[1:], cwd or os.getcwd())
     try:
         if len(argv) < 2:
             raise SetupError(USAGE, __doc__.strip().splitlines()[0])

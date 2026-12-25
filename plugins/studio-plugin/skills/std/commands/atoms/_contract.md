@@ -19,6 +19,9 @@ document.
   `2>&1 | …`, variables or `&&` chains (only the documented `cd <repo> &&`) — and read the whole output; do not repeat
   a call whose output is already in the conversation; show files to the person with `open <path>` only (never `code`,
   `vim` or another editor: the guard refuses an editor on a protected file as a write).
+- Every line meant for the person (replies, questions, summaries, labels you write) is in the repository's
+  `language` (config.json), not in English — Studio's own fixed lines (labels, `question` blocks) are pasted as
+  printed.
 - Studio's words in the person's language (Korean): 하네스 (harness), 발췌 (excerpt), 챕터 (chapter), 크레딧 (credit) —
   spelled exactly so.
 
@@ -41,6 +44,14 @@ document.
 > Exception: when the refusal itself says 'This is not a stop', do what it says — that is not
 > reaching the same effect another way.
 <!-- /studio:guard-refusal -->
+
+**The sandbox proxy mode** (a person starts it: `STUDIO_SANDBOX=1` and `studio-sandbox.json` naming the repository's
+folder): no AskUserQuestion at a gate or a credit — `shown` and `credit-preview` print the command to run
+(`proxy mode: no question — approve with … --proxy`). It never approves the person's own settings (`/std config`,
+the narrator, a platform's `checked`) or a commit that changes protected settings (`check_commit.py --stage` then
+prints the terminal command a person runs). A video approved this way renders with a watermark, and a person approves
+every proxy approval again before its commit. Never call a Studio script with `--help`: the command forms are in
+these documents.
 
 ## D. Exit codes of the Studio scripts
 

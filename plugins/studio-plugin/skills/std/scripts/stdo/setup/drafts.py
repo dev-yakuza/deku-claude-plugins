@@ -59,6 +59,17 @@ def _manifests(walk, roots):
     return sorted(found, key=lambda f: (not any(f.startswith(h) for h in homes), f.count("/"), f))
 
 
+def is_local_remote(url):
+    """A remote that is a path on this machine: `file://…`, an absolute or relative path, `~/…` — not
+    `scheme://host/…` nor scp-like `[user@]host:path` (a colon before any slash)."""
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
+        return url.lower().startswith("file://")
+    if url.startswith(("/", "./", "../", "~")) or url in (".", ".."):
+        return True
+    head = url.split("/", 1)[0]
+    return ":" not in head or bool(re.match(r"^[A-Za-z]:$", head[:2]) and len(head) == 2)
+
+
 def origin_name(git):
     """The origin remote's repository name (the URL's last path segment without `.git`), or None. The URL itself is
     never returned: it may carry a user name or a token."""
@@ -71,6 +82,8 @@ def origin_name(git):
     if out.returncode != 0:
         return None
     url = out.stdout.decode("utf-8", "replace").strip()
+    if is_local_remote(url):
+        return None  # 0.2.7 F2: a folder on this machine (a bare clone `origin.git`) names no project
     url = re.split(r"[?#]", url, maxsplit=1)[0].rstrip("/")
     last = re.split(r"[/:\\]", url)[-1]
     if last.endswith(".git"):

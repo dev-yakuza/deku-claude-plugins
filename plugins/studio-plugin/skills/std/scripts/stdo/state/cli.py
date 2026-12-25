@@ -30,7 +30,7 @@ import subprocess
 import sys
 
 from .. import criteria, machine, paths, vpaths
-from . import backup, commands, flow, gates, harnessgate, schema, scriptlines, stagechecks, store
+from . import backup, commands, flow, gates, harnessgate, schema, scriptlines, stagechecks, stagedoc, store
 from .collect import CollectError, Providers
 from .hashes import brief_core
 from .router import decide, decide_without_script, precheck, section_tuple
@@ -266,9 +266,15 @@ def _next(state, lang, ctx, o, providers):
     where = ""
     if d.redo:
         where = d.redo["stage"] + "".join(" %s=%s" % (k, d.redo[k]) for k in ("output", "platform", "mode") if k in d.redo)
+    # 0.2.7 F12: the document of the stage to go to (cast/tts/audition/② are make.md sections)
+    to = d.redo["stage"] if d.redo and (not enter or d.enter == "refused") else (enter if enter else None)
+    if to in stagedoc.STAGE_DOC and d.enter != "null-hash":
+        res["doc"], res["section"] = stagedoc.doc_of(to, state.get("scope"))
+        where_lines = list(where_lines) + ["doc: " + stagedoc.line(to, state.get("scope"))]
     if enter:
         if d.enter == "refused":
             _print(res, o.get("--json"), "%s: not yet — start from %s" % (enter, where))
+            _extra(o, [], [], None, where=[x for x in where_lines if x.startswith("doc: ")])
             return C.REFUSED
         if d.enter == "null-hash":
             for n in d.null_reasons:
@@ -601,7 +607,8 @@ def _status(repo, root, o, unsafe=None, providers=None):
         out.append({"video": st["video"], "location": st["location"],
                     "backup_warning": (bst or {}).get("warning"),
                     "proxy_approvals": _proxy(st),
-                    "langs": {k: {"status": v["status"], "stage": v["stage"], "held": v["held"]}
+                    "langs": {k: {"status": v["status"], "stage": v["stage"], "held": v["held"],
+                                  "step": _step(st, k)}
                               for k, v in st["langs"].items()},
                     "incomplete_events": store.incomplete(vdir, st),
                     "unreadable_log_lines": sum(1 for e in store.read_log(vdir) if e.get("event") == "unreadable")})
@@ -623,8 +630,9 @@ def _status(repo, root, o, unsafe=None, providers=None):
                 sys.stdout.write("%s: %s\n" % (v["video"], v["error"]))
                 continue
             for k, L in v["langs"].items():
-                sys.stdout.write("%s [%s] %s %s%s\n" % (v["video"], k, L["status"], L["stage"],
-                                                         " held:%s" % L["held"]["state"] if L["held"] else ""))
+                sys.stdout.write("%s [%s] %s%s\n" % (v["video"], k, L["step"],
+                                                      "" if L["status"] in ("done", "aborted") or L["held"] else
+                                                      " — state.py next %s says the next step" % v["video"]))
             if v["incomplete_events"]:
                 sys.stdout.write("%s: incomplete events %s (not applied)\n" % (v["video"], v["incomplete_events"]))
             if v.get("proxy_approvals"):
@@ -643,6 +651,38 @@ def _status(repo, root, o, unsafe=None, providers=None):
         if hres.leftover:
             sys.stdout.write("%s: %s\n" % (harnessgate.PRONOUNCE, harnessgate.LEFTOVER))
     return C.OK
+
+
+GATE_MARK = {"1": "①", "2": "②", "3": "③", "4a": "④a", "4b": "④b"}
+
+
+def _step(st, lang):
+    """status's line for a language (0.2.7 F20), from state.json only — no s2v inspect (`next` decides the next
+    step): finished / aborted, held:<state>, or the last gate approved for every current output (③ ④a) or platform
+    (④b). Approvals are not removed when they go stale (the router compares tuples), so this is history."""
+    L = st["langs"][lang]
+    if L["status"] in ("done", "aborted"):
+        return "finished" if L["status"] == "done" else "aborted"
+    if L.get("held"):
+        return "held:%s" % L["held"].get("state")
+    approved = L.get("approved") or {}
+    last = None
+    for g in schema.GATES:
+        rec = approved.get(g)
+        if g in ("3", "4a", "4b"):
+            try:
+                keys = schema.current_outputs(st, lang) if g != "4b" else schema.current_platforms(st, lang)
+            except (KeyError, TypeError):
+                keys = []
+            if not keys or not isinstance(rec, dict) or any(not isinstance(rec.get(k), dict) for k in keys):
+                continue
+            proxy = any(rec[k].get("approved_by") == "proxy" for k in keys)
+        elif isinstance(rec, dict):
+            proxy = rec.get("approved_by") == "proxy"
+        else:
+            continue
+        last = "last approval %s%s" % (GATE_MARK[g], " (proxy)" if proxy else "")
+    return last or "no approval yet"
 
 
 def _proxy(st):
@@ -750,6 +790,9 @@ def _guard_ran_warning(repo):
             seen = json.load(f)
     except (OSError, ValueError):
         seen = {}
-    if sid not in seen:
+    # the record is {"schema": 1, "sessions": {sid: …}} (guard/ranlog.py; commit/checks.py guard_ran_problem reads
+    # it the same way) — 0.2.7 F21: the session ids are under `sessions`, not at the top level
+    sessions = seen.get("sessions") if isinstance(seen, dict) else None
+    if not isinstance(sessions, dict) or sid not in sessions:
         return "the Studio guard has not run in this session (is the plugin enabled?)"
     return None

@@ -98,8 +98,9 @@ What to ask:
   so.
 - **logo**: only `logos` entries with `video: true` (PNG or JPEG: the video cannot show an SVG or WebP logo), at most
   three, plus `로고 없음` — asked even with a single candidate (that candidate and `로고 없음`). Before asking about
-  the logo, open up to two logo candidates for the person (`open <path>` on macOS, `xdg-open <path>` on Linux;
-  otherwise print their paths). None with `video: true`: do not ask; no logo
+  the logo, show up to two logo candidates for the person from copies — a viewer may save the file it opens, and
+  the logo must stay as committed: `python3 "<<SKILL_DIR>>/scripts/setup.py" show-copy <path> [<path>]`, then `open`
+  the printed copies on macOS (`xdg-open` on Linux; otherwise print their paths). None with `video: true`: do not ask; no logo
   (say so, and that a PNG or JPEG logo can be named later in `.claude/studio/brand.json`).
 - **`public_domains`** (the site's host names): the hosts of `public_domains`, `multiSelect` when there is more than
   one, plus `도메인 없음`. None detected: do not ask; none.
@@ -129,7 +130,8 @@ logo with "commit the logo first, or choose 로고 없음 now" (the logo is not 
 commit yet) or because it is not a PNG or JPEG, tell the person why and ask the logo question again with
 AskUserQuestion: the logo candidates plus `로고 없음`. Then write the answers again and rerun the plan.
 
-Show the person the files it lists and the values (a short summary), and ask "이대로 만들까요?" — a go-ahead only;
+Write the summary in your reply first — the files the plan lists and the values, in the person's language (the
+plan's JSON in the tool output is not shown to the person) — then ask "이대로 만들까요?" — a go-ahead only;
 the person's real check is the harness commit in step 6. The summary names every value that was not asked and how to
 change it later: the brand (edit `.claude/studio/brand.json`; the next harness commit shows it), the narrator
 (`/std config`, the default narrator), the domains (`/std config`), and the hooks init installs.
@@ -152,6 +154,11 @@ marker) and installs the pre-commit hook. Exit 3: a harness or traces of one exi
    (each on its own line); options: the fixed label `커밋 <tree12>` and "고칠 곳이 있다".
 4. Then, alone as your next tool call, in the same turn, right after the answer — do not wait for the person; never in
    the same assistant message as the question — run `git commit -m "studio: harness"`.
+
+**The proxy mode** (0.2.7): when step 1 prints `proxy mode: this commit changes protected settings — a person makes
+it in a terminal …`, the session cannot make this commit (the guard refuses it). Instead of steps 3–4, show that line
+to the person and ask with AskUserQuestion (options `커밋했다` and `아직`); after `커밋했다`, check
+that `git log -1 --format=%s` says `studio: harness` (if not, say so and ask again).
 
 If the person wants changes: `/std config` (and stage again).
 

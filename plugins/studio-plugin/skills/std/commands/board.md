@@ -15,8 +15,9 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 
 1. `python3 .claude/studio/scripts/state.py next <video> --enter board --output youtube` — exit 3: go to the stage it
    names.
-2. Spawn the visual director (`std-visual-director`) with the script, `work/assets.json`, `work/source.md` and
-   `.claude/studio/brand.json`. It changes only how the script looks — the frontmatter's `theme`, `logo`,
+2. Spawn the visual director (`std-visual-director`) with the script, `work/assets.json`, `work/source.md`,
+   `.claude/studio/brand.json` and the `picture:` lines of `work/brief.md` (captures the person asked for: the
+   director takes each into the `::image` block the writer placed for it, below). It changes only how the script looks — the frontmatter's `theme`, `logo`,
    `outputs.youtube.layout` and `transition`, and the attributes of the blocks already there — and writes
    `work/<lang>/board.md` (ending with `## Applied`) and `CREDITS.draft.yaml` (JSON). The spawn prompt gives it two
    exact commands (a third for board captures, below), which it runs itself:
@@ -77,7 +78,10 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 1. External audit (public videos — `scope: public` in `state.py next`; none for `scope: internal`): as in
    `setup.py doc verify` step 5, with the contact sheet, the stills and every board capture the script uses
    (`assets/capture-<name>.png`).
-2. Open the contact sheet and the stills (`open <path>`); the last `shown 3 … --end` (printed by the snapshot) printed
+2. Show the contact sheet and the stills that need a closer look, by file name — never the stills folder (the guard
+   refuses `open <folder>`); board captures and other pictures of the repository from copies
+   (`python3 "<<SKILL_DIR>>/scripts/setup.py" show-copy <path>…`, then `open` the printed copies: they are bound by
+   their bytes, and a viewer may save what it opens). The last `shown 3 … --end` (printed by the snapshot) printed
    `hash12 <h12>` and the `question` block: `[<video>] ③ 정지 화면 — <stills folder> · hash <h12>`, then one
    `화면 캡처 <name>: <address> · png <sha12> · <floor>` line per board capture the script uses (with a warning when
    the page did not settle and the count of blocked hosts), up to `end of question`. `approve` refuses an answer

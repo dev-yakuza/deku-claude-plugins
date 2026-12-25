@@ -389,12 +389,42 @@ class Commands(StoreCase):
         self.assertEqual(code, 0)
         v = json.loads(out)["videos"][0]
         self.assertEqual((v["video"], v["incomplete_events"]), ("v1", []))
+        self.assertEqual(v["langs"]["ko"]["step"], "no approval yet")  # 0.2.7 F20 (the stored `stage` stays)
+        self.assertIn("v1 [ko] no approval yet — state.py next v1 says the next step", self.cli("status")[1])
         os.environ["CLAUDE_CODE_SESSION_ID"] = "sess-1"
         self.assertIn("guard has not run", self.cli("status")[1])
         os.makedirs(os.path.join(self.repo, ".claude", "studio", "local"), exist_ok=True)
-        with open(os.path.join(self.repo, ".claude", "studio", "local", "guard-ran.json"), "w") as f:
+        p = os.path.join(self.repo, ".claude", "studio", "local", "guard-ran.json")
+        # 0.2.7 F21: the record is {"schema": 1, "sessions": {…}} (guard/ranlog.py); a top-level id does not count
+        with open(p, "w") as f:
             json.dump({"sess-1": "2026-10-20T00:00:00Z"}, f)
+        self.assertIn("guard has not run", self.cli("status")[1])
+        with open(p, "w") as f:
+            json.dump({"schema": 1, "sessions": {"sess-1": "2026-10-20T00:00:00Z"}}, f)
         self.assertNotIn("guard has not run", self.cli("status")[1])
+
+    def test_status_guard_ran_agrees_with_the_commit_check(self):
+        """0.2.7 F21: status's warning and the commit check's guard-ran problem read guard-ran.json alike (with a
+        session id; without one they differ on purpose)."""
+        import types
+        from stdo.commit import checks
+        os.environ["CLAUDECODE"] = "1"
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "sess-1"
+        local = os.path.join(self.repo, ".claude", "studio", "local")
+        os.makedirs(local, exist_ok=True)
+        p = os.path.join(local, "guard-ran.json")
+        ctx = types.SimpleNamespace(env=dict(os.environ), top=self.repo)
+        for data, ran in ((None, False), ({"sess-1": "x"}, False), ({"schema": 1, "sessions": {"sess-1": "x"}}, True),
+                          ({"schema": 1, "sessions": {"sess-2": "x"}}, False), ({"schema": 1, "sessions": []}, False)):
+            if data is None:
+                if os.path.exists(p):
+                    os.remove(p)
+            else:
+                with open(p, "w") as f:
+                    json.dump(data, f)
+            warned = "guard has not run" in self.cli("status")[1]
+            self.assertEqual(warned, not ran, data)
+            self.assertEqual(checks.guard_ran_problem(ctx) is None, ran, data)
 
 
 class Durability(StoreCase):

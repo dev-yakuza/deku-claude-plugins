@@ -19,7 +19,8 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
      `state.py unlock <video> --expect <held>`.
    Every such answer is asked with AskUserQuestion, and the command runs alone as your next tool call, in the same
    turn, right after the answer — do not wait for the person; never in the same assistant message as the question.
-4. Not held: go to the stage `next` named (`setup.py doc make` lists the stage documents).
+4. Not held: go to the document `next` prints on its `doc:` line (`setup.py doc <doc>`, and for make the section it
+   names — cast, tts, audition and ② are sections of make, not `/std cast`), and continue there.
 
 <!-- studio:guard-refusal -->
 > **When the guard refuses something (INV9)**: stop. Do not reach the same effect another way

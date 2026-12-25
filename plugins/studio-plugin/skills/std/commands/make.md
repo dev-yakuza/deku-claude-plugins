@@ -53,6 +53,9 @@ short `setup.py doc <stage>` below; never open it with Read) and do exactly what
 - The heavy runs — `lock.py run --kind tts -- …` and `run_s2v.py render …` — go with `run_in_background`.
 - When `state.py next` prints `ask the person before <step> (they asked)`, ask with AskUserQuestion before the stage's
   first command, and go on only after the answer.
+- `state.py next` prints `doc: setup.py doc <doc>` (and for this document the section) of the stage to go to, and
+  `state.py approve` prints `next: <stage> … — continue in this turn` (or `ask the person first`): follow them.
+  Never call a Studio script with `--help`: the command forms are in these documents.
 - After a gate approval, continue to the next stage in the same turn. Stop only at a gate, an ask-before step or an
   error, and end the turn with a question — never with a statement that sounds like work continues ("TTS 전에
   멈추고 여쭙겠습니다").

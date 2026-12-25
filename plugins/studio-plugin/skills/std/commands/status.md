@@ -8,7 +8,8 @@ Run Studio commands exactly as written: no `| head`, `; echo $?`, `2>&1 | …`, 
 files to the person with `open <path>` only (never `code`, `vim` or another editor).
 
 1. `python3 .claude/studio/scripts/state.py status` (add `--since-last` to also see whether commits came in since
-   the last range check). It lists, per video and language: the stage, a held state, approvals made in the proxy mode
+   the last range check). It lists, per video and language: the last gate approved (history: a later change can
+   send the video back — `state.py next <video>` says the next step), a held state, finished, approvals made in the proxy mode
    (a person must approve them again), backup warnings; then the warnings: the guard has not run in this session,
    the pre-commit hook or the ignore blocks are not valid, this machine has no s2v path, a platform file is not
    checked by a person (or was checked more than 180 days ago), "harness changes not committed", and a leftover

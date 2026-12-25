@@ -26,6 +26,10 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    usable image it does not show). The spawn prompt gives the writer the exact command for s2v's script syntax, which
    it runs itself: `python3 "<<SKILL_DIR>>/scripts/setup.py" doc s2v-syntax` (exit 2 "no s2v path": `/std config`
    s2v.path first).
+   Each `picture:` line of `work/brief.md` (a picture the person asked for) gets an `::image` block in the scene it
+   belongs to: a source picture as its `src`; for a capture, a usable picture of `work/assets.json` as a stand-in that
+   the board stage replaces with the capture (`setup.py doc board`). When there is no usable picture to stand in, the
+   writer says so in its reply and you tell the person in the ① question.
 3. `python3 .claude/studio/scripts/check_claims.py <video> --narration` — runs `s2v lint` (its length warnings —
    over `maxDuration`, `targetDuration` ±15 % — and `no-visual`, a scene that shows only the background, fail here
    although s2v exits 0; `unread-word` is only information at this stage; every failure's s2v message is printed —

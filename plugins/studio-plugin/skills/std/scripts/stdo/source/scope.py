@@ -86,8 +86,9 @@ def fingerprint(top, cfg, env):
 def check(top, vdir, state, cfg, copy_sha, overlay_state, overlay_data, fp):
     """The updated assets.json object (raises ScopeError)."""
     if overlay_state == "missing":
-        raise ScopeError(4, "the internal overlay is missing or does not match its recorded sha — ask the person to "
-                            "recreate it (/std config) before choosing a public video's source")
+        raise ScopeError(4, "the internal overlay is missing or does not match its recorded sha (the record is under "
+                            "this session's CLAUDE_CONFIG_DIR: a session with another one does not see it) — ask the "
+                            "person to recreate it (/std config) before choosing a public video's source")
     data = assets.read(vdir)
     if data is None:
         raise ScopeError(1, "work/assets.json is missing or unreadable — run resolve_assets.py first")

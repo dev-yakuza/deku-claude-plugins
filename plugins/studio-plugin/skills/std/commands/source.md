@@ -27,9 +27,11 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    the person changes `visibility` with `/std config`). Exit 4: the internal overlay is missing — ask the person to
    recreate it (`/std config`).
 5. `python3 .claude/studio/scripts/state.py record-source <video>` again — now it records the images and
-   `assets.json`. It says "note: …" when something is still missing; do what it says. Ask the person once, with
-   AskUserQuestion, for the writing's public address: candidates `https://<public_domains[0]>/<slug>` (the slug from
-   the source's file name) and "없음". With an address, add `--url <https url>` to this call (only
+   `assets.json`. It says "note: …" when something is still missing; do what it says. For a public video
+   (`scope: public`), ask the person once, with AskUserQuestion, for the writing's public address: options `없음` and
+   `있음` (the question says to type the address as their own answer; if they pick `있음` without one, ask for it in a
+   plain message) — never offer an address you built: Studio cannot tell how the site maps a file to an address. An internal video (`scope: internal`): no question and no `--url`. With an
+   address, add `--url <https url>` to this call (only
    `https://<one of public_domains>/…`, no `#` part): the copy's description then carries it (`원문: <url>`).
 6. `python3 .claude/studio/scripts/state.py next <video>` — the next stage (brief).
 

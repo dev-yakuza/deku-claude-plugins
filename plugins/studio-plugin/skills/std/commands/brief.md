@@ -12,6 +12,9 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 1. `python3 .claude/studio/scripts/state.py next <video> --enter brief` — exit 3: go to the stage it names.
 2. Spawn the content strategist (`std-strategist`) with `work/source.md`, `.claude/studio/formats/<kind>.md` and the
    platform rules. It writes `work/brief.json` (`claims` · `roles` · `outputs` · `platforms`) and `work/brief.md`.
+   Pictures the person asked for in the request ("글 페이지의 보드 캡처도 한 장", a screenshot of …) go in the spawn
+   prompt, and the strategist writes each as a line `picture: <what> (<capture of <https url>> | <a source picture>)`
+   in `work/brief.md` (not in brief.json).
 3. `python3 .claude/studio/scripts/state.py record-brief <video> --from work/brief.json` (the path relative to the
    video folder; one from the repository root works too, and either must be inside the video folder) — it prints
    `estimated length <s> s`: the normalized characters of the chosen excerpts ÷ the format's `chars_per_sec`. The
