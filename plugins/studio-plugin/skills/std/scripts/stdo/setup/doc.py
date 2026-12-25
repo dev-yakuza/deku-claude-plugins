@@ -29,7 +29,7 @@ MARK = "<<SKILL_DIR>>"
 S2V_SYNTAX = "s2v-syntax"
 S2V_SYNTAX_REL = os.path.join(".claude", "skills", "write-script", "reference.md")
 S2V_SYNTAX_TITLE = "s2v script syntax"
-MAX_CHARS = 25000
+MAX_CHARS = 29000  # under the ~30k characters a Bash result shows; s2v 0.17.0's reference is ~23.7k
 NO_S2V = "no s2v path: run /std init or /std config"
 
 

@@ -148,19 +148,20 @@ def current_platforms(state, lang):
 # binds the stills' index.json and the whole ③ tuple already (v5 S4).
 STAGE_CHECKS = {
     # fail_unread: whether s2v lint's `unread-word` fails the stage — information at script, a failure from cast on
-    # (M1b re-review Z3 · J32; s2vlint.run(fail_unread=…) takes it from here)
+    # (M1b re-review Z3 · J32; s2vlint.run(fail_unread=…) takes it from here). fail_cues (0.2.8): whether s2v's cue
+    # warnings (s2vlint.CUE_WARNINGS) fail — only at board, which makes the cues; information at script and cast
     "script": {"file": "script", "script": "check_claims.py", "scope": None, "s2v": True, "fail_unread": False,
-               "inputs": ("script", "claims_map", "format", "assets_json", "script_files")},
+               "fail_cues": False, "inputs": ("script", "claims_map", "format", "assets_json", "script_files")},
     "verify": {"file": "verify-claims", "script": "check_claims.py", "scope": None, "s2v": False,
                "inputs": ("verify_draft", "source_copy", "claims_map", "script")},
     "cast": {"file": "cast", "script": "check_assets.py", "scope": None, "s2v": True, "fail_unread": True,
-             "inputs": ("script", "cast_roster", "pronounce_changes")},
+             "fail_cues": False, "inputs": ("script", "cast_roster", "pronounce_changes")},
     "tts": {"file": "tts", "script": "check_tts.py", "scope": None, "s2v": True,
             "inputs": ("lock_manifest", "sentences", "format")},
     "audition": {"file": "audition", "script": "audition.py", "scope": None, "s2v": False,
                  "inputs": ("lock_manifest", "approved_2", "exemptions", "pronounce_changes", "audition_out")},
     "board": {"file": "board", "script": "check_assets.py", "scope": "output", "s2v": True, "fail_unread": True,
-              "inputs": ("script", "assets_json", "credits", "script_files", "config_protected", "overlay_sha",
+              "fail_cues": True, "inputs": ("script", "assets_json", "credits", "script_files", "config_protected", "overlay_sha",
                          "credit_approvals", "proxy_credits", "brand_json")},
     "render": {"file": "render", "script": "run_s2v.py", "scope": "output", "s2v": True,
                "inputs": ("render_result",)},

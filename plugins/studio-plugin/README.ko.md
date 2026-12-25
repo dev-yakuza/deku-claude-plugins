@@ -20,7 +20,7 @@ Claude Code용 **레포별 영상 제작 조직**입니다. Studio는 레포에 
 
 - **Claude Code**: Claude Code 2.1.304, 2.1.308, 2.1.311에서 테스트했습니다(2.1.304 미만이나 2.1.311 초과이면 `/std init`이 경고).
 - **git**, 그리고 훅이 보는 `PATH`에 **python3** 3.9 이상.
-- **script2video** 0.13.0 이상과 그 요구 사항(Node 22+, Yarn 4, uv, ffmpeg, `yarn build`, 모델):
+- **script2video** 0.17.0 이상과 그 요구 사항(Node 22+, Yarn 4, uv, ffmpeg, `yarn build`, 모델):
   [script2video README](https://github.com/dev-yakuza/script2video#readme)를 보세요.
 - **가드는 모든 호출에서 실행됩니다.** Studio가 활성화된 프로젝트의 모든 세션에서(`/std init` 전에도) Studio 가드 훅이
   Bash, Write, Edit, MultiEdit, NotebookEdit, WebFetch, WebSearch, MCP 도구 호출을 하나하나 검사합니다.
@@ -388,6 +388,26 @@ python3 .claude/studio/scripts/hooks.py install
   보여 줍니다(여는 파일을 저장하는 뷰어가 커밋된 로고나 캡처를 바꾸지 못함). 원문의 공개 주소를 더 이상 추측하지 않고,
   `make`에서 사람이 요청한 그림이 대본과 보드까지 전달되며, 로컬 폴더인 remote는 프로젝트 이름 후보가 아니고, 사람에게
   하는 말은 레포의 언어로 합니다. `/std update`가 필요합니다(스크립트 버전 34).
+- **0.2.8**: s2v 0.17의 새 비주얼을 씁니다. 대본 가이드와 작가가 장면이 말하는 내용에 맞춰 비주얼을 고릅니다 — 숫자는
+  `:::stat`, 절차는 `:::steps`, 시간에 따른 변화·전체 중 비율·비교는 꺾은선·원·막대 차트나 `:::compare`, 구조나 흐름은
+  `:::svg` 그림이나 `:::diagram`으로 고릅니다(텍스트 카드 위주가 아니라). 차트 셀과 단위, stat·steps 글자, svg 라벨, diagram의
+  mermaid 본문도 다른 화면 텍스트처럼 claims map에 적습니다. 작가가 `:::svg`로 그린 그림은 CREDITS 항목이 필요
+  없습니다(사람이 ①에서 승인하고 ③에서 봄). 움직임은 보드 몫입니다: 내레이션의 cue와 함께 쓰는 `reveal=cue`,
+  `appear=draw`, `pace=`, stat의 `count=`. cue는 내레이션의 낱말을 감싸기만 하며 보이는 방식만 바꿉니다. 팩트체커는
+  차트 셀을 그 행·머리글·단위와 함께, svg 라벨을 그 그림 안에서, stat·steps 글자를 그 값이나 이름과 함께 판정합니다.
+  대본과 보드 검사는 `::video` 블록(생성 클립은 아직 크레딧·고지·사람의 선택이 없고, 영상 파일은 쓸 수 있는 에셋이
+  아님)과 s2v 경고 `svg-color`, `chart-pie-total`에서 실패하고, cue 경고 `reveal-no-cue`, `reveal-unreached`,
+  `svg-part`는 보드 검사에서 실패하며 대본과 cast에서는 안내 줄입니다(대본 단계가 블록을 더하거나 뺀 뒤에도 보드가
+  고침). 원문 밖 설명의 블록이 ① 이후 바뀌면(보드가 cue나 속성을 붙이면) 보드 검사가 작업을 verify로 돌려보내는 대신
+  위치를 알려 주며 실패합니다. `setup.py doc s2v-syntax`는 29,000자까지 읽고(s2v 0.17의 문법 문서가 약 23,700자로 예전
+  한도 25,000자에 가까움), `s2v.min_version`은 0.17.0입니다. `/std update`가 필요합니다(스크립트 버전 35, 작가·비주얼
+  디렉터·팩트체커 페르소나, 대본과 보드 가이드).
+- **0.2.8로 올릴 때**: 먼저 s2v 체크아웃을 0.17.0으로 올리고 거기서 `yarn build`를 실행합니다. 그다음 `/std update`가
+  `s2v.min_version`을 0.17.0으로 올리는데, 진행 중인 영상이 있으면 업데이트 전체를 거부해 레포가 0.2.7에 머뭅니다 —
+  진행 중인 영상을 끝내거나 정리한 뒤 업데이트하세요. `std-fact-checker`는 보호된 페르소나이므로 화면 텍스트 규칙을
+  받으려면 새 것을 고르세요(`new`, `--take .claude/agents/std-fact-checker.md=new`). 직접 고친 가이드나 페르소나는
+  충돌로 나옵니다: `new`를 고르거나, `local`을 두고 블록 내용을 손으로 더하세요. 업데이트 뒤 다시 이어 가는 영상은
+  스크립트 버전 34가 쓴 검사 결과가 인정되지 않으니 단계마다 검사를 다시 실행하세요.
 
 ## 라이선스
 

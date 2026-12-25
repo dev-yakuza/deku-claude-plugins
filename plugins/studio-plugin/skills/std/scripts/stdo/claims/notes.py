@@ -238,6 +238,22 @@ def scan(script_text):
     return blocks, heads, cards, problems, setext, empties
 
 
+RAW_PREFIXES = ("a teaching note holds no text directive", "a teaching note has no speaker prefix",
+                "keep a teaching note plain")
+
+
+def touched(script_text):
+    """Where a cue or an attribute was likely put on a marked block (0.2.8, the board check's teaching-note problem):
+    the marked paragraphs `_raw_problems` refuses (a text directive such as a cue, a speaker prefix with attributes,
+    markup) and the marked cards with `{…}` on their opening line."""
+    blks, _heads, _cards, problems = scan(script_text)[:4]
+    out = [p for p in problems if p.startswith(RAW_PREFIXES)]
+    out += ["likely the marked :::%s card in scene %d (attributes on its opening line: %s)"
+            % (b["name"], b["scene"] + 1, check._short(b["lines"][0].strip(), 40))
+            for b in blks if b["kind"] == "card" and "{" in b["lines"][0]]
+    return out
+
+
 def card_text(name, body):
     """A card's own text as s2v shows it, normalized without whitespace: a table without its pipes and separator row,
     a list or markdown body without its markers (normalize drops them)."""

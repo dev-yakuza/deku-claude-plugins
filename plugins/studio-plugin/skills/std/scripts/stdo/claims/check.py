@@ -3,7 +3,8 @@
 script (`--narration`): s2v lint run by Studio (its length warnings fail; `unread-word` is information here — J32),
 0.0.26: every usable image of assets.json shown or given a reason in the claims map's `unused_images`, scene 1 a title
 scene (`::title[<frontmatter title>]` its only visual, unless the script has `::thumbnail{src=…}`), and no presenter or
-dialogue layout without character art (look.layout_problem, mode "script");
+dialogue layout without character art (look.layout_problem, mode "script"); 0.2.8: no `::video` block
+(`video_problems`, the board check too);
 claims-map.json of the expected shape whose claims are the brief's and whose excerpts are in the source copy, no kana
 or kanji in the narration (Japanese goes on screen; `s2v sentences` is the narration, `inspect`'s `screen_text` is not
 in it), every picture the script shows a usable `script_src` of assets.json, and the checked assets still the ones
@@ -590,6 +591,8 @@ def unused_problems(ins, assets_data, cm):
 
 
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+# CommonMark: a backtick fence's info string holds no backtick (as notes.FENCE_OPEN) — for leaf_directives
+LEAF_FENCE_OPEN = re.compile(r"^ {0,3}(?:(`{3,})(?!.*`)|(~{3,}))")
 HEADING1 = re.compile(r"^ {0,3}#(?:[ \t]|$)")
 LEAF = re.compile(r"^::([A-Za-z][\w-]*)")
 CONTAINER = re.compile(r"^:::([A-Za-z][\w-]*)")
@@ -656,6 +659,77 @@ def top_directives(text):
             continue
         if LEAF.match(line):
             out.append((scene, line))
+    return out
+
+
+VIDEO_WHY = "Studio shows no ::video yet (a generated clip has no credit, notice or person's pick; a video file is " \
+            "not a usable asset — PNG and JPEG only): use a picture, a :::svg drawing or another block"
+V_CONTAINER = re.compile(r"^ {0,3}(:{3,})([A-Za-z][\w-]*)")
+V_CLOSE = re.compile(r"^ {0,3}(:{3,})\s*$")
+V_LEAF = re.compile(r"^ {0,3}::([A-Za-z][\w-]*)")
+V_COMMENT = re.compile(r"^ {0,3}<!--")
+
+
+def leaf_directives(text):
+    """[(scene number as s2v counts it, line)] of the leaf directives outside fences, card bodies and HTML comments.
+    Read as CommonMark and remark-directive do (as claims/notes.scan): a card opens with 3 or more colons and closes at
+    a line of at least as many; a fence inside a card hides its lines; a multi-line `<!--` comment hides its lines up
+    to `-->`. Scenes start at ATX level-1 headings; text before the first one is s2v's untitled first scene, which
+    shifts the others by one."""
+    lines = _body(text)
+    shift = 1 if before_first_heading(text) else 0
+    out, scene, fence, inside, comment = [], -1, None, 0, False
+    for line in lines:
+        if fence:
+            if re.match(r"^ {0,3}(%s{%d,})\s*$" % (re.escape(fence[0]), len(fence)), line):
+                fence = None
+            continue
+        if comment:
+            if "-->" in line:
+                comment = False
+            continue
+        f = LEAF_FENCE_OPEN.match(line)
+        if f:
+            fence = f.group(1) or f.group(2)
+            continue
+        if inside:
+            c = V_CLOSE.match(line)
+            if c and len(c.group(1)) >= inside:
+                inside = 0
+            continue
+        if V_COMMENT.match(line):
+            comment = "-->" not in line[line.index("<!--") + 4:]
+            continue
+        if HEADING1.match(line):
+            scene += 1
+            continue
+        c = V_CONTAINER.match(line)
+        if c:
+            inside = len(c.group(1))
+            continue
+        m = V_LEAF.match(line)
+        if m:
+            out.append((max(scene + shift, 0) + 1, line))
+    return out
+
+
+def video_problems(text, ins=None, diagnostics=(), stage="script"):
+    """0.2.8: a `::video` block (`src=` or `gen=`) fails the script and board checks. Found among the leaf directives
+    (`leaf_directives`: a `::video` inside a fence, a card's body or a comment is text), in inspect's files of kind
+    video, and in s2v's diagnostics about generated clips (codes `clip-…`) — the closed side."""
+    why = VIDEO_WHY + (" (at the script stage)" if stage == "board" else "")
+    out = []
+    for scene, line in leaf_directives(text):
+        if V_LEAF.match(line).group(1) == "video":
+            out.append("scene %d: %s — %s" % (scene, _short(line.strip(), 60), why))
+    files = (ins or {}).get("files") if isinstance(ins, dict) else None
+    for f in (files if isinstance(files, list) else []) if not out else []:
+        if isinstance(f, dict) and "video" in str(f.get("kind") or "").split(","):
+            out.append("the script shows the video file %s — %s" % (f.get("path"), why))
+    clips = sorted(set(d.get("code") for d in diagnostics or () if isinstance(d, dict) and
+                       str(d.get("code") or "").startswith("clip-")))
+    if clips and not out:
+        out.append("s2v reports a generated clip (%s) — %s" % (", ".join(clips), why))
     return out
 
 

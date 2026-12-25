@@ -784,6 +784,23 @@ class RealS2v(S2vCase):
         sen, ins = self.s2v(text)
         self.assertIn(notes.ABOVE, notes.marked(text, sen, ins)[1])
 
+    def test_new_blocks_beside_a_marked_card(self):
+        """0.2.8: s2v 0.17's blocks (stat, steps, chart, svg, diagram) around a marked card keep the walk's block
+        numbers: the marked card is found, the fact cards are not."""
+        svg = (":::svg{reveal=cue}\n\n```svg\n<svg viewBox=\"0 0 100 40\"><g id=\"a\"><text x=\"4\" y=\"20\" "
+               "fill=\"var(--s2v-text)\">라벨</text></g></svg>\n```\n\n:::\n\n")
+        stat = ":::stat{count=off}\n- **1,200원** 한 달 비용\n:::\n\n"
+        steps = ":::steps\n- **신청** 서류 제출\n- **발급**\n:::\n\n"
+        chart = ":::chart{type=line unit=%}\n| 월 | 비율 |\n| --- | --- |\n| 1월 | 2.1 |\n| 2월 | 2.8 |\n:::\n\n"
+        diagram = ":::diagram{appear=draw}\n\n```mermaid\nflowchart LR\n  A[요청] --> B[응답]\n```\n\n:::\n\n"
+        fact = ":::bullets\n- %s\n:::\n\n" % FACT
+        card = "%s\n:::bullets\n- 조사로 쓰일 때 와로 읽음\n:::\n\n" % M
+        for body in (stat + fact + svg + card + steps, svg + chart + card + diagram + fact,
+                     fact + diagram + stat + card + svg + fact):
+            text = script(body + "본문 끝 문장입니다.")
+            sen, ins = self.s2v(text)
+            self.assertEqual(notes.marked(text, sen, ins), (["조사로 쓰일 때 와로 읽음"], []), body)
+
     def test_empty_card(self):
         text = script(":::bullets\n:::\n\n%s\n:::bullets\n- 마\n:::" % M)
         sen, ins = self.s2v(text)

@@ -204,10 +204,17 @@ def _check_s2v(path, version):
     if info.get("stale_build") is not False:
         raise SetupError(USAGE, "s2v's build at %s is stale (or unknown): run yarn build there first" % path)
     from ..state.flow import _semver
-    have, want = _semver(info.get("version")), (0, 13, 0)
+    floor = min_version()
+    have, want = _semver(info.get("version")), _semver(floor)
     if have is None or have < want:
-        raise SetupError(USAGE, "s2v %s is older than 0.13.0" % info.get("version"))
+        raise SetupError(USAGE, "s2v %s is older than %s" % (info.get("version"), floor))
     return info
+
+
+def min_version():
+    """The s2v version the plugin was tested with: the config template's `s2v.min_version` (one place to raise it)."""
+    cfg = json.loads(render.template("studio/config.json.tmpl", {"LANGUAGE": "ko", "STUDIO_ROOT": "studio"}))
+    return cfg["s2v"]["min_version"]
 
 
 def plan(top, answers, version=None, check_s2v=True):

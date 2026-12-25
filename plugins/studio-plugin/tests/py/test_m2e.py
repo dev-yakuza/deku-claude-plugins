@@ -122,7 +122,7 @@ class URLCase(StudioTestCase):
         self.overlay(OVERLAY)
         self.scen = os.path.join(self.tmp, "scenario.json")
         self.scenario({URL: page_result()})
-        self.ver = {"id": "0.13.2+abc", "version": "0.13.2", "commit": "c0ffee", "dirty": False, "stale_build": False}
+        self.ver = {"id": "0.17.0+abc", "version": "0.17.0", "commit": "c0ffee", "dirty": False, "stale_build": False}
         self.providers = Providers(version=lambda ctx: dict(self.ver))
         self.vdir = os.path.join(self.repo, "studio", "videos", "v1")
         self.sdir = os.path.join(self.vdir, "work", "source")
@@ -275,7 +275,7 @@ class Source(URLCase):
         self.assertEqual(st["source"]["copy_sha"], files.sha(os.path.join(self.sdir, "page.md")))
         cap = st["source"]["capture"]
         self.assertEqual((cap["url"], cap["blocked"], cap["opaque_in_capture"], cap["s2v"]),
-                         (URL, 0, 0, "0.13.2+abc"))
+                         (URL, 0, 0, "0.17.0+abc"))
         line = labels.source_commit_lines(st)[0]
         self.assertTrue(line.startswith("원본 페이지 캡처: %s · %s" % (URL, cap["at"])), line)
         self.assertIn("%s — put this line in the ① question" % line, self.out)

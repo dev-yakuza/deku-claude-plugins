@@ -18,7 +18,8 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 2. Spawn the visual director (`std-visual-director`) with the script, `work/assets.json`, `work/source.md`,
    `.claude/studio/brand.json` and the `picture:` lines of `work/brief.md` (captures the person asked for: the
    director takes each into the `::image` block the writer placed for it, below). It changes only how the script looks — the frontmatter's `theme`, `logo`,
-   `outputs.youtube.layout` and `transition`, and the attributes of the blocks already there — and writes
+   `outputs.youtube.layout` and `transition`, and the attributes and cues of the blocks already there (never on a
+   teaching-note block) — and writes
    `work/<lang>/board.md` (ending with `## Applied`) and `CREDITS.draft.yaml` (JSON). The spawn prompt gives it two
    exact commands (a third for board captures, below), which it runs itself:
    `python3 "<<SKILL_DIR>>/scripts/setup.py" doc s2v-syntax` (s2v's script syntax) and `python3 .claude/studio/scripts/check_assets.py <video> --look --output youtube` (the brand's lines to
@@ -54,14 +55,18 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    - "이전 승인 <v>" means another video approved the same entry: ask anyway (every video records its own).
 4. `python3 .claude/studio/scripts/check_assets.py <video> --output youtube` — s2v check, content and voice unchanged
    since ②, every picture usable, unchanged and credited (a third-party or unknown image needs `public_ok: true` and
-   a license), and the brand's look: brand.json committed, `theme.accent` the brand's, the brand logo, no presenter
-   layout without character art. Exit 1: fix what it lists (a changed entry needs `credit` again); a look problem is
+   a license), the brand's look: brand.json committed, `theme.accent` the brand's, the brand logo, no presenter
+   layout without character art, no `::video`, and the teaching-note blocks as ① approved them (a cue or attribute
+   on one: the director takes it off). Exit 1: fix what it lists (a changed entry needs `credit` again); a look problem is
    fixed in the frontmatter by the visual director (the `--look` lines) and the check runs again — no stage change.
-   - A `no-visual` failure (a scene that shows only the background), or any fix that needs a block added or removed
-     (a dropped image too), is not fixed at board: blocks are in the content hash. Stop and go back to the script
+   - A `no-visual` failure (a scene that shows only the background), `svg-color` or `chart-pie-total` (the drawing's
+     or the chart's content), or any fix that needs a block added or removed (a dropped image too), is not fixed at
+     board: blocks are in the content hash. Stop and go back to the script
      stage: run `/std script <video>` again (`python3 .claude/studio/scripts/state.py next <video> --enter script`);
-     tell the writer to add (or remove) only that block and keep the rest of the script as it is — narration, cast,
-     readings and presentation attributes; no rewrite. Then verify → ① → the cast check (`check_assets.py <video>
+     tell the writer to add, remove or change only that block (for `svg-color`: give its shapes `var(--s2v-…)`
+     colors) and keep the rest of the script as it is — narration, cast, readings and presentation attributes, the
+     cues included; no rewrite. A cue that no longer fits after that change (`reveal-no-cue`, `reveal-unreached`,
+     `svg-part`: information at script and cast) is fixed here at board. Then verify → ① → the cast check (`check_assets.py <video>
      --actors`, whose s2v lint fails on `no-visual` too) → tts with `check_tts.py` (unchanged sentences reuse their
      audio) → ②, and board again.
 5. `python3 .claude/studio/scripts/state.py stage-done <video> board --output youtube`.

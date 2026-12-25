@@ -17,12 +17,15 @@ ones, and every picture the script shows (inspect's files of kind image · video
   whose `source` and `captured_at` are the capture's;
 - the brand's look (0.0.26, stdo/look.py): brand.json committed, the theme's accent, the brand logo (a picture too: its
   CREDITS entry has the floor `public/brand.json logo (committed in the harness)`) and no presenter layout without
-  character art."""
+  character art;
+- 0.2.8: no `::video` block (claims/check.video_problems), and the marked teaching-note blocks still the ones ①
+  approved (`note_problems`: board puts no cue or attribute on them)."""
 
 import os
 
 from . import credits, look, s2vlint, sandbox
 from .capture import shots
+from .claims import check as check_mod, notes
 from .claims.brief import assets_problem
 from .source import assets as assets_mod, imgformat
 from .state import schema, stagechecks
@@ -135,12 +138,29 @@ def picture_problems(repo, vdir, state, ins, proxy=False, env=None):
     return out
 
 
+NOTES_CHANGED = "the teaching-note blocks changed since ① — board puts no cue or attribute on a marked teaching-note " \
+                "block or its paragraph; any other change to them goes back through verify"
+
+
+def note_problems(state, lang, cur, text):
+    """0.2.8: the marked teaching-note blocks (collect's `notes`, which ① binds) are the ones ① approved — else one
+    problem with where board likely touched them (a cue in a marked paragraph, attributes on a marked card), so the
+    work goes back at once instead of through the router's loop."""
+    rec1 = ((state.get("langs") or {}).get(lang) or {}).get("approved", {}).get("1")
+    if not isinstance(rec1, dict):
+        return []
+    if (rec1.get("tuple") or {}).get("notes") == cur.get("notes"):
+        return []
+    spots = notes.touched(text)
+    return [NOTES_CHANGED + (": " + "; ".join(spots) if spots else "")]
+
+
 def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
     """(result, details, cur)."""
     problems = []
     fail_unread = schema.STAGE_CHECKS["board"]["fail_unread"]
     res = s2vlint.run(ctx["s2v_path"], ctx["script"], "check", env=env, runner=runner, lang=lang,
-                      fail_unread=fail_unread)
+                      fail_unread=fail_unread, fail_cues=schema.STAGE_CHECKS["board"]["fail_cues"])
     problems += res.problems(os.path.relpath(stagechecks.path(vdir, lang, "board", output), repo))
     ins = providers.inspect(ctx)
     cur = providers.collect(ctx, state, lang, ins=ins)
@@ -161,6 +181,8 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
     except OSError:
         text = ""
     problems += look.problems(repo, vdir, ins, text, output)  # the brand's look (0.0.26 P16)
+    problems += check_mod.video_problems(text, ins, res.diagnostics, stage="board")  # 0.2.8: no ::video yet
+    problems += note_problems(state, lang, cur, text)
     other = [{"path": f.get("path"), "kind": f.get("kind")} for f in ins.get("files") or []
              if isinstance(f, dict) and not is_picture(f.get("kind"))]
     details = {"check": res.details(), "fail_unread": fail_unread, "output": output, "problems": problems,

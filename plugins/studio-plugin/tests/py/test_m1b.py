@@ -164,7 +164,7 @@ class Begin(FlowCase):
         self.ver["version"] = "0.12.0"
         self.assertEqual(self.begin(), 2)
         self.assertIn("min_version", self.last_err)
-        self.ver["version"] = "0.13.0"
+        self.ver["version"] = "0.17.0"
         self.ver["dirty"] = True
         self.assertEqual(self.begin(), 0, self.last_err)
         self.assertIn("uncommitted changes", self.last_err)

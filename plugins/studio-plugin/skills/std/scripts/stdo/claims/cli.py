@@ -106,7 +106,7 @@ def script_check(repo, vdir, state, lang, ctx, providers, env, runner):
         problems.append(why)
     fail_unread = schema.STAGE_CHECKS["script"]["fail_unread"]
     lint = s2vlint.run(ctx["s2v_path"], ctx["script"], "lint", env=env, runner=runner, lang=lang,
-                       fail_unread=fail_unread)
+                       fail_unread=fail_unread, fail_cues=schema.STAGE_CHECKS["script"]["fail_cues"])
     problems += lint.problems(os.path.relpath(stagechecks.path(vdir, lang, "script"), repo))
     copy = check.copy_text(vdir, state)
     cm, cm_problems = check.claims_map(vdir, lang, state, copy)
@@ -140,6 +140,7 @@ def script_check(repo, vdir, state, lang, ctx, providers, env, runner):
     # 0.0.26 (pilot-2 P16 · P17): the post's images, the title scene, no presenter layout without character art
     problems += check.unused_problems(ins, assets_data, cm)
     problems += check.title_scene_problems(text)
+    problems += check.video_problems(text, ins, lint.diagnostics)  # 0.2.8: no ::video yet
     outs = look.outputs_of(text)
     for o in outputs:
         cast, art = look.cast_art(ins, o)
@@ -157,6 +158,7 @@ def script_check(repo, vdir, state, lang, ctx, providers, env, runner):
     nts, note_problems = notes.marked(text, sentences, ins)
     problems += note_problems + notes.text_problems(nts, cm)
     warnings = check.screen_warnings(ins.get("screen_text"), cm, nts)  # 0.0.28 Q7: a hint, never a failure
+    warnings += lint.info()  # 0.2.8: s2v's cue warnings are board's
     details = {"lint": lint.details(), "fail_unread": fail_unread, "problems": problems, "warnings": warnings,
                "screen_text": len(ins.get("screen_text") or []), "sentences": len(sentences or [])}
     if nts:

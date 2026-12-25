@@ -16,7 +16,7 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 - `python3 --version` — 3.9 or newer.
 - Ask the person for this machine's script2video checkout (an absolute path) **in a plain message**, not with
   AskUserQuestion (there is nothing to pick from). Then run, with the path they gave, quoted as given:
-  `node <s2v path>/packages/cli/dist/main.js --version --json` (0.13.0 or newer, `stale_build: false`) and
+  `node <s2v path>/packages/cli/dist/main.js --version --json` (0.17.0 or newer, `stale_build: false`) and
   `node <s2v path>/packages/cli/dist/main.js doctor`. A failure: stop and tell the person what to fix (`yarn build`,
   models). Run `claude --version`: below 2.1.304 or above 2.1.311, warn that Studio was not tested with this
   version (tested: 2.1.304, 2.1.308 and 2.1.311).

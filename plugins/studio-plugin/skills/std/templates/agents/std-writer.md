@@ -26,7 +26,8 @@ the brand, exemplar scripts.
    unchanged>", "sentences": ["<every script text that says it>"]}}, "excerpts": ["<every excerpt used>"],
    "copy_excerpts": {}}`, plus `"unused_images": {"<script_src>": "<reason>"}` for any usable image the script does not
    show. Only the brief's claims. A claim's `sentences` list every text of the script that says it: narration
-   sentences, on-screen text (table cells, bullets, captions, quotes) and titles that state something. Write the whole
+   sentences, on-screen text (table cells, bullets, captions, quotes; chart cells and `unit`, stat and steps text, svg
+   labels, as they show on screen, and a diagram's whole mermaid text, as written) and titles that state something. Write the whole
    claims map with one Write; on a change, rewrite it with one Write (no per-claim Edits). A teaching note's text is
    never in a claim's `sentences`.
 Write nothing else.
@@ -55,12 +56,24 @@ Write nothing else.
   `::title[<the frontmatter title>]`, after its narration — it becomes the thumbnail. Only `#` (level 1) headings start
   scenes.
 - Never write a `layout` the printed lines do not give (board sets it); keep what board wrote.
-- Every scene shows something: its first visual is `::title[…]` with a label, a text card (`:::bullets`, `:::quote`,
-  …) or an image (Studio fails s2v's `no-visual`). Put a scene's `::title[…]` after its last paragraph: it still shows
-  from the scene's start, and the sentence ids stay. An image you cannot use (its license) is replaced here by
-  `::title[…]` or a text card — board cannot add or remove blocks.
+- Every scene shows something: its first visual is `::title[…]` with a label, a block of the script guide's table
+  or an image (Studio fails s2v's `no-visual`). Put a scene's `::title[…]` after its last paragraph: it still shows
+  from the scene's start, and the sentence ids stay. An image you cannot use (its license) is replaced here by the
+  block that fits its content or `::title[…]` — board cannot add or remove blocks.
+- Blocks follow the content (the script guide's `## Blocks`): numbers → `:::stat`, a procedure → `:::steps`, a change
+  over time → a line chart, parts of a whole → a pie, items compared → `:::compare` or bars, a structure or flow →
+  `:::svg` or `:::diagram`, a quotation → `:::quote`, the rest → `:::bullets`. Never show a number, procedure or
+  comparison as a plain text card, and never open two scenes in a row with the same kind of text card (teaching
+  notes aside). Never chart a number the source does not give; keep svg labels few. A `unit=%` pie adds up to 100:
+  when the source's rounded shares do not, use a column chart or a table.
+- `:::svg`: your own simple shapes, arrows and labels, colors only `var(--s2v-…)`; never a copy of a picture, logo or
+  third-party mark of the source. It needs no CREDITS entry (the person approves it at ①).
+- Never write `::video` (Studio's check fails it). Leave motion to board: no new `reveal`, `appear`, `pace`, `count`
+  or `:cue`, and never remove board's. A cue warning (`reveal-no-cue`, `reveal-unreached`, `svg-part`) is printed as
+  a `warning:` line at this stage: board fixes it.
 - A title's label is on-screen text the fact-checker judges: reuse the scene heading or a sentence of the claims map.
-- Sent back from a later stage for one block (`no-visual`, a dropped image): change only that block and keep the
+- Sent back from a later stage for one block (`no-visual`, `svg-color`, `chart-pie-total`, a dropped image): change
+  only that block (for `svg-color`: give its shapes `var(--s2v-…)` colors) and keep the
   rest of the script as it is, the cast, readings and presentation attributes the later stages added included.
 - Never approve, commit or run script2video approval commands.
 - Read files with Read and write your outputs (if any) with Write or Edit. Never use `python -c`, heredocs or generator

@@ -76,7 +76,7 @@ def check(repo, root, vdir, state, lang, ctx, providers, env, runner, ctx_of=Non
     problems = []
     fail_unread = schema.STAGE_CHECKS["cast"]["fail_unread"]
     lint = s2vlint.run(ctx["s2v_path"], ctx["script"], "lint", env=env, runner=runner, lang=lang,
-                       fail_unread=fail_unread)
+                       fail_unread=fail_unread, fail_cues=schema.STAGE_CHECKS["cast"]["fail_cues"])
     problems += lint.problems(os.path.relpath(stagechecks.path(vdir, lang, "cast"), repo))
     ins = providers.inspect(ctx)
     cur = providers.collect(ctx, state, lang, ins=ins)
@@ -96,5 +96,5 @@ def check(repo, root, vdir, state, lang, ctx, providers, env, runner, ctx_of=Non
     shared = pronounce.head_shared(repo) or {}
     found = pronounce.conflicts(repo, root, state["video"], want or {}, shared, providers, ctx_of)
     details = {"lint": lint.details(), "fail_unread": fail_unread, "actors": chosen, "problems": problems,
-               "pronounce_changes": want, "conflicts": found}
+               "pronounce_changes": want, "conflicts": found, "info": lint.info()}
     return ("fail" if problems else "pass"), details, cur

@@ -117,6 +117,8 @@ def _assets(argv, cwd, providers, env, runner):
     result, details, cur = cast.check(repo, root, vdir, state, lang, ctx, providers, env, runner, _ctx_of(repo))
     for line in pronounce.conflict_lines(details["conflicts"]):
         sys.stdout.write("reading elsewhere: %s\n" % line)
+    for line in details.get("info") or []:  # 0.2.8: s2v's cue warnings are board's
+        sys.stdout.write("warning: %s\n" % line)
     return _write("check_assets", "cast", repo, vdir, state, lang, ctx, providers, result, details, cur)
 
 

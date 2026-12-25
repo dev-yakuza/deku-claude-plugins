@@ -22,7 +22,7 @@ with each video on the platforms you choose.
 - **Claude Code**, tested on Claude Code 2.1.304, 2.1.308 and 2.1.311 (`/std init` warns below 2.1.304 or above
   2.1.311).
 - **git**, and **python3** 3.9 or newer on the `PATH` the hooks see.
-- **script2video** 0.13.0 or later with its own requirements (Node 22+, Yarn 4, uv, ffmpeg, `yarn build`, the models):
+- **script2video** 0.17.0 or later with its own requirements (Node 22+, Yarn 4, uv, ffmpeg, `yarn build`, the models):
   see [its README](https://github.com/dev-yakuza/script2video#readme).
 - **The guard runs on every call.** In every session of a project where Studio is enabled — also before `/std init` —
   Studio's guard hook checks each Bash, Write, Edit, MultiEdit, NotebookEdit, WebFetch, WebSearch and MCP tool call.
@@ -427,6 +427,29 @@ the repository): [docs/removing.md](docs/removing.md).
   writing's public address is no longer guessed, a picture the person asks for at `make` reaches the script and the
   board, a remote that is a local folder is no project name, and lines for the person are in the repository's
   language. Needs `/std update` (scripts version 34).
+- **0.2.8**: s2v 0.17's visuals. The script guide and the writer pick each visual from what the scene says — numbers
+  as `:::stat`, a procedure as `:::steps`, a change over time, parts of a whole or a comparison as a line, pie or bar
+  chart or `:::compare`, a structure or a flow as a `:::svg` drawing or a `:::diagram` — rather than mostly text
+  cards, and list chart cells and units, stat and steps text, svg labels and a diagram's mermaid text in the claims
+  map like any on-screen text. A drawing the writer makes with `:::svg` needs no CREDITS entry (the person approves it
+  at ① and sees it at ③). Motion is board's: `reveal=cue` with narration cues, `appear=draw`, `pace=` and a stat's
+  `count=`; a cue only wraps words of the narration and changes only the presentation. The fact-checker judges a chart
+  cell with its row, heading and unit, an svg label within its drawing, and stat and steps text with its value or
+  name. The script and board checks fail on a `::video` block (a generated clip has no credit, notice or person's pick
+  yet, and a video file is not a usable asset) and on s2v's `svg-color` and `chart-pie-total` warnings; the cue
+  warnings `reveal-no-cue`, `reveal-unreached` and `svg-part` fail the board check and are information lines at script
+  and cast (board fixes them, also after the script stage added or removed a block). The board check fails, saying
+  where, when a teaching-note block changed since ① (board put a cue or an attribute on it) instead of sending the
+  work back through verify. `setup.py doc s2v-syntax` reads up to 29,000 characters (s2v 0.17's reference, about
+  23,700 characters, came close to the old 25,000), and `s2v.min_version` is 0.17.0. Needs `/std update` (scripts
+  version 35, the writer's, visual director's and fact-checker's personas, the script and board guides).
+- **Upgrading to 0.2.8**: first update the s2v checkout to 0.17.0 and run `yarn build` there. `/std update` then
+  raises `s2v.min_version` to 0.17.0, and while a video is in progress it refuses the whole update, so the repository
+  stays at 0.2.7 — finish or abandon the videos in progress first, then update. `std-fact-checker` is a protected
+  persona: take the new one (`new`, `--take .claude/agents/std-fact-checker.md=new`) for the on-screen text rules. A
+  guide or persona you edited comes back as a conflict: choose `new`, or keep `local` and add the blocks by hand. A
+  video started again later (resumed after the update) has check results from scripts version 34, which do not count:
+  run each stage's check again.
 
 ## License
 

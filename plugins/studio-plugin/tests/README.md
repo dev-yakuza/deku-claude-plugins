@@ -11,7 +11,7 @@ STUDIO_TEST_S2V=/abs/path/to/script2video \
   skipped tests and why.
 - **`--full`**: runs everything and fails when `STUDIO_TEST_S2V` is unset or `npx` is missing.
   Any skipped test is a failure. It warns when `STUDIO_TEST_DENY_TERMS_FILE` is not set.
-- **`STUDIO_TEST_S2V` set but unusable** (no `dist/main.js`, older than 0.13.0, stale `dist` —
+- **`STUDIO_TEST_S2V` set but unusable** (no `dist/main.js`, older than 0.17.0, stale `dist` —
   run `yarn build`) fails in every mode; only an unset variable skips.
 - **Before every commit** of a Studio sub-item (and of each review round): run `--full`.
 - **Python**: `PY=/usr/bin/python3 bash …/run_tests.sh` runs everything with another interpreter
@@ -558,3 +558,23 @@ the commit check's; the proxy approval line from `shown` (only in the proxy mode
 commit's terminal line (only with protected changes) and the overlay record message; `setup.py show-copy` and the
 guard's allow for it (also before a harness exists); a local-folder remote. structure_test checks every stage has a
 document and every make.md section it names exists; `stdo/commit/checks.py` is in `LEGACY_DEPS_CHANGED` (text only).
+
+**0.2.8** (`SCRIPTS_VERSION` 35, s2v 0.17.0's visuals): `test_f1.py` — s2v's `svg-color` and `chart-pie-total` fail
+`s2vlint` in both modes and the script, cast and board checks; the cue warnings (`reveal-no-cue`,
+`reveal-unreached`, `svg-part`) fail only where `STAGE_CHECKS[<stage>]["fail_cues"]` is on (board) and are
+`warning:` lines at script and cast (`s2vlint.Result.info`), since the writer keeps board's cues (the fake s2v's
+`lint.warnings` scenario at each stage); `::video` (`gen=` and `src=`, indented up to three spaces, after a card
+closed with four colons, before the first heading — reported as scene 1 —, a video file in inspect's files, or an
+s2v `clip-…` diagnostic) fails the script and board checks, one inside a fence, a card's body or a multi-line HTML
+comment does not (`claims/check.leaf_directives`, `video_problems`); the board check names a teaching-note block
+board touched (`board.note_problems`, `notes.touched`: a cue, a speaker prefix or markup in a marked paragraph,
+attributes on a marked card) and passes, with the router on board, while the marked blocks are the ones ① bound; the
+router keeps a presentation change on board and sends a notes change to verify. `RealS2v` (`STUDIO_TEST_S2V`): cues,
+`reveal=cue`, `appear=draw`, `pace` and `count` change only the presentation hash (content and voice equal, lint
+passes) and leave `notes.blocks` as it was unless they touch the marked card; each new warning code comes from real
+s2v; s2v's reference is at most `doc.MAX_CHARS` (29,000) − 1,000 characters and `doc s2v-syntax` prints it.
+`test_notes.RealS2v.test_new_blocks_beside_a_marked_card`: stat, steps, chart, svg and diagram blocks around a
+marked card keep the walk's block numbers. The fake s2v reports 0.17.0 and `s2v.min_version` is 0.17.0: init
+compares with the config template's value (`initcmd.min_version`), and `helpers.MIN_S2V` (the oldest
+`STUDIO_TEST_S2V`) is 0.17.0. `stdo/setup/doc.py` (`MAX_CHARS` only) and `stdo/state/schema.py` (`fail_cues`) are in
+`LEGACY_DEPS_CHANGED`.

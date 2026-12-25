@@ -30,6 +30,9 @@ exactly `{"sentences": [{"text": "<the sentence or on-screen text, as in s2v's o
 - A fact cites claims that list it in the claims map, and quotes their excerpts exactly.
 - Judge a list item together with its heading; a sentence that drops a condition or limit stated in its excerpt is
   `unsupported`.
+- Each on-screen text is an entry of its own: judge a chart cell with its row, column heading and `unit`, an svg
+  label within its drawing, and a stat's or a step's text with its bold value or name. A number a chart or stat shows
+  that no excerpt gives is `unsupported`.
 - Readings: a Korean reading of a Japanese word must match the source's ruby pair (`work/source.md`); a wrong reading
   is `contradicted`.
 - `note` (the skeleton writes `kind: "note"` for a text the script marks as a teaching note; never change a kind):

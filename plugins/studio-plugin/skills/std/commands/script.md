@@ -31,14 +31,15 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    the board stage replaces with the capture (`setup.py doc board`). When there is no usable picture to stand in, the
    writer says so in its reply and you tell the person in the ① question.
 3. `python3 .claude/studio/scripts/check_claims.py <video> --narration` — runs `s2v lint` (its length warnings —
-   over `maxDuration`, `targetDuration` ±15 % — and `no-visual`, a scene that shows only the background, fail here
-   although s2v exits 0; `unread-word` is only information at this stage; every failure's s2v message is printed —
+   over `maxDuration`, `targetDuration` ±15 % —, `no-visual`, a scene that shows only the background, and the drawing
+   and chart warnings `svg-color` and `chart-pie-total` fail here although s2v exits 0; `unread-word` and the cue
+   warnings `reveal-no-cue`, `reveal-unreached`, `svg-part` (board's to fix) are only information at this stage; every failure's s2v message is printed —
    give it to the writer as it is), checks `targetDuration` is in the range step 1 printed and the cast block is the
    default narrator's, checks the claims map against the brief and the source copy, that the narration has no kana or kanji
    (Japanese goes on screen), that every image is a usable `script_src` of `work/assets.json`, that every usable image
    is shown or has a one-line reason in `unused_images`, that scene 1 is the title scene (its only visual
    `::title[<frontmatter title>]`; skipped when the script has its own `::thumbnail{src=…}`), that no presenter or
-   dialogue layout is set without character art, and the teaching notes (`<!-- studio:note -->` blocks: a blank line
+   dialogue layout is set without character art, that there is no `::video` block, and the teaching notes (`<!-- studio:note -->` blocks: a blank line
    above the marker, a narration paragraph or a bullets/table/markdown card right below it, not in scene 1, plain
    text found as it is in s2v's output, no number or date, never a claims-map sentence, at most 4 blocks and 8 texts of
    at most 120 characters each, at most 15 % of the narration). Exit 1: give the

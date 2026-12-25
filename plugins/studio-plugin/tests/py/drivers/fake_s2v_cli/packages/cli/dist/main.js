@@ -616,7 +616,7 @@ function load(file, keepGoing) {
 
 // ---------- version ----------
 function versionInfo() {
-  const base = { version: '0.13.0', code: 'fakec0de0001', commit: 'f'.repeat(40), dirty: false, stale_build: false, stale_packages: [] };
+  const base = { version: '0.17.0', code: 'fakec0de0001', commit: 'f'.repeat(40), dirty: false, stale_build: false, stale_packages: [] };
   const v = { ...base, ...(SCENARIO.version || {}) };
   if (!('id' in (SCENARIO.version || {}))) v.id = `${v.version}+${v.code}`;
   return v;

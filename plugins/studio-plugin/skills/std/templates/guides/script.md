@@ -24,10 +24,10 @@ How this repository's videos are written. The script writer reads it; edit it as
 - The layout is board's: the script names no `layout` beyond the printed lines (board sets it and the script keeps
   it).
 - Every scene needs a visual, and its first visual is what shows from the scene's start: `::title[…]` with a label, a
-  text card (`:::bullets`, `:::quote`, …) or an image. A scene with only narration shows the bare background — s2v
-  warns `no-visual` and Studio's check fails. A `::title[…]` goes after the scene's last paragraph (it still shows
-  from the scene's start; sentence ids stay). When an image is dropped (its license is unusable), replace it with
-  `::title[…]` or a text card here, at the script stage: board cannot add or remove blocks.
+  block from the table below or an image. A scene with only narration shows the bare background — s2v warns
+  `no-visual` and Studio's check fails. A `::title[…]` goes after the scene's last paragraph (it still shows from the
+  scene's start; sentence ids stay). When an image is dropped (its license is unusable), replace it with the block
+  that fits its content or `::title[…]` here, at the script stage: board cannot add or remove blocks.
 - A title's label is on-screen text, judged at ① like the narration: reuse the scene heading or a sentence of the
   claims map rather than a new statement.
 - Frontmatter: the lines `state.py next <video> --enter script` prints, exactly — the default narrator's `cast:`
@@ -41,3 +41,39 @@ How this repository's videos are written. The script writer reads it; edit it as
 - The claims map (`work/<lang>/claims-map.json`): every claim the script uses, its excerpt exactly as in `source.md`,
   and every text of the script that says it — narration sentences, on-screen text (table cells, bullets, captions,
   quotes) and titles that state something. Write it whole with one Write; on a change, rewrite it with one Write.
+
+## Blocks
+
+Pick each visual from the shape of what the scene says (the syntax: `setup.py doc s2v-syntax`):
+
+| The content | The block |
+|---|---|
+| one to four numbers | `:::stat` |
+| a procedure or a timeline | `:::steps` |
+| a change over time | `:::chart{type=line}` |
+| parts of a whole | `:::chart{type=pie}` |
+| items compared | `:::compare`, or bars (`:::chart`, `type=column`) |
+| a structure, a relation or a flow | `:::svg` or `:::diagram` |
+| a quotation | `:::quote` |
+| anything else | `:::bullets` |
+
+Item limits: `:::steps` 2–7 items, `:::stat` 1–4, a pie at least 2 rows; more than 8 rows in a pie or column chart
+draws a warning.
+
+- Variety: a number, a procedure or a comparison in the source is never shown as a plain text card, and two scenes in
+  a row do not open with the same kind of text card (teaching notes aside: a note is a paragraph or a `:::bullets`,
+  `:::table` or `:::markdown` card).
+- On-screen text is checked like the narration: chart cells and `unit`, stat and steps text, svg labels and a
+  diagram's text go, as they show on screen, into the claims map's `sentences` (a link holds no number and no term of
+  the excerpts). Keep svg labels few; for a diagram list the whole mermaid text, as written. Never chart a number the
+  source does not give.
+- A `unit=%` pie adds up to 100 (s2v's `chart-pie-total` fails the check): when the source's rounded shares do not,
+  use a column chart or a table instead.
+- `:::svg`: simple shapes, arrows and labels you draw. Colors only `var(--s2v-…)` (the theme is board's: a shape left
+  black fails on a dark theme, `svg-color`). Never copy a picture, logo or third-party mark of the source. A drawing
+  needs no CREDITS entry: the person approves it as content at ① and sees it at ③.
+- No `::video`: Studio's check fails it (a generated clip has no credit, notice or person's pick yet, and a video
+  file is not a usable asset).
+- Motion is board's: leave out `reveal`, `appear`, `pace`, `count` and `:cue`, and keep the ones board wrote. A cue
+  warning s2v prints at this stage (`reveal-no-cue`, `reveal-unreached`, `svg-part`) is a `warning:` line for board,
+  not a failure here.
