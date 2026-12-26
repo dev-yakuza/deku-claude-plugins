@@ -15,7 +15,7 @@ class CollectError(Exception):
         self.code = code
 
 
-def run_inspect(s2v_path, script, hash_version=None):
+def run_inspect(s2v_path, script, hash_version=None, timeout=300):
     """`s2v inspect <script> --json` (no lock). exit 1: script errors, 2: usage — both fail here."""
     if not s2v_path:
         raise CollectError(machine.HINT, 2)
@@ -23,7 +23,7 @@ def run_inspect(s2v_path, script, hash_version=None):
     if hash_version is not None:
         cmd += ["--hash-version", str(hash_version)]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise CollectError("cannot run s2v inspect: %s" % e)
     err = out.stderr.strip()
@@ -96,11 +96,14 @@ def run_clip_status(s2v_path):
     return data
 
 
+CLIP_TIMEOUT, CLIP_INSPECT_TIMEOUT = 120, 60  # clip-pick holds the video's and the evidence's locks around these
+
+
 def run_clip(s2v_path, args):
     """`s2v clip <args>` as a child process (state.py clip-status and clip-pick only): (exit, stdout, stderr)."""
     cmd = ["node", _main_js(s2v_path), "clip"] + list(args)
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=CLIP_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, "", "cannot run s2v clip: %s" % e
     return out.returncode, out.stdout, out.stderr
@@ -117,6 +120,9 @@ class Providers(object):
         self.services = services or (lambda ctx: run_services_status(ctx["s2v_path"]))
         self.clip_status = clip_status or (lambda ctx: run_clip_status(ctx["s2v_path"]))
         self.clip = clip or (lambda ctx, args: run_clip(ctx["s2v_path"], args))
+        # clip-pick's inspect under its locks: a shorter timeout (a given inspect provider is used as it is)
+        self.clip_inspect = self.inspect if inspect else (
+            lambda ctx: run_inspect(ctx["s2v_path"], ctx["script"], timeout=CLIP_INSPECT_TIMEOUT))
 
     def collect(self, ctx, state, lang, ins=None):
         ins = ins if ins is not None else self.inspect(ctx)

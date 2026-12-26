@@ -2693,7 +2693,7 @@ class Walker(object):
             cmd.s2v = recog.classify_s2v(words, run, self.ctx.s2v_path, state.paths or [], self.ctx.fs)
         # interpreters, scripts, lock.py
         fam = recog.interp_family(prog)
-        if fam is not None and not (cmd.s2v and cmd.s2v.form in ("node", "tsx")):
+        if fam is not None and not (cmd.s2v and cmd.s2v.form in ("node", "tsx", "node-unread")):
             mode, val, rest = recog.parse_interp(fam, prog, args)
             if mode == "inline":
                 kind = "shell-c" if fam == "shell" else "interp-inline"

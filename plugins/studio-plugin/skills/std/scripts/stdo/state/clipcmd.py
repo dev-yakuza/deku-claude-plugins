@@ -88,9 +88,15 @@ def status(repo, vdir, state, lang, ctx, o, providers):
             line += " · failed %s" % ", ".join("%s (exit %s)" % (f.get("name"), f.get("exit")) for f in x["failed"])
         sys.stdout.write(line + "\n")
     busy = st.get("busy") if isinstance(st.get("busy"), dict) else {}
-    sys.stdout.write("ready: %s%s\n" % ("yes" if st.get("ready") else "no", "" if st.get("ready") else " (%s)" % (
-        "the model is not set up: the person runs s2v clip setup --accept-ltx-license in a terminal"
-        if st.get("platform_ok") and st.get("ram_ok") else "this machine cannot make clips: keep the fallback")))
+    setup = "the person runs s2v clip setup --accept-ltx-license in a terminal"
+    if not (st.get("platform_ok") and st.get("ram_ok")):
+        why = "this machine cannot make clips: keep the fallback"
+    elif not isinstance(st.get("lock"), dict):  # review NIT: no model record to compare the consent with
+        why = "s2v's videogen.lock.json is missing or unreadable — %s" % setup
+    else:
+        why = "the model is not set up: %s" % setup
+    sys.stdout.write("ready: %s%s\n" % ("yes" if st.get("ready") else "no",
+                                        "" if st.get("ready") else " (%s)" % why))
     sys.stdout.write("busy: tts=%s gen=%s\n" % (_busy(busy.get("tts")), _busy(busy.get("gen"))))
     build = sorted(k for k, s in states.items() if s == "need-build")
     if build:
@@ -235,6 +241,10 @@ def pick_preview(repo, vdir, state, lang, ctx, o, providers):
 
 # ---------- clip-pick ----------
 
+def _inspect_locked(ctx, providers):
+    return getattr(providers, "clip_inspect", providers.inspect)(ctx)
+
+
 def _run(ctx, providers, args):
     code, out, err = providers.clip(ctx, args)
     if code != 0:
@@ -294,12 +304,12 @@ def pick(repo, vdir, state, lang, ctx, o, providers, hooks, argv, with_evidence)
         elif choice == "fallback":
             if x.get("pick"):
                 _run(ctx, providers, ["unpick", ctx["script"], clip_id, "--key", k8])
-            now = clips.by_key(clips.entries(providers.inspect(ctx))).get(key)
+            now = clips.by_key(clips.entries(_inspect_locked(ctx, providers))).get(key)
             if now and not clips.round_over(now[0]):
                 _run(ctx, providers, ["redo", ctx["script"], clip_id, "--key", k8, "--cancel"])
         else:
             _run(ctx, providers, ["pick", ctx["script"], clip_id, choice, "--key", k8])
-        now = clips.by_key(clips.entries(providers.inspect(ctx))).get(key)
+        now = clips.by_key(clips.entries(_inspect_locked(ctx, providers))).get(key)
         if not now:
             raise store.Refused("s2v no longer shows clip %s after the change" % k8, C.FAIL)
         return now[0]
@@ -333,7 +343,12 @@ def pick(repo, vdir, state, lang, ctx, o, providers, hooks, argv, with_evidence)
     r = box.get("rec") or {}
     if r.get("choice") == "fallback":  # the clip is no longer shown: its AI credit goes (credits.py 0.2.9)
         from .credit import prune_now
-        for p in prune_now(vdir, lang, providers.inspect(ctx), hooks):
+        try:
+            gone, _old = prune_now(vdir, clips.inspect_of(vdir, dict(ctx, lang=lang), providers), hooks)
+        except store.Refused as e:
+            sys.stdout.write("warning: %s\n" % e)
+            gone = []
+        for p in gone:
             sys.stdout.write("removed the credit of %s\n" % p)
     sys.stdout.write("clip %s: %s%s\n" % (key[:8], r.get("choice"), " %s" % r.get("pick") if r.get("pick") and
                                          r.get("choice") == "pick" else ""))

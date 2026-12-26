@@ -431,7 +431,8 @@ LEGACY_DEPS_CHANGED = {
     "stdo/__init__.py": "0.1.1: SCRIPTS_VERSION 26 · 0.1.2: SCRIPTS_VERSION 27 · 0.2.0: SCRIPTS_VERSION 28 · 0.2.1: 29 · 0.2.2: 30 · 0.2.3: 31 · 0.2.4: 32 · 0.2.5: 33 · 0.2.7: 34 · 0.2.8: 35 · 0.2.9: 36",
     "stdo/commit/checks.py": "0.2.7 (fix-0207 §5.2): overlay_problem names a missing sha record (text only)",
     "stdo/commit/approvals.py": "0.2.0: light_check(local_done=True) for a local video's done (the default unchanged) · 0.2.9: "
-                                "a clip picked in the proxy mode refuses the commit (like proxy credits)",
+                                "a clip picked in the proxy mode refuses the commit (like proxy credits), naming credit-prune for a clip "
+                                "no longer in the script",
     "stdo/commit/video.py": "0.2.0: the copy path through stdo/vpaths.py (unchanged for a public video); a public "
                             "video's assets.json from a check_scope without the internal flag is not checked · 0.2.4: "
                             "a URL source's recheck rule at --stage only (the hook and allowed() unchanged) · 0.2.5: at --stage "
@@ -439,7 +440,8 @@ LEGACY_DEPS_CHANGED = {
                             "picture the bytes its credit approved, compared through git's object id of the work "
                             "tree's bytes (clean filters such as git-lfs) (the hook and allowed() unchanged) · 0.2.9: "
                             "allowed() takes clips/<16 hex>.mp4 and clips/clips.json; --stage takes a recorded clip "
-                            "(its bytes the record's) and checks its redistribution like a picture",
+                            "(its bytes the record's, its key one an active language shows; clips.json only with one) and checks its "
+                            "redistribution like a picture",
     "stdo/hooks/templates.py": "0.1.1 (fix-0029 §2): the shim's hint names hooks.py install only",
     "stdo/state/labels.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.2.1: the 플랫폼 <h12> label · "
                             "0.2.4: a URL source's capture line among ①'s source lines (none for repository Markdown) · "
@@ -466,7 +468,8 @@ LEGACY_DEPS_CHANGED = {
                             "apply|remove need 플랫폼 <h12>",
     "stdo/state/store.py": "0.0.28 (fix-0028 §1.1): video_dir refuses an id that is not a video id (exit 2)",
     "stdo/s2vcall.py": "0.2.9: `clip` is a two-word s2v command; clip setup and a clip build (not a dry run) "
-                       "take the gen lock",
+                       "take the gen lock; split reads s2v's option table (a string option's value skipped, positionals after `--` "
+                       "kept), parse() for the guard's fail-closed check",
     "stdo/setup/doc.py": "0.2.8: MAX_CHARS 29000 (s2v 0.17's syntax reference is longer than 25,000 characters)",
 }
 for _f, _h in sorted(LEGACY_DEPS_HEAD.items()):

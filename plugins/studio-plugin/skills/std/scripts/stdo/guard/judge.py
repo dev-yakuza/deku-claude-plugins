@@ -2768,6 +2768,7 @@ OUT_DIR_S2V = (("takes",), ("direct",))
 # s2v commands that change a video's audio lock: only under lock.py (M1f; `audio prune` deletes takes — review V5).
 # `say` takes the machine lock itself and writes nothing of a video's (s2v say.ts → Service.ensure), so it is free.
 LOCKED_S2V = (("tts",), ("audio", "prune"))
+DYN_WORD = "\0dynamic"  # a word the guard cannot read, kept in its place (it never names a subcommand)
 # 0.2.9: s2v commands that change which generated clip a video shows: only state.py clip-pick runs them, as its child
 # process, after it checked the person's answer — a direct call is refused, in the proxy mode too (unlike
 # S2V_APPROVALS); a pick made in a terminal has no record and board asks it again
@@ -2798,15 +2799,15 @@ def check_s2v_clip(ctx, cmd, words, flags):
         ctx.deny("G-APPROVAL", "s2v clip setup downloads the video model, which accepts its license: only the person "
                                "runs it, in a terminal.")
         return True
+    if "--takes" in flags:
+        ctx.deny("G-WRAP", "s2v clip %s --takes is refused: the number of candidates is the script's takes= only."
+                 % (words[1] if len(words) > 1 else ""))
+        return True
     if words == ("clip", "review") and "--no-commands" not in flags:
         ctx.deny("G-WRAP", "s2v clip review opens only a page without commands in a Studio repository — add "
                            "--no-commands (the pick is the answer to Studio's question).")
         return True
     if words == ("clip", "build") and "--dry-run" not in flags:
-        if "--takes" in flags:
-            ctx.deny("G-WRAP", "s2v clip build --takes is refused: the number of candidates is the script's takes= "
-                               "only.")
-            return True
         if not _consent_ok(ctx, cmd):
             ctx.deny("G-APPROVAL", "s2v clip build: %s." % clips.OFF_WHY if not clips.CONSENT_COMMAND else
                      "s2v clip build: %s" % clips.NO_CONSENT)
@@ -2821,8 +2822,27 @@ def check_s2v_clip(ctx, cmd, words, flags):
 def check_s2v_results(ctx, cmd):
     if cmd.s2v is None:
         return
+    if cmd.s2v.form == "node-unread":
+        ctx.deny("G-WRAP", "%s runs what may be s2v's main.js after options the guard cannot read — in a Studio "
+                           "repository write a runner option that takes a value as --opt=value, or leave it out."
+                 % (cmd.words[0].value or "the runner"))
+        return
     vals = [w.value for w in cmd.s2v.args]
-    words, flags = s2vcall.split([x for x in vals if x is not None])
+    p = s2vcall.parse([DYN_WORD if x is None else x for x in vals])
+    if p.command in s2vcall.WITH_SUB:  # 0.2.9 review B1: read a two-word command as s2v does, fail closed
+        if p.command == "clip" and any(x is None for x in vals):
+            ctx.deny("G-DYNARG", "s2v clip arguments must be literal in a Studio repository (the guard reads the "
+                                 "subcommand and its options as s2v does).")
+            return
+        if p.sub() not in s2vcall.WITH_SUB[p.command] or p.unknown:
+            ctx.deny("G-WRAP", "s2v %s: %s — in a Studio repository only s2v's own forms run (the subcommand first "
+                               "among the words, only options s2v knows)." % (
+                                   p.command, "an option s2v does not know (%s)" % p.unknown[0] if p.unknown and
+                                   p.sub() in s2vcall.WITH_SUB[p.command] else
+                                   "the subcommand is not one s2v knows (%s)" % (
+                                       "a word the guard cannot read" if p.sub() == DYN_WORD else p.sub())))
+            return
+    words, flags = s2vcall.split([DYN_WORD if x is None else x for x in vals])
     if check_s2v_clip(ctx, cmd, words, flags):
         return
     if words[:1] in OUT_DIR_S2V and "--out-dir" in flags:  # `takes` is a two-word s2v command (takes pick …)
@@ -2902,7 +2922,7 @@ def check_approval(ctx, cmd):
             known = [x for x in vals if x is not None]
         else:
             known = vals
-        words, flags = s2vcall.split(known)
+        words, flags = s2vcall.split([DYN_WORD if x is None else x for x in vals])  # words stay in their places
         appr = words in S2V_APPROVALS
         if words == ("character", "build") and "--reset-derived" in flags and "--dry-run" not in flags:
             appr = True

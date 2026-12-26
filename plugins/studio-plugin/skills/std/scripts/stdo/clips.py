@@ -179,6 +179,8 @@ def key_state(xs, rec, proxy=False):
     if failed and any(f.get("exit") not in RETRY_EXITS for f in failed):
         return "failed"
     if round_over(x) and not failed:
+        # a round closed with nothing to pick and no failure (closed by hand in a terminal): the plan's §4.2-3 says
+        # need-build; Studio asks the person instead (keep the fallback or redo), which never builds unasked
         return "need-pick"
     return "need-build"
 
@@ -235,23 +237,64 @@ def clip_images(ins):
 
 # ---------- AI credits (stdo/credits.py's ai_generated entries) ----------
 
-def prune_targets(cred, ins, outputs):
-    """The CREDITS paths of generated-clip entries whose clip is no longer shown: the key is not one an output shows
-    now, or s2v shows the fallback for it (a kept fallback, an unpick). A clip still picked stays (a redo's pending
-    round shows the earlier clip), and so does one whose bytes changed (board asks for its credit again)."""
+class ViewUnknown(Exception):
+    """What every language shows cannot be told (an s2v older than 0.18.0, or an inspect without clips)."""
+
+
+def active_langs(state):
+    return sorted(l for l, L in (state.get("langs") or {}).items()
+                  if isinstance(L, dict) and L.get("status") != "aborted")
+
+
+def inspect_of(vdir, ctx, providers):
+    """A function lang → that language's inspect (its script beside the given language's)."""
+    def of(lang):
+        if lang == ctx.get("lang"):
+            return providers.inspect(ctx)
+        return providers.inspect(dict(ctx, lang=lang, script=os.path.join(vdir, "script.%s.md" % lang)))
+    return of
+
+
+def view(state, ins_of):
+    """(picked, present): the keys some current output of some active language shows picked now, and the keys any
+    output of any active language shows at all — the union over the languages (review M3), so one language never
+    undoes another's. Raises ViewUnknown when a language's inspect cannot tell (no clips array, s2v < 0.18.0)."""
+    from .state import schema
+    picked, present = set(), set()
+    for lang in active_langs(state):
+        ins = ins_of(lang)
+        old = s2v_too_old(ins)
+        if old or not isinstance((ins or {}).get("clips"), list):
+            raise ViewUnknown("[%s] %s" % (lang, old or "s2v's inspect lists no clips"))
+        for o in schema.current_outputs(state, lang):
+            for k, xs in by_key(visible(entries(ins), o)).items():
+                present.add(k)
+                if xs[0].get("state") == "picked":
+                    picked.add(k)
+    return picked, present
+
+
+def prune_targets(cred, picked):
+    """The CREDITS paths of generated-clip entries whose clip no language shows picked now (`picked` from view):
+    the key left the script, or s2v shows the fallback for it (a kept fallback, an unpick). A clip still picked stays
+    (a redo's pending round shows the earlier clip), and so does one whose bytes changed (board asks for its credit
+    again)."""
     from . import credits
-    shown = set()
-    for o in outputs:
-        shown |= {k for k, xs in by_key(visible(entries(ins), o)).items() if xs[0].get("state") == "picked"}
     return sorted(p for p, e in (cred or {}).items() if credits.ai_key(p) and isinstance(e, dict) and
-                  isinstance(e.get("ai_generated"), dict) and credits.ai_key(p) not in shown)
+                  isinstance(e.get("ai_generated"), dict) and credits.ai_key(p) not in picked)
 
 
-def credit_problems(vdir, state, lang, ins, output, consent, proxy=False):
+def stale_records(state, present):
+    """The keys of state.clips no output of any active language shows any more (a prompt edit changed the key): their
+    records are history and go with credit-prune (review M2)."""
+    recs = state.get("clips") if isinstance(state.get("clips"), dict) else {}
+    return sorted(k for k in recs if k not in present)
+
+
+def credit_problems(vdir, state, lang, ins, output, consent, proxy=False, ins_of=None):
     """0.2.9 board: every clip the output shows picked by a person has an approved CREDITS entry of its bytes; no
     `ai_generated` object outside a generated clip's path; no entry of a clip no longer shown (credit-prune)."""
     from . import credits
-    from .state import schema
     from .state.hashes import file_sha
     cred, why = credits.read(os.path.join(vdir, credits.FILE))
     if why:
@@ -284,8 +327,16 @@ def credit_problems(vdir, state, lang, ins, output, consent, proxy=False):
     for p, e in sorted(cred.items()):
         if isinstance(e, dict) and isinstance(e.get("ai_generated"), dict) and not credits.ai_key(p):
             out.append("%s: an ai_generated entry is a generated clip only (clips/<key>.mp4)" % p)
-    gone = prune_targets(cred, ins, schema.current_outputs(state, lang))
-    if gone:
-        out.append("CREDITS entries of clips no longer shown: %s — run state.py credit-prune %s" % (
-            ", ".join(gone), state.get("video")))
+    try:
+        picked, present = view(state, ins_of or (lambda l: ins))
+    except ViewUnknown as e:
+        out.append("cannot tell which clips the languages show: %s" % e)
+        return out
+    gone = prune_targets(cred, picked)
+    old = stale_records(state, present)
+    if gone or old:
+        out.append("%s — run state.py credit-prune %s" % ("; ".join(
+            x for x in ("CREDITS entries of clips no longer shown: %s" % ", ".join(gone) if gone else "",
+                        "records of clips no longer in the script: %s" % ", ".join(k[:8] for k in old)
+                        if old else "") if x), state.get("video")))
     return out

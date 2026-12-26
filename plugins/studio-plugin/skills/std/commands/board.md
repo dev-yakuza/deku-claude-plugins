@@ -27,9 +27,11 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
        about <X> minutes — stops if this session closes (finished candidates stay)" with "Studio가 지금 실행",
        "내 터미널에서 실행", "생성 없이 대체 화면"; `studio-run: no` → the person's terminal (show `command:`).
        Studio runs `python3 .claude/studio/scripts/lock.py run --kind gen -- <the command: line>` with
-       `run_in_background`; exit 73 → `hold <video> lock --kind gen`; 76 → tell the person the disk is full and
+       `run_in_background`; exit 73 → `hold <video> lock --kind gen --reason "<s2v's busy line>"`; 76 → tell the person the disk is full and
        stop. The person's terminal: show the command and stop (`/std resume` comes back here).
      - Who is asked: every key that is not `recorded`, except a `need-build` key whose build runs now (ask after it).
+       A round closed in a terminal with nothing to pick shows `need-pick`, not `need-build`: the person chooses
+       (redo or keep the fallback), so nothing is built unasked.
        Show `node <s2v>/packages/cli/dist/main.js clip review <script> --no-open --no-commands`'s `review:` page
        with `open <path>` and say the pick is this question's answer. Then
        `python3 .claude/studio/scripts/state.py clip-pick-preview <video> <key8>` (add `--no-build` when the person
@@ -41,7 +43,9 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
      - The answer: alone as your next tool call after it,
        `python3 .claude/studio/scripts/state.py clip-pick <video> <key8> <keep|rN-n|redo|fallback> --expect <h12>`
        (`그대로` → keep, `고르기 … rN-n` → rN-n, `다시 만들기` → redo, `대체 유지` → fallback). Exit 1 "not what
-       the question showed": preview and ask again. `redo` → back to Status for the new round. Never run
+       the question showed": preview and ask again. `redo` → back to Status for the new round. A prompt edit
+       changes a clip's key: board's check then asks for `state.py credit-prune <video>`, which removes the old
+       key's credit and pick record (exit 3 when an s2v older than 0.18.0 cannot tell what is shown). Never run
        `s2v clip pick`, `unpick` or `redo` yourself.
 2. Spawn the visual director (`std-visual-director`) with the script, `work/assets.json`, `work/source.md`,
    `.claude/studio/brand.json` and the `picture:` lines of `work/brief.md` (captures the person asked for: the

@@ -46,22 +46,100 @@ def s2v_args(argv, s2v_path, cwd):
     return None
 
 
+# s2v's own option table (script2video packages/cli/src/args.ts OPTIONS): a string option takes the next word as its
+# value unless written `--name=value`; s2v's parser has no short options. Mirrored so that a flag before the
+# subcommand (`s2v clip --key K pick …`) never takes the subcommand's place (0.2.9 review B1).
+STRING_OPTIONS = frozenset([
+    "retry", "workers", "output", "fps", "voice", "lang", "style", "script", "candidates", "out", "name",
+    "max-memory-gb", "except", "seed", "hash-version", "takes", "key", "only", "min-emotion", "id", "idle", "rhythm",
+    "out-dir", "watermark", "scenes", "text", "assets-dir", "width", "height", "selector", "allow-host", "timeout"])
+BOOLEAN_OPTIONS = frozenset([
+    "no-asr", "recheck", "draft", "no-cache", "frozen-audio", "video", "write", "no-play", "play", "dry-run",
+    "reset-derived", "all", "apply", "refresh", "json", "list", "no-open", "no-check", "accept-ltx-license", "cancel",
+    "no-commands", "layers-only", "frames"])
+# commands whose first positional is a subcommand (args.ts WITH_SUB)
+WITH_SUB = {"voice": ("create", "pick", "check", "train", "refs"),
+            "character": ("setup", "create", "pick", "build", "review", "approve", "redo", "missing", "import"),
+            "clip": ("setup", "build", "review", "pick", "unpick", "redo", "status"),
+            "audio": ("prune",), "tts-server": ("start",), "services": ("status",)}
+
+
+class Parsed(object):
+    """An s2v command line as s2v's parser reads it: the command (the first word, always), the positionals after
+    it (the subcommand first; `--` ends the options, not the positionals), the option names given (`--name`), the
+    options s2v does not know (raw words) and whether an unknown option came before the first positional."""
+
+    def __init__(self, command, positionals, flags, unknown, unknown_first):
+        self.command, self.positionals, self.flags = command, positionals, flags
+        self.unknown, self.unknown_first = unknown, unknown_first
+
+    def sub(self):
+        return self.positionals[0] if self.positionals else None
+
+
+def parse(args):
+    """s2v takes its command as the first word (`--version` aside). Options written before it make s2v refuse the
+    call; the guard still reads the first positional as the command (closed side: `s2v --json capture …` is judged
+    as capture), with those options counted."""
+    args = list(args)
+    if not args or args[0] == "--version":
+        return Parsed(None, [], set(), [], False)
+    lead_flags, lead_unknown = set(), []
+    if args[0].startswith("-"):
+        pos, lead_flags, lead_unknown, after, _f, ended = _scan(args, stop_at_first=True)
+        if not pos:
+            return Parsed(None, [], lead_flags, lead_unknown, bool(lead_unknown))
+        command, rest = pos[0], (["--"] if ended else []) + after
+    else:
+        command, rest = args[0], args[1:]
+    pos, flags, unknown, _after, first, _e = _scan(rest)
+    return Parsed(command, pos, flags | lead_flags, lead_unknown + unknown, first or bool(lead_unknown))
+
+
+def _scan(rest, stop_at_first=False):
+    """(positionals, option names, unknown options, the words after the first positional, whether an unknown option
+    came before the first positional, whether `--` came before it)."""
+    pos, flags, unknown = [], set(), []
+    after = None
+    first = False
+    i = 0
+    ended = False
+    while i < len(rest):
+        a = rest[i]
+        if ended or a == "-" or not a.startswith("-"):
+            if after is None:
+                after = rest[i + 1:]
+            pos.append(a)
+            if stop_at_first:
+                break
+        elif a == "--":
+            ended = True
+        elif a.startswith("--"):
+            name = a[2:].split("=", 1)[0]
+            flags.add("--" + name)
+            if name in STRING_OPTIONS:
+                if "=" not in a:
+                    i += 1  # its value, whatever it looks like
+            elif name not in BOOLEAN_OPTIONS:
+                unknown.append(a)
+                first = first or not pos
+        else:  # a short option: s2v knows none
+            unknown.append(a)
+            first = first or not pos
+        i += 1
+    return pos, flags, unknown, after or [], first, ended
+
+
 def split(args):
-    """(command words, flag names): flags as `--name` (a `--name=value` counts as `--name`);
-    everything after a bare `--` is ignored."""
-    words, flags = [], set()
-    for a in args:
-        if a == "--":
-            break
-        if a.startswith("--"):
-            flags.add(a.split("=", 1)[0])
-        elif not a.startswith("-"):
-            words.append(a)
-    if not words:
-        return (), flags
-    if words[0] in TWO_WORD and len(words) >= 2:
-        return (words[0], words[1]), flags
-    return (words[0],), flags
+    """(command words, flag names): flags as `--name` (a `--name=value` counts as `--name`); the words are the
+    command and, for a two-word command, its first positional (s2v's own reading: option values are skipped and
+    positionals after a bare `--` still count)."""
+    p = parse(args)
+    if p.command is None:
+        return (), p.flags
+    if p.command in TWO_WORD and p.positionals:
+        return (p.command, p.positionals[0]), p.flags
+    return (p.command,), p.flags
 
 
 def lock_kind(args):

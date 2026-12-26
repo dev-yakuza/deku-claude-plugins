@@ -257,8 +257,8 @@ class VideoKind(object):
     def _clips(self, ctx, vdir, state, root, target):
         """0.2.9: ({path: sha256 or None} of the clip files a commit takes, [paths skipped]): `clips/<key>.mp4` of a
         key whose pick a person recorded (state.clips, choice pick) and whose bytes are the recorded ones, and
-        `clips/clips.json` with them; any other mp4 (an earlier key, a pick made in a terminal) is left unstaged —
-        board fails first when a recorded clip's bytes changed."""
+        `clips/clips.json` with them (only then); any other mp4 (an earlier key no active language's output shows
+        now, a pick made in a terminal) is left unstaged — board fails first when a recorded clip's bytes changed."""
         import hashlib
         recs = state.get("clips") if isinstance(state.get("clips"), dict) else {}
         d = os.path.join(vdir, "clips")
@@ -273,6 +273,8 @@ class VideoKind(object):
                 continue
             p = "%s/videos/%s/%s" % (root, target, rel)
             rec = recs.get(n[:-len(".mp4")])
+            if n[:-len(".mp4")] not in getattr(self, "_clip_present", set()):
+                rec = None  # a key the script no longer has: its record is history (credit-prune removes it)
             sha = None
             if isinstance(rec, dict) and rec.get("choice") == "pick" and rec.get("approved_by") == "human":
                 try:
@@ -284,7 +286,7 @@ class VideoKind(object):
                 want[p] = sha
             elif state_of(ctx, p) in ("new", "changed"):
                 skipped.append(p)
-        if want or os.path.exists(os.path.join(d, "clips.json")):
+        if want and os.path.exists(os.path.join(d, "clips.json")):  # review m1: only with a recorded clip
             want["%s/videos/%s/%s" % (root, target, CLIPS_JSON)] = None
         return want, skipped
 
@@ -300,6 +302,7 @@ class VideoKind(object):
         cfg = ctx.cfg or {}
         out = []
         self._files = []
+        self._clip_present = set()
         _imgs, _sha, note = flow._checked_assets(vdir, state["source"].get("copy_sha"),
                                                  scope.fingerprint(ctx.top, cfg, ctx.env),
                                                  public=state.get("scope") != "internal")
@@ -326,6 +329,9 @@ class VideoKind(object):
                 out.append(Problem(1, "video %s [%s]: files the script refers to are missing: %s"
                                       % (video, lang, ", ".join(missing[:5]))))
             self._files += [f.get("path") for f in ins.get("files") or [] if isinstance(f, dict)]
+            from .. import clips as clips_mod  # 0.2.9: the pick keys some current output shows (review M2)
+            for o in schema.current_outputs(state, lang):
+                self._clip_present |= set(clips_mod.by_key(clips_mod.visible(clips_mod.entries(ins), o)))
             caps = shots.bound(shots.for_repo(ctx.top, vdir, state, ctx.env), ins.get("files"))
             for o in schema.current_outputs(state, lang):
                 rec3 = (state["langs"][lang]["approved"].get("3") or {}).get(o)

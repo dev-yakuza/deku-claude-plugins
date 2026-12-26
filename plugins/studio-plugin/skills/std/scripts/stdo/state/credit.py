@@ -186,14 +186,22 @@ def credit(repo, vdir, state, o, hooks, argv, with_evidence, clip_ctx=None):
 
 # ---------- credit-prune (0.2.9) ----------
 
-def prune_now(vdir, lang, ins, hooks=None):
-    """Remove the CREDITS entries (and their state records) of generated clips no longer shown, in one write under
-    the video's lock. Returns the removed paths."""
+def prune_now(vdir, ins_of, hooks=None):
+    """Remove, in one write under the video's lock, the CREDITS entries of generated clips no active language shows
+    picked any more, with their state records, and the pick records of keys no language shows at all (a prompt edit
+    changed the key). What is shown is the union over every active language's inspect and outputs (`ins_of`: lang →
+    inspect); refused (exit 3) when a language's inspect cannot tell. Returns (paths, keys) removed."""
     from .. import clips
-
-    cur0, _why = credits.read(os.path.join(vdir, credits.FILE))
-    if not clips.prune_targets(cur0 or {}, ins, schema.current_outputs(store.read_state(vdir), lang)):
-        return []  # nothing to remove: no write
+    try:
+        picked, present = clips.view(store.read_state(vdir), ins_of)
+    except clips.ViewUnknown as e:
+        raise store.Refused("credit-prune: cannot tell which clips the languages show (%s) — nothing removed; "
+                            "update s2v to 0.18.0 or later" % e, C.REFUSED)
+    cur0, why = credits.read(os.path.join(vdir, credits.FILE))
+    if why:
+        raise store.Refused(why, C.FAIL)
+    if not clips.prune_targets(cur0 or {}, picked) and not clips.stale_records(store.read_state(vdir), present):
+        return [], []  # nothing to remove: no write
     box = {}
 
     def check(s):
@@ -201,12 +209,17 @@ def prune_now(vdir, lang, ins, hooks=None):
         if why:
             raise store.Refused(why, C.FAIL)
         box["cur"] = cur or {}
-        box["gone"] = clips.prune_targets(box["cur"], ins, schema.current_outputs(s, lang))
+        box["gone"] = clips.prune_targets(box["cur"], picked)
+        box["old"] = clips.stale_records(s, present)
 
     def events(s):
-        return [{"event": "credit-prune", "paths": box["gone"]}] if box.get("gone") else []
+        if not box.get("gone") and not box.get("old"):
+            return []
+        return [{"event": "credit-prune", "paths": box["gone"], "clip_records": box["old"]}]
 
     def change(s):
+        for k in box["old"]:
+            (s.get("clips") or {}).pop(k, None)
         gone = box["gone"]
         if not gone:
             return
@@ -223,15 +236,18 @@ def prune_now(vdir, lang, ins, hooks=None):
         os.replace(tmp, p)
 
     store.write(vdir, events, change, hooks=hooks, check=check)
-    return box.get("gone") or []
+    return box.get("gone") or [], box.get("old") or []
 
 
 def prune(vdir, state, lang, ctx, o, providers, hooks):
     if len(o["_"]) != 1:
         raise store.Refused("credit-prune <video>", C.USAGE)
-    gone = prune_now(vdir, lang, providers.inspect(ctx), hooks)
+    from .. import clips
+    gone, old = prune_now(vdir, clips.inspect_of(vdir, dict(ctx, lang=lang), providers), hooks)
     for p in gone:
         sys.stdout.write("removed %s\n" % p)
-    if not gone:
+    for k in old:
+        sys.stdout.write("removed the pick record of clip %s (no longer in the script)\n" % k[:8])
+    if not gone and not old:
         sys.stdout.write("nothing to remove\n")
     return C.OK

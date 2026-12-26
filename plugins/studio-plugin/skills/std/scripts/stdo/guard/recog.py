@@ -249,65 +249,85 @@ def cwd_option(prog, words):
 
 # ---- s2v ----
 
-# 0.2.9: the JavaScript runners and their options that take a value as the next word (`--require x`)
+# 0.2.9: the JavaScript runners, and the options the guard knows take no value. Any other option is read only in the
+# `--opt=value` form: written otherwise (`--diagnostic-dir /tmp`, `-r x`), the script's place cannot be told, and a
+# call where a later word could be s2v's main.js is refused rather than guessed (review M1).
 JS_RUNNERS = ("node", "bun", "deno")
-JS_VALUE_OPTS = frozenset(["-r", "--require", "--import", "--loader", "--experimental-loader", "--conditions", "-C",
-                           "--env-file", "--input-type", "--title", "--inspect-port", "--max-old-space-size",
-                           "--stack-size", "--cwd", "--config", "-c", "--preload", "--allow-read", "--allow-write",
-                           "--allow-env", "--allow-run", "--allow-net", "--allow-ffi", "--allow-sys",
-                           "--import-map", "--lock", "--cert", "--location", "--seed", "--v8-flags"])
-JS_VALUE_OPTS_DENO = frozenset(["--allow-read", "--allow-write", "--allow-env", "--allow-run", "--allow-net",
-                                "--allow-ffi", "--allow-sys"])  # deno's take a value only with `=`
+JS_NO_VALUE = frozenset([
+    # node
+    "--no-warnings", "--no-deprecation", "--trace-warnings", "--trace-deprecation", "--throw-deprecation",
+    "--pending-deprecation", "--trace-uncaught", "--enable-source-maps", "--expose-gc", "--inspect", "--inspect-brk",
+    "--inspect-wait", "--preserve-symlinks", "--preserve-symlinks-main", "--experimental-vm-modules",
+    "--experimental-strip-types", "--no-experimental-strip-types", "--abort-on-uncaught-exception",
+    "--frozen-intrinsics", "--no-addons", "--watch", "--trace-exit", "--trace-sigint",
+    # bun
+    "--bun", "--smol", "--hot", "--no-install", "--silent",
+    # deno (an --allow-* flag alone allows everything of its kind)
+    "-A", "--allow-all", "-q", "--quiet", "--no-check", "--unstable", "--no-prompt", "--allow-read", "--allow-write",
+    "--allow-env", "--allow-run", "--allow-net", "--allow-ffi", "--allow-sys", "--allow-hrtime", "--no-lock",
+    "--no-remote", "--no-npm", "--cached-only", "--reload", "-r"])
+JS_NO_VALUE_NOT_DENO = frozenset(["-r"])  # deno's -r is --reload; node's -r takes a module
 
 
 def js_main_index(b, rest):
-    """The index in `rest` (the words after node/bun/deno) of the script a JavaScript runner runs, skipping its
-    option words (and the value of one that takes the next word); deno's `run` comes first. None when it cannot be
-    told (a word the guard cannot read, or no script)."""
+    """(index in `rest` of the script node/bun/deno runs, clear): skipping the options the guard knows take no value
+    and any `--opt=value`; deno's `run` comes first. clear is False when an option or a word the guard cannot read
+    came first (then the index is None). (None, True) when there is no script (inline code, a deno subcommand other
+    than run)."""
     i = 0
     seen_run = b != "deno"
     while i < len(rest):
         x = rest[i]
         if x is None:
-            return None
+            return None, False
+        if x in ("-e", "--eval", "-p", "--print") or x.startswith(("--eval=", "--print=")):
+            return None, True  # inline code, not a script (s2v started from it is not recognized: the records stand)
         if x == "--":
             i += 1
             continue
-        if x in ("-e", "--eval", "-p", "--print") or x.startswith(("--eval=", "--print=")):
-            return None  # inline code, not a script (s2v started from it is not recognized: the records stand)
         if x.startswith("-") and x != "-":
-            if "=" in x or x not in JS_VALUE_OPTS or (b == "deno" and x in JS_VALUE_OPTS_DENO):
-                i += 1
-            else:
-                i += 2
+            known = x in JS_NO_VALUE and not (b != "deno" and x in JS_NO_VALUE_NOT_DENO)
+            if not (known or (x.startswith("--") and "=" in x)):
+                return None, False
+            i += 1
             continue
         if not seen_run:
             if x != "run":
-                return None
+                return None, True
             seen_run = True
             i += 1
             continue
-        return i
-    return None
+        return i, True
+    return None, True
+
+
+def _is_s2v_main(m, cwd, s2v_path, unknown_cwd_ok=False):
+    """`m` is s2v's main.js: a path ending in packages/cli/dist/main.js, or a relative `main.js` the run folder
+    resolves to s2v's (`cd dist && node main.js`). `unknown_cwd_ok`: a relative main.js counts when that cannot be
+    told (no run folder or no s2v path) — for the closed side."""
+    if not m:
+        return False
+    if m.endswith(S2V_MAIN):
+        return True
+    if base(m) == "main.js" and not os.path.isabs(m):
+        if not (cwd and s2v_path):
+            return unknown_cwd_ok
+        try:
+            return os.path.realpath(os.path.join(cwd, m)) == os.path.realpath(os.path.join(s2v_path, S2V_MAIN))
+        except (OSError, ValueError):
+            return unknown_cwd_ok
+    return False
 
 
 def _js_s2v_main(b, rest, cwd, s2v_path):
-    """Index of s2v's main.js among `rest` for a node/bun/deno call, or None: an absolute or relative path ending in
-    packages/cli/dist/main.js, or a relative `main.js` that the run folder resolves to s2v's (`cd dist && node
-    main.js`)."""
-    j = js_main_index(b, rest)
-    if j is None or not rest[j]:
+    """Index of s2v's main.js among `rest` for a node/bun/deno call; -1 when the script's place cannot be told and a
+    later word could be s2v's main.js (refused); None otherwise."""
+    j, clear = js_main_index(b, rest)
+    if not clear:
+        return -1 if any(_is_s2v_main(m, cwd, s2v_path, unknown_cwd_ok=True) for m in rest) else None
+    if j is None:
         return None
-    m = rest[j]
-    if m.endswith(S2V_MAIN):
-        return j
-    if base(m) == "main.js" and not os.path.isabs(m) and cwd and s2v_path:
-        try:
-            if os.path.realpath(os.path.join(cwd, m)) == os.path.realpath(os.path.join(s2v_path, S2V_MAIN)):
-                return j
-        except (OSError, ValueError):
-            return None
-    return None
+    return j if _is_s2v_main(rest[j], cwd, s2v_path) else None
 
 
 def s2v_like(words, cwd=None, s2v_path=None):
@@ -321,8 +341,12 @@ def s2v_like(words, cwd=None, s2v_path=None):
     if v0.endswith(S2V_MAIN):
         return "direct-main"
     rest = [w.value for w in words[1:]]
-    if b in JS_RUNNERS and _js_s2v_main(b, rest, cwd, s2v_path) is not None:
-        return "node"
+    if b in JS_RUNNERS:
+        j = _js_s2v_main(b, rest, cwd, s2v_path)
+        if j == -1:
+            return "node-unread"
+        if j is not None:
+            return "node"
     if b == "tsx" and rest and rest[0] and rest[0].endswith(S2V_SRC):
         return "tsx"
     if b in ("yarn", "npx", "pnpm", "bunx", "npm", "pnpx"):
@@ -359,6 +383,8 @@ def classify_s2v(words, cwd, s2v_path, path_values, fs):
     form = s2v_like(words, cwd, s2v_path)
     if form is None:
         return None
+    if form == "node-unread":  # options the guard cannot read before a word that could be s2v's main.js
+        return S2vForm(form, [], accepted=False, verified=False)
     if form == "node":
         # the runner and its options drop out: `node <main.js> …` as s2vcall knows it (bun and deno alike)
         j = _js_s2v_main(key(base(words[0].value)), [w.value for w in words[1:]], cwd, s2v_path)

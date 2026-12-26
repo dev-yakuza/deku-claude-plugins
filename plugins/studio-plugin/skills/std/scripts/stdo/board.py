@@ -199,7 +199,8 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
     problems += check_mod.video_problems(text, ins, res.diagnostics, stage="board", consent=consent)
     if consent[0] == "ok":  # 0.2.9: every clip the output shows has the person's pick or kept fallback
         problems += clips_mod.board_problems(state, ins, output, proxy)
-        problems += clips_mod.credit_problems(vdir, state, lang, ins, output, consent[0], proxy)
+        problems += clips_mod.credit_problems(vdir, state, lang, ins, output, consent[0], proxy,
+                                              ins_of=clips_mod.inspect_of(vdir, dict(ctx, lang=lang), providers))
     else:  # an ai_generated entry without consent: refused like any unsupported entry
         problems += ["%s: %s" % (p, credits.unsupported(e)) for p, e in sorted((_cred(vdir) or {}).items())
                      if isinstance(e, dict) and isinstance(e.get("ai_generated"), dict) and

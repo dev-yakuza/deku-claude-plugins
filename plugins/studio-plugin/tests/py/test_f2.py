@@ -249,7 +249,8 @@ class LightCheck(BoardCase):
             json.dump(st, f)
         msgs = [(p.code, p.message) for p in approvals.light_check(self.vdir, "v1")]
         self.assertIn((4, "video v1: the clip %s was picked in the proxy mode — a person runs \"state.py clip-pick\" "
-                          "for it again before a commit" % K1[:8]), msgs)
+                          "for it again before a commit (a clip no longer in the script: \"state.py credit-prune "
+                          "v1\" removes its record)" % K1[:8]), msgs)
 
 
 # ---------------------------------------------------------------- hold --kind gen
@@ -480,6 +481,21 @@ class ClipStep(GenBoardCase):
         events = [e for e in store.read_log(self.vdir) if e.get("event") == "clip-pick"]
         self.assertEqual([e["choice"] for e in events], ["r0-1", "redo", "keep", "fallback"])
 
+    def test_credit_prune_records_and_refusal(self):
+        self.put_record({"clip_ids": ["x.1"], "round": 0, "choice": "fallback", "approved_by": "human"})
+        st = store.read_state(self.vdir)
+        st["clips"]["9" * 16] = {"choice": "pick", "approved_by": "proxy", "clip_sha256": "0" * 64}  # an old key
+        with open(os.path.join(self.vdir, "work", "state.json"), "w") as f:
+            json.dump(st, f)
+        real = self.providers.inspect
+        self.providers.inspect = lambda ctx: {k: v for k, v in real(ctx).items() if k != "clips"}
+        self.assertEqual(self.state("credit-prune", "v1"), 3)
+        self.assertIn("nothing removed", self.err)
+        self.providers.inspect = real
+        self.assertEqual(self.state("credit-prune", "v1"), 0, self.err)
+        self.assertIn("removed the pick record of clip 99999999", self.out)
+        self.assertEqual(sorted(store.read_state(self.vdir)["clips"]), [self.key()])
+
     def test_refusals(self):
         k8 = self.key()[:8]
         h, q, _opts = self.clip_preview(k8)
@@ -564,14 +580,31 @@ class AiCredits(unittest.TestCase):
                 credits.normalize(item, self.file, None, clip=clip)
             self.assertIn(why, str(c.exception))
 
+    def test_view_is_the_union_of_the_languages(self):
+        state = {"brief": {"outputs": ["youtube", "shorts"]},
+                 "langs": {"ko": {"status": "active", "excluded": {"outputs": []}},
+                           "en": {"status": "active", "excluded": {"outputs": ["youtube"]}},
+                           "ja": {"status": "aborted", "excluded": {"outputs": []}}},
+                 "clips": {K1: {}, K2: {}, "9" * 16: {}}}
+        ins = {"ko": {"s2v_version": "0.18.0", "clips": [entry(key=K1, state="picked", pick="r0-1"),
+                                                         entry(key=K2, state="fallback")]},
+               "en": {"s2v_version": "0.18.0", "clips": [entry(key=K1, state="fallback", outputs=("youtube",)),
+                                                         entry(key="5" * 16, state="picked", outputs=("shorts",))]}}
+        picked, present = clips.view(state, lambda l: ins[l])
+        self.assertEqual(picked, {K1, "5" * 16})  # en's fallback in an excluded output does not undo ko's pick
+        self.assertEqual(present, {K1, K2, "5" * 16})
+        self.assertEqual(clips.stale_records(state, present), ["9" * 16])
+        for bad in ({"s2v_version": "0.17.0", "clips": []}, {"s2v_version": "0.18.0"}):
+            with self.assertRaises(clips.ViewUnknown):
+                clips.view(state, lambda l: bad if l == "en" else ins[l])
+
     def test_prune_targets(self):
         ai = {"ai_generated": {"kind": "video"}}
         cred = {"clips/%s.mp4" % K1: ai, "clips/%s.mp4" % K2: ai, "clips/%s.mp4" % ("3" * 16): ai,
                 "assets/a.png": {"license": "x"}}
         ins = {"clips": [entry(key=K1, state="picked", pick="r0-1"), entry(key=K2, state="fallback"),
                          entry(key="4" * 16, state="picked", outputs=("shorts",))]}
-        self.assertEqual(clips.prune_targets(cred, ins, ["youtube"]),
-                         ["clips/%s.mp4" % K2, "clips/%s.mp4" % ("3" * 16)])
+        self.assertEqual(clips.prune_targets(cred, {K1}), ["clips/%s.mp4" % K2, "clips/%s.mp4" % ("3" * 16)])
 
 
 # ---------------------------------------------------------------- the guard
@@ -635,12 +668,57 @@ class ClipGuard(JudgeCase):
         self.assertPass("node main.js")  # another project's main.js in this folder
         self.assertPass("node --no-warnings scripts/build.js")
 
+    def test_flags_before_the_subcommand(self):
+        """review B1: s2v reads options anywhere (a string option takes the next word) and positionals after `--`."""
+        for mode in ("with", "none"):
+            self.mode = mode
+            for cmd, rule in (
+                    ("s2v clip --key 12345678 pick %s v.1 r0-1" % SCRIPT_V, "G-APPROVAL"),
+                    ("s2v clip --key 12345678 unpick %s v.1" % SCRIPT_V, "G-APPROVAL"),
+                    ("s2v clip --key 12345678 redo %s v.1" % SCRIPT_V, "G-APPROVAL"),
+                    ("s2v clip --max-memory-gb 20 setup --accept-ltx-license", "G-APPROVAL"),
+                    ("s2v clip --only %s build %s" % (K1, SCRIPT_V), "G-APPROVAL"),
+                    ("s2v clip --key 12345678 -- pick %s v.1 r0-1" % SCRIPT_V, "G-APPROVAL"),
+                    ("s2v clip -- build %s" % SCRIPT_V, "G-APPROVAL"),
+                    ("s2v clip --takes 4 review %s --no-commands" % SCRIPT_V, "G-WRAP"),
+                    ("s2v audio -- prune", "G-WRAP"),
+                    ("s2v clip --frobnicate pick %s v.1 r0-1" % SCRIPT_V, "G-WRAP"),  # unknown option first
+                    ("s2v clip -x status", "G-WRAP"),
+                    ("s2v clip frob %s" % SCRIPT_V, "G-WRAP"),  # unknown subcommand
+                    ("s2v clip", "G-WRAP"),
+                    ("s2v voice --lang ko bogus v.yaml", "G-WRAP"),
+                    ("s2v clip $SUB %s" % SCRIPT_V, None)):  # a word the guard cannot read
+                self.assertDeny(cmd, rule)
+            self.assertPass("s2v clip --json status")
+            self.assertPass("s2v voice --lang ko check studio/voices/a/v.yaml")
+        from stdo import s2vcall
+        self.assertEqual(s2vcall.lock_kind(["clip", "--only", K1, "build", "s.md"]), "gen")
+        self.assertEqual(s2vcall.lock_kind(["clip", "--", "build", "s.md"]), "gen")
+        self.assertEqual(s2vcall.lock_kind(["audio", "--", "prune"]), "tts")
+        self.assertEqual(s2vcall.split(["clip", "--key", "pick", "redo", "s"])[0], ("clip", "redo"))
+
+    def test_runner_options_the_guard_cannot_read(self):
+        """review M1: an option not known to take no value, written apart from its value, before a word that could
+        be s2v's main.js: refused."""
+        for cmd in ("node --diagnostic-dir /tmp %s clip pick %s v.1 r0-1" % (self.main, SCRIPT_V),
+                    "node --disable-warning X %s clip build %s" % (self.main, SCRIPT_V),
+                    "bun --foo %s clip status" % self.main,
+                    "node $OPTS %s clip status" % self.main):
+            self.assertDeny(cmd, None if "$" in cmd else "G-WRAP")
+        self.assertDeny("node --diagnostic-dir=/tmp %s clip pick %s v.1 r0-1" % (self.main, SCRIPT_V), "G-APPROVAL")
+        self.assertPass("node --diagnostic-dir /tmp scripts/build.js")  # no word could be s2v's main.js
+        self.assertPass("node --diagnostic-dir /tmp dist/main.js")  # this repository's dist, not s2v's
+
     def test_recognizer(self):
         from stdo.guard import recog
-        self.assertEqual(recog.js_main_index("node", ["--no-warnings", "-r", "x", "m.js", "a"]), 3)
-        self.assertEqual(recog.js_main_index("deno", ["run", "-A", "--allow-read", "m.js"]), 3)
-        self.assertIsNone(recog.js_main_index("deno", ["m.js"]))
-        self.assertIsNone(recog.js_main_index("node", ["-e", "x"]))
+        self.assertEqual(recog.js_main_index("node", ["--no-warnings", "--require=x", "m.js", "a"]), (2, True))
+        self.assertEqual(recog.js_main_index("node", ["-r", "x", "m.js"]), (None, False))  # -r's value: unread
+        self.assertEqual(recog.js_main_index("node", ["--diagnostic-dir", "/tmp", "m.js"]), (None, False))
+        self.assertEqual(recog.js_main_index("deno", ["run", "-A", "--allow-read", "m.js"]), (3, True))
+        self.assertEqual(recog.js_main_index("deno", ["run", "-r", "m.js"]), (2, True))  # deno's --reload
+        self.assertEqual(recog.js_main_index("deno", ["m.js"]), (None, True))
+        self.assertEqual(recog.js_main_index("node", ["-e", "x"]), (None, True))
+        self.assertEqual(recog.js_main_index("node", [None, "m.js"]), (None, False))
 
     def test_protected_clips(self):
         os.makedirs(os.path.join(self.repo, "studio/videos/v/clips"), exist_ok=True)
@@ -694,11 +772,18 @@ class CommitClips(StudioTestCase):
                                       "clip_sha256": hashlib.sha256(b"three").hexdigest()}}}
         ctx = mock.Mock(top=top, head=None, git=self.Git(), roots=["studio"])
         kind = cv.VideoKind()
+        kind._clip_present = {K1, K2, "3" * 16}
         want, skipped = kind._clips(ctx, vdir, state, "studio", "v1")
         self.assertEqual(want, {"studio/videos/v1/clips/%s.mp4" % K1: hashlib.sha256(b"one").hexdigest(),
                                 "studio/videos/v1/clips/clips.json": None})
         self.assertEqual(sorted(skipped), ["studio/videos/v1/clips/%s.mp4" % K2,
                                            "studio/videos/v1/clips/%s.mp4" % ("3" * 16)])
+        # review M2: a key no language shows now (a prompt edit changed it) is not staged, though recorded; and
+        # clips.json goes only with a staged clip (m1)
+        kind._clip_present = {K2}
+        want, skipped = kind._clips(ctx, vdir, state, "studio", "v1")
+        self.assertEqual(want, {})
+        self.assertIn("studio/videos/v1/clips/%s.mp4" % K1, skipped)
         kind._target = "v1"
         for rel, ok in (("clips/%s.mp4" % K1, True), ("clips/clips.json", True), ("clips/.work/a-r0-1.mp4", False),
                         ("clips/x.mp4", False)):

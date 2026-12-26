@@ -600,3 +600,10 @@ commit takes a recorded clip of the recorded bytes and `clips/clips.json` and sk
 `clips.prune_targets`. `stdo/s2vcall.py`, `stdo/credits.py`, `stdo/state/argv.py`, `commands.py`, `labels.py`,
 `router.py`, `schema.py`, `tuples.py`, `stdo/commit/approvals.py`, `summary.py` and `video.py` are in
 `LEGACY_DEPS_CHANGED` (`test_guard_backstop.py` run again).
+0.2.9 review fixes (`test_f2.py`): an option before the clip subcommand (`s2v clip --key K pick …`, `clip -- build`,
+`audio -- prune`) is read as s2v reads it (`s2vcall.parse`, its option table) and an unknown subcommand or option of a
+two-word command is refused; a node, bun or deno option the guard cannot read before a word that could be s2v's
+main.js is refused (`recog.js_main_index` returns whether the script's place is clear); what is shown is the union
+over the active languages (`clips.view`), `credit-prune` also removes pick records of keys no language shows and
+refuses (exit 3) when an inspect lists no clips; the video commit stages only a recorded clip whose key a language
+shows, and `clips/clips.json` only with one.
