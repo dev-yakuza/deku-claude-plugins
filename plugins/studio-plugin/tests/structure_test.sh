@@ -428,7 +428,7 @@ LEGACY_DEPS_HEAD = {
 # commit/video.py lazily, and video.py loads credits.py; the closure test below runs them). Intended changes since
 # d2028cc, each with a one-line reason:
 LEGACY_DEPS_CHANGED = {
-    "stdo/__init__.py": "0.1.1: SCRIPTS_VERSION 26 · 0.1.2: SCRIPTS_VERSION 27 · 0.2.0: SCRIPTS_VERSION 28 · 0.2.1: 29 · 0.2.2: 30 · 0.2.3: 31 · 0.2.4: 32 · 0.2.5: 33 · 0.2.7: 34 · 0.2.8: 35",
+    "stdo/__init__.py": "0.1.1: SCRIPTS_VERSION 26 · 0.1.2: SCRIPTS_VERSION 27 · 0.2.0: SCRIPTS_VERSION 28 · 0.2.1: 29 · 0.2.2: 30 · 0.2.3: 31 · 0.2.4: 32 · 0.2.5: 33 · 0.2.7: 34 · 0.2.8: 35 · 0.2.9: 36",
     "stdo/commit/checks.py": "0.2.7 (fix-0207 §5.2): overlay_problem names a missing sha record (text only)",
     "stdo/commit/approvals.py": "0.2.0: light_check(local_done=True) for a local video's done (the default unchanged) · 0.2.9: "
                                 "a clip picked in the proxy mode refuses the commit (like proxy credits)",
@@ -507,7 +507,7 @@ for d in ("commit", "hooks"):
 _bg = open(os.path.join(skill, "templates", "guides", "board.md")).read()
 check("otherwise a text card" not in _bg,
       "guides/board.md does not send board to a text card (blocks are in the content hash: script stage, 0.0.22)")
-check(sv and sv.group(1) == "35", "SCRIPTS_VERSION is 35 (0.2.8: s2v 0.17's visuals — s2vlint's svg-color and chart-pie-total everywhere and the cue warnings at board (STAGE_CHECKS fail_cues, voice/cast and cli), ::video refused by the script and board checks, the board check's teaching-note rule; 0.2.7: the M2 self-check fixes — state/ next, approve, shown, status, stagedoc, credit; commit/ cli and checks; source/scope; 0.2.5: board captures as pictures — stdo/capture/shots.py, "
+check(sv and sv.group(1) == "36", "SCRIPTS_VERSION is 36 (0.2.9: s2v 0.18's AI video clips, shipped dark — stdo/clips.py, state/clipcmd.py (clip-status, clip-pick-preview, clip-pick), credit-prune and AI credit entries, collect's clips and proxy_clips, hold --kind gen, video_generation protected, the guard's clip rules, P-CLIP and runner forms, the video commit's clips; 0.2.8: s2v 0.17's visuals — s2vlint's svg-color and chart-pie-total everywhere and the cue warnings at board (STAGE_CHECKS fail_cues, voice/cast and cli), ::video refused by the script and board checks, the board check's teaching-note rule; 0.2.7: the M2 self-check fixes — state/ next, approve, shown, status, stagedoc, credit; commit/ cli and checks; source/scope; 0.2.5: board captures as pictures — stdo/capture/shots.py, "
       "capture.py shot's internal-page and final-address rules, board.py, claims/ check and cli, state/ credit, gates, "
       "shown and stagechecks, commit/video.py's ③ binding; 0.2.4: URL sources — capture.py source and recheck, "
       "stdo/capture/files.py, source/page.py, state/urlsource.py, flow.py begin --url and record-source, collect.py, "

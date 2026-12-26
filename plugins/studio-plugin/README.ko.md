@@ -408,6 +408,13 @@ python3 .claude/studio/scripts/hooks.py install
   받으려면 새 것을 고르세요(`new`, `--take .claude/agents/std-fact-checker.md=new`). 직접 고친 가이드나 페르소나는
   충돌로 나옵니다: `new`를 고르거나, `local`을 두고 블록 내용을 손으로 더하세요. 업데이트 뒤 다시 이어 가는 영상은
   스크립트 버전 34가 쓴 검사 결과가 인정되지 않으니 단계마다 검사를 다시 실행하세요.
+- **0.2.9**: s2v 0.18의 AI 생성 영상 클립을 위한 기반입니다. 아직 사용자에게 달라지는 점은 없습니다 — 이 버전에서는 AI
+  영상 생성을 켤 수 없으므로 대본·board 검사는 여전히 `::video{gen=…}`을 거부하고, 이제 그 이유를 함께 알려 줍니다.
+  `video_generation`은 보호된 설정입니다(`config set`은 `off`만 받음). 가드는 Studio 레포에서 `s2v clip pick`·`unpick`·
+  `redo`·`setup`을 거부하고, 영상의 `clips/` 폴더를 보호하며, node 옵션을 붙이거나 `bun`·`deno run`으로 실행하거나
+  s2v의 `dist` 폴더에서 `node main.js`로 실행한 s2v도 알아봅니다. s2v의 `video-cue-ignored` 정보는 board 검사에서
+  실패합니다. `s2v.min_version`은 0.17.0 그대로입니다. `/std update`가 필요합니다(스크립트 버전 36).
+  업데이트 뒤 다시 이어 가는 영상은 스크립트 버전 35가 쓴 검사 결과가 인정되지 않으니 단계마다 검사를 다시 실행하세요.
 
 ## 라이선스
 

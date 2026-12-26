@@ -14,7 +14,9 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    the pre-commit hook or the ignore blocks are not valid, this machine has no s2v path, a platform file is not
    checked by a person (or was checked more than 180 days ago), "harness changes not committed", and a leftover
    pronunciation merge with how to clear it.
-2. Show it to the person in their language. For each held video say what `/std resume <video>` will do.
+2. Show it to the person in their language. For each held video say what `/std resume <video>` will do. A video at
+   board whose generated clips still need a build or a pick goes back to board's clip step (`state.py clip-status
+   <video>`); AI video generation cannot be turned on in this version of Studio.
 3. A warning about the hook: `python3 .claude/studio/scripts/hooks.py install` (the person decides for a shared hook
    file). Commits since the last range check: `python3 .claude/studio/scripts/check_commit.py --since-last`.
 

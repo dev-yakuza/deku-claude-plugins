@@ -1,4 +1,4 @@
-# Studio scripts manifest v1 — SCRIPTS_VERSION 35
+# Studio scripts manifest v1 — SCRIPTS_VERSION 36
 56ffaab871f1206aa6907aa59fed1c438d89c90cb63b49e0be9561f7e2222bc0  audition.py
 01965bdb48cb4d49c3b14bb8817e390e277dceea3f44e152572dc6e08c5e3b1a  capture.py
 77bb05f342ea456896a0ef03fbc94f86930215f8cce1597eba3e9ec7233e6f01  check_assets.py
@@ -11,7 +11,7 @@ eadfbcadd331abd00e6ccbd22f53b008399f0481a3f1debe4ca65166a9536308  lock.py
 549ee6ae2bd5ff61040e82fce8b360eee54da35656ca9ac51216d812f0ae41b9  resolve_assets.py
 7ba9bf0cb6fda17c99087818119e5a9359d1e456d41ed1501c8b076c74cf256e  run_s2v.py
 b8124e809f97a366140759da748b5173b77649b715338dbbcfd61c98dd7644d3  state.py
-b4864c1d7d18addef7b9dcf861fa997a946e0e1561a5a3120d3ac3a3c37966c4  stdo/__init__.py
+4e8062ee48188cf833a9f0f6038b8b34306def260affe5ac419f5b5927c289a5  stdo/__init__.py
 729bee1fc2852360e7da1ee073b5dd552479fc494fc61f8573ecfc2133739435  stdo/board.py
 dcb414ccb78c7898018214d9e4a0b9f1adbf27e00dc8c4665a8a3cd86ae66fa4  stdo/capture/__init__.py
 15ebbbfa54865f2d9b91e4844ae2a6cf662976edb6c9f4c3ef5f93d8a09c7c32  stdo/capture/cli.py

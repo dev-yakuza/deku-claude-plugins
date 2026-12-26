@@ -578,3 +578,25 @@ marked card keep the walk's block numbers. The fake s2v reports 0.17.0 and `s2v.
 compares with the config template's value (`initcmd.min_version`), and `helpers.MIN_S2V` (the oldest
 `STUDIO_TEST_S2V`) is 0.17.0. `stdo/setup/doc.py` (`MAX_CHARS` only) and `stdo/state/schema.py` (`fail_cues`) are in
 `LEGACY_DEPS_CHANGED`.
+
+**0.2.9** (`SCRIPTS_VERSION` 36, s2v 0.18.0's AI video clips, shipped dark): the fake s2v reports 0.18.0 and has
+`clip build|review|pick|unpick|redo [--cancel]|status`, inspect's `clips`, the `clip-*` and `video-cue-ignored`
+diagnostics and the `clip` scenario (failed candidates with their exit, exit 73/76/1, `status` overrides)
+(`test_fake_s2v.Clips`, `test_real_keys` against `STUDIO_TEST_S2V`); `helpers.MIN_S2V` is 0.18.0 while
+`s2v.min_version` stays 0.17.0. `test_f2.py`: consent is off (`clips.CONSENT_COMMAND`; a hand-written consent record
+changes nothing, the script and board checks refuse `::video{gen}` with the reason, `config set video_generation`
+takes only `off`, the key is protected in both lists and the template), and with the constant patched on: the
+consent's state (the lock's model, revision, license, license URL and sha, and Studio's terms make it stale, the
+runner's revision does not), each pick key's state (`clips.key_state`), the board's clip lines, board inputs that are
+`[]` without clips, `proxy_clips` in ③'s tuple and the commit's light check, `hold --kind gen` and `release-lock` on
+`busy.gen`, `video-cue-ignored` failing at board only; `state.py clip-status`, `clip-pick-preview` (the question
+block, the options from what is there, the second question past four) and `clip-pick` (the hash checked before the
+answer is used, `lines-not-shown`, keep closing an open round, redo's pending record, fallback with its AI credit
+pruned) on the fake s2v; the guard (`s2v clip pick|unpick|redo|setup` refused, `clip build` only under `lock.py
+--kind gen`, without `--takes`, with consent; `review` only with `--no-commands`; node options, `bun`, `deno run` and
+a relative `main.js` in s2v's dist recognized; `clips/` protected, a build's own `clips` folder not); the video
+commit takes a recorded clip of the recorded bytes and `clips/clips.json` and skips other mp4s; AI credit entries
+(`credits.ai_item`, `normalize`, `lines` within 200 characters, `unsupported` without consent) and
+`clips.prune_targets`. `stdo/s2vcall.py`, `stdo/credits.py`, `stdo/state/argv.py`, `commands.py`, `labels.py`,
+`router.py`, `schema.py`, `tuples.py`, `stdo/commit/approvals.py`, `summary.py` and `video.py` are in
+`LEGACY_DEPS_CHANGED` (`test_guard_backstop.py` run again).

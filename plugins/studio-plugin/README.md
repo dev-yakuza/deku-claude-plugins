@@ -450,6 +450,14 @@ the repository): [docs/removing.md](docs/removing.md).
   guide or persona you edited comes back as a conflict: choose `new`, or keep `local` and add the blocks by hand. A
   video started again later (resumed after the update) has check results from scripts version 34, which do not count:
   run each stage's check again.
+- **0.2.9**: groundwork for s2v 0.18's AI-generated video clips; nothing changes for you yet — AI video generation
+  cannot be turned on in this version, so the script and board checks still refuse `::video{gen=…}`, now saying why.
+  `video_generation` is a protected setting (`config set` takes only `off`). The guard refuses `s2v clip pick`,
+  `unpick`, `redo` and `setup` in a Studio repository, protects a video's `clips/` folder, and recognizes s2v also when
+  it is run with node options, through `bun` or `deno run`, or as `node main.js` in s2v's `dist` folder. s2v's
+  `video-cue-ignored` information fails the board check. `s2v.min_version` stays 0.17.0. Needs `/std update`
+  (scripts version 36); a video resumed after the update has check results from scripts version 35, which do not
+  count: run each stage's check again.
 
 ## License
 
