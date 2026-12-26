@@ -73,6 +73,10 @@ Each script has its own table; a code means only what its script's table says.
 | 5 | the video's state lock is busy | wait and retry |
 | 6 | no usable evidence of a person's answer (`approve`, `reject-source-diff`, `repin`, `exclude-output`, `unlock`, `credit`; `credit`'s `fields-not-shown`: the question missed one of the eight lines) | ask with AskUserQuestion (fixed label), then run the command once |
 | 1 | `credit-preview` · `credit`: the draft entry is incomplete, its floor is not the image's, a line is over 200 characters, or it changed since the preview | fix the draft, preview and ask again |
+| 0 · 1 | `clip-status`: every shown clip recorded · a key still needs a build or a pick | 0: go on; 1: the board's clip step |
+| 1 | `clip-pick-preview` · `clip-pick`: no such key now, the clip changed since the question, the choice is not offered, or s2v's clip command failed | `clip-pick-preview` and ask again |
+| 3 | `clip-status` · `clip-pick-preview` · `clip-pick`: AI video clips are off (no consent — always in this version) or s2v is older than 0.18.0 | tell the person the reason |
+| 6 | `clip-pick`: no usable answer, or `lines-not-shown` (the question missed a line of the block) | preview, ask with the block unchanged, run once |
 
 **`check_commit.py`** (`--staged` is the pre-commit hook's check) **and `hooks.py`**
 

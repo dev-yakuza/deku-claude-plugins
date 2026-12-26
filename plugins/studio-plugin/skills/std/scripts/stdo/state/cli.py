@@ -19,6 +19,9 @@
     state.py done <video> [--lang l]                                       (after the video commit)
     state.py abandon <video> [--lang l]                                    (evidence: 중단 <video> <lang>)
     state.py overlay --from <json> --expect <sha12>                        (evidence: 사내설정 <sha12>)
+    state.py clip-status <video> [--lang l]                                (the board's clip step; stdo/state/clipcmd.py)
+    state.py clip-pick-preview <video> <key8> [--no-build] [--lang l]
+    state.py clip-pick <video> <key8> <keep|rN-n|redo|fallback> --expect <h12>   (evidence: the choice's label)
 
 Exit: 0 ok · 1 failed · 2 usage/setup · 3 entry refused · 4 waiting for a person · 5 state lock busy.
 """
@@ -124,7 +127,7 @@ def main(argv, providers=None, hooks=None, cwd=None, flock=None):
             return _status(repo, root, _opts(rest, {"--json", "--since-last"}, set()), unsafe, providers)
         if unsafe:
             raise Usage(unsafe)  # nothing machine-local is read or written through a link (m1-plan §3.1 review U1)
-        o = _opts(rest, {"--json", "--proxy", "--begin", "--end"},
+        o = _opts(rest, {"--json", "--proxy", "--begin", "--end", "--no-build"},
                   {"--lang", "--enter", "--output", "--platform", "--from", "--expect", "--source", "--kind",
                    "--reason", "--ask-before", "--url", "--from-recheck"})
         if cmd == "begin":
@@ -154,6 +157,13 @@ def main(argv, providers=None, hooks=None, cwd=None, flock=None):
             if cmd == "credit-preview":
                 return cr.preview(repo, root, vdir, state, o)
             return cr.credit(repo, vdir, state, o, hooks, list(argv), gates._with_evidence)
+        if cmd in ("clip-status", "clip-pick-preview", "clip-pick"):
+            from . import clipcmd
+            if cmd == "clip-status":
+                return clipcmd.status(repo, vdir, state, lang, ctx, o, providers)
+            if cmd == "clip-pick-preview":
+                return clipcmd.pick_preview(repo, vdir, state, lang, ctx, o, providers)
+            return clipcmd.pick(repo, vdir, state, lang, ctx, o, providers, hooks, list(argv), gates._with_evidence)
         if cmd == "record-source":
             return flow.record_source(repo, vdir, state, cfg, hooks, url=o.get("--url"),
                                       from_recheck=o.get("--from-recheck"))

@@ -96,9 +96,19 @@ def run_clip_status(s2v_path):
     return data
 
 
+def run_clip(s2v_path, args):
+    """`s2v clip <args>` as a child process (state.py clip-status and clip-pick only): (exit, stdout, stderr)."""
+    cmd = ["node", _main_js(s2v_path), "clip"] + list(args)
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", "cannot run s2v clip: %s" % e
+    return out.returncode, out.stdout, out.stderr
+
+
 class Providers(object):
     def __init__(self, inspect=None, source=None, inspect_at=None, version=None, sentences=None, services=None,
-                 clip_status=None):
+                 clip_status=None, clip=None):
         self.inspect = inspect or (lambda ctx: run_inspect(ctx["s2v_path"], ctx["script"]))
         self.source = source or default_source
         self.inspect_at = inspect_at or (lambda ctx, hv: run_inspect(ctx["s2v_path"], ctx["script"], hash_version=hv))
@@ -106,6 +116,7 @@ class Providers(object):
         self.sentences = sentences or (lambda ctx: run_sentences(ctx["s2v_path"], ctx["script"]))
         self.services = services or (lambda ctx: run_services_status(ctx["s2v_path"]))
         self.clip_status = clip_status or (lambda ctx: run_clip_status(ctx["s2v_path"]))
+        self.clip = clip or (lambda ctx, args: run_clip(ctx["s2v_path"], args))
 
     def collect(self, ctx, state, lang, ins=None):
         ins = ins if ins is not None else self.inspect(ctx)

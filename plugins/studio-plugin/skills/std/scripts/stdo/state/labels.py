@@ -64,13 +64,49 @@ def commit(tree12):
     return "커밋 %s" % tree12
 
 
+# the board's clip step (0.2.9): a pick key's question (state.py clip-pick-preview); `다른 선택` is not a decision —
+# it opens the second question and runs no command
+def clip_keep(video, pick, h12):
+    return "그대로 %s %s %s" % (video, pick, h12)
+
+
+def clip_pick(video, name, h12):
+    return "고르기 %s %s %s" % (video, name, h12)
+
+
+def clip_redo(video, h12):
+    return "다시 만들기 %s %s" % (video, h12)
+
+
+def clip_fallback(video, h12):
+    return "대체 유지 %s %s" % (video, h12)
+
+
+def clip_other(video, h12):
+    return "다른 선택 %s %s" % (video, h12)
+
+
+def clip_label(video, choice, pick, h12):
+    """The label of `state.py clip-pick`'s choice (keep needs the current pick)."""
+    if choice == "keep":
+        return clip_keep(video, pick, h12)
+    if choice == "redo":
+        return clip_redo(video, h12)
+    if choice == "fallback":
+        return clip_fallback(video, h12)
+    return clip_pick(video, choice, h12)
+
+
 # word -> (kind, field names); a field named h12/sha12/tree12 is 12 lowercase hex characters
 TEMPLATE = {"승인": ("approve", ("video", "h12")), "거부": ("reject", ("video", "h12")),
             "재고정": ("repin", ("video", "h12")), "제외": ("exclude", ("video", "h12")),
             "해제": ("unlock", ("video", "lang", "held")), "출처": ("credit", ("video", "h12")),
             "중단": ("abandon", ("video", "lang")), "사내설정": ("overlay", ("sha12",)),
             "설정": ("setting", ("h12",)), "갱신": ("update", ("h12",)), "커밋": ("commit", ("tree12",)),
-            "플랫폼": ("platform", ("h12",))}
+            "플랫폼": ("platform", ("h12",)),
+            "그대로": ("clip-keep", ("video", "pick", "h12")), "고르기": ("clip-pick", ("video", "pick", "h12")),
+            "다시 만들기": ("clip-redo", ("video", "h12")), "대체 유지": ("clip-fallback", ("video", "h12")),
+            "다른 선택": ("clip-other", ("video", "h12"))}
 _WORD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
 
@@ -79,6 +115,8 @@ def parse(label):
     if not isinstance(label, str):
         raise NoLabel("a label is text")
     parts = label.split(" ")
+    if len(parts) > 1 and " ".join(parts[:2]) in TEMPLATE:  # a two-word head (다시 만들기, 대체 유지, 다른 선택)
+        parts = [" ".join(parts[:2])] + parts[2:]
     spec = TEMPLATE.get(parts[0])
     if spec is None:
         raise NoLabel("%r is not a Studio label" % parts[0])
@@ -103,6 +141,23 @@ PLANNED = {"approve-actor": "a later version", "move": "later", "rollback": "a l
 
 class NoLabel(Exception):
     """The command line has no label the guard can check (with the reason)."""
+
+
+CLIP_PICK = re.compile(r"^r\d{1,4}-[1-4]$")
+
+
+def _clip_pick_of(vdir, key8):
+    """The current pick of the one clips.json key starting with `key8` (NoLabel when there is none)."""
+    try:
+        with open(os.path.join(vdir, "clips", "clips.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        found = [e for k, e in data["clips"].items() if isinstance(k, str) and k.startswith(key8)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        found = []
+    pick = found[0].get("pick") if len(found) == 1 and isinstance(found[0], dict) else None
+    if not isinstance(pick, str) or not CLIP_PICK.match(pick):
+        raise NoLabel("clip %s has no current pick to keep" % key8)
+    return pick
 
 
 def video_dir(repo, studio_root, video):
@@ -248,6 +303,21 @@ def expected(argv, repo, studio_root):
         if pos:
             raise NoLabel("overlay takes no video id")
         return overlay(expect), expect, None
+    if cmd == "clip-pick":
+        # 0.2.9: the label of the choice; `keep` names the pick s2v's clips.json holds for that key now (state.py
+        # checks it again with the hash before the answer is used)
+        if not isinstance(expect, str) or not HASH12.match(expect):
+            raise NoLabel("--expect must be the 12 lowercase hex characters shown in the question")
+        if len(pos) != 3 or not re.match(r"^[0-9a-f]{8,16}$", pos[1]):
+            raise NoLabel("clip-pick needs a video id, a pick key (8 hex) and keep, rN-n, redo or fallback")
+        vdir, st = _video(repo, studio_root, pos[0])
+        choice = pos[2]
+        pick = None
+        if choice == "keep":
+            pick = _clip_pick_of(vdir, pos[1])
+        elif choice not in ("redo", "fallback") and not CLIP_PICK.match(choice):
+            raise NoLabel("clip-pick's choice is keep, rN-n, redo or fallback")
+        return clip_label(st["video"], choice, pick, expect), expect, st["video"]
     if cmd in PLANNED:
         when = PLANNED[cmd]
         raise NoLabel("state.py %s %s — there is no approval label for it yet" % (

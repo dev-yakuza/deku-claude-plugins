@@ -17,10 +17,10 @@ from stdo import clips, s2vlint
 from stdo.claims import check as ccheck
 from stdo.commit import approvals, summary
 from stdo.guard.repos import RepoInfo
-from stdo.state import collect, stagechecks, store, tuples
+from stdo.state import clipcmd, collect, stagechecks, store, tuples
 from test_m1b import FlowCase as HoldCase
 from test_m1e import FAKE_ROOT, FlowCase, S2, SCRIPT
-from test_m1g import IMG, BoardCase
+from test_m1g import IMG, BoardCase, stamp
 
 MAIN = os.path.join(FAKE_ROOT, "packages", "cli", "dist", "main.js")
 # the fake s2v's `clip status --json` lock (drivers/fake_s2v_cli main.js clipStatus)
@@ -373,6 +373,125 @@ class GenBoard(GenBoardCase):
             f.write(b"\0")
         self.assertEqual(self.check_board(), 1)
         self.assertIn("pick the clip first", self.out)
+
+
+class ClipStep(GenBoardCase):
+    """state.py clip-status / clip-pick-preview / clip-pick with the constant on."""
+
+    def clip_preview(self, key8, *extra):
+        self.assertEqual(self.state("clip-pick-preview", "v1", key8, *extra), 0, self.err)
+        out = self.out.splitlines()
+        h = [l.split()[1] for l in out if l.startswith("hash12 ")][0]
+        q = out[out.index([l for l in out if l.startswith("question ")][0]) + 1:out.index("end of question")]
+        opts = [l for l in out if l.startswith("options: ")][0][len("options: "):].split(" | ")
+        return h, q, opts
+
+    def pick(self, key8, choice, h, q, answer, drop=None):
+        argv = ["clip-pick", "v1", key8, choice, "--expect", h]
+        self.tool += 1
+        from stdo.state import evidence
+        from stdo.state.argv import argv_sha
+        lines = [l for l in q if l != drop]
+        ev = {"schema": 1, "argv_sha": argv_sha(argv), "session_id": "sess-m1f", "tool_use_id": "toolu_k%d" % self.tool,
+              "question_index": 0, "question": "\n".join(lines), "answer": answer, "mode": "human",
+              "written_at": stamp()}
+        os.makedirs(evidence.local_dir(self.repo), exist_ok=True)
+        with open(evidence.pending_path(self.repo), "w") as f:
+            json.dump(ev, f, ensure_ascii=False)
+        return self.state(*argv)
+
+    def test_build_pick_redo_keep_fallback(self):
+        k8 = self.key()[:8]
+        self.assertEqual(self.state("clip-status", "v1"), 1)
+        self.assertIn("clip %s need-build" % k8, self.out)
+        self.assertIn("studio-run: yes", self.out)
+        self.assertIn("--only %s" % self.key(), self.out)
+        h, q, opts = self.clip_preview(k8, "--no-build")
+        self.assertEqual(opts, ["대체 유지 v1 %s" % h])
+        self.assertEqual(q[0], "[v1] 클립 %s — exit.1 · hash %s" % (k8, h))
+        self.assertIn(clipcmd.CHECK_LINE, q)
+        script = os.path.join(self.vdir, "script.ko.md")
+        self.assertEqual(self.fake("clip", "build", script, "--no-open").returncode, 0)
+        self.assertEqual(self.state("clip-status", "v1"), 1)
+        self.assertIn("clip %s need-pick" % k8, self.out)
+        h2, q, opts = self.clip_preview(k8)
+        self.assertNotEqual(h2, h)
+        self.assertEqual(opts, ["고르기 v1 r0-1 %s" % h2, "고르기 v1 r0-2 %s" % h2, "다시 만들기 v1 %s" % h2,
+                                "대체 유지 v1 %s" % h2])
+        # the old hash: refused before the evidence is used
+        self.assertEqual(self.pick(k8, "r0-1", h, q, "고르기 v1 r0-1 %s" % h), 1)
+        self.assertIn("not what the question showed", self.err)
+        # a line left out of the question
+        self.assertEqual(self.pick(k8, "r0-1", h2, q, "고르기 v1 r0-1 %s" % h2, drop=clipcmd.CHECK_LINE), 6)
+        self.assertIn(clipcmd.LINES_NOT_SHOWN, self.err)
+        self.assertEqual(self.pick(k8, "r0-1", h2, q, "고르기 v1 r0-1 %s" % h2), 0, self.err)
+        rec = store.read_state(self.vdir)["clips"][self.key()]
+        self.assertEqual((rec["choice"], rec["pick"], rec["approved_by"]), ("pick", "r0-1", "human"))
+        self.assertEqual(rec["clip_sha256"], self.ins()["clips"][0]["clip_sha256"])
+        self.assertEqual(self.state("clip-status", "v1"), 0, self.err)
+        self.assertIn("all recorded", self.out)
+        # redo: a pending record, the old pick stays
+        h3, q, opts = self.clip_preview(k8)
+        self.assertEqual(opts[0], "그대로 v1 r0-1 %s" % h3)
+        from stdo.state import labels
+        self.assertEqual(labels.expected(["clip-pick", "v1", k8, "keep", "--expect", h3], self.repo, "studio"),
+                         ("그대로 v1 r0-1 %s" % h3, h3, "v1"))
+        self.assertEqual(labels.expected(["clip-pick", "v1", k8, "redo", "--expect", h3], self.repo, "studio")[0],
+                         "다시 만들기 v1 %s" % h3)
+        with self.assertRaises(labels.NoLabel):
+            labels.expected(["clip-pick", "v1", "0" * 8, "keep", "--expect", h3], self.repo, "studio")
+        self.assertEqual(self.pick(k8, "redo", h3, q, "다시 만들기 v1 %s" % h3), 0, self.err)
+        rec = store.read_state(self.vdir)["clips"][self.key()]
+        self.assertEqual((rec["choice"], rec["round"], rec["pick"]), ("pending", 1, "r0-1"))
+        self.assertIn("need-build", (self.state("clip-status", "v1"), self.out)[1])
+        # keep while the round is open: it is closed and the pick recorded again
+        h4, q, opts = self.clip_preview(k8)
+        self.assertEqual(self.pick(k8, "keep", h4, q, "그대로 v1 r0-1 %s" % h4), 0, self.err)
+        x = self.ins()["clips"][0]
+        self.assertEqual((x["round"], x["closed"], x["pick"]), (1, 1, "r0-1"))
+        self.assertEqual(store.read_state(self.vdir)["clips"][self.key()]["choice"], "pick")
+        # fallback: unpicked in s2v, recorded
+        h5, q, opts = self.clip_preview(k8)
+        self.assertEqual(self.pick(k8, "fallback", h5, q, "대체 유지 v1 %s" % h5), 0, self.err)
+        self.assertEqual(self.ins()["clips"][0]["state"], "fallback")
+        self.assertEqual(store.read_state(self.vdir)["clips"][self.key()]["choice"], "fallback")
+        self.assertEqual(self.state("clip-status", "v1"), 0, self.err)
+        events = [e for e in store.read_log(self.vdir) if e.get("event") == "clip-pick"]
+        self.assertEqual([e["choice"] for e in events], ["r0-1", "redo", "keep", "fallback"])
+
+    def test_refusals(self):
+        k8 = self.key()[:8]
+        h, q, _opts = self.clip_preview(k8)
+        self.assertEqual(self.pick(k8, "keep", h, q, "그대로 v1 r0-1 %s" % h), 1)
+        self.assertIn("no picked clip to keep", self.err)
+        self.assertEqual(self.pick(k8, "r0-1", h, q, "고르기 v1 r0-1 %s" % h), 1)
+        self.assertIn("not a candidate", self.err)
+        self.assertEqual(self.state("clip-pick-preview", "v1", "deadbeef"), 1)
+        self.assertEqual(self.state("clip-pick", "v1", k8, "r9", "--expect", h), 2)
+        with mock.patch.object(clips, "CONSENT_COMMAND", False):
+            self.assertEqual(self.state("clip-status", "v1"), 3)
+            self.assertIn(clips.OFF_WHY, self.err)
+
+    def test_many_choices_take_two_questions(self):
+        x = entry(state="picked", pick="r0-1", sha="s" * 64, cands=["r1-1", "r1-2"], rnd=1)
+        first, second = clipcmd.choices("v1", x, "a" * 12, True)
+        self.assertEqual(first, ["그대로 v1 r0-1 " + "a" * 12, "고르기 v1 r1-1 " + "a" * 12,
+                                 "고르기 v1 r1-2 " + "a" * 12, "다른 선택 v1 " + "a" * 12])
+        self.assertEqual(second, ["다시 만들기 v1 " + "a" * 12, "대체 유지 v1 " + "a" * 12])
+        self.assertEqual(clipcmd.choices("v1", x, "a" * 12, False)[1], [])
+        closed = dict(x, closed=1)  # a closed round's candidates were let go
+        self.assertEqual(clipcmd.choices("v1", closed, "a" * 12, False)[0], ["그대로 v1 r0-1 " + "a" * 12,
+                                                                           "대체 유지 v1 " + "a" * 12])
+
+
+class ClipLabels(unittest.TestCase):
+    def test_parse_and_classes(self):
+        from stdo.state import commands, labels
+        self.assertEqual(labels.parse("다시 만들기 v1 " + "a" * 12), ("clip-redo", {"video": "v1", "h12": "a" * 12}))
+        self.assertEqual(labels.parse("그대로 v1 r0-1 " + "a" * 12)[0], "clip-keep")
+        self.assertTrue(commands.needs_evidence("clip-pick"))
+        for c in ("clip-status", "clip-pick-preview", "credit-prune"):
+            self.assertFalse(commands.needs_evidence(c), c)
 
 
 if __name__ == "__main__":

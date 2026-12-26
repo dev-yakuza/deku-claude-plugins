@@ -9,12 +9,14 @@ EVIDENCE_FREE = frozenset(["next", "record-brief", "loop", "status", "sync", "sh
                            # 0.0.28 §13: a person's later pause request; the guard's allow skips it (NO_AUTO)
                            "ask-before",
                            # 0.2.4: records capture.py recheck's result (a URL source), like record-source
-                           "record-recheck"])
+                           "record-recheck",
+                           # 0.2.9: the board's clip step (reads s2v, records nothing) and the AI credits' tidy-up
+                           "clip-status", "clip-pick-preview", "credit-prune"])
 # M0b-2: these record a person's decision and consume the guard's evidence (exit 6 without it)
 APPROVAL = frozenset(["approve", "reject-source-diff", "repin", "exclude-output", "unlock", "abandon", "overlay",
-                      "credit"])
+                      "credit", "clip-pick"])
 EVIDENCE = frozenset(["approve", "approve-actor", "credit", "unlock", "abandon", "move", "overlay",
-                      "exclude-output", "rollback"])
+                      "exclude-output", "rollback", "clip-pick"])
 IMPLEMENTED = frozenset(["next", "record-brief", "loop", "status", "sync", "stage-done",  # M0b-1
                          "shown", "approve", "reject-source-diff", "repin", "exclude-output", "unlock",
                          # M1b
@@ -25,7 +27,9 @@ IMPLEMENTED = frozenset(["next", "record-brief", "loop", "status", "sync", "stag
                          # 0.0.28
                          "ask-before",
                          # 0.2.4
-                         "record-recheck"])
+                         "record-recheck",
+                         # 0.2.9
+                         "clip-status", "clip-pick-preview", "clip-pick"])
 
 
 def needs_evidence(name):

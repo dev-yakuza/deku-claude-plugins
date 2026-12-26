@@ -15,6 +15,34 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 
 1. `python3 .claude/studio/scripts/state.py next <video> --enter board --output youtube` — exit 3: go to the stage it
    names.
+   - **Clips** (only when the script has a `::video{gen=…}` block an output shows; at the first output — for the
+     others, skip when `clip-status` says `all recorded`). AI video generation cannot be turned on in this version
+     of Studio, so this step is not reached yet.
+     1. `python3 .claude/studio/scripts/state.py clip-status <video>` prints one line per pick key
+        (`recorded`, `need-pick`, `need-build`, `failed`), `ready:`, `busy:` and, when keys need a build, the
+        minutes, `studio-run:` and `command:`. Exit 3: clips are off (tell the person the reason it prints).
+     2. A build: `busy:` not free → `state.py hold <video> lock --kind <gen|tts> --reason "<the busy line>"` and stop.
+        `ready: no` → tell the person the reason (the model is set up only by the person, in a terminal; a machine
+        that cannot make clips keeps the fallback). `studio-run: yes` → ask "[<video>] <N> clips, <M> candidates,
+        about <X> minutes — stops if this session closes (finished candidates stay)" with "Studio가 지금 실행",
+        "내 터미널에서 실행", "생성 없이 대체 화면"; `studio-run: no` → the person's terminal (show `command:`).
+        Studio runs `python3 .claude/studio/scripts/lock.py run --kind gen -- <the command: line>` with
+        `run_in_background`; exit 73 → `hold <video> lock --kind gen`; 76 → tell the person the disk is full and
+        stop. The person's terminal: show the command and stop (`/std resume` comes back here).
+     3. Every key that is not `recorded` is asked, except a `need-build` key whose build runs now (ask after it).
+        Show `node <s2v>/packages/cli/dist/main.js clip review <script> --no-open --no-commands`'s `review:` page
+        with `open <path>` and say the pick is this question's answer. Then
+        `python3 .claude/studio/scripts/state.py clip-pick-preview <video> <key8>` (add `--no-build` when the person
+        chose no generation or `ready: no`) prints `hash12`, the `question` block and `options:`. Ask with
+        AskUserQuestion: the question is the block pasted unchanged, the options exactly those labels. A
+        `then, after 다른 선택 …` line: if the person answers `다른 선택`, ask again with the same block and the
+        options it lists (no command for `다른 선택`). Several keys in one AskUserQuestion: run every `clip-pick`
+        answered with a label first, then the second questions.
+     4. Alone as your next tool call after the answer:
+        `python3 .claude/studio/scripts/state.py clip-pick <video> <key8> <keep|rN-n|redo|fallback> --expect <h12>`
+        (`그대로` → keep, `고르기 … rN-n` → rN-n, `다시 만들기` → redo, `대체 유지` → fallback). Exit 1 "not what
+        the question showed": preview and ask again. `redo` → back to 1 for the new round. Never run
+        `s2v clip pick`, `unpick` or `redo` yourself.
 2. Spawn the visual director (`std-visual-director`) with the script, `work/assets.json`, `work/source.md`,
    `.claude/studio/brand.json` and the `picture:` lines of `work/brief.md` (captures the person asked for: the
    director takes each into the `::image` block the writer placed for it, below). It changes only how the script looks — the frontmatter's `theme`, `logo`,
