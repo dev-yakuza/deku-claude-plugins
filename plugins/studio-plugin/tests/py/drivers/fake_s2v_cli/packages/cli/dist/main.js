@@ -85,6 +85,22 @@ const FLAGS = {
     workers: 'value',
   },
   'services status': { json: 'bool' },
+  // s2v 0.18 args.ts FLAGS['clip …']
+  'clip setup': { 'accept-ltx-license': 'bool', 'max-memory-gb': 'value' },
+  'clip build': {
+    'dry-run': 'bool',
+    json: 'bool',
+    takes: 'value',
+    only: 'value',
+    'max-memory-gb': 'value',
+    'no-open': 'bool',
+    'no-commands': 'bool',
+  },
+  'clip review': { 'no-open': 'bool', 'no-commands': 'bool' },
+  'clip pick': { key: 'value' },
+  'clip unpick': { key: 'value' },
+  'clip redo': { key: 'value', cancel: 'bool' },
+  'clip status': { json: 'bool' },
   // s2v args.ts FLAGS.capture
   capture: {
     out: 'value',
@@ -207,6 +223,7 @@ function parseScript(file) {
   const casts = Object.keys(typeof fm.cast === 'object' ? fm.cast : {});
   let para = null;
   const images = [];
+  const gens = []; // ::video{gen=…} blocks (s2v 0.18 core clip.ts genVideos: clip id <scene>.<n>, n counts gen videos)
   const flush = () => {
     if (para) {
       scene.blocks.push(para);
@@ -283,6 +300,14 @@ function parseScript(file) {
       const kind = leaf[1] === 'video' ? 'video' : leaf[1] === 'thumbnail' ? 'thumbnail' : 'image';
       if (src) images.push({ src: src[1], line: i + 1, kind });
       const label = leaf[2] ? leaf[2].slice(1, -1).trim() : '';
+      const gattrs = leaf[1] === 'video' ? attrsOf(leaf[3] || '') : {};
+      if (gattrs.gen !== undefined) {
+        const gen = { sceneId: scene.id, clipId: `${scene.id}.${gens.filter((g) => g.sceneId === scene.id).length + 1}`,
+          line: i + 1, attrs: gattrs };
+        gens.push(gen);
+        scene.blocks.push({ kind: 'leaf', type: 'video', label, attrs: leaf[3] || '', line: i + 1, gen });
+        continue;
+      }
       scene.blocks.push({ kind: 'leaf', type: leaf[1], label, attrs: leaf[3] || '', line: i + 1 });
       continue;
     }
@@ -308,7 +333,17 @@ function parseScript(file) {
     if (/:audio\{[^}]*src=/.test(line)) para.recorded = true;
   }
   flush();
-  return { file, text, fm, fmLine, scenes, images, casts };
+  return { file, text, fm, fmLine, scenes, images, casts, gens };
+}
+
+// a directive's attributes, quoted or not, read left to right: {gen="a b" seconds=3 from=assets/a.png}
+function attrsOf(text) {
+  const o = {};
+  const t = String(text).trim().replace(/^\{/, '').replace(/\}$/, '');
+  const re = /\s*([\w-]+)=(?:"([^"]*)"|'([^']*)'|([^\s"']+))/y;
+  let m;
+  while ((m = re.exec(t))) o[m[1]] = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4];
+  return o;
 }
 
 // inline HTML tags and emphasis marks are not text (remark: their text is)
@@ -597,8 +632,10 @@ function diagnostics(script) {
       });
   }
   d.push(...lintVisuals(script));
+  d.push(...clipDiagnostics(script));
   for (const x of (SCENARIO.lint && SCENARIO.lint.errors) || []) d.push({ severity: 'error', ...x });
   for (const x of (SCENARIO.lint && SCENARIO.lint.warnings) || []) d.push({ severity: 'warning', ...x });
+  for (const x of (SCENARIO.lint && SCENARIO.lint.infos) || []) d.push({ severity: 'info', ...x });
   return d;
 }
 
@@ -616,7 +653,7 @@ function load(file, keepGoing) {
 
 // ---------- version ----------
 function versionInfo() {
-  const base = { version: '0.17.0', code: 'fakec0de0001', commit: 'f'.repeat(40), dirty: false, stale_build: false, stale_packages: [] };
+  const base = { version: '0.18.0', code: 'fakec0de0001', commit: 'f'.repeat(40), dirty: false, stale_build: false, stale_packages: [] };
   const v = { ...base, ...(SCENARIO.version || {}) };
   if (!('id' in (SCENARIO.version || {}))) v.id = `${v.version}+${v.code}`;
   return v;
@@ -727,7 +764,12 @@ function inspect(script, shownPath) {
     const gone = [...files.values()].filter((f) => f.sha256 === null).map((f) => f.path);
     const own = typeof o === 'object' ? { ...o } : o; // the output's own attributes, not the whole outputs map
     for (const ig of TABLE.output_attrs_ignored) if (own && typeof own === 'object') delete own[ig];
-    presentation[name] = gone.length ? null : hashOf({ output: name, attrs: own, groups: groups.presentation });
+    const clipsShown = clipPresentation(script, name, ref); // only scripts with generated videos change
+    const pres = { output: name, attrs: own, groups: groups.presentation };
+    if (clipsShown.length) pres.clips = clipsShown;
+    const goneNow = [...files.values()].filter((f) => f.sha256 === null).map((f) => f.path);
+    presentation[name] = goneNow.length ? null : hashOf(pres);
+    if (goneNow.length && !gone.length) reasons[`presentation.${name}`] = [`missing file(s): ${goneNow.join(', ')}`];
     if (gone.length) reasons[`presentation.${name}`] = [`missing file(s): ${gone.join(', ')}`];
     outputs.push({
       name,
@@ -771,6 +813,7 @@ function inspect(script, shownPath) {
     voices: used.map((c) => ({ cast: c, voice: castSpec(script, c).voice || null, engine: 'qwen', lang: script.fm.lang })),
     characters: [],
     faces: [],
+    clips: clipEntries(script),
     files: [...files.values()].sort((a, b) => (a.path < b.path ? -1 : 1)),
   };
 }
@@ -1158,6 +1201,440 @@ function capture(positionals, values) {
   writeAtomicFile(out, r.png_hex !== undefined ? Buffer.from(String(r.png_hex), 'hex') : TINY_PNG);
 }
 
+// ---------- AI video clips (s2v 0.18: inspect `clips`, clip build/review/pick/unpick/redo/status) ----------
+// The pick key here is sha256-based (real s2v uses FNV-1a+fmix64, core clip.ts pickKey): only its inputs matter — the
+// normalized prompt, the from= file's sha256 with bg (I2V) or `t2v`, seconds, aspect and seed. Candidates are
+// `clips/.work/<key>-r<round>-<n>.mp4` with a record `<…>.json` ({ok, error, exit}); the picked clip is
+// `clips/<key>.mp4`; clips.json keeps keys it does not know (0.18). SCENARIO.clip = { build: { exit, fail:
+// {"<key8>": {"<n>": {exit, error}}}, stop_after }, status: {…overrides of clip status --json} }.
+const CLIP_TAKES = 2;
+const normPrompt = (p) => String(p || '').replace(/\s+/g, ' ').trim();
+const promptSha = (p) => sha256(normPrompt(p));
+const clipsDirOf = (script) => path.join(path.dirname(script.file), 'clips');
+const workDirOf = (script) => path.join(clipsDirOf(script), '.work');
+const candPath = (script, key, round, n) => path.join(workDirOf(script), `${key}-r${round}-${n}`);
+const PICK_RE = /^r(\d{1,4})-([1-4])$/;
+
+function clipSpec(g) {
+  const a = g.attrs;
+  const prompt = normPrompt(a.gen);
+  return {
+    prompt,
+    from: a.from,
+    fallback: a.fallback,
+    bg: (a.bg || '#ffffff').toLowerCase(),
+    seconds: a.seconds === undefined ? 5 : Number(a.seconds),
+    aspect: a.aspect || '16:9',
+    seed: a.seed === undefined ? parseInt(sha256(prompt).slice(0, 7), 16) : Number(a.seed),
+    takes: a.takes === undefined ? CLIP_TAKES : Number(a.takes),
+  };
+}
+
+function clipRefs(script) {
+  const dir = path.dirname(script.file);
+  return (script.gens || []).map((g) => {
+    const spec = clipSpec(g);
+    const fromSha = spec.from !== undefined ? fileSha(path.resolve(dir, spec.from)) : undefined;
+    const key =
+      spec.from !== undefined && !fromSha
+        ? null
+        : sha256(JSON.stringify([spec.prompt, fromSha ? `i2v:${fromSha}:${spec.bg}` : 't2v', spec.seconds, spec.aspect,
+          spec.seed])).slice(0, 16);
+    return { ...g, spec, key, fromSha: fromSha || null, fallback: spec.fallback !== undefined ? spec.fallback : spec.from };
+  });
+}
+
+function readClipsFile(script) {
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(clipsDirOf(script), 'clips.json'), 'utf8'));
+    return d && typeof d === 'object' && d.clips && typeof d.clips === 'object' ? d : { version: 1, clips: {} };
+  } catch {
+    return { version: 1, clips: {} };
+  }
+}
+
+function writeClipsFile(script, data) {
+  fs.mkdirSync(clipsDirOf(script), { recursive: true });
+  writeAtomicFile(path.join(clipsDirOf(script), 'clips.json'), `${JSON.stringify(data, null, 2)}\n`);
+}
+
+const pickRound = (pick) => Number(PICK_RE.exec(pick)[1]);
+const roundDone = (e) => !!e && ((e.pick && pickRound(e.pick) === e.round) || e.closed === e.round);
+const roundClosed = (e) => !!e && e.closed === e.round && !(e.pick && pickRound(e.pick) === e.round);
+const candidatesOf = (script, key, round) =>
+  [1, 2, 3, 4].filter((n) => fs.existsSync(`${candPath(script, key, round, n)}.mp4`));
+const recordOf = (script, key, round, n) => {
+  try {
+    return JSON.parse(fs.readFileSync(`${candPath(script, key, round, n)}.json`, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+function shownBy(script, sceneId) {
+  return Object.keys(outputsOf(script)).filter((o) => outputScenes(script, o).some((s) => s.id === sceneId));
+}
+
+// one entry per generated video, as real inspect lists them (cli inspect.ts inspectClips)
+function clipEntries(script) {
+  const refs = clipRefs(script);
+  if (!refs.length) return [];
+  const clips = readClipsFile(script);
+  return refs.map((r) => {
+    const e = r.key ? clips.clips[r.key] : undefined;
+    const round = r.key ? (e && Number.isInteger(e.round) ? e.round : 0) : null;
+    const closed = roundClosed(e);
+    const listed = (rd) =>
+      candidatesOf(script, r.key, rd).map((n) => ({ name: `r${rd}-${n}`, sha256: fileSha(`${candPath(script, r.key, rd, n)}.mp4`) }));
+    const candidates = r.key && !closed ? listed(round) : [];
+    const failed = [];
+    if (r.key && !closed)
+      for (let n = 1; n <= 4; n++) {
+        if (candidates.some((c) => c.name === `r${round}-${n}`)) continue;
+        const rec = recordOf(script, r.key, round, n);
+        if (rec && !rec.ok)
+          failed.push({ name: `r${round}-${n}`, error: typeof rec.error === 'string' ? rec.error : null,
+            exit: Number.isInteger(rec.exit) ? rec.exit : null });
+      }
+    const pickedSha = r.key && e && e.pick ? fileSha(path.join(clipsDirOf(script), `${r.key}.mp4`)) : null;
+    const missing = !!(r.key && e && e.pick && !pickedSha);
+    return {
+      clip_id: r.clipId,
+      scene: r.sceneId,
+      line: r.line,
+      outputs: shownBy(script, r.sceneId),
+      key: r.key,
+      prompt: r.spec.prompt,
+      prompt_sha256: promptSha(r.spec.prompt),
+      from: r.spec.from === undefined ? null : r.spec.from,
+      from_sha256: r.fromSha,
+      fallback: r.fallback === undefined ? null : r.fallback,
+      seconds: r.spec.seconds,
+      aspect: r.spec.aspect,
+      seed: r.spec.seed,
+      takes: r.spec.takes,
+      state: pickedSha ? 'picked' : r.fallback ? 'fallback' : 'none',
+      clip_sha256: pickedSha,
+      round,
+      pick: (e && e.pick) || null,
+      closed: closed ? e.round : null,
+      candidates,
+      failed,
+      closed_candidates: r.key && closed ? listed(round) : [],
+      file_missing: missing,
+    };
+  });
+}
+
+// clip-… and video-… diagnostics (cli lint-clips.ts), for the scenes an output shows
+function clipDiagnostics(script) {
+  const d = [];
+  const refs = clipRefs(script);
+  if (!refs.length) return d;
+  const dir = path.dirname(script.file);
+  const clips = readClipsFile(script);
+  const entries = clipEntries(script);
+  const shared = new Set();
+  refs.forEach((r, i) => {
+    for (const [attr, file] of [['from', r.spec.from], ['fallback', r.spec.fallback]])
+      if (file !== undefined && !fs.existsSync(path.resolve(dir, file)))
+        d.push({ severity: 'error', code: 'asset-missing', message: `video ${attr}= not found: ${file}`, line: r.line });
+    if (!shownBy(script, r.sceneId).length || r.key === null) return;
+    const x = entries[i];
+    const e = clips.clips[r.key];
+    const shows = x.state === 'fallback' ? `a render shows ${r.fallback} instead` : 'a render shows only the background; set fallback=';
+    if (e && e.pick && !x.clip_sha256)
+      d.push({ severity: 'warning', code: 'clip-file-missing', message: `${r.clipId}: clips/${r.key}.mp4 is gone (pick ${e.pick}): showing the fallback; pick again`, line: r.line });
+    else if (x.state !== 'picked') {
+      d.push(x.closed !== null
+        ? { severity: 'warning', code: 'clip-missing', message: `${r.clipId}: round ${x.round} was closed without a pick (s2v clip redo for new candidates): ${shows}`, line: r.line }
+        : x.candidates.length
+          ? { severity: 'warning', code: 'clip-unpicked', message: `${r.clipId}: ${x.candidates.length} candidate(s), none picked (s2v clip review): ${shows}`, line: r.line }
+          : { severity: 'warning', code: 'clip-missing', message: `${r.clipId}: no clip yet (s2v clip build): ${shows}`, line: r.line });
+      for (const [k, o] of Object.entries(clips.clips))
+        if (k !== r.key && o && o.pick && o.picked_from && o.picked_from.clipId === r.clipId && o.picked_from.promptSha === promptSha(r.spec.prompt)) {
+          d.push({ severity: 'warning', code: 'clip-stale', message: `${r.clipId}: a clip was picked with earlier inputs; s2v clip build / pick again`, line: r.line });
+          break;
+        }
+    }
+    const sharing = refs.filter((o) => o.key === r.key);
+    if (sharing.length > 1 && !shared.has(r.key)) {
+      shared.add(r.key);
+      d.push({ severity: 'info', code: 'clip-shared', message: `${sharing.map((o) => o.clipId).join(', ')} are the same clip (same prompt, input and seed): set seed= on one for another`, line: r.line });
+    }
+  });
+  // show= and zoom= cues after a generated video in its scene are not drawn
+  for (const s of script.scenes) {
+    let gen = null;
+    for (const b of s.blocks) {
+      if (b.kind === 'leaf' || b.kind === 'screen') {
+        gen = b.gen || null;
+        continue;
+      }
+      if (gen && b.kind === 'paragraph' && /:cue\[[^\]]*\]\{[^}]*\b(show|zoom)=/.test(b.text))
+        d.push({ severity: 'info', code: 'video-cue-ignored', message: `${gen.clipId}: show= and zoom= cues after a video are not drawn (sfx= still sounds)`, line: b.line });
+    }
+  }
+  return d;
+}
+
+// the presentation value of an output's generated videos (core inspect.ts: clip picked:<sha> | fallback:<image> | none)
+function clipPresentation(script, name, ref) {
+  const out = [];
+  clipEntries(script).forEach((x) => {
+    if (!x.outputs.includes(name)) return;
+    out.push({ clip: x.clip_id, state: x.state === 'picked' ? `picked:${x.clip_sha256}` : x.state === 'fallback' ? `fallback:${ref(x.fallback, 'image')}` : 'none' });
+  });
+  return out;
+}
+
+const clipMinutes = (seconds) => 0.7 + (5.3 * seconds) / 5;
+
+function clipPlan(script, only) {
+  const clips = readClipsFile(script);
+  const refs = clipRefs(script).filter((r) => shownBy(script, r.sceneId).length);
+  const byKey = new Map();
+  const noKey = [];
+  for (const r of refs) {
+    if (r.key === null) noKey.push(r);
+    else byKey.set(r.key, [...(byKey.get(r.key) || []), r]);
+  }
+  if (only) {
+    const chosen = new Map();
+    for (const item of only) {
+      const found = [...byKey.keys()].filter((k) => k === item || (item.length === 8 && k.startsWith(item)));
+      if (found.length !== 1) {
+        err(`--only ${item}: no clip of this script has that key (shown by an output, its from= file there); the script may have changed: see s2v inspect --json`);
+        process.exit(2);
+      }
+      if (chosen.has(found[0])) {
+        err(`--only ${item}: given twice`);
+        process.exit(2);
+      }
+      chosen.set(found[0], byKey.get(found[0]));
+    }
+    byKey.clear();
+    for (const [k, v] of chosen) byKey.set(k, v);
+    noKey.length = 0;
+  }
+  const jobs = [];
+  const picked = [];
+  const closed = [];
+  for (const [key, rs] of byKey) {
+    const e = clips.clips[key];
+    const round = e && Number.isInteger(e.round) ? e.round : 0;
+    if (roundDone(e)) {
+      (roundClosed(e) ? closed : picked).push(key);
+      continue;
+    }
+    const want = Math.max(...rs.map((r) => r.spec.takes));
+    const have = candidatesOf(script, key, round);
+    for (let n = 1; n <= want; n++)
+      if (!have.includes(n))
+        jobs.push({ key, clipIds: rs.map((r) => r.clipId), round, n, seed: rs[0].spec.seed + round * 4 + n - 1, seconds: rs[0].spec.seconds });
+  }
+  return { jobs, picked, closed, noKey, minutes: jobs.reduce((m, j) => m + clipMinutes(j.seconds), 0) };
+}
+
+function parseOnly(v) {
+  if (v === undefined) return undefined;
+  const items = String(v).split(',');
+  if (!items.every((k) => /^[0-9a-f]{8}([0-9a-f]{8})?$/.test(k))) throw new UsageError('--only takes keys (16 or 8 hex) separated by commas');
+  return items;
+}
+
+function writeReview(script, commands) {
+  fs.mkdirSync(workDirOf(script), { recursive: true });
+  const page = path.join(workDirOf(script), `review.${path.basename(script.file)}.html`);
+  const rows = clipEntries(script).flatMap((x) =>
+    x.candidates.map((c) => `<li data-key="${x.key}">${x.clip_id} ${c.name}${commands ? ` <pre class="cmd" data-cmd="s2v clip pick ${script.file} ${x.clip_id} ${c.name} --key ${x.key.slice(0, 8)}"></pre>` : ''}</li>`));
+  fs.writeFileSync(page, `<!doctype html><ul>${rows.join('')}</ul>${commands ? '<p>copy the command</p>' : ''}\n`);
+  err(`review: ${page}`);
+  return page;
+}
+
+function clipBuild(script, values) {
+  const only = parseOnly(values.only);
+  if (values.json && !values['dry-run']) throw new UsageError('s2v clip build: --json needs --dry-run');
+  const plan = clipPlan(script, only);
+  if (values['dry-run']) {
+    const j = {
+      frozen: {},
+      candidates: plan.jobs,
+      picked: plan.picked,
+      closed: plan.closed,
+      missingFrom: plan.noKey.map((r) => ({ clipId: r.clipId, from: r.spec.from })),
+      minutes: Math.ceil(plan.minutes),
+      lowRam: false,
+      unused: { files: 0, bytes: 0 },
+    };
+    if (values.json) out(j);
+    else err(plan.jobs.length ? `${plan.jobs.length} candidate(s), about ${Math.ceil(plan.minutes)}m` : 'nothing to make');
+    return;
+  }
+  const b = (SCENARIO.clip && SCENARIO.clip.build) || {};
+  if (b.exit === 73) {
+    err('busy (lock): the machine lock is held by another s2v (pid 4242, tts)');
+    process.exit(73);
+  }
+  if (b.exit === 76) {
+    err('disk space low: 9 GB; finished candidates are kept');
+    process.exit(76);
+  }
+  if (b.exit === 1) {
+    err('the clip model is not set up: run s2v clip setup --accept-ltx-license');
+    process.exit(1);
+  }
+  fs.mkdirSync(workDirOf(script), { recursive: true });
+  let made = 0;
+  for (const j of plan.jobs) {
+    if (b.stop_after !== undefined && made >= b.stop_after) {
+      err('interrupted; finished candidates are kept');
+      process.exit(130);
+    }
+    const f = ((b.fail || {})[j.key.slice(0, 8)] || {})[String(j.n)];
+    const base = candPath(script, j.key, j.round, j.n);
+    if (f) fs.writeFileSync(`${base}.json`, JSON.stringify({ ok: false, error: f.error || 'failed', exit: f.exit === undefined ? 1 : f.exit }));
+    else {
+      fs.writeFileSync(`${base}.mp4`, Buffer.concat([Buffer.from('FAKEMP4'), Buffer.from(sha256(`${j.key}:${j.round}:${j.n}:${j.seed}`))]));
+      fs.writeFileSync(`${base}.json`, JSON.stringify({ ok: true, seed: j.seed }));
+    }
+    made++;
+  }
+  err(`made ${made} candidate(s)`);
+  writeReview(script, !values['no-commands']);
+}
+
+function refOf(script, clipId, keyArg) {
+  const r = clipRefs(script).find((x) => x.clipId === clipId);
+  if (!r || r.key === null) {
+    err(`${clipId}: no generated video with that id (or its from= file is missing)`);
+    process.exit(1);
+  }
+  if (!keyArg || !r.key.startsWith(keyArg) || keyArg.length < 8) {
+    err(`${clipId}: --key ${keyArg} is not this clip's key (${r.key.slice(0, 8)}): the script changed — see s2v inspect --json`);
+    process.exit(1);
+  }
+  return r;
+}
+
+function clipPick(script, clipId, name, keyArg) {
+  const r = refOf(script, clipId, keyArg);
+  if (!PICK_RE.test(name)) throw new UsageError(`${name} is not rN-n`);
+  const src = `${candPath(script, r.key, pickRound(name), Number(PICK_RE.exec(name)[2]))}.mp4`;
+  if (!fs.existsSync(src)) {
+    err(`${clipId}: no candidate ${name}`);
+    process.exit(1);
+  }
+  const data = readClipsFile(script);
+  const e = data.clips[r.key] || { round: 0, pick: null };
+  const dest = path.join(clipsDirOf(script), `${r.key}.mp4`);
+  if (fileSha(dest) !== fileSha(src)) {
+    if (fs.existsSync(dest)) {
+      fs.mkdirSync(path.join(workDirOf(script), 'replaced'), { recursive: true });
+      fs.renameSync(dest, path.join(workDirOf(script), 'replaced', `${r.key}-${Date.now()}.mp4`));
+    }
+    fs.copyFileSync(src, dest);
+  }
+  data.clips[r.key] = { ...e, round: Number.isInteger(e.round) ? e.round : 0, pick: name, picked_from: { clipId, promptSha: promptSha(r.spec.prompt) } };
+  writeClipsFile(script, data);
+  err(`${clipId}: picked ${name}`);
+}
+
+function clipUnpick(script, clipId, keyArg) {
+  const r = refOf(script, clipId, keyArg);
+  const data = readClipsFile(script);
+  const e = data.clips[r.key];
+  if (!e || !e.pick) {
+    err(`${clipId}: nothing is picked; nothing to do`);
+    return;
+  }
+  const dest = path.join(clipsDirOf(script), `${r.key}.mp4`);
+  if (fs.existsSync(dest)) {
+    fs.mkdirSync(path.join(workDirOf(script), 'replaced'), { recursive: true });
+    fs.renameSync(dest, path.join(workDirOf(script), 'replaced', `${r.key}-${Date.now()}.mp4`));
+  }
+  const { picked_from: _p, ...rest } = e;
+  data.clips[r.key] = { ...rest, pick: null };
+  writeClipsFile(script, data);
+  err(`${clipId}: unpicked ${e.pick}`);
+}
+
+function clipRedo(script, clipId, keyArg, cancel) {
+  const r = refOf(script, clipId, keyArg);
+  const data = readClipsFile(script);
+  const e = data.clips[r.key] || { round: 0, pick: null };
+  const round = Number.isInteger(e.round) ? e.round : 0;
+  if (cancel) {
+    if (roundDone({ ...e, round })) {
+      err(`${clipId}: round ${round} is over; nothing to do`);
+      return;
+    }
+    data.clips[r.key] = { ...e, round, closed: round };
+    writeClipsFile(script, data);
+    err(`${clipId}: round ${round} closed`);
+    return;
+  }
+  const { closed: _c, ...rest } = e;
+  data.clips[r.key] = { ...rest, round: round + 1, pick: e.pick || null };
+  writeClipsFile(script, data);
+  err(`${clipId}: round ${round + 1}`);
+}
+
+function clipStatus() {
+  const sv = SCENARIO.services || {};
+  const busy = (v) => (v ? { reason: v } : null);
+  const base = {
+    ready: true,
+    platform_ok: true,
+    ram_gb: 64,
+    ram_ok: true,
+    lock: {
+      present: true,
+      model: 'fake/ltx-model',
+      model_revision: 'a'.repeat(40),
+      license: 'Fake Community License',
+      license_url: 'https://example.invalid/LICENSE',
+      license_sha256: 'b'.repeat(64),
+      runner_revision: 'c'.repeat(40),
+    },
+    model_set_up: true,
+    busy: { tts: busy(sv.busy_tts), gen: busy(sv.busy_gen || sv.busy_tts) },
+  };
+  return { ...base, ...((SCENARIO.clip && SCENARIO.clip.status) || {}) };
+}
+
+function clip(rest) {
+  const [sub, ...args] = rest;
+  const key = `clip ${sub}`;
+  if (!(key in FLAGS)) throw new UsageError('s2v clip setup|build|review|pick|unpick|redo|status');
+  const { values, positionals } = parseFlags(key, args);
+  if (sub === 'status') {
+    if (positionals.length) throw new UsageError('s2v clip status [--json]');
+    const st = clipStatus();
+    if (values.json) out(st);
+    else process.stdout.write(`ready: ${st.ready ? 'yes' : 'no'}\n`);
+    return;
+  }
+  if (sub === 'setup') {
+    if (!values['accept-ltx-license']) {
+      err('s2v clip setup needs --accept-ltx-license (the download is the license acceptance)');
+      process.exit(2);
+    }
+    err('fake s2v: nothing to set up');
+    return;
+  }
+  const want = { build: 1, review: 1, pick: 3, unpick: 2, redo: 2 }[sub];
+  if (positionals.length !== want) throw new UsageError(`s2v clip ${sub}: wrong arguments`);
+  const { script } = load(path.resolve(positionals[0]), true);
+  if (sub === 'build') return clipBuild(script, values);
+  if (sub === 'review') return writeReview(script, !values['no-commands']);
+  if (values.key === undefined) throw new UsageError(`s2v clip ${sub} needs --key`);
+  if (sub === 'pick') return clipPick(script, positionals[1], positionals[2], values.key);
+  if (sub === 'unpick') return clipUnpick(script, positionals[1], values.key);
+  return clipRedo(script, positionals[1], values.key, !!values.cancel);
+}
+
 // ---------- main ----------
 function main() {
   const argv = process.argv.slice(2);
@@ -1176,7 +1653,8 @@ function main() {
     const sv = SCENARIO.services || {};
     const stateDir = sv.state_dir || process.env.S2V_STATE_DIR || path.join(process.env.HOME || '', '.s2v');
     const busy = sv.busy_tts ? { reason: sv.busy_tts } : null;
-    const status = { version: 1, state_dir: stateDir, busy: { tts: busy, gen: busy }, lock: null, breaking: false, resident: null, servers: [], orphans: 0, cleaned: [], warnings: [] };
+    const gen = sv.busy_gen ? { reason: sv.busy_gen } : busy;
+    const status = { version: 1, state_dir: stateDir, busy: { tts: busy, gen }, lock: null, breaking: false, resident: null, servers: [], orphans: 0, cleaned: [], warnings: [] };
     if (values.json) out(status);
     else process.stdout.write(`machine lock: ${busy ? 'busy' : 'free'}\n`);
     return;
@@ -1188,6 +1666,7 @@ function main() {
     if (fail) process.exit(1);
     return;
   }
+  if (command === 'clip') return clip(rest);
   if (!(command in FLAGS)) throw new UsageError(`unknown command: ${command ?? '(none)'}`);
   const { values, positionals } = parseFlags(command, rest);
   if (command === 'capture') return capture(positionals, values);

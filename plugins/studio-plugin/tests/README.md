@@ -11,7 +11,7 @@ STUDIO_TEST_S2V=/abs/path/to/script2video \
   skipped tests and why.
 - **`--full`**: runs everything and fails when `STUDIO_TEST_S2V` is unset or `npx` is missing.
   Any skipped test is a failure. It warns when `STUDIO_TEST_DENY_TERMS_FILE` is not set.
-- **`STUDIO_TEST_S2V` set but unusable** (no `dist/main.js`, older than 0.17.0, stale `dist` —
+- **`STUDIO_TEST_S2V` set but unusable** (no `dist/main.js`, older than 0.18.0, stale `dist` —
   run `yarn build`) fails in every mode; only an unset variable skips.
 - **Before every commit** of a Studio sub-item (and of each review round): run `--full`.
 - **Python**: `PY=/usr/bin/python3 bash …/run_tests.sh` runs everything with another interpreter

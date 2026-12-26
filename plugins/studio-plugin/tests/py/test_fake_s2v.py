@@ -436,3 +436,159 @@ class Pictures(FakeCase):
         self.assertIn("youtube.ko.frames.tmp", os.listdir(self.out))
         self.assertNotIn("youtube.ko.frames", os.listdir(self.out))
         self.assertNotIn("youtube.ko.snapshot.png", os.listdir(self.out))
+
+
+# ---------------------------------------------------------------- AI video clips (s2v 0.18, Studio 0.2.9)
+
+# the keys of real s2v 0.18's inspect `clips` entries (cli inspect.ts InspectClip) and `clip status --json` (clip-status.ts)
+CLIP_KEYS = {"clip_id", "scene", "line", "outputs", "key", "prompt", "prompt_sha256", "from", "from_sha256", "fallback",
+             "seconds", "aspect", "seed", "takes", "state", "clip_sha256", "round", "pick", "closed", "candidates",
+             "failed", "closed_candidates", "file_missing"}
+STATUS_KEYS = {"ready", "platform_ok", "ram_gb", "ram_ok", "lock", "model_set_up", "busy"}
+LOCK_KEYS_GEN = {"present", "model", "model_revision", "license", "license_url", "license_sha256", "runner_revision"}
+GEN_LINE = '::video{gen="Early morning  street after rain, slow dolly" seconds=3 fallback=street.png}'
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+
+class Clips(FakeCase):
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.vdir, "street.png"), "wb") as f:
+            f.write(PNG)
+        self.write_script(SCRIPT.replace(":::quote", GEN_LINE + "\n\n:::quote"))
+
+    def clips(self):
+        return self.json_of(self.s2v("inspect", self.script, "--json"))["clips"]
+
+    def key(self):
+        return self.clips()[0]["key"]
+
+    def clip(self, *args):
+        return self.s2v("clip", *args)
+
+    def test_inspect_entry(self):
+        c = self.clips()
+        self.assertEqual(len(c), 1)
+        self.assertEqual(set(c[0]), CLIP_KEYS)
+        x = c[0]
+        self.assertEqual((x["clip_id"], x["scene"], x["outputs"], x["state"], x["round"], x["pick"], x["closed"]),
+                         ("intro.1", "intro", ["youtube", "shorts"], "fallback", 0, None, None))
+        self.assertRegex(x["key"], r"^[0-9a-f]{16}$")
+        self.assertEqual(x["prompt"], "Early morning street after rain, slow dolly")
+        d = self.json_of(self.s2v("inspect", self.script, "--json"))
+        self.assertEqual([(f["path"], f["kind"]) for f in d["files"]], [("street.png", "image")])  # the fallback shows
+        self.write_script(SCRIPT)
+        self.assertEqual(self.clips(), [])
+
+    def test_build_pick_redo_cancel_unpick(self):
+        k = self.key()
+        dry = self.json_of(self.clip("build", self.script, "--dry-run", "--json", "--only", k[:8]))
+        self.assertEqual([(c["key"], c["n"]) for c in dry["candidates"]], [(k, 1), (k, 2)])
+        self.assertEqual(dry["minutes"], 8)
+        for bad in ("0" * 8, "%s,%s" % (k[:8], k)):
+            self.assertEqual(self.clip("build", self.script, "--dry-run", "--json", "--only", bad).returncode, 2)
+        r = self.clip("build", self.script, "--only", k, "--no-open", "--no-commands")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("review: ", r.stderr)
+        x = self.clips()[0]
+        self.assertEqual([c["name"] for c in x["candidates"]], ["r0-1", "r0-2"])
+        self.assertEqual(self.clip("pick", self.script, "intro.1", "r0-2", "--key", "0" * 8).returncode, 1)
+        self.assertEqual(self.clip("pick", self.script, "intro.1", "r0-2", "--key", k[:8]).returncode, 0)
+        picked = os.path.join(self.vdir, "clips", k + ".mp4")
+        ino = os.stat(picked).st_ino
+        self.assertEqual(self.clip("pick", self.script, "intro.1", "r0-2", "--key", k[:8]).returncode, 0)
+        self.assertEqual(os.stat(picked).st_ino, ino)  # the same clip again: nothing replaced
+        x = self.clips()[0]
+        self.assertEqual((x["state"], x["pick"], x["clip_sha256"]), ("picked", "r0-2", x["candidates"][1]["sha256"]))
+        self.assertEqual(self.clip("redo", self.script, "intro.1", "--key", k[:8]).returncode, 0)
+        x = self.clips()[0]
+        self.assertEqual((x["state"], x["round"], x["candidates"]), ("picked", 1, []))  # the old pick stays
+        self.assertEqual(self.clip("redo", self.script, "intro.1", "--key", k[:8], "--cancel").returncode, 0)
+        x = self.clips()[0]
+        self.assertEqual((x["round"], x["closed"]), (1, 1))
+        self.assertEqual(self.json_of(self.clip("build", self.script, "--dry-run", "--json"))["closed"], [k])
+        self.assertEqual(self.clip("unpick", self.script, "intro.1", "--key", k[:8]).returncode, 0)
+        x = self.clips()[0]
+        self.assertEqual((x["state"], x["pick"], x["closed"]), ("fallback", None, 1))
+        self.assertFalse(os.path.exists(picked))
+        self.assertEqual(self.clip("redo", self.script, "intro.1", "--key", k[:8]).returncode, 0)
+        x = self.clips()[0]
+        self.assertEqual((x["round"], x["closed"]), (2, None))
+
+    def test_failures_and_exits(self):
+        k = self.key()
+        self.scenario({"clip": {"build": {"fail": {k[:8]: {"2": {"exit": 75, "error": "memory"}}}}}})
+        self.assertEqual(self.clip("build", self.script, "--no-open").returncode, 0)
+        x = self.clips()[0]
+        self.assertEqual(([c["name"] for c in x["candidates"]], x["failed"]),
+                         (["r0-1"], [{"name": "r0-2", "error": "memory", "exit": 75}]))
+        for code in (73, 76, 1):
+            self.scenario({"clip": {"build": {"exit": code}}})
+            self.assertEqual(self.clip("build", self.script, "--no-open").returncode, code)
+
+    def test_review_without_commands(self):
+        self.assertEqual(self.clip("build", self.script, "--no-open").returncode, 0)
+        page = os.path.join(self.vdir, "clips", ".work", "review.script.ko.md.html")
+        self.assertEqual(self.clip("review", self.script, "--no-open", "--no-commands").returncode, 0)
+        with open(page) as f:
+            self.assertNotIn("clip pick", f.read())
+        self.assertEqual(self.clip("review", self.script, "--no-open").returncode, 0)
+        with open(page) as f:
+            self.assertIn("clip pick", f.read())
+
+    def test_status(self):
+        st = self.json_of(self.clip("status", "--json"))
+        self.assertEqual(set(st) - {"fake_unknown"}, STATUS_KEYS)
+        self.assertEqual(set(st["lock"]), LOCK_KEYS_GEN)
+        self.assertEqual(st["busy"], {"tts": None, "gen": None})
+        self.scenario({"clip": {"status": {"ready": False, "lock": None}}, "services": {"busy_gen": "lock"}})
+        st = self.json_of(self.clip("status", "--json"))
+        self.assertEqual((st["ready"], st["lock"], st["busy"]["gen"]), (False, None, {"reason": "lock"}))
+
+    def test_presentation_follows_the_pick_and_lint(self):
+        k = self.key()
+        h0 = self.json_of(self.s2v("inspect", self.script, "--json"))["hashes"]
+        r = self.s2v("lint", self.script)
+        self.assertIn("warning [clip-missing]", r.stderr)
+        self.clip("build", self.script, "--no-open")
+        self.assertIn("warning [clip-unpicked]", self.s2v("lint", self.script).stderr)
+        self.clip("pick", self.script, "intro.1", "r0-1", "--key", k[:8])
+        h1 = self.json_of(self.s2v("inspect", self.script, "--json"))["hashes"]
+        self.assertEqual(h0["content"], h1["content"])
+        self.assertNotEqual(h0["presentation_by_output"]["youtube"], h1["presentation_by_output"]["youtube"])
+        os.remove(os.path.join(self.vdir, "clips", k + ".mp4"))
+        self.assertIn("warning [clip-file-missing]", self.s2v("lint", self.script).stderr)
+        # a new prompt: a new key; the old pick of this clip id with the same prompt sha is stale only for that prompt
+        with open(os.path.join(self.vdir, "clips", "clips.json")) as f:
+            data = json.load(f)
+        data["future_key"] = {"kept": True}
+        data["clips"][k]["note"] = "kept"
+        with open(os.path.join(self.vdir, "clips", "clips.json"), "w") as f:
+            json.dump(data, f)
+        self.clip("redo", self.script, "intro.1", "--key", k[:8])
+        with open(os.path.join(self.vdir, "clips", "clips.json")) as f:
+            data = json.load(f)
+        self.assertEqual((data["future_key"], data["clips"][k]["note"]), ({"kept": True}, "kept"))
+
+    def test_cue_after_a_video_is_information(self):
+        self.write_script(SCRIPT.replace(":::quote", GEN_LINE + "\n\nnarrator: 다시 :cue[봐요]{show=2}.\n\n:::quote"))
+        r = self.s2v("lint", self.script)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("info [video-cue-ignored]", r.stderr)
+
+    def test_real_keys(self):
+        """--full: the fake's clips entry and clip status keys are real s2v 0.18's."""
+        path = helpers.s2v_path(self)
+        r = helpers.run_s2v(self, ["inspect", self.script, "--json"], cwd=self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        real = json.loads(r.stdout)["clips"]
+        self.assertEqual(set(real[0]), CLIP_KEYS)
+        self.assertEqual((real[0]["clip_id"], real[0]["state"], real[0]["outputs"]),
+                         ("intro.1", "fallback", ["youtube", "shorts"]))
+        r = helpers.run_s2v(self, ["clip", "status", "--json"], cwd=path)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        st = json.loads(r.stdout)
+        self.assertEqual(set(st), STATUS_KEYS)
+        self.assertEqual(set(st["busy"]), {"tts", "gen"})
+        if st["lock"] is not None:
+            self.assertEqual(set(st["lock"]), LOCK_KEYS_GEN)
