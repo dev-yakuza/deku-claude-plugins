@@ -2820,13 +2820,38 @@ def check_s2v_clip(ctx, cmd, words, flags):
 
 
 COPY_PROGS = ("ln", "cp", "mv", "rsync", "install", "ditto", "gln", "gcp", "gmv", "ginstall")
+ARCHIVE_PROGS = ("tar", "gtar", "bsdtar", "pax", "cpio")
+TARGET_DIR_OPTS = ("-t", "--target-directory")
+GIT_GLOBAL_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+                    "--exec-path")
+
+
+def _git_sub(vals):
+    """(subcommand, the words after it) of a git call's arguments, skipping git's own options."""
+    i = 0
+    while i < len(vals):
+        v = vals[i]
+        if v is None:
+            return None, []
+        if v in GIT_GLOBAL_VALUE:
+            i += 2
+            continue
+        if v.startswith("-"):
+            i += 1
+            continue
+        return v, vals[i + 1:]
+    return None, []
 
 
 def check_s2v_copy(ctx, cmd):
-    """Review round 2: a link or copy of s2v's files (or of a folder holding the checkout) is refused in a Studio
-    repository — s2v's main.js reached by another path (`ln -s <main.js> /tmp/x && /tmp/x clip setup`) cannot be told
-    from the command line before the link exists."""
-    if not cmd.words or recog.key(recog.base(cmd.prog or cmd.words[0].value or "")) not in COPY_PROGS:
+    """Review rounds 2–3: in a Studio repository, a copy, link, archive or clone of s2v's files (or of a folder holding
+    the checkout) is refused — s2v's main.js reached by another path (`ln -s <main.js> /tmp/x && /tmp/x clip setup`)
+    cannot be told from the command line before the copy exists. Paths inside the git repository the call runs in are
+    exempt when that repository lies inside the checkout, unless they resolve into s2v's dist folder."""
+    if not cmd.words:
+        return
+    prog = recog.key(recog.base(cmd.prog or cmd.words[0].value or ""))
+    if prog not in COPY_PROGS + ARCHIVE_PROGS + ("git", "cat"):
         return
     s2v = getattr(ctx, "_s2v_cache", "unset")
     if s2v == "unset":
@@ -2838,21 +2863,82 @@ def check_s2v_copy(ctx, cmd):
     except (OSError, ValueError):
         return
     folders = run_folders(cmd)
-    ops = [w.value for w in cmd.words[1:] if w.value and not w.value.startswith("-")]
-    for n, v in enumerate(ops):
-        last = n == len(ops) - 1  # the destination: a folder holding the checkout is fine there
-        for d in (folders if not os.path.isabs(v) else ["/"]) or [None]:
-            if d is None:
-                continue
-            p = os.path.normpath(os.path.join(d, os.path.expanduser(v)))
+    vals = [w.value for w in cmd.words[1:]]
+    call_repo = recog.repo_root(folders[0] if folders else ctx.cwd)
+
+    def resolved(v):
+        v = v[len("file://"):] if v.startswith("file://") else v
+        out = []
+        for d in ([None] if os.path.isabs(os.path.expanduser(v)) else folders):
+            p = os.path.normpath(os.path.join(d or "/", os.path.expanduser(v)))
             try:
                 r = os.path.realpath(p)
             except (OSError, ValueError):
                 r = p
-            if recog._in_checkout(p, s2v) or (not last and any(recog._inside(root, x) for x in (p, r))):
-                ctx.deny("G-WRAP", "%s links or copies s2v's files (%s) in a Studio repository — s2v runs from its "
-                                   "own checkout only." % (cmd.words[0].value, v))
+            out.append((p, r, call_repo))
+        return out
+
+    def hit(v, source=True):
+        return any(recog.guarded(p, s2v, repo) or (source and any(recog._inside(root, x) for x in (p, r)))
+                   for p, r, repo in resolved(v))
+
+    def deny(v, what):
+        ctx.deny("G-WRAP", "%s %s s2v's files (%s) in a Studio repository — s2v runs from its own checkout only."
+                 % (cmd.words[0].value, what, v))
+
+    def operands(ws):
+        return [w.split("=", 1)[1] if w.startswith("--") and "=" in w else w for w in ws
+                if w and (not w.startswith("-") or (w.startswith("--") and "=" in w))]
+
+    if prog == "cat":  # `cat <dist>/main.js > x`: a renamed copy of main.js
+        if any(r.target is not None and r.mode in ("write", "append", "rw") for r in cmd.redirs):
+            for v in operands(vals):
+                if any(recog.in_dist(p, s2v) for p, _r, _repo in resolved(v)):
+                    deny(v, "copies (a redirect of cat)")
+                    return
+        return
+    if prog == "git":
+        sub, rest = _git_sub(vals)
+        if sub == "clone":
+            what = "clones"
+        elif sub == "worktree" and next((x for x in rest if x and not x.startswith("-")), None) == "add":
+            what = "adds a worktree of"
+            if any(recog.guarded(d, s2v, call_repo) for d in folders):
+                deny(folders[0], what)
                 return
+        else:
+            return
+        for v in operands([x for x in vals if x is not None]):
+            if hit(v):
+                deny(v, what)
+                return
+        return
+    if prog in ARCHIVE_PROGS:
+        for v in operands([x for x in vals if x is not None]):
+            if hit(v):
+                deny(v, "archives")
+                return
+        return
+    dest, ops, i = None, [], 0
+    while i < len(vals):
+        v = vals[i]
+        if v in TARGET_DIR_OPTS and i + 1 < len(vals):
+            dest = vals[i + 1]
+            i += 2
+            continue
+        if v and v.startswith("--target-directory="):
+            dest = v.split("=", 1)[1]
+        elif v and not v.startswith("-"):
+            ops.append(v)
+        i += 1
+    if dest is None and ops:
+        dest, ops = ops[-1], ops[:-1]
+    for v in ops:  # sources: a folder holding the checkout counts too
+        if hit(v):
+            deny(v, "links or copies")
+            return
+    if dest and hit(dest, source=False):  # the destination: inside the checkout only
+        deny(dest, "links or copies into")
 
 
 def check_s2v_results(ctx, cmd):

@@ -321,6 +321,30 @@ person's gates stay behind everything listed here.
   bytes are the ones its approved CREDITS entry names, and a source copy whose files differ from its record is
   refused.
 
+## s2v's AI video clips (0.2.9)
+
+- `s2v clip` is read as s2v reads it: options anywhere (a string option takes the next word), words after `--` as
+  arguments. A two-word command (`clip`, `voice`, `character`, `audio`, `tts-server`, `services`) with a subcommand
+  or an option s2v does not know is refused (G-WRAP), and so is a clip command with a word the guard cannot read
+  (G-DYNARG) or a yes/no option given a value (`--dry-run=1`). `--takes` is refused on every clip subcommand.
+- `clip setup`, `build`, `pick`, `unpick` and `redo` are refused while video generation is off (G-APPROVAL; it cannot
+  be turned on in 0.2.9). `clip status --json`, `clip build --dry-run --json` and `clip review --no-open
+  --no-commands` run.
+- s2v's main.js is recognised however it is reached: resolved as Node resolves a script (the path as given, then with
+  `.js`, then a folder's package.json `main` or index.js), against the run folder and through links, and compared
+  with the checkout's `packages/cli/dist/main.js`; also its workspace link and `node_modules/.bin/s2v`. A runner
+  option the guard cannot read (write a value option as `--opt=value`) before a word that may be main.js is refused.
+- Refused as a file that may be s2v's main.js (G-WRAP): any other file or folder in the s2v checkout, a path there that
+  does not exist yet, a folder holding the checkout, and `main`, `main.js` or `s2v` in a folder the guard cannot tell.
+- Refused as a copy of s2v's files (G-WRAP): `ln`, `cp`, `mv`, `rsync`, `install` and `ditto` with a source in the
+  checkout (or a folder holding it) or a destination in it (`-t` and `--target-directory` name the destination);
+  `tar`, `pax` and `cpio` with a path in the checkout; `git clone` of it and `git worktree add` run in it; and `cat`
+  of a file in s2v's dist folder with its output redirected to a file. `git -C <s2v> log` and `cat <s2v>/README.md`
+  run.
+- A video repository kept inside the s2v checkout: paths inside that repository are exempt from both rules above,
+  unless they resolve into s2v's dist folder.
+- With no s2v path in `machine.json`, only s2v's own path names count (`…/packages/cli/dist/main.js`, its bin link).
+
 ## What the guard does not see
 
 ### Programs and settings that run commands the guard does not model
@@ -456,6 +480,10 @@ person's gates stay behind everything listed here.
 
 ### Other
 
+- A copy of s2v's main.js made another way and then run by its new name: a pipe (`cat <dist>/main.js | tee x`),
+  `cpio` reading names from its input (`find <s2v> | cpio -pd x`), `dd`, `install` through a program the guard does
+  not model, or an editor or a script that writes the file. The video commit, its records and the person's gates
+  stay behind it: a clip made that way has no record that ties it to a pick.
 - `chmod 000 studio`.
 - find's options before its start paths (`find -L studio -delete`, `find -f studio -delete`).
 - An archive or an unpacked file written over a protected file (`tar -cf <state.json> …`,

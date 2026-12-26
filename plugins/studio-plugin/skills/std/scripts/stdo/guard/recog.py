@@ -322,7 +322,46 @@ def _in_checkout(p, s2v_path):
     return any(_inside(x, r) for x in (p, os.path.realpath(p)) for r in roots)
 
 
-def s2v_main_match(m, cwd, s2v_path, js_ext=True, depth=0):
+def repo_root(d):
+    """The work tree holding folder `d` (the nearest folder above with a `.git`), or None."""
+    if not d:
+        return None
+    d = os.path.normpath(d)
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+
+
+def s2v_dist(s2v_path):
+    return os.path.join(s2v_path, os.path.dirname(S2V_MAIN))
+
+
+def guarded(p, s2v_path, repo=None):
+    """`p` lies in the s2v checkout and is not exempt: a path inside `repo` (the git repository the call runs in) when
+    that repository itself lies inside the checkout (a video repository kept there) is exempt, unless it resolves
+    into s2v's dist folder (its main.js) (review round 3)."""
+    if not _in_checkout(p, s2v_path):
+        return False
+    if repo and _in_checkout(repo, s2v_path) and not _inside(os.path.realpath(s2v_path), os.path.realpath(repo)):
+        r = os.path.realpath(p)
+        mine = _inside(r, os.path.realpath(repo)) or _inside(os.path.normpath(p), os.path.normpath(repo))
+        if mine and not in_dist(p, s2v_path):
+            return False
+    return True
+
+
+def in_dist(p, s2v_path):
+    """`p`, as written or through its links, lies in s2v's dist folder (main.js's)."""
+    d = s2v_dist(s2v_path)
+    return any(_inside(x, r) for x in (os.path.normpath(p), os.path.realpath(p))
+               for r in (os.path.normpath(d), os.path.realpath(d)))
+
+
+def s2v_main_match(m, cwd, s2v_path, js_ext=True, depth=0, repo=None):
     """Whether the script `m` (run by node/bun/deno, or run directly when js_ext is False) is s2v's main.js:
     "yes", "no", or "unknown" (it may be: refused in a Studio repository). Resolved as Node does — the path as given,
     then with `.js` appended, then a folder's package.json `main` or index.js — against the run folder, through
@@ -338,6 +377,8 @@ def s2v_main_match(m, cwd, s2v_path, js_ext=True, depth=0):
     try:
         root = os.path.realpath(s2v_path)
         target = os.path.realpath(os.path.join(s2v_path, S2V_MAIN))
+        if depth == 0:
+            repo = repo_root(cwd)
         if os.path.isabs(m):
             p = os.path.normpath(m)
         elif cwd:
@@ -350,10 +391,10 @@ def s2v_main_match(m, cwd, s2v_path, js_ext=True, depth=0):
                 r = os.path.realpath(q)
                 if r == target:
                     return "yes"
-                return "unknown" if _in_checkout(q, s2v_path) else "no"
+                return "unknown" if guarded(q, s2v_path, repo) else "no"
         if js_ext and os.path.isdir(p):
             r = os.path.realpath(p)
-            if _in_checkout(p, s2v_path) or _inside(root, r) or depth > 2:
+            if guarded(p, s2v_path, repo) or _inside(root, r) or depth > 2:
                 return "unknown"
             found = []
             try:
@@ -361,14 +402,13 @@ def s2v_main_match(m, cwd, s2v_path, js_ext=True, depth=0):
                 with open(os.path.join(p, "package.json"), encoding="utf-8") as f:
                     main = json.load(f).get("main")
                 if isinstance(main, str) and main:
-                    found.append(s2v_main_match(os.path.join(p, main), None, s2v_path, True, depth + 1))
+                    found.append(s2v_main_match(os.path.join(p, main), None, s2v_path, True, depth + 1, repo))
             except (OSError, ValueError, AttributeError):
                 pass
-            found.append(s2v_main_match(os.path.join(p, "index.js"), None, s2v_path, True, depth + 1))
+            found.append(s2v_main_match(os.path.join(p, "index.js"), None, s2v_path, True, depth + 1,
+                                        repo))
             return "yes" if "yes" in found else "unknown" if "unknown" in found else "no"
-        if os.path.lexists(p):  # a dangling link or something not a file
-            return "unknown" if _in_checkout(p, s2v_path) else "no"
-        return "unknown" if _in_checkout(p, s2v_path) else "no"  # not there yet
+        return "unknown" if guarded(p, s2v_path, repo) else "no"  # a dangling link, or not there yet
     except (OSError, ValueError):
         return "unknown"
 

@@ -297,6 +297,28 @@ README에는 요약이 있고, 이 파일에는 자세한 내용이 있습니다
   캡처의 바이트를 고정하고, `check_commit.py --stage`는 승인된 CREDITS 항목이 가리키는 바이트인 그림만 스테이징하며,
   파일이 기록과 다른 원본 사본은 거부합니다.
 
+## s2v의 AI 영상 클립(0.2.9)
+
+- `s2v clip`은 s2v가 읽는 방식대로 읽습니다: 옵션은 어디에 있어도 되고(문자열 옵션은 다음 단어를 값으로 받음), `--`
+  뒤의 단어는 인수입니다. 두 단어 명령(`clip`, `voice`, `character`, `audio`, `tts-server`, `services`)에 s2v가 모르는
+  하위 명령이나 옵션이 있으면 거부되고(G-WRAP), 가드가 읽을 수 없는 단어가 있는 clip 명령(G-DYNARG)과 예/아니요
+  옵션에 값을 준 경우(`--dry-run=1`)도 거부됩니다. `--takes`는 모든 clip 하위 명령에서 거부됩니다.
+- 영상 생성이 꺼져 있는 동안 `clip setup`, `build`, `pick`, `unpick`, `redo`는 거부됩니다(G-APPROVAL; 0.2.9에서는 켤
+  수 없음). `clip status --json`, `clip build --dry-run --json`, `clip review --no-open --no-commands`는 실행됩니다.
+- s2v의 main.js는 어떤 경로로 닿든 알아봅니다: Node가 스크립트를 찾는 방식(주어진 경로, `.js`를 붙인 경로, 폴더의
+  package.json `main`이나 index.js)으로 실행 폴더 기준, 링크를 따라 풀어서 체크아웃의 `packages/cli/dist/main.js`와
+  비교합니다. 워크스페이스 링크와 `node_modules/.bin/s2v`도 마찬가지입니다. main.js일 수 있는 단어 앞에 가드가 읽을 수
+  없는 러너 옵션이 있으면 거부됩니다(값을 받는 옵션은 `--opt=value`로 쓰기).
+- s2v의 main.js일 수 있는 파일로 거부(G-WRAP): s2v 체크아웃 안의 다른 파일이나 폴더, 그 안에 아직 없는 경로,
+  체크아웃을 담은 폴더, 그리고 가드가 알 수 없는 폴더의 `main`, `main.js`, `s2v`.
+- s2v 파일의 복사로 거부(G-WRAP): 원본이 체크아웃 안(또는 체크아웃을 담은 폴더)이거나 대상이 그 안인 `ln`, `cp`,
+  `mv`, `rsync`, `install`, `ditto`(`-t`, `--target-directory`가 대상을 지정), 체크아웃 안의 경로를 받은 `tar`, `pax`,
+  `cpio`, 체크아웃의 `git clone`과 그 안에서 실행한 `git worktree add`, 그리고 출력을 파일로 리디렉션한 s2v dist
+  폴더 파일의 `cat`. `git -C <s2v> log`와 `cat <s2v>/README.md`는 실행됩니다.
+- s2v 체크아웃 안에 둔 영상 레포: 그 레포 안의 경로는 위의 두 규칙에서 빠집니다. 단, s2v의 dist 폴더로 풀리는 경로는
+  예외가 아닙니다.
+- `machine.json`에 s2v 경로가 없으면 s2v 자신의 경로 이름(`…/packages/cli/dist/main.js`, 그 bin 링크)만 셉니다.
+
 ## 가드가 보지 못하는 것
 
 ### 가드가 모델링하지 않는 방식으로 명령을 실행하는 프로그램과 설정
@@ -421,6 +443,10 @@ README에는 요약이 있고, 이 파일에는 자세한 내용이 있습니다
 
 ### 그 밖의 경우
 
+- 다른 방법으로 만든 s2v main.js의 복사본을 새 이름으로 실행하는 경우: 파이프(`cat <dist>/main.js | tee x`), 입력에서
+  이름을 읽는 `cpio`(`find <s2v> | cpio -pd x`), `dd`, 가드가 모델링하지 않는 프로그램을 거친 `install`, 파일을 쓰는
+  편집기나 스크립트. 뒤에는 영상 커밋과 그 기록, 사람의 게이트가 남습니다: 그렇게 만든 클립에는 선택과 묶인 기록이
+  없습니다.
 - `chmod 000 studio`.
 - 시작 경로 앞의 find 옵션(`find -L studio -delete`, `find -f studio -delete`).
 - 보호 파일 위에 쓰는 아카이브나 압축 해제 파일(`tar -cf <state.json> …`, `gunzip -f <state.json>.gz`).

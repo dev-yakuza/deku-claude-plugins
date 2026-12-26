@@ -314,6 +314,29 @@ README には要約があり、このファイルには詳細があります。�
   使われた各キャプチャのバイトを固定し、`check_commit.py --stage` は承認された CREDITS の項目が示すバイトの画像だけを
   ステージし、ファイルが記録と違う原本のコピーは拒否されます。
 
+## s2v の AI 動画クリップ(0.2.9)
+
+- `s2v clip` は s2v と同じように読みます: オプションはどこにあってもよく(文字列オプションは次の語を値に取る)、`--`
+  の後の語は引数です。二語のコマンド(`clip`、`voice`、`character`、`audio`、`tts-server`、`services`)に s2v の知らない
+  サブコマンドやオプションがあると拒否され(G-WRAP)、ガードが読めない語を含む clip コマンド(G-DYNARG)と、はい/いいえの
+  オプションに値を付けたもの(`--dry-run=1`)も拒否されます。`--takes` はすべての clip サブコマンドで拒否されます。
+- 動画生成がオフの間、`clip setup`、`build`、`pick`、`unpick`、`redo` は拒否されます(G-APPROVAL。0.2.9 ではオンに
+  できない)。`clip status --json`、`clip build --dry-run --json`、`clip review --no-open --no-commands` は実行されます。
+- s2v の main.js はどの経路で届いても見分けます: Node がスクリプトを探すのと同じ順(与えられたパス、`.js` を付けた
+  パス、フォルダの package.json の `main` か index.js)で、実行フォルダを基準にリンクをたどって解決し、チェックアウトの
+  `packages/cli/dist/main.js` と比べます。ワークスペースのリンクと `node_modules/.bin/s2v` も同様です。main.js かも
+  しれない語の前にガードが読めないランナーのオプションがあると拒否されます(値を取るオプションは `--opt=value` で書く)。
+- s2v の main.js かもしれないファイルとして拒否(G-WRAP): s2v のチェックアウト内のほかのファイルやフォルダ、そこにまだ
+  ないパス、チェックアウトを含むフォルダ、ガードが分からないフォルダでの `main`、`main.js`、`s2v`。
+- s2v のファイルのコピーとして拒否(G-WRAP): コピー元がチェックアウト内(またはそれを含むフォルダ)か、コピー先がその
+  中の `ln`、`cp`、`mv`、`rsync`、`install`、`ditto`(`-t` と `--target-directory` がコピー先を指す)、チェックアウト内の
+  パスを取る `tar`、`pax`、`cpio`、チェックアウトの `git clone` とその中で実行する `git worktree add`、出力をファイルに
+  リダイレクトした s2v の dist フォルダのファイルの `cat`。`git -C <s2v> log` と `cat <s2v>/README.md` は実行されます。
+- s2v のチェックアウト内に置いた動画リポジトリ: そのリポジトリ内のパスは上の二つの規則から外れます。ただし s2v の
+  dist フォルダに解決されるパスは除きます。
+- `machine.json` に s2v のパスがなければ、s2v 自身のパス名(`…/packages/cli/dist/main.js`、その bin リンク)だけを
+  数えます。
+
 ## ガードが見ないもの
 
 ### ガードがモデル化しない方法でコマンドを実行するプログラムと設定
@@ -445,6 +468,10 @@ README には要約があり、このファイルには詳細があります。�
 
 ### その他
 
+- ほかの方法で作った s2v の main.js のコピーを新しい名前で実行すること: パイプ(`cat <dist>/main.js | tee x`)、入力から
+  名前を読む `cpio`(`find <s2v> | cpio -pd x`)、`dd`、ガードがモデル化しないプログラムを経た `install`、ファイルを
+  書くエディタやスクリプト。後ろには動画のコミットとその記録、人のゲートが残ります: そうして作ったクリップには選択と
+  結び付く記録がありません。
 - `chmod 000 studio`。
 - 開始パスの前の find のオプション(`find -L studio -delete`、`find -f studio -delete`)。
 - 保護ファイルの上に書くアーカイブや展開したファイル(`tar -cf <state.json> …`、`gunzip -f <state.json>.gz`)。

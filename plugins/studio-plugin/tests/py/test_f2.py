@@ -767,6 +767,46 @@ class ClipGuard(JudgeCase):
                         "cp a.txt %s/" % other, "cp a.txt ~", "node scripts/build.js", "/bin/ls %s" % other):
                 self.assertPass(cmd)
 
+    def test_other_copy_tools(self):
+        """review round 3: archives, clones, worktrees and cat redirects of s2v's files; -t names the destination."""
+        root, dist = self.fake_checkout()
+        with open(os.path.join(root, "README.md"), "w") as f:
+            f.write("x")
+        other = tempfile.mkdtemp(prefix="cpy-")
+        self.addCleanup(shutil.rmtree, other, True)
+        for cmd in ("tar -C %s -cf %s/x.tar packages" % (root, other), "tar -cf %s/x.tar %s" % (other, root),
+                    "git clone %s %s/c" % (root, other),
+                    "git clone file://%s %s/c" % (root, other), "git -C %s worktree add %s/w" % (root, other),
+                    "cat %s/main.js > %s/m" % (dist, other), "cat %s/node_modules/.bin/s2v >> %s/m" % (root, other),
+                    "cp -t %s %s/main.js" % (other, dist), "cp --target-directory=%s %s/main.js" % (other, dist),
+                    "cp -t %s/packages a.txt" % root):
+            self.assertDeny(cmd, "G-WRAP")
+        self.assertDeny("pax -w -f %s/x.pax %s/packages" % (other, root))  # pax: refused in a Studio repository anyway
+        for cmd in ("git -C %s log" % root, "git -C %s status" % root, "cat %s/README.md" % root,
+                    "cat %s/README.md > %s/r" % (root, other), "cat %s/main.js" % dist,
+                    "cp a.txt -t %s" % other, "tar -C %s -cf x.tar ." % other):
+            self.assertPass(cmd)
+
+    def test_video_repo_inside_the_checkout(self):
+        """review round 3: a video repository kept inside the s2v checkout keeps its own copies and scripts; s2v's dist
+        and the rest of the checkout stay refused."""
+        from stdo import machine
+        root = os.path.dirname(self.repo)
+        dist = os.path.join(root, "packages", "cli", "dist")
+        os.makedirs(dist, exist_ok=True)
+        with open(os.path.join(dist, "main.js"), "w") as f:
+            f.write("")
+        with open(os.path.join(root, "other.txt"), "w") as f:
+            f.write("")
+        machine.write(self.repo, root)
+        for cmd in ("cp a.txt b.txt", "mv a.txt b.txt", "ln -s a.txt b.txt", "cp a.txt .", "node scripts/build.js",
+                    "tar -cf x.tar studio"):
+            self.assertPass(cmd)
+        for cmd in ("cp %s/main.js x.js" % dist, "cp %s/other.txt x" % root, "ln -s %s/main.js m" % dist,
+                    "node %s/other.txt" % root):
+            self.assertDeny(cmd, "G-WRAP")
+        self.assertDeny("node %s/main.js clip setup" % dist, "G-APPROVAL")
+
     def test_main_js_without_an_s2v_path(self):
         """review round 2 MINOR 2: with no s2v path, a relative main.js is another project's."""
         from stdo import machine
@@ -836,13 +876,13 @@ class CommitClips(StudioTestCase):
         from stdo.state import cli as scli
         with mock.patch.object(scli, "_ctx", lambda top, cfg, vdir, lang: lang):
             self.assertEqual(cv.VideoKind._present(mock.Mock(top="/t"), {}, "/v", state, prov, {"ko": ins["ko"]}),
-                             {K1, K2})
+                             ({K1, K2}, None))
 
             def boom(sctx):
                 raise CollectError("no")
             prov.inspect = boom
             self.assertEqual(cv.VideoKind._present(mock.Mock(top="/t"), {}, "/v", state, prov, {"ko": ins["ko"]}),
-                             set())
+                             (set(), "no"))
 
     def test_allow_and_collect(self):
         import hashlib

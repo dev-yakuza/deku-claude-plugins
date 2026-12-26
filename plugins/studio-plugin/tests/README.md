@@ -612,3 +612,6 @@ appended, a folder's package.json main or index.js, through links) and compared 
 (`recog.s2v_main_match`); another file in the checkout, a path not there yet inside it, or a main-like name in an
 unknown folder is refused (`main-unknown`), and so is `ln`/`cp`/`mv`/`rsync`/`install`/`ditto` of the checkout's
 files (`judge.check_s2v_copy`). With no s2v path only s2v's own path names count.
+Round 3 (`test_f2.py` ClipGuard): `tar`/`pax`/`cpio`, `git clone` and `git worktree add`, and a redirected `cat` of
+s2v's dist are refused like `cp`; `-t`/`--target-directory` name a copy's destination; a video repository kept inside
+the s2v checkout keeps its own paths (`recog.guarded`), except what resolves into s2v's dist folder.
