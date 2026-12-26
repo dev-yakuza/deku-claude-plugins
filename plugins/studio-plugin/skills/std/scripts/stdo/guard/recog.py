@@ -301,33 +301,89 @@ def js_main_index(b, rest):
     return None, True
 
 
-def _is_s2v_main(m, cwd, s2v_path, unknown_cwd_ok=False):
-    """`m` is s2v's main.js: a path ending in packages/cli/dist/main.js, or a relative `main.js` the run folder
-    resolves to s2v's (`cd dist && node main.js`). `unknown_cwd_ok`: a relative main.js counts when that cannot be
-    told (no run folder or no s2v path) — for the closed side."""
+# s2v's own names for its main.js: the workspace path (with or without `.js`, as Node resolves it), the workspace
+# package's path under node_modules, and its bin link. Matched without an s2v path too.
+S2V_MAIN_NAMES = (S2V_MAIN, S2V_MAIN[:-len(".js")], "node_modules/@script2video/cli/dist/main.js",
+                  "node_modules/@script2video/cli/dist/main", "node_modules/.bin/s2v")
+MAIN_LIKE = ("main", "main.js", "main.mjs", "main.cjs", "s2v")  # a relative name that may be s2v's when cwd is unknown
+
+
+def _named_main(m):
+    return any(m == n or m.endswith("/" + n) for n in S2V_MAIN_NAMES)
+
+
+def _inside(r, root):
+    return r == root or r.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _in_checkout(p, s2v_path):
+    """`p`, as written or through its links (the existing part of it), lies in the s2v checkout."""
+    roots = (os.path.normpath(s2v_path), os.path.realpath(s2v_path))
+    return any(_inside(x, r) for x in (p, os.path.realpath(p)) for r in roots)
+
+
+def s2v_main_match(m, cwd, s2v_path, js_ext=True, depth=0):
+    """Whether the script `m` (run by node/bun/deno, or run directly when js_ext is False) is s2v's main.js:
+    "yes", "no", or "unknown" (it may be: refused in a Studio repository). Resolved as Node does — the path as given,
+    then with `.js` appended, then a folder's package.json `main` or index.js — against the run folder, through
+    symlinks, and compared with realpath(<s2v>/packages/cli/dist/main.js). Anything else inside the s2v checkout, a
+    path that does not exist yet inside it, and a main-like relative name in an unknown run folder are "unknown".
+    With no s2v path, only s2v's own path names count (review round 2, MINOR 2)."""
     if not m:
-        return False
-    if m.endswith(S2V_MAIN):
-        return True
-    if base(m) == "main.js" and not os.path.isabs(m):
-        if not (cwd and s2v_path):
-            return unknown_cwd_ok
-        try:
-            return os.path.realpath(os.path.join(cwd, m)) == os.path.realpath(os.path.join(s2v_path, S2V_MAIN))
-        except (OSError, ValueError):
-            return unknown_cwd_ok
-    return False
+        return "no"
+    if _named_main(m):
+        return "yes"
+    if not s2v_path:
+        return "no"
+    try:
+        root = os.path.realpath(s2v_path)
+        target = os.path.realpath(os.path.join(s2v_path, S2V_MAIN))
+        if os.path.isabs(m):
+            p = os.path.normpath(m)
+        elif cwd:
+            p = os.path.normpath(os.path.join(cwd, m))
+        else:
+            return "unknown" if base(m) in MAIN_LIKE else "no"
+        tries = [p, p + ".js"] if js_ext and not p.endswith((".js", ".mjs", ".cjs")) else [p]
+        for q in tries:
+            if os.path.isfile(q):
+                r = os.path.realpath(q)
+                if r == target:
+                    return "yes"
+                return "unknown" if _in_checkout(q, s2v_path) else "no"
+        if js_ext and os.path.isdir(p):
+            r = os.path.realpath(p)
+            if _in_checkout(p, s2v_path) or _inside(root, r) or depth > 2:
+                return "unknown"
+            found = []
+            try:
+                import json
+                with open(os.path.join(p, "package.json"), encoding="utf-8") as f:
+                    main = json.load(f).get("main")
+                if isinstance(main, str) and main:
+                    found.append(s2v_main_match(os.path.join(p, main), None, s2v_path, True, depth + 1))
+            except (OSError, ValueError, AttributeError):
+                pass
+            found.append(s2v_main_match(os.path.join(p, "index.js"), None, s2v_path, True, depth + 1))
+            return "yes" if "yes" in found else "unknown" if "unknown" in found else "no"
+        if os.path.lexists(p):  # a dangling link or something not a file
+            return "unknown" if _in_checkout(p, s2v_path) else "no"
+        return "unknown" if _in_checkout(p, s2v_path) else "no"  # not there yet
+    except (OSError, ValueError):
+        return "unknown"
 
 
 def _js_s2v_main(b, rest, cwd, s2v_path):
     """Index of s2v's main.js among `rest` for a node/bun/deno call; -1 when the script's place cannot be told and a
-    later word could be s2v's main.js (refused); None otherwise."""
+    later word could be s2v's main.js; -2 when the script may be s2v's main.js but cannot be told (both refused);
+    None otherwise."""
     j, clear = js_main_index(b, rest)
     if not clear:
-        return -1 if any(_is_s2v_main(m, cwd, s2v_path, unknown_cwd_ok=True) for m in rest) else None
+        return -1 if any(m is not None and s2v_main_match(m, cwd, s2v_path) != "no" for m in rest) else None
     if j is None:
         return None
-    return j if _is_s2v_main(rest[j], cwd, s2v_path) else None
+    hit = s2v_main_match(rest[j], cwd, s2v_path)
+    return j if hit == "yes" else -2 if hit == "unknown" else None
 
 
 def s2v_like(words, cwd=None, s2v_path=None):
@@ -338,15 +394,21 @@ def s2v_like(words, cwd=None, s2v_path=None):
     b = key(base(v0))
     if b == "s2v":
         return "path-bin" if "/" in v0 else "name"
-    if v0.endswith(S2V_MAIN):
-        return "direct-main"
     rest = [w.value for w in words[1:]]
     if b in JS_RUNNERS:
         j = _js_s2v_main(b, rest, cwd, s2v_path)
         if j == -1:
             return "node-unread"
+        if j == -2:
+            return "main-unknown"
         if j is not None:
             return "node"
+    elif "/" in v0:  # a program run by its path: a link to main.js, its bin link (review round 2)
+        hit = s2v_main_match(v0, cwd, s2v_path, js_ext=False)
+        if hit == "yes":
+            return "direct-main"
+        if hit == "unknown":
+            return "main-unknown"
     if b == "tsx" and rest and rest[0] and rest[0].endswith(S2V_SRC):
         return "tsx"
     if b in ("yarn", "npx", "pnpm", "bunx", "npm", "pnpx"):
@@ -383,7 +445,7 @@ def classify_s2v(words, cwd, s2v_path, path_values, fs):
     form = s2v_like(words, cwd, s2v_path)
     if form is None:
         return None
-    if form == "node-unread":  # options the guard cannot read before a word that could be s2v's main.js
+    if form in ("node-unread", "main-unknown"):  # cannot tell whether s2v's main.js runs: refused
         return S2vForm(form, [], accepted=False, verified=False)
     if form == "node":
         # the runner and its options drop out: `node <main.js> …` as s2vcall knows it (bun and deno alike)
@@ -395,6 +457,8 @@ def classify_s2v(words, cwd, s2v_path, path_values, fs):
     abs_argv = list(argv)
     if form == "node":
         abs_argv[0] = "node"
+        if s2v_path:  # resolved to s2v's main.js (with or without .js, through links): its canonical path
+            abs_argv[1] = os.path.join(s2v_path, S2V_MAIN)
     if form in ("node", "tsx") and cwd is not None and not os.path.isabs(abs_argv[1]):
         abs_argv[1] = os.path.normpath(os.path.join(cwd, abs_argv[1]))
     accepted = False

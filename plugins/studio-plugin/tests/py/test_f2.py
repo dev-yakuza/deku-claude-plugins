@@ -6,7 +6,9 @@ video_generation` (off only)."""
 
 import json
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -709,6 +711,71 @@ class ClipGuard(JudgeCase):
         self.assertPass("node --diagnostic-dir /tmp scripts/build.js")  # no word could be s2v's main.js
         self.assertPass("node --diagnostic-dir /tmp dist/main.js")  # this repository's dist, not s2v's
 
+    def fake_checkout(self):
+        """An s2v checkout laid out as yarn makes it: the workspace package linked under node_modules and its bin."""
+        from stdo import machine
+        root = tempfile.mkdtemp(prefix="s2v-")
+        self.addCleanup(shutil.rmtree, root, True)
+        dist = os.path.join(root, "packages", "cli", "dist")
+        os.makedirs(dist)
+        with open(os.path.join(dist, "main.js"), "w") as f:
+            f.write("#!/usr/bin/env node\n")
+        os.makedirs(os.path.join(root, "node_modules", "@script2video"))
+        os.makedirs(os.path.join(root, "node_modules", ".bin"))
+        os.symlink("../../packages/cli", os.path.join(root, "node_modules", "@script2video", "cli"))
+        os.symlink("../@script2video/cli/dist/main.js", os.path.join(root, "node_modules", ".bin", "s2v"))
+        with open(os.path.join(root, "scripts.mjs"), "w") as f:
+            f.write("")
+        machine.write(self.repo, root)
+        return root, dist
+
+    def test_main_by_another_path(self):
+        """review round 2 MAJOR: s2v's main.js reached by another path (no .js, a relative name, the workspace link,
+        the bin link, a symlink) is s2v; another file in the checkout, or a link made in the same line, is refused."""
+        root, dist = self.fake_checkout()
+        other = tempfile.mkdtemp(prefix="lnk-")
+        self.addCleanup(shutil.rmtree, other, True)
+        made = os.path.join(other, "xx")
+        os.symlink(os.path.join(dist, "main.js"), made)
+        for mode in ("with", "none"):
+            self.mode = mode
+            for cmd, rule in (
+                    ("node %s/packages/cli/dist/main clip setup" % root, "G-APPROVAL"),
+                    ("cd %s && node main clip setup" % dist, "G-APPROVAL"),
+                    ("cd %s && node ./main clip build %s" % (dist, SCRIPT_V), "G-APPROVAL"),
+                    ("node %s/node_modules/@script2video/cli/dist/main.js clip setup" % root, "G-APPROVAL"),
+                    ("node %s/node_modules/.bin/s2v clip setup" % root, "G-APPROVAL"),
+                    ("%s/node_modules/.bin/s2v clip setup" % root, "G-APPROVAL"),
+                    ("%s clip setup" % made, "G-APPROVAL"),  # a link made before: its realpath
+                    ("node %s clip build %s" % (made, SCRIPT_V), "G-APPROVAL"),
+                    ("ln -s %s/main.js %s/yy && %s/yy clip setup" % (dist, other, other), "G-WRAP"),
+                    ("cp %s/main.js %s/zz" % (dist, other), "G-WRAP"),
+                    ("ln -s %s/packages %s/pk" % (root, other), "G-WRAP"),
+                    ("node %s/scripts.mjs" % root, "G-WRAP"),  # another file in the checkout
+                    ("node %s/packages/cli" % root, "G-WRAP"),  # a folder in the checkout
+                    ("node %s/packages/cli/dist/new.js clip setup" % root, "G-WRAP"),  # not there yet
+                    ("node %s/packages/cli/dist/main.js clip build %s --dry-run=1 --json" % (root, SCRIPT_V),
+                     "G-WRAP")):  # NIT: a yes/no option with a value
+                self.assertDeny(cmd, rule)
+            self.assertDeny("node $X clip setup")
+            for cmd in ("s2v services status --json", "node %s/packages/cli/dist/main.js clip status --json" % root,
+                        "s2v clip build %s --dry-run --json --only %s" % (SCRIPT_V, K1),
+                        "s2v clip review %s --no-open --no-commands" % SCRIPT_V, "s2v inspect %s --json" % SCRIPT_V,
+                        "s2v lint %s" % SCRIPT_V, "s2v --version --json",
+                        "node --max-old-space-size=4096 %s/packages/cli/dist/main.js inspect %s --json"
+                        % (root, SCRIPT_V),
+                        "cp a.txt %s/" % other, "cp a.txt ~", "node scripts/build.js", "/bin/ls %s" % other):
+                self.assertPass(cmd)
+
+    def test_main_js_without_an_s2v_path(self):
+        """review round 2 MINOR 2: with no s2v path, a relative main.js is another project's."""
+        from stdo import machine
+        p = machine.path(self.repo)
+        if os.path.exists(p):
+            os.remove(p)
+        self.assertPass("node -r x main.js")
+        self.assertPass("node ./main build")
+
     def test_recognizer(self):
         from stdo.guard import recog
         self.assertEqual(recog.js_main_index("node", ["--no-warnings", "--require=x", "m.js", "a"]), (2, True))
@@ -753,6 +820,29 @@ class CommitClips(StudioTestCase):
 
         def ok(self, *a):
             return False
+
+    def test_present_counts_every_language_not_aborted(self):
+        """review round 2 MINOR 1: the commit's present keys are credit-prune's (clips.view over active_langs)."""
+        from stdo.commit import video as cv
+        from stdo.state.collect import CollectError
+        state = {"brief": {"outputs": ["youtube"]},
+                 "langs": {"ko": {"status": "active", "excluded": {"outputs": []}},
+                           "en": {"status": "done", "excluded": {"outputs": []}},
+                           "ja": {"status": "aborted", "excluded": {"outputs": []}}}}
+        ins = {"ko": {"s2v_version": "0.18.0", "clips": [entry(key=K1, state="picked", pick="r0-1")]},
+               "en": {"s2v_version": "0.18.0", "clips": [entry(key=K2, state="picked", pick="r0-1")]}}
+        prov = mock.Mock()
+        prov.inspect = lambda sctx: ins[sctx]
+        from stdo.state import cli as scli
+        with mock.patch.object(scli, "_ctx", lambda top, cfg, vdir, lang: lang):
+            self.assertEqual(cv.VideoKind._present(mock.Mock(top="/t"), {}, "/v", state, prov, {"ko": ins["ko"]}),
+                             {K1, K2})
+
+            def boom(sctx):
+                raise CollectError("no")
+            prov.inspect = boom
+            self.assertEqual(cv.VideoKind._present(mock.Mock(top="/t"), {}, "/v", state, prov, {"ko": ins["ko"]}),
+                             set())
 
     def test_allow_and_collect(self):
         import hashlib

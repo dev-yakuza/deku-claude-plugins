@@ -607,3 +607,8 @@ main.js is refused (`recog.js_main_index` returns whether the script's place is 
 over the active languages (`clips.view`), `credit-prune` also removes pick records of keys no language shows and
 refuses (exit 3) when an inspect lists no clips; the video commit stages only a recorded clip whose key a language
 shows, and `clips/clips.json` only with one.
+Round 2 (`test_f2.py` ClipGuard): s2v's main.js is recognised however it is reached — resolved as Node does (`.js`
+appended, a folder's package.json main or index.js, through links) and compared with the checkout's realpath
+(`recog.s2v_main_match`); another file in the checkout, a path not there yet inside it, or a main-like name in an
+unknown folder is refused (`main-unknown`), and so is `ln`/`cp`/`mv`/`rsync`/`install`/`ditto` of the checkout's
+files (`judge.check_s2v_copy`). With no s2v path only s2v's own path names count.

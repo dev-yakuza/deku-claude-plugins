@@ -254,6 +254,24 @@ class VideoKind(object):
         col.summary_extra = extra
         return col
 
+    @staticmethod
+    def _present(ctx, cfg, vdir, state, providers, seen_ins):
+        """The pick keys some current output of some language shows: the same languages and union as credit-prune
+        (clips.view over clips.active_langs, done languages included; review round 2). Unknown (an inspect that
+        lists no clips, or one that fails) → none: no recorded clip is staged."""
+        from .. import clips as clips_mod
+        from ..state import cli as scli
+        from ..state.collect import CollectError
+
+        def of(lang):
+            if lang not in seen_ins:
+                seen_ins[lang] = providers.inspect(scli._ctx(ctx.top, cfg, vdir, lang))
+            return seen_ins[lang]
+        try:
+            return clips_mod.view(state, of)[1]
+        except (clips_mod.ViewUnknown, CollectError):
+            return set()
+
     def _clips(self, ctx, vdir, state, root, target):
         """0.2.9: ({path: sha256 or None} of the clip files a commit takes, [paths skipped]): `clips/<key>.mp4` of a
         key whose pick a person recorded (state.clips, choice pick) and whose bytes are the recorded ones, and
@@ -314,6 +332,7 @@ class VideoKind(object):
             why = urlsource.recheck_problem(state)
             if why:
                 out.append(Problem(1, "video %s: %s" % (video, why)))
+        seen_ins = {}
         for lang in langs:
             sctx = scli._ctx(ctx.top, cfg, vdir, lang)
             try:
@@ -329,9 +348,7 @@ class VideoKind(object):
                 out.append(Problem(1, "video %s [%s]: files the script refers to are missing: %s"
                                       % (video, lang, ", ".join(missing[:5]))))
             self._files += [f.get("path") for f in ins.get("files") or [] if isinstance(f, dict)]
-            from .. import clips as clips_mod  # 0.2.9: the pick keys some current output shows (review M2)
-            for o in schema.current_outputs(state, lang):
-                self._clip_present |= set(clips_mod.by_key(clips_mod.visible(clips_mod.entries(ins), o)))
+            seen_ins[lang] = ins
             caps = shots.bound(shots.for_repo(ctx.top, vdir, state, ctx.env), ins.get("files"))
             for o in schema.current_outputs(state, lang):
                 rec3 = (state["langs"][lang]["approved"].get("3") or {}).get(o)
@@ -348,6 +365,7 @@ class VideoKind(object):
                 cp = cp if os.path.isabs(cp) else os.path.join(ctx.top, cp)
                 out += [Problem(1, "video %s [%s] %s: validate_copy: %s" % (video, lang, p, x))
                         for x in copy_check.problems(ctx.top, vdir, state, lang, sctx, p, cfg, ctx.env, cp)]
+        self._clip_present = self._present(ctx, cfg, vdir, state, providers, seen_ins)
         return out
 
     def _other_speakers(self, ctx, root, target):

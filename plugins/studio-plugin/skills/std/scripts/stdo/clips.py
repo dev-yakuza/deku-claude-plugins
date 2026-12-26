@@ -242,6 +242,8 @@ class ViewUnknown(Exception):
 
 
 def active_langs(state):
+    """The languages whose videos show clips: every one not aborted (a done language's video still shows its clips).
+    One helper for credit-prune, board and the video commit."""
     return sorted(l for l, L in (state.get("langs") or {}).items()
                   if isinstance(L, dict) and L.get("status") != "aborted")
 

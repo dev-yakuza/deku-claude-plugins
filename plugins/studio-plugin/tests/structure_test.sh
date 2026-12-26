@@ -440,7 +440,7 @@ LEGACY_DEPS_CHANGED = {
                             "picture the bytes its credit approved, compared through git's object id of the work "
                             "tree's bytes (clean filters such as git-lfs) (the hook and allowed() unchanged) · 0.2.9: "
                             "allowed() takes clips/<16 hex>.mp4 and clips/clips.json; --stage takes a recorded clip "
-                            "(its bytes the record's, its key one an active language shows; clips.json only with one) and checks its "
+                            "(its bytes the record's, its key one a language not aborted shows (clips.view); clips.json only with one) and checks its "
                             "redistribution like a picture",
     "stdo/hooks/templates.py": "0.1.1 (fix-0029 §2): the shim's hint names hooks.py install only",
     "stdo/state/labels.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.2.1: the 플랫폼 <h12> label · "

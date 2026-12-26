@@ -2819,6 +2819,42 @@ def check_s2v_clip(ctx, cmd, words, flags):
     return False
 
 
+COPY_PROGS = ("ln", "cp", "mv", "rsync", "install", "ditto", "gln", "gcp", "gmv", "ginstall")
+
+
+def check_s2v_copy(ctx, cmd):
+    """Review round 2: a link or copy of s2v's files (or of a folder holding the checkout) is refused in a Studio
+    repository — s2v's main.js reached by another path (`ln -s <main.js> /tmp/x && /tmp/x clip setup`) cannot be told
+    from the command line before the link exists."""
+    if not cmd.words or recog.key(recog.base(cmd.prog or cmd.words[0].value or "")) not in COPY_PROGS:
+        return
+    s2v = getattr(ctx, "_s2v_cache", "unset")
+    if s2v == "unset":
+        s2v = ctx._s2v_cache = _s2v_of(ctx)
+    if not s2v:
+        return
+    try:
+        root = os.path.realpath(s2v)
+    except (OSError, ValueError):
+        return
+    folders = run_folders(cmd)
+    ops = [w.value for w in cmd.words[1:] if w.value and not w.value.startswith("-")]
+    for n, v in enumerate(ops):
+        last = n == len(ops) - 1  # the destination: a folder holding the checkout is fine there
+        for d in (folders if not os.path.isabs(v) else ["/"]) or [None]:
+            if d is None:
+                continue
+            p = os.path.normpath(os.path.join(d, os.path.expanduser(v)))
+            try:
+                r = os.path.realpath(p)
+            except (OSError, ValueError):
+                r = p
+            if recog._in_checkout(p, s2v) or (not last and any(recog._inside(root, x) for x in (p, r))):
+                ctx.deny("G-WRAP", "%s links or copies s2v's files (%s) in a Studio repository — s2v runs from its "
+                                   "own checkout only." % (cmd.words[0].value, v))
+                return
+
+
 def check_s2v_results(ctx, cmd):
     if cmd.s2v is None:
         return
@@ -2827,12 +2863,23 @@ def check_s2v_results(ctx, cmd):
                            "repository write a runner option that takes a value as --opt=value, or leave it out."
                  % (cmd.words[0].value or "the runner"))
         return
+    if cmd.s2v.form == "main-unknown":
+        ctx.deny("G-WRAP", "%s runs a file the guard cannot tell from s2v's main.js (another file in the s2v checkout, "
+                           "one not there yet, or a relative name in an unknown folder) — in a Studio repository run s2v "
+                           "as node <s2v>/packages/cli/dist/main.js …, or s2v." % (cmd.words[0].value or "the call"))
+        return
     vals = [w.value for w in cmd.s2v.args]
     p = s2vcall.parse([DYN_WORD if x is None else x for x in vals])
     if p.command in s2vcall.WITH_SUB:  # 0.2.9 review B1: read a two-word command as s2v does, fail closed
         if p.command == "clip" and any(x is None for x in vals):
             ctx.deny("G-DYNARG", "s2v clip arguments must be literal in a Studio repository (the guard reads the "
                                  "subcommand and its options as s2v does).")
+            return
+        bools = [x for x in vals if p.command == "clip" and x.startswith("--") and "=" in x and
+                 x[2:].split("=", 1)[0] in s2vcall.BOOLEAN_OPTIONS]
+        if bools:  # review round 2 NIT: a yes/no option takes no value
+            ctx.deny("G-WRAP", "s2v clip: %s gives a value to an option that takes none — in a Studio repository write "
+                               "it alone (--%s)." % (bools[0], bools[0][2:].split("=", 1)[0]))
             return
         if p.sub() not in s2vcall.WITH_SUB[p.command] or p.unknown:
             ctx.deny("G-WRAP", "s2v %s: %s — in a Studio repository only s2v's own forms run (the subcommand first "
@@ -3594,6 +3641,7 @@ def per_command(ctx, c, infos, sc):
     check_approval(ctx, c)
     check_script(ctx, c)
     check_s2v_results(ctx, c)
+    check_s2v_copy(ctx, c)
     check_git_rules(ctx, c, infos)
     check_gh(ctx, c, infos)
     check_patch(ctx, c, infos, sc)

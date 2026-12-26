@@ -76,6 +76,7 @@ Each script has its own table; a code means only what its script's table says.
 | 0 · 1 | `clip-status`: every shown clip recorded · a key still needs a build or a pick | 0: go on; 1: the board's clip step |
 | 1 | `clip-status`: s2v's `clip build --dry-run` failed (its message is printed) | fix what it says, or stop and report |
 | 4 | `clip-status`: s2v's `clip status --json` cannot be read | tell the person; try again later |
+| 1 | `credit-prune`: CREDITS.yaml cannot be read (its message is printed) | fix the file, or stop and report |
 | 0 · 3 | `credit-prune`: removed (or nothing to remove) · refused, nothing removed: a language's inspect lists no clips (s2v older than 0.18.0) | 3: tell the person |
 | 1 | `clip-pick-preview` · `clip-pick`: no such key now, the clip changed since the question, the choice is not offered, or s2v's clip command failed | `clip-pick-preview` and ask again |
 | 3 | `clip-status` · `clip-pick-preview` · `clip-pick`: AI video clips are off (no consent — always in this version) or s2v is older than 0.18.0 | tell the person the reason |
