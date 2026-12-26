@@ -18,6 +18,7 @@ from stdo.claims import check as ccheck
 from stdo.commit import approvals, summary
 from stdo.guard.repos import RepoInfo
 from stdo.state import clipcmd, collect, stagechecks, store, tuples
+from test_guard_judge import JudgeCase
 from test_m1b import FlowCase as HoldCase
 from test_m1e import FAKE_ROOT, FlowCase, S2, SCRIPT
 from test_m1g import IMG, BoardCase, stamp
@@ -492,6 +493,137 @@ class ClipLabels(unittest.TestCase):
         self.assertTrue(commands.needs_evidence("clip-pick"))
         for c in ("clip-status", "clip-pick-preview", "credit-prune"):
             self.assertFalse(commands.needs_evidence(c), c)
+
+
+# ---------------------------------------------------------------- the guard
+
+SCRIPT_V = "studio/videos/v/script.md"
+LOCK = "python3 .claude/studio/scripts/lock.py run --kind gen -- "
+
+
+class ClipGuard(JudgeCase):
+    def setUp(self):
+        super().setUp()
+        from stdo import machine
+        self.p = machine.s2v_path(self.repo)
+        self.main = os.path.join(self.p, "packages", "cli", "dist", "main.js")
+
+    def consent(self):
+        on(self)
+        p = os.path.join(self.repo, ".claude", "studio", "config.json")
+        with open(p) as f:
+            cfg = json.load(f)
+        cfg["video_generation"] = {"consent": consent_record()}
+        with open(p, "w") as f:
+            json.dump(cfg, f)
+
+    def test_off(self):
+        for mode in ("with", "none"):
+            self.mode = mode
+            for sub in ("pick %s v.1 r0-1 --key 12345678" % SCRIPT_V, "unpick %s v.1 --key 12345678" % SCRIPT_V,
+                        "redo %s v.1 --key 12345678" % SCRIPT_V, "redo --cancel %s v.1 --key 12345678" % SCRIPT_V):
+                d = self.assertDeny("s2v clip " + sub, "G-APPROVAL")
+                self.assertIn("state.py", d.message())
+            self.assertIn("license", self.assertDeny("s2v clip setup --accept-ltx-license", "G-APPROVAL").message())
+            self.assertIn(clips.OFF_WHY, self.assertDeny("s2v clip build %s" % SCRIPT_V, "G-APPROVAL").message())
+            self.assertDeny(LOCK + "s2v clip build %s --only %s" % (SCRIPT_V, K1), "G-APPROVAL")
+            self.assertDeny("s2v clip review %s --no-open" % SCRIPT_V, "G-WRAP")
+            for cmd in ("s2v clip status --json", "s2v clip build %s --dry-run --json" % SCRIPT_V,
+                        "s2v clip review %s --no-open --no-commands" % SCRIPT_V):
+                self.assertPass(cmd)
+
+    def test_consent_on(self):
+        self.consent()
+        self.assertDeny("s2v clip build %s" % SCRIPT_V, "G-WRAP")
+        self.assertDeny(LOCK + "s2v clip build %s --takes 4" % SCRIPT_V, "G-WRAP")
+        self.assertPass(LOCK + "s2v clip build %s --only %s --no-open --no-commands" % (SCRIPT_V, K1))
+        self.assertDeny(LOCK + "s2v clip pick %s v.1 r0-1 --key 12345678" % SCRIPT_V, "G-APPROVAL")
+        self.assertDeny("s2v clip setup", "G-APPROVAL")
+
+    def test_runner_forms(self):
+        from stdo import machine
+        machine.write(self.repo, FAKE_ROOT)  # a folder that exists, for `cd <dist> && node ./main.js`
+        self.main = MAIN
+        dist = os.path.dirname(self.main)
+        for cmd in ("node --no-warnings %s clip pick %s v.1 r0-1" % (self.main, SCRIPT_V),
+                    "node -r ./x.js %s clip redo %s v.1" % (self.main, SCRIPT_V),
+                    "node --require=./x.js %s clip unpick %s v.1" % (self.main, SCRIPT_V),
+                    "bun %s clip pick %s v.1 r0-1" % (self.main, SCRIPT_V),
+                    "deno run -A %s clip pick %s v.1 r0-1" % (self.main, SCRIPT_V),
+                    "cd %s && node ./main.js clip pick %s v.1 r0-1" % (dist, SCRIPT_V),
+                    "cd %s && node main.js tts %s" % (dist, SCRIPT_V)):
+            self.assertDeny(cmd)
+        self.assertPass("node main.js")  # another project's main.js in this folder
+        self.assertPass("node --no-warnings scripts/build.js")
+
+    def test_recognizer(self):
+        from stdo.guard import recog
+        self.assertEqual(recog.js_main_index("node", ["--no-warnings", "-r", "x", "m.js", "a"]), 3)
+        self.assertEqual(recog.js_main_index("deno", ["run", "-A", "--allow-read", "m.js"]), 3)
+        self.assertIsNone(recog.js_main_index("deno", ["m.js"]))
+        self.assertIsNone(recog.js_main_index("node", ["-e", "x"]))
+
+    def test_protected_clips(self):
+        os.makedirs(os.path.join(self.repo, "studio/videos/v/clips"), exist_ok=True)
+        for rel in ("studio/videos/v/clips/%s.mp4" % K1, "studio/videos/v/clips/clips.json"):
+            d = self.decide("Write", {"file_path": os.path.join(self.repo, rel), "content": "x"})
+            self.assertIsNotNone(d, rel)
+            self.assertEqual(d.rule, "G-PROT", rel)
+        self.assertDeny("cp a.txt studio/videos/v/clips/%s.mp4" % K1, "G-PROT")
+        self.assertPass("mkdir -p build/clips && cp a.txt build/clips/a.mp4")  # a build's own clips folder
+
+    def test_lock_kind(self):
+        from stdo import s2vcall
+        self.assertEqual(s2vcall.lock_kind(["clip", "build", "s.md"]), "gen")
+        self.assertEqual(s2vcall.lock_kind(["clip", "setup"]), "gen")
+        for a in (["clip", "build", "s.md", "--dry-run"], ["clip", "pick", "s.md", "a.1", "r0-1"], ["clip", "status"],
+                  ["clip", "review", "s.md"], ["clip", "redo", "s.md", "a.1"], ["clip", "unpick", "s.md", "a.1"]):
+            self.assertIsNone(s2vcall.lock_kind(a), a)
+
+    def test_clip_pick_state_py(self):
+        d = self.assertDeny("python3 .claude/studio/scripts/state.py clip-pick v %s keep --expect %s" % (
+            K1[:8], "a" * 12), "G-APPROVAL")
+        self.assertIn(clips.OFF_WHY, d.message())
+        self.assertPass("python3 .claude/studio/scripts/state.py clip-status v")
+
+
+class CommitClips(StudioTestCase):
+    """The video commit takes a recorded clip (its bytes the record's) and clips.json; other mp4s are skipped."""
+
+    class Git(object):
+        def text(self, *a, **kw):
+            return "oid"
+
+        def ok(self, *a):
+            return False
+
+    def test_allow_and_collect(self):
+        import hashlib
+        from stdo.commit import video as cv
+        top = self.tmp
+        vdir = os.path.join(top, "studio", "videos", "v1")
+        os.makedirs(os.path.join(vdir, "clips"))
+        for k, body in ((K1, b"one"), (K2, b"two"), ("3" * 16, b"three")):
+            with open(os.path.join(vdir, "clips", k + ".mp4"), "wb") as f:
+                f.write(body)
+        with open(os.path.join(vdir, "clips", "clips.json"), "w") as f:
+            f.write("{}")
+        state = {"clips": {K1: {"choice": "pick", "approved_by": "human",
+                                "clip_sha256": hashlib.sha256(b"one").hexdigest()},
+                           K2: {"choice": "pick", "approved_by": "human", "clip_sha256": "0" * 64},  # bytes changed
+                           "3" * 16: {"choice": "pick", "approved_by": "proxy",
+                                      "clip_sha256": hashlib.sha256(b"three").hexdigest()}}}
+        ctx = mock.Mock(top=top, head=None, git=self.Git(), roots=["studio"])
+        kind = cv.VideoKind()
+        want, skipped = kind._clips(ctx, vdir, state, "studio", "v1")
+        self.assertEqual(want, {"studio/videos/v1/clips/%s.mp4" % K1: hashlib.sha256(b"one").hexdigest(),
+                                "studio/videos/v1/clips/clips.json": None})
+        self.assertEqual(sorted(skipped), ["studio/videos/v1/clips/%s.mp4" % K2,
+                                           "studio/videos/v1/clips/%s.mp4" % ("3" * 16)])
+        kind._target = "v1"
+        for rel, ok in (("clips/%s.mp4" % K1, True), ("clips/clips.json", True), ("clips/.work/a-r0-1.mp4", False),
+                        ("clips/x.mp4", False)):
+            self.assertEqual(kind.allowed(ctx, "studio/videos/v1/" + rel), ok, rel)
 
 
 if __name__ == "__main__":

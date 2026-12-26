@@ -10,7 +10,7 @@ that path's executable.
 
 import os
 
-TWO_WORD = {"voice", "character", "audio", "takes", "services", "tts-server"}
+TWO_WORD = {"voice", "character", "audio", "takes", "services", "tts-server", "clip"}
 
 
 def _same(a, b):
@@ -74,6 +74,12 @@ def lock_kind(args):
         return "tts"
     if cmd in (("render",), ("snapshot",)):
         return None if frozen else "tts"
+    if cmd and cmd[0] == "clip" and len(cmd) == 2:
+        # 0.2.9: a model download and a build use the machine's generation lock; pick, unpick and redo take s2v's
+        # own clips.lock; status, review and a dry run take none
+        if cmd[1] == "setup" or (cmd[1] == "build" and "--dry-run" not in flags):
+            return "gen"
+        return None
     if cmd and cmd[0] == "character" and len(cmd) == 2:
         sub = cmd[1]
         dry, layers = "--dry-run" in flags, "--layers-only" in flags

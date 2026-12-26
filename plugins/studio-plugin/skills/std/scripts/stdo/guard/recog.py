@@ -249,8 +249,69 @@ def cwd_option(prog, words):
 
 # ---- s2v ----
 
-def s2v_like(words):
-    """Name/path looks like an s2v call (any runner form)."""
+# 0.2.9: the JavaScript runners and their options that take a value as the next word (`--require x`)
+JS_RUNNERS = ("node", "bun", "deno")
+JS_VALUE_OPTS = frozenset(["-r", "--require", "--import", "--loader", "--experimental-loader", "--conditions", "-C",
+                           "--env-file", "--input-type", "--title", "--inspect-port", "--max-old-space-size",
+                           "--stack-size", "--cwd", "--config", "-c", "--preload", "--allow-read", "--allow-write",
+                           "--allow-env", "--allow-run", "--allow-net", "--allow-ffi", "--allow-sys",
+                           "--import-map", "--lock", "--cert", "--location", "--seed", "--v8-flags"])
+JS_VALUE_OPTS_DENO = frozenset(["--allow-read", "--allow-write", "--allow-env", "--allow-run", "--allow-net",
+                                "--allow-ffi", "--allow-sys"])  # deno's take a value only with `=`
+
+
+def js_main_index(b, rest):
+    """The index in `rest` (the words after node/bun/deno) of the script a JavaScript runner runs, skipping its
+    option words (and the value of one that takes the next word); deno's `run` comes first. None when it cannot be
+    told (a word the guard cannot read, or no script)."""
+    i = 0
+    seen_run = b != "deno"
+    while i < len(rest):
+        x = rest[i]
+        if x is None:
+            return None
+        if x == "--":
+            i += 1
+            continue
+        if x in ("-e", "--eval", "-p", "--print") or x.startswith(("--eval=", "--print=")):
+            return None  # inline code, not a script (s2v started from it is not recognized: the records stand)
+        if x.startswith("-") and x != "-":
+            if "=" in x or x not in JS_VALUE_OPTS or (b == "deno" and x in JS_VALUE_OPTS_DENO):
+                i += 1
+            else:
+                i += 2
+            continue
+        if not seen_run:
+            if x != "run":
+                return None
+            seen_run = True
+            i += 1
+            continue
+        return i
+    return None
+
+
+def _js_s2v_main(b, rest, cwd, s2v_path):
+    """Index of s2v's main.js among `rest` for a node/bun/deno call, or None: an absolute or relative path ending in
+    packages/cli/dist/main.js, or a relative `main.js` that the run folder resolves to s2v's (`cd dist && node
+    main.js`)."""
+    j = js_main_index(b, rest)
+    if j is None or not rest[j]:
+        return None
+    m = rest[j]
+    if m.endswith(S2V_MAIN):
+        return j
+    if base(m) == "main.js" and not os.path.isabs(m) and cwd and s2v_path:
+        try:
+            if os.path.realpath(os.path.join(cwd, m)) == os.path.realpath(os.path.join(s2v_path, S2V_MAIN)):
+                return j
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def s2v_like(words, cwd=None, s2v_path=None):
+    """Name/path looks like an s2v call (any runner form). `cwd` and `s2v_path` resolve a relative `main.js`."""
     if not words or words[0].value is None:
         return None
     v0 = words[0].value
@@ -260,7 +321,7 @@ def s2v_like(words):
     if v0.endswith(S2V_MAIN):
         return "direct-main"
     rest = [w.value for w in words[1:]]
-    if b in ("node",) and rest and rest[0] and rest[0].endswith(S2V_MAIN):
+    if b in JS_RUNNERS and _js_s2v_main(b, rest, cwd, s2v_path) is not None:
         return "node"
     if b == "tsx" and rest and rest[0] and rest[0].endswith(S2V_SRC):
         return "tsx"
@@ -295,13 +356,19 @@ def s2v_like(words):
 
 def classify_s2v(words, cwd, s2v_path, path_values, fs):
     """S2vForm or None. cwd: the single run cwd (None when unknown)."""
-    form = s2v_like(words)
+    form = s2v_like(words, cwd, s2v_path)
     if form is None:
         return None
+    if form == "node":
+        # the runner and its options drop out: `node <main.js> …` as s2vcall knows it (bun and deno alike)
+        j = _js_s2v_main(key(base(words[0].value)), [w.value for w in words[1:]], cwd, s2v_path)
+        words = [words[0]] + list(words[1 + j:])
     argv = [w.value for w in words]
     if any(v is None for v in argv):
         return S2vForm(form, words[1:], accepted=False, verified=False)
     abs_argv = list(argv)
+    if form == "node":
+        abs_argv[0] = "node"
     if form in ("node", "tsx") and cwd is not None and not os.path.isabs(abs_argv[1]):
         abs_argv[1] = os.path.normpath(os.path.join(cwd, abs_argv[1]))
     accepted = False

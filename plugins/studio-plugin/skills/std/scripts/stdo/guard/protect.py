@@ -42,11 +42,12 @@ TABLE = [
     ("P-CRED", ("<sr>/**/CREDITS.yaml",), "credits", "state.py credit (write CREDITS.draft.yaml)"),
     ("P-VOICE", ("<sr>/**/voices/**",), "voices", "s2v"),
     ("P-AUDIO", ("<sr>/**/videos/*/audio/**",), "audio", "s2v"),
+    ("P-CLIP", ("<sr>/**/videos/*/clips/**",), "clips", "s2v (a pick: state.py clip-pick)"),  # 0.2.9
     ("P-LOCAL", ("<sr>/local/**", ".claude/studio/local/consent/**"), "local", "the person (deletion)"),
 ]
 BY_ID = {t[0]: t for t in TABLE}
 # entries s2v owns (its arguments under these are not agent writes)
-S2V_OWNED = {"P-VOICE", "P-AUDIO", "P-CHAR"}
+S2V_OWNED = {"P-VOICE", "P-AUDIO", "P-CHAR", "P-CLIP"}
 DRAFT_OK = {"P-CHAR": "character.yaml.draft"}
 # names that make a protected path when they end a dynamic word's literal tail
 TAIL_NAMES = {"local", "character", "voices", "audio", "consent", "state.json", "approvals.jsonl", "shown.json",
@@ -56,7 +57,7 @@ TAIL_NAMES = {"local", "character", "voices", "audio", "consent", "state.json", 
               "captures.json", "source-diff.txt"}
 # common folder names that are protected only below a video (capture.py's results, m2-plan §5.2): a tail or an unknown
 # folder's path names them only with these parents (`$OUT/assets`, `build/$N/assets` stay a build's own folders)
-TAIL_PARENT = {"assets": ("videos", "*"), "captures": ("videos", "*", "work")}
+TAIL_PARENT = {"assets": ("videos", "*"), "captures": ("videos", "*", "work"), "clips": ("videos", "*")}
 
 
 def _with_parent(segs, k, par, fold=False):

@@ -1084,6 +1084,21 @@ class Nested(object):
         self.budget_out = False
 
 
+def _s2v_of(ctx):
+    """0.2.9: the s2v path of the repository the call starts in (machine.json), so that a relative `main.js` run in
+    s2v's dist folder is known as s2v; None when there is none or it cannot be read."""
+    try:
+        if not ctx.fs.exists(ctx.cwd):
+            return None
+        repo = ctx.where.git_repo(ctx.cwd)
+        if repo is None:
+            return None
+        from .. import machine
+        return machine.s2v_path(repo.worktree)
+    except Exception:  # noqa: BLE001 — recognition only: no path, no relative form
+        return None
+
+
 def _scan(ctx, *args, **kw):
     """scan_command, noting a `source` / `.` (or eval text that may run one) or effects this guard cannot read in any
     scan of the call, nested strings included: the 0.0.26 guard then judges the call too, and its finish runs (fix20,
@@ -2753,6 +2768,54 @@ OUT_DIR_S2V = (("takes",), ("direct",))
 # s2v commands that change a video's audio lock: only under lock.py (M1f; `audio prune` deletes takes — review V5).
 # `say` takes the machine lock itself and writes nothing of a video's (s2v say.ts → Service.ensure), so it is free.
 LOCKED_S2V = (("tts",), ("audio", "prune"))
+# 0.2.9: s2v commands that change which generated clip a video shows: only state.py clip-pick runs them, as its child
+# process, after it checked the person's answer — a direct call is refused, in the proxy mode too (unlike
+# S2V_APPROVALS); a pick made in a terminal has no record and board asks it again
+STATE_ONLY_S2V = (("clip", "pick"), ("clip", "unpick"), ("clip", "redo"))
+
+
+def _consent_ok(ctx, cmd):
+    """AI video clips may be made in this repository (0.2.9: never — stdo/clips.py CONSENT_COMMAND is off). The
+    guard reads the config's consent record only; state.py and the board check compare it with s2v's lock."""
+    from .. import clips
+    if not clips.CONSENT_COMMAND:
+        return False
+    ri = _run_repo(ctx, cmd)
+    return ri is not None and clips.consent_record(ri.config) is not None
+
+
+def check_s2v_clip(ctx, cmd, words, flags):
+    """0.2.9: `s2v clip …` in a Studio repository. True when it decided (a deny or nothing more to judge)."""
+    if words[:1] != ("clip",):
+        return False
+    from .. import clips
+    if words in STATE_ONLY_S2V:
+        ctx.deny("G-APPROVAL", "s2v %s changes which clip a video shows: in a Studio repository only \"state.py "
+                               "clip-pick\" runs it, after the person's answer — show the question with \"state.py "
+                               "clip-pick-preview <video> <key8>\"." % " ".join(words))
+        return True
+    if words == ("clip", "setup"):
+        ctx.deny("G-APPROVAL", "s2v clip setup downloads the video model, which accepts its license: only the person "
+                               "runs it, in a terminal.")
+        return True
+    if words == ("clip", "review") and "--no-commands" not in flags:
+        ctx.deny("G-WRAP", "s2v clip review opens only a page without commands in a Studio repository — add "
+                           "--no-commands (the pick is the answer to Studio's question).")
+        return True
+    if words == ("clip", "build") and "--dry-run" not in flags:
+        if "--takes" in flags:
+            ctx.deny("G-WRAP", "s2v clip build --takes is refused: the number of candidates is the script's takes= "
+                               "only.")
+            return True
+        if not _consent_ok(ctx, cmd):
+            ctx.deny("G-APPROVAL", "s2v clip build: %s." % clips.OFF_WHY if not clips.CONSENT_COMMAND else
+                     "s2v clip build: %s" % clips.NO_CONSENT)
+            return True
+        if "lock-child" not in (cmd.ctx or []):
+            ctx.deny("G-WRAP", "s2v clip build in a Studio repository runs only under the machine lock wrapper — use "
+                               "\"python3 .claude/studio/scripts/lock.py run --kind gen -- <the same s2v command>\".")
+            return True
+    return False
 
 
 def check_s2v_results(ctx, cmd):
@@ -2760,6 +2823,8 @@ def check_s2v_results(ctx, cmd):
         return
     vals = [w.value for w in cmd.s2v.args]
     words, flags = s2vcall.split([x for x in vals if x is not None])
+    if check_s2v_clip(ctx, cmd, words, flags):
+        return
     if words[:1] in OUT_DIR_S2V and "--out-dir" in flags:  # `takes` is a two-word s2v command (takes pick …)
         ctx.deny("G-WRAP", "s2v %s --out-dir writes its results where the agent says in a Studio repository — run it "
                            "without --out-dir (s2v's own results folder), or use \"python3 "
@@ -2877,6 +2942,11 @@ def state_approval(ctx, cmd, argv):
     ri = _run_repo(ctx, cmd)
     if ri is None or not ri.harness:
         ctx.deny("G-APPROVAL", "state.py %s runs outside a Studio repository the guard can tell." % sub)
+        return
+    if sub == "clip-pick" and not _consent_ok(ctx, cmd):
+        from .. import clips
+        ctx.deny("G-APPROVAL", "state.py clip-pick: %s." % (clips.OFF_WHY if not clips.CONSENT_COMMAND else
+                                                            clips.NO_CONSENT.rstrip(".")))
         return
     v = approve.state_py(ctx.hook, ctx.env, ri, argv)
     if v.rule:
@@ -3077,7 +3147,7 @@ def without_plain_qualifiers(ctx, command, sc, snap, notes, budget):
             return orig  # with KSH_GLOB, `!(x)`, `*(x)`, … are patterns, not qualifiers
         text = text[:groups[-1].start()] + text[groups[-1].end():]
         sub = _scan(ctx, text, ctx.cwd, ctx.env, snapshot=snap, snapshot_notes=notes, terms=None, fs=ctx.fs,
-                           budget=budget)
+                           budget=budget, s2v_path=_s2v_of(ctx))
         if sub.status == "ok":
             return sub
         if not (sub.reason or "").startswith("unsupported:zsh-glob-group@"):
@@ -3095,7 +3165,7 @@ def decide_bash(ctx, command):
     budget = limits.Budget()
     ctx.snap = snap
     sc = _scan(ctx, command, ctx.cwd, ctx.env, snapshot=snap, snapshot_notes=notes, terms=None, fs=ctx.fs,
-                      budget=budget)
+                      budget=budget, s2v_path=_s2v_of(ctx))
     sc = without_plain_qualifiers(ctx, command, sc, snap, notes, budget)
     cwd_repo = ctx.repos.info(ctx.where.git_repo(ctx.cwd)) if ctx.fs.exists(ctx.cwd) else None
     infos = []

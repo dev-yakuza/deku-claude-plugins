@@ -135,6 +135,11 @@ def voice_paths(root, speakers, langs):
     return ["%s/voices/_qwen/%s/%s-" % (root, s, l) for s in sorted(speakers) for l in sorted(langs)]
 
 
+# 0.2.9: a generated clip s2v copies for a pick, and s2v's record of the picks (clips/.work/ is s2v's, ignored)
+CLIP_PATH = re.compile(r"^clips/[0-9a-f]{16}\.mp4$")
+CLIPS_JSON = "clips/clips.json"
+
+
 class VideoKind(object):
     name = "video"
     needs_overlay = True
@@ -165,7 +170,7 @@ class VideoKind(object):
                     return False
                 rest = m.group(2)
                 return bool(re.match(r"^script\.[A-Za-z0-9-]+\.md$", rest)) or rest == credits_mod.FILE or \
-                    rest.startswith("assets/")
+                    rest.startswith("assets/") or bool(CLIP_PATH.match(rest)) or rest == CLIPS_JSON
             if path.startswith("%s/voices/_qwen/" % r) and path.endswith((".json", ".wav")):
                 return True
         return False
@@ -225,7 +230,9 @@ class VideoKind(object):
         if orphans:
             problems.append(Problem(1, "base voices no video in progress uses: %s — remove them (they came from a run "
                                        "whose cast changed)" % ", ".join(orphans[:5])))
-        wanted = set(scripts) | pictures | {"%s/videos/%s/%s" % (root, target, credits_mod.FILE), PRONOUNCE}
+        clip_want, clip_skipped = self._clips(ctx, vdir, state, root, target)
+        wanted = set(scripts) | pictures | set(clip_want) | {"%s/videos/%s/%s" % (root, target, credits_mod.FILE),
+                                                              PRONOUNCE}
         changed = set(p for p in wanted if state_of(ctx, p) in ("new", "changed"))
         paths = sorted(changed | set(ours))
         self._target = target
@@ -237,12 +244,49 @@ class VideoKind(object):
         cred, _why = credits_mod.read(os.path.join(vdir, credits_mod.FILE))
         self._want_pictures = {p: (cred or {}).get(os.path.relpath(os.path.join(ctx.top, p), vdir).replace(
             os.sep, "/"), {}).get("sha256") for p in paths if p.startswith("%s/videos/%s/assets/" % (root, target))}
+        self._want_pictures.update({p: s for p, s in clip_want.items() if s and p in paths})  # 0.2.9: as recorded
         extra = ("발음 사전: 충돌 %d개 건너뜀 (%s)" % (len(skipped), " ".join(skipped))) if skipped else None
+        if clip_skipped:
+            extra = ((extra + " · ") if extra else "") + "클립: 기록 없는 파일 %d개 건너뜀" % len(clip_skipped)
         col = Collected(paths, states={target: {"last_seq": approvals.state_seq(vdir)}},
                         warnings=["pronounce.json: %d reading(s) of this video skipped (another value is in the "
                                   "shared dictionary): %s" % (len(skipped), ", ".join(skipped))] if skipped else [])
         col.summary_extra = extra
         return col
+
+    def _clips(self, ctx, vdir, state, root, target):
+        """0.2.9: ({path: sha256 or None} of the clip files a commit takes, [paths skipped]): `clips/<key>.mp4` of a
+        key whose pick a person recorded (state.clips, choice pick) and whose bytes are the recorded ones, and
+        `clips/clips.json` with them; any other mp4 (an earlier key, a pick made in a terminal) is left unstaged —
+        board fails first when a recorded clip's bytes changed."""
+        import hashlib
+        recs = state.get("clips") if isinstance(state.get("clips"), dict) else {}
+        d = os.path.join(vdir, "clips")
+        want, skipped = {}, []
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            return want, skipped
+        for n in names:
+            rel = "clips/%s" % n
+            if not CLIP_PATH.match(rel):
+                continue
+            p = "%s/videos/%s/%s" % (root, target, rel)
+            rec = recs.get(n[:-len(".mp4")])
+            sha = None
+            if isinstance(rec, dict) and rec.get("choice") == "pick" and rec.get("approved_by") == "human":
+                try:
+                    with open(os.path.join(d, n), "rb") as f:
+                        sha = hashlib.sha256(f.read()).hexdigest()
+                except OSError:
+                    sha = None
+            if sha is not None and sha == rec.get("clip_sha256"):
+                want[p] = sha
+            elif state_of(ctx, p) in ("new", "changed"):
+                skipped.append(p)
+        if want or os.path.exists(os.path.join(d, "clips.json")):
+            want["%s/videos/%s/%s" % (root, target, CLIPS_JSON)] = None
+        return want, skipped
 
     def _full(self, ctx, vdir, state, langs, video):
         """The router, the source check, check_assets and validate_copy again (J142)."""
@@ -326,7 +370,8 @@ class VideoKind(object):
         if why:
             out.append(Problem(1, why))
         for p in paths:
-            if p.startswith("%s/videos/%s/assets/" % (root, target)):
+            if p.startswith("%s/videos/%s/assets/" % (root, target)) or CLIP_PATH.match(
+                    p[len("%s/videos/%s/" % (root, target)):]):  # 0.2.9: a committed clip too
                 rel = os.path.relpath(os.path.join(ctx.top, p), vdir).replace(os.sep, "/")
                 e = (cred or {}).get(rel)
                 if not isinstance(e, dict) or e.get("redistribute") is not True:

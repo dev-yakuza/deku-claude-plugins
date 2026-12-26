@@ -2688,7 +2688,7 @@ class Walker(object):
                 cmd.flags.add("run-unknown")
         # s2v
         run = cmd.run_cwds[0] if len(cmd.run_cwds) == 1 else None
-        form = recog.s2v_like(words)
+        form = recog.s2v_like(words, run, self.ctx.s2v_path)
         if form is not None:
             cmd.s2v = recog.classify_s2v(words, run, self.ctx.s2v_path, state.paths or [], self.ctx.fs)
         # interpreters, scripts, lock.py

@@ -437,7 +437,9 @@ LEGACY_DEPS_CHANGED = {
                             "a URL source's recheck rule at --stage only (the hook and allowed() unchanged) · 0.2.5: at --stage "
                             "only, a board capture the script uses must be the bytes and floor ③ bound and every staged "
                             "picture the bytes its credit approved, compared through git's object id of the work "
-                            "tree's bytes (clean filters such as git-lfs) (the hook and allowed() unchanged)",
+                            "tree's bytes (clean filters such as git-lfs) (the hook and allowed() unchanged) · 0.2.9: "
+                            "allowed() takes clips/<16 hex>.mp4 and clips/clips.json; --stage takes a recorded clip "
+                            "(its bytes the record's) and checks its redistribution like a picture",
     "stdo/hooks/templates.py": "0.1.1 (fix-0029 §2): the shim's hint names hooks.py install only",
     "stdo/state/labels.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.2.1: the 플랫폼 <h12> label · "
                             "0.2.4: a URL source's capture line among ①'s source lines (none for repository Markdown) · "
@@ -462,6 +464,8 @@ LEGACY_DEPS_CHANGED = {
     "stdo/setup/labels.py": "0.1.2 (fix-0102 §2): agent-model set is a 설정 command · 0.2.1: platform "
                             "apply|remove need 플랫폼 <h12>",
     "stdo/state/store.py": "0.0.28 (fix-0028 §1.1): video_dir refuses an id that is not a video id (exit 2)",
+    "stdo/s2vcall.py": "0.2.9: `clip` is a two-word s2v command; clip setup and a clip build (not a dry run) "
+                       "take the gen lock",
     "stdo/setup/doc.py": "0.2.8: MAX_CHARS 29000 (s2v 0.17's syntax reference is longer than 25,000 characters)",
 }
 for _f, _h in sorted(LEGACY_DEPS_HEAD.items()):
