@@ -13,7 +13,7 @@
     state.py record-source <video> --from-recheck <n>                      (a URL source: promote a changed recheck)
     state.py record-recheck <video> <n>                                    (records capture.py recheck's result)
     state.py ask-before <video> <tts,render,copy,commit | none>            (0.0.28: the person's pause requests)
-    state.py hold <video> lock --reason <busy line> [--lang l]
+    state.py hold <video> lock --reason <busy line> [--kind tts|gen] [--lang l]
     state.py release-lock <video> [--lang l]
     state.py record-render <video> --output o [--lang l]                   (reads run_s2v.py's check file)
     state.py done <video> [--lang l]                                       (after the video commit)

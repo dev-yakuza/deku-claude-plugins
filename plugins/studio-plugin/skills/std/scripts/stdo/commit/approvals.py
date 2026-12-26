@@ -69,6 +69,10 @@ def light_check(vdir, video, local_done=False):
         if isinstance(rec, dict) and rec.get("approved_by") != "human":
             out.append(Problem(4, "video %s: the credit of %s was approved in the proxy mode — a person runs "
                                   "\"state.py credit\" for it again before a commit" % (video, path)))
+    for key, rec in sorted((state.get("clips") or {}).items()):  # 0.2.9: a clip's pick is a person's too
+        if isinstance(rec, dict) and rec.get("approved_by") != "human":
+            out.append(Problem(4, "video %s: the clip %s was picked in the proxy mode — a person runs \"state.py "
+                                  "clip-pick\" for it again before a commit" % (video, key[:8])))
     if state.get("location") == "local" and not local_done:
         out.append(Problem(1, "video %s is a local (machine-only) video — it is never committed" % video))
     return out

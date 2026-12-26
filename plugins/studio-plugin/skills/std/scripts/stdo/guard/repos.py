@@ -32,7 +32,7 @@ class RepoInfo(object):
     @property
     def protected_keys(self):
         fixed = {"visibility", "internal_overlay", "public_domains", "web_roots", "allow_internal_commits", "s2v",
-                 "models", "gates", "roles", "studio_root", "protected_keys", "capture"}
+                 "models", "gates", "roles", "studio_root", "protected_keys", "capture", "video_generation"}
         more = self.config.get("protected_keys") if isinstance(self.config, dict) else None
         return fixed | set(k for k in (more or []) if isinstance(k, str))
 

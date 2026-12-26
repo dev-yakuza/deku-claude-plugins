@@ -9,18 +9,22 @@ scene that shows only the background (`no-visual`, s2v `lint-visual.ts`; pilot-1
 (`chart-pie-total`). The cue warnings — a `reveal=cue` block no cue points into or whose items never all appear
 (`reveal-no-cue`, `reveal-unreached`) and a `part=` cue naming no part of the picture (`svg-part`) — fail only where
 cues are made, at board (`STAGE_CHECKS[<stage>]["fail_cues"]`): at script and cast they are information lines, since
-the writer keeps board's cues and an added or removed block can leave one pointing elsewhere."""
+the writer keeps board's cues and an added or removed block can leave one pointing elsewhere. From s2v 0.18 (Studio
+0.2.9) s2v's information lines are read too: `video-cue-ignored` (a show= or zoom= cue after a generated video, not
+drawn) is a cue failure at board like the cue warnings."""
 
 import os
 import re
 import subprocess
 
-DIAG = re.compile(r"^(?P<where>.+?) (?P<severity>error|warning) \[(?P<code>[\w-]+)\] (?P<message>.*)$")
+DIAG = re.compile(r"^(?P<where>.+?) (?P<severity>error|warning|info) \[(?P<code>[\w-]+)\] (?P<message>.*)$")
 # s2v's warning codes that fail a Studio check (fixed against real s2v by the --full format comparison, §12.3)
 FAIL_WARNINGS = ("max-duration", "target-duration", "subtitle-budget", "subtitle-overflow", "no-visual",
                  "svg-color", "chart-pie-total")
 # s2v's cue warnings (0.17.0): failures only with fail_cues (board), information lines elsewhere (Result.info)
 CUE_WARNINGS = ("reveal-no-cue", "reveal-unreached", "svg-part")
+# s2v's cue information lines (0.18): as the cue warnings — failures with fail_cues, information elsewhere
+CUE_INFOS = ("video-cue-ignored",)
 # Latin words left in Korean or Japanese narration: the TTS reads them as English (s2v lint-budget.ts) — a failure for
 # those languages (M1b review Y8)
 FAIL_WARNINGS_BY_LANG = {"ko": ("unread-word",), "ja": ("unread-word",)}
@@ -40,7 +44,7 @@ class Result(object):
     @property
     def failures(self):
         fail = FAIL_WARNINGS + (FAIL_WARNINGS_BY_LANG.get((self.lang or "").split("-")[0], ())
-                                if self.fail_unread else ()) + (CUE_WARNINGS if self.fail_cues else ())
+                                if self.fail_unread else ()) + (CUE_WARNINGS + CUE_INFOS if self.fail_cues else ())
         return [d for d in self.diagnostics if d["severity"] == "error" or d["code"] in fail]
 
     @property
@@ -66,7 +70,8 @@ class Result(object):
         if self.fail_cues:
             return []
         lines = ["s2v %s: %s (board fixes the cues): %s" % (self.mode, d["code"], _cut(d["message"]))
-                 for d in self.diagnostics if d["severity"] == "warning" and d["code"] in CUE_WARNINGS]
+                 for d in self.diagnostics if (d["severity"] == "warning" and d["code"] in CUE_WARNINGS) or
+                 (d["severity"] == "info" and d["code"] in CUE_INFOS)]
         if len(lines) > MESSAGES_SHOWN:
             return lines[:MESSAGES_SHOWN] + ["… %d more in the check file" % (len(lines) - MESSAGES_SHOWN)]
         return lines

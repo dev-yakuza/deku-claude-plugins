@@ -77,7 +77,7 @@ FIELD_PRODUCER = {
     "presentation": "board",
     "engine.composer": "visual-check", "engine.renderer": "visual-check", "engine.ffmpeg": "visual-check",
     "engine.defaults_presentation": "visual-check",
-    "render": "render", "renders": "render", "copy": "copy", "proxy_credits": "board",
+    "render": "render", "renders": "render", "copy": "copy", "proxy_credits": "board", "proxy_clips": "board",
     "notes": "script",  # 0.1.2: the teaching-note markers are the script's
 }
 
@@ -162,7 +162,9 @@ STAGE_CHECKS = {
                  "inputs": ("lock_manifest", "approved_2", "exemptions", "pronounce_changes", "audition_out")},
     "board": {"file": "board", "script": "check_assets.py", "scope": "output", "s2v": True, "fail_unread": True,
               "fail_cues": True, "inputs": ("script", "assets_json", "credits", "script_files", "config_protected", "overlay_sha",
-                         "credit_approvals", "proxy_credits", "brand_json")},
+                         "credit_approvals", "proxy_credits", "brand_json",
+                         # 0.2.9: the clip records and where the clips stand (nothing without generated videos)
+                         "clip_records", "clips_state", "proxy_clips")},
     "render": {"file": "render", "script": "run_s2v.py", "scope": "output", "s2v": True,
                "inputs": ("render_result",)},
     "copy": {"file": "copy", "script": "validate_copy.py", "scope": "platform", "s2v": False,

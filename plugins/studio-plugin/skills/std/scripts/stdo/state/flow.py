@@ -454,10 +454,16 @@ def record_source(repo, vdir, state, cfg, hooks=None, env=None, url=False, from_
 
 # ---------- hold / release-lock ----------
 
+HOLD_KINDS = ("tts", "gen")
+
+
 def hold(vdir, lang, o, hooks=None):
     if len(o["_"]) < 2 or o["_"][1] != "lock":
-        raise Usage("hold takes only: hold <video> lock --reason <the busy line> (other held states are entered "
-                    "by the stages themselves)")
+        raise Usage("hold takes only: hold <video> lock --reason <the busy line> [--kind tts|gen] (other held states "
+                    "are entered by the stages themselves)")
+    kind = o.get("--kind") or "tts"  # 0.2.9: which side of the machine lock was busy (a clip build: gen)
+    if kind not in HOLD_KINDS:
+        raise Usage("hold --kind takes tts or gen, not %s" % kind)
     reason = o.get("--reason")
     if not reason:
         raise Usage("hold needs --reason <the busy line s2v printed>")
@@ -473,22 +479,27 @@ def hold(vdir, lang, o, hooks=None):
             raise store.Refused("%s is held already (%s): resolve it first" % (lang, h.get("state")), C.WAIT)
         box["again"] = bool(h)
 
+    detail = {"reason": reason} if kind == "tts" else {"reason": reason, "kind": kind}  # tts: as before 0.2.9
+
     def change(s):
         L = s["langs"][lang]
         if not box["again"]:
-            L["held"] = {"state": "lock", "detail": {"reason": reason}, "since": schema.now()}
+            L["held"] = {"state": "lock", "detail": detail, "since": schema.now()}
         else:
-            L["held"]["detail"] = {"reason": reason}
+            L["held"]["detail"] = detail
 
-    store.write(vdir, {"event": "hold", "lang": lang, "held": "lock", "reason": reason}, change, hooks=hooks,
-                check=check)
+    ev = {"event": "hold", "lang": lang, "held": "lock", "reason": reason}
+    if kind != "tts":
+        ev["kind"] = kind
+    store.write(vdir, ev, change, hooks=hooks, check=check)
     _out("%s: held (lock)" % lang)
     return C.OK
 
 
 def release_lock(vdir, state, lang, ctx, providers, hooks=None, env=None):
-    """Leave `held:lock` only: s2v says the machine lock is free (busy.tts null) in the same state folder lock.py
-    uses (m1-plan §4.1, M4). Other held states belong to unlock (evidence) and the gates."""
+    """Leave `held:lock` only: s2v says the machine lock is free (busy.<kind> null: the hold's kind, tts unless
+    `hold --kind gen` recorded gen — 0.2.9) in the same state folder lock.py uses (m1-plan §4.1, M4). Other held
+    states belong to unlock (evidence) and the gates."""
     h = state["langs"][lang].get("held")
     if not h or h.get("state") != "lock":
         raise store.Refused("%s is not held by the machine lock (%s) — release-lock leaves held:lock only; other held "
@@ -506,12 +517,14 @@ def release_lock(vdir, state, lang, ctx, providers, hooks=None, env=None):
     if not isinstance(theirs, str) or os.path.realpath(theirs) != mine:
         raise store.Refused("s2v's state folder (%s) is not lock.py's (%s): the shell's S2V_STATE_DIR differs — "
                             "ask the person" % (theirs, mine), C.WAIT)
+    kind = (h.get("detail") or {}).get("kind") if isinstance(h.get("detail"), dict) else None
+    kind = kind if kind in HOLD_KINDS else "tts"
     busy = (st.get("busy") or {}) if isinstance(st.get("busy"), dict) else None
-    if busy is None or "tts" not in busy:
-        raise store.Refused("s2v services status has no busy.tts", C.WAIT)
-    if busy["tts"] is not None:
+    if busy is None or kind not in busy:
+        raise store.Refused("s2v services status has no busy.%s" % kind, C.WAIT)
+    if busy[kind] is not None:
         raise store.Refused("the machine lock is still busy (%s): wait, then try again" % json.dumps(
-            busy["tts"], ensure_ascii=False), C.WAIT)
+            busy[kind], ensure_ascii=False), C.WAIT)
 
     def check(s):
         hh = s["langs"][lang].get("held")

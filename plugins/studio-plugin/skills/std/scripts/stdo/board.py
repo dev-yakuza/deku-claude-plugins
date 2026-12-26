@@ -19,7 +19,10 @@ ones, and every picture the script shows (inspect's files of kind image · video
   CREDITS entry has the floor `public/brand.json logo (committed in the harness)`) and no presenter layout without
   character art;
 - 0.2.8: no `::video` block (claims/check.video_problems), and the marked teaching-note blocks still the ones ①
-  approved (`note_problems`: board puts no cue or attribute on them)."""
+  approved (`note_problems`: board puts no cue or attribute on them);
+- 0.2.9: a generated video (`::video{gen}`) only with the repository's consent (stdo/clips.py; never in this
+  version) — then every clip key the output shows is `recorded` (clips.key_state: the person's pick of the clip s2v
+  shows, or the kept fallback) and its from= and fallback pictures follow the rules above."""
 
 import os
 
@@ -174,14 +177,22 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
     why = assets_problem(vdir, state)
     if why:
         problems.append(why)
-    problems += picture_problems(repo, vdir, state, ins, proxy=sandbox.active(env or {}, repo), env=env)
+    from . import clips as clips_mod
+    proxy = sandbox.active(env or {}, repo)
+    consent = clips_mod.repo_consent(repo, status=lambda: providers.clip_status(ctx))
+    pics = ins  # 0.2.9: with generated videos on, their from= and fallback pictures follow the picture rules too
+    if consent[0] == "ok" and clips_mod.clip_images(ins):
+        pics = dict(ins, files=list(ins.get("files") or []) + clips_mod.clip_images(ins))
+    problems += picture_problems(repo, vdir, state, pics, proxy=proxy, env=env)
     try:
         with open(ctx["script"], encoding="utf-8") as f:
             text = f.read()
     except OSError:
         text = ""
     problems += look.problems(repo, vdir, ins, text, output)  # the brand's look (0.0.26 P16)
-    problems += check_mod.video_problems(text, ins, res.diagnostics, stage="board")  # 0.2.8: no ::video yet
+    problems += check_mod.video_problems(text, ins, res.diagnostics, stage="board", consent=consent)
+    if consent[0] == "ok":  # 0.2.9: every clip the output shows has the person's pick or kept fallback
+        problems += clips_mod.board_problems(state, ins, output, proxy)
     problems += note_problems(state, lang, cur, text)
     other = [{"path": f.get("path"), "kind": f.get("kind")} for f in ins.get("files") or []
              if isinstance(f, dict) and not is_picture(f.get("kind"))]

@@ -11,7 +11,7 @@ import unittest
 import helpers
 import state_fixtures as F
 from helpers import StudioTestCase
-from stdo import board, machine, s2vlint
+from stdo import board, clips, machine, s2vlint
 from stdo.claims import check as ccheck, notes
 from stdo.setup import doc, initcmd
 from stdo.state import collect, router, store
@@ -121,6 +121,8 @@ class VideoUnit(unittest.TestCase):
             self.assertEqual(len(got), 1, line)
             self.assertTrue(got[0].startswith("scene 1: ::video"), got)
             self.assertIn(ccheck.VIDEO_WHY, got[0])
+            if "gen=" in line:  # 0.2.9: and why (no consent can be given in this version)
+                self.assertTrue(got[0].endswith(clips.OFF_WHY), got)
 
     def test_text_is_not_a_block(self):
         for body in ("```\n%s\n```\n" % GEN, ":::code\n```markdown\n%s\n```\n:::\n" % SRC,
@@ -149,8 +151,8 @@ class VideoUnit(unittest.TestCase):
         got = ccheck.video_problems(self.HEAD, None, [{"severity": "warning", "code": "clip-frozen", "message": "m"}])
         self.assertEqual(len(got), 1)
         self.assertIn("clip-frozen", got[0])
-        self.assertTrue(ccheck.video_problems(self.HEAD + GEN, stage="board")[0].endswith("(at the script stage)"))
-        self.assertFalse(ccheck.video_problems(self.HEAD + GEN)[0].endswith("(at the script stage)"))
+        self.assertIn("(at the script stage)", ccheck.video_problems(self.HEAD + GEN, stage="board")[0])
+        self.assertNotIn("(at the script stage)", ccheck.video_problems(self.HEAD + GEN)[0])
 
     def test_inspect_files_of_kind_video(self):
         ins = {"files": [{"path": "assets/a.png", "kind": "image"}, {"path": "c.mp4", "kind": "image,video"}]}

@@ -71,6 +71,9 @@ def _old_new(top, cfg, key, raw):
     if top_key not in _known_top(cfg):
         raise SetupError(USAGE, "%s is not a Studio setting (config.json keys: %s)"
                          % (top_key, ", ".join(sorted(_known_top(cfg)))))
+    if top_key == "video_generation" and (key != top_key or new != "off"):  # 0.2.9: never turned on by config set
+        raise SetupError(USAGE, "video_generation is turned on only by a person's consent (setup.py config "
+                                "video-consent, not in this version): config set takes only off")
     present, old = L.lookup(cfg, key)
     if top_key == "capture":  # the host lists capture.py reads: host names only (a bad value would stop every capture)
         from ..capture.rules import config_problem

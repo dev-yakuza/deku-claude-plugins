@@ -12,7 +12,7 @@ import os
 
 from .. import SCRIPTS_VERSION, paths as _paths, vpaths, writes
 from . import hashes, schema
-from .collect import CollectError, frozen_copy_path, proxy_credits
+from .collect import CollectError, frozen_copy_path, proxy_clips, proxy_credits
 
 SCHEMA = 1
 RESULTS = ("pass", "fail")
@@ -203,6 +203,24 @@ def _proxy_credits(inp):
     return [("credits:proxy", v)] if v else []
 
 
+def _clip_records(inp):
+    """0.2.9: the clip records (state.clips) — nothing, the input sha as before, while there are none."""
+    recs = inp.state.get("clips")
+    return [("state:clips", hashes.hash_of(recs))] if recs else []
+
+
+def _clips_state(inp):
+    """0.2.9: where each generated video's clip stands (collect's `clips`) — nothing without generated videos."""
+    c = inp.cur.get("clips")
+    return [("s2v:clips", hashes.hash_of(c))] if c else []
+
+
+def _proxy_clips(inp):
+    """0.2.9: the clip records the proxy made and the session's mode (collect.proxy_clips) — nothing otherwise."""
+    v = proxy_clips(inp.state, inp.repo)
+    return [("clips:proxy", v)] if v else []
+
+
 RESOLVERS = {
     "script": _script,
     "claims_map": lambda i: _file(i, i.work("claims-map.json")),
@@ -225,6 +243,9 @@ RESOLVERS = {
     "overlay_sha": _overlay,
     "credit_approvals": lambda i: [("state:credits", hashes.hash_of(i.state.get("credits")))],
     "proxy_credits": _proxy_credits,
+    "clip_records": _clip_records,
+    "clips_state": _clips_state,
+    "proxy_clips": _proxy_clips,
     "render_result": _render_result,
     "copy_text": _copy_text,
     "copy_verify": lambda i: (_file(i, i.work("copy-verify.%s.json" % i.scope)) if schema.platform_ok(i.scope)

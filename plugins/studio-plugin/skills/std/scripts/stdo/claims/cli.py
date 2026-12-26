@@ -136,11 +136,16 @@ def script_check(repo, vdir, state, lang, ctx, providers, env, runner):
         problems.append("the format's criteria cannot be read (%s)" % e)
     assets_data = assets_mod.read(vdir)
     from ..capture import shots
-    problems += check.picture_problems(ins, assets_data, shots.usable(vdir))
+    from .. import clips as clips_mod
+    consent = clips_mod.repo_consent(repo, status=lambda: providers.clip_status(ctx))
+    pics = ins  # 0.2.9: with generated videos on, their from= and fallback pictures follow the picture rules too
+    if consent[0] == "ok" and clips_mod.clip_images(ins):
+        pics = dict(ins, files=list(ins.get("files") or []) + clips_mod.clip_images(ins))
+    problems += check.picture_problems(pics, assets_data, shots.usable(vdir))
     # 0.0.26 (pilot-2 P16 · P17): the post's images, the title scene, no presenter layout without character art
     problems += check.unused_problems(ins, assets_data, cm)
     problems += check.title_scene_problems(text)
-    problems += check.video_problems(text, ins, lint.diagnostics)  # 0.2.8: no ::video yet
+    problems += check.video_problems(text, ins, lint.diagnostics, consent=consent)  # 0.2.9: gen only with consent
     outs = look.outputs_of(text)
     for o in outputs:
         cast, art = look.cast_art(ins, o)

@@ -88,14 +88,24 @@ def run_services_status(s2v_path):
     return data
 
 
+def run_clip_status(s2v_path):
+    """`s2v clip status --json` (0.18: no lock, no model loaded; exit 0 whatever it finds)."""
+    data = _json_call(s2v_path, ["clip", "status", "--json"], "clip status", timeout=120)
+    if not isinstance(data, dict) or "ready" not in data:
+        raise CollectError("s2v clip status --json has no ready (s2v 0.18.0 or later is needed)")
+    return data
+
+
 class Providers(object):
-    def __init__(self, inspect=None, source=None, inspect_at=None, version=None, sentences=None, services=None):
+    def __init__(self, inspect=None, source=None, inspect_at=None, version=None, sentences=None, services=None,
+                 clip_status=None):
         self.inspect = inspect or (lambda ctx: run_inspect(ctx["s2v_path"], ctx["script"]))
         self.source = source or default_source
         self.inspect_at = inspect_at or (lambda ctx, hv: run_inspect(ctx["s2v_path"], ctx["script"], hash_version=hv))
         self.version = version or (lambda ctx: run_version(ctx["s2v_path"]))
         self.sentences = sentences or (lambda ctx: run_sentences(ctx["s2v_path"], ctx["script"]))
         self.services = services or (lambda ctx: run_services_status(ctx["s2v_path"]))
+        self.clip_status = clip_status or (lambda ctx: run_clip_status(ctx["s2v_path"]))
 
     def collect(self, ctx, state, lang, ins=None):
         ins = ins if ins is not None else self.inspect(ctx)
@@ -127,6 +137,9 @@ class Providers(object):
             "render": render, "copy": copies, "outputs_missing": missing,
             "credits": hashes.file_sha(os.path.join(ctx["vdir"], "CREDITS.yaml")),
             "proxy_credits": proxy_credits(state, ctx["repo"]),
+            "proxy_clips": proxy_clips(state, ctx["repo"]),
+            # 0.2.9: where each generated video's clip stands (inspect `clips`; [] without generated videos)
+            "clips": clips_state(ins),
             # the files the script refers to (s2v lists them with their sha256): inputs of the check results
             "files": ins.get("files") if isinstance(ins.get("files"), list) else None,
         }
@@ -160,6 +173,28 @@ def proxy_credits(state, repo, env=None):
     from .. import sandbox
     mode = "proxy" if sandbox.active(dict(os.environ) if env is None else env, repo) else "person"
     return "%s %s" % (mode, " ".join(proxied))
+
+
+def proxy_clips(state, repo, env=None):
+    """"<proxy|person> <key> …" for the clip records the proxy made, with the mode of this session — None when every
+    record is a person's (0.2.9, as proxy_credits): in ③'s tuple and the board check's inputs, so the person's session
+    goes back to board, where the person picks again."""
+    from ..clips import proxy_records
+    keys = proxy_records(state)
+    if not keys:
+        return None
+    from .. import sandbox
+    mode = "proxy" if sandbox.active(dict(os.environ) if env is None else env, repo) else "person"
+    return "%s %s" % (mode, " ".join(keys))
+
+
+CLIP_FIELDS = ("key", "state", "round", "closed", "clip_sha256", "candidates", "failed")
+
+
+def clips_state(ins):
+    """The parts of inspect's `clips` the board's clip rule reads (not `closed_candidates`, information only)."""
+    from ..clips import entries
+    return [{k: x.get(k) for k in CLIP_FIELDS} for x in entries(ins)]
 
 
 def default_source(ctx, state):

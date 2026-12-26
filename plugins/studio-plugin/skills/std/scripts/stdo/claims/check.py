@@ -713,23 +713,79 @@ def leaf_directives(text):
     return out
 
 
-def video_problems(text, ins=None, diagnostics=(), stage="script"):
-    """0.2.8: a `::video` block (`src=` or `gen=`) fails the script and board checks. Found among the leaf directives
-    (`leaf_directives`: a `::video` inside a fence, a card's body or a comment is text), in inspect's files of kind
-    video, and in s2v's diagnostics about generated clips (codes `clip-…`) — the closed side."""
-    why = VIDEO_WHY + (" (at the script stage)" if stage == "board" else "")
+# a video file is never a usable asset (PNG and JPEG only, source/imgformat.py)
+SRC_WHY = "a video file is not a usable asset (PNG and JPEG only): use a picture, a :::svg drawing or another block"
+# s2v's clip warnings that fail board once generated videos are on (clip-missing and clip-unpicked are the key states')
+CLIP_FAIL = ("clip-file-missing", "clip-stale", "video-gen-cast")
+V_ATTR = re.compile(r"""\s*([\w-]+)=(?:"([^"]*)"|'([^']*)'|([^\s"'}]+))""")
+
+
+def directive_attrs(line):
+    """{name: value} of a leaf directive's `{…}`, read left to right (quoted or not)."""
+    i = line.find("{")
+    if i < 0:
+        return {}
+    body = line[i + 1:line.rfind("}")] if "}" in line[i:] else line[i + 1:]
+    out, pos = {}, 0
+    while True:
+        m = V_ATTR.match(body, pos)
+        if not m:
+            return out
+        out[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+        pos = m.end()
+
+
+def gen_rules(where, attrs):
+    """The writer's rules for one `::video{gen=…}` once generated videos are on (0.2.9 ships them off)."""
     out = []
+    if "src" in attrs:
+        out.append("%s — gen= and src= together: a generated video has no file of its own" % where)
+    if not attrs.get("fallback") and not attrs.get("from"):
+        out.append("%s — a generated video needs fallback= or from= (a usable picture shown until a clip is picked, "
+                   "and when none is)" % where)
+    if "takes" in attrs and attrs["takes"] not in ("1", "2"):
+        out.append("%s — takes= is 1 or 2 (every candidate must fit the pick question)" % where)
+    return out
+
+
+def video_problems(text, ins=None, diagnostics=(), stage="script", consent=None):
+    """A `::video` block. `src=` and inspect's files of kind video always fail (no video file is a usable asset).
+    `gen=` fails with 0.2.8's wording and the reason unless the repository's consent is ok (`consent`: clips.
+    consent_state's pair; this version's is always off) — then the writer's rules (`gen_rules`) apply, s2v must be
+    0.18.0 or later, and at board s2v's clip warnings CLIP_FAIL fail (the key states are the board check's). Found
+    among the leaf directives (`leaf_directives`: a `::video` inside a fence, a card's body or a comment is text); with
+    the consent off s2v's diagnostics about generated clips (codes `clip-…`) fail too — the closed side."""
+    from .. import clips as clips_mod
+    state, why_c = consent or clips_mod.consent_state({}, None)
+    on = state == "ok"
+    note = " (at the script stage)" if stage == "board" else ""
+    why = VIDEO_WHY + note
+    out, gens = [], 0
     for scene, line in leaf_directives(text):
-        if V_LEAF.match(line).group(1) == "video":
-            out.append("scene %d: %s — %s" % (scene, _short(line.strip(), 60), why))
+        if V_LEAF.match(line).group(1) != "video":
+            continue
+        where = "scene %d: %s" % (scene, _short(line.strip(), 60))
+        attrs = directive_attrs(line)
+        if "gen" in attrs:
+            gens += 1
+            out += gen_rules(where, attrs) if on else ["%s — %s — %s" % (where, why, why_c)]
+        else:
+            out.append("%s — %s" % (where, (SRC_WHY + note) if on else why))
     files = (ins or {}).get("files") if isinstance(ins, dict) else None
     for f in (files if isinstance(files, list) else []) if not out else []:
         if isinstance(f, dict) and "video" in str(f.get("kind") or "").split(","):
-            out.append("the script shows the video file %s — %s" % (f.get("path"), why))
-    clips = sorted(set(d.get("code") for d in diagnostics or () if isinstance(d, dict) and
-                       str(d.get("code") or "").startswith("clip-")))
-    if clips and not out:
-        out.append("s2v reports a generated clip (%s) — %s" % (", ".join(clips), why))
+            out.append("the script shows the video file %s — %s" % (f.get("path"), SRC_WHY if on else why))
+    if gens and isinstance(ins, dict) and clips_mod.s2v_too_old(ins):
+        out.append(clips_mod.s2v_too_old(ins))
+    diags = [d for d in diagnostics or () if isinstance(d, dict)]
+    if on:
+        if stage == "board":
+            out += ["s2v: %s — %s" % (d.get("code"), _short(str(d.get("message") or ""), 200)) for d in diags
+                    if d.get("code") in CLIP_FAIL]
+        return out
+    codes = sorted(set(d.get("code") for d in diags if str(d.get("code") or "").startswith("clip-")))
+    if codes and not out:
+        out.append("s2v reports a generated clip (%s) — %s" % (", ".join(codes), why))
     return out
 
 

@@ -430,7 +430,8 @@ LEGACY_DEPS_HEAD = {
 LEGACY_DEPS_CHANGED = {
     "stdo/__init__.py": "0.1.1: SCRIPTS_VERSION 26 · 0.1.2: SCRIPTS_VERSION 27 · 0.2.0: SCRIPTS_VERSION 28 · 0.2.1: 29 · 0.2.2: 30 · 0.2.3: 31 · 0.2.4: 32 · 0.2.5: 33 · 0.2.7: 34 · 0.2.8: 35",
     "stdo/commit/checks.py": "0.2.7 (fix-0207 §5.2): overlay_problem names a missing sha record (text only)",
-    "stdo/commit/approvals.py": "0.2.0: light_check(local_done=True) for a local video's done (the default unchanged)",
+    "stdo/commit/approvals.py": "0.2.0: light_check(local_done=True) for a local video's done (the default unchanged) · 0.2.9: "
+                                "a clip picked in the proxy mode refuses the commit (like proxy credits)",
     "stdo/commit/video.py": "0.2.0: the copy path through stdo/vpaths.py (unchanged for a public video); a public "
                             "video's assets.json from a check_scope without the internal flag is not checked · 0.2.4: "
                             "a URL source's recheck rule at --stage only (the hook and allowed() unchanged) · 0.2.5: at --stage "
@@ -439,20 +440,25 @@ LEGACY_DEPS_CHANGED = {
                             "tree's bytes (clean filters such as git-lfs) (the hook and allowed() unchanged)",
     "stdo/hooks/templates.py": "0.1.1 (fix-0029 §2): the shim's hint names hooks.py install only",
     "stdo/state/labels.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.2.1: the 플랫폼 <h12> label · "
-                            "0.2.4: a URL source's capture line among ①'s source lines (none for repository Markdown)",
+                            "0.2.4: a URL source's capture line among ①'s source lines (none for repository Markdown) · "
+                            "0.2.9: the clip labels (그대로, 고르기, 다시 만들기, 대체 유지, 다른 선택) and clip-pick's label",
     "stdo/commit/kinds.py": "0.1.1 (fix-0029 §3): no milestone names in messages",
     "stdo/commit/harness.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.1.2 (fix-0102 §2.4): "
                               "std-auditor.md is a protected persona",
     "stdo/credits.py": "0.1.1 (fix-0029 §3): no milestone names in messages",
-    "stdo/state/argv.py": "0.0.28 (fix-0028 §1): --since-last is a flag (status takes no value for it)",
+    "stdo/state/argv.py": "0.0.28 (fix-0028 §1): --since-last is a flag (status takes no value for it) · "
+                          "0.2.9: --no-build is a flag (clip-pick-preview)",
     "stdo/state/commands.py": "0.0.28 (fix-0028 §13): ask-before is evidence-free and implemented (no deny) · "
-                              "0.2.4: record-recheck is evidence-free and implemented (no deny)",
+                              "0.2.4: record-recheck is evidence-free and implemented (no deny) · 0.2.9: clip-status, "
+                              "clip-pick-preview and credit-prune are evidence-free, clip-pick needs evidence",
     "stdo/commit/summary.py": "0.0.28 (fix-0028 §11) · 0.1.2 (fix-0102 §2.4): the value block shows brand.json's "
-                              "name, accent and logo, and role model changes · 0.2.3: `capture` is a protected key",
-    "stdo/state/tuples.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes",
-    "stdo/state/router.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes",
+                              "name, accent and logo, and role model changes · 0.2.3: `capture` is a protected key · "
+                              "0.2.9: `video_generation` is a protected key",
+    "stdo/state/tuples.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.9: ③ binds proxy_clips",
+    "stdo/state/router.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.9: proxy_clips is board's",
     "stdo/state/schema.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.0: four kinds, platform_ok "
-                            "by name only · 0.2.8: STAGE_CHECKS fail_cues (s2v's cue warnings fail at board only)",
+                            "by name only · 0.2.8: STAGE_CHECKS fail_cues (s2v's cue warnings fail at board only) · "
+                            "0.2.9: board's check inputs bind the clip records, s2v's clips and proxy picks",
     "stdo/setup/labels.py": "0.1.2 (fix-0102 §2): agent-model set is a 설정 command · 0.2.1: platform "
                             "apply|remove need 플랫폼 <h12>",
     "stdo/state/store.py": "0.0.28 (fix-0028 §1.1): video_dir refuses an id that is not a video id (exit 2)",
