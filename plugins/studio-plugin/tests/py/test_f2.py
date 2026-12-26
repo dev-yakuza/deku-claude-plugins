@@ -369,6 +369,15 @@ class GenBoard(GenBoardCase):
         sha = self.ins()["clips"][0]["clip_sha256"]
         self.put_record({"clip_ids": [x["clip_id"]], "round": 0, "choice": "pick", "pick": "r0-1", "clip_sha256": sha,
                          "approved_by": "human"})
+        self.assertEqual(self.check_board(), 1)
+        clip = "clips/%s.mp4" % x["key"]
+        self.assertIn("%s has no CREDITS entry" % clip, self.out)
+        code, lines, h = self.preview(clip)
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("floor=\"generated/ai\"", lines)
+        self.assertIn("license=\"Fake Community License\"", lines)
+        self.assertIn("ai_generated.model=\"fake/ltx-model\"", lines)
+        self.assertEqual(self.credit(lines, h, path=clip), 0, self.err)
         self.assertEqual(self.check_board(), 0, self.out)
         with open(os.path.join(self.vdir, "clips", x["key"] + ".mp4"), "ab") as f:  # the clip changed by hand
             f.write(b"\0")
@@ -451,11 +460,22 @@ class ClipStep(GenBoardCase):
         x = self.ins()["clips"][0]
         self.assertEqual((x["round"], x["closed"], x["pick"]), (1, 1, "r0-1"))
         self.assertEqual(store.read_state(self.vdir)["clips"][self.key()]["choice"], "pick")
-        # fallback: unpicked in s2v, recorded
+        # its AI credit, then the fallback: unpicked in s2v, recorded, the credit gone
+        clip = "clips/%s.mp4" % self.key()
+        code, lines, hc = self.preview(clip)
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual(self.credit(lines, hc, path=clip), 0, self.err)
+        self.assertIn(clip, store.read_state(self.vdir)["credits"])
+        self.assertEqual(self.state("credit-prune", "v1"), 0, self.err)
+        self.assertIn("nothing to remove", self.out)
         h5, q, opts = self.clip_preview(k8)
         self.assertEqual(self.pick(k8, "fallback", h5, q, "대체 유지 v1 %s" % h5), 0, self.err)
         self.assertEqual(self.ins()["clips"][0]["state"], "fallback")
         self.assertEqual(store.read_state(self.vdir)["clips"][self.key()]["choice"], "fallback")
+        self.assertIn("removed the credit of %s" % clip, self.out)
+        self.assertNotIn(clip, store.read_state(self.vdir)["credits"])
+        with open(os.path.join(self.vdir, "CREDITS.yaml")) as f:
+            self.assertNotIn(clip, f.read())
         self.assertEqual(self.state("clip-status", "v1"), 0, self.err)
         events = [e for e in store.read_log(self.vdir) if e.get("event") == "clip-pick"]
         self.assertEqual([e["choice"] for e in events], ["r0-1", "redo", "keep", "fallback"])
@@ -493,6 +513,65 @@ class ClipLabels(unittest.TestCase):
         self.assertTrue(commands.needs_evidence("clip-pick"))
         for c in ("clip-status", "clip-pick-preview", "credit-prune"):
             self.assertFalse(commands.needs_evidence(c), c)
+
+
+class AiCredits(unittest.TestCase):
+    LOCK = dict(FAKE_LOCK)
+    CLIP = {"clip_id": "exit.1", "key": K1, "prompt": "Early morning city street after rain " * 20,
+            "prompt_sha256": "p" * 64, "from": "../img/a.png", "from_sha256": "f" * 64, "state": "picked"}
+
+    def setUp(self):
+        import tempfile
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.d)
+        os.makedirs(os.path.join(self.d, "clips"))
+        self.file = os.path.join(self.d, "clips", K1 + ".mp4")
+        with open(self.file, "wb") as f:
+            f.write(b"clip")
+        import hashlib
+        self.sha = hashlib.sha256(b"clip").hexdigest()
+        self.rec = {"choice": "pick", "approved_by": "human", "clip_sha256": self.sha}
+
+    def item(self, **over):
+        from stdo import credits
+        it = credits.ai_item("clips/%s.mp4" % K1, "ko", self.LOCK, self.CLIP, "0.18.0+abc", "2026-12-26T00:00:00Z")
+        it.update(over)
+        return it
+
+    def test_entry(self):
+        from stdo import credits
+        e = credits.normalize(self.item(), self.file, None, clip=self.rec)
+        self.assertEqual((e["floor"], e["sha256"], e["credit_line"]), ("generated/ai", self.sha, credits.AI_LINE["ko"]))
+        self.assertTrue(all(e[k] is True for k in credits.BOOLS))
+        ls = credits.lines(e)
+        self.assertEqual(len(ls), len(credits.FIELDS) + len(credits.AI_KEYS))
+        self.assertTrue(all(len(l) <= credits.LINE_MAX for l in ls), max(map(len, ls)))
+        self.assertTrue(e["ai_generated"]["prompt"].endswith("…"))
+        self.assertEqual(e["ai_generated"]["inputs"], [{"path": "../img/a.png", "sha256": "f" * 64}])
+        self.assertEqual(e["ai_generated"]["tool"], "script2video 0.18.0+abc")
+        self.assertIsNotNone(credits.unsupported(e))  # this version: no consent
+        self.assertIsNone(credits.unsupported(e, "ok"))
+        self.assertIsNotNone(credits.unsupported(dict(e, path="assets/a.png"), "ok"))
+
+    def test_refused(self):
+        from stdo import credits
+        for item, clip, why in ((self.item(), None, "no pick"), (self.item(), dict(self.rec, clip_sha256="0" * 64),
+                                                                   "not the clip"),
+                                (self.item(), dict(self.rec, choice="fallback"), "no pick"),
+                                (self.item(floor="public/-"), self.rec, "floor must be"),
+                                (self.item(path="assets/a.png"), self.rec, "generated clip only")):
+            with self.assertRaises(credits.CreditError) as c:
+                credits.normalize(item, self.file, None, clip=clip)
+            self.assertIn(why, str(c.exception))
+
+    def test_prune_targets(self):
+        ai = {"ai_generated": {"kind": "video"}}
+        cred = {"clips/%s.mp4" % K1: ai, "clips/%s.mp4" % K2: ai, "clips/%s.mp4" % ("3" * 16): ai,
+                "assets/a.png": {"license": "x"}}
+        ins = {"clips": [entry(key=K1, state="picked", pick="r0-1"), entry(key=K2, state="fallback"),
+                         entry(key="4" * 16, state="picked", outputs=("shorts",))]}
+        self.assertEqual(clips.prune_targets(cred, ins, ["youtube"]),
+                         ["clips/%s.mp4" % K2, "clips/%s.mp4" % ("3" * 16)])
 
 
 # ---------------------------------------------------------------- the guard

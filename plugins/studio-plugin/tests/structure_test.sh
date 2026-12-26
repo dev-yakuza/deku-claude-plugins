@@ -447,7 +447,8 @@ LEGACY_DEPS_CHANGED = {
     "stdo/commit/kinds.py": "0.1.1 (fix-0029 §3): no milestone names in messages",
     "stdo/commit/harness.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.1.2 (fix-0102 §2.4): "
                               "std-auditor.md is a protected persona",
-    "stdo/credits.py": "0.1.1 (fix-0029 §3): no milestone names in messages",
+    "stdo/credits.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.2.9: a generated clip's entry "
+                       "(ai_generated object, floor generated/ai, built by Studio; supported only with consent)",
     "stdo/state/argv.py": "0.0.28 (fix-0028 §1): --since-last is a flag (status takes no value for it) · "
                           "0.2.9: --no-build is a flag (clip-pick-preview)",
     "stdo/state/commands.py": "0.0.28 (fix-0028 §13): ask-before is evidence-free and implemented (no deny) · "

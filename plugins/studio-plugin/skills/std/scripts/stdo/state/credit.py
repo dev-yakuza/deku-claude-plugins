@@ -4,7 +4,12 @@ credit-preview (no evidence): the draft entry of <path> normalized — its eight
 `출처 <video> <h12>` (and "이전 승인 <v>" when another video approved the same entry: it is asked again anyway).
 credit: the person's answer to that question (the guard's evidence) — and the question text must show all eight lines
 exactly (else `fields-not-shown`, exit 6) — then the entry goes into CREDITS.yaml and its hash into the state
-(`credits.<path>`). The draft must still give the same h12 (else 1: preview and ask again)."""
+(`credits.<path>`). The draft must still give the same h12 (else 1: preview and ask again).
+
+0.2.9: a generated clip (`clips/<16 hex>.mp4`) is credited the same way, but its entry is Studio's (credits.ai_item:
+the pick record, s2v's lock and inspect — the draft is not read), and only with the repository's consent.
+`state.py credit-prune <video>` (no evidence) removes the entries of clips no longer shown (clips.prune_targets) from
+CREDITS.yaml and the state in one write."""
 
 import os
 import sys
@@ -17,7 +22,40 @@ from . import commands as C, evidence, labels, schema, store
 FIELDS_NOT_SHOWN = "fields-not-shown"
 
 
-def _entry(repo, vdir, path):
+def _ai_entry(repo, vdir, path, clip_ctx):
+    """A generated clip's entry, built from the pick record, s2v's lock and inspect (never the draft)."""
+    from .. import clips
+    from .collect import CollectError
+    if clip_ctx is None:
+        raise store.Refused("%s is a generated clip: its credit is Studio's (state.py credit-preview)" % path, C.USAGE)
+    ctx, providers = clip_ctx
+    try:
+        status = providers.clip_status(ctx)
+    except CollectError as e:
+        raise store.Refused("cannot ask s2v about clips: %s" % e, C.WAIT)
+    lock = status.get("lock") if isinstance(status, dict) and isinstance(status.get("lock"), dict) else None
+    cfg = clips.read_config(repo)
+    st, why = clips.consent_state(cfg, lock)
+    if st != "ok":
+        raise store.Refused("AI video clips are off: %s" % why, C.REFUSED)
+    ins = providers.inspect(ctx)
+    key = credits.ai_key(path)
+    xs = clips.by_key(clips.entries(ins)).get(key)
+    if not xs or xs[0].get("state") != "picked":
+        raise store.Refused("%s is not a clip s2v shows picked now" % path, C.FAIL)
+    state = store.read_state(vdir)
+    rec = (state.get("clips") or {}).get(key) if isinstance(state.get("clips"), dict) else None
+    item = credits.ai_item(path, ctx.get("lang") or state.get("source_lang"), lock, xs[0], ins.get("s2v_version"),
+                           (clips.consent_record(cfg) or {}).get("at"))
+    try:
+        return credits.normalize(item, os.path.join(vdir, path), None, clip=rec)
+    except credits.CreditError as e:
+        raise store.Refused(str(e), C.FAIL)
+
+
+def _entry(repo, vdir, path, clip_ctx=None):
+    if credits.ai_key(path):
+        return _ai_entry(repo, vdir, path, clip_ctx)
     draft, why = credits.read(os.path.join(vdir, credits.DRAFT))
     if why:
         raise store.Refused(why, C.FAIL)
@@ -75,17 +113,18 @@ def _others(repo, root, video, hashv):
     return out
 
 
-def preview(repo, root, vdir, state, o):
+def preview(repo, root, vdir, state, o, clip_ctx=None):
     if len(o["_"]) != 2:
         raise store.Refused("credit-preview <video> <path> (the image's script_src)", C.USAGE)
-    e = _entry(repo, vdir, o["_"][1])
+    e = _entry(repo, vdir, o["_"][1], clip_ctx)
     h = credits.h12(e)
     for line in entry_lines(e):
         sys.stdout.write("%s\n" % line)
     for v in _others(repo, root, state["video"], credits.entry_hash(e)):
         sys.stdout.write("이전 승인 %s (ask again: every video records its own)\n" % v)
-    if credits.unsupported(e):
-        sys.stdout.write("warning: %s — check_assets will refuse it\n" % credits.unsupported(e))
+    u = credits.unsupported(e, "ok" if credits.ai_key(o["_"][1]) else None)  # a clip's: consent checked above
+    if u:
+        sys.stdout.write("warning: %s — check_assets will refuse it\n" % u)
     sys.stdout.write("label 출처 %s %s\n" % (state["video"], h))
     from .gates import proxy_line
     import shlex
@@ -97,11 +136,11 @@ def preview(repo, root, vdir, state, o):
     return C.OK
 
 
-def credit(repo, vdir, state, o, hooks, argv, with_evidence):
+def credit(repo, vdir, state, o, hooks, argv, with_evidence, clip_ctx=None):
     if len(o["_"]) != 2 or not o.get("--expect"):
         raise store.Refused("credit <video> <path> --expect <h12>", C.USAGE)
     path, expect = o["_"][1], o["--expect"]
-    e = _entry(repo, vdir, path)
+    e = _entry(repo, vdir, path, clip_ctx)
     hv = credits.entry_hash(e)
     if hv[:12] != expect:
         raise store.Refused("the entry of %s is not the one shown (its h12 is now %s): run credit-preview and ask "
@@ -142,4 +181,57 @@ def credit(repo, vdir, state, o, hooks, argv, with_evidence):
     with_evidence(repo, vdir, state["video"], argv, "credit", lambda s: "출처 %s %s" % (s["video"], expect),
                   check_state, change, events, bool(o.get("--proxy")), hooks, ev_check=ev_check)
     sys.stdout.write("credited %s (%s)\n" % (path, expect))
+    return C.OK
+
+
+# ---------- credit-prune (0.2.9) ----------
+
+def prune_now(vdir, lang, ins, hooks=None):
+    """Remove the CREDITS entries (and their state records) of generated clips no longer shown, in one write under
+    the video's lock. Returns the removed paths."""
+    from .. import clips
+
+    cur0, _why = credits.read(os.path.join(vdir, credits.FILE))
+    if not clips.prune_targets(cur0 or {}, ins, schema.current_outputs(store.read_state(vdir), lang)):
+        return []  # nothing to remove: no write
+    box = {}
+
+    def check(s):
+        cur, why = credits.read(os.path.join(vdir, credits.FILE))
+        if why:
+            raise store.Refused(why, C.FAIL)
+        box["cur"] = cur or {}
+        box["gone"] = clips.prune_targets(box["cur"], ins, schema.current_outputs(s, lang))
+
+    def events(s):
+        return [{"event": "credit-prune", "paths": box["gone"]}] if box.get("gone") else []
+
+    def change(s):
+        gone = box["gone"]
+        if not gone:
+            return
+        for p in gone:
+            (s.get("credits") or {}).pop(p, None)
+        cur = {k: v for k, v in box["cur"].items() if k not in gone}
+        writes.check(credits.FILE)
+        p = os.path.join(vdir, credits.FILE)
+        tmp = "%s.tmp.%d" % (p, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(credits.dumps(cur))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+
+    store.write(vdir, events, change, hooks=hooks, check=check)
+    return box.get("gone") or []
+
+
+def prune(vdir, state, lang, ctx, o, providers, hooks):
+    if len(o["_"]) != 1:
+        raise store.Refused("credit-prune <video>", C.USAGE)
+    gone = prune_now(vdir, lang, providers.inspect(ctx), hooks)
+    for p in gone:
+        sys.stdout.write("removed %s\n" % p)
+    if not gone:
+        sys.stdout.write("nothing to remove\n")
     return C.OK

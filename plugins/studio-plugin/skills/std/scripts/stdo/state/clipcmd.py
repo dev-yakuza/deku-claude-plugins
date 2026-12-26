@@ -331,6 +331,10 @@ def pick(repo, vdir, state, lang, ctx, o, providers, hooks, argv, with_evidence)
     with_evidence(repo, vdir, video, argv, "clip-pick", lambda s: label, check_state, change, events,
                   bool(o.get("--proxy")), hooks, ev_check=ev_check)
     r = box.get("rec") or {}
+    if r.get("choice") == "fallback":  # the clip is no longer shown: its AI credit goes (credits.py 0.2.9)
+        from .credit import prune_now
+        for p in prune_now(vdir, lang, providers.inspect(ctx), hooks):
+            sys.stdout.write("removed the credit of %s\n" % p)
     sys.stdout.write("clip %s: %s%s\n" % (key[:8], r.get("choice"), " %s" % r.get("pick") if r.get("pick") and
                                          r.get("choice") == "pick" else ""))
     if r.get("choice") == "pending":

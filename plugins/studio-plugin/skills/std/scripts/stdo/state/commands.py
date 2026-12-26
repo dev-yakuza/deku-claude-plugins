@@ -29,7 +29,7 @@ IMPLEMENTED = frozenset(["next", "record-brief", "loop", "status", "sync", "stag
                          # 0.2.4
                          "record-recheck",
                          # 0.2.9
-                         "clip-status", "clip-pick-preview", "clip-pick"])
+                         "clip-status", "clip-pick-preview", "clip-pick", "credit-prune"])
 
 
 def needs_evidence(name):

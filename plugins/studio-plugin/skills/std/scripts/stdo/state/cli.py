@@ -22,6 +22,7 @@
     state.py clip-status <video> [--lang l]                                (the board's clip step; stdo/state/clipcmd.py)
     state.py clip-pick-preview <video> <key8> [--no-build] [--lang l]
     state.py clip-pick <video> <key8> <keep|rN-n|redo|fallback> --expect <h12>   (evidence: the choice's label)
+    state.py credit-prune <video>                                         (no evidence: AI clip credits no longer shown)
 
 Exit: 0 ok · 1 failed · 2 usage/setup · 3 entry refused · 4 waiting for a person · 5 state lock busy.
 """
@@ -152,11 +153,14 @@ def main(argv, providers=None, hooks=None, cwd=None, flock=None):
             return _stage_done(vdir, state, lang, ctx, o, providers, hooks, flock)
         if cmd == "shown":
             return gates.shown(vdir, state, lang, ctx, o, providers, hooks)
-        if cmd in ("credit", "credit-preview"):
+        if cmd in ("credit", "credit-preview", "credit-prune"):
             from . import credit as cr
+            clip_ctx = (dict(ctx, lang=lang), providers)  # 0.2.9: a generated clip's entry is built from s2v
+            if cmd == "credit-prune":
+                return cr.prune(vdir, state, lang, ctx, o, providers, hooks)
             if cmd == "credit-preview":
-                return cr.preview(repo, root, vdir, state, o)
-            return cr.credit(repo, vdir, state, o, hooks, list(argv), gates._with_evidence)
+                return cr.preview(repo, root, vdir, state, o, clip_ctx)
+            return cr.credit(repo, vdir, state, o, hooks, list(argv), gates._with_evidence, clip_ctx)
         if cmd in ("clip-status", "clip-pick-preview", "clip-pick"):
             from . import clipcmd
             if cmd == "clip-status":

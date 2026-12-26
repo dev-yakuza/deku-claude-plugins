@@ -231,3 +231,61 @@ def clip_images(ins):
                 have.add(p)
                 out.append({"path": p, "sha256": sha, "kind": "image"})
     return out
+
+
+# ---------- AI credits (stdo/credits.py's ai_generated entries) ----------
+
+def prune_targets(cred, ins, outputs):
+    """The CREDITS paths of generated-clip entries whose clip is no longer shown: the key is not one an output shows
+    now, or s2v shows the fallback for it (a kept fallback, an unpick). A clip still picked stays (a redo's pending
+    round shows the earlier clip), and so does one whose bytes changed (board asks for its credit again)."""
+    from . import credits
+    shown = set()
+    for o in outputs:
+        shown |= {k for k, xs in by_key(visible(entries(ins), o)).items() if xs[0].get("state") == "picked"}
+    return sorted(p for p, e in (cred or {}).items() if credits.ai_key(p) and isinstance(e, dict) and
+                  isinstance(e.get("ai_generated"), dict) and credits.ai_key(p) not in shown)
+
+
+def credit_problems(vdir, state, lang, ins, output, consent, proxy=False):
+    """0.2.9 board: every clip the output shows picked by a person has an approved CREDITS entry of its bytes; no
+    `ai_generated` object outside a generated clip's path; no entry of a clip no longer shown (credit-prune)."""
+    from . import credits
+    from .state import schema
+    from .state.hashes import file_sha
+    cred, why = credits.read(os.path.join(vdir, credits.FILE))
+    if why:
+        return []  # picture_problems reports it
+    cred = cred or {}
+    approved = state.get("credits") if isinstance(state.get("credits"), dict) else {}
+    recs = state.get("clips") if isinstance(state.get("clips"), dict) else {}
+    out = []
+    for key, xs in by_key(visible(entries(ins), output)).items():
+        rec = recs.get(key)
+        if xs[0].get("state") != "picked" or not isinstance(rec, dict) or rec.get("choice") != "pick":
+            continue
+        p = "clips/%s.mp4" % key
+        e = cred.get(p)
+        if e is None:
+            out.append("%s has no CREDITS entry (state.py credit-preview %s %s, ask, credit)" % (
+                p, state.get("video"), p))
+            continue
+        a = approved.get(p)
+        if not isinstance(a, dict) or a.get("hash") != credits.entry_hash(e):
+            out.append("%s: its CREDITS entry is not the one the person approved — credit-preview, ask, credit" % p)
+        elif a.get("approved_by") != "human" and not proxy:
+            out.append("%s: its credit was approved in the proxy mode — the person runs `state.py credit` for it "
+                       "again" % p)
+        if e.get("sha256") != file_sha(os.path.join(vdir, p)):
+            out.append("%s: the file is not the one its CREDITS entry was approved for" % p)
+        u = credits.unsupported(e, consent)
+        if u:
+            out.append("%s: %s" % (p, u))
+    for p, e in sorted(cred.items()):
+        if isinstance(e, dict) and isinstance(e.get("ai_generated"), dict) and not credits.ai_key(p):
+            out.append("%s: an ai_generated entry is a generated clip only (clips/<key>.mp4)" % p)
+    gone = prune_targets(cred, ins, schema.current_outputs(state, lang))
+    if gone:
+        out.append("CREDITS entries of clips no longer shown: %s — run state.py credit-prune %s" % (
+            ", ".join(gone), state.get("video")))
+    return out

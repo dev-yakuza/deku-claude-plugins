@@ -22,7 +22,9 @@ ones, and every picture the script shows (inspect's files of kind image · video
   approved (`note_problems`: board puts no cue or attribute on them);
 - 0.2.9: a generated video (`::video{gen}`) only with the repository's consent (stdo/clips.py; never in this
   version) — then every clip key the output shows is `recorded` (clips.key_state: the person's pick of the clip s2v
-  shows, or the kept fallback) and its from= and fallback pictures follow the rules above."""
+  shows, or the kept fallback) and its from= and fallback pictures follow the rules above; a picked clip has the
+  person's CREDITS entry of its bytes (credits.ai_item, built by Studio) and no entry of a clip no longer shown stays
+  (state.py credit-prune)."""
 
 import os
 
@@ -141,6 +143,10 @@ def picture_problems(repo, vdir, state, ins, proxy=False, env=None):
     return out
 
 
+def _cred(vdir):
+    return credits.read(os.path.join(vdir, credits.FILE))[0]
+
+
 NOTES_CHANGED = "the teaching-note blocks changed since ① — board puts no cue or attribute on a marked teaching-note " \
                 "block or its paragraph; any other change to them goes back through verify"
 
@@ -193,6 +199,11 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
     problems += check_mod.video_problems(text, ins, res.diagnostics, stage="board", consent=consent)
     if consent[0] == "ok":  # 0.2.9: every clip the output shows has the person's pick or kept fallback
         problems += clips_mod.board_problems(state, ins, output, proxy)
+        problems += clips_mod.credit_problems(vdir, state, lang, ins, output, consent[0], proxy)
+    else:  # an ai_generated entry without consent: refused like any unsupported entry
+        problems += ["%s: %s" % (p, credits.unsupported(e)) for p, e in sorted((_cred(vdir) or {}).items())
+                     if isinstance(e, dict) and isinstance(e.get("ai_generated"), dict) and
+                     p not in {f.get("path") for f in ins.get("files") or [] if isinstance(f, dict)}]
     problems += note_problems(state, lang, cur, text)
     other = [{"path": f.get("path"), "kind": f.get("kind")} for f in ins.get("files") or []
              if isinstance(f, dict) and not is_picture(f.get("kind"))]
