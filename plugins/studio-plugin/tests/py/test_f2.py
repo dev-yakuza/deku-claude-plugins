@@ -26,10 +26,10 @@ from test_m1e import FAKE_ROOT, FlowCase, S2, SCRIPT
 from test_m1g import IMG, BoardCase, stamp
 
 MAIN = os.path.join(FAKE_ROOT, "packages", "cli", "dist", "main.js")
-# the fake s2v's `clip status --json` lock (drivers/fake_s2v_cli main.js clipStatus)
+# the fake s2v's lock (drivers/fake_s2v_cli/videogen.lock.json, as clips.lock_from_file and `clip status --json` give it)
 FAKE_LOCK = {"present": True, "model": "fake/ltx-model", "model_revision": "a" * 40,
              "license": "Fake Community License", "license_url": "https://example.invalid/LICENSE",
-             "license_sha256": "b" * 64, "runner_revision": "c" * 40}
+             "license_sha256": clips.LTX2_LICENSE_SHA256, "runner_revision": "c" * 40}
 GEN = '::video{gen="Early morning city street after rain, slow dolly forward" seconds=3 fallback=%s}' % IMG
 K1, K2 = "1" * 16, "2" * 16
 
@@ -63,8 +63,7 @@ class Consent(unittest.TestCase):
         self.assertFalse(clips.CONSENT_COMMAND)
         cfg = {"video_generation": {"consent": consent_record()}}  # written by hand: still off
         self.assertEqual(clips.consent_state(cfg, FAKE_LOCK), ("off", clips.OFF_WHY))
-        self.assertEqual(clips.repo_consent("/nonexistent", status=lambda: self.fail("no s2v call when off")),
-                         ("off", clips.OFF_WHY))
+        self.assertEqual(clips.repo_consent("/nonexistent", "/nonexistent-s2v"), ("off", clips.OFF_WHY))
 
     def test_rules_with_the_constant_on(self):
         on(self)

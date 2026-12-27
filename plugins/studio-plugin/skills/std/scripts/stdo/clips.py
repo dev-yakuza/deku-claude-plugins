@@ -34,14 +34,178 @@ TAKES_MAX = 2  # takes= 1–2: the pick question has room for every candidate
 
 OFF_WHY = "AI video generation cannot be turned on in this version of Studio"
 NO_CONSENT = "this repository has no person's consent to AI video generation (setup.py config video-consent)"
+NO_LOCK = "s2v names no pinned video model (videogen.lock.json) — the consent cannot be checked"
+UNKNOWN_LICENSE = "this s2v pins a license Studio has no summary for — update Studio"
+
+# s2v's pinned video model: <s2v>/videogen.lock.json (s2v clip-status.ts lockOf)
+LOCK_FILE = "videogen.lock.json"
+LOCK_MAX = 1 << 20
+
+# ---------- the consent's lines (D18: per license_sha256 and per language, fixed — never translated again) ----------
+
+LANGS = ("ko", "en", "ja")
+# the LTX-2 Community License Agreement as s2v 0.18.0 pins it (the model's LICENSE file, dated 2026-08-11)
+LTX2_LICENSE_SHA256 = "f73a218c7d5acb02e607d6ac3b1ae11f26b346f08674e0cbad3f0f0e600244e1"
+# the label prefix `영상동의` stays Korean in every language (the label is fixed, D5)
+HEAD = {
+    "ko": ("영상동의 모델: %s @ %s", "영상동의 라이선스: %s — %s", "영상동의 LICENSE sha256: %s"),
+    "en": ("영상동의 model: %s @ %s", "영상동의 license: %s — %s", "영상동의 LICENSE sha256: %s"),
+    "ja": ("영상동의 モデル: %s @ %s", "영상동의 ライセンス: %s — %s", "영상동의 LICENSE sha256: %s"),
+}
+QUESTION = {"ko": "AI 영상 생성 동의 · hash %s", "en": "AI video generation consent · hash %s",
+            "ja": "AI動画生成の同意 · hash %s"}
+# the license's summary: only for a LICENSE Studio has read (raise CONSENT_TERMS when the conditions' wording changes)
+LICENSE_TERMS = {
+    LTX2_LICENSE_SHA256: {
+        "ko": [
+            '라이선스 요약 1: 연매출 US$1천만 이상 단체(자회사·계열사·공동 지배 회사 합산)는 좁은 비상업 목적(직간접 대가 없이, 개인의 상업과 무관한 학습·취미 또는 비운영 환경의 '
+            '시험·평가·비상업 연구개발) 밖의 모든 이용에 라이선스 소유자(Lightricks)의 유료 라이선스가 필요하다 — 최종 사용자에게 영향을 주는 이용(영상 공개)이나 수익 활동은 '
+            '비상업 목적이 아니다',
+            '라이선스 요약 2: 생성물을 쓸 때 기계 생성임을 분명히 밝힌다(부속서 A 5항), 본인 동의 없이 실존 인물을 사칭하지 않는다(7항 — Studio는 더 엄격하게 실존 인물을 '
+            '아예 그리지 않는다, 조건 1), AI 규제(EU AI Act 등)를 지키고 워터마크·메타데이터·출처 표시를 지우거나 우회하지 않는다(6조, 19항), 상업적 경쟁 모델 학습과 '
+            '라이선스 소유자의 상업 제품과 직접 경쟁하는 제품에 쓰지 않는다(18·20항), 부속서 A의 다른 금지 이용(속이려는 거짓 정보 3항, 의료 조언 12항 등)도 모두 지킨다',
+            '라이선스 요약 3: 허용 이용 정책(AUP)은 라이선스 밖 문서로 갱신될 수 있고 이용 시점의 판이 적용된다 — 이 동의(해시)는 AUP를 묶지 않으니 쓸 때마다 최신 판을 '
+            '따른다. 이 요약은 원문을 대신하지 않는다',
+        ],
+        "en": [
+            'License summary 1: an entity with annual revenue of US$10M or more (counting subsidiaries, '
+            'affiliates and companies under common control) needs a paid license from the license owner '
+            '(Lightricks) for any use outside the narrow non-commercial purpose (with no direct or indirect '
+            'payment: personal learning or hobby use unrelated to business, or testing, evaluation or '
+            'non-commercial R&D outside production) — use that affects end users (publishing a video) or earns '
+            'revenue is not non-commercial',
+            'License summary 2: when you use the output, clearly disclose that it is machine-generated '
+            '(Attachment A item 5); do not impersonate a real person without their consent (item 7 — Studio is '
+            'stricter and never depicts real people, condition 1); follow AI regulations (EU AI Act and others) '
+            'and do not remove or circumvent watermarks, metadata or provenance marks (section 6, item 19); do '
+            'not use it to train competing models commercially or in products that compete directly with the '
+            "license owner's commercial products (items 18 and 20); follow every other prohibited use in "
+            'Attachment A too (deceptive false information item 3, medical advice item 12, and others)',
+            'License summary 3: the Acceptable Use Policy (AUP) is a document outside the license, may be '
+            'updated, and the version in effect at the time of use applies — this consent (hash) does not pin '
+            'the AUP, so follow the latest version each time. This summary does not replace the original text',
+        ],
+        "ja": [
+            'ライセンス要約 1: 年間売上US$1,000万以上の団体(子会社・関連会社・共同支配下の会社を合算)は、狭い非商用目的(直接・間接の対価なしに、事業と無関係な個人の学習・趣味、または本番環境外でのテ'
+            'スト・評価・非商用の研究開発)以外のすべての利用にライセンス所有者(Lightricks)の有料ライセンスが必要 — エンドユーザーに影響する利用(動画の公開)や収益活動は非商用目的ではない',
+            'ライセンス要約 2: 生成物を使うときは機械生成であることを明示する(付属書A 第5項)、本人の同意なく実在の人物になりすまさない(第7項 — '
+            'Studioはより厳しく実在の人物をそもそも描かない、条件1)、AI規制(EU AI '
+            'Actなど)を守り、透かし・メタデータ・出所表示を削除・回避しない(第6条、第19項)、商用の競合モデルの学習や、ライセンス所有者の商用製品と直接競合する製品に使わない(第18・20項)、付属書Aのそ'
+            'の他の禁止利用(欺くための虚偽情報 第3項、医療助言 第12項など)もすべて守る',
+            'ライセンス要約 3: 許容利用ポリシー(AUP)はライセンス外の文書で更新されることがあり、利用時点の版が適用される — '
+            'この同意(ハッシュ)はAUPを固定しないため、使うたびに最新版に従う。この要約は原文に代わるものではない',
+        ],
+    },
+}
+CONDITIONS = {
+    "ko": [
+        'Studio 조건 1: 실존 인물·얼굴, 상표·로고·제품, 특정 건물이나 장소, 화면 글자·숫자·UI를 생성하지 않고, 그런 것이 보이는 그림을 from=으로 쓰지 '
+        '않는다(작가·fact-checker·고르기 질문이 확인)',
+        'Studio 조건 2: 고른 클립마다 CREDITS에 AI 생성 항목, 모든 플랫폼 설명란에 AI 고지 줄, 업로드 때 플랫폼의 AI 생성 고지 설정을 확인한다',
+        'Studio 조건 3: 이 저장소의 영상을 내는 단체(자회사·계열사·공동 지배 회사 합산)는 연매출 US$1천만 미만이거나 라이선스 소유자와 유료 계약이 있다',
+        'Studio 조건 4: 동의는 이 저장소 전체에 적용되고 harness 커밋으로 남는다. 포크·복제한 저장소는 이 기록을 물려받지만 다른 단체일 수 있다 — 그 단체가 조건 3을 '
+        '다시 판단한다. 모델·라이선스·조건이 바뀌면 다시 묻는다. 끄기: config set video_generation off',
+    ],
+    "en": [
+        'Studio condition 1: do not generate real people or faces, trademarks, logos or products, specific '
+        'buildings or places, or on-screen text, numbers or UI, and do not use a picture showing any of '
+        'these as from= (checked by the writer, the fact-checker and the pick question)',
+        'Studio condition 2: for every picked clip, an AI-generated entry in CREDITS, an AI disclosure line '
+        "in every platform description, and the platform's AI-generated disclosure setting checked at upload",
+        "Studio condition 3: the entity publishing this repository's videos (counting subsidiaries, "
+        'affiliates and companies under common control) has annual revenue under US$10M or a paid agreement '
+        'with the license owner',
+        'Studio condition 4: the consent applies to this whole repository and is kept as a harness commit. A '
+        'forked or copied repository inherits this record but may belong to a different entity — that entity '
+        'decides condition 3 again. You are asked again when the model, license or conditions change. Turn '
+        'off: config set video_generation off',
+    ],
+    "ja": [
+        'Studio 条件 1: 実在の人物・顔、商標・ロゴ・製品、特定の建物や場所、画面上の文字・数字・UIを生成せず、それらが写った画像をfrom=に使わない(作家・fact-checker・選択の質問が'
+        '確認)',
+        'Studio 条件 2: 選んだクリップごとにCREDITSへAI生成の項目、すべてのプラットフォームの説明欄にAI告知の行、アップロード時にプラットフォームのAI生成告知設定を確認する',
+        'Studio 条件 3: このリポジトリの動画を公開する団体(子会社・関連会社・共同支配下の会社を合算)は年間売上US$1,000万未満であるか、ライセンス所有者と有料契約がある',
+        'Studio 条件 4: 同意はこのリポジトリ全体に適用され、harnessコミットとして残る。フォーク・複製したリポジトリはこの記録を引き継ぐが別の団体かもしれない — '
+        'その団体が条件3を改めて判断する。モデル・ライセンス・条件が変われば再度確認する。オフにする: config set video_generation off',
+    ],
+}
+
+
+class UnknownLicense(ValueError):
+    """The lock pins a LICENSE Studio has no summary for (or none): no consent lines (update Studio)."""
+
+
+def consent_lang(lang):
+    return lang if lang in LANGS else "en"
+
+
+def consent_lines(lock, lang):
+    """The ten lines the person agrees to, in the repository's language (ko, en or ja; any other: en): three from the
+    lock, the license's summary (by its sha256), Studio's conditions. Raises UnknownLicense (no lock, or a license
+    Studio has not summarized). Every line is bound by consent_h12 (the lock's fields and CONSENT_TERMS)."""
+    if not isinstance(lock, dict):
+        raise UnknownLicense(NO_LOCK)
+    terms = LICENSE_TERMS.get(lock.get("license_sha256")) if isinstance(lock.get("license_sha256"), str) else None
+    if terms is None:
+        raise UnknownLicense(UNKNOWN_LICENSE)
+    lang = consent_lang(lang)
+    h = HEAD[lang]
+    return [h[0] % (lock.get("model"), str(lock.get("model_revision") or "")[:12]),
+            h[1] % (lock.get("license"), lock.get("license_url")),
+            h[2] % lock["license_sha256"][:12]] + list(terms[lang]) + list(CONDITIONS[lang])
+
+
+def consent_header(h12, lang):
+    return QUESTION[consent_lang(lang)] % h12
+
+
+# ---------- the lock ----------
+
+def lock_from_file(s2v_path):
+    """`<s2v>/videogen.lock.json` read by s2v's own rule (clip-status.ts lockOf) as the dict `clip status --json`
+    gives in `lock` — or None (no path, missing, unreadable, over 1 MiB, not JSON, a required string empty). `files` is
+    any JSON object or array (JS `typeof === 'object'`); `license_sha256` is files.LICENSE.sha256 when that is a
+    string, else None. The guard, setup.py, state.py, the checks and lock.py all judge the consent with this (D6)."""
+    if not isinstance(s2v_path, str) or not s2v_path or "\0" in s2v_path:
+        return None
+    try:
+        with open(os.path.join(s2v_path, LOCK_FILE), "rb") as f:
+            raw = f.read(LOCK_MAX + 1)
+    except OSError:
+        return None
+    if len(raw) > LOCK_MAX:
+        return None
+
+    def no_constant(name):
+        raise ValueError(name)  # NaN and Infinity are not JSON (JS JSON.parse refuses them)
+    try:
+        lock = json.loads(raw.decode("utf-8"), parse_constant=no_constant)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    m = lock.get("model") if isinstance(lock, dict) else None
+    runner = lock.get("runner") if isinstance(lock, dict) else None
+
+    def text(v):
+        return isinstance(v, str) and v != ""
+    if not isinstance(m, dict) or not all(text(m.get(k)) for k in ("name", "repo", "revision", "license",
+                                                                   "license_url")):
+        return None
+    files = m.get("files")
+    if not isinstance(files, (dict, list)) or not isinstance(runner, dict) or not text(runner.get("revision")):
+        return None
+    lic = files.get("LICENSE") if isinstance(files, dict) else None
+    sha = lic.get("sha256") if isinstance(lic, dict) else None
+    return {"present": True, "model": m["repo"], "model_revision": m["revision"], "license": m["license"],
+            "license_url": m["license_url"], "license_sha256": sha if isinstance(sha, str) else None,
+            "runner_revision": runner["revision"]}
 
 
 # ---------- consent ----------
 
 def consent_h12(lock):
     """The consent's hash over what it agreed to, in a form that does not depend on the repository's language: the
-    pinned model and license (s2v `clip status --json` `lock`) and Studio's conditions' version. The runner revision is
-    recorded only (a new runner keeps the consent)."""
+    pinned model and license (lock_from_file) and Studio's conditions' version. The license's summary is a function
+    of license_sha256, so it is bound too. The runner revision is recorded only (a new runner keeps the consent)."""
     lock = lock if isinstance(lock, dict) else {}
     return hash_of({"lock": {k: lock.get(k) for k in CONSENT_FIELDS}, "terms": CONSENT_TERMS})[:12]
 
@@ -53,18 +217,22 @@ def consent_record(cfg):
 
 
 def consent_state(cfg, lock):
-    """(`ok` | `off` | `stale`, why or None). `lock`: s2v `clip status --json`'s `lock` (None: unknown)."""
+    """(`ok` | `off` | `stale`, why or None). `lock`: lock_from_file's dict (None: unknown). The order is fixed:
+    no record → off; no lock → stale; another h12 → stale naming the fields that differ (or Studio's conditions
+    version); a license Studio has no summary for → stale; else ok."""
     if not CONSENT_COMMAND:
         return "off", OFF_WHY
     rec = consent_record(cfg)
     if rec is None:
         return "off", NO_CONSENT
     if not isinstance(lock, dict):
-        return "stale", "s2v names no pinned video model (videogen.lock.json) — the consent cannot be checked"
+        return "stale", NO_LOCK
     if rec.get("preview_h12") != consent_h12(lock):
         diff = [k for k in CONSENT_FIELDS if rec.get(k) != lock.get(k)]
         return "stale", "the consent is for another model, license or Studio conditions (%s) — consent again" % (
-            ", ".join(diff) if diff else "conditions version %d" % CONSENT_TERMS)
+            ", ".join(diff) if diff else "Studio conditions version %s → %d" % (rec.get("terms"), CONSENT_TERMS))
+    if lock.get("license_sha256") not in LICENSE_TERMS:
+        return "stale", UNKNOWN_LICENSE
     return "ok", None
 
 
@@ -77,20 +245,40 @@ def read_config(repo):
     return cfg if isinstance(cfg, dict) else {}
 
 
-def repo_consent(repo, status=None):
-    """consent_state of the repository's config. `status`: a callable giving s2v `clip status --json` (asked only
-    when the consent can be on — never in this version)."""
+def repo_consent(repo, s2v_path):
+    """consent_state of the repository's config against the lock file of this machine's s2v (machine.json's path)."""
     if not CONSENT_COMMAND:
         return "off", OFF_WHY
-    cfg = read_config(repo)
-    if consent_record(cfg) is None:
-        return "off", NO_CONSENT
-    st = None
-    try:
-        st = status() if status else None
-    except Exception:  # noqa: BLE001 — closed: an s2v that cannot say leaves the consent unchecked
-        st = None
-    return consent_state(cfg, (st or {}).get("lock") if isinstance(st, dict) else None)
+    return consent_state(read_config(repo), lock_from_file(s2v_path))
+
+
+# ---------- this machine (s2v clip status --json) ----------
+
+def setup_command(s2v_path):
+    """The person's own terminal command that downloads the model (the download is the license's acceptance)."""
+    import shlex
+    return "node %s clip setup --accept-ltx-license" % shlex.quote(
+        os.path.join(s2v_path or "<s2v>", "packages", "cli", "dist", "main.js"))
+
+
+def machine_why(status, s2v_path=None):
+    """Why this machine cannot make clips now (None when s2v says ready) — one wording for clip-status, the consent
+    preview and the writer's `clips:` line (plan §6.2)."""
+    st = status if isinstance(status, dict) else {}
+    if st.get("ready") is True:
+        return None
+    if not st.get("platform_ok"):
+        return "this machine cannot make clips: AI video clips need macOS on Apple silicon — keep the fallback"
+    if not st.get("ram_ok"):
+        return "this Mac has %s GB of memory; AI video clips need 32 GB (48 GB recommended) — keep the fallback" % (
+            st.get("ram_gb"),)
+    if not isinstance(st.get("lock"), dict):
+        return "s2v's videogen.lock.json is missing or unreadable — update s2v (yarn build)"
+    if not st.get("model_set_up"):
+        return "the model is not set up: the person runs %s in a terminal (downloads about 46 GB; needs about 54 GB " \
+               "free; see s2v's README \"AI video clips\" for accepting the model license and logging in)" % (
+                   setup_command(s2v_path),)
+    return "s2v says this machine is not ready for clips (s2v clip status)"
 
 
 # ---------- inspect's clips ----------

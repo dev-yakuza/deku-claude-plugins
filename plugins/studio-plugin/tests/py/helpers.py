@@ -309,6 +309,28 @@ def make_repo(tmp, name="repo", harness=True, marker=False, local=False, studio_
     return repo
 
 
+FAKE_S2V = os.path.join(HERE, "drivers", "fake_s2v_cli")
+
+
+def fake_s2v_copy(tmp, lock=None, name="fake-s2v"):
+    """A copy of the fake s2v tree under tmp, with its own videogen.lock.json. `lock`: a dict merged into the lock's
+    model block, a callable that edits the parsed file, or a string that replaces the file. Returns the copy's root."""
+    root = os.path.join(tmp, name)
+    shutil.copytree(FAKE_S2V, root, ignore=shutil.ignore_patterns("out", "calls.log", "__pycache__"))
+    if lock is not None:
+        p = os.path.join(root, "videogen.lock.json")
+        if isinstance(lock, str):
+            text = lock
+        else:
+            with open(p) as f:
+                data = json.load(f)
+            lock(data) if callable(lock) else data["model"].update(lock)
+            text = json.dumps(data, indent=2)
+        with open(p, "w") as f:
+            f.write(text)
+    return root
+
+
 # ---------- Claude Code hook inputs ----------
 
 

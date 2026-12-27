@@ -32,7 +32,7 @@ class Refused(store.Refused):
 
 
 def _consent(repo, ctx, providers):
-    st, why = clips.repo_consent(repo, status=lambda: providers.clip_status(ctx))
+    st, why = clips.repo_consent(repo, ctx.get("s2v_path"))
     if st != "ok":
         raise Refused("AI video clips are off: %s" % why, C.REFUSED)
 

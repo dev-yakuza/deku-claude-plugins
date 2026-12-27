@@ -1581,30 +1581,55 @@ function clipRedo(script, clipId, keyArg, cancel) {
   err(`${clipId}: round ${round + 1}`);
 }
 
+// s2v clip-status.ts lockOf: the fake root's videogen.lock.json in clip status's shape (null when a field is missing)
+function readVideogenLock() {
+  try {
+    const l = JSON.parse(fs.readFileSync(path.join(FAKE_ROOT, 'videogen.lock.json'), 'utf8'));
+    const m = l?.model;
+    const str = (v) => typeof v === 'string' && v !== '';
+    if (!m || !str(m.name) || !str(m.repo) || !str(m.revision) || !str(m.license) || !str(m.license_url) ||
+        !m.files || typeof m.files !== 'object' || !str(l.runner?.revision))
+      return null;
+    return l;
+  } catch {
+    return null;
+  }
+}
+
+function videogenLock() {
+  const l = readVideogenLock();
+  if (!l) return null;
+  const license = l.model.files.LICENSE?.sha256;
+  return {
+    present: true,
+    model: l.model.repo,
+    model_revision: l.model.revision,
+    license: l.model.license,
+    license_url: l.model.license_url,
+    license_sha256: typeof license === 'string' ? license : null,
+    runner_revision: l.runner.revision,
+  };
+}
+
 function clipStatus() {
   const sv = SCENARIO.services || {};
   const busy = (v) => (v ? { reason: v } : null);
+  const lock = videogenLock();
   const base = {
-    ready: true,
+    ready: lock !== null,
     platform_ok: true,
     ram_gb: 64,
     ram_ok: true,
-    lock: {
-      present: true,
-      model: 'fake/ltx-model',
-      model_revision: 'a'.repeat(40),
-      license: 'Fake Community License',
-      license_url: 'https://example.invalid/LICENSE',
-      license_sha256: 'b'.repeat(64),
-      runner_revision: 'c'.repeat(40),
-    },
-    model_set_up: true,
+    lock,
+    model_set_up: lock !== null,
     busy: { tts: busy(sv.busy_tts), gen: busy(sv.busy_gen || sv.busy_tts) },
   };
   return { ...base, ...((SCENARIO.clip && SCENARIO.clip.status) || {}) };
 }
 
 function clip(rest) {
+  // s2v 0.17 has no clip command (scenario version 0.17.x)
+  if (/^0\.(\d|1[0-7])\./.test(versionInfo().version)) throw new UsageError('unknown command: clip');
   const [sub, ...args] = rest;
   const key = `clip ${sub}`;
   if (!(key in FLAGS)) throw new UsageError('s2v clip setup|build|review|pick|unpick|redo|status');

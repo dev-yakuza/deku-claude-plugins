@@ -25,15 +25,10 @@ FIELDS_NOT_SHOWN = "fields-not-shown"
 def _ai_entry(repo, vdir, path, clip_ctx):
     """A generated clip's entry, built from the pick record, s2v's lock and inspect (never the draft)."""
     from .. import clips
-    from .collect import CollectError
     if clip_ctx is None:
         raise store.Refused("%s is a generated clip: its credit is Studio's (state.py credit-preview)" % path, C.USAGE)
     ctx, providers = clip_ctx
-    try:
-        status = providers.clip_status(ctx)
-    except CollectError as e:
-        raise store.Refused("cannot ask s2v about clips: %s" % e, C.WAIT)
-    lock = status.get("lock") if isinstance(status, dict) and isinstance(status.get("lock"), dict) else None
+    lock = clips.lock_from_file(ctx.get("s2v_path"))  # machine.json's s2v, its videogen.lock.json (D6)
     cfg = clips.read_config(repo)
     st, why = clips.consent_state(cfg, lock)
     if st != "ok":

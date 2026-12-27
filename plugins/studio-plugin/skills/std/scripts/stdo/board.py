@@ -185,7 +185,7 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
         problems.append(why)
     from . import clips as clips_mod
     proxy = sandbox.active(env or {}, repo)
-    consent = clips_mod.repo_consent(repo, status=lambda: providers.clip_status(ctx))
+    consent = clips_mod.repo_consent(repo, ctx.get("s2v_path"))
     pics = ins  # 0.2.9: with generated videos on, their from= and fallback pictures follow the picture rules too
     if consent[0] == "ok" and clips_mod.clip_images(ins):
         pics = dict(ins, files=list(ins.get("files") or []) + clips_mod.clip_images(ins))
