@@ -9,7 +9,7 @@ deterministic floor from assets.json, `<level>/<reason>`) · license_checked · 
 plus `sha256` of the file. Its hash (h12 = the first 12 hex) covers all of them, so changing any field, or the file,
 needs the person again. `consent`, `originality_checked` and `ai_generated: true` are not supported in M1.
 
-0.2.9 (shipped dark): an AI-generated clip's entry — path exactly `clips/<16 hex>.mp4`, floor `generated/ai`, an
+0.2.9 (on since 0.2.10): an AI-generated clip's entry — path exactly `clips/<16 hex>.mp4`, floor `generated/ai`, an
 `ai_generated` object — is built by Studio from the pick record, s2v's lock and inspect (never from the draft); it
 needs no assets.json image but a person's pick record whose sha256 is the file's. `unsupported()` passes it only for
 a video with valid consent, which this version cannot give."""

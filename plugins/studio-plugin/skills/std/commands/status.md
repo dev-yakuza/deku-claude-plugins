@@ -16,7 +16,7 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    pronunciation merge with how to clear it.
 2. Show it to the person in their language. For each held video say what `/std resume <video>` will do. A video at
    board whose generated clips still need a build or a pick goes back to board's clip step (`state.py clip-status
-   <video>`); AI video generation cannot be turned on in this version of Studio.
+   <video>`); AI video clips need the repository's consent (`/std config`).
 3. A warning about the hook: `python3 .claude/studio/scripts/hooks.py install` (the person decides for a shared hook
    file). Commits since the last range check: `python3 .claude/studio/scripts/check_commit.py --since-last`.
 

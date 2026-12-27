@@ -16,8 +16,8 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 1. `python3 .claude/studio/scripts/state.py next <video> --enter board --output youtube` — exit 3: go to the stage it
    names.
    - **Clips** (only when the script has a `::video{gen=…}` block an output shows; at the first output — for the
-     others, skip when `clip-status` says `all recorded`). AI video generation cannot be turned on in this version
-     of Studio, so this step is not reached yet.
+     others, skip when `clip-status` says `all recorded`). Only with the repository's consent to AI video clips
+     (`/std config`).
      - Status: `python3 .claude/studio/scripts/state.py clip-status <video>` prints one line per pick key
        (`recorded`, `need-pick`, `need-build`, `failed`), `ready:`, `busy:` and, when keys need a build, the
        minutes, `studio-run:` and `command:`. Exit 3: clips are off or the consent is stale — tell the person the

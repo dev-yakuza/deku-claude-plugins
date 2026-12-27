@@ -1,9 +1,11 @@
 """AI video clips (s2v 0.18 `::video{gen=…}`): the repository's consent, each pick key's state and the board's clip
 rules. Read-only: nothing here writes (state.py's clip commands record, the checks judge).
 
-0.2.9 ships the foundations dark: there is no consent command yet, so `consent_state` is always `off`
-(`CONSENT_COMMAND`) and the script and board checks keep refusing `::video{gen}` as 0.2.8 did. The rest — the key
-states, the records, the board's inputs — is in place and tested with the constant switched on.
+0.2.9 shipped the foundations dark (`CONSENT_COMMAND` off). 0.2.10 turns them on: the person consents with
+`setup.py config video-consent` (the lines below — the license summary of the pinned model and Studio's conditions,
+fixed translations in the repository's language — and the `영상동의 <h12>` answer), and `consent_state` judges the
+committed record against the lock in this machine's s2v checkout (`videogen.lock.json`, `lock_from_file`). The guard
+and lock.py judge a clip build with `build_argv_problem`; ① binds the clips' spec, ③ the consent record.
 
 A pick key (16 hex, s2v inspect `clips[].key`) is what a clip is a picture of: the prompt, the `from=` file, length,
 size and seed. Two blocks with the same inputs share one key and one record. `state.clips` holds the person's record
@@ -16,8 +18,8 @@ import re
 
 from .state.hashes import hash_of
 
-# 0.2.10 turns this on with `setup.py config video-consent`; tests switch it to check the rules below
-CONSENT_COMMAND = False
+# on since 0.2.10 (`setup.py config video-consent`); a test switches it off to check that every path closes
+CONSENT_COMMAND = True
 # the version of Studio's own conditions shown at consent: raise it when their wording changes (asks again)
 CONSENT_TERMS = 1
 CONSENT_FIELDS = ("license", "license_url", "license_sha256", "model", "model_revision")

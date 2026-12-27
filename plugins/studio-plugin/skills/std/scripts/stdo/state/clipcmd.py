@@ -1,4 +1,4 @@
-"""The board's clip step (0.2.9; on once a person can consent — stdo/clips.py `CONSENT_COMMAND`):
+"""The board's clip step (0.2.9; on since 0.2.10 with the repository's consent — stdo/clips.py `consent_state`):
 
     state.py clip-status <video> [--lang l]                         (no evidence: each key's state, minutes, busy)
     state.py clip-pick-preview <video> <key8> [--no-build] [--lang l]

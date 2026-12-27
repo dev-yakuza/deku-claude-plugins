@@ -23,7 +23,9 @@ with each video on the platforms you choose.
   2.1.311).
 - **git**, and **python3** 3.9 or newer on the `PATH` the hooks see.
 - **script2video** 0.17.0 or later with its own requirements (Node 22+, Yarn 4, uv, ffmpeg, `yarn build`, the models):
-  see [its README](https://github.com/dev-yakuza/script2video#readme).
+  see [its README](https://github.com/dev-yakuza/script2video#readme). AI video clips need script2video 0.18.0 or later.
+- Optional, AI video clips: a Mac with Apple silicon and 32 GB+ of memory (48 GB+ recommended), about 46 GB of disk
+  for the model (about 54 GB free to set it up).
 - **The guard runs on every call.** In every session of a project where Studio is enabled — also before `/std init` —
   Studio's guard hook checks each Bash, Write, Edit, MultiEdit, NotebookEdit, WebFetch, WebSearch and MCP tool call.
   It runs with `onFailure: block`: a hook error or timeout blocks those calls (measured), and a missing `python3` is
@@ -189,6 +191,44 @@ the repository): [docs/removing.md](docs/removing.md).
   taken again is asked again. The ③ question has one line per capture (address, picture, floor, a warning when the
   page did not settle); ③ binds each capture's bytes and floor, so a shot taken again after ③ goes back to board. The
   video commit stages only the pictures the script shows.
+
+## AI video clips
+
+- What: short clips (2–5 seconds) generated from text (T2V) or from a picture (I2V) as a supporting picture of the
+  script — script2video 0.18.0's `::video{gen=…}`. Off by default.
+- Turning it on: `/std config` → the AI video generation consent. Studio shows the summary of the model's license
+  and Studio's own conditions in the repository's language; the answer is `영상동의 <h12>`, then the harness commit.
+  When the model, its license or Studio's conditions change, Studio asks again. Turning it off: `config set
+  video_generation off`. Turning it off or consenting again sends a video that shows a clip back to ③.
+- **Forks and copies**: a fork or copy inherits the committed consent, but it may be another organization — that
+  organization judges the license's terms again, and to put the consent in its own name it turns it off and consents
+  again.
+- The model is set up by the person, in a terminal: `clip setup --accept-ltx-license` (the download accepts the
+  model's license; about 46 GB) — script2video's README describes the steps. Studio never runs this command.
+- The flow: the writer adds at most one clip per scene (an English prompt, a fallback picture required); the
+  fact-checker judges each prompt and `from=` picture; ① shows every prompt. At board's clip step the clips are
+  built (up to 30 minutes Studio runs it in this session — it stops if the session closes and finished candidates
+  stay; longer, in your terminal), you look at the candidates' page and answer Studio's question to pick one, make
+  another round or keep the fallback; the visual director only sets `fit=`, `start=` and `appear=`; the picked clips
+  are committed with the script.
+- Credits and notices: every picked clip gets an `ai_generated` entry in CREDITS.yaml (the model, its revision, the
+  license URL, the prompt and its sha256, the `from=` picture, the consent's time), which the person approves with the
+  `출처` question; every platform's description has a fixed line (ko "일부 영상은 AI로 생성했습니다(LTX-2.5).", en "Some
+  video clips are AI-generated (LTX-2.5)."); the ④b question reminds you of the platform's AI-generated content
+  setting at upload. The credit's form is general (still pictures may use it later); 0.2.10 uses it for video only.
+- The license: the clip model LTX-2.5 is under the LTX-2 Community License Agreement of its licensor, Lightricks. An
+  entity with annual revenue of US$10M or more — counting its subsidiaries, affiliates and companies under common
+  control — needs a paid license for any use beyond narrow non-commercial purposes (personal learning or hobby
+  unconnected to any business, or testing in a non-production environment); use that reaches end users, such as
+  publishing a video, is not one of them. The license also requires saying that content is machine-generated
+  (Attachment A item 5), complying with AI regulations and keeping watermarks and provenance data (section 6), never
+  impersonating a real person (also through `from=` pictures), and no competing models or products. Its Acceptable
+  Use Policy is a separate document that may be updated; the version in effect when you use the model applies, and
+  Studio's consent does not cover later versions. The license applies to you; Studio and script2video do not
+  distribute the weights. Studio's summary does not replace the license text. The text encoder is Gemma 4
+  (Apache-2.0).
+- A machine that cannot make clips keeps each key's fallback picture and the video goes on. With heavy swapping,
+  close heavy apps and build again.
 
 ## Version notes
 
@@ -458,6 +498,20 @@ the repository): [docs/removing.md](docs/removing.md).
   `video-cue-ignored` information fails the board check. `s2v.min_version` stays 0.17.0. Needs `/std update`
   (scripts version 36); a video resumed after the update has check results from scripts version 35, which do not
   count: run each stage's check again.
+- **0.2.10**: AI video clips turned on. `setup.py config video-consent` (with `config video-consent-preview`) records
+  the person's consent from fixed lines in Korean, English or Japanese (the repository's language); the writer,
+  translator, fact-checker, auditor and visual director and the script and board guides have the clip rules (an
+  English prompt in plain ASCII of at most 400 characters, at most one per scene, a translation keeps the source's
+  lines). ① binds what the clips are made of (`clips_spec`: changing a prompt, picture, fallback or takes after ①
+  goes back to verify); ③ binds the consent record (`clip_consent`: turning it off or consenting again goes back to
+  board — not this machine's lock). `language` is a protected setting (`config set language` needs the `설정`
+  answer). ① shows each prompt, ③ each picked clip and ④b reminds you of the platform's AI disclosure. The guard
+  refuses a build with a stale consent or another s2v install (only `node <this machine's s2v>/packages/cli/dist/main.js
+  clip build …` under `lock.py`), and `lock.py` exits 2 (another form) or 3 (no consent). `s2v.min_version` stays
+  0.17.0 (clips need 0.18.0). Needs `/std update` (scripts version 37, the writer's, translator's, fact-checker's,
+  auditor's and visual director's personas, the script and board guides; the fact-checker and auditor are protected:
+  `--take …=new`; edited platform files are yours: `/std platform refresh`); a video resumed after the update has
+  check results from scripts version 36, which do not count: run each stage's check again.
 
 ## License
 

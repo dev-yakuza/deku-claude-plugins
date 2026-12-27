@@ -121,8 +121,8 @@ class VideoUnit(unittest.TestCase):
             self.assertEqual(len(got), 1, line)
             self.assertTrue(got[0].startswith("scene 1: ::video"), got)
             self.assertIn(ccheck.VIDEO_WHY, got[0])
-            if "gen=" in line:  # 0.2.9: and why (no consent can be given in this version)
-                self.assertTrue(got[0].endswith(clips.OFF_WHY), got)
+            if "gen=" in line:  # 0.2.9: and why (0.2.10: no consent was given)
+                self.assertTrue(got[0].endswith(clips.NO_CONSENT), got)
 
     def test_text_is_not_a_block(self):
         for body in ("```\n%s\n```\n" % GEN, ":::code\n```markdown\n%s\n```\n:::\n" % SRC,

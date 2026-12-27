@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -501,6 +502,8 @@ class TurnedOnGuard(JudgeCase):
                     LOCKPY + "env NODE_PATH=x " + self.build,
                     self.build):
             self.assertDeny(cmd)
+        for runner in ("yarn s2v", "npx s2v"):
+            self.assertDeny(LOCKPY + "%s clip build %s" % (runner, self.SCRIPT), "G-WRAP")
         d = self.assertDeny(LOCKPY + "s2v clip build %s" % self.SCRIPT, "G-WRAP")
         self.assertIn("no environment prefix", d.message())
         self.assertDeny("NODE_OPTIONS=--require=x " + LOCKPY + self.build, "G-WRAP")
@@ -713,7 +716,8 @@ class GenRules2(unittest.TestCase):
         self.assertEqual(len(self.problems(three)), 1)
 
     def test_off_wording_is_unchanged(self):
-        got = ccheck.video_problems(HEAD + gen("새벽") + "\n")
+        with mock.patch.object(clips, "CONSENT_COMMAND", False):  # the switch off: 0.2.9's wording
+            got = ccheck.video_problems(HEAD + gen("새벽") + "\n")
         self.assertEqual(len(got), 1)
         self.assertTrue(got[0].endswith(clips.OFF_WHY))
 
@@ -1113,6 +1117,60 @@ class Templates(unittest.TestCase):
         for p in ("youtube", "youtube-shorts"):
             self.assertIn("Attachment A item 5", self.read("templates/platforms/%s.md" % p))
         self.assertIn("## AI clips", self.read("templates/platforms/internal.md"))
+
+
+# ---------------------------------------------------------------- step 7: in a child process, the constant on
+
+class TurnedOnLock(StudioTestCase):
+    def setUp(self):
+        super().setUp()
+        self.repo = helpers.make_repo(self.tmp, s2v=FAKE_ROOT)
+        machine.write(self.repo, FAKE_ROOT)
+        self.sd = os.path.join(self.tmp, "gen-state")
+        os.makedirs(self.sd)
+        self.scen = os.path.join(self.tmp, "scenario.json")
+        with open(self.scen, "w") as f:
+            f.write("{}")
+        self.log = os.path.join(self.tmp, "calls.log")
+
+    def lock(self, *args, cwd=None):
+        env = dict(os.environ, S2V_STATE_DIR=self.sd, STUDIO_TEST_FAKE_S2V_SCENARIO=self.scen,
+                   NODE_OPTIONS="--no-warnings", NODE_PATH="/nonexistent")
+        r = subprocess.run([sys.executable, "-B", os.path.join(helpers.SCRIPTS, "lock.py"), "run", "--kind", "gen",
+                            "--"] + list(args), cwd=cwd or self.repo, env=env, capture_output=True, text=True,
+                           timeout=60)
+        return r.returncode, r.stderr
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def test_form_consent_and_environment(self):
+        self.assertTrue(clips.CONSENT_COMMAND)
+        code, err = self.lock("s2v", "clip", "build", "x.md")
+        self.assertEqual(code, 2, err)
+        self.assertIn("not `node <s2v main.js> clip build …`", err)
+        code, err = self.lock("node", "--no-warnings", MAIN, "clip", "build", "x.md")
+        self.assertEqual(code, 2, err)
+        code, err = self.lock("node", MAIN, "clip", "build", "x.md")
+        self.assertEqual((code, clips.NO_CONSENT in err), (3, True), err)
+        self.assertEqual(os.listdir(self.sd), [])  # no lock file was taken
+        self.assertEqual(self.calls(), [])
+        self.lock("node", MAIN, "character", "create", "a")  # no consent needed: the child runs, with node's env
+        self.assertEqual(self.calls()[-1]["node_env"], {"NODE_OPTIONS": "--no-warnings", "NODE_PATH": "/nonexistent"})
+        write_consent(self.repo)
+        self.lock("node", MAIN, "clip", "build", "x.md")
+        self.assertEqual(self.calls()[-1]["argv"][:2], ["clip", "build"])
+        self.assertEqual(self.calls()[-1]["node_env"], {"NODE_OPTIONS": None, "NODE_PATH": None})
+        code, err = self.lock("node", MAIN, "clip", "build", "x.md", cwd=os.path.dirname(MAIN))
+        self.assertEqual(code, 2, err)
+        machine.write(self.repo, helpers.fake_s2v_copy(self.tmp, {"license_url": "https://example.invalid/2"}))
+        code, err = self.lock("node", os.path.join(self.tmp, "fake-s2v", "packages", "cli", "dist", "main.js"),
+                              "clip", "build", "x.md")
+        self.assertEqual(code, 3, err)
+        self.assertIn("license_url", err)
 
 
 if __name__ == "__main__":

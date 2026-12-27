@@ -615,3 +615,27 @@ files (`judge.check_s2v_copy`). With no s2v path only s2v's own path names count
 Round 3 (`test_f2.py` ClipGuard): `tar`/`pax`/`cpio`, `git clone` and `git worktree add`, and a redirected `cat` of
 s2v's dist are refused like `cp`; `-t`/`--target-directory` name a copy's destination; a video repository kept inside
 the s2v checkout keeps its own paths (`recog.guarded`), except what resolves into s2v's dist folder.
+
+**0.2.10** (`SCRIPTS_VERSION` 37, AI video clips turned on — `clips.CONSENT_COMMAND` is True; `test_f2.Consent.test_the_switch`
+and `OffAtScript` patch it off to check that every path closes): the fake s2v has `videogen.lock.json` (the real
+LTX-2.5 LICENSE sha256) and `clip status` reads its lock from it as s2v 0.18's `clip-status.ts` does; a build writes
+the lock's model and runner revisions into each candidate's record and `clip pick` copies them into `picked_from`;
+scenario versions before 0.18 have no `clip` command. `helpers.fake_s2v_copy` makes a copy with another lock (a stale
+consent, another machine). `test_f2b.py`: `clips.lock_from_file` (equal to `clip status --json`'s lock; the closed
+cases), the consent lines in ko, en and ja (exactly the approved wording with the lock filled in; the hash has no
+language; an unknown license sha refuses), `setup.py config video-consent-preview` and `config video-consent`
+(`--expect`, `--proxy`, git user.name, the evidence's lines through `ev_check`, again, stale, off), the guard's
+`영상동의` label and lines, `language` protected (D21); the guard and `lock.py`'s build form
+(`clips.build_argv_problem`: only `node <machine.json's s2v main.js> clip build …`, no node option, no environment
+prefix, not from inside the checkout; `lock.py` exit 2/3 and `NODE_OPTIONS`/`NODE_PATH` dropped), the stale consent
+refused by the guard, `clip setup`'s wording, clip-status's machine lines and `setup:` line, the model revision of a
+candidate and of a picked clip (D14: another or unknown revision is left out of the pick and refused by
+`credit-preview`); the writer's gen rules (ASCII, 400 characters, one per scene, a translation's keys),
+`clips_spec` (① → verify), `clip_consent` (③ → board, never the lock), the check inputs `clip_consent_lock` and
+`clips_spec`, the commit's `light_check` against the committed record (no s2v, no machine.json), the writer's
+`clips:` line (none without a record: 0.2.9's output); verify's clip verdicts (the skeleton's `clips`, a swapped
+prompt or sha refused, `verify.md`'s "AI clips"), ①'s `AI 클립` lines from inspect's prompt, ③'s picked-clip lines,
+④b's AI line after the facts' overflow; the templates' clip rules; with the constant on in a child process, `lock.py
+run --kind gen` (exit 2 for another form, 3 without consent, the build's environment) and the consent after ③.
+`stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
+`router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.

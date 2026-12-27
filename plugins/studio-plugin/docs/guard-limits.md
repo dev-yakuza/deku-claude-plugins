@@ -321,15 +321,26 @@ person's gates stay behind everything listed here.
   bytes are the ones its approved CREDITS entry names, and a source copy whose files differ from its record is
   refused.
 
-## s2v's AI video clips (0.2.9)
+## s2v's AI video clips (0.2.9, on since 0.2.10)
 
 - `s2v clip` is read as s2v reads it: options anywhere (a string option takes the next word), words after `--` as
   arguments. A two-word command (`clip`, `voice`, `character`, `audio`, `tts-server`, `services`) with a subcommand
   or an option s2v does not know is refused (G-WRAP), and so is a clip command with a word the guard cannot read
   (G-DYNARG) or a yes/no option given a value (`--dry-run=1`). `--takes` is refused on every clip subcommand.
-- `clip setup`, `build`, `pick`, `unpick` and `redo` are refused while video generation is off (G-APPROVAL; it cannot
-  be turned on in 0.2.9). `clip status --json`, `clip build --dry-run --json` and `clip review --no-open
-  --no-commands` run.
+- `clip pick`, `unpick` and `redo` are always refused (`state.py clip-pick` runs them after the person's answer), and
+  so is `clip setup` (the person runs it in their own terminal; the refusal names the command). `clip build` and
+  `state.py clip-pick` are refused unless the repository's consent is ok (G-APPROVAL) — judged with the s2v of
+  `machine.json` and its `videogen.lock.json`, so a stale consent (another model, revision or license, or Studio's
+  conditions changed) is refused too. A build runs only as `node <machine.json's s2v>/packages/cli/dist/main.js clip
+  build …` under `lock.py run --kind gen` (G-WRAP otherwise): no node option, no environment assignment before it
+  (`NODE_OPTIONS=…`, `env …`), options after `clip build`, and not from a folder inside the s2v checkout; `lock.py`
+  checks the same form (exit 2) and the consent (exit 3) and drops `NODE_OPTIONS` and `NODE_PATH` from the build's
+  environment. `clip status --json`, `clip build --dry-run --json` and `clip review --no-open --no-commands` run.
+- `setup.py config video-consent` needs the person's `영상동의 <h12>` answer to a question that shows the label and
+  every consent line in the repository's language (the guard compares them; the script checks them again); the
+  record in `config.json` is a protected key, and so is `language`.
+- Not seen by the guard: commands the person runs in their own terminal (the model's setup, a build there), and the
+  person editing `config.json` by hand — those are the person's acts.
 - s2v's main.js is recognised however it is reached: resolved as Node resolves a script (the path as given, then with
   `.js`, then a folder's package.json `main` or index.js), against the run folder and through links, and compared
   with the checkout's `packages/cli/dist/main.js`; also its workspace link and `node_modules/.bin/s2v`. A runner

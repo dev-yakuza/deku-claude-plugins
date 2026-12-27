@@ -21,7 +21,10 @@ Claude Code용 **레포별 영상 제작 조직**입니다. Studio는 레포에 
 - **Claude Code**: Claude Code 2.1.304, 2.1.308, 2.1.311에서 테스트했습니다(2.1.304 미만이나 2.1.311 초과이면 `/std init`이 경고).
 - **git**, 그리고 훅이 보는 `PATH`에 **python3** 3.9 이상.
 - **script2video** 0.17.0 이상과 그 요구 사항(Node 22+, Yarn 4, uv, ffmpeg, `yarn build`, 모델):
-  [script2video README](https://github.com/dev-yakuza/script2video#readme)를 보세요.
+  [script2video README](https://github.com/dev-yakuza/script2video#readme)를 보세요. AI 영상 클립에는 script2video
+  0.18.0 이상이 필요합니다.
+- 선택, AI 영상 클립: Apple silicon Mac과 32GB 이상의 메모리(48GB 이상 권장), 모델용 디스크 약 46GB(설치할 때 여유 공간
+  약 54GB).
 - **가드는 모든 호출에서 실행됩니다.** Studio가 활성화된 프로젝트의 모든 세션에서(`/std init` 전에도) Studio 가드 훅이
   Bash, Write, Edit, MultiEdit, NotebookEdit, WebFetch, WebSearch, MCP 도구 호출을 하나하나 검사합니다.
   `onFailure: block`으로 실행되므로 훅의 오류나 시간 초과는 그 호출을 막고(측정함), `python3`가 없을 때도 막을 것으로
@@ -176,6 +179,37 @@ python3 .claude/studio/scripts/hooks.py install
 - 캡처도 다른 그림처럼 CREDITS 항목이 필요합니다. 출처 질문에 주소와 시각도 나오므로 다시 찍으면 다시 묻습니다. ③
   질문에는 캡처마다 한 줄(주소, 그림, floor, 페이지가 안정되기 전에 찍었을 때의 경고)이 나오고, ③은 각 캡처의 바이트와
   floor를 고정하므로 ③ 뒤에 다시 찍으면 board로 돌아갑니다. 영상 커밋은 대본이 보여 주는 그림만 스테이징합니다.
+
+## AI 영상 클립
+
+- 무엇: 대본의 보조 화면을 텍스트(T2V)나 그림(I2V)에서 생성하는 짧은 클립(2–5초) — script2video 0.18.0의
+  `::video{gen=…}`. 기본은 꺼져 있습니다.
+- 켜기: `/std config` → AI 영상 생성 동의. Studio가 모델 라이선스의 요약과 Studio의 조건을 레포 언어로 보여 주고, 답은
+  `영상동의 <h12>`, 그다음 harness 커밋입니다. 모델·라이선스·Studio 조건이 바뀌면 다시 묻습니다. 끄기: `config set
+  video_generation off`. 끄거나 다시 동의하면 클립을 보이는 영상은 ③부터 다시 봅니다.
+- **포크·복제**: 포크나 복제본은 커밋된 동의를 물려받지만 다른 단체일 수 있습니다 — 그 단체가 라이선스 조건을 다시
+  판단하고, 자기 이름으로 남기려면 끄고 다시 동의합니다.
+- 모델 설치는 사람이 터미널에서 합니다: `clip setup --accept-ltx-license`(다운로드가 모델 라이선스 수락, 약 46GB) — 절차는
+  script2video README에 있습니다. Studio는 이 명령을 실행하지 않습니다.
+- 흐름: 작가가 장면당 최대 1개(영어 프롬프트, 대체 그림 필수)를 넣고, fact-checker가 프롬프트와 `from=` 그림을 판정하며,
+  ①에서 모든 프롬프트를 봅니다. board의 클립 단계에서 클립을 만들고(30분 이하는 Studio가 이 세션에서 — 세션이 닫히면
+  멈추고 끝난 후보는 남음; 더 길면 사용자의 터미널), 후보 페이지를 보고 Studio의 질문에 답해 고르기·다시 만들기·대체
+  유지를 정합니다. 비주얼 감독은 `fit=`·`start=`·`appear=`만 정하고, 고른 클립은 대본과 함께 커밋됩니다.
+- 크레딧·고지: 고른 클립마다 CREDITS.yaml에 `ai_generated` 항목(모델, revision, 라이선스 URL, 프롬프트와 그 sha256,
+  `from=` 그림, 동의 시각)이 생기고 사람이 `출처` 질문으로 승인합니다. 모든 플랫폼의 설명란에 고정 줄(ko "일부 영상은
+  AI로 생성했습니다(LTX-2.5).", en "Some video clips are AI-generated (LTX-2.5).")이 들어가고, ④b 질문이 업로드 때
+  플랫폼의 AI 생성 콘텐츠 고지 설정을 상기시킵니다. 크레딧 틀은 범용(나중에 정지 그림에도)이고 0.2.10은 영상에만 씁니다.
+- 라이선스: 클립 모델 LTX-2.5는 라이선스 제공자 Lightricks의 LTX-2 Community License Agreement를 따릅니다. 연 매출이
+  1,000만 달러 이상인 단체는(자회사, 계열사, 공동 지배 아래의 회사를 포함해 셈) 좁은 비상업적 목적(사업과 무관한 개인
+  학습·취미, 또는 운영 환경이 아닌 곳에서의 시험)을 넘는 모든 사용에 유료 라이선스가 필요하며, 영상 게시처럼 최종
+  사용자에게 닿는 사용은 그런 목적이 아닙니다. 라이선스는 또한 콘텐츠가 기계로 생성되었음을 밝히고(Attachment A 5항),
+  AI 규제를 지키고 워터마크와 출처 데이터를 유지하며(6조), 실존 인물을 사칭하지 않고(`from=` 그림으로도), 경쟁 모델이나
+  제품을 만들지 않을 것을 요구합니다. 허용 사용 정책(Acceptable Use Policy)은 갱신될 수 있는 별도 문서로, 모델을 쓰는
+  때에 유효한 판이 적용되며 Studio의 동의는 이후 판을 포함하지 않습니다. 라이선스는 사용자에게 적용되며, Studio와
+  script2video는 가중치를 배포하지 않습니다. Studio의 요약은 라이선스 원문을 대신하지 않습니다. 텍스트 인코더는
+  Gemma 4(Apache-2.0)입니다.
+- 클립을 만들 수 없는 기기에서는 키마다 대체 그림을 유지한 채 그대로 진행합니다. 스왑이 많으면 무거운 앱을 닫고 다시
+  만드세요.
 
 ## 버전 노트
 
@@ -415,6 +449,18 @@ python3 .claude/studio/scripts/hooks.py install
   s2v의 `dist` 폴더에서 `node main.js`로 실행한 s2v도 알아봅니다. s2v의 `video-cue-ignored` 정보는 board 검사에서
   실패합니다. `s2v.min_version`은 0.17.0 그대로입니다. `/std update`가 필요합니다(스크립트 버전 36).
   업데이트 뒤 다시 이어 가는 영상은 스크립트 버전 35가 쓴 검사 결과가 인정되지 않으니 단계마다 검사를 다시 실행하세요.
+- **0.2.10**: AI 영상 클립을 켰습니다. `setup.py config video-consent`(와 `config video-consent-preview`)가 한국어·영어·
+  일본어(레포 언어)의 고정 줄로 사람의 동의를 기록합니다. 작가·번역가·fact-checker·감사자·비주얼 감독과 대본·board
+  가이드에 클립 규칙이 들어갔습니다(일반 ASCII 영어 프롬프트 400자 이하, 장면당 최대 1개, 번역은 원문의 줄을 그대로).
+  ①이 클립의 재료를 묶습니다(`clips_spec`: ① 뒤에 프롬프트·그림·대체 그림·takes를 바꾸면 verify로). ③이 동의 기록을
+  묶습니다(`clip_consent`: 끄거나 다시 동의하면 board로 — 이 기기의 lock이 아님). `language`는 보호된 설정입니다
+  (`config set language`는 `설정` 답이 필요). ①은 프롬프트마다, ③은 고른 클립마다 줄을 보이고 ④b는 플랫폼의 AI 고지를
+  상기시킵니다. 가드는 오래된 동의나 다른 s2v 설치의 build를 거부하고(`lock.py` 아래의 `node <이 기기의 s2v>/packages/cli/
+  dist/main.js clip build …`만), `lock.py`는 exit 2(다른 형태)나 3(동의 없음)으로 끝납니다. `s2v.min_version`은 0.17.0
+  그대로입니다(클립은 0.18.0). `/std update`가 필요합니다(스크립트 버전 37, 작가·번역가·fact-checker·감사자·비주얼 감독
+  페르소나, 대본·board 가이드; fact-checker와 감사자는 보호됨: `--take …=new`; 직접 고친 플랫폼 파일은 그대로: `/std
+  platform refresh`). 업데이트 뒤 다시 이어 가는 영상은 스크립트 버전 36이 쓴 검사 결과가 인정되지 않으니 단계마다 검사를
+  다시 실행하세요.
 
 ## 라이선스
 

@@ -314,14 +314,26 @@ README には要約があり、このファイルには詳細があります。�
   使われた各キャプチャのバイトを固定し、`check_commit.py --stage` は承認された CREDITS の項目が示すバイトの画像だけを
   ステージし、ファイルが記録と違う原本のコピーは拒否されます。
 
-## s2v の AI 動画クリップ(0.2.9)
+## s2v の AI 動画クリップ(0.2.9、0.2.10 からオン)
 
 - `s2v clip` は s2v と同じように読みます: オプションはどこにあってもよく(文字列オプションは次の語を値に取る)、`--`
   の後の語は引数です。二語のコマンド(`clip`、`voice`、`character`、`audio`、`tts-server`、`services`)に s2v の知らない
   サブコマンドやオプションがあると拒否され(G-WRAP)、ガードが読めない語を含む clip コマンド(G-DYNARG)と、はい/いいえの
   オプションに値を付けたもの(`--dry-run=1`)も拒否されます。`--takes` はすべての clip サブコマンドで拒否されます。
-- 動画生成がオフの間、`clip setup`、`build`、`pick`、`unpick`、`redo` は拒否されます(G-APPROVAL。0.2.9 ではオンに
-  できない)。`clip status --json`、`clip build --dry-run --json`、`clip review --no-open --no-commands` は実行されます。
+- `clip pick`、`unpick`、`redo` は常に拒否されます(`state.py clip-pick` が人の答えの後に実行)。`clip setup` も拒否
+  されます(人が自分のターミナルで実行。拒否の文にコマンドがある)。`clip build` と `state.py clip-pick` はリポジトリの
+  同意が ok でないと拒否されます(G-APPROVAL) — `machine.json` の s2v とその `videogen.lock.json` で判定するので、古い
+  同意(別のモデル・revision・ライセンス、または Studio の条件の変更)も拒否されます。build は `lock.py run --kind gen`
+  の下の `node <machine.json の s2v>/packages/cli/dist/main.js clip build …` の形でのみ実行されます(それ以外は
+  G-WRAP): node のオプションなし、前に環境の代入なし(`NODE_OPTIONS=…`、`env …`)、オプションは `clip build` の後、
+  s2v のチェックアウト内のフォルダから実行しない。`lock.py` も同じ形(exit 2)と同意(exit 3)を確かめ、build の環境から
+  `NODE_OPTIONS`・`NODE_PATH` を消します。`clip status --json`、`clip build --dry-run --json`、`clip review --no-open
+  --no-commands` は実行されます。
+- `setup.py config video-consent` には、ラベルとリポジトリの言語の同意の行をすべて見せた質問への人の `영상동의 <h12>`
+  の答えが必要です(ガードが比べ、スクリプトがもう一度確かめる)。`config.json` の記録は保護キーで、`language` も同様
+  です。
+- ガードが見ないもの: 人が自分のターミナルで実行するコマンド(モデルのセットアップ、そこでの build)と、人が手で
+  `config.json` を直すこと — 人の行為です。
 - s2v の main.js はどの経路で届いても見分けます: Node がスクリプトを探すのと同じ順(与えられたパス、`.js` を付けた
   パス、フォルダの package.json の `main` か index.js)で、実行フォルダを基準にリンクをたどって解決し、チェックアウトの
   `packages/cli/dist/main.js` と比べます。ワークスペースのリンクと `node_modules/.bin/s2v` も同様です。main.js かも

@@ -59,6 +59,8 @@ function logCall(argv) {
       no_open: process.env.S2V_NO_OPEN ?? null,
       no_sandbox: process.env.S2V_CAPTURE_NO_SANDBOX ?? null,
       cwd: process.cwd(),
+      // 0.2.10: what lock.py leaves of node's own environment for the child
+      node_env: { NODE_OPTIONS: process.env.NODE_OPTIONS ?? null, NODE_PATH: process.env.NODE_PATH ?? null },
     })}\n`,
   );
 }

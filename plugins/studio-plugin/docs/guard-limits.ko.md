@@ -297,14 +297,24 @@ README에는 요약이 있고, 이 파일에는 자세한 내용이 있습니다
   캡처의 바이트를 고정하고, `check_commit.py --stage`는 승인된 CREDITS 항목이 가리키는 바이트인 그림만 스테이징하며,
   파일이 기록과 다른 원본 사본은 거부합니다.
 
-## s2v의 AI 영상 클립(0.2.9)
+## s2v의 AI 영상 클립(0.2.9, 0.2.10부터 켜짐)
 
 - `s2v clip`은 s2v가 읽는 방식대로 읽습니다: 옵션은 어디에 있어도 되고(문자열 옵션은 다음 단어를 값으로 받음), `--`
   뒤의 단어는 인수입니다. 두 단어 명령(`clip`, `voice`, `character`, `audio`, `tts-server`, `services`)에 s2v가 모르는
   하위 명령이나 옵션이 있으면 거부되고(G-WRAP), 가드가 읽을 수 없는 단어가 있는 clip 명령(G-DYNARG)과 예/아니요
   옵션에 값을 준 경우(`--dry-run=1`)도 거부됩니다. `--takes`는 모든 clip 하위 명령에서 거부됩니다.
-- 영상 생성이 꺼져 있는 동안 `clip setup`, `build`, `pick`, `unpick`, `redo`는 거부됩니다(G-APPROVAL; 0.2.9에서는 켤
-  수 없음). `clip status --json`, `clip build --dry-run --json`, `clip review --no-open --no-commands`는 실행됩니다.
+- `clip pick`, `unpick`, `redo`는 늘 거부됩니다(`state.py clip-pick`이 사람의 답 뒤에 실행). `clip setup`도 거부됩니다
+  (사람이 자기 터미널에서 실행; 거부 문구에 명령이 있음). `clip build`와 `state.py clip-pick`은 레포의 동의가 ok가
+  아니면 거부됩니다(G-APPROVAL) — `machine.json`의 s2v와 그 `videogen.lock.json`으로 판정하므로 오래된 동의(다른 모델·
+  revision·라이선스, 또는 Studio 조건 변경)도 거부됩니다. build는 `lock.py run --kind gen` 아래의 `node <machine.json의
+  s2v>/packages/cli/dist/main.js clip build …` 형태로만 실행됩니다(아니면 G-WRAP): node 옵션 없음, 앞에 환경 대입 없음
+  (`NODE_OPTIONS=…`, `env …`), 옵션은 `clip build` 뒤, s2v 체크아웃 안의 폴더에서 실행하지 않음. `lock.py`도 같은 형태
+  (exit 2)와 동의(exit 3)를 확인하고 build의 환경에서 `NODE_OPTIONS`·`NODE_PATH`를 지웁니다. `clip status --json`,
+  `clip build --dry-run --json`, `clip review --no-open --no-commands`는 실행됩니다.
+- `setup.py config video-consent`에는 라벨과 레포 언어의 동의 줄을 모두 보인 질문에 대한 사람의 `영상동의 <h12>` 답이
+  필요합니다(가드가 비교하고 스크립트가 다시 확인). `config.json`의 기록은 보호 키이고 `language`도 그렇습니다.
+- 가드가 보지 않는 것: 사람이 자기 터미널에서 실행하는 명령(모델 설치, 거기서의 build)과 사람이 손으로 `config.json`을
+  고치는 것 — 사람의 행위입니다.
 - s2v의 main.js는 어떤 경로로 닿든 알아봅니다: Node가 스크립트를 찾는 방식(주어진 경로, `.js`를 붙인 경로, 폴더의
   package.json `main`이나 index.js)으로 실행 폴더 기준, 링크를 따라 풀어서 체크아웃의 `packages/cli/dist/main.js`와
   비교합니다. 워크스페이스 링크와 `node_modules/.bin/s2v`도 마찬가지입니다. main.js일 수 있는 단어 앞에 가드가 읽을 수

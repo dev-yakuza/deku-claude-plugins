@@ -80,7 +80,7 @@ Each script has its own table; a code means only what its script's table says.
 | 1 | `credit-prune`: CREDITS.yaml cannot be read (its message is printed) | fix the file, or stop and report |
 | 0 · 3 | `credit-prune`: removed (or nothing to remove) · refused, nothing removed: a language's inspect lists no clips (s2v older than 0.18.0) | 3: tell the person |
 | 1 | `clip-pick-preview` · `clip-pick`: no such key now, the clip changed since the question, the choice is not offered, or s2v's clip command failed | `clip-pick-preview` and ask again |
-| 3 | `clip-status` · `clip-pick-preview` · `clip-pick`: AI video clips are off (no consent or a stale consent — always in this version) or s2v is older than 0.18.0 | tell the person the reason (`/std config` consents) |
+| 3 | `clip-status` · `clip-pick-preview` · `clip-pick`: AI video clips are off (no consent or a stale consent) or s2v is older than 0.18.0 | tell the person the reason (`/std config` consents) |
 | 1 | `credit-preview clips/<key>.mp4`: the clip was made by another (or an unknown) model revision than this machine's s2v pins | redo the clip or keep the fallback |
 | 6 | `clip-pick`: no usable answer, or `lines-not-shown` (the question missed a line of the block) | preview, ask with the block unchanged, run once |
 

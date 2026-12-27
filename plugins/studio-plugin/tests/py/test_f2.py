@@ -59,11 +59,18 @@ def on(case):
 # ---------------------------------------------------------------- consent
 
 class Consent(unittest.TestCase):
-    def test_off_in_this_version(self):
-        self.assertFalse(clips.CONSENT_COMMAND)
-        cfg = {"video_generation": {"consent": consent_record()}}  # written by hand: still off
-        self.assertEqual(clips.consent_state(cfg, FAKE_LOCK), ("off", clips.OFF_WHY))
-        self.assertEqual(clips.repo_consent("/nonexistent", "/nonexistent-s2v"), ("off", clips.OFF_WHY))
+    def test_the_switch(self):
+        """0.2.10: the constant is on; a record written by hand is judged like any (its hash matches: ok — the guard
+        is what keeps an agent from writing one). Switched off, every path says OFF_WHY."""
+        self.assertTrue(clips.CONSENT_COMMAND)
+        cfg = {"video_generation": {"consent": consent_record()}}
+        self.assertEqual(clips.consent_state(cfg, FAKE_LOCK), ("ok", None))
+        self.assertEqual(clips.repo_consent("/nonexistent", "/nonexistent-s2v"), ("off", clips.NO_CONSENT))
+        with mock.patch.object(clips, "CONSENT_COMMAND", False):
+            self.assertEqual(clips.consent_state(cfg, FAKE_LOCK), ("off", clips.OFF_WHY))
+            self.assertEqual(clips.repo_consent("/nonexistent", "/nonexistent-s2v"), ("off", clips.OFF_WHY))
+            got = ccheck.video_problems(GenRules.HEAD + GEN + "\n")
+            self.assertTrue(got[0].endswith(clips.OFF_WHY))
 
     def test_rules_with_the_constant_on(self):
         on(self)
@@ -173,7 +180,7 @@ class GenRules(unittest.TestCase):
         got = ccheck.video_problems(self.HEAD + GEN + "\n")
         self.assertEqual(len(got), 1)
         self.assertIn(ccheck.VIDEO_WHY, got[0])
-        self.assertTrue(got[0].endswith(clips.OFF_WHY))
+        self.assertTrue(got[0].endswith(clips.NO_CONSENT))
 
     def test_rules_when_on(self):
         ok = ("ok", None)
@@ -287,6 +294,9 @@ class HoldKind(HoldCase):
 
 class OffAtScript(FlowCase):
     def test_gen_refused_even_with_a_written_consent(self):
+        p = mock.patch.object(clips, "CONSENT_COMMAND", False)  # the switch off (0.2.10 ships it on)
+        p.start()
+        self.addCleanup(p.stop)
         self.to_script()
         p = os.path.join(self.repo, ".claude", "studio", "config.json")
         with open(p) as f:
@@ -666,7 +676,7 @@ class ClipGuard(JudgeCase):
                 d = self.assertDeny("s2v clip " + sub, "G-APPROVAL")
                 self.assertIn("state.py", d.message())
             self.assertIn("license", self.assertDeny("s2v clip setup --accept-ltx-license", "G-APPROVAL").message())
-            self.assertIn(clips.OFF_WHY, self.assertDeny("s2v clip build %s" % SCRIPT_V, "G-APPROVAL").message())
+            self.assertIn(clips.NO_CONSENT, self.assertDeny("s2v clip build %s" % SCRIPT_V, "G-APPROVAL").message())
             self.assertDeny(LOCK + "s2v clip build %s --only %s" % (SCRIPT_V, K1), "G-APPROVAL")
             self.assertDeny("s2v clip review %s --no-open" % SCRIPT_V, "G-WRAP")
             for cmd in ("s2v clip status --json", "s2v clip build %s --dry-run --json" % SCRIPT_V,
@@ -876,7 +886,7 @@ class ClipGuard(JudgeCase):
     def test_clip_pick_state_py(self):
         d = self.assertDeny("python3 .claude/studio/scripts/state.py clip-pick v %s keep --expect %s" % (
             K1[:8], "a" * 12), "G-APPROVAL")
-        self.assertIn(clips.OFF_WHY, d.message())
+        self.assertIn(clips.NO_CONSENT, d.message())
         self.assertPass("python3 .claude/studio/scripts/state.py clip-status v")
 
 
