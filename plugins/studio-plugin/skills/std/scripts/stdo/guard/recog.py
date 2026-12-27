@@ -460,7 +460,7 @@ def path_runner_ok(word, cwd, path=None, env=None, alt=True):
     found = shutil.which(base(word), path=path)
     if found and os.path.realpath(w) == os.path.realpath(found):
         return True
-    return bool(alt) and _alt_ok(base(word), w, path, env)
+    return bool(alt) and _alt_ok(base(word), w, path, env, lambda x: default_risky(x, cwd, env))
 
 
 def _trusted_dir(d):
@@ -529,15 +529,62 @@ def _python_home_ok(home, name, hook_path, env):
     return bool(HOMEBREW_PYTHON_RE.match(home)) or bool(HOMEBREW_PYTHON_RE.match(os.path.realpath(home)))
 
 
-def _venv_ok(name, d, hook_path, env=None):
-    """0.2.10 round 3 MINOR F, round 4 MAJOR G: `d/name` is a virtual environment's python (`d/../pyvenv.cfg`) built
-    from one of the session's pythons (_python_home_ok: its `home`, or the folder of the file its link resolves to).
-    A folder without pyvenv.cfg is not a virtual environment."""
-    if interp_family(name) != "python":
+SHELL_BINARIES = {"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "busybox"}
+BINARY_MAGIC = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce",
+                b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\x7fELF")
+
+
+def _head(p, n=4):
+    try:
+        with open(p, "rb") as f:
+            return f.read(n)
+    except OSError:
+        return b""
+
+
+def _is_binary(p):
+    """round 5: a Mach-O or ELF program — not a `#!` script the agent may have written."""
+    return _head(p).startswith(BINARY_MAGIC)
+
+
+def default_risky(p, cwd=None, env=None):
+    """round 5: a folder the agent's own work may fill — the run folder or a temporary folder (outside the home
+    folder); walk.missing_risky adds the repositories."""
+    def under(x, root):
+        return bool(root) and (x == root or x.startswith(root.rstrip("/") + "/"))
+    env = env if env is not None else os.environ
+    real = os.path.realpath(p)
+    if cwd and (under(p, cwd) or under(real, os.path.realpath(cwd))):
+        return True
+    home = env.get("HOME")
+    if home and (under(p, home) or under(real, os.path.realpath(home))):
+        return False
+    temps = {"/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders", "/dev/shm"}
+    if env.get("TMPDIR"):
+        temps.add(os.path.normpath(env["TMPDIR"]))
+    return any(under(p, t) or under(real, t) for t in temps)
+
+
+def _venv_ok(name, d, hook_path, env=None, risky=None):
+    """0.2.10 round 3 MINOR F, round 4 MAJOR G, round 5 MINOR-2: `d/name` is a virtual environment's python built from
+    one of the session's pythons. `d` is a `bin` folder next to a pyvenv.cfg (a gate, not the proof); the file must be
+    a program (not a `#!` script, not a shell) and either resolve (realpath) to a python the hook's PATH finds, or to
+    a python outside the repositories, the run folder and the temporary folders (`risky`) in a folder _python_home_ok
+    accepts — or, a copy (`--copies`), be the same bytes as `home/name` of an accepted pyvenv.cfg `home`."""
+    if interp_family(name) != "python" or os.path.basename(d) != "bin":
         return False
     cfg = os.path.join(os.path.dirname(d), "pyvenv.cfg")
-    if not os.path.isfile(cfg):
+    cand = os.path.join(d, name)
+    if not os.path.isfile(cfg) or not _executable(cand):
         return False
+    real = os.path.realpath(cand)
+    if real in _hook_pythons(hook_path):
+        return True
+    if os.path.basename(real) in SHELL_BINARIES or not _is_binary(real):
+        return False
+    risky = risky or (lambda x: default_risky(x, None, env))
+    if real != os.path.normpath(os.path.abspath(cand)):  # a link (the usual venv)
+        return not risky(real) and _python_home_ok(os.path.dirname(real), name, hook_path, env)
     homes = []
     try:
         with open(cfg, encoding="utf-8", errors="replace") as f:
@@ -547,8 +594,18 @@ def _venv_ok(name, d, hook_path, env=None):
                     homes.append(v.strip())
     except OSError:
         return False
-    homes.append(os.path.dirname(os.path.realpath(os.path.join(d, name))))
-    return any(_python_home_ok(h, name, hook_path, env) for h in homes)
+    import filecmp
+    for h in homes:
+        if not os.path.isabs(h) or risky(h) or not _python_home_ok(h, name, hook_path, env):
+            continue
+        for n in dict.fromkeys((name, "python3", "python")):
+            src = os.path.join(h, n)
+            try:
+                if os.path.isfile(src) and filecmp.cmp(cand, src, shallow=False):
+                    return True
+            except OSError:
+                continue
+    return False
 
 
 # round 4 MINOR 2: the node version managers: every version under one root
@@ -558,7 +615,7 @@ NODE_VM_MARKERS = ("/.nvm/versions/node/", "/.volta/tools/image/node/", "/.asdf/
 
 def _vm_node_ok(name, cand, hook_path):
     """round 4 MINOR 2: `cand` is a node of another version under the same version manager root (nvm, volta, asdf,
-    fnm) as the node the hook's PATH finds."""
+    fnm) as the node the hook's PATH finds — a program (round 5 MINOR-3: Mach-O or ELF, not a `#!` script)."""
     if name not in ("node", "nodejs"):
         return False
     import shutil
@@ -566,6 +623,8 @@ def _vm_node_ok(name, cand, hook_path):
     if not mine or not _executable(cand):
         return False
     rm, rc = os.path.realpath(mine), os.path.realpath(cand)
+    if not _is_binary(rc):
+        return False
     for m in NODE_VM_MARKERS:
         i = rm.find(m)
         if i >= 0 and rc.startswith(rm[:i + len(m)]) and os.path.isdir(os.path.dirname(cand)):
@@ -573,8 +632,23 @@ def _vm_node_ok(name, cand, hook_path):
     return False
 
 
-def _alt_ok(name, cand, hook_path, env=None):
-    return _venv_ok(name, os.path.dirname(cand), hook_path, env) or _vm_node_ok(name, cand, hook_path)
+def _python_install_ok(name, cand, hook_path, env=None, risky=None):
+    """round 5: a python installation's own program by its path (pyenv's versions with its shims on the hook's PATH,
+    uv's, Homebrew's, the system's): a program outside the repositories, run and temporary folders whose folder
+    _python_home_ok accepts."""
+    if interp_family(name) != "python" or not _executable(cand):
+        return False
+    real = os.path.realpath(cand)
+    if os.path.basename(real) in SHELL_BINARIES or not _is_binary(real):
+        return False
+    risky = risky or (lambda x: default_risky(x, None, env))
+    return not risky(real) and not risky(cand) and _python_home_ok(os.path.dirname(cand), name, hook_path, env) and \
+        _python_home_ok(os.path.dirname(real), name, hook_path, env)
+
+
+def _alt_ok(name, cand, hook_path, env=None, risky=None):
+    return _venv_ok(name, os.path.dirname(cand), hook_path, env, risky) or _vm_node_ok(name, cand, hook_path) or \
+        _python_install_ok(name, cand, hook_path, env, risky)
 
 
 def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, dirs=None, sourced=False, env=None,
@@ -599,7 +673,7 @@ def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, 
             return None
         w = os.path.normpath(word if os.path.isabs(word) else os.path.join(cwd, word)) if (
             os.path.isabs(word) or cwd) else None
-        if w is not None and _alt_ok(base(word), w, hook_path, env):
+        if w is not None and _alt_ok(base(word), w, hook_path, env, risky or (lambda x: default_risky(x, cwd, env))):
             if dirs is not None:
                 dirs.append(os.path.dirname(w))
             return None
@@ -627,12 +701,21 @@ def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, 
                             "command may create it) — not the %s on PATH" % (name, nd, name))
                 if dirs is not None and nd not in dirs:
                     dirs.append(nd)
+                if dirs is not None and not os.path.isdir(nd):
+                    # round 5 MAJOR-1: a folder that does not exist yet — its nearest existing ancestor too (not the
+                    # home folder or a top folder: there only writes that hold the folder count)
+                    a = os.path.dirname(nd)
+                    while a and a != "/" and not os.path.isdir(a):
+                        a = os.path.dirname(a)
+                    home = (env if env is not None else os.environ).get("HOME")
+                    if a.count("/") >= 2 and not (home and os.path.normpath(home) == a) and a not in dirs:
+                        dirs.append(a)
             cand = os.path.join(nd, name)
             if not _executable(cand):
                 continue
             if trusted_bin_dir(cand) or (mine and os.path.realpath(cand) == os.path.realpath(mine)):
                 break
-            if not known and _alt_ok(name, cand, hook_path, env):
+            if not known and _alt_ok(name, cand, hook_path, env, risky or (lambda x: default_risky(x, cwd, env))):
                 break
             return "%s runs from %s, a folder this command puts on PATH — not the %s on PATH" % (name, d, name)
     return None

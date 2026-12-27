@@ -359,9 +359,15 @@ person's gates stay behind everything listed here.
   same nvm, volta, asdf or fnm root as the session's node. A folder without `pyvenv.cfg` is not a virtual environment.
   A folder that does not exist yet is refused only inside a repository, the run folder or a temporary folder;
   elsewhere (`$HOME/.cargo/bin`) it, like every accepted folder, must not be written by the call (`cp`, `ln`, `mv`,
-  `install`, `dd of=`, `tee`, a redirect, `chmod`, `mkdir`), and `make` or an interpreter's inline code (`-c`, `-e`)
-  in the same call counts as writing it. Other programs in the call (`cargo build`, `npm install`) may still write
-  there unseen.
+  `install`, `dd of=`, `tee`, a redirect, `chmod`, `mkdir`, `rm`), nor moved, removed or replaced through a folder
+  that holds it (`mv .venv old && mv e .venv`, `ln -s e ~/.cargo`; for a missing folder its nearest existing ancestor
+  counts too). `make`, `xargs`, `find -exec`, awk that may run or write (`system(`, `print >`, a pipe) and an
+  interpreter's own code (inline `-c`/`-e`, stdin, a heredoc, a script file other than Studio's) in the same call
+  count as writing it unless they run strictly after the interpreter in a plain list. The venv python must be a
+  program (not a `#!` script or a shell) in a `bin` folder next to `pyvenv.cfg`, resolving outside the repository,
+  the run folder and the temporary folders; `source <venv>/bin/activate` makes that folder one the call must not
+  write into, and a python there must pass the same check. Other programs in the call (`cargo build`, `npm install`,
+  `npm run …`, `pip install`) may still write there unseen.
 - Static analysis of shell text cannot catch every multi-step way of changing which file a name runs (across calls, a
   function from the snapshot, a file written earlier): these rules narrow it, and the person's permission prompt
   stays the first line of defence.

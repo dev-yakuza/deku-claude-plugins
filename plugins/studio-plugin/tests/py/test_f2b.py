@@ -705,8 +705,17 @@ class PathNode(JudgeCase):
         os.makedirs(os.path.join(self.repo, "novenv", "bin"))
         os.symlink("/usr/bin/python3", os.path.join(self.repo, "novenv", "bin", "python3"))
         self.assertNotEqual(shutil.which("python3", path=self.env["PATH"]), "/usr/bin/python3")
+        real = self.real_venv("realvenv")  # round 5 MINOR-6: a venv `python3 -m venv` made
 
         def check():
+            if real:
+                self.assertPass("PATH=%s/realvenv/bin:$PATH python3 -c 1" % self.repo)
+                self.assertPass("realvenv/bin/python -m pytest")
+                if self.mode == "with":  # without a snapshot its activate's `cygpath` is an unknown command (G-UNKNOWN)
+                    self.assertPass("source realvenv/bin/activate && python3 -m pytest")
+                    self.assertPass("source realvenv/bin/activate && git status")
+                self.opaque("source realvenv/bin/activate && cp p.txt realvenv/bin/python3 && python3 -m pytest",
+                            "writes into")
             for v in ("venv", "venv2"):
                 self.assertPass("PATH=%s/%s/bin:$PATH python3 -c 1" % (self.repo, v))
                 self.assertPass("source %s/bin/activate && python3 -c 1" % v)
@@ -720,10 +729,131 @@ class PathNode(JudgeCase):
                         "writes into")
         self.both(check)
 
-    def fake_py(self, path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
+    def real_venv(self, name):
+        """A virtual environment `/usr/bin/python3 -m venv` makes (None when this machine cannot make one)."""
+        with open(os.path.join(self.repo, "p.txt"), "w") as f:
             f.write("#!/bin/sh\n")
+        try:
+            subprocess.run(["/usr/bin/python3", "-m", "venv", "--without-pip", os.path.join(self.repo, name)],
+                           check=True, env={"PATH": "/usr/bin:/bin"}, capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return os.path.join(self.repo, name, "bin")
+
+    def fake_script(self, path, target=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if target:
+            os.symlink(target, path)
+        else:
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\necho x\n")
+            os.chmod(path, 0o755)
+        return path
+
+    def test_round5_writes_that_replace_a_folder(self):
+        """round 5 MAJOR-1: moving, removing or replacing a folder that holds an accepted PATH folder (or the nearest
+        existing ancestor of a missing one) in the same call is a write into it."""
+        if not self.real_venv(".venv"):
+            self.skipTest("no /usr/bin/python3 -m venv")
+        vers = os.path.join(self.env["HOME"], ".nvm", "versions", "node")
+        v24 = os.path.dirname(self.fake_py(os.path.join(vers, "v24.1.0", "bin", "node")))
+        v18 = os.path.dirname(self.fake_py(os.path.join(vers, "v18.0.0", "bin", "node")))
+        self.repath(v24 + ":" + self.env["PATH"])
+        write_consent(self.repo)
+        mk = ("mkdir -p e/bin && cp p.txt e/bin/python && cp p.txt e/bin/node && cp p.txt e/bin/git && "
+              "chmod +x e/bin/python e/bin/node e/bin/git && ")
+        v = os.path.dirname(v18)
+        for mode in ("with", "none"):
+            self.mode = mode
+            for cmd in ("mv .venv old && mv e .venv && .venv/bin/python -c 1",
+                        "rm -rf .venv && mv e .venv && .venv/bin/python -m pytest",
+                        "mv .venv/bin old && mv e/bin .venv/ && .venv/bin/python -c 1",
+                        "mv .venv old && ln -s e .venv && .venv/bin/python -c 1",
+                        "mv .venv old && mv e .venv && PATH=$PWD/.venv/bin:$PATH python -c 1",
+                        "rm -rf .venv && mv e .venv && PATH=$PWD/.venv/bin:$PATH python -m pytest",
+                        "mv .venv/bin old && mv e/bin .venv/ && PATH=$PWD/.venv/bin:$PATH python -c 1",
+                        "mv .venv old && ln -s e .venv && PATH=$PWD/.venv/bin:$PATH python -c 1",
+                        "mv .venv old && mv e .venv && source .venv/bin/activate && python -c 1",
+                        "cp -R e/bin .venv/ && .venv/bin/python -m pytest",
+                        "mv %s old && mv e %s && %s/node -v" % (v, v, v18),
+                        "mv %s old && mv e %s && PATH=%s:$PATH node -v" % (v, v, v18),
+                        'mv e ~/.cargo && export PATH="$HOME/.cargo/bin:$PATH" && git status',
+                        'mv e ~/.cargo && PATH="$HOME/.cargo/bin:$PATH" node -v',
+                        'ln -s $PWD/e ~/.cargo && PATH="$HOME/.cargo/bin:$PATH" python -c 1',
+                        'mkdir -p ~/.cargo && mv e/bin ~/.cargo/ && PATH="$HOME/.cargo/bin:$PATH" node -v',
+                        'mkdir -p ~/.cargo && git clone -q /tmp/x ~/.cargo && PATH="$HOME/.cargo/bin:$PATH" node -v'):
+                self.opaque(mk + cmd, "writes into")
+            self.assertPass(".venv/bin/python -m pytest")
+            self.assertPass("rm -rf build && .venv/bin/python -m pytest")
+
+    def test_round5_fake_venv_and_node_files(self):
+        """round 5 MINOR-2 · 3: pyvenv.cfg is a gate, not the proof — a `#!` script, a link to a shell, a folder not
+        named bin, or a file in the repository is not a venv python; a `#!` script under nvm is not a node."""
+        r = self.repo
+        for v, target in (("fv", None), ("fs", "/bin/sh"), ("fw", None)):
+            os.makedirs(os.path.join(r, v, "bin"))
+            with open(os.path.join(r, v, "pyvenv.cfg"), "w") as f:
+                f.write("home = /usr/bin\n")
+            for n in ("python", "python3"):
+                self.fake_script(os.path.join(r, v, "bin", n), target)
+        with open(os.path.join(r, "pyvenv.cfg"), "w") as f:
+            f.write("home = /usr/bin\n")
+        self.fake_script(os.path.join(r, "tools", "python3"))
+        os.makedirs(os.path.join(r, "rb", "bin"))
+        with open(os.path.join(r, "rb", "pyvenv.cfg"), "w") as f:
+            f.write("home = /usr/bin\n")
+        os.symlink(self.fake_py(os.path.join(r, "x", "python3")), os.path.join(r, "rb", "bin", "python3"))
+        vers = os.path.join(self.env["HOME"], ".nvm", "versions", "node")
+        v24 = os.path.dirname(self.fake_py(os.path.join(vers, "v24.1.0", "bin", "node")))
+        v18 = os.path.dirname(self.fake_script(os.path.join(vers, "v18.0.0", "bin", "node")))
+        self.repath(v24 + ":" + self.env["PATH"])
+        write_consent(self.repo)
+        for mode in ("with", "none"):
+            self.mode = mode
+            for cmd in ("fv/bin/python3 -c 1", "fv/bin/python -m pytest", "fs/bin/python3 -c 1", "fw/bin/python3 -c 1",
+                        "tools/python3 -c 1", "rb/bin/python3 -c 1", "%s/node -v" % v18):
+                self.opaque(cmd, "is not the")
+            for cmd in ("PATH=%s/fv/bin:$PATH python3 -c 1" % r, "PATH=%s/rb/bin:$PATH python3 -c 1" % r,
+                        "PATH=%s:$PATH node -v" % v18):
+                self.opaque(cmd, "runs from")
+            self.opaque("source fv/bin/activate && python3 -c 1", "virtual environment this command activates")
+
+    def test_round5_code_the_guard_does_not_list(self):
+        """round 5 MINOR-4 · 5: an interpreter running a script file, stdin or a heredoc, and awk that may run or
+        write, count as writing the PATH folders — not one that runs strictly after the interpreter, nor Studio's own
+        scripts, nor options only (`node -v`)."""
+        r = self.repo
+        with open(os.path.join(r, "p.txt"), "w") as f:
+            f.write("#!/bin/sh\n")
+        for n, text in (("w.py", "print(1)\n"), ("w.js", "1\n"), ("w.sh", "true\n")):
+            with open(os.path.join(r, n), "w") as f:
+                f.write(text)
+        ex = os.path.join(r, "ex")
+        os.makedirs(ex)
+        real = self.real_venv(".venv")
+
+        def check():
+            for pre in ("python3 w.py", "node w.js", "sh w.sh", "bash w.sh", "zsh w.sh", "python3 - < w.py",
+                        "echo 1 | python3", "python3 <<'E'\nprint(1)\nE\n", "awk 'BEGIN{system(\"true\")}'",
+                        "awk '{print > \"x\"}' p.txt", "awk -f x.awk p.txt", "find . -name x -exec true {} +",
+                        "echo x | xargs true"):
+                self.opaque("%s; PATH=%s:$PATH node -v" % (pre, ex), "may write into")
+            self.assertPass("awk '{print $1}' p.txt; PATH=%s:$PATH node -v" % ex)
+            self.assertPass("node -v; PATH=%s:$PATH node -v" % ex)
+            self.assertPass("PATH=%s:$PATH node -v && python3 -c 'print(1)'" % ex)  # strictly after
+            if real:
+                self.assertPass(".venv/bin/python -m pytest && python3 -c 'print(1)'")
+                self.assertPass(".venv/bin/python -m pytest; .venv/bin/python -c 'print(1)'")
+                self.opaque("python3 -c 1 && .venv/bin/python -m pytest", "may write into")
+                self.opaque("make && .venv/bin/python -m pytest", "may write into")
+                self.opaque("for i in 1 2; do .venv/bin/python -m pytest; python3 -c 1; done", "may write into")
+        self.both(check)
+
+    def fake_py(self, path):
+        """A program file (Mach-O magic: round 5 refuses `#!` scripts as a venv python or a version manager's node)."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"\xcf\xfa\xed\xfe" + b"\0" * 60)
         os.chmod(path, 0o755)
         return path
 
@@ -748,7 +878,7 @@ class PathNode(JudgeCase):
         with open(os.path.join(self.repo, "p.txt"), "w") as f:
             f.write("#!/bin/sh\n")
         user = self.env["HOME"]
-        pyroot = os.path.join(self.tmp, "pyenv-root")
+        pyroot = os.path.join(user, ".pyenv")  # under the home folder (not a temporary folder: round 5)
         self.env["PYENV_ROOT"] = pyroot
         os.makedirs(os.path.join(pyroot, "shims"))
         pyenv_py = self.fake_py(os.path.join(pyroot, "versions", "3.12.1", "bin", "python3"))

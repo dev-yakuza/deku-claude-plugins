@@ -293,6 +293,7 @@ class State(object):
         # read (read, X=$(…), for, getopts, mapfile, …)
         self.own_dyn = set()
         self.path_why = None  # why $PATH, set by the call to a value the guard cannot read, is the call's own
+        self.activated = []  # round 5 MINOR-6: the virtual environments' bin folders this call sources activate of
 
     @property
     def env_unknown(self):
@@ -308,7 +309,7 @@ class State(object):
         for k in ("vars", "funcs", "written", "opts", "raw_values", "fds", "defs_src", "cands", "complete",
                   "funcs_disabled"):
             setattr(s, k, dict(getattr(self, k)))
-        for k in ("env_ops", "dirstack", "paths", "paths_before"):
+        for k in ("env_ops", "dirstack", "paths", "paths_before", "activated"):
             v = getattr(self, k)
             setattr(s, k, v if isinstance(v, StackAlts) else list(v) if v is not None else None)
         for k in ("aliases_defined", "shadowed", "named_dirs_unknown", "arrays", "steer_names", "safe_values",
@@ -2313,16 +2314,45 @@ class Walker(object):
                 return "set from a value the guard cannot read (%s)" % d
         return None
 
+    def activated_problem(self, word, state, hook_path, run_dirs, run_cwds):
+        """round 5 MINOR-6: after `source <venv>/bin/activate` (next to its pyvenv.cfg), node, python, a shell or git
+        by name may run from that bin folder whatever the guard read of the file: the folder is one the call must not
+        write into (run_dirs), and a file of that name there must be a virtual environment's python built from one of
+        the session's pythons (recog._venv_ok) — only ever narrower than the PATH rules."""
+        name = recog.checked_runner(word)
+        if not name or "/" in word or not state.activated:
+            return None
+        for vb in state.activated:
+            if vb not in run_dirs:
+                run_dirs.append(vb)
+            cand = os.path.join(vb, name)
+            if recog._executable(cand) and not recog.trusted_bin_dir(cand) and not recog._alt_ok(
+                    name, cand, hook_path, self.ctx.env, lambda x: self.missing_risky(x, run_cwds)):
+                import shutil
+                mine = shutil.which(name, path=hook_path or "")
+                if not (mine and os.path.realpath(mine) == os.path.realpath(cand)):
+                    return "%s runs from %s, a virtual environment this command activates — not the %s on PATH" % (
+                        name, vb, name)
+        return None
+
     def missing_risky(self, d, run_cwds):
-        """round 4 MINOR 1: a folder that does not exist yet, put on PATH, that the agent's own work may fill — inside a
-        repository, a run folder or a temporary folder (outside the home folder). Elsewhere (`$HOME/.cargo/bin`) it
+        """round 4 MINOR 1: a folder that does not exist yet, put on PATH, that the agent's own work may fill — inside the
+        run folders' or the project's repository, a run folder or a temporary folder (outside the home folder). Elsewhere (`$HOME/.cargo/bin`) it
         is only one the call must not write into (judge.check_path_dirs)."""
         def under(p, root):
             return bool(root) and (p == root or p.startswith(root.rstrip("/") + "/"))
         try:
             r = self.where.resolve(d, None)
             if r is not None and r.repo is not None:
-                return True
+                # the run folders' repository or the project's (round 5: not any git checkout — Homebrew's prefix is
+                # one)
+                mine = set()
+                for c in list(run_cwds or ()) + [self.ctx.env.get("CLAUDE_PROJECT_DIR")]:
+                    rc = self.where.resolve(c, None) if c else None
+                    if rc is not None and rc.repo is not None:
+                        mine.add(getattr(rc.repo, "worktree", rc.repo))
+                if getattr(r.repo, "worktree", r.repo) in mine:
+                    return True
         except Exception:  # noqa: BLE001 — cannot tell: the closed side
             return True
         real = os.path.realpath(d)
@@ -2789,8 +2819,10 @@ class Walker(object):
         elif cmd_paths is None and cmd_pm:
             unread_why = state.path_why  # `path=($D $path); node`
         run_dirs = []
-        why_runner = recog.runner_problem(words[0].value, run, hook_path, cmd_paths, cmd_pm, unread_why, run_dirs,
-                                          sourced, self.ctx.env, lambda d: self.missing_risky(d, cmd.run_cwds))
+        act_why = self.activated_problem(words[0].value, state, hook_path, run_dirs, cmd.run_cwds)
+        why_runner = act_why or recog.runner_problem(
+            words[0].value, run, hook_path, cmd_paths, cmd_pm, unread_why, run_dirs, sourced, self.ctx.env,
+            lambda d: self.missing_risky(d, cmd.run_cwds))
         if why_runner:
             self.emit_later(deferred, Opaque("path-runner", payload=why_runner, cwds=cwd_list(cwds)), cmd)
         elif run_dirs:
@@ -5266,6 +5298,10 @@ def b_source(w, cmd, cwds, state):
     else:
         cwd = cmd.cwds[0] if cmd.cwds else None
         res = w.where.resolve(p.value, cwd) if p.value is not None and (cwd or os.path.isabs(p.value)) else None
+        if res is not None and res.abs and os.path.basename(res.abs).startswith("activate"):
+            vb = os.path.dirname(res.abs)  # round 5 MINOR-6: `source <venv>/bin/activate`
+            if os.path.basename(vb) == "bin" and vb not in state.activated:  # with or without its pyvenv.cfg
+                state.activated.append(vb)
         if res is not None and res.abs in state.written:
             op = Opaque("source", payload=state.written[res.abs], origin="linked-heredoc", cwds=cwd_list(cwds),
                         path=res.abs, path_class=w.where.path_class(res.real, w.ctx.env) if res.real else ["other"])
