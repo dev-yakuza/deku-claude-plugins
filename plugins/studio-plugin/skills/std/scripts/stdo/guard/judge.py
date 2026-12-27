@@ -2776,13 +2776,38 @@ STATE_ONLY_S2V = (("clip", "pick"), ("clip", "unpick"), ("clip", "redo"))
 
 
 def _consent_ok(ctx, cmd):
-    """AI video clips may be made in this repository (0.2.9: never — stdo/clips.py CONSENT_COMMAND is off). The
-    guard reads the config's consent record only; state.py and the board check compare it with s2v's lock."""
-    from .. import clips
+    """(ok, why): AI video clips may be made in the repository the call runs in — its config's consent record against
+    the lock file of that repository's machine.json s2v (0.2.10, D6: the same judgement as setup.py, state.py, the
+    checks and lock.py; a stale consent is refused here too)."""
+    from .. import clips, machine
     if not clips.CONSENT_COMMAND:
-        return False
+        return False, clips.OFF_WHY
     ri = _run_repo(ctx, cmd)
-    return ri is not None and clips.consent_record(ri.config) is not None
+    if ri is None:
+        return False, "the repository it runs in cannot be told"
+    try:
+        s2v = machine.s2v_path(ri.worktree)
+    except paths.UnsafeLocal as e:
+        return False, str(e)
+    st, why = clips.consent_state(ri.config if isinstance(ri.config, dict) else {}, clips.lock_from_file(s2v))
+    return st == "ok", why
+
+
+def _build_form_problem(ctx, cmd):
+    """0.2.10: why this clip build line is not Studio's one form (clips.build_argv_problem, shared with lock.py), or an
+    environment change on it (clips.build_env_problem) — None when it is."""
+    from .. import clips, machine
+    ri = _run_repo(ctx, cmd)
+    try:
+        s2v = machine.s2v_path(ri.worktree) if ri is not None else None
+    except paths.UnsafeLocal as e:
+        return str(e)
+    run = run_folders(cmd)
+    why = clips.build_argv_problem(cmd.argv, s2v, run[0] if len(run) == 1 else None)
+    if why:
+        return why
+    v = cmd.env
+    return clips.build_env_problem(list(v.set) + list(v.unset), v.cleared or v.unknown)
 
 
 def check_s2v_clip(ctx, cmd, words, flags):
@@ -2796,8 +2821,14 @@ def check_s2v_clip(ctx, cmd, words, flags):
                                "clip-pick-preview <video> <key8>\"." % " ".join(words))
         return True
     if words == ("clip", "setup"):
+        from .. import machine
+        ri = _run_repo(ctx, cmd)
+        try:
+            s2v = machine.s2v_path(ri.worktree) if ri is not None else None
+        except paths.UnsafeLocal:
+            s2v = None
         ctx.deny("G-APPROVAL", "s2v clip setup downloads the video model, which accepts its license: only the person "
-                               "runs it, in a terminal.")
+                               "runs it, in their own terminal: `%s`." % clips.setup_command(s2v))
         return True
     if "--takes" in flags:
         ctx.deny("G-WRAP", "s2v clip %s --takes is refused: the number of candidates is the script's takes= only."
@@ -2808,9 +2839,13 @@ def check_s2v_clip(ctx, cmd, words, flags):
                            "--no-commands (the pick is the answer to Studio's question).")
         return True
     if words == ("clip", "build") and "--dry-run" not in flags:
-        if not _consent_ok(ctx, cmd):
-            ctx.deny("G-APPROVAL", "s2v clip build: %s." % clips.OFF_WHY if not clips.CONSENT_COMMAND else
-                     "s2v clip build: %s" % clips.NO_CONSENT)
+        ok, why = _consent_ok(ctx, cmd)
+        if not ok:
+            ctx.deny("G-APPROVAL", "s2v clip build: %s." % str(why).rstrip("."))
+            return True
+        form = _build_form_problem(ctx, cmd)
+        if form:
+            ctx.deny("G-WRAP", "s2v clip build: %s — %s." % (form, clips.BUILD_FORM))
             return True
         if "lock-child" not in (cmd.ctx or []):
             ctx.deny("G-WRAP", "s2v clip build in a Studio repository runs only under the machine lock wrapper — use "
@@ -3096,11 +3131,11 @@ def state_approval(ctx, cmd, argv):
     if ri is None or not ri.harness:
         ctx.deny("G-APPROVAL", "state.py %s runs outside a Studio repository the guard can tell." % sub)
         return
-    if sub == "clip-pick" and not _consent_ok(ctx, cmd):
-        from .. import clips
-        ctx.deny("G-APPROVAL", "state.py clip-pick: %s." % (clips.OFF_WHY if not clips.CONSENT_COMMAND else
-                                                            clips.NO_CONSENT.rstrip(".")))
-        return
+    if sub == "clip-pick":
+        ok, why = _consent_ok(ctx, cmd)
+        if not ok:
+            ctx.deny("G-APPROVAL", "state.py clip-pick: %s." % str(why).rstrip("."))
+            return
     v = approve.state_py(ctx.hook, ctx.env, ri, argv)
     if v.rule:
         ctx.deny(v.rule, v.text, messages.alias_sources(cmd),

@@ -1494,10 +1494,13 @@ function clipBuild(script, values) {
     }
     const f = ((b.fail || {})[j.key.slice(0, 8)] || {})[String(j.n)];
     const base = candPath(script, j.key, j.round, j.n);
-    if (f) fs.writeFileSync(`${base}.json`, JSON.stringify({ ok: false, error: f.error || 'failed', exit: f.exit === undefined ? 1 : f.exit }));
+    // s2v clip-commands.ts writeCandidate: the lock's model and runner revisions (scenario clip.no_model: none)
+    const lk = readVideogenLock();
+    const revs = SCENARIO.clip && SCENARIO.clip.no_model ? {} : { model: lk ? lk.model.revision : null, runner: lk ? lk.runner.revision : null };
+    if (f) fs.writeFileSync(`${base}.json`, JSON.stringify({ ok: false, error: f.error || 'failed', exit: f.exit === undefined ? 1 : f.exit, ...revs }));
     else {
       fs.writeFileSync(`${base}.mp4`, Buffer.concat([Buffer.from('FAKEMP4'), Buffer.from(sha256(`${j.key}:${j.round}:${j.n}:${j.seed}`))]));
-      fs.writeFileSync(`${base}.json`, JSON.stringify({ ok: true, seed: j.seed }));
+      fs.writeFileSync(`${base}.json`, JSON.stringify({ ok: true, seed: j.seed, ...revs }));
     }
     made++;
   }
@@ -1536,7 +1539,15 @@ function clipPick(script, clipId, name, keyArg) {
     }
     fs.copyFileSync(src, dest);
   }
-  data.clips[r.key] = { ...e, round: Number.isInteger(e.round) ? e.round : 0, pick: name, picked_from: { clipId, promptSha: promptSha(r.spec.prompt) } };
+  let rec = null;
+  try {
+    rec = JSON.parse(fs.readFileSync(`${src.slice(0, -4)}.json`, 'utf8'));
+  } catch {
+    rec = null;
+  }
+  // s2v clip-commands.ts: the candidate record's model and runner move into picked_from
+  const revs = rec && rec.model !== undefined ? { model: rec.model, runner: rec.runner } : {};
+  data.clips[r.key] = { ...e, round: Number.isInteger(e.round) ? e.round : 0, pick: name, picked_from: { clipId, promptSha: promptSha(r.spec.prompt), ...revs } };
   writeClipsFile(script, data);
   err(`${clipId}: picked ${name}`);
 }

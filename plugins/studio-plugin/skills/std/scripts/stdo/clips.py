@@ -281,6 +281,56 @@ def machine_why(status, s2v_path=None):
     return "s2v says this machine is not ready for clips (s2v clip status)"
 
 
+# ---------- the build's form (the guard and lock.py judge it with the same function) ----------
+
+BUILD_FORM = ("in a Studio repository clip build runs only as `node <this machine's s2v>/packages/cli/dist/main.js "
+              "clip build …` under lock.py — no node options, no environment prefix, options go after `clip build`, "
+              "not from inside the s2v checkout")
+# what a node process reads from its environment before s2v's code: lock.py drops them for a clip build's child
+NODE_ENV = ("NODE_OPTIONS", "NODE_PATH")
+
+
+def _inside(path, folder):
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def build_argv_problem(argv, s2v_path, cwd):
+    """None when `argv` (run in `cwd`) is exactly `node <s2v_path>/packages/cli/dist/main.js clip build …`: the
+    program's name is `node`, no node option before main.js, main.js resolves (realpath) to this machine's s2v's,
+    `clip build` comes right after it, and the folder it runs in is not inside the s2v checkout (its node_modules and
+    settings are never picked up). Else the reason. The guard and lock.py call this one function (plan §4.1)."""
+    argv = list(argv or [])
+    if any(not isinstance(a, str) for a in argv):
+        return "a word of the command line cannot be read"
+    if not s2v_path:
+        return "this machine's s2v path is not set (machine.json)"
+    if not cwd:
+        return "the folder it runs in cannot be told"
+    if len(argv) < 4 or os.path.basename(argv[0]) != "node":
+        return "not `node <s2v main.js> clip build …`"
+    if argv[1].startswith("-"):
+        return "a node option (%s) before main.js" % argv[1]
+    main = os.path.realpath(os.path.join(s2v_path, "packages", "cli", "dist", "main.js"))
+    if os.path.realpath(os.path.join(cwd, argv[1])) != main:
+        return "%s is not this machine's s2v main.js (%s)" % (argv[1], main)
+    if argv[2:4] != ["clip", "build"]:
+        return "an option before `clip build` (%s)" % " ".join(argv[2:4])
+    if _inside(os.path.realpath(cwd), os.path.realpath(s2v_path)):
+        return "it runs inside the s2v checkout (%s)" % cwd
+    return None
+
+
+def build_env_problem(names, cleared=False):
+    """The guard only: a clip build line that sets or clears environment variables (`NODE_OPTIONS=… node …`, `env X=…
+    node …`, before lock.py or before its child) — the reason, else None. lock.py drops NODE_ENV itself."""
+    names = sorted(set(n for n in names or () if n))
+    if cleared:
+        return "it runs with an emptied environment"
+    if names:
+        return "it sets or clears %s for the call" % ", ".join(names)
+    return None
+
+
 # ---------- inspect's clips ----------
 
 def semver(text):
@@ -421,6 +471,36 @@ def clip_images(ins):
                 have.add(p)
                 out.append({"path": p, "sha256": sha, "kind": "image"})
     return out
+
+
+# ---------- the model revision a clip was made with (D14: unknown is refused) ----------
+
+def _json_file(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def picked_model(vdir, key):
+    """clips/clips.json `clips[key].picked_from.model` (s2v copies the candidate record's lock revision), or None."""
+    data = _json_file(os.path.join(vdir, "clips", "clips.json"))
+    c = data.get("clips") if data else None
+    e = c.get(key) if isinstance(c, dict) else None
+    pf = e.get("picked_from") if isinstance(e, dict) else None
+    m = pf.get("model") if isinstance(pf, dict) else None
+    return m if isinstance(m, str) and m else None
+
+
+def candidate_model(vdir, key, name):
+    """The `model` of a candidate's record clips/.work/<key>-<rN-n>.json, or None."""
+    if not (isinstance(key, str) and KEY_RE.match(key) and isinstance(name, str) and PICK_RE.match(name)):
+        return None
+    data = _json_file(os.path.join(vdir, "clips", ".work", "%s-%s.json" % (key, name)))
+    m = data.get("model") if data else None
+    return m if isinstance(m, str) and m else None
 
 
 # ---------- AI credits (stdo/credits.py's ai_generated entries) ----------

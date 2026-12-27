@@ -20,15 +20,19 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
      of Studio, so this step is not reached yet.
      - Status: `python3 .claude/studio/scripts/state.py clip-status <video>` prints one line per pick key
        (`recorded`, `need-pick`, `need-build`, `failed`), `ready:`, `busy:` and, when keys need a build, the
-       minutes, `studio-run:` and `command:`. Exit 3: clips are off (tell the person the reason it prints).
+       minutes, `studio-run:` and `command:`. Exit 3: clips are off or the consent is stale — tell the person the
+       reason it prints; `/std config` consents (again).
      - A build: `busy:` not free → `state.py hold <video> lock --kind <gen|tts> --reason "<the busy line>"` and stop.
-       `ready: no` → tell the person the reason (the model is set up only by the person, in a terminal; a machine
-       that cannot make clips keeps the fallback). `studio-run: yes` → ask "[<video>] <N> clips, <M> candidates,
+       `ready: no` → tell the person the reason (a machine that cannot make clips keeps the fallback). A `setup:`
+       line: the model is not set up — ask the person to run that command in their own terminal (about 46 GB; s2v's
+       README "AI video clips" says how to accept the model license and log in) and stop (`/std resume` comes back
+       here); never run it yourself. `studio-run: yes` → ask "[<video>] <N> clips, <M> candidates,
        about <X> minutes — stops if this session closes (finished candidates stay)" with "Studio가 지금 실행",
        "내 터미널에서 실행", "생성 없이 대체 화면"; `studio-run: no` → the person's terminal (show `command:`).
        Studio runs `python3 .claude/studio/scripts/lock.py run --kind gen -- <the command: line>` with
-       `run_in_background`; exit 73 → `hold <video> lock --kind gen --reason "<s2v's busy line>"`; 76 → tell the person the disk is full and
-       stop. The person's terminal: show the command and stop (`/std resume` comes back here).
+       `run_in_background`; exit 73 → `hold <video> lock --kind gen --reason "<s2v's busy line>"`; 76 → tell the
+       person the disk is low (s2v stops below 12 GB free; finished candidates stay) and stop; lock.py exit 2 (not
+       Studio's form of the line) or 3 (no consent): tell the person and stop. The person's terminal: show the command and stop (`/std resume` comes back here).
      - Who is asked: every key that is not `recorded`, except a `need-build` key whose build runs now (ask after it).
        A round closed in a terminal with nothing to pick shows `need-pick`, not `need-build`: the person chooses
        (redo or keep the fallback), so nothing is built unasked.
@@ -39,7 +43,8 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
        AskUserQuestion: the question is the block pasted unchanged, the options exactly those labels. A
        `then, after 다른 선택 …` line: if the person answers `다른 선택`, ask again with the same block and the
        options it lists (no command for `다른 선택`). Several keys in one AskUserQuestion: run every `clip-pick`
-       answered with a label first, then the second questions.
+       answered with a label first, then the second questions. A candidate made by another model revision is left
+       out of the options (a `후보 … 다른 모델 revision` line says so): redo or keep the fallback.
      - The answer: alone as your next tool call after it,
        `python3 .claude/studio/scripts/state.py clip-pick <video> <key8> <keep|rN-n|redo|fallback> --expect <h12>`
        (`그대로` → keep, `고르기 … rN-n` → rN-n, `다시 만들기` → redo, `대체 유지` → fallback). Exit 1 "not what
@@ -85,6 +90,9 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
      `fields-not-shown`: the question missed the line it names — run `credit-preview` again and ask again with the
      block.
    - "이전 승인 <v>" means another video approved the same entry: ask anyway (every video records its own).
+   - A picked clip's path is `clips/<key>.mp4`: its entry is Studio's — run `credit-preview` with that path (no draft
+     item for it). Exit 1 for a clip made by another model revision than this machine's s2v pins: redo it or keep
+     the fallback (the clip step).
 4. `python3 .claude/studio/scripts/check_assets.py <video> --output youtube` — s2v check, content and voice unchanged
    since ②, every picture usable, unchanged and credited (a third-party or unknown image needs `public_ok: true` and
    a license), the brand's look: brand.json committed, `theme.accent` the brand's, the brand logo, no presenter

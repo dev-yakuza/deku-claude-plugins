@@ -33,8 +33,14 @@ def _ai_entry(repo, vdir, path, clip_ctx):
     st, why = clips.consent_state(cfg, lock)
     if st != "ok":
         raise store.Refused("AI video clips are off: %s" % why, C.REFUSED)
-    ins = providers.inspect(ctx)
     key = credits.ai_key(path)
+    made = clips.picked_model(vdir, key)  # D14: the clip's model revision is this lock's, or no credit (fail closed)
+    if made is None or made != lock.get("model_revision"):
+        raise store.Refused("%s was made with %s, this machine's s2v pins %s — redo the clip or keep the fallback "
+                            "(board's clip step)" % (path, "an unknown model revision" if made is None else
+                                                     "model revision %s" % made[:12],
+                                                     str(lock.get("model_revision"))[:12]), C.FAIL)
+    ins = providers.inspect(ctx)
     xs = clips.by_key(clips.entries(ins)).get(key)
     if not xs or xs[0].get("state") != "picked":
         raise store.Refused("%s is not a clip s2v shows picked now" % path, C.FAIL)

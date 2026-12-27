@@ -177,9 +177,10 @@ def h12(entry):
     return entry_hash(entry)[:12]
 
 
-def unsupported(entry, consent=None):
+def unsupported(entry, consent=None, why=None):
     """Why an entry is not supported in this version, or None. `consent`: the repository's AI video consent state
-    (stdo/clips.consent_state) — an `ai_generated` object passes only for a video with consent "ok"."""
+    (stdo/clips.consent_state) — an `ai_generated` object passes only for a video with consent "ok"; `why`: the
+    consent's reason when it is not (the caller's)."""
     for k in UNSUPPORTED:
         if k in entry:
             return "%s is not supported in this version (no consent or originality records yet)" % k
@@ -188,8 +189,10 @@ def unsupported(entry, consent=None):
     gen = entry.get("ai_generated")
     if gen is not None and not (isinstance(gen, dict) and gen.get("kind") == "video" and consent == "ok" and
                                 ai_key(entry.get("path"))):
-        return "ai_generated entries are supported only for a generated clip with a person's consent to AI video " \
-               "generation (not available in this version)"
+        if consent != "ok":
+            return "ai_generated entries need the repository's consent to AI video clips (/std config): %s" % (
+                why or "no consent")
+        return "ai_generated entries are a generated clip's only (clips/<key>.mp4, kind video)"
     return None
 
 

@@ -16,7 +16,7 @@ import transcripts as TR
 from helpers import StudioTestCase
 from stdo import clips, machine, paths
 from stdo.state import evidence
-from test_f2 import FAKE_LOCK, MAIN, on
+from test_f2 import FAKE_LOCK, MAIN, GenBoardCase, on
 from test_guard_judge import JudgeCase
 from test_m1c import SETUP, SID, InitCase, need_node
 from test_m1e import FAKE_ROOT
@@ -423,6 +423,260 @@ class ProtectedLanguageGuard(JudgeCase):
         d = self.decide("Edit", {"file_path": p, "old_string": '"language": "ko"', "new_string": '"language": "en"'})
         self.assertEqual(d.rule, "G-PROT")
         self.assertDeny("python3 %s config set language en" % SETUP, "G-APPROVAL")
+
+
+# ---------------------------------------------------------------- the guard and lock.py with the consent on
+
+LOCKPY = "python3 .claude/studio/scripts/lock.py run --kind gen -- "
+
+
+def write_consent(repo, lock=FAKE_LOCK):
+    p = os.path.join(repo, ".claude", "studio", "config.json")
+    with open(p) as f:
+        cfg = json.load(f)
+    rec = {k: lock[k] for k in clips.CONSENT_FIELDS}
+    rec.update(by="A Person", at="2026-12-27T00:00:00Z", language="ko", runner_revision=lock["runner_revision"],
+               terms=clips.CONSENT_TERMS, preview_h12=clips.consent_h12(lock))
+    cfg["video_generation"] = {"consent": rec}
+    with open(p, "w") as f:
+        json.dump(cfg, f, indent=2)
+    return rec
+
+
+class TurnedOnGuard(JudgeCase):
+    SCRIPT = "studio/videos/v/script.md"
+
+    def setUp(self):
+        super().setUp()
+        on(self)
+        machine.write(self.repo, FAKE_ROOT)
+        self.build = "node %s clip build %s --only %s --no-open --no-commands" % (MAIN, self.SCRIPT, "1" * 16)
+
+    def test_no_record_and_stale(self):
+        d = self.assertDeny(LOCKPY + self.build, "G-APPROVAL")
+        self.assertIn(clips.NO_CONSENT.rstrip("."), d.message())
+        d = self.assertDeny("python3 .claude/studio/scripts/state.py clip-pick v %s keep --expect %s" % (
+            "1" * 8, "a" * 12), "G-APPROVAL")
+        self.assertIn(clips.NO_CONSENT.rstrip("."), d.message())
+        write_consent(self.repo)
+        self.assertPass(LOCKPY + self.build)
+        copy = helpers.fake_s2v_copy(self.tmp, {"license_url": "https://example.invalid/v2"})
+        machine.write(self.repo, copy)
+        d = self.assertDeny(LOCKPY + "node %s clip build %s" % (os.path.join(copy, "packages/cli/dist/main.js"),
+                                                                 self.SCRIPT), "G-APPROVAL")
+        self.assertIn("license_url", d.message())
+        d = self.assertDeny("python3 .claude/studio/scripts/state.py clip-pick v %s keep --expect %s" % (
+            "1" * 8, "a" * 12), "G-APPROVAL")
+        self.assertIn("license_url", d.message())
+
+    def test_the_repository_it_runs_in(self):
+        write_consent(self.repo)
+        other = helpers.make_repo(self.tmp, name="other", s2v="/abs/none")
+        self.assertPass("cd %s && %s%s" % (self.repo, LOCKPY, self.build), cwd=other)
+        d = self.bash("cd %s && %s%s" % (other, LOCKPY, self.build), cwd=self.repo)
+        self.assertIsNotNone(d)
+
+    def test_forms(self):
+        write_consent(self.repo)
+        self.assertPass(LOCKPY + self.build)
+        dist = os.path.dirname(MAIN)
+        link_dir = tempfile.mkdtemp(prefix="bin-")
+        self.addCleanup(shutil.rmtree, link_dir, True)
+        os.symlink(MAIN, os.path.join(link_dir, "s2v"))
+        cpy = os.path.join(link_dir, "main.js")
+        shutil.copy(MAIN, cpy)
+        inside = helpers.fake_s2v_copy(self.repo, name="s2v-in-repo")
+        for cmd in ("s2v clip build %s" % self.SCRIPT,
+                    LOCKPY + "s2v clip build %s" % self.SCRIPT,
+                    LOCKPY + "%s/s2v clip build %s" % (link_dir, self.SCRIPT),
+                    LOCKPY + "bun %s clip build %s" % (MAIN, self.SCRIPT),
+                    LOCKPY + "deno run -A %s clip build %s" % (MAIN, self.SCRIPT),
+                    LOCKPY + "node --no-warnings %s clip build %s" % (MAIN, self.SCRIPT),
+                    LOCKPY + "node %s --takes 2 clip build %s" % (MAIN, self.SCRIPT),
+                    "NODE_OPTIONS=--require=x " + LOCKPY + self.build,
+                    "env NODE_OPTIONS=x " + LOCKPY + self.build,
+                    LOCKPY + "env NODE_PATH=x " + self.build,
+                    self.build):
+            self.assertDeny(cmd)
+        d = self.assertDeny(LOCKPY + "s2v clip build %s" % self.SCRIPT, "G-WRAP")
+        self.assertIn("no environment prefix", d.message())
+        self.assertDeny("NODE_OPTIONS=--require=x " + LOCKPY + self.build, "G-WRAP")
+        self.assertDeny("env NODE_OPTIONS=x " + LOCKPY + self.build, "G-WRAP")
+        self.assertDeny(LOCKPY + "node --no-warnings %s clip build %s" % (MAIN, self.SCRIPT), "G-WRAP")
+        self.assertDeny(self.build, "G-WRAP")  # outside lock.py
+        rel = os.path.relpath(os.path.realpath(MAIN), os.path.realpath(self.repo))
+        self.assertPass("cd %s && %snode %s clip build %s" % (os.path.realpath(self.repo), LOCKPY, rel, self.SCRIPT))
+        machine.write(self.repo, inside)
+        main_in = os.path.join(inside, "packages", "cli", "dist", "main.js")
+        self.assertDeny("cd %s && python3 %s run --kind gen -- node %s clip build x.md" % (
+            inside, os.path.join(self.repo, ".claude/studio/scripts/lock.py"), main_in), "G-WRAP")
+        self.assertDeny("node %s clip build %s" % (cpy, self.SCRIPT))
+        del dist
+
+    def test_setup_names_the_command(self):
+        write_consent(self.repo)
+        d = self.assertDeny("node %s clip setup --accept-ltx-license" % MAIN, "G-APPROVAL")
+        self.assertIn("own terminal", d.message())
+        self.assertIn("%s clip setup --accept-ltx-license" % MAIN, d.message())
+
+
+class BuildForm(unittest.TestCase):
+    def test_function(self):
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo)
+        p = clips.build_argv_problem
+        ok = ["node", MAIN, "clip", "build", "s.md", "--only", "1" * 16]
+        self.assertIsNone(p(ok, FAKE_ROOT, repo))
+        self.assertIsNone(p(["/usr/local/bin/node"] + ok[1:], FAKE_ROOT, repo))
+        real = os.path.realpath(repo)
+        self.assertIsNone(p(["node", os.path.relpath(os.path.realpath(MAIN), real)] + ok[2:], FAKE_ROOT, real))
+        for argv, why in ((["s2v", "clip", "build", "s.md"], "not `node"),
+                          (["nodejs", MAIN, "clip", "build"], "not `node"),
+                          (["node", "--no-warnings", MAIN, "clip", "build"], "a node option"),
+                          (["node", MAIN, "--takes", "2", "clip", "build"], "an option before"),
+                          (["node", "/tmp/main.js", "clip", "build"], "is not this machine's"),
+                          (["node", MAIN, None, "build"], "cannot be read"),
+                          (["node", MAIN, "clip"], "not `node")):
+            self.assertIn(why, p(argv, FAKE_ROOT, repo), argv)
+        self.assertIn("inside the s2v checkout", p(ok, FAKE_ROOT, os.path.dirname(MAIN)))
+        self.assertIn("s2v path", p(ok, None, repo))
+        self.assertIsNone(clips.build_env_problem([]))
+        self.assertIn("NODE_OPTIONS", clips.build_env_problem(["NODE_OPTIONS"]))
+        self.assertIn("emptied", clips.build_env_problem([], True))
+
+
+class LockGenChecks(StudioTestCase):
+    def setUp(self):
+        super().setUp()
+        on(self)
+        self.repo = helpers.make_repo(self.tmp, s2v=FAKE_ROOT)
+
+    def test_checks(self):
+        from stdo import lockcli, locks
+        argv = ["node", MAIN, "clip", "build", "s.md"]
+        with self.assertRaises(lockcli.ConsentOff) as e:
+            lockcli.gen_build_checks(argv, self.repo, FAKE_ROOT, self.repo)
+        self.assertIn(clips.NO_CONSENT, str(e.exception))
+        write_consent(self.repo)
+        lockcli.gen_build_checks(argv, self.repo, FAKE_ROOT, self.repo)
+        for bad in (["s2v", "clip", "build", "s.md"], ["node", "--no-warnings", MAIN, "clip", "build", "s.md"]):
+            with self.assertRaises(locks.UsageError):
+                lockcli.gen_build_checks(bad, self.repo, FAKE_ROOT, self.repo)
+        with self.assertRaises(locks.UsageError):
+            lockcli.gen_build_checks(argv, self.repo, FAKE_ROOT, os.path.dirname(MAIN))
+        self.assertTrue(lockcli._is_clip_build(["clip", "build", "s.md"]))
+        self.assertFalse(lockcli._is_clip_build(["clip", "build", "s.md", "--dry-run"]))
+        self.assertFalse(lockcli._is_clip_build(["character", "create", "a"]))
+        os.environ["NODE_OPTIONS"] = "--require=x"
+        os.environ["NODE_PATH"] = "/x"
+        env = lockcli._child_env("T", "tok", lockcli.NODE_ENV)
+        self.assertNotIn("NODE_OPTIONS", env)
+        self.assertNotIn("NODE_PATH", env)
+        self.assertEqual(lockcli._child_env("T", "tok")["NODE_OPTIONS"], "--require=x")
+        self.assertEqual(lockcli.NODE_ENV, clips.NODE_ENV)
+
+
+class MachineMessages(unittest.TestCase):
+    def test_four_cases(self):
+        w = clips.machine_why
+        self.assertIsNone(w({"ready": True}))
+        self.assertIn("macOS on Apple silicon", w({"platform_ok": False}))
+        self.assertIn("this Mac has 16 GB of memory; AI video clips need 32 GB (48 GB recommended)",
+                      w({"platform_ok": True, "ram_ok": False, "ram_gb": 16}))
+        self.assertIn("update s2v (yarn build)", w({"platform_ok": True, "ram_ok": True, "lock": None}))
+        m = w({"platform_ok": True, "ram_ok": True, "lock": {}, "model_set_up": False}, "/s2v")
+        self.assertIn("node /s2v/packages/cli/dist/main.js clip setup --accept-ltx-license in a terminal", m)
+        self.assertIn("about 46 GB", m)
+
+
+class ClipStepOn(GenBoardCase):
+    def test_ready_and_setup_lines(self):
+        base = {"ready": False, "platform_ok": True, "ram_gb": 64, "ram_ok": True, "lock": dict(FAKE_LOCK),
+                "model_set_up": False, "busy": {"tts": None, "gen": None}}
+        self.providers.clip_status = lambda ctx: dict(base)
+        self.state("clip-status", "v1")
+        self.assertIn("ready: no (the model is not set up: the person runs node ", self.out)
+        self.assertIn("setup: node %s clip setup --accept-ltx-license" % MAIN, self.out)
+        for over, want in (({"platform_ok": False}, "macOS on Apple silicon"), ({"ram_ok": False, "ram_gb": 16},
+                                                                               "16 GB of memory"),
+                           ({"lock": None}, "videogen.lock.json is missing")):
+            self.providers.clip_status = lambda ctx, over=over: dict(base, **over)
+            self.state("clip-status", "v1")
+            self.assertIn(want, self.out)
+            self.assertNotIn("setup: ", self.out)
+
+    def test_stale_and_off_wording(self):
+        p = os.path.join(self.repo, ".claude", "studio", "config.json")
+        with open(p) as f:
+            cfg = json.load(f)
+        cfg["video_generation"]["consent"]["license_url"] = "x"
+        cfg["video_generation"]["consent"]["preview_h12"] = "0" * 12
+        with open(p, "w") as f:
+            json.dump(cfg, f)
+        self.assertEqual(self.state("clip-status", "v1"), 3)
+        self.assertIn("consent stale", self.err)
+        cfg["video_generation"] = "off"
+        with open(p, "w") as f:
+            json.dump(cfg, f)
+        self.assertEqual(self.state("clip-status", "v1"), 3)
+        self.assertIn("no consent", self.err)
+
+
+class CreditModel(GenBoardCase):
+    def picked(self):
+        script = os.path.join(self.vdir, "script.ko.md")
+        self.assertEqual(self.fake("clip", "build", script, "--no-open").returncode, 0)
+        x = self.ins()["clips"][0]
+        self.assertEqual(self.fake("clip", "pick", script, x["clip_id"], "r0-1", "--key", x["key"][:8]).returncode, 0)
+        x = self.ins()["clips"][0]
+        self.put_record({"clip_ids": [x["clip_id"]], "round": 0, "choice": "pick", "pick": "r0-1",
+                         "clip_sha256": x["clip_sha256"], "approved_by": "human"})
+        return "clips/%s.mp4" % x["key"]
+
+    def clips_json(self, edit):
+        p = os.path.join(self.vdir, "clips", "clips.json")
+        with open(p) as f:
+            data = json.load(f)
+        edit(data["clips"][self.key()]["picked_from"])
+        with open(p, "w") as f:
+            json.dump(data, f)
+
+    def test_credit_needs_this_model(self):
+        clip = self.picked()
+        self.assertEqual(clips.picked_model(self.vdir, self.key()), "a" * 40)
+        self.assertEqual(self.preview(clip)[0], 0, self.err)
+        self.clips_json(lambda pf: pf.update(model="e" * 40))
+        self.assertEqual(self.preview(clip)[0], 1)
+        self.assertIn("model revision eeeeeeeeeeee", self.err)
+        self.clips_json(lambda pf: pf.pop("model"))
+        self.assertEqual(self.preview(clip)[0], 1)
+        self.assertIn("unknown model revision", self.err)
+
+    def test_pick_preview_leaves_out_another_revision(self):
+        script = os.path.join(self.vdir, "script.ko.md")
+        self.assertEqual(self.fake("clip", "build", script, "--no-open").returncode, 0)
+        k = self.key()
+        p = os.path.join(self.vdir, "clips", ".work", "%s-r0-1.json" % k)
+        with open(p) as f:
+            rec = json.load(f)
+        self.assertEqual(rec["model"], "a" * 40)
+        rec["model"] = "e" * 40
+        with open(p, "w") as f:
+            json.dump(rec, f)
+        p2 = os.path.join(self.vdir, "clips", ".work", "%s-r0-2.json" % k)
+        with open(p2) as f:
+            rec2 = json.load(f)
+        rec2.pop("model")
+        with open(p2, "w") as f:
+            json.dump(rec2, f)
+        self.assertEqual(self.state("clip-pick-preview", "v1", k[:8]), 0, self.err)
+        self.assertIn("후보 r0-1: 다른 모델 revision(eeeeeeeeeeee)으로 만듦 — 고를 수 없음(다시 만들기 또는 대체 유지)", self.out)
+        self.assertIn("후보 r0-2: 다른 모델 revision(모름)으로 만듦", self.out)
+        opts = [l for l in self.out.splitlines() if l.startswith("options: ")][0]
+        self.assertNotIn("고르기", opts)
+        h = [l.split()[1] for l in self.out.splitlines() if l.startswith("hash12 ")][0]
+        self.assertEqual(self.state("clip-pick", "v1", k[:8], "r0-1", "--expect", h), 1)
+        self.assertIn("another model revision", self.err)
 
 
 if __name__ == "__main__":

@@ -202,7 +202,7 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
         problems += clips_mod.credit_problems(vdir, state, lang, ins, output, consent[0], proxy,
                                               ins_of=clips_mod.inspect_of(vdir, dict(ctx, lang=lang), providers))
     else:  # an ai_generated entry without consent: refused like any unsupported entry
-        problems += ["%s: %s" % (p, credits.unsupported(e)) for p, e in sorted((_cred(vdir) or {}).items())
+        problems += ["%s: %s" % (p, credits.unsupported(e, None, consent[1])) for p, e in sorted((_cred(vdir) or {}).items())
                      if isinstance(e, dict) and isinstance(e.get("ai_generated"), dict) and
                      p not in {f.get("path") for f in ins.get("files") or [] if isinstance(f, dict)}]
     problems += note_problems(state, lang, cur, text)

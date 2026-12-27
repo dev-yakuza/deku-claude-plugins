@@ -80,7 +80,8 @@ Each script has its own table; a code means only what its script's table says.
 | 1 | `credit-prune`: CREDITS.yaml cannot be read (its message is printed) | fix the file, or stop and report |
 | 0 · 3 | `credit-prune`: removed (or nothing to remove) · refused, nothing removed: a language's inspect lists no clips (s2v older than 0.18.0) | 3: tell the person |
 | 1 | `clip-pick-preview` · `clip-pick`: no such key now, the clip changed since the question, the choice is not offered, or s2v's clip command failed | `clip-pick-preview` and ask again |
-| 3 | `clip-status` · `clip-pick-preview` · `clip-pick`: AI video clips are off (no consent — always in this version) or s2v is older than 0.18.0 | tell the person the reason |
+| 3 | `clip-status` · `clip-pick-preview` · `clip-pick`: AI video clips are off (no consent or a stale consent — always in this version) or s2v is older than 0.18.0 | tell the person the reason (`/std config` consents) |
+| 1 | `credit-preview clips/<key>.mp4`: the clip was made by another (or an unknown) model revision than this machine's s2v pins | redo the clip or keep the fallback |
 | 6 | `clip-pick`: no usable answer, or `lines-not-shown` (the question missed a line of the block) | preview, ask with the block unchanged, run once |
 
 **`check_commit.py`** (`--staged` is the pre-commit hook's check) **and `hooks.py`**
@@ -132,7 +133,10 @@ Each script has its own table; a code means only what its script's table says.
 | 1 | failed: the listed problems (an unchecked platform file: the person checks it) | fix the copy, or ask the person |
 | 2 | usage or setup (no harness, video or script; the platform is not in the brief) | fix the command, or stop and report |
 
-**`lock.py` and s2v**: 73 / 74 = machine / character busy → `held:lock` / `held:actor`; otherwise the child's code.
+**`lock.py` and s2v**: 73 / 74 = machine / character busy → `held:lock` / `held:actor`; for a `clip build` (0.2.10)
+2 = not `node <this machine's s2v>/packages/cli/dist/main.js clip build …` (no node options, options after `clip
+build`, not from inside the s2v checkout) and 3 = no consent to AI video clips (or a stale one) — tell the person;
+otherwise the child's code.
 
 A Studio commit is: `check_commit.py --stage <kind> [<target>]` → AskUserQuestion whose text contains the **summary
 line `--stage` printed, verbatim** (`커밋 <tree12> | 변경 N | 삭제 M | 보호 키: … | 없음`, plus deleted agents), the

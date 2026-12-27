@@ -33,8 +33,10 @@ class Refused(store.Refused):
 
 def _consent(repo, ctx, providers):
     st, why = clips.repo_consent(repo, ctx.get("s2v_path"))
+    if st == "stale":
+        raise Refused("AI video clips are off: consent stale (%s) — /std config consents again" % why, C.REFUSED)
     if st != "ok":
-        raise Refused("AI video clips are off: %s" % why, C.REFUSED)
+        raise Refused("AI video clips are off: no consent (%s) — /std config (AI video clips)" % why, C.REFUSED)
 
 
 def _view(repo, ctx, state, lang, providers):
@@ -88,15 +90,12 @@ def status(repo, vdir, state, lang, ctx, o, providers):
             line += " · failed %s" % ", ".join("%s (exit %s)" % (f.get("name"), f.get("exit")) for f in x["failed"])
         sys.stdout.write(line + "\n")
     busy = st.get("busy") if isinstance(st.get("busy"), dict) else {}
-    setup = "the person runs s2v clip setup --accept-ltx-license in a terminal"
-    if not (st.get("platform_ok") and st.get("ram_ok")):
-        why = "this machine cannot make clips: keep the fallback"
-    elif not isinstance(st.get("lock"), dict):  # review NIT: no model record to compare the consent with
-        why = "s2v's videogen.lock.json is missing or unreadable — %s" % setup
-    else:
-        why = "the model is not set up: %s" % setup
+    why = clips.machine_why(st, ctx.get("s2v_path"))  # one wording (plan §6.2)
     sys.stdout.write("ready: %s%s\n" % ("yes" if st.get("ready") else "no",
                                         "" if st.get("ready") else " (%s)" % why))
+    if not st.get("ready") and st.get("platform_ok") and st.get("ram_ok") and isinstance(st.get("lock"), dict) \
+            and not st.get("model_set_up"):
+        sys.stdout.write("setup: %s\n" % clips.setup_command(ctx.get("s2v_path")))
     sys.stdout.write("busy: tts=%s gen=%s\n" % (_busy(busy.get("tts")), _busy(busy.get("gen"))))
     build = sorted(k for k, s in states.items() if s == "need-build")
     if build:
@@ -138,11 +137,28 @@ def _key_of(keys, key8):
     return k
 
 
-def preview_h12(video, key, x):
-    return hash_of({"video": video, "key": key, "round": x.get("round"), "pick": x.get("pick"),
-                          "clip_sha256": x.get("clip_sha256"),
-                          "candidates": [[c.get("name"), c.get("sha256")] for c in x.get("candidates") or []],
-                          "failed": [[f.get("name"), f.get("exit")] for f in x.get("failed") or []]})[:12]
+def preview_h12(video, key, x, other=None):
+    v = {"video": video, "key": key, "round": x.get("round"), "pick": x.get("pick"),
+         "clip_sha256": x.get("clip_sha256"),
+         "candidates": [[c.get("name"), c.get("sha256")] for c in x.get("candidates") or []],
+         "failed": [[f.get("name"), f.get("exit")] for f in x.get("failed") or []]}
+    if other:  # 0.2.10 D14: candidates made by another (or an unknown) model revision, not offered
+        v["other_model"] = sorted(other.items())
+    return hash_of(v)[:12]
+
+
+def other_model(ctx, key, x):
+    """{candidate name: its model revision or None} of the candidates not made with this machine's pinned model
+    (D14 — unknown counts as other: fail closed)."""
+    lock = clips.lock_from_file(ctx.get("s2v_path")) or {}
+    want = lock.get("model_revision")
+    vdir = os.path.dirname(ctx["script"])
+    out = {}
+    for c in x.get("candidates") or []:
+        m = clips.candidate_model(vdir, key, c.get("name"))
+        if not want or m != want:
+            out[c.get("name")] = m
+    return out
 
 
 def _picked_from(ctx, key):
@@ -167,7 +183,8 @@ def question(ins, state, ctx, key, xs, rec):
     """(header, lines, h12) of a key's pick question."""
     x = xs[0]
     video = state["video"]
-    h = preview_h12(video, key, x)
+    other = other_model(ctx, key, x)
+    h = preview_h12(video, key, x, other)
     ids = [y.get("clip_id") or "?" for y in xs]
     lines = ["장면: %s" % ", ".join(sorted(set(y.get("scene") or "?" for y in xs))),
              "프롬프트: %s" % (x.get("prompt") or ""),
@@ -183,6 +200,9 @@ def question(ins, state, ctx, key, xs, rec):
         lines.append("현재 pick: 없음 (대체 화면: %s)" % (x.get("fallback") or "배경만"))
     for c in x.get("candidates") or []:
         lines.append("후보 %s · %s" % (c.get("name"), (c.get("sha256") or "")[:12]))
+    for name, m in sorted(other.items()):
+        lines.append("후보 %s: 다른 모델 revision(%s)으로 만듦 — 고를 수 없음(다시 만들기 또는 대체 유지)" % (
+            name, m[:12] if m else "모름"))
     for f in x.get("failed") or []:
         lines.append("실패 %s · exit %s%s" % (f.get("name"), f.get("exit"),
                                             " · %s" % str(f.get("error"))[:120] if f.get("error") else ""))
@@ -192,14 +212,16 @@ def question(ins, state, ctx, key, xs, rec):
     return "[%s] 클립 %s — %s · hash %s" % (video, key[:8], ", ".join(ids), h), lines, h
 
 
-def choices(video, x, h, can_build):
+def choices(video, x, h, can_build, other=()):
     """(first question's labels, second question's labels or []) — from what is there: the current pick, the
-    candidates of an open round, whether a build can run, whether a fallback or from= picture exists."""
+    candidates of an open round (not one made by another model revision, D14), whether a build can run, whether a
+    fallback or from= picture exists."""
     a = []
     if x.get("state") == "picked" and x.get("pick"):
         a.append(labels.clip_keep(video, x["pick"], h))
     if x.get("closed") is None or x.get("closed") != x.get("round"):  # a closed round's candidates were let go
-        a += [labels.clip_pick(video, c.get("name"), h) for c in x.get("candidates") or []]
+        a += [labels.clip_pick(video, c.get("name"), h) for c in x.get("candidates") or []
+              if c.get("name") not in other]
     b = []
     if can_build:
         b.append(labels.clip_redo(video, h))
@@ -227,7 +249,8 @@ def pick_preview(repo, vdir, state, lang, ctx, o, providers):
     key = _key_of(keys, o["_"][1])
     recs = state.get("clips") if isinstance(state.get("clips"), dict) else {}
     header, lines, h = question(ins, state, ctx, key, keys[key], recs.get(key))
-    first, second = choices(state["video"], keys[key][0], h, _can_build(ctx, providers, o))
+    first, second = choices(state["video"], keys[key][0], h, _can_build(ctx, providers, o),
+                            other_model(ctx, key, keys[key][0]))
     sys.stdout.write("state: %s\n" % clips.key_state(keys[key], recs.get(key), _proxy(repo)))
     sys.stdout.write("hash12 %s\n" % h)
     for line in labels.question_block(header, lines):
@@ -263,7 +286,8 @@ def pick(repo, vdir, state, lang, ctx, o, providers, hooks, argv, with_evidence)
     xs = keys[key]
     x = xs[0]
     video = state["video"]
-    h = preview_h12(video, key, x)
+    other = other_model(ctx, key, x)
+    h = preview_h12(video, key, x, other)
     if h != expect:  # before the answer is used: the script or the clips changed since the question
         raise Refused("clip %s is not what the question showed (its hash is now %s): run clip-pick-preview and ask "
                       "again" % (key[:8], h), C.FAIL)
@@ -272,6 +296,9 @@ def pick(repo, vdir, state, lang, ctx, o, providers, hooks, argv, with_evidence)
     if clips.PICK_RE.match(choice) and (choice not in [c.get("name") for c in x.get("candidates") or []] or
                                         (x.get("closed") is not None and x.get("closed") == x.get("round"))):
         raise Refused("%s is not a candidate of clip %s now" % (choice, key[:8]), C.FAIL)
+    if clips.PICK_RE.match(choice) and choice in other:
+        raise Refused("%s of clip %s was made with another model revision (%s) — redo it or keep the fallback" % (
+            choice, key[:8], (other[choice] or "unknown")[:12]), C.FAIL)
     if choice == "redo" and not _can_build(ctx, providers, {}):
         raise Refused("clip %s cannot be made again on this machine now (s2v clip status: not ready)" % key[:8],
                       C.FAIL)

@@ -623,6 +623,8 @@ class ClipGuard(JudgeCase):
 
     def consent(self):
         on(self)
+        from stdo import machine
+        machine.write(self.repo, FAKE_ROOT)  # the guard reads the lock file of this machine's s2v (0.2.10)
         p = os.path.join(self.repo, ".claude", "studio", "config.json")
         with open(p) as f:
             cfg = json.load(f)
@@ -649,7 +651,9 @@ class ClipGuard(JudgeCase):
         self.consent()
         self.assertDeny("s2v clip build %s" % SCRIPT_V, "G-WRAP")
         self.assertDeny(LOCK + "s2v clip build %s --takes 4" % SCRIPT_V, "G-WRAP")
-        self.assertPass(LOCK + "s2v clip build %s --only %s --no-open --no-commands" % (SCRIPT_V, K1))
+        # 0.2.10: only `node <this machine's s2v main.js> clip build …` (clips.build_argv_problem)
+        self.assertDeny(LOCK + "s2v clip build %s --only %s --no-open --no-commands" % (SCRIPT_V, K1), "G-WRAP")
+        self.assertPass(LOCK + "node %s clip build %s --only %s --no-open --no-commands" % (MAIN, SCRIPT_V, K1))
         self.assertDeny(LOCK + "s2v clip pick %s v.1 r0-1 --key 12345678" % SCRIPT_V, "G-APPROVAL")
         self.assertDeny("s2v clip setup", "G-APPROVAL")
 

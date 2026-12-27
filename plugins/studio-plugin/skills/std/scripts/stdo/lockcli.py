@@ -5,8 +5,12 @@
     lock.py status [--actor <id>]… [--json]
 
 Exit: the child's code (signal death → 128+n; after a signal, a nonzero child → 128+first signal),
-73 machine busy (`busy (<reason>): …`), 74 a character busy (`actor busy: …`), 2 usage or setup,
-1 internal (the watcher ended unexpectedly, the own start time unreadable).
+73 machine busy (`busy (<reason>): …`), 74 a character busy (`actor busy: …`), 2 usage or setup (a clip build
+that is not `node <this machine's s2v>/packages/cli/dist/main.js clip build …` too), 3 a clip build without the
+repository's consent to AI video clips (0.2.10; a code s2v does not use), 1 internal (the watcher ended unexpectedly,
+the own start time unreadable).
+
+A clip build's child runs without NODE_OPTIONS and NODE_PATH (a value left in the session cannot add node options).
 """
 
 import json
@@ -19,6 +23,8 @@ import time
 
 from . import dirlock, lockargs, locks, machine, paths, s2vcall
 
+EXIT_CONSENT = 3
+NODE_ENV = ("NODE_OPTIONS", "NODE_PATH")  # = clips.NODE_ENV (lock.py does not import clips before a clip build)
 WATCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watcher.py")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 NOTICE_EVERY = 30.0
@@ -203,8 +209,35 @@ def _supervise(w, argv, env, hooks):
     return child
 
 
-def _child_env(token_env, token):
+class ConsentOff(Exception):
+    """A clip build without the repository's consent (exit 3)."""
+
+
+def gen_build_checks(child, repo, s2v_path, cwd):
+    """0.2.10: before the lock is taken for `clip build` (not a dry run) — its form (clips.build_argv_problem, the
+    guard's own function with the same arguments: a line the guard let through passes here), then the consent
+    (clips.repo_consent). Raises locks.UsageError (exit 2) or ConsentOff (exit 3)."""
+    from . import clips
+    why = clips.build_argv_problem(child, s2v_path, cwd)
+    if why:
+        raise locks.UsageError("clip build runs only as node <s2v>/packages/cli/dist/main.js clip build … (no node "
+                               "options; options go after clip build; not from inside the s2v checkout): %s" % why)
+    st, why = clips.repo_consent(repo, s2v_path)
+    if st != "ok":
+        raise ConsentOff("AI video clips are off: %s" % why)
+
+
+def _is_clip_build(args):
+    if args is None:
+        return False
+    words, flags = s2vcall.split(args)
+    return words == ("clip", "build") and "--dry-run" not in flags
+
+
+def _child_env(token_env, token, drop=()):
     env = dict(os.environ)
+    for name in drop:
+        env.pop(name, None)
     env.pop(locks.HEAVY_TOKEN_ENV, None)
     env.pop(locks.ACTOR_TOKEN_ENV, None)
     env[token_env] = token
@@ -237,8 +270,8 @@ def main(argv, child_kind=None, hooks=None, lock_env=None, cwd=None):
             if s2v_path is None:
                 raise locks.UsageError(machine.HINT)
             studio_root = cfg.get("studio_root") or "studio"
+            args = s2vcall.s2v_args(opts["child"], s2v_path, cwd)
             if child_kind is None:
-                args = s2vcall.s2v_args(opts["child"], s2v_path, cwd)
                 if args is None:
                     raise locks.UsageError("not an s2v command: %s" % " ".join(opts["child"][:3]))
                 kind = s2vcall.lock_kind(args)
@@ -248,6 +281,9 @@ def main(argv, child_kind=None, hooks=None, lock_env=None, cwd=None):
             if kind != want:
                 raise locks.UsageError("%s does not need the %s lock (it needs: %s)" % (
                     " ".join(opts["child"][:4]), want, kind or "no lock"))
+            build = kind == "gen" and _is_clip_build(args)
+            if build:
+                gen_build_checks(opts["child"], repo, s2v_path, cwd)
             dirs = []
             if opts["cmd"] == "actor-op":
                 seen = set()
@@ -259,13 +295,16 @@ def main(argv, child_kind=None, hooks=None, lock_env=None, cwd=None):
         except locks.UsageError as e:
             _err("std lock: %s" % e)
             return locks.EXIT_USAGE
+        except ConsentOff as e:
+            _err("std lock: %s" % e)
+            return EXIT_CONSENT
         own_start = dirlock.proc_start(os.getpid())
         if not own_start:
             _err("std lock: cannot read this process start time (ps)")
             return 1
         shown = _show_argv(opts["child"], cwd)
         if opts["cmd"] == "run":
-            return _run_heavy(w, opts, shown, own_start, lock_env, hooks)
+            return _run_heavy(w, opts, shown, own_start, lock_env, hooks, drop=NODE_ENV if build else ())
         return _run_actors(w, opts, dirs, shown, own_start, lock_env, hooks)
     finally:
         w.restore()
@@ -276,7 +315,7 @@ def _after_acquire(w, hooks):
     return w.first is not None
 
 
-def _run_heavy(w, opts, shown, own_start, lock_env, hooks):
+def _run_heavy(w, opts, shown, own_start, lock_env, hooks, drop=()):
     locks.ensure_state_dir()
     lock = locks.heavy_lock_path()
     holder = dirlock.display_text(opts["holder"] or ("std: " + shown))
@@ -289,7 +328,7 @@ def _run_heavy(w, opts, shown, own_start, lock_env, hooks):
         dirlock.clean_leftovers(lock, lock_env)
         if _after_acquire(w, hooks):
             return 128 + int(w.first)
-        child = _supervise(w, opts["child"], _child_env(locks.HEAVY_TOKEN_ENV, r.token), hooks)
+        child = _supervise(w, opts["child"], _child_env(locks.HEAVY_TOKEN_ENV, r.token, drop), hooks)
         return _exit_code(w, child)
     finally:
         if not dirlock.release(lock, r.token):
