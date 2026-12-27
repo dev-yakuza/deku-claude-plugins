@@ -336,6 +336,10 @@ person's gates stay behind everything listed here.
   (`NODE_OPTIONS=…`, `env …`), options after `clip build`, and not from a folder inside the s2v checkout; `lock.py`
   checks the same form (exit 2) and the consent (exit 3) and drops `NODE_OPTIONS` and `NODE_PATH` from the build's
   environment. `clip status --json`, `clip build --dry-run --json` and `clip review --no-open --no-commands` run.
+- `node` is the program `node` by its name, or a path that resolves to the `node` on `PATH`. Any other file named
+  `node` (`./node`, `./bin/node`, `/tmp/x/node`, also `nodejs`, `bun`, `deno`, `tsx` by such a path) is a program run
+  by its path: refused in a Studio repository (G-OPAQUE), with or without the consent, and it is never a clip build's
+  `node` (`lock.py` refuses it too, exit 2).
 - `setup.py config video-consent` needs the person's `영상동의 <h12>` answer to a question that shows the label and
   every consent line in the repository's language (the guard compares them; the script checks them again); the
   record in `config.json` is a protected key, and so is `language`.

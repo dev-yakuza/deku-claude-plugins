@@ -583,7 +583,8 @@ def sanitize_reason(reason):
 
 def sanitize_prompt(prompt):
     """A generated video's prompt as ①'s question shows it: one line, no control characters, no "end of question",
-    at most clips.PROMPT_MAX characters (the script check allows no longer one, so nothing is cut)."""
+    at most clips.PROMPT_MAX characters (the script check allows no longer one and no "end of question" — gen_rules —
+    so for a prompt that passed it nothing is cut or removed; the removal stays a backstop)."""
     from ..clips import PROMPT_MAX
     t = " ".join(str(prompt or "").split())
     t = CONTROL.sub("", t)
@@ -838,7 +839,7 @@ def directive_attrs(line):
 
 def gen_rules(where, attrs):
     """The writer's rules for one `::video{gen=…}` once generated videos are on: the prompt is English in plain
-    ASCII and at most 400 characters (0.2.10, D16), a fallback or from= picture, takes= 1–2, no src=."""
+    ASCII and at most 400 characters (0.2.10, D16) without the words "end of question", a fallback or from= picture, takes= 1–2, no src=."""
     from ..clips import PROMPT_MAX
     out = []
     prompt = attrs.get("gen")
@@ -847,6 +848,9 @@ def gen_rules(where, attrs):
                    "punctuation)" % where)
     elif len(prompt) > PROMPT_MAX:
         out.append("%s — the prompt is at most %d characters (it has %d)" % (where, PROMPT_MAX, len(prompt)))
+    elif END_OF_QUESTION.lower() in " ".join(prompt.split()).lower():
+        out.append("%s — the prompt has the words \"%s\", which end a question block: ①'s question would not "
+                   "show the prompt s2v generates — reword it" % (where, END_OF_QUESTION))
     if "src" in attrs:
         out.append("%s — gen= and src= together: a generated video has no file of its own" % where)
     if not attrs.get("fallback") and not attrs.get("from"):

@@ -1066,6 +1066,8 @@ SHELL_DEPTH = 3
 
 INNER_KINDS = ("shell-c", "eval", "env-S", "script", "source", "stdin-interp", "heredoc-interp", "herestring-interp")
 STRING_KINDS = ("shell-c", "eval", "env-S", "heredoc-interp", "herestring-interp")  # text, not script files
+PATH_RUNNER_WHY = ("%s is not the node on PATH (a file of that name runs code the guard cannot check in a Studio "
+                   "repository) — run `node` by its name.")
 RUNNER_WHY = ("%s: the guard cannot read which command this runs in a Studio repository — run the command directly, "
               "one step per call.")
 PIECE_SPLIT = re.compile(r"[\s'\"`;|&()<>\0]+")
@@ -2803,7 +2805,7 @@ def _build_form_problem(ctx, cmd):
     except paths.UnsafeLocal as e:
         return str(e)
     run = run_folders(cmd)
-    why = clips.build_argv_problem(cmd.argv, s2v, run[0] if len(run) == 1 else None)
+    why = clips.build_argv_problem(cmd.argv, s2v, run[0] if len(run) == 1 else None, ctx.env.get("PATH"))
     if why:
         return why
     v = cmd.env
@@ -4899,6 +4901,10 @@ def studio_related(ctx, cmd, infos):
 def check_opaque(ctx, o, cmd, terms, infos, src_notes):
     if o.kind in ("runner", "zsh-table", "prompt-subst", "var-set"):
         return  # refused in check_shell_strings and check_zsh (G1 §1.2, §1.8, §1.9)
+    if o.kind == "path-runner":
+        if infos:
+            ctx.deny("G-OPAQUE", PATH_RUNNER_WHY % o.payload, src_notes)
+        return
     if o.kind == "unknown-command":
         name = (o.payload or "").split(" ")[0]
         ctx.deny("G-UNKNOWN", "\"%s\" is not a command on PATH, a builtin or a known alias/function, and the shell "

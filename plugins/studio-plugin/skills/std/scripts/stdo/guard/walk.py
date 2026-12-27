@@ -2688,11 +2688,16 @@ class Walker(object):
                 cmd.flags.add("run-unknown")
         # s2v
         run = cmd.run_cwds[0] if len(cmd.run_cwds) == 1 else None
-        form = recog.s2v_like(words, run, self.ctx.s2v_path)
+        pvals = state.paths or [self.ctx.env.get("PATH") or ""]
+        form = recog.s2v_like(words, run, self.ctx.s2v_path, pvals)
         if form is not None:
             cmd.s2v = recog.classify_s2v(words, run, self.ctx.s2v_path, state.paths or [], self.ctx.fs)
         # interpreters, scripts, lock.py
         fam = recog.interp_family(prog)
+        if fam == "node" and not recog.path_runner_ok(words[0].value, run, pvals):
+            # 0.2.10 review: a file named node that is not PATH's (a script the agent may have written) is not node
+            fam = None
+            self.emit_later(deferred, Opaque("path-runner", payload=words[0].value, cwds=cwd_list(cwds)), cmd)
         if fam is not None and not (cmd.s2v and cmd.s2v.form in ("node", "tsx", "node-unread", "main-unknown")):
             mode, val, rest = recog.parse_interp(fam, prog, args)
             if mode == "inline":

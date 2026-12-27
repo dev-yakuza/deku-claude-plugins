@@ -216,7 +216,8 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner, committe
     if consent[0] == "ok":  # 0.2.9: every clip the output shows has the person's pick or kept fallback
         problems += clips_mod.translation_problems(vdir, state, lang, ctx, providers, ins)  # 0.2.10 (D16)
         problems += spec_problems(state, lang, cur)  # 0.2.10: the generation's attributes are ①'s
-        problems += clips_mod.board_problems(state, ins, output, proxy)
+        problems += clips_mod.board_problems(state, ins, output, proxy, vdir=vdir,
+                                             record=clips_mod.consent_record(clips_mod.read_config(repo)))
         problems += clips_mod.credit_problems(vdir, state, lang, ins, output, consent[0], proxy,
                                               ins_of=clips_mod.inspect_of(vdir, dict(ctx, lang=lang), providers))
     else:  # an ai_generated entry without consent: refused like any unsupported entry

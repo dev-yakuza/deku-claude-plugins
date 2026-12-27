@@ -426,7 +426,29 @@ def _js_s2v_main(b, rest, cwd, s2v_path):
     return j if hit == "yes" else -2 if hit == "unknown" else None
 
 
-def s2v_like(words, cwd=None, s2v_path=None):
+def path_runner_ok(word, cwd, path=None):
+    """0.2.10 review: a JavaScript runner named by a path (`./node`, `/tmp/x/node`) is the runner only when it is the
+    one PATH finds (realpath; `path`: a PATH value or a list of them, this process's when None) or sits in a trusted
+    bin folder; any other file of that name — a script the agent wrote — is a program run by its path (G-OPAQUE),
+    never node. A bare name is the runner."""
+    if not word or "/" not in word:
+        return True
+    import shutil
+    w = word if os.path.isabs(word) else (os.path.join(cwd, word) if cwd else None)
+    if w is None:
+        return False
+    w = os.path.normpath(w)
+    if trusted_bin_dir(w):
+        return True
+    values = [path] if isinstance(path, str) else list(path) if path else [os.environ.get("PATH", "")]
+    for pv in values:  # every PATH the command may run with (the walk's state.paths)
+        found = shutil.which(base(word), path=pv or "")
+        if found and os.path.realpath(w) == os.path.realpath(found):
+            return True
+    return False
+
+
+def s2v_like(words, cwd=None, s2v_path=None, path=None):
     """Name/path looks like an s2v call (any runner form). `cwd` and `s2v_path` resolve a relative `main.js`."""
     if not words or words[0].value is None:
         return None
@@ -435,7 +457,7 @@ def s2v_like(words, cwd=None, s2v_path=None):
     if b == "s2v":
         return "path-bin" if "/" in v0 else "name"
     rest = [w.value for w in words[1:]]
-    if b in JS_RUNNERS:
+    if b in JS_RUNNERS and path_runner_ok(v0, cwd, path):
         j = _js_s2v_main(b, rest, cwd, s2v_path)
         if j == -1:
             return "node-unread"
@@ -482,7 +504,7 @@ def s2v_like(words, cwd=None, s2v_path=None):
 
 def classify_s2v(words, cwd, s2v_path, path_values, fs):
     """S2vForm or None. cwd: the single run cwd (None when unknown)."""
-    form = s2v_like(words, cwd, s2v_path)
+    form = s2v_like(words, cwd, s2v_path, path_values or None)
     if form is None:
         return None
     if form in ("node-unread", "main-unknown"):  # cannot tell whether s2v's main.js runs: refused

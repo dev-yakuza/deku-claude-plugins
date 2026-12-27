@@ -221,8 +221,10 @@ the repository): [docs/removing.md](docs/removing.md).
   control — needs a paid license for any use beyond narrow non-commercial purposes (personal learning or hobby
   unconnected to any business, or testing in a non-production environment); use that reaches end users, such as
   publishing a video, is not one of them. The license also requires saying that content is machine-generated
-  (Attachment A item 5), complying with AI regulations and keeping watermarks and provenance data (section 6), never
-  impersonating a real person (also through `from=` pictures), and no competing models or products. Its Acceptable
+  (Attachment A item 5), complying with AI regulations and keeping watermarks and provenance data (section 6), not
+  impersonating a real person without their consent (Studio is stricter: condition 1, also through `from=` pictures),
+  no training of other models for commercial use (item 18), and no products competing with the owner's commercial
+  products unless separately licensed (item 20). Its Acceptable
   Use Policy is a separate document that may be updated; the version in effect when you use the model applies, and
   Studio's consent does not cover later versions. The license applies to you; Studio and script2video do not
   distribute the weights. Studio's summary does not replace the license text. The text encoder is Gemma 4

@@ -20,7 +20,9 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
      (`/std config`).
      - Status: `python3 .claude/studio/scripts/state.py clip-status <video>` prints one line per pick key
        (`recorded`, `need-pick`, `need-build`, `failed`), `ready:`, `busy:` and, when keys need a build, the
-       minutes, `studio-run:` and `command:`. Exit 3: clips are off or the consent is stale — tell the person the
+       minutes, `studio-run:` and `command:`. A picked clip made with another model revision than the consent names
+       shows `need-pick` with `made with another model revision — redo or keep the fallback` (the video commit
+       would refuse it). Exit 3: clips are off or the consent is stale — tell the person the
        reason it prints; `/std config` consents (again).
      - A build: `busy:` not free → `state.py hold <video> lock --kind <gen|tts> --reason "<the busy line>"` and stop.
        `ready: no` → tell the person the reason (a machine that cannot make clips keeps the fallback). A `setup:`

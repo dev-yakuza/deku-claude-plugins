@@ -329,6 +329,10 @@ README には要約があり、このファイルには詳細があります。�
   s2v のチェックアウト内のフォルダから実行しない。`lock.py` も同じ形(exit 2)と同意(exit 3)を確かめ、build の環境から
   `NODE_OPTIONS`・`NODE_PATH` を消します。`clip status --json`、`clip build --dry-run --json`、`clip review --no-open
   --no-commands` は実行されます。
+- `node` は名前で呼んだ `node` プログラム、または `PATH` の `node` に解決されるパスです。それ以外の `node` という名前の
+  ファイル(`./node`、`./bin/node`、`/tmp/x/node`、そのようなパスの `nodejs`・`bun`・`deno`・`tsx` も)はパスで実行する
+  プログラムとして、Studio のリポジトリでは同意の有無にかかわらず拒否され(G-OPAQUE)、clip build の `node` にはなりません
+  (`lock.py` も拒否、exit 2)。
 - `setup.py config video-consent` には、ラベルとリポジトリの言語の同意の行をすべて見せた質問への人の `영상동의 <h12>`
   の答えが必要です(ガードが比べ、スクリプトがもう一度確かめる)。`config.json` の記録は保護キーで、`language` も同様
   です。

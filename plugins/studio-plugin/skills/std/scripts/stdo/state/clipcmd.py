@@ -79,11 +79,19 @@ def status(repo, vdir, state, lang, ctx, o, providers):
         raise Refused("cannot ask s2v about clips: %s" % e, C.WAIT)
     st = st if isinstance(st, dict) else {}
     states = {}
+    record = clips.consent_record(clips.read_config(repo))
     for k, xs in keys.items():
         states[k] = clips.key_state(xs, recs.get(k), proxy)
+        other = None
+        if states[k] == "recorded" and recs[k].get("choice") == "pick":
+            other = clips.model_problem(vdir, k, record)  # the video commit's comparison: not recorded
+            if other:
+                states[k] = "need-pick"
         x = xs[0]
         line = "clip %s %s — %s · round %s" % (k[:8], states[k], ", ".join(y.get("clip_id") or "?" for y in xs),
                                               x.get("round"))
+        if other:
+            line += " · %s (%s)" % (clips.OTHER_MODEL, other)
         if x.get("candidates"):
             line += " · candidates %s" % ", ".join(c.get("name") for c in x["candidates"])
         if x.get("failed"):

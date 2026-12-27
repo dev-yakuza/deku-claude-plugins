@@ -644,5 +644,10 @@ stays, `credit-preview`, `clip-status`, the pick and the build refused, the rend
 pass — the commit's board check judges the committed record; the pre-commit hook's `light_check`: another or no
 `picked_from.model`, an unknown license sha, no s2v in machine.json and no s2v call) and `EndToEndFake` (the consent,
 two generated videos, ①–④b with their AI lines, the video commit staging the two clips and `clips/clips.json`).
+Review fixes (0.2.10): `PathNode` (a file named node that is not PATH's — `./node`, `bin/node`, `/tmp/x/node`, a
+`nodejs` or `bun` by such a path — is G-OPAQUE with or without the consent and never a build's node;
+`clips.is_path_node`), the lock's license name and address against `LICENSE_TERMS` (the preview and the consent
+refuse another), a prompt with "end of question" refused by the gen rules, and board's check and `clip-status`
+comparing a picked clip's model revision with the consent record as the commit does (`clips.model_problem`).
 `stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
 `router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.

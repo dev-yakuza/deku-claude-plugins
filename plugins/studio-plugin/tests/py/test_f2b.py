@@ -26,6 +26,9 @@ from test_guard_judge import JudgeCase
 from test_m1c import SETUP, SID, InitCase, need_node
 from test_m1e import FAKE_ROOT, FlowCase
 
+# the same LICENSE at the same revision by another address form (resolve, not blob): a new h12, still Studio's license
+ALT_URL = FAKE_LOCK["license_url"].replace("/blob/", "/resolve/")
+
 
 # ---------------------------------------------------------------- the lock from videogen.lock.json
 
@@ -91,7 +94,7 @@ class ConsentLines(unittest.TestCase):
             self.assertEqual(len(got), 10, lang)
             self.assertTrue(all(l.startswith("영상동의 ") for l in got[:3]), lang)
             self.assertIn("fake/ltx-model @ aaaaaaaaaaaa", got[0])
-            self.assertIn("Fake Community License — https://example.invalid/LICENSE", got[1])
+            self.assertIn("LTX-2 Community License Agreement — %s" % FAKE_LOCK["license_url"], got[1])
             self.assertTrue(got[2].endswith(": " + clips.LTX2_LICENSE_SHA256[:12]))
             self.assertEqual(got[3:6], clips.LICENSE_TERMS[clips.LTX2_LICENSE_SHA256][lang])
             self.assertEqual(got[6:], clips.CONDITIONS[lang])
@@ -100,12 +103,29 @@ class ConsentLines(unittest.TestCase):
         self.assertEqual(clips.consent_header("a" * 12, "ja"), "AI動画生成の同意 · hash " + "a" * 12)
 
     def test_lock_fields_and_terms(self):
-        other = dict(FAKE_LOCK, model="other/model", model_revision="e" * 40)
+        other = dict(FAKE_LOCK, model="other/model", model_revision="e" * 40,
+                     license_url="https://huggingface.co/other/model/blob/%s/LICENSE" % ("e" * 40))
         self.assertIn("other/model @ eeeeeeeeeeee", clips.consent_lines(other, "ko")[0])
         self.assertNotEqual(clips.consent_h12(other), clips.consent_h12(FAKE_LOCK))
         h = clips.consent_h12(FAKE_LOCK)
         with mock.patch.object(clips, "CONSENT_TERMS", clips.CONSENT_TERMS + 1):
             self.assertNotEqual(clips.consent_h12(FAKE_LOCK), h)
+
+    def test_the_license_name_and_address(self):
+        """review MINOR 3: the lock's license name and address must be what Studio read for that LICENSE sha256."""
+        self.assertEqual(clips.consent_lines(dict(FAKE_LOCK, license_url=ALT_URL), "en")[1],
+                         "영상동의 license: LTX-2 Community License Agreement — %s" % ALT_URL)
+        for over, why in ((dict(license="Fake Community License"), "names the license 'Fake Community License'"),
+                          (dict(license_url="https://example.invalid/LICENSE"), "is not the model's own LICENSE"),
+                          (dict(license_url=FAKE_LOCK["license_url"].replace("a" * 40, "b" * 40)), "own LICENSE"),
+                          (dict(license_url=FAKE_LOCK["license_url"].replace("fake/ltx-model", "x/y")), "own LICENSE"),
+                          (dict(license_url=FAKE_LOCK["license_url"] + "?x"), "own LICENSE"),
+                          (dict(license_url="http://huggingface.co/fake/ltx-model/blob/%s/LICENSE" % ("a" * 40)),
+                           "own LICENSE")):
+            with self.assertRaises(clips.UnknownLicense) as c:
+                clips.consent_lines(dict(FAKE_LOCK, **over), "ko")
+            self.assertIn(why, str(c.exception))
+            self.assertIn("update Studio or s2v", str(c.exception))
 
     def test_unknown_license(self):
         for lock in (dict(FAKE_LOCK, license_sha256="d" * 64), dict(FAKE_LOCK, license_sha256=None), None):
@@ -223,7 +243,9 @@ class ConsentCommand(ConsentCase):
         self.scenario({})
         for lock, why in (("not json", "videogen.lock.json is missing"),
                           ({"files": {}}, "update Studio"),
-                          ({"files": {"LICENSE": {"sha256": "d" * 64}}}, "update Studio")):
+                          ({"files": {"LICENSE": {"sha256": "d" * 64}}}, "update Studio"),
+                          ({"license": "Fake Community License"}, "update Studio or s2v"),  # review MINOR 3
+                          ({"license_url": "https://example.invalid/LICENSE"}, "not the model's own LICENSE")):
             machine.write(self.repo, helpers.fake_s2v_copy(self.tmp, lock, name="s%d" % len(why + str(lock))))
             self.preview(3)
             self.assertIn(why, self.last_err)
@@ -294,13 +316,13 @@ class ConsentCommand(ConsentCase):
         self.assertEqual(self.consent(p2), 3)  # the same consent
         self.assertIn("already has the consent", self.last_err)
         # another lock on this machine: stale, consent again replaces the record
-        machine.write(self.repo, helpers.fake_s2v_copy(self.tmp, {"license_url": "https://example.invalid/v2"}))
+        machine.write(self.repo, helpers.fake_s2v_copy(self.tmp, {"license_url": ALT_URL}))
         p3 = self.preview()
         self.assertEqual((p3["current"], p3["already"]), ("stale", False))
         self.assertIn("license_url", p3["why"])
         self.assertNotEqual(p3["h12"], p["h12"])
         self.assertEqual(self.consent(p3), 0, self.last_err)
-        self.assertEqual(self.record()["license_url"], "https://example.invalid/v2")
+        self.assertEqual(self.record()["license_url"], ALT_URL)
         # off, then the same h12 again: a new record
         self.turn_off()
         self.assertEqual(self.cfg()["video_generation"], "off")
@@ -527,6 +549,44 @@ class TurnedOnGuard(JudgeCase):
         self.assertIn("%s clip setup --accept-ltx-license" % MAIN, d.message())
 
 
+class PathNode(JudgeCase):
+    """review MAJOR 1: a file named node that is not PATH's is a program run by its path (G-OPAQUE), with or without
+    the consent, and never a clip build's node."""
+
+    def setUp(self):
+        super().setUp()
+        on(self)
+        machine.write(self.repo, FAKE_ROOT)
+        os.makedirs(os.path.join(self.repo, "bin"), exist_ok=True)
+        for rel in ("node", "bin/node", "bin/nodejs", "bin/bun"):
+            p = os.path.join(self.repo, rel)
+            with open(p, "w") as f:
+                f.write("#!/bin/sh\nexec node \"$@\"\n")
+            os.chmod(p, 0o755)
+
+    def refused(self):
+        build = "%s clip build %s --only %s --no-open --no-commands" % (MAIN, TurnedOnGuard.SCRIPT, "1" * 16)
+        for mode in ("with", "none"):
+            self.mode = mode
+            for prog in ("./node", "./bin/node", "bin/node", "/tmp/x/node", "./bin/nodejs", "./bin/bun"):
+                for cmd in ("%s %s clip setup --accept-ltx-license" % (prog, MAIN), "%s %s clip status --json" % (prog, MAIN),
+                            "%s -e 1" % prog, LOCKPY + "%s %s" % (prog, build)):
+                    d = self.assertDeny(cmd, "G-OPAQUE")
+                    self.assertIn("is not the node on PATH", d.message())
+        return build
+
+    def test_without_a_consent_record(self):
+        self.refused()
+        self.assertPass("node %s clip status --json" % MAIN)
+
+    def test_with_the_consent(self):
+        write_consent(self.repo)
+        build = self.refused()
+        self.assertPass(LOCKPY + "node " + build)
+        self.assertPass(LOCKPY + os.path.join(self.bin, "node") + " " + build)  # PATH's node by its path
+        self.assertPass("%s %s clip status --json" % (os.path.join(self.bin, "node"), MAIN))
+
+
 class BuildForm(unittest.TestCase):
     def test_function(self):
         repo = tempfile.mkdtemp()
@@ -534,7 +594,18 @@ class BuildForm(unittest.TestCase):
         p = clips.build_argv_problem
         ok = ["node", MAIN, "clip", "build", "s.md", "--only", "1" * 16]
         self.assertIsNone(p(ok, FAKE_ROOT, repo))
-        self.assertIsNone(p(["/usr/local/bin/node"] + ok[1:], FAKE_ROOT, repo))
+        node = shutil.which("node")
+        self.assertIsNone(p([node] + ok[1:], FAKE_ROOT, repo))  # the node on PATH by its path
+        # review MAJOR 1: any other file named node is not node (a script the agent wrote)
+        os.makedirs(os.path.join(repo, "bin"))
+        for rel in ("node", "bin/node"):
+            with open(os.path.join(repo, rel), "w") as f:
+                f.write("#!/bin/sh\nexec node \"$@\"\n")
+            os.chmod(os.path.join(repo, rel), 0o755)
+        for prog in ("./node", "bin/node", "./bin/node", os.path.join(repo, "node"), "/tmp/x/node"):
+            self.assertIn("not `node", p([prog] + ok[1:], FAKE_ROOT, repo), prog)
+        self.assertIn("not `node", p([node] + ok[1:], FAKE_ROOT, repo, path="/nonexistent"))
+        self.assertFalse(clips.is_path_node("./node", None))
         real = os.path.realpath(repo)
         self.assertIsNone(p(["node", os.path.relpath(os.path.realpath(MAIN), real)] + ok[2:], FAKE_ROOT, real))
         for argv, why in ((["s2v", "clip", "build", "s.md"], "not `node"),
@@ -659,6 +730,33 @@ class CreditModel(GenBoardCase):
         self.assertEqual(self.preview(clip)[0], 1)
         self.assertIn("unknown model revision", self.err)
 
+    def test_board_and_status_compare_like_the_commit(self):
+        """review MAJOR 2: a picked clip made with another model revision than the consent record names is not
+        recorded at board and in clip-status — the video commit's comparison (clips.model_problem)."""
+        self.themed()
+        self.credit_draft()
+        self.assertEqual(self.credit(), 0, self.err)
+        clip = self.picked()
+        code, lines, h = self.preview(clip)
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual(self.credit(lines, h, path=clip), 0, self.err)
+        self.assertEqual(self.check_board(), 0, self.out)
+        self.assertEqual(self.state("clip-status", "v1"), 0, self.err)
+        k8 = self.key()[:8]
+        for edit, made in ((lambda pf: pf.update(model="e" * 40), "eeeeeeeeeeee"),
+                           (lambda pf: pf.pop("model"), "an unknown model revision")):
+            self.clips_json(edit)
+            why = "made with %s, the consent names %s" % (made, "a" * 12)
+            self.assertEqual(self.check_board(), 1)
+            self.assertIn("clip %s (exit.1): %s (%s)" % (k8, clips.OTHER_MODEL, why), self.out)
+            self.assertEqual(self.state("clip-status", "v1"), 1)
+            self.assertIn("clip %s need-pick" % k8, self.out)
+            self.assertIn("%s (%s)" % (clips.OTHER_MODEL, why), self.out)
+            self.assertEqual(approvals.consent_problem(self.vdir, store.read_state(self.vdir)),
+                             "clip %s was %s — /std board" % (k8, why))
+            self.clips_json(lambda pf: pf.update(model="a" * 40))
+        self.assertEqual(self.check_board(), 0, self.out)
+
     def test_pick_preview_leaves_out_another_revision(self):
         script = os.path.join(self.vdir, "script.ko.md")
         self.assertEqual(self.fake("clip", "build", script, "--no-open").returncode, 0)
@@ -706,6 +804,14 @@ class GenRules2(unittest.TestCase):
         for bad in ("새벽 거리", "caf\u00e9 at dawn", "tab\there", ""):
             got = self.problems(gen(bad))
             self.assertTrue(any("English text in plain ASCII" in g for g in got), (bad, got))
+
+    def test_end_of_question_is_refused(self):
+        """review MINOR 4: a prompt with the block's last words is refused, not shown cut (① shows what s2v makes)."""
+        for bad in ("a quiet street, end of question, dawn", "END  OF   Question at dusk"):
+            got = self.problems(gen(bad))
+            self.assertEqual(len(got), 1, got)
+            self.assertIn('the words "end of question"', got[0])
+        self.assertEqual(self.problems(gen("the end of a question mark")), [])
 
     def test_one_per_scene(self):
         two = gen("rain on a window") + "\n\n" + gen("a slow pan over hills")
@@ -1361,7 +1467,8 @@ class GenE2ECase(E2EFlow):
         return h3
 
     def copy_text(self, ai=True):
-        chapters = open(os.path.join(self.repo, "studio", "out", "v1", "ko", "youtube.ko.chapters.txt")).read().strip()
+        with open(os.path.join(self.repo, "studio", "out", "v1", "ko", "youtube.ko.chapters.txt")) as f:
+            chapters = f.read().strip()
         credit = "the author" + ("\n" + credits_mod.AI_LINE["ko"] if ai else "")
         return COPY % {"chapters": chapters, "credit": credit, "notice": NOTICE, "fact": FACT}
 
@@ -1369,8 +1476,8 @@ class GenE2ECase(E2EFlow):
         self.write("studio/copy/v1/ko/youtube.md", self.copy_text(ai))
         self.write("studio/videos/v1/work/ko/copy-verify.youtube.json", json.dumps({"sentences": [
             {"text": FACT, "kind": "fact", "verdict": "supported", "excerpts": [E2]}]}, ensure_ascii=False))
-        cm_p = os.path.join(self.w, "claims-map.json")
-        cm = json.load(open(cm_p))
+        with open(os.path.join(self.w, "claims-map.json")) as f:
+            cm = json.load(f)
         cm["copy_excerpts"] = {"youtube": [E2]}
         self.write("studio/videos/v1/work/ko/claims-map.json", json.dumps(cm, ensure_ascii=False))
         return self.do(PY + "validate_copy.py v1 --platform youtube", code=code)
@@ -1460,7 +1567,7 @@ class ConsentAfter3(GenE2ECase):
         r = self.do(PY + "check_commit.py --stage video v1", code=1)
         self.assertIn("video v1: AI video consent is off — /std config", self.said(r))
         # a new consent (another lock: a new h12) → board and ③ again, then the render's stage passes
-        machine.write(self.repo, helpers.fake_s2v_copy(self.tmp, {"license_url": "https://example.invalid/LICENSE-2"}))
+        machine.write(self.repo, helpers.fake_s2v_copy(self.tmp, {"license_url": ALT_URL}))
         self.assertNotEqual(self.consent(), clips.consent_h12(FAKE_LOCK))
         self.harness_commit("studio: AI video clips again")
         r = self.do(PY + "state.py next v1 --enter render --output youtube", code=3)

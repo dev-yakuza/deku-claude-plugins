@@ -58,8 +58,13 @@ HEAD = {
 QUESTION = {"ko": "AI 영상 생성 동의 · hash %s", "en": "AI video generation consent · hash %s",
             "ja": "AI動画生成の同意 · hash %s"}
 # the license's summary: only for a LICENSE Studio has read (raise CONSENT_TERMS when the conditions' wording changes)
+# each entry also names the license as that LICENSE calls itself (`license`) and the form of its address
+# (`license_url`: a pattern over the lock's own repo and revision) — consent_lines refuses a lock whose name or address
+# for this sha is another (the lock file is a file on this machine; its first two lines must be the license read here)
 LICENSE_TERMS = {
     LTX2_LICENSE_SHA256: {
+        "license": "LTX-2 Community License Agreement",
+        "license_url": r"^https://huggingface\.co/{repo}/(?:blob|resolve)/{revision}/LICENSE$",
         "ko": [
             '라이선스 요약 1: 연매출 US$1천만 이상 단체(자회사·계열사·공동 지배 회사 합산)는 좁은 비상업 목적(직간접 대가 없이, 개인의 상업과 무관한 학습·취미 또는 비운영 환경의 '
             '시험·평가·비상업 연구개발) 밖의 모든 이용에 라이선스 소유자(Lightricks)의 유료 라이선스가 필요하다 — 최종 사용자에게 영향을 주는 이용(영상 공개)이나 수익 활동은 '
@@ -142,15 +147,34 @@ def consent_lang(lang):
     return lang if lang in LANGS else "en"
 
 
+def license_mismatch(lock, terms):
+    """The lock's license name and address against what Studio read for its LICENSE sha256 (LICENSE_TERMS): the
+    reason they differ, else None."""
+    sha12 = str(lock.get("license_sha256"))[:12]
+    if lock.get("license") != terms.get("license"):
+        return "the lock names the license %r, but the LICENSE (sha %s) Studio read is %r — update Studio or s2v" % (
+            lock.get("license"), sha12, terms.get("license"))
+    pat = terms.get("license_url") or ""
+    url = pat.replace("{repo}", re.escape(str(lock.get("model") or ""))).replace(
+        "{revision}", re.escape(str(lock.get("model_revision") or "")))
+    if not isinstance(lock.get("license_url"), str) or not re.match(url, lock["license_url"]):
+        return "the lock's license address %s is not the model's own LICENSE at its revision (sha %s) — update " \
+               "Studio or s2v" % (lock.get("license_url"), sha12)
+    return None
+
+
 def consent_lines(lock, lang):
     """The ten lines the person agrees to, in the repository's language (ko, en or ja; any other: en): three from the
-    lock, the license's summary (by its sha256), Studio's conditions. Raises UnknownLicense (no lock, or a license
-    Studio has not summarized). Every line is bound by consent_h12 (the lock's fields and CONSENT_TERMS)."""
+    lock, the license's summary (by its sha256), Studio's conditions. Raises UnknownLicense (no lock, a license
+    Studio has not summarized, or a license name or address that is not the one Studio read for that sha). Every line is bound by consent_h12 (the lock's fields and CONSENT_TERMS)."""
     if not isinstance(lock, dict):
         raise UnknownLicense(NO_LOCK)
     terms = LICENSE_TERMS.get(lock.get("license_sha256")) if isinstance(lock.get("license_sha256"), str) else None
     if terms is None:
         raise UnknownLicense(UNKNOWN_LICENSE)
+    why = license_mismatch(lock, terms)
+    if why:
+        raise UnknownLicense(why)
     lang = consent_lang(lang)
     h = HEAD[lang]
     return [h[0] % (lock.get("model"), str(lock.get("model_revision") or "")[:12]),
@@ -336,11 +360,31 @@ def _inside(path, folder):
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
-def build_argv_problem(argv, s2v_path, cwd):
+def is_path_node(word, cwd, path=None):
+    """`word` (a command's program) is the node on PATH: the word `node` itself, or a path that resolves (realpath)
+    to the node PATH finds (`path`: the PATH to search, the process's when None). Any other file named `node` — a
+    script the agent wrote — is not."""
+    if word == "node":
+        return True
+    if not isinstance(word, str) or os.path.basename(word) != "node" or "/" not in word:
+        return False
+    import shutil
+    found = shutil.which("node", path=path)
+    if not found:
+        return False
+    if not os.path.isabs(word):
+        if not cwd:
+            return False
+        word = os.path.join(cwd, word)
+    return os.path.realpath(word) == os.path.realpath(found)
+
+
+def build_argv_problem(argv, s2v_path, cwd, path=None):
     """None when `argv` (run in `cwd`) is exactly `node <s2v_path>/packages/cli/dist/main.js clip build …`: the
-    program's name is `node`, no node option before main.js, main.js resolves (realpath) to this machine's s2v's,
-    `clip build` comes right after it, and the folder it runs in is not inside the s2v checkout (its node_modules and
-    settings are never picked up). Else the reason. The guard and lock.py call this one function (plan §4.1)."""
+    program is the node on PATH (is_path_node), no node option before main.js, main.js resolves (realpath) to this
+    machine's s2v's, `clip build` comes right after it, and the folder it runs in is not inside the s2v checkout (its
+    node_modules and settings are never picked up). Else the reason. The guard and lock.py call this one function
+    (plan §4.1); `path`: the PATH node is found in (the guard: the hook's; None: this process's)."""
     argv = list(argv or [])
     if any(not isinstance(a, str) for a in argv):
         return "a word of the command line cannot be read"
@@ -348,8 +392,8 @@ def build_argv_problem(argv, s2v_path, cwd):
         return "this machine's s2v path is not set (machine.json)"
     if not cwd:
         return "the folder it runs in cannot be told"
-    if len(argv) < 4 or os.path.basename(argv[0]) != "node":
-        return "not `node <s2v main.js> clip build …`"
+    if len(argv) < 4 or not is_path_node(argv[0], cwd, path):
+        return "not `node <s2v main.js> clip build …` (the program is `node` from PATH)"
     if argv[1].startswith("-"):
         return "a node option (%s) before main.js" % argv[1]
     main = os.path.realpath(os.path.join(s2v_path, "packages", "cli", "dist", "main.js"))
@@ -481,8 +525,12 @@ def state_problem(st, key, xs, rec, proxy, video):
         where, video, key[:8])
 
 
-def board_problems(state, ins, output, proxy=False):
-    """Every key the output shows must be `recorded` (the board's clip step)."""
+OTHER_MODEL = "made with another model revision — redo or keep the fallback"
+
+
+def board_problems(state, ins, output, proxy=False, vdir=None, record=None):
+    """Every key the output shows must be `recorded` (the board's clip step); with `vdir`, a recorded pick also made
+    with the model revision the consent record names (`record`: the video commit's comparison, model_problem)."""
     recs = state.get("clips") if isinstance(state.get("clips"), dict) else {}
     out = []
     for key, xs in by_key(visible(entries(ins), output)).items():
@@ -490,6 +538,12 @@ def board_problems(state, ins, output, proxy=False):
         st = key_state(xs, rec, proxy)
         if st != "recorded":
             out.append(state_problem(st, key, xs, rec, proxy, state.get("video")))
+        elif vdir is not None and rec.get("choice") == "pick":
+            why = model_problem(vdir, key, record)
+            if why:
+                out.append("clip %s (%s): %s (%s) — state.py clip-pick-preview %s %s, ask, clip-pick" % (
+                    key[:8], ", ".join(x.get("clip_id") or "?" for x in xs), OTHER_MODEL, why, state.get("video"),
+                    key[:8]))
     return out
 
 
@@ -587,13 +641,23 @@ def committed_consent_problem(record, vdir, picks):
     if record.get("license_sha256") not in LICENSE_TERMS:
         return "this Studio does not know the consented license (sha %s) — update Studio" % (
             str(record.get("license_sha256"))[:12])
-    want = record.get("model_revision")
     for key in sorted(picks):
-        made = picked_model(vdir, key)
-        if made != want:
-            return "clip %s was made with %s, the consent names %s — /std board" % (
-                key[:8], made[:12] if made else "an unknown model revision", str(want)[:12])
+        why = model_problem(vdir, key, record)
+        if why:
+            return "clip %s was %s — /std board" % (key[:8], why)
     return None
+
+
+def model_problem(vdir, key, record):
+    """A picked clip made with another model revision than the consent record names (clips.json picked_from.model;
+    unknown is refused, D14): "made with <rev12>, the consent names <rev12>", else None. The video commit, board's
+    check and clip-status compare with this one function."""
+    want = record.get("model_revision") if isinstance(record, dict) else None
+    made = picked_model(vdir, key)
+    if made is not None and made == want:
+        return None
+    return "made with %s, the consent names %s" % (made[:12] if made else "an unknown model revision",
+                                                   str(want)[:12])
 
 
 # ---------- the model revision a clip was made with (D14: unknown is refused) ----------

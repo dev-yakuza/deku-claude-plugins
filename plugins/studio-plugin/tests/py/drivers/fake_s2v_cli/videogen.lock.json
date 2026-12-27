@@ -1,11 +1,11 @@
 {
-  "$comment": "The fake s2v's pinned video model (Studio's tests). The LICENSE sha256 is the real LTX-2 Community License's, so the consent is ok in every test process without patching Studio's summary table.",
+  "$comment": "The fake s2v's pinned video model (Studio's tests). The LICENSE sha256, the license's name and the form of its address are the real LTX-2 Community License's, so the consent is ok in every test process without patching Studio's summary table.",
   "model": {
     "name": "fake-ltx-model",
     "repo": "fake/ltx-model",
     "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "license": "Fake Community License",
-    "license_url": "https://example.invalid/LICENSE",
+    "license": "LTX-2 Community License Agreement",
+    "license_url": "https://huggingface.co/fake/ltx-model/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/LICENSE",
     "files": {
       "LICENSE": {
         "sha256": "f73a218c7d5acb02e607d6ac3b1ae11f26b346f08674e0cbad3f0f0e600244e1",

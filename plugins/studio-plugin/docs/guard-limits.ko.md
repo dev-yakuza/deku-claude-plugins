@@ -311,6 +311,9 @@ README에는 요약이 있고, 이 파일에는 자세한 내용이 있습니다
   (`NODE_OPTIONS=…`, `env …`), 옵션은 `clip build` 뒤, s2v 체크아웃 안의 폴더에서 실행하지 않음. `lock.py`도 같은 형태
   (exit 2)와 동의(exit 3)를 확인하고 build의 환경에서 `NODE_OPTIONS`·`NODE_PATH`를 지웁니다. `clip status --json`,
   `clip build --dry-run --json`, `clip review --no-open --no-commands`는 실행됩니다.
+- `node`는 이름으로 부른 `node` 프로그램, 또는 `PATH`의 `node`로 풀리는 경로입니다. 그 밖의 `node`라는 이름의 파일
+  (`./node`, `./bin/node`, `/tmp/x/node`, 그런 경로의 `nodejs`·`bun`·`deno`·`tsx`도)은 경로로 실행하는 프로그램이라
+  Studio 레포에서 동의가 있든 없든 거부되고(G-OPAQUE), clip build의 `node`가 되지 않습니다(`lock.py`도 거부, exit 2).
 - `setup.py config video-consent`에는 라벨과 레포 언어의 동의 줄을 모두 보인 질문에 대한 사람의 `영상동의 <h12>` 답이
   필요합니다(가드가 비교하고 스크립트가 다시 확인). `config.json`의 기록은 보호 키이고 `language`도 그렇습니다.
 - 가드가 보지 않는 것: 사람이 자기 터미널에서 실행하는 명령(모델 설치, 거기서의 build)과 사람이 손으로 `config.json`을
