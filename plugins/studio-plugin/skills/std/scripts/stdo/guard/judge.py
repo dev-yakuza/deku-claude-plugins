@@ -3476,7 +3476,7 @@ def decide_bash(ctx, command):
             per_command(ctx, c, infos, nd.sub)
         ctx.current = None
     ctx.scan, ctx.command = sc, command
-    check_path_dirs(ctx, [sc] + [nd.sub for nd in flat if nd.sub is not None], src_notes)
+    check_path_dirs(ctx, [sc] + [nd.sub for nd in flat if nd.sub is not None], src_notes, budget)
     for c in list(sc.commands) + nested_cmds:  # §1.10
         if unmodelled(ctx, c):
             ctx.current = c
@@ -4917,6 +4917,16 @@ def _write_values(c):
     vals = [r.target.value for r in c.redirs if r.target is not None and r.target.value is not None and
             r.mode in ("write", "append", "rw")]
     prog = os.path.basename(c.prog or "")
+    try:
+        eprog, ewords = effective(c)
+    except Exception:  # noqa: BLE001 — a command effective() cannot unwrap: its own words
+        eprog, ewords = prog, c.words[1:]
+    if eprog in protect.READ_WRITERS:  # round 7 MINOR-4: sort -o FILE, uniq's and xxd's second operand, tree -o
+        try:
+            vals.extend(v for _w, v in read_writer_targets(None, c, eprog, ewords, None) if v is not None)
+        except Exception:  # noqa: BLE001 — words it cannot read: the unknown target
+            vals.append(None)
+        return [v for v in vals if v is not None]
     if (not is_writer(c) and prog not in ALL_TARGETS) or prog in TEXT_BUILTINS:
         return vals
     args = [w.value for w in c.words[1:]]
@@ -4947,25 +4957,74 @@ SUSPECT_CODE_RE = re.compile(
     r"\bmarshal\b|\bpickle\b|\bimportlib\b|\bctypes\b|\bsocket\b|urllib|requests|\bfs\b|child_process|"
     r"\brequire\s*\(|\bimport\s*\(|process\.binding|\bFunction\s*\(|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|"
     r"fromhex|\bdecode\s*\(|\bunhexlify\b|\bzlib\b|\bsystem\b|`|\bopen\b\s*[(]?\s*[>|]|\bunlink\b|\brename\b|"
-    r"\bFile\.|\bIO\.|\bKernel\b|%x|\bspawn\b")
+    r"\bFile\.|\bIO\.|\bKernel\b|%x|\bspawn\b|"
+    # round 7 MAJOR-1: renames, moves, copies and writes by any spelling, a module loaded by a built name
+    r"\breplace\s*\(|\b(?:sym)?link\s*\(|rename\w*|\bmove\s*\(|FileUtils|File::|getBuiltinModule|"
+    r"module\.constructor|_load\s*\(|copy\w*\s*\(|write\w*\s*\(|mkdir|makedirs|chmod|\bfrom\s+os\b|"
+    r"\bimport\s+os\s+as\b|\bimport\s+os\.path\s+as\b")
+
+
+def _stop_roots(cwds):
+    """round 7 MAJOR-1: the folders a guarded folder's holders are listed up to — the run folders, their
+    repositories' roots and HOME."""
+    roots = set()
+    for c in cwds or ():
+        c = os.path.normpath(c)
+        roots.add(c)
+        p = c
+        for _ in range(64):
+            if os.path.exists(os.path.join(p, ".git")):
+                roots.add(p)
+                break
+            q = os.path.dirname(p)
+            if q == p:
+                break
+            p = q
+    home = os.environ.get("HOME")
+    if home:
+        roots.add(os.path.normpath(home))
+    roots.discard("/")
+    return roots
+
+
+def _holders(d, roots):
+    """round 7 MAJOR-1: the folders holding `d` below the nearest stop root (`.venv` for `.venv/bin`, `.cargo` for
+    `~/.cargo/bin`); up to three when no root holds it."""
+    out, p = [], os.path.normpath(d)
+    for _ in range(3 if not any(p.startswith(r + "/") for r in roots) else 64):
+        q = os.path.dirname(p)
+        if q == p or q in roots or q == "/":
+            break
+        out.append(q)
+        p = q
+    return out
 
 
 def _names_dir(text, dirs, cwds):
-    """round 6 MAJOR-A: whether code text names one of the guarded folders (absolute, real or relative to its run
-    folder, or the folder's last two parts)."""
+    """round 6 MAJOR-A, round 7 MAJOR-1: whether code text names one of the guarded folders or a folder holding one
+    up to the run folder, the repository root or HOME (absolute, real, relative to its run folder or HOME, the
+    folder's last two parts, the name of the holder right under a stop root)."""
     forms = set()
-    for d in dirs:
-        forms |= _forms(d)
-        parts = d.rstrip("/").split("/")
+    roots = _stop_roots(cwds)
+    home = os.environ.get("HOME")
+    for d0 in dirs:
+        hs = _holders(d0, roots)
+        for d in [d0] + hs:
+            forms |= _forms(d)
+            if d is not d0 and (os.path.dirname(d) in roots or d == hs[-1]):
+                forms.add(os.path.basename(d))
+            if home and d.startswith(home.rstrip("/") + "/"):
+                forms.add("~/" + d[len(home.rstrip("/")) + 1:])
+            for c in cwds or ():
+                try:
+                    rel = os.path.relpath(d, c)
+                except ValueError:
+                    continue
+                if not rel.startswith(".."):
+                    forms.add(rel)
+        parts = d0.rstrip("/").split("/")
         if len(parts) >= 2:
             forms.add("/".join(parts[-2:]))
-        for c in cwds or ():
-            try:
-                rel = os.path.relpath(d, c)
-            except ValueError:
-                continue
-            if not rel.startswith(".."):
-                forms.add(rel)
     for f in forms:
         if f and f != "." and re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(f), text):
             return True
@@ -4992,7 +5051,8 @@ def _maker(c):
                 files.append(v.split("=", 1)[1])
             elif v is not None and v.startswith("-f") and len(v) > 2:
                 files.append(v[2:])
-        return ("make", "`%s`" % prog, files or ["GNUmakefile", "makefile", "Makefile"])
+        files = files or ["GNUmakefile", "makefile", "Makefile"]  # in its run folder (walk reads -C / --directory)
+        return ("make", "`%s`" % prog, files)
     if prog in ("awk", "gawk", "nawk", "mawk"):
         if any(w.value is None or w.value.startswith("-f") or AWK_WRITE_RE.search(w.value) for w in c.words[1:]):
             return ("awk", "`%s`'s program" % prog, " ".join(w.value for w in c.words[1:] if w.value is not None)
@@ -5037,6 +5097,8 @@ def _maker(c):
 def _written_in_call(ctx, cmds, value, cwd_cmd):
     """round 6 MAJOR-A: whether a command of the call writes `value` (resolved against `cwd_cmd`'s folders), or one
     that holds it."""
+    if value is None or value == "-":
+        return True
     targets = [ab for ab, _real, _ri in resolve_all(ctx, cwd_cmd, value) if ab is not None]
     if not targets:
         return True
@@ -5056,6 +5118,25 @@ def _written_in_call(ctx, cmds, value, cwd_cmd):
     return False
 
 
+MAKE_ENV = ("MAKEFILES", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS")
+
+
+def _make_env_set(o, cmds):
+    """round 7 MINOR-5: MAKEFILES / MAKEFLAGS set on make or exported in the call (make reads more makefiles or
+    options from them)."""
+    try:
+        if any(n in o.env.set for n in MAKE_ENV) or o.env.unknown:
+            return True
+    except (AttributeError, TypeError):
+        return True
+    for x in cmds:
+        if os.path.basename(x.prog or "") in ("export", "typeset", "declare", "set", "setopt", "local", "readonly"):
+            if any(w.value is None or any((w.value or "").lstrip("-").startswith(n) for n in MAKE_ENV) or
+                   w.value in ("-a", "allexport", "-o") for w in x.words[1:]):
+                return True
+    return False
+
+
 def _may_write_anything(ctx, o, c, dirs, strong, cmds):
     """round 6 MAJOR-A: a text naming `o` when it may write the guarded folders unseen, else None: make (unless every
     guarded folder is a venv's bin and the makefile was not written in the call), a script or stdin file the call
@@ -5065,11 +5146,16 @@ def _may_write_anything(ctx, o, c, dirs, strong, cmds):
     if m is None:
         return None
     kind, text, detail = m
-    if not strong:  # only folders without a file of that name (an activated venv's): code that names them
-        return text if kind in ("code", "awk") and detail and _names_dir(detail, dirs, run_folders(o)) else None
+    if not strong:
+        # only folders without a file of that name (an activated venv's): a script, stdin file or makefile the call
+        # wrote, inline code that looks hidden or names them, awk that names them (round 7 MAJOR-2)
+        if kind == "awk":
+            return text if detail and _names_dir(detail, dirs, run_folders(o)) else None
+        if kind == "unread":
+            return None
     if kind == "make":
         venvs = all(os.path.isfile(os.path.join(os.path.dirname(d), "pyvenv.cfg")) for d in strong)
-        if venvs and not any(_written_in_call(ctx, cmds, f, o) for f in detail):
+        if venvs and not _make_env_set(o, cmds) and not any(_written_in_call(ctx, cmds, f, o) for f in detail):
             return None
         return text
     if kind == "script":
@@ -5130,15 +5216,91 @@ def _overlap(p, dirs, tree=True):
     return None
 
 
-def check_path_dirs(ctx, scans, src_notes):
+def _template_scans(ctx, scans, budget):
+    """round 7 MAJOR-3: the `sh -c` / `bash -c` strings of find -exec and xargs templates (nested_scans leaves them
+    to the template's judgement), scanned for the PATH-runner check; ([scan], {id(host): why}) — a string the guard
+    cannot read marks its host."""
+    out, unread = [], {}
+    for sc in scans:
+        by_id = {c.id: c for c in sc.commands}
+        for o in sc.opaque:
+            host = by_id.get(o.cmd)
+            if o.kind != "shell-c" or host is None or "exec-template" not in (host.ctx or ()):
+                continue
+            cwds = run_folders(host)
+            if o.origin != "literal" or o.payload is None or not cwds or len(cwds) != 1:
+                unread[id(host)] = "a find / xargs template's shell code"
+                continue
+            try:
+                sub = _scan(ctx, o.payload, cwds[0], ctx.env, snapshot=ctx.snap, snapshot_notes=(), terms=None,
+                            fs=ctx.fs, budget=budget, options=o.options, stdin=None, home=None)
+            except limits.LimitExceeded:
+                raise
+            except Exception:  # noqa: BLE001 — a string it cannot scan: as one it cannot read
+                sub = None
+            if sub is not None and sub.status == "ok":
+                out.append(sub)
+            else:
+                unread[id(host)] = "a find / xargs template's shell code"
+    return out, unread
+
+
+XARGS_REPLACE = ("-I", "-J", "-i", "--replace")
+
+
+def _template_writes_any(o, by_id):
+    """round 7 MAJOR-3: a find -exec / xargs template that moves, copies, links or removes recursively a path the
+    guard cannot name (`{}`, xargs's appended input) — it may write any guarded folder (`echo .venv | xargs -I{} mv {}
+    old`). rm without -r, rmdir and unlink are left out: a file that goes lets the PATH fall through."""
+    if "exec-template" not in (o.ctx or ()):
+        return False
+    prog = os.path.basename(o.prog or "")
+    if prog not in LAST_TARGET and prog not in ALL_TARGETS:
+        return False
+    args = list(o.words[1:])
+    if prog in ("rmdir", "unlink") or (prog in ("rm", "grm", "srm") and not any(
+            a.value is not None and (a.value in ("-r", "-R", "--recursive") or re.match(r"^-[a-zA-Z]*[rR]", a.value))
+            for a in args)):
+        return False
+    parent = by_id.get(o.parent)
+    rs = None
+    if parent is not None and os.path.basename(parent.prog or "") in ("xargs", "gxargs"):
+        pv = [w.value for w in parent.words[1:]]
+        for i, v in enumerate(pv):
+            if v is None:
+                continue
+            if v in ("-I", "-J") and i + 1 < len(pv):
+                rs = pv[i + 1] or "{}"
+            elif v.startswith(("-I", "-J")) and len(v) > 2:
+                rs = v[2:]
+            elif v == "-i" or v == "--replace":
+                rs = "{}"
+            elif v.startswith(("-i", "--replace=")) and not v.startswith("-in"):
+                rs = v.split("=", 1)[1] if "=" in v else v[2:]
+    if rs is not None and args and "xargs-input" in (args[-1].dyn or ()):
+        args = args[:-1]  # -I: the input replaces the string, nothing is appended
+
+    def unknown(w):
+        return w.value is None or (rs is not None and rs in w.value)
+    plain = [w for w in args if w.value is None or not w.value.startswith("-")]
+    if prog in LAST_TARGET:
+        tgt = [args[i + 1] for i, w in enumerate(args[:-1]) if w.value in ("-t", "--target-directory")]
+        return any(unknown(w) for w in (tgt or plain[-1:]))
+    return any(unknown(w) for w in plain)
+
+
+def check_path_dirs(ctx, scans, src_notes, budget=None):
     """round 3 MAJOR E, round 5 MAJOR-1, round 6: a folder a PATH this command sets puts before the interpreter (walk:
     neither trusted nor on the hook's PATH; the folder of a venv python or version-manager node accepted by its path;
     the nearest existing ancestor of one that does not exist yet; an activated venv's bin) is refused when any command
     of the call — in any of its scans: `bash -c`, `eval`, a trap action — writes a path inside it or one that holds it
     (`cp x nb/node`, `mv .venv old && mv e .venv`, `ln -s e ~/.cargo`), or runs code that may write it unseen
     (_may_write_anything) unless that command runs strictly after the interpreter in the same plain list."""
+    extra, unread = _template_scans(ctx, scans, budget) if budget is not None else ([], {})
+    scans = list(scans) + extra
     allc = [(c, i) for i, sc in enumerate(scans) for c in sc.commands]
     cmds = [c for c, _i in allc]
+    by_id = {c.id: c for c in cmds}
     for c, ci in allc:
         pd = getattr(c, "path_dirs", None)
         if not pd:
@@ -5150,7 +5312,7 @@ def check_path_dirs(ctx, scans, src_notes):
             if o is c or os.path.basename(o.prog or "") in SHELL_STATE or o.prog in ("source", "."):
                 continue  # the interpreter's own arguments, `source venv/bin/activate`, `export PATH=…`
             if not (oi == ci and _strictly_after(o, c)):
-                maker = _may_write_anything(ctx, o, c, dirs, strong, cmds)
+                maker = _may_write_anything(ctx, o, c, dirs, strong, cmds) or unread.get(id(o))
                 if maker:
                     ctx.current = c
                     ctx.deny("G-OPAQUE", PATH_RUNNER_WHY % (
@@ -5159,6 +5321,13 @@ def check_path_dirs(ctx, scans, src_notes):
                     ctx.current = None
                     return
             tree = _tree_writer(o)
+            if _template_writes_any(o, by_id):
+                ctx.current = c
+                ctx.deny("G-OPAQUE", PATH_RUNNER_WHY % (
+                    "%s runs from a PATH with %s, a folder `%s` run by find / xargs in this call may write into — "
+                    "not the %s on PATH" % (name, dirs[0], os.path.basename(o.prog or ""), name)), src_notes)
+                ctx.current = None
+                return
             for v in _write_values(o):
                 for ab, real, _ri in resolve_all(ctx, o, v):
                     hit = ab is not None and (_overlap(ab, dirs, tree) or (real and _overlap(real, dirs, tree)))

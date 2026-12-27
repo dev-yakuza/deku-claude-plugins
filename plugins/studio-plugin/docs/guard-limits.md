@@ -372,7 +372,13 @@ person's gates stay behind everything listed here.
   next to `pyvenv.cfg`, resolving outside the repository, the run folder and the temporary folders; a version
   manager's node must be a node program (its name and size, not a copy of a shell). `source <venv>/bin/activate`
   (by its resolved path) makes that folder one the call must not write into, and a python there must pass the same
-  check. Programs whose writes the guard cannot see may still write there unseen: scripts that already existed,
+  check. Code also counts when it names a folder holding such a folder (up to the run folder, the repository
+  root or HOME: `.venv`, `~/.cargo`) or renames, moves, copies or writes by any spelling (`replace(`, `File::`,
+  `FileUtils`, `getBuiltinModule`, …); with an activated venv, a script, stdin file or makefile the call wrote counts
+  too. `MAKEFILES` / `MAKEFLAGS` set or exported in the call take away the `make` allowance; `sort -o`, `uniq` and
+  `xxd -r` outputs are writes. The `sh -c` body of a find -exec / xargs template is read, and a template that moves,
+  copies, links or removes recursively a path the guard cannot name (`{}`, xargs's input) counts as writing every
+  such folder. Programs whose writes the guard cannot see may still write there unseen: scripts that already existed,
   `python -m pytest` and other `-m` modules, `node --test` / `--import` / `--require`, `cargo build`, `npm install`,
   `npm run …`, `pip install`.
 - Static analysis of shell text cannot catch every multi-step way of changing which file a name runs (across calls, a

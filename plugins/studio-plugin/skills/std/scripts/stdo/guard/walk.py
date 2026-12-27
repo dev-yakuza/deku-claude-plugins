@@ -1954,9 +1954,10 @@ class Walker(object):
         posix = self.posix_builtins(outer) if command_wrapped else True
         if posix is False:
             shell_builtin = False  # `command cd /tmp` is the external cd: the shell's folder stays
-            if prog in ("source", ".") and by_shell and not folded and not is_path:
+            if prog in ("source", ".", "trap") and by_shell and not folded and not is_path:
                 # fix20 (P20-5): `command .` / `command source` — the external command in zsh (POSIX_BUILTINS off);
-                # read as a source all the same (fix-0104: the 0.0.26 guard judges the call too)
+                # read as a source all the same (fix-0104: the 0.0.26 guard judges the call too); round 7 MAJOR-3:
+                # `command trap` read as the trap builtin (the closed side)
                 shell_builtin = True
         if shell_builtin and prog in BUILTINS:
             self.cur_stdin = stdin
@@ -5646,13 +5647,16 @@ TRAP_RUNNER_RE = re.compile(r"(?<![\w.-])(?:node|nodejs|bun|deno|tsx|python[0-9.
                             r"PATH|/bin/|activate")
 
 
-def trap_walk(w, cmd, act, kinds, cwds, state):
+def trap_walk(w, cmd, act, kinds, cwds, state, word=None):
     """round 6 MAJOR-B: a readable trap action's commands, walked as a hook body (TRAPEXIT(){…} for EXIT, any time for
     other signals): the interpreter rules and the call's writes judge them (judge.check_path_dirs). An action the guard
     cannot read that names an interpreter, PATH or a bin folder is refused (path-runner)."""
     if act is None:
-        sk = " ".join(a.skeleton for a in _args(cmd)[:1])
-        if TRAP_RUNNER_RE.search(sk or "") or not sk:
+        word = word if word is not None else (_args(cmd)[:1] or [None])[0]
+        sk = word.skeleton if word is not None else ""
+        raw = (word.raw or "") if word is not None else ""
+        # round 7 MAJOR-3: the raw text too (`trap "$(echo .venv/bin/python3 …)" EXIT`); a substitution: refused
+        if TRAP_RUNNER_RE.search(sk or "") or TRAP_RUNNER_RE.search(raw) or "$(" in raw or "`" in raw or not sk:
             w.emit_opaque(Opaque("path-runner", payload="a trap action the guard cannot read may run node, python, "
                                  "a shell or git", cwds=cwd_list(cwds)), cmd)
         return
@@ -5702,11 +5706,13 @@ def trap_walk(w, cmd, act, kinds, cwds, state):
 
 def b_trap(w, cmd, cwds, state):
     args = _args(cmd)
+    if args and args[0].value == "--":
+        args = args[1:]  # round 7 MAJOR-3: `trap -- 'action' EXIT`
     if args:
         w.emit_opaque(Opaque("trap", payload=args[0].value, cwds=cwd_list(cwds)), cmd)
         act = args[0].value
         if not (act is not None and act.startswith("-") and len(args) == 1) and not w.dry:
-            trap_walk(w, cmd, act, {trap_kind(a.value) for a in args[1:]} or {None}, cwds, state)
+            trap_walk(w, cmd, act, {trap_kind(a.value) for a in args[1:]} or {None}, cwds, state, args[0])
         if act is None or EVAL_SOURCE_RE.search(act):
             mark_sourced(w)  # fix-0104 §1.5: an action that may source (EXIT hooks too): the 0.0.26 guard judges too
         if act is None or (act not in ("", "-") and not (act.startswith("-") and len(args) == 1)):

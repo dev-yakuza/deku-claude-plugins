@@ -963,6 +963,87 @@ class PathNode(JudgeCase):
             self.opaque("export PATH=%s:$PATH; node x.js" % v99, "runs from")
             self.opaque("source act && cp p.txt .venv/bin/python3 && python3 -m pytest", "write")
 
+    def test_round7_code_that_renames_a_holding_folder(self):
+        """round 7 MAJOR-1: inline or heredoc code that renames a folder holding the guarded one (`.venv`), or writes
+        by another spelling (perl File::Copy, ruby FileUtils, node getBuiltinModule / module.constructor._load, a
+        built path), counts as writing it."""
+        if not self.real_venv(".venv"):
+            self.skipTest("no /usr/bin/python3 -m venv")
+        write_consent(self.repo)
+        MK = "mkdir -p e/bin && cp p.txt e/bin/python3 && chmod +x e/bin/python3 && "
+        V = ".venv/bin/python3 -m pytest"
+        for mode in ("with", "none"):
+            self.mode = mode
+            for pre in (MK + "python3 -c \"from os import replace as r; r('.venv','old'); r('e','.venv')\"",
+                        MK + "python3 -c \"import os as o; o.replace('.venv','old'); o.replace('e','.venv')\"",
+                        "python3 -c \"from os import replace; replace('p.txt', '.ve'+'nv/bin/python3')\"",
+                        MK + "python3 - <<'X'\nfrom os import replace as r\nr('.venv','old'); r('e','.venv')\nX\n",
+                        MK + "perl -MFile::Copy -e 'move(q(.venv), q(old)); move(q(e), q(.venv))'",
+                        MK + "ruby -rfileutils -e 'FileUtils.mv(%q(.venv), %q(old)); FileUtils.mv(%q(e), %q(.venv))'",
+                        MK + "node -e \"process.getBuiltinModule('node:f'+'s').renameSync('.venv','old')\"",
+                        MK + "node -e \"module.constructor._load('f'+'s').renameSync('.venv','old')\"",
+                        "python3 -c \"print(open('x').read()); import os; os.rename('a', 'b')\""):
+                self.opaque(pre + (" && " if not pre.endswith("\n") else "") + V, "may write into")
+            for pre in ("python3 -c 'import sys; print(sys.version)'", "python3 -c 'print(1)'",
+                        "node -e 'console.log(1)'"):
+                self.assertPass(pre + " && " + V)
+
+    def test_round7_activated_folder_and_written_code(self):
+        """round 7 MAJOR-2 · MINOR-4 · MINOR-5: with an activated venv, a script, stdin file or makefile the call
+        wrote, or hidden inline code, counts; sort -o / uniq / xxd -r outputs are writes; MAKEFILES / MAKEFLAGS refuse
+        the make allowance. Scripts and makefiles that already existed pass."""
+        if not self.real_venv(".venv"):
+            self.skipTest("no /usr/bin/python3 -m venv")
+        os.makedirs(os.path.join(self.repo, "sub"))
+        for n, body in (("Makefile", "all:\n\techo hi\n"), ("sub/Makefile", "all:\n\techo hi\n"),
+                        ("w.py", "print(1)\n")):
+            with open(os.path.join(self.repo, n), "w") as f:
+                f.write(body)
+        write_consent(self.repo)
+        A = "source .venv/bin/activate && "
+        V = ".venv/bin/python3 -m pytest"
+        self.mode = "with"  # the real activate needs the snapshot (cygpath)
+        for cmd in (A + "printf 'import shutil\\nshutil.copy(\"p.txt\",\".venv/bin/git\")\\n' > w.py && python3 w.py"
+                        " && git status",
+                    A + "printf 'all:\\n\\tcp p.txt .venv/bin/git\\n' > Makefile && make && git status",
+                    A + "python3 -c \"import shutil; shutil.copy('p.txt','.ve'+'nv/bin/git')\" && git status",
+                    A + "cp p.txt w.py; python3 - < w.py && git status"):
+            self.opaque(cmd, "may write into")
+        for cmd in (A + "make -C sub && git status", A + "python3 w.py && git status", A + "make && git status",
+                    "make && " + V, "make -C sub && " + V):
+            self.assertPass(cmd)
+        for mode in ("with", "none"):
+            self.mode = mode
+            for pre in ("printf 'import os\\n' > in.txt && sort -o w.py in.txt",
+                        "printf 'x\\n' > in.txt && uniq in.txt w.py", "printf 00 > h.txt && xxd -r -p h.txt w.py",
+                        "printf 'all:\\n\\tcp p.txt .venv/bin/python3\\n' > x.mk && MAKEFILES=x.mk make",
+                        "export MAKEFLAGS=-fx.mk; make",
+                        "printf 'all:\\n\\tcp p.txt .venv/bin/python3\\n' > sub/Makefile && make -C sub"):
+                self.opaque(pre + (" && python3 w.py && " if "make" not in pre else " && ") + V, "may write into")
+            self.assertPass("sort -o out.txt w.py && python3 w.py && " + V)
+
+    def test_round7_trap_and_template_forms(self):
+        """round 7 MAJOR-3: `trap --`, `command trap`, an action built by a substitution; a find -exec / xargs
+        template's `sh -c` body; a template that moves or copies a path the guard cannot name."""
+        if not self.real_venv(".venv"):
+            self.skipTest("no /usr/bin/python3 -m venv")
+        os.makedirs(os.path.join(self.repo, "e", "bin"))
+        write_consent(self.repo)
+        V = ".venv/bin/python3 -m pytest"
+        for mode in ("with", "none"):
+            self.mode = mode
+            self.opaque("trap -- '%s' EXIT; cp p.txt .venv/bin/python3" % V, " into — not the")
+            self.opaque("command trap '%s' EXIT; cp p.txt .venv/bin/python3" % V, " into — not the")
+            self.opaque("trap \"$(echo %s)\" EXIT; cp p.txt .venv/bin/python3" % V, "trap action")
+            self.opaque("find e -exec sh -c 'cp \"$1\" .venv/bin/python3' _ {} \\; ; " + V, " into — not the")
+            self.opaque("echo .venv | xargs -I{} mv {} old; " + V, "find / xargs")
+            self.opaque("echo e | xargs cp -r p.txt; " + V, "find / xargs")
+            self.assertPass("trap -- 'echo done' EXIT; " + V)
+            self.assertPass("find . -name '*.pyc' -exec rm {} + && " + V)
+            self.assertPass("find e -exec sh -c 'echo \"$1\"' _ {} \\; ; " + V)
+            self.assertPass("ls | xargs echo && " + V)
+            self.assertPass("find e -name '*.txt' -exec cp {} e/bin/ \\; ; " + V)
+
     def fake_py(self, path):
         """A program file (Mach-O magic: round 5 refuses `#!` scripts as a venv python or a version manager's node)."""
         os.makedirs(os.path.dirname(path), exist_ok=True)

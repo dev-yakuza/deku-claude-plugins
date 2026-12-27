@@ -664,5 +664,8 @@ writers unless strictly after, `source <venv>/bin/activate` with real `python3 -
 Round 6: everyday venv commands must pass (existing scripts, make for a venv's bin, plain inline code, find / xargs
 by their template), trap actions walked as hook bodies, python / node programs by real name and content, activate by
 its resolved path.
+Round 7: code that renames a holding folder or writes by another spelling, written scripts / makefiles with an
+activated venv, read-writer outputs, MAKEFILES / MAKEFLAGS, `trap --` / `command trap` / substituted actions,
+find / xargs templates' `sh -c` bodies and unnamed tree-writer operands.
 `stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
 `router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.
