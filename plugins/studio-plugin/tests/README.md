@@ -655,5 +655,8 @@ name under a PATH the command sets (`PATH=… node`, `export PATH=…; python3`,
 Round 3: `PathNode` adds a PATH value the guard cannot read from the command's own variable or output (`read D <<<
 …`, `D=$(cat …)`, an unset variable — walk `path_source_problem`), a folder before the interpreter the command creates
 or writes into (`judge.check_path_dirs`) and a virtual environment's python (`pyvenv.cfg` `home`).
+Round 4: a virtual environment's python by its path and from pyenv, uv, Homebrew or the system's python
+(`recog._venv_ok`), a node of the hook node's version manager (`_vm_node_ok`), a missing folder outside the work
+(`$HOME/.cargo/bin`) and `dd of=` / `make` / inline code as writes.
 `stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
 `router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.

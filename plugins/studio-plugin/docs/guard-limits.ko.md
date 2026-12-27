@@ -324,6 +324,14 @@ README에는 요약이 있고, 이 파일에는 자세한 내용이 있습니다
   리다이렉트, `chmod`, `mkdir`), 찾은 python이 시스템 python이나 세션 `PATH`의 python으로 만든 가상환경
   (`pyvenv.cfg`)의 것이 아닐 때도 거부됩니다. 세션 환경의 값(`$NVM_BIN`, `$VIRTUAL_ENV`)이나 가드가 읽을 수 없는
   source 파일에서 온 값은 이전 규칙에 맡깁니다.
+- 세션 자신의 것으로 받아들이는 것: 가상환경의 python(경로로든, 명령이 설정한 `PATH` 아래 이름으로든)으로,
+  `pyvenv.cfg`의 `home`(또는 링크가 풀리는 폴더)이 시스템 bin 폴더, 시스템 python(Command Line Tools, Xcode,
+  python.org), 세션 `PATH`가 찾는 python이 있는 폴더, pyenv shims가 그 `PATH`에 있을 때의 pyenv versions, uv의
+  python, Homebrew의 python인 경우; 그리고 세션의 node와 같은 nvm·volta·asdf·fnm 루트 아래의 다른 버전 node.
+  `pyvenv.cfg`가 없는 폴더는 가상환경이 아닙니다. 아직 없는 폴더는 레포, 실행 폴더, 임시 폴더 안일 때만 거부하고,
+  그 밖(`$HOME/.cargo/bin`)에서는 받아들인 폴더와 마찬가지로 그 호출이 쓰면 안 됩니다(`cp`, `ln`, `mv`, `install`,
+  `dd of=`, `tee`, 리다이렉트, `chmod`, `mkdir`). 같은 호출의 `make`나 인터프리터의 인라인 코드(`-c`, `-e`)는 거기에
+  쓰는 것으로 봅니다. 호출 안의 다른 프로그램(`cargo build`, `npm install`)이 보이지 않게 쓸 수는 있습니다.
 - 셸 텍스트의 정적 분석으로는 이름이 실행하는 파일을 바꾸는 여러 단계의 우회(호출을 넘나드는 것, 스냅숏의 함수,
   이전에 쓴 파일)를 모두 잡을 수 없습니다. 이 규칙들은 그 폭을 좁힐 뿐이고, 사람의 권한 확인이 첫 번째 방어선으로
   남습니다.

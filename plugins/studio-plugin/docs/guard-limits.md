@@ -352,6 +352,16 @@ person's gates stay behind everything listed here.
   `tee`, a redirect, `chmod`, `mkdir`), or when it finds a python that is not a virtual environment's (`pyvenv.cfg`)
   built from a system python or one on the session's `PATH`. A value from the session's environment (`$NVM_BIN`,
   `$VIRTUAL_ENV`) or from a sourced file the guard cannot read is left to the earlier rules.
+- Accepted as the session's own: a virtual environment's python, by its path or by name under a `PATH` the command
+  sets, when its `pyvenv.cfg` `home` (or the folder its link resolves to) is a system bin folder, the system's python
+  (Command Line Tools, Xcode, python.org), a folder whose python is one the session's `PATH` finds, pyenv's versions
+  while pyenv's shims are on that `PATH`, uv's pythons or Homebrew's python; and a node of another version under the
+  same nvm, volta, asdf or fnm root as the session's node. A folder without `pyvenv.cfg` is not a virtual environment.
+  A folder that does not exist yet is refused only inside a repository, the run folder or a temporary folder;
+  elsewhere (`$HOME/.cargo/bin`) it, like every accepted folder, must not be written by the call (`cp`, `ln`, `mv`,
+  `install`, `dd of=`, `tee`, a redirect, `chmod`, `mkdir`), and `make` or an interpreter's inline code (`-c`, `-e`)
+  in the same call counts as writing it. Other programs in the call (`cargo build`, `npm install`) may still write
+  there unseen.
 - Static analysis of shell text cannot catch every multi-step way of changing which file a name runs (across calls, a
   function from the snapshot, a file written earlier): these rules narrow it, and the person's permission prompt
   stays the first line of defence.

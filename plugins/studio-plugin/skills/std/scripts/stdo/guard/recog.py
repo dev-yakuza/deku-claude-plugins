@@ -441,11 +441,12 @@ def _executable(p):
     return os.path.isfile(p) and os.access(p, os.X_OK)
 
 
-def path_runner_ok(word, cwd, path=None):
+def path_runner_ok(word, cwd, path=None, env=None, alt=True):
     """0.2.10 review: an interpreter named by a path (`./node`, `/tmp/x/python3`, `./bin/sh`) is that interpreter only
     when it is the one the hook's own PATH finds (realpath; `path`: that PATH value, this process's when None) or sits
-    in a trusted bin folder; any other file of that name — a script the agent wrote — is a program run by its path
-    (G-OPAQUE). A bare name is the runner (runner_problem judges a PATH the command sets)."""
+    in a trusted bin folder — or (round 4, `alt`) a virtual environment's python (_venv_ok) or a node of the hook
+    node's own version manager (_vm_node_ok); any other file of that name — a script the agent wrote — is a program
+    run by its path (G-OPAQUE). A bare name is the runner (runner_problem judges a PATH the command sets)."""
     if not word or "/" not in word:
         return True
     import shutil
@@ -455,17 +456,83 @@ def path_runner_ok(word, cwd, path=None):
     w = os.path.normpath(w)
     if trusted_bin_dir(w):
         return True
-    found = shutil.which(base(word), path=path if path is not None else os.environ.get("PATH", ""))
-    return bool(found) and os.path.realpath(w) == os.path.realpath(found)
+    path = path if path is not None else os.environ.get("PATH", "")
+    found = shutil.which(base(word), path=path)
+    if found and os.path.realpath(w) == os.path.realpath(found):
+        return True
+    return bool(alt) and _alt_ok(base(word), w, path, env)
 
 
 def _trusted_dir(d):
     return trusted_bin_dir(os.path.join(d, "x"))
 
 
-def _venv_ok(name, d, hook_dirs):
-    """0.2.10 round 3 MINOR F: `d/name` is a virtual environment's python (`d/../pyvenv.cfg`) built from a python in a
-    trusted bin folder or on the hook's PATH (its `home`, or the folder of the file its link resolves to)."""
+def _under(p, root):
+    return bool(root) and (p == root or p.startswith(root.rstrip("/") + "/"))
+
+
+def _hook_dirs(hook_path):
+    return {os.path.normpath(h) for h in (hook_path or "").split(os.pathsep) if h and os.path.isabs(h)}
+
+
+_PYTHONS = {}
+
+
+def _hook_pythons(hook_path):
+    """The realpaths of every python3* / python on the hook's PATH (cached per PATH value)."""
+    if hook_path not in _PYTHONS:
+        out = set()
+        for d in _hook_dirs(hook_path):
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for n in names:
+                if (n == "python" or n.startswith("python3")) and _executable(os.path.join(d, n)):
+                    out.add(os.path.realpath(os.path.join(d, n)))
+        _PYTHONS[hook_path] = out
+    return _PYTHONS[hook_path]
+
+
+# the system's own pythons (/usr/bin/python3 runs the Command Line Tools' or Xcode's), python.org's installer
+SYSTEM_PYTHON_ROOTS = ("/Library/Developer/CommandLineTools/", "/Applications/Xcode.app/Contents/Developer/",
+                       "/Applications/Xcode-beta.app/Contents/Developer/", "/Library/Frameworks/Python.framework/",
+                       "/System/Library/Frameworks/Python.framework/")
+HOMEBREW_PYTHON_RE = re.compile(r"/(?:opt/homebrew|usr/local)/(?:opt/python(?:@[0-9.]+)?/bin|Cellar/python(?:@[0-9.]+)?)"
+                                r"(?:/|$)")
+
+
+def _python_home_ok(home, name, hook_path, env):
+    """round 4 MAJOR G: a virtual environment's `home` (or the folder its python resolves to) is one of the session's
+    pythons: a trusted bin folder or one on the hook's PATH, the system's python (the Command Line Tools', Xcode's,
+    python.org's), a folder whose python is one the hook's PATH finds (realpath), pyenv's versions while its shims are on the hook's PATH, uv's pythons, or Homebrew's python."""
+    if not home or not os.path.isabs(home):
+        return False
+    home = os.path.normpath(home)
+    hook_dirs = _hook_dirs(hook_path)
+    if home in hook_dirs or _trusted_dir(home):
+        return True
+    if any((home + "/").startswith(r) for r in SYSTEM_PYTHON_ROOTS):
+        return True
+    pys = _hook_pythons(hook_path)
+    for n in dict.fromkeys((name, "python3", "python")):
+        p = os.path.join(home, n)
+        if _executable(p) and os.path.realpath(p) in pys:
+            return True
+    env = env if env is not None else os.environ
+    user = env.get("HOME") or os.path.expanduser("~")
+    pyroot = os.path.normpath(env.get("PYENV_ROOT") or os.path.join(user, ".pyenv"))
+    if _under(home, os.path.join(pyroot, "versions")) and os.path.join(pyroot, "shims") in hook_dirs:
+        return True
+    if _under(home, os.path.join(user, ".local", "share", "uv", "python")):
+        return True
+    return bool(HOMEBREW_PYTHON_RE.match(home)) or bool(HOMEBREW_PYTHON_RE.match(os.path.realpath(home)))
+
+
+def _venv_ok(name, d, hook_path, env=None):
+    """0.2.10 round 3 MINOR F, round 4 MAJOR G: `d/name` is a virtual environment's python (`d/../pyvenv.cfg`) built
+    from one of the session's pythons (_python_home_ok: its `home`, or the folder of the file its link resolves to).
+    A folder without pyvenv.cfg is not a virtual environment."""
     if interp_family(name) != "python":
         return False
     cfg = os.path.join(os.path.dirname(d), "pyvenv.cfg")
@@ -477,30 +544,64 @@ def _venv_ok(name, d, hook_dirs):
             for line in f.read(65536).splitlines():
                 k, sep, v = line.partition("=")
                 if sep and k.strip() == "home" and v.strip():
-                    homes.append(os.path.normpath(v.strip()))
+                    homes.append(v.strip())
     except OSError:
         return False
     homes.append(os.path.dirname(os.path.realpath(os.path.join(d, name))))
-    return any(h in hook_dirs or _trusted_dir(h) for h in homes if os.path.isabs(h))
+    return any(_python_home_ok(h, name, hook_path, env) for h in homes)
 
 
-def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, dirs=None, sourced=False):
+# round 4 MINOR 2: the node version managers: every version under one root
+NODE_VM_MARKERS = ("/.nvm/versions/node/", "/.volta/tools/image/node/", "/.asdf/installs/nodejs/",
+                   "/fnm/node-versions/", "/.fnm/node-versions/")
+
+
+def _vm_node_ok(name, cand, hook_path):
+    """round 4 MINOR 2: `cand` is a node of another version under the same version manager root (nvm, volta, asdf,
+    fnm) as the node the hook's PATH finds."""
+    if name not in ("node", "nodejs"):
+        return False
+    import shutil
+    mine = shutil.which(name, path=hook_path or "")
+    if not mine or not _executable(cand):
+        return False
+    rm, rc = os.path.realpath(mine), os.path.realpath(cand)
+    for m in NODE_VM_MARKERS:
+        i = rm.find(m)
+        if i >= 0 and rc.startswith(rm[:i + len(m)]) and os.path.isdir(os.path.dirname(cand)):
+            return True
+    return False
+
+
+def _alt_ok(name, cand, hook_path, env=None):
+    return _venv_ok(name, os.path.dirname(cand), hook_path, env) or _vm_node_ok(name, cand, hook_path)
+
+
+def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, dirs=None, sourced=False, env=None,
+                   risky=None):
     """Why a checked interpreter (checked_runner) is not the one the hook's PATH runs, or None: by a path,
     path_runner_ok against the hook's PATH only; by its name under a PATH the command itself set (`PATH=… node`, `export PATH=…;
-    python3`), the file that PATH finds must be the hook PATH's (realpath), in a trusted bin folder or a virtual
-    environment's python built from one of those (_venv_ok), every folder before it absolute, and every folder up to
-    it that is neither trusted nor on the hook's PATH must exist (round 3 MAJOR E: not one the command creates) —
-    those folders are added to `dirs`, for the rule that the command must not write into them (judge). A PATH whose
-    value the guard cannot read is refused when `unread_why` says the unreadable part is the command's own (round 3
-    MAJOR D: a variable it assigned, an output); otherwise it is left to the rules that judged it before (a sourced
-    file, a shell function, the session's environment). `sourced`: the PATH was set by a sourced file the guard read
-    (`export PATH="$HOME/.local/bin:$PATH"` in an env file): a folder that does not exist is then only one the call
-    must not write into (create)."""
+    python3`), the file that PATH finds must be the hook PATH's (realpath), in a trusted bin folder, a virtual
+    environment's python built from one of the session's pythons or a node of the hook node's version manager
+    (_alt_ok), every folder before it absolute. Every folder up to it that is neither trusted nor on the hook's PATH
+    (and the folder of an interpreter _alt_ok accepts, by a path too) is added to `dirs`, for the rule that the call
+    must not write into them (judge.check_path_dirs); one that does not exist yet is refused when `risky(folder)` (round
+    4 MINOR 1: inside a repository, the run folder or a temporary folder; any folder when `risky` is None), unless
+    `sourced`. A PATH whose value the guard cannot read is refused when `unread_why` says the unreadable part is the
+    command's own (round 3 MAJOR D: a variable it assigned, an output); otherwise it is left to the rules that judged
+    it before (a sourced file, a shell function, the session's environment). `sourced`: the PATH was set by a sourced
+    file the guard read (`export PATH="$HOME/.local/bin:$PATH"` in an env file)."""
     name = checked_runner(word)
     if name is None:
         return None
     if "/" in word:
-        if path_runner_ok(word, cwd, hook_path):
+        if path_runner_ok(word, cwd, hook_path, env, alt=False):
+            return None
+        w = os.path.normpath(word if os.path.isabs(word) else os.path.join(cwd, word)) if (
+            os.path.isabs(word) or cwd) else None
+        if w is not None and _alt_ok(base(word), w, hook_path, env):
+            if dirs is not None:
+                dirs.append(os.path.dirname(w))
             return None
         return "%s is not the %s on PATH" % (word, name)
     if not path_modified:
@@ -511,7 +612,7 @@ def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, 
         return None  # a PATH the guard cannot read (a sourced file, a shell function): the environment rules judge it
     import shutil
     mine = shutil.which(name, path=hook_path or "")
-    hook_dirs = {os.path.normpath(h) for h in (hook_path or "").split(os.pathsep) if h and os.path.isabs(h)}
+    hook_dirs = _hook_dirs(hook_path)
     for pv in paths:
         if pv is None:
             continue
@@ -521,7 +622,7 @@ def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, 
             nd = os.path.normpath(d)
             known = nd in hook_dirs or _trusted_dir(nd)
             if not known:
-                if not os.path.isdir(nd) and not sourced:
+                if not os.path.isdir(nd) and not sourced and (risky is None or risky(nd)):
                     return ("%s runs under a PATH this command sets with %s, a folder that does not exist yet (the "
                             "command may create it) — not the %s on PATH" % (name, nd, name))
                 if dirs is not None and nd not in dirs:
@@ -531,7 +632,7 @@ def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, 
                 continue
             if trusted_bin_dir(cand) or (mine and os.path.realpath(cand) == os.path.realpath(mine)):
                 break
-            if not known and _venv_ok(name, nd, hook_dirs):
+            if not known and _alt_ok(name, cand, hook_path, env):
                 break
             return "%s runs from %s, a folder this command puts on PATH — not the %s on PATH" % (name, d, name)
     return None

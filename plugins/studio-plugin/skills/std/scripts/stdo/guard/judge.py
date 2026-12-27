@@ -4913,7 +4913,9 @@ def _write_values(c):
         return vals
     args = [w.value for w in c.words[1:]]
     prog = os.path.basename(c.prog or "")
-    if prog in LAST_TARGET:
+    if prog in ("dd", "gdd"):
+        vals.extend(a[3:] for a in args if a is not None and a.startswith("of="))  # round 4 MINOR H
+    elif prog in LAST_TARGET:
         for i, a in enumerate(args):
             if a is not None and (a in ("-t", "--target-directory") and i + 1 < len(args)):
                 vals.append(args[i + 1])
@@ -4925,6 +4927,23 @@ def _write_values(c):
     else:
         vals.extend(a for a in args if a is not None and not a.startswith("-"))
     return vals
+
+
+def _may_write_anything(c):
+    """round 4 MINOR H: a command whose writes the guard does not list — `make`, or an interpreter's inline code
+    (`python3 -c …`, `node -e …`, `sh -c …`): a text naming it, else None."""
+    prog = os.path.basename(c.prog or "")
+    if prog in ("make", "gmake", "bmake"):
+        return "`%s`" % prog
+    fam = recog.interp_family(prog)
+    if fam is not None:
+        try:
+            mode = recog.parse_interp(fam, prog, c.words[1:])[0]
+        except Exception:  # noqa: BLE001 — cannot tell: the closed side
+            mode = "inline"
+        if mode == "inline":
+            return "`%s`'s inline code" % prog
+    return None
 
 
 def _inside_any(p, dirs):
@@ -4947,6 +4966,14 @@ def check_path_dirs(ctx, sc, src_notes):
         for o in sc.commands:
             if o is c or os.path.basename(o.prog or "") in SHELL_STATE or o.prog in ("source", "."):
                 continue  # the interpreter's own arguments, `source venv/bin/activate`, `export PATH=…`
+            maker = _may_write_anything(o)
+            if maker:  # round 4 MINOR H: code the guard does not read in the same call may write those folders
+                ctx.current = c
+                ctx.deny("G-OPAQUE", PATH_RUNNER_WHY % (
+                    "%s runs from a PATH with %s, a folder %s in this call may write into — not the %s on PATH" % (
+                        name, dirs[0], maker, name)), src_notes)
+                ctx.current = None
+                return
             for v in _write_values(o):
                 for ab, real, _ri in resolve_all(ctx, o, v):
                     hit = ab is not None and (_inside_any(ab, dirs) or (real and _inside_any(real, dirs)))

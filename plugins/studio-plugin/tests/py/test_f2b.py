@@ -720,6 +720,123 @@ class PathNode(JudgeCase):
                         "writes into")
         self.both(check)
 
+    def fake_py(self, path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def venv(self, name, home, target):
+        b = os.path.join(self.repo, name, "bin")
+        os.makedirs(b)
+        if home is not None:
+            with open(os.path.join(self.repo, name, "pyvenv.cfg"), "w") as f:
+                f.write("home = %s\nversion = 3.12\n" % home)
+        for n in ("python", "python3"):
+            os.symlink(target, os.path.join(b, n))
+        return b
+
+    def repath(self, path):
+        self.env["PATH"] = path
+        self.snap_with = self.make_snapshot()
+
+    def test_round4_venv_python_by_path(self):
+        """round 4 MAJOR G: a virtual environment's python by its path (`.venv/bin/python -m pytest`) is accepted when
+        the environment was built from one of the session's pythons — a trusted bin folder, one the hook PATH finds,
+        pyenv's (shims on PATH), uv's or Homebrew's; never a folder without pyvenv.cfg, nor one the call writes into."""
+        with open(os.path.join(self.repo, "p.txt"), "w") as f:
+            f.write("#!/bin/sh\n")
+        user = self.env["HOME"]
+        pyroot = os.path.join(self.tmp, "pyenv-root")
+        self.env["PYENV_ROOT"] = pyroot
+        os.makedirs(os.path.join(pyroot, "shims"))
+        pyenv_py = self.fake_py(os.path.join(pyroot, "versions", "3.12.1", "bin", "python3"))
+        uv_py = self.fake_py(os.path.join(user, ".local", "share", "uv", "python", "cpython-3.11", "bin", "python3"))
+        other = os.path.join(self.tmp, "hookpy")
+        os.makedirs(other)
+        os.symlink(os.path.join(self.bin, "python3"), os.path.join(other, "python3"))
+        self.venv(".venv", "/usr/bin", "/usr/bin/python3")
+        self.venv("pyenvvenv", os.path.dirname(pyenv_py), pyenv_py)
+        self.venv("uvvenv", os.path.dirname(uv_py), uv_py)
+        self.venv("brewvenv", "/opt/homebrew/opt/python@3.13/bin", os.path.join(self.bin, "python3"))
+        self.venv("hookvenv", other, os.path.join(other, "python3"))
+        self.venv("cltvenv", "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin",
+                  os.path.join(self.bin, "python3"))  # /usr/bin/python3's venv (the Command Line Tools' python)
+        self.venv("badvenv", "/opt/nowhere/bin", self.fake_py(os.path.join(self.repo, "x", "python3")))
+        self.venv("novenv", None, "/usr/bin/python3")
+        self.repath(os.path.join(pyroot, "shims") + ":" + self.env["PATH"])
+        write_consent(self.repo)
+        for mode in ("with", "none"):
+            self.mode = mode
+            for v in (".venv", "pyenvvenv", "uvvenv", "brewvenv", "hookvenv", "cltvenv"):
+                for prog in ("python", "python3"):
+                    self.assertPass("%s/bin/%s -m pytest" % (v, prog))
+                    self.assertPass("%s/%s/bin/%s -c 1" % (self.repo, v, prog))
+                    self.assertPass("PATH=%s/%s/bin:$PATH %s -c 1" % (self.repo, v, prog))
+            for v in ("badvenv", "novenv"):
+                self.opaque("%s/bin/python -m pytest" % v, "is not the python on PATH")
+                self.opaque("PATH=%s/%s/bin:$PATH python3 -c 1" % (self.repo, v), "runs from")
+            self.opaque("cp p.txt .venv/bin/python && .venv/bin/python -c 1", "writes into")
+            self.opaque("ln -sf %s/p.txt .venv/bin/python3; .venv/bin/python3 -m pytest" % self.repo, "writes into")
+        # pyenv's versions only while its shims are on the hook's PATH
+        self.repath(self.env["PATH"].split(":", 1)[1])
+        self.mode = "none"
+        self.opaque("pyenvvenv/bin/python -m pytest", "is not the python on PATH")
+
+    def test_round4_missing_folder_outside_the_work(self):
+        """round 4 MINOR 1: a folder that does not exist yet is refused inside a repository, the run folder or a
+        temporary folder; elsewhere (`$HOME/.cargo/bin`) it is only a folder the call must not write into."""
+        self.exe("cargo")
+        with open(os.path.join(self.repo, "p.txt"), "w") as f:
+            f.write("#!/bin/sh\n")
+        self.snap_with = self.make_snapshot()
+
+        def check():
+            self.assertPass('export PATH="$HOME/.cargo/bin:$PATH"; cargo build && git status')
+            self.assertPass("PATH=$HOME/.local/bin:$PATH node -v")
+            self.opaque('export PATH="$HOME/.cargo/bin:$PATH"; mkdir -p ~/.cargo/bin && cp p.txt ~/.cargo/bin/git && '
+                        'git status', "writes into")
+            for cmd in ("PATH=%s/nope:$PATH node -v" % self.repo, "PATH=/tmp/studio-r4-nope:$PATH node -v",
+                        "PATH=%s/nope/bin:$PATH git status" % self.repo):
+                self.opaque(cmd, "does not exist yet")
+        self.both(check)
+
+    def test_round4_node_of_the_same_version_manager(self):
+        """round 4 MINOR 2: a node of another version under the hook node's version manager root (nvm, volta, asdf,
+        fnm) is accepted, by name under a PATH the command sets or by its path — not when the call writes there."""
+        with open(os.path.join(self.repo, "p.txt"), "w") as f:
+            f.write("#!/bin/sh\n")
+        vers = os.path.join(self.tmp, "u", ".nvm", "versions", "node")
+        v24 = os.path.dirname(self.fake_py(os.path.join(vers, "v24.1.0", "bin", "node")))
+        v18 = os.path.dirname(self.fake_py(os.path.join(vers, "v18.20.8", "bin", "node")))
+        self.repath(v24 + ":" + self.env["PATH"])
+        write_consent(self.repo)
+        for mode in ("with", "none"):
+            self.mode = mode
+            self.assertPass("export PATH=%s:$PATH; node -v" % v18)
+            self.assertPass("%s/node -v" % v18)
+            self.assertPass("PATH=%s:$PATH node -v" % v18)
+            self.opaque("cp p.txt %s/node && %s/node -v" % (v18, v18), "writes into")
+            self.opaque("./bin/node -v", "is not the node on PATH")  # a file of the repository
+            self.opaque("PATH=%s/bin:$PATH node -v" % self.repo, "runs from")
+
+    def test_round4_writes_the_guard_cannot_list(self):
+        """round 4 MINOR H: `dd of=` writes; `make` or an interpreter's inline code in the same call may write the
+        folders a PATH puts before the interpreter (fails closed)."""
+        with open(os.path.join(self.repo, "p.txt"), "w") as f:
+            f.write("#!/bin/sh\n")
+        ex = os.path.join(self.repo, "ex")
+        os.makedirs(ex)
+
+        def check():
+            self.opaque("dd if=p.txt of=ex/node; PATH=%s:$PATH node -v" % ex, "writes into")
+            for pre in ("make", "python3 -c 'print(1)'", "node -e 1", "sh -c 'echo hi'"):
+                self.opaque("%s; PATH=%s:$PATH node -v" % (pre, ex), "may write into")
+            self.assertPass("PATH=%s:$PATH node -e 1" % ex)  # its own inline code, after it is found
+            self.assertPass("make; node -v")  # no PATH set
+        self.both(check)
+
 
 class BuildForm(unittest.TestCase):
     def test_function(self):

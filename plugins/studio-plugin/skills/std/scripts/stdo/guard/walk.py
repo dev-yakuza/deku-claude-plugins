@@ -2313,6 +2313,30 @@ class Walker(object):
                 return "set from a value the guard cannot read (%s)" % d
         return None
 
+    def missing_risky(self, d, run_cwds):
+        """round 4 MINOR 1: a folder that does not exist yet, put on PATH, that the agent's own work may fill — inside a
+        repository, a run folder or a temporary folder (outside the home folder). Elsewhere (`$HOME/.cargo/bin`) it
+        is only one the call must not write into (judge.check_path_dirs)."""
+        def under(p, root):
+            return bool(root) and (p == root or p.startswith(root.rstrip("/") + "/"))
+        try:
+            r = self.where.resolve(d, None)
+            if r is not None and r.repo is not None:
+                return True
+        except Exception:  # noqa: BLE001 — cannot tell: the closed side
+            return True
+        real = os.path.realpath(d)
+        if any(under(d, c) or under(real, os.path.realpath(c)) for c in (run_cwds or ()) if c):
+            return True
+        home = self.ctx.env.get("HOME")
+        if home and (under(d, home) or under(real, os.path.realpath(home))):
+            return False
+        temps = {"/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders",
+                 "/dev/shm"}
+        if self.ctx.env.get("TMPDIR"):
+            temps.add(os.path.normpath(self.ctx.env["TMPDIR"]))
+        return any(under(d, t) or under(real, t) for t in temps)
+
     def path_text_problem(self, text, state):
         """round 3 MAJOR D: path_source_problem for `path=(…)` the guard cannot read, from its text."""
         if self.via_source:
@@ -2766,7 +2790,7 @@ class Walker(object):
             unread_why = state.path_why  # `path=($D $path); node`
         run_dirs = []
         why_runner = recog.runner_problem(words[0].value, run, hook_path, cmd_paths, cmd_pm, unread_why, run_dirs,
-                                          sourced)
+                                          sourced, self.ctx.env, lambda d: self.missing_risky(d, cmd.run_cwds))
         if why_runner:
             self.emit_later(deferred, Opaque("path-runner", payload=why_runner, cwds=cwd_list(cwds)), cmd)
         elif run_dirs:
