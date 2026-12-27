@@ -333,6 +333,10 @@ README には要約があり、このファイルには詳細があります。�
   ファイル(`./node`、`./bin/node`、`/tmp/x/node`、そのようなパスの `nodejs`・`bun`・`deno`・`tsx` も)はパスで実行する
   プログラムとして、Studio のリポジトリでは同意の有無にかかわらず拒否され(G-OPAQUE)、clip build の `node` にはなりません
   (`lock.py` も拒否、exit 2)。
+- より広く、Studio のリポジトリでは `node`(と `nodejs`・`bun`・`deno`・`tsx`)、`python`/`python3`、`sh`・`bash`・
+  `zsh`、`git` を、セッション自身の `PATH` が見つけるものの realpath でない絶対・相対パスで呼ぶと(システムの bin
+  フォルダを除く)不透明として扱い(G-OPAQUE)、コマンド自身が設定した `PATH`(`PATH=…`、`export PATH=…`)の下で
+  名前で呼び、その PATH が別のファイルを見つけるか、その前に相対・空のフォルダがある場合も同様です。
 - `setup.py config video-consent` には、ラベルとリポジトリの言語の同意の行をすべて見せた質問への人の `영상동의 <h12>`
   の答えが必要です(ガードが比べ、スクリプトがもう一度確かめる)。`config.json` の記録は保護キーで、`language` も同様
   です。

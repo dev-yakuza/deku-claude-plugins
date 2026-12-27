@@ -426,11 +426,26 @@ def _js_s2v_main(b, rest, cwd, s2v_path):
     return j if hit == "yes" else -2 if hit == "unknown" else None
 
 
+def checked_runner(word):
+    """The name a program word runs when it is an interpreter whose file the guard checks (0.2.10 review): node and
+    the JavaScript runners, python, the shells and git — else None."""
+    k = key(base(word)) if word else None
+    if not k:
+        return None
+    if interp_family(k) in ("node", "python", "shell") or k == "git":
+        return k
+    return None
+
+
+def _executable(p):
+    return os.path.isfile(p) and os.access(p, os.X_OK)
+
+
 def path_runner_ok(word, cwd, path=None):
-    """0.2.10 review: a JavaScript runner named by a path (`./node`, `/tmp/x/node`) is the runner only when it is the
-    one PATH finds (realpath; `path`: a PATH value or a list of them, this process's when None) or sits in a trusted
-    bin folder; any other file of that name — a script the agent wrote — is a program run by its path (G-OPAQUE),
-    never node. A bare name is the runner."""
+    """0.2.10 review: an interpreter named by a path (`./node`, `/tmp/x/python3`, `./bin/sh`) is that interpreter only
+    when it is the one the hook's own PATH finds (realpath; `path`: that PATH value, this process's when None) or sits
+    in a trusted bin folder; any other file of that name — a script the agent wrote — is a program run by its path
+    (G-OPAQUE). A bare name is the runner (runner_problem judges a PATH the command sets)."""
     if not word or "/" not in word:
         return True
     import shutil
@@ -440,12 +455,41 @@ def path_runner_ok(word, cwd, path=None):
     w = os.path.normpath(w)
     if trusted_bin_dir(w):
         return True
-    values = [path] if isinstance(path, str) else list(path) if path else [os.environ.get("PATH", "")]
-    for pv in values:  # every PATH the command may run with (the walk's state.paths)
-        found = shutil.which(base(word), path=pv or "")
-        if found and os.path.realpath(w) == os.path.realpath(found):
-            return True
-    return False
+    found = shutil.which(base(word), path=path if path is not None else os.environ.get("PATH", ""))
+    return bool(found) and os.path.realpath(w) == os.path.realpath(found)
+
+
+def runner_problem(word, cwd, hook_path, paths, path_modified):
+    """Why a checked interpreter (checked_runner) is not the one the hook's PATH runs, or None: by a path,
+    path_runner_ok against the hook's PATH only; by its name under a PATH the command itself set (`PATH=… node`, `export PATH=…;
+    python3`), the file that PATH finds must be the hook PATH's (realpath) or in a trusted bin folder, every folder
+    before it absolute. A PATH whose value the guard cannot read is left to the rules that judged it before."""
+    name = checked_runner(word)
+    if name is None:
+        return None
+    if "/" in word:
+        if path_runner_ok(word, cwd, hook_path):
+            return None
+        return "%s is not the %s on PATH" % (word, name)
+    if not path_modified:
+        return None
+    if paths is None:
+        return None  # a PATH the guard cannot read (a sourced file, a shell function): the environment rules judge it
+    import shutil
+    mine = shutil.which(name, path=hook_path or "")
+    for pv in paths:
+        if pv is None:
+            continue
+        for d in pv.split(os.pathsep):
+            if not d or not os.path.isabs(d):
+                return "%s runs under a PATH this command sets with a relative or empty folder (%r)" % (name, d)
+            cand = os.path.join(d, name)
+            if not _executable(cand):
+                continue
+            if trusted_bin_dir(os.path.normpath(cand)) or (mine and os.path.realpath(cand) == os.path.realpath(mine)):
+                break
+            return "%s runs from %s, a folder this command puts on PATH — not the %s on PATH" % (name, d, name)
+    return None
 
 
 def s2v_like(words, cwd=None, s2v_path=None, path=None):
@@ -502,9 +546,9 @@ def s2v_like(words, cwd=None, s2v_path=None, path=None):
     return None
 
 
-def classify_s2v(words, cwd, s2v_path, path_values, fs):
+def classify_s2v(words, cwd, s2v_path, path_values, fs, hook_path=None):
     """S2vForm or None. cwd: the single run cwd (None when unknown)."""
-    form = s2v_like(words, cwd, s2v_path, path_values or None)
+    form = s2v_like(words, cwd, s2v_path, hook_path)  # a runner by its path: the hook's PATH only (0.2.10 review)
     if form is None:
         return None
     if form in ("node-unread", "main-unknown"):  # cannot tell whether s2v's main.js runs: refused

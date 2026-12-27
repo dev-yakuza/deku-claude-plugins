@@ -314,6 +314,10 @@ README에는 요약이 있고, 이 파일에는 자세한 내용이 있습니다
 - `node`는 이름으로 부른 `node` 프로그램, 또는 `PATH`의 `node`로 풀리는 경로입니다. 그 밖의 `node`라는 이름의 파일
   (`./node`, `./bin/node`, `/tmp/x/node`, 그런 경로의 `nodejs`·`bun`·`deno`·`tsx`도)은 경로로 실행하는 프로그램이라
   Studio 레포에서 동의가 있든 없든 거부되고(G-OPAQUE), clip build의 `node`가 되지 않습니다(`lock.py`도 거부, exit 2).
+- 더 넓게, Studio 레포에서 `node`(와 `nodejs`·`bun`·`deno`·`tsx`), `python`/`python3`, `sh`·`bash`·`zsh`, `git`을
+  세션 자신의 `PATH`가 찾는 것의 realpath가 아닌 전체·상대 경로로 부르면(시스템 bin 폴더 제외) 불투명으로 보고
+  (G-OPAQUE), 명령이 스스로 설정한 `PATH`(`PATH=…`, `export PATH=…`) 아래에서 이름으로 부를 때 그 PATH가 다른 파일을
+  찾거나 그 앞에 상대·빈 폴더가 있어도 마찬가지입니다.
 - `setup.py config video-consent`에는 라벨과 레포 언어의 동의 줄을 모두 보인 질문에 대한 사람의 `영상동의 <h12>` 답이
   필요합니다(가드가 비교하고 스크립트가 다시 확인). `config.json`의 기록은 보호 키이고 `language`도 그렇습니다.
 - 가드가 보지 않는 것: 사람이 자기 터미널에서 실행하는 명령(모델 설치, 거기서의 build)과 사람이 손으로 `config.json`을

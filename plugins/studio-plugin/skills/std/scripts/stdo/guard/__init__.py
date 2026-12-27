@@ -30,7 +30,7 @@ def resolve_path(text, cwd, env, fs=None):
 
 def classify_s2v(cmd, s2v_path, env, fs=None, paths=None):
     run = cmd.run_cwds[0] if len(cmd.run_cwds) == 1 else None
-    return recog.classify_s2v(cmd.words, run, s2v_path, paths or [env.get("PATH", "")], fs or FS())
+    return recog.classify_s2v(cmd.words, run, s2v_path, paths or [env.get("PATH", "")], fs or FS(), env.get("PATH", ""))
 
 
 def _dedup(cmds, opaques):

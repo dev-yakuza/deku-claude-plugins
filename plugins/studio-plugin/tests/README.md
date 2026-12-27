@@ -649,5 +649,8 @@ Review fixes (0.2.10): `PathNode` (a file named node that is not PATH's — `./n
 `clips.is_path_node`), the lock's license name and address against `LICENSE_TERMS` (the preview and the consent
 refuse another), a prompt with "end of question" refused by the gen rules, and board's check and `clip-status`
 comparing a picked clip's model revision with the consent record as the commit does (`clips.model_problem`).
+Round 2: `PathNode` also covers python, the shells and git by a path that is not the hook PATH's, and any of them by
+name under a PATH the command sets (`PATH=… node`, `export PATH=…; python3`, absolute and relative folders) —
+`recog.runner_problem`; a pick made with another model revision is neither offered nor taken as `keep`.
 `stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
 `router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.

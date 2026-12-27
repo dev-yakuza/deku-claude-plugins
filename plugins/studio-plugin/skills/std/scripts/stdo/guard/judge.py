@@ -1066,8 +1066,8 @@ SHELL_DEPTH = 3
 
 INNER_KINDS = ("shell-c", "eval", "env-S", "script", "source", "stdin-interp", "heredoc-interp", "herestring-interp")
 STRING_KINDS = ("shell-c", "eval", "env-S", "heredoc-interp", "herestring-interp")  # text, not script files
-PATH_RUNNER_WHY = ("%s is not the node on PATH (a file of that name runs code the guard cannot check in a Studio "
-                   "repository) — run `node` by its name.")
+PATH_RUNNER_WHY = ("%s (a file of that name runs code the guard cannot check in a Studio repository) — run it by its "
+                   "name with the PATH this session started with.")
 RUNNER_WHY = ("%s: the guard cannot read which command this runs in a Studio repository — run the command directly, "
               "one step per call.")
 PIECE_SPLIT = re.compile(r"[\s'\"`;|&()<>\0]+")

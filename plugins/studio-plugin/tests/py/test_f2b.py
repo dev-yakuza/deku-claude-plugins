@@ -550,41 +550,69 @@ class TurnedOnGuard(JudgeCase):
 
 
 class PathNode(JudgeCase):
-    """review MAJOR 1: a file named node that is not PATH's is a program run by its path (G-OPAQUE), with or without
-    the consent, and never a clip build's node."""
+    """review MAJOR 1, round 2 MAJOR A · B: node, python, a shell or git by a path that is not the hook PATH's, or by
+    its name under a PATH the command sets to another folder, is a program run by its path (G-OPAQUE), with or
+    without the consent, and never a clip build's node or the python that runs a Studio script."""
+
+    FAKES = ("node", "bin/node", "bin/nodejs", "bin/bun", "python3", "bin/python3", "x/python", "bin/python3.15",
+             "bin/sh", "bin/bash", "bin/zsh", "bin/git")
 
     def setUp(self):
         super().setUp()
         on(self)
         machine.write(self.repo, FAKE_ROOT)
-        os.makedirs(os.path.join(self.repo, "bin"), exist_ok=True)
-        for rel in ("node", "bin/node", "bin/nodejs", "bin/bun"):
+        for rel in self.FAKES:
             p = os.path.join(self.repo, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "w") as f:
                 f.write("#!/bin/sh\nexec node \"$@\"\n")
             os.chmod(p, 0o755)
+        self.build = "%s clip build %s --only %s --no-open --no-commands" % (MAIN, TurnedOnGuard.SCRIPT, "1" * 16)
+
+    def opaque(self, cmd, want=None):
+        d = self.assertDeny(cmd)
+        if d.rule == "G-PROT":  # a Studio script run by another program: refused as a write first (any refusal)
+            return
+        self.assertEqual(d.rule, "G-OPAQUE", "%s: %s" % (cmd, d.message()))
+        if want:
+            self.assertIn(want, d.message(), cmd)
 
     def refused(self):
-        build = "%s clip build %s --only %s --no-open --no-commands" % (MAIN, TurnedOnGuard.SCRIPT, "1" * 16)
         for mode in ("with", "none"):
             self.mode = mode
             for prog in ("./node", "./bin/node", "bin/node", "/tmp/x/node", "./bin/nodejs", "./bin/bun"):
                 for cmd in ("%s %s clip setup --accept-ltx-license" % (prog, MAIN), "%s %s clip status --json" % (prog, MAIN),
-                            "%s -e 1" % prog, LOCKPY + "%s %s" % (prog, build)):
-                    d = self.assertDeny(cmd, "G-OPAQUE")
-                    self.assertIn("is not the node on PATH", d.message())
-        return build
+                            "%s -e 1" % prog, LOCKPY + "%s %s" % (prog, self.build)):
+                    self.opaque(cmd, "is not the %s on PATH" % os.path.basename(prog))
+            for prog in ("./python3", "./bin/python3", "./x/python", "bin/python3.15", os.path.join(self.repo, "python3")):
+                for cmd in ("%s -c 1" % prog, "%s .claude/studio/scripts/state.py next v" % prog,
+                            "%s .claude/studio/scripts/lock.py run --kind gen -- node %s" % (prog, self.build)):
+                    self.opaque(cmd, "is not the %s on PATH" % os.path.basename(prog))
+            for cmd in ("./bin/sh -c 'echo hi'", "./bin/bash x.sh", "./bin/zsh -c true", "./bin/git status"):
+                self.opaque(cmd)
+            bin_ = os.path.join(self.repo, "bin")
+            for cmd in ("PATH=%s:$PATH ./bin/node -v" % bin_, "PATH=%s:$PATH node -v" % bin_,
+                        "PATH=%s:$PATH; node -v" % bin_, "export PATH=%s:$PATH; node -v" % bin_,
+                        "export PATH=%s:$PATH && ./bin/node -v" % bin_, "PATH=bin:$PATH node -v",
+                        "export PATH=bin:$PATH; python3 -c 1", "PATH=./bin:$PATH git status",
+                        "PATH=%s:$PATH python3 .claude/studio/scripts/state.py next v" % bin_,
+                        LOCKPY.replace("python3", "PATH=%s:$PATH python3", 1) % bin_ + "node " + self.build,
+                        "export PATH=%s:$PATH; %snode %s" % (bin_, LOCKPY, self.build), "PATH=:$PATH sh -c true"):
+                self.opaque(cmd)
 
     def test_without_a_consent_record(self):
         self.refused()
         self.assertPass("node %s clip status --json" % MAIN)
+        self.assertPass("python3 .claude/studio/scripts/state.py next v")
 
     def test_with_the_consent(self):
         write_consent(self.repo)
-        build = self.refused()
-        self.assertPass(LOCKPY + "node " + build)
-        self.assertPass(LOCKPY + os.path.join(self.bin, "node") + " " + build)  # PATH's node by its path
+        self.refused()
+        self.assertPass(LOCKPY + "node " + self.build)
+        self.assertPass(LOCKPY + os.path.join(self.bin, "node") + " " + self.build)  # PATH's node by its path
         self.assertPass("%s %s clip status --json" % (os.path.join(self.bin, "node"), MAIN))
+        self.assertPass("/bin/sh -c true")  # a trusted bin folder
+        self.assertPass("PATH=/usr/bin:$PATH git status")  # a trusted folder first on PATH
 
 
 class BuildForm(unittest.TestCase):
@@ -756,6 +784,21 @@ class CreditModel(GenBoardCase):
                              "clip %s was %s — /std board" % (k8, why))
             self.clips_json(lambda pf: pf.update(model="a" * 40))
         self.assertEqual(self.check_board(), 0, self.out)
+
+    def test_keep_is_not_offered_for_another_revision(self):
+        """review round 2 MINOR C: a pick made with another model revision is neither offered nor taken as keep."""
+        self.picked()
+        k8 = self.key()[:8]
+        self.assertEqual(self.state("clip-pick-preview", "v1", k8), 0, self.err)
+        self.assertIn("그대로 v1 r0-1", self.out)
+        self.clips_json(lambda pf: pf.update(model="e" * 40))
+        self.assertEqual(self.state("clip-pick-preview", "v1", k8), 0, self.err)
+        out = self.out.splitlines()
+        h = [l.split()[1] for l in out if l.startswith("hash12 ")][0]
+        self.assertNotIn("그대로", [l for l in out if l.startswith("options: ")][0])
+        self.assertEqual(self.state("clip-pick", "v1", k8, "keep", "--expect", h), 1)
+        self.assertIn("the picked clip was made with eeeeeeeeeeee, the consent names %s — redo it or keep the "
+                      "fallback" % ("a" * 12), self.err)
 
     def test_pick_preview_leaves_out_another_revision(self):
         script = os.path.join(self.vdir, "script.ko.md")

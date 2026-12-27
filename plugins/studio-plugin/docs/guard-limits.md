@@ -340,6 +340,11 @@ person's gates stay behind everything listed here.
   `node` (`./node`, `./bin/node`, `/tmp/x/node`, also `nodejs`, `bun`, `deno`, `tsx` by such a path) is a program run
   by its path: refused in a Studio repository (G-OPAQUE), with or without the consent, and it is never a clip build's
   `node` (`lock.py` refuses it too, exit 2).
+- More generally, in a Studio repository `node` (and `nodejs`, `bun`, `deno`, `tsx`), `python`/`python3`, `sh`,
+  `bash`, `zsh` and `git` called by a full or relative path that is not the realpath of the one the session's own
+  `PATH` finds (and not in a system bin folder) are treated as opaque (G-OPAQUE), and so is any of them called by name
+  under a `PATH` the command itself sets (`PATH=…`, `export PATH=…`) when that PATH finds another file or has a
+  relative or empty folder before it.
 - `setup.py config video-consent` needs the person's `영상동의 <h12>` answer to a question that shows the label and
   every consent line in the repository's language (the guard compares them; the script checks them again); the
   record in `config.json` is a protected key, and so is `language`.

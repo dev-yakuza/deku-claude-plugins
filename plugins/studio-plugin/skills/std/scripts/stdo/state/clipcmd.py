@@ -220,12 +220,13 @@ def question(ins, state, ctx, key, xs, rec):
     return "[%s] 클립 %s — %s · hash %s" % (video, key[:8], ", ".join(ids), h), lines, h
 
 
-def choices(video, x, h, can_build, other=()):
-    """(first question's labels, second question's labels or []) — from what is there: the current pick, the
-    candidates of an open round (not one made by another model revision, D14), whether a build can run, whether a
-    fallback or from= picture exists."""
+def choices(video, x, h, can_build, other=(), keep_ok=True):
+    """(first question's labels, second question's labels or []) — from what is there: the current pick (not when it
+    was made with another model revision than the consent names: `keep_ok` False), the candidates of an open round
+    (not one made by another model revision, D14), whether a build can run, whether a fallback or from= picture
+    exists."""
     a = []
-    if x.get("state") == "picked" and x.get("pick"):
+    if x.get("state") == "picked" and x.get("pick") and keep_ok:
         a.append(labels.clip_keep(video, x["pick"], h))
     if x.get("closed") is None or x.get("closed") != x.get("round"):  # a closed round's candidates were let go
         a += [labels.clip_pick(video, c.get("name"), h) for c in x.get("candidates") or []
@@ -238,6 +239,16 @@ def choices(video, x, h, can_build, other=()):
     if len(a) + len(b) <= 4:
         return a + b, []
     return a + [labels.clip_other(video, h)], b
+
+
+def _kept_other(repo, vdir, key):
+    """The current pick made with another model revision than the consent record names (clips.model_problem, the
+    video commit's comparison), or None — it is not offered or taken as `keep`."""
+    data = clips._json_file(os.path.join(vdir, "clips", "clips.json"))
+    e = (data.get("clips") or {}).get(key) if isinstance(data, dict) and isinstance(data.get("clips"), dict) else None
+    if not (isinstance(e, dict) and e.get("pick")):
+        return None
+    return clips.model_problem(vdir, key, clips.consent_record(clips.read_config(repo)))
 
 
 def _can_build(ctx, providers, o):
@@ -258,7 +269,7 @@ def pick_preview(repo, vdir, state, lang, ctx, o, providers):
     recs = state.get("clips") if isinstance(state.get("clips"), dict) else {}
     header, lines, h = question(ins, state, ctx, key, keys[key], recs.get(key))
     first, second = choices(state["video"], keys[key][0], h, _can_build(ctx, providers, o),
-                            other_model(ctx, key, keys[key][0]))
+                            other_model(ctx, key, keys[key][0]), keep_ok=not _kept_other(repo, vdir, key))
     sys.stdout.write("state: %s\n" % clips.key_state(keys[key], recs.get(key), _proxy(repo)))
     sys.stdout.write("hash12 %s\n" % h)
     for line in labels.question_block(header, lines):
@@ -301,6 +312,9 @@ def pick(repo, vdir, state, lang, ctx, o, providers, hooks, argv, with_evidence)
                       "again" % (key[:8], h), C.FAIL)
     if choice == "keep" and not (x.get("state") == "picked" and x.get("pick")):
         raise Refused("clip %s has no picked clip to keep" % key[:8], C.FAIL)
+    why = _kept_other(repo, vdir, key) if choice == "keep" else None
+    if why:
+        raise Refused("clip %s: the picked clip was %s — redo it or keep the fallback" % (key[:8], why), C.FAIL)
     if clips.PICK_RE.match(choice) and (choice not in [c.get("name") for c in x.get("candidates") or []] or
                                         (x.get("closed") is not None and x.get("closed") == x.get("round"))):
         raise Refused("%s is not a candidate of clip %s now" % (choice, key[:8]), C.FAIL)

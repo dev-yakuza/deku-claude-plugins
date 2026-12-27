@@ -117,7 +117,9 @@ class GuardCommit(CommitCase):
         fake = os.path.join(self.tmp, "fakegit")
         os.makedirs(fake)
         self.exe(os.path.join(fake, "git"), "#!/bin/sh\nexit 0\n")
-        self.assertGate("%s/git commit -m x" % fake, allow=False)
+        # 0.2.10 review round 2 (MAJOR B): a git by a path that is not the hook PATH's is a program run by its path
+        d, _ctx = self.assertGate("%s/git commit -m x" % fake, "G-OPAQUE", allow=False)
+        self.assertIn("is not the git on PATH", d.message())
 
     def test_no_answer_or_wrong_answer(self):
         ok = self.staged()

@@ -64,7 +64,7 @@ QUESTION = {"ko": "AI 영상 생성 동의 · hash %s", "en": "AI video generati
 LICENSE_TERMS = {
     LTX2_LICENSE_SHA256: {
         "license": "LTX-2 Community License Agreement",
-        "license_url": r"^https://huggingface\.co/{repo}/(?:blob|resolve)/{revision}/LICENSE$",
+        "license_url": r"https://huggingface\.co/{repo}/(?:blob|resolve)/{revision}/LICENSE",
         "ko": [
             '라이선스 요약 1: 연매출 US$1천만 이상 단체(자회사·계열사·공동 지배 회사 합산)는 좁은 비상업 목적(직간접 대가 없이, 개인의 상업과 무관한 학습·취미 또는 비운영 환경의 '
             '시험·평가·비상업 연구개발) 밖의 모든 이용에 라이선스 소유자(Lightricks)의 유료 라이선스가 필요하다 — 최종 사용자에게 영향을 주는 이용(영상 공개)이나 수익 활동은 '
@@ -157,7 +157,7 @@ def license_mismatch(lock, terms):
     pat = terms.get("license_url") or ""
     url = pat.replace("{repo}", re.escape(str(lock.get("model") or ""))).replace(
         "{revision}", re.escape(str(lock.get("model_revision") or "")))
-    if not isinstance(lock.get("license_url"), str) or not re.match(url, lock["license_url"]):
+    if not isinstance(lock.get("license_url"), str) or not re.fullmatch(url, lock["license_url"]):
         return "the lock's license address %s is not the model's own LICENSE at its revision (sha %s) — update " \
                "Studio or s2v" % (lock.get("license_url"), sha12)
     return None

@@ -2688,16 +2688,25 @@ class Walker(object):
                 cmd.flags.add("run-unknown")
         # s2v
         run = cmd.run_cwds[0] if len(cmd.run_cwds) == 1 else None
-        pvals = state.paths or [self.ctx.env.get("PATH") or ""]
-        form = recog.s2v_like(words, run, self.ctx.s2v_path, pvals)
+        hook_path = self.ctx.env.get("PATH") or ""
+        # 0.2.10 review: node, python, a shell or git by a path that is not the hook PATH's, or by its name under a PATH
+        # this command sets to another folder — a file the agent may have written: not that interpreter (G-OPAQUE)
+        cmd_paths, cmd_pm = state.paths, state.path_modified
+        if "PATH" in cmd.env.set:  # the PATH this command runs with (`PATH=… node`, `export PATH=…; node`)
+            pw = cmd.env.set["PATH"]
+            cmd_paths = [pw.value] if pw is not None and pw.value is not None else (
+                state.paths if state.path_modified else None)
+            cmd_pm = True
+        elif "PATH" in cmd.env.unset or cmd.env.cleared or cmd.env.unknown:
+            cmd_paths, cmd_pm = None, True
+        why_runner = recog.runner_problem(words[0].value, run, hook_path, cmd_paths, cmd_pm)
+        if why_runner:
+            self.emit_later(deferred, Opaque("path-runner", payload=why_runner, cwds=cwd_list(cwds)), cmd)
+        form = recog.s2v_like(words, run, self.ctx.s2v_path, hook_path) if not why_runner else None
         if form is not None:
-            cmd.s2v = recog.classify_s2v(words, run, self.ctx.s2v_path, state.paths or [], self.ctx.fs)
+            cmd.s2v = recog.classify_s2v(words, run, self.ctx.s2v_path, state.paths or [], self.ctx.fs, hook_path)
         # interpreters, scripts, lock.py
-        fam = recog.interp_family(prog)
-        if fam == "node" and not recog.path_runner_ok(words[0].value, run, pvals):
-            # 0.2.10 review: a file named node that is not PATH's (a script the agent may have written) is not node
-            fam = None
-            self.emit_later(deferred, Opaque("path-runner", payload=words[0].value, cwds=cwd_list(cwds)), cmd)
+        fam = recog.interp_family(prog) if not why_runner else None
         if fam is not None and not (cmd.s2v and cmd.s2v.form in ("node", "tsx", "node-unread", "main-unknown")):
             mode, val, rest = recog.parse_interp(fam, prog, args)
             if mode == "inline":
