@@ -661,5 +661,8 @@ Round 4: a virtual environment's python by its path and from pyenv, uv, Homebrew
 Round 5: writes that move or replace a folder holding an accepted PATH folder (`mv .venv old && mv e .venv`,
 `ln -s e ~/.cargo`), fake venv / nvm files (`#!` scripts, a shell, no `bin`), scripts, stdin, heredocs and awk as
 writers unless strictly after, `source <venv>/bin/activate` with real `python3 -m venv` fixtures.
+Round 6: everyday venv commands must pass (existing scripts, make for a venv's bin, plain inline code, find / xargs
+by their template), trap actions walked as hook bodies, python / node programs by real name and content, activate by
+its resolved path.
 `stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
 `router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.

@@ -332,12 +332,19 @@ README에는 요약이 있고, 이 파일에는 자세한 내용이 있습니다
   그 밖(`$HOME/.cargo/bin`)에서는 받아들인 폴더와 마찬가지로 그 호출이 쓰면 안 됩니다(`cp`, `ln`, `mv`, `install`,
   `dd of=`, `tee`, 리다이렉트, `chmod`, `mkdir`, `rm`), 그 폴더를 담은 폴더를 통해 옮기거나 지우거나 바꿔도 안
   됩니다(`mv .venv old && mv e .venv`, `ln -s e ~/.cargo`; 없는 폴더는 가장 가까운 기존 상위 폴더도 셉니다). 같은
-  호출의 `make`, `xargs`, `find -exec`, 실행하거나 쓸 수 있는 awk(`system(`, `print >`, 파이프), 인터프리터 자신의
-  코드(인라인 `-c`/`-e`, stdin, heredoc, Studio의 것이 아닌 스크립트 파일)는 단순한 목록에서 인터프리터보다 확실히
-  뒤에 실행되지 않는 한 거기에 쓰는 것으로 봅니다. 가상환경 python은 `pyvenv.cfg` 옆 `bin` 폴더의 프로그램(`#!`
-  스크립트나 셸이 아님)이어야 하고 레포, 실행 폴더, 임시 폴더 밖으로 풀려야 합니다. `source <venv>/bin/activate`는
-  그 폴더를 호출이 쓰면 안 되는 폴더로 만들고, 거기의 python도 같은 검사를 통과해야 합니다. 호출 안의 다른
-  프로그램(`cargo build`, `npm install`, `npm run …`, `pip install`)이 보이지 않게 쓸 수는 있습니다.
+  호출에서 단순한 목록으로 인터프리터보다 확실히 뒤에 실행되지 않는 한 다음은 거기에 쓰는 것으로 봅니다(`find
+  -exec`와 `xargs`는 템플릿으로 판단): `make`(그런 폴더가 모두 가상환경의 bin이고 호출이 makefile을 쓰지 않았으면
+  제외), 호출이 쓴 스크립트·stdin 파일, 그런 폴더를 이름으로 가리키거나 숨기는 듯하거나(`exec`, `eval`,
+  `__import__`, `base64`, `subprocess`, `shutil`, `open(…, 'w')`, `require(` 등) 읽을 수 없는 인라인·heredoc 코드
+  (`-c`/`-e`), 실행하거나 쓸 수 있는 awk(`system(`, `print >`, 파이프), `rename`. trap 동작은 그것이 실행하는
+  명령으로 판단하고(EXIT는 호출 끝, 다른 시그널은 아무 때나), 가드가 읽을 수 없으면서 인터프리터를 이름으로 가리키는
+  동작은 거부합니다. 가상환경 python은 실제 이름과 내용이 python 프로그램(`Py_`를 담은 Mach-O나 ELF, `#!`
+  스크립트·셸·다른 인터프리터가 아님)이고 `pyvenv.cfg` 옆 `bin` 폴더에 있으며 레포, 실행 폴더, 임시 폴더 밖으로
+  풀려야 합니다. 버전 관리자의 node는 node 프로그램(이름과 크기, 셸의 복사본이 아님)이어야 합니다. `source
+  <venv>/bin/activate`(풀린 경로로도)는 그 폴더를 호출이 쓰면 안 되는 폴더로 만들고, 거기의 python도 같은 검사를
+  통과해야 합니다. 가드가 쓰기를 볼 수 없는 프로그램은 보이지 않게 쓸 수 있습니다: 이미 있던 스크립트, `python -m
+  pytest`와 다른 `-m` 모듈, `node --test` / `--import` / `--require`, `cargo build`, `npm install`, `npm run …`,
+  `pip install`.
 - 셸 텍스트의 정적 분석으로는 이름이 실행하는 파일을 바꾸는 여러 단계의 우회(호출을 넘나드는 것, 스냅숏의 함수,
   이전에 쓴 파일)를 모두 잡을 수 없습니다. 이 규칙들은 그 폭을 좁힐 뿐이고, 사람의 권한 확인이 첫 번째 방어선으로
   남습니다.

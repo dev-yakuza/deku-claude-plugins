@@ -833,27 +833,144 @@ class PathNode(JudgeCase):
         real = self.real_venv(".venv")
 
         def check():
-            for pre in ("python3 w.py", "node w.js", "sh w.sh", "bash w.sh", "zsh w.sh", "python3 - < w.py",
-                        "echo 1 | python3", "python3 <<'E'\nprint(1)\nE\n", "awk 'BEGIN{system(\"true\")}'",
-                        "awk '{print > \"x\"}' p.txt", "awk -f x.awk p.txt", "find . -name x -exec true {} +",
-                        "echo x | xargs true"):
+            # round 6 MAJOR-A: a script counts when the call writes it; heredoc code as inline code
+            for pre in ("echo x > w.py; python3 w.py", "cp p.txt w.js && node w.js", "echo true >> w.sh; sh w.sh",
+                        "tee w.sh < p.txt; bash w.sh", "cp p.txt w.py; python3 - < w.py", "echo 1 | python3",
+                        "python3 <<'E'\nimport shutil; shutil.copy('p.txt', 'ex/node')\nE\n",
+                        "awk 'BEGIN{system(\"true\")}'", "awk '{print > \"x\"}' p.txt", "awk -f x.awk p.txt"):
                 self.opaque("%s; PATH=%s:$PATH node -v" % (pre, ex), "may write into")
+            for pre in ("python3 w.py", "node w.js", "sh w.sh", "bash w.sh", "zsh w.sh", "python3 - < w.py",
+                        "python3 <<'E'\nprint(1)\nE\n", "find . -name x -exec true {} +", "echo x | xargs true"):
+                self.assertPass("%s; PATH=%s:$PATH node -v" % (pre, ex))
+            for pre in ("find . -name node -exec cp {} ex/ \\;", "echo p.txt | xargs -I{} cp {} ex/node"):
+                self.opaque("%s; PATH=%s:$PATH node -v" % (pre, ex), "writes into")  # the template's writes
             self.assertPass("awk '{print $1}' p.txt; PATH=%s:$PATH node -v" % ex)
             self.assertPass("node -v; PATH=%s:$PATH node -v" % ex)
             self.assertPass("PATH=%s:$PATH node -v && python3 -c 'print(1)'" % ex)  # strictly after
             if real:
                 self.assertPass(".venv/bin/python -m pytest && python3 -c 'print(1)'")
                 self.assertPass(".venv/bin/python -m pytest; .venv/bin/python -c 'print(1)'")
-                self.opaque("python3 -c 1 && .venv/bin/python -m pytest", "may write into")
-                self.opaque("make && .venv/bin/python -m pytest", "may write into")
-                self.opaque("for i in 1 2; do .venv/bin/python -m pytest; python3 -c 1; done", "may write into")
+                cp = "python3 -c \"import shutil; shutil.copy('p.txt', '.venv/bin/python3')\""
+                self.opaque(cp + " && .venv/bin/python -m pytest", "may write into")
+                self.opaque("echo x > Makefile; make && .venv/bin/python -m pytest", "may write into")
+                self.opaque("for i in 1 2; do .venv/bin/python -m pytest; %s; done" % cp, "may write into")
+                self.assertPass("python3 -c 1 && .venv/bin/python -m pytest")
+                self.assertPass("make && .venv/bin/python -m pytest")  # a venv's bin, its Makefile not written
         self.both(check)
+
+    def test_round6_everyday_venv_commands_pass(self):
+        """round 6 MAJOR-A: a venv's everyday commands pass — scripts that already exist, make with the venv's bin
+        guarded, inline code that names no guarded folder and hides nothing, find -exec / xargs judged by their
+        template, the activated venv's bin only for names it holds."""
+        if not self.real_venv(".venv"):
+            self.skipTest("no /usr/bin/python3 -m venv")
+        for n in ("manage.py", "a.py", "b.py", "build.js"):
+            with open(os.path.join(self.repo, n), "w") as f:
+                f.write("print(1)\n" if n.endswith(".py") else "1\n")
+        write_consent(self.repo)
+        act = "source .venv/bin/activate && "
+        for mode in ("with", "none"):
+            self.mode = mode
+            for cmd in (".venv/bin/python a.py && .venv/bin/python b.py",
+                        ".venv/bin/python manage.py migrate && .venv/bin/python manage.py test",
+                        ".venv/bin/python -c 'import sys; print(sys.version)' && .venv/bin/python -m pytest",
+                        "make && .venv/bin/python -m pytest"):
+                self.assertPass(cmd)
+        self.mode = "with"  # without a snapshot the real activate's `cygpath` is an unknown command (G-UNKNOWN)
+        for rest in ("python manage.py migrate && python manage.py test", "python a.py && git status",
+                     "python a.py && python b.py", "make && python -m pytest", "make test && git status",
+                     "python -c 'import sys; print(sys.version)' && python -m pytest",
+                     "python -c 'import django; print(django.VERSION)' && python manage.py check",
+                     "node build.js && python -m pytest", "find . -name '*.pyc' -exec rm {} + && python -m pytest",
+                     "ls | xargs echo && python -m pytest", "awk '{print $1}' a.py && python -m pytest"):
+            self.assertPass(act + rest)
+        cp = "python3 -c \"import shutil; shutil.copy('p.txt', '.venv/bin/python3')\""
+        for cmd in (act + cp + " && python3 -m pytest", act + "echo x > a.py; python a.py && python -m pytest",
+                    act + "echo 'all:' > Makefile; make && python -m pytest",
+                    act + "cp p.txt .venv/bin/git && git status",
+                    act + "awk 'BEGIN{print 1 > \".venv/bin/git\"}' && git status",
+                    act + "find . -name p.txt -exec cp {} .venv/bin/python3 \\; && python3 -m pytest"):
+            self.opaque(cmd, " into — not the")
+
+    def test_round6_trap_actions(self):
+        """round 6 MAJOR-B: a trap action is walked as a hook body (EXIT at the end, other signals any time): the
+        interpreter rules and the call's writes judge it; an unreadable one that names an interpreter is refused."""
+        if not self.real_venv(".venv"):
+            self.skipTest("no /usr/bin/python3 -m venv")
+        ex = os.path.join(self.repo, "ex")
+        os.makedirs(ex)
+        write_consent(self.repo)
+        cp = "python3 -c \"import shutil; shutil.copy('p.txt', '.venv/bin/python3')\""
+        v = ".venv/bin/python3 -m pytest"
+        for mode in ("with", "none"):
+            self.mode = mode
+            for cmd in ("trap 'PATH=$PWD/ex:$PATH node -v' EXIT; cp p.txt ex/node",
+                        "trap '%s' EXIT; cp p.txt .venv/bin/python3" % v, "trap '%s' EXIT; %s" % (v, cp),
+                        "trap \"%s\" EXIT; %s" % (v, cp), "trap '%s' ERR; %s; false" % (v, cp),
+                        "trap '%s' DEBUG; %s" % (v, cp), "trap '%s' INT TERM EXIT; %s" % (v, cp),
+                        "trap 'export PATH=$PWD/ex:$PATH; git status' EXIT; cp p.txt ex/git",
+                        "TRAPEXIT(){ %s; }; %s" % (v, cp)):
+                self.opaque(cmd, " into — not the")
+            self.opaque("trap './bin/node -v' EXIT", "is not the node on PATH")
+            self.opaque("trap \"$X node -v\" EXIT", "trap action")
+            self.assertPass("trap 'echo done' EXIT; npm test")
+            self.assertPass("trap '%s' EXIT; echo hi" % v)
+
+    def test_round6_programs_that_are_not_python_or_node(self):
+        """round 6 MINOR C · D: a venv python, a python installation's or a version manager's node must be a python /
+        node program by its real name and content (not perl, env, node, zsh); activate is recognised by its resolved
+        path."""
+        if not self.real_venv(".venv"):
+            self.skipTest("no /usr/bin/python3 -m venv")
+        r, home = self.repo, self.env["HOME"]
+        node = os.path.realpath(shutil.which("node") or "/usr/bin/false")
+        for v, tgt in (("vperl", "/usr/bin/perl"), ("venv_env", "/usr/bin/env"), ("vnode", node)):
+            os.makedirs(os.path.join(r, v, "bin"))
+            with open(os.path.join(r, v, "pyvenv.cfg"), "w") as f:
+                f.write("home = /usr/bin\n")
+            os.symlink(tgt, os.path.join(r, v, "bin", "python3"))
+        vers = os.path.join(home, ".nvm", "versions", "node")
+        v24 = os.path.dirname(self.fake_py(os.path.join(vers, "v24.1.0", "bin", "node")))
+        v99 = os.path.join(vers, "v99.0.0", "bin")
+        os.makedirs(v99)
+        shutil.copy("/bin/zsh", os.path.join(v99, "node"))
+        pyroot = os.path.join(home, ".pyenv")
+        os.makedirs(os.path.join(pyroot, "shims"))
+        self.env["PYENV_ROOT"] = pyroot
+        pz = os.path.join(pyroot, "versions", "3.99.0", "bin", "python3")
+        uvz = os.path.join(home, ".local", "share", "uv", "python", "cpython-3.99", "bin", "python3")
+        for p in (pz, uvz):
+            os.makedirs(os.path.dirname(p))
+            shutil.copy("/bin/zsh", p)
+        os.makedirs(os.path.join(r, "vcopy", "bin"))
+        with open(os.path.join(r, "vcopy", "pyvenv.cfg"), "w") as f:
+            f.write("home = %s\n" % os.path.dirname(pz))
+        shutil.copy("/bin/zsh", os.path.join(r, "vcopy", "bin", "python3"))
+        os.makedirs(os.path.join(r, "vlink", "bin"))
+        with open(os.path.join(r, "vlink", "pyvenv.cfg"), "w") as f:
+            f.write("home = /x\n")
+        os.symlink(uvz, os.path.join(r, "vlink", "bin", "python3"))
+        os.symlink(os.path.join(r, ".venv", "bin", "activate"), os.path.join(r, "act"))
+        self.repath(v24 + ":" + os.path.join(pyroot, "shims") + ":" + self.env["PATH"])
+        write_consent(self.repo)
+        for mode in ("with", "none"):
+            self.mode = mode
+            for cmd in ("vperl/bin/python3 -c 1", "venv_env/bin/python3 x.py", "vnode/bin/python3 x.py",
+                        "%s/node -v" % v99, "%s -c 1" % pz, "%s -c 1" % uvz, "vcopy/bin/python3 -c 1",
+                        "vlink/bin/python3 -c 1"):
+                self.opaque(cmd, "is not the")
+            self.opaque("PATH=$PWD/vperl/bin:$PATH python3 x.py", "runs from")
+            self.opaque("export PATH=%s:$PATH; node x.js" % v99, "runs from")
+            self.opaque("source act && cp p.txt .venv/bin/python3 && python3 -m pytest", "write")
 
     def fake_py(self, path):
         """A program file (Mach-O magic: round 5 refuses `#!` scripts as a venv python or a version manager's node)."""
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
-            f.write(b"\xcf\xfa\xed\xfe" + b"\0" * 60)
+            # round 6: a python holds `Py_`; a node is of a node's size (sparse)
+            f.write(b"\xcf\xfa\xed\xfe" + b"\0" * 60 + b"Py_Initialize\0" + os.path.basename(path).encode())
+            if os.path.basename(path).startswith("node"):
+                f.truncate(9 * 1024 * 1024)
         os.chmod(path, 0o755)
         return path
 
@@ -961,8 +1078,13 @@ class PathNode(JudgeCase):
 
         def check():
             self.opaque("dd if=p.txt of=ex/node; PATH=%s:$PATH node -v" % ex, "writes into")
-            for pre in ("make", "python3 -c 'print(1)'", "node -e 1", "sh -c 'echo hi'"):
+            for pre in ("make", "python3 -c \"import shutil; shutil.copy('p.txt', 'ex/node')\"",
+                        "node -e \"require('fs').copyFileSync('p.txt', 'ex/node')\"", "python3 -c \"exec('x')\""):
                 self.opaque("%s; PATH=%s:$PATH node -v" % (pre, ex), "may write into")
+            self.opaque("sh -c 'cp p.txt ex/node'; PATH=%s:$PATH node -v" % ex, "writes into")  # its nested scan
+            # round 6 MAJOR-A: inline code that names no guarded folder and hides nothing
+            for pre in ("python3 -c 'print(1)'", "node -e 1", "sh -c 'echo hi'"):
+                self.assertPass("%s; PATH=%s:$PATH node -v" % (pre, ex))
             self.assertPass("PATH=%s:$PATH node -e 1" % ex)  # its own inline code, after it is found
             self.assertPass("make; node -v")  # no PATH set
         self.both(check)

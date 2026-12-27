@@ -2314,18 +2314,21 @@ class Walker(object):
                 return "set from a value the guard cannot read (%s)" % d
         return None
 
-    def activated_problem(self, word, state, hook_path, run_dirs, run_cwds):
+    def activated_problem(self, word, state, hook_path, run_dirs, run_cwds, weak=None):
         """round 5 MINOR-6: after `source <venv>/bin/activate` (next to its pyvenv.cfg), node, python, a shell or git
         by name may run from that bin folder whatever the guard read of the file: the folder is one the call must not
         write into (run_dirs), and a file of that name there must be a virtual environment's python built from one of
-        the session's pythons (recog._venv_ok) — only ever narrower than the PATH rules."""
+        the session's pythons (recog._venv_ok) — only ever narrower than the PATH rules. A folder without a file of that
+        name goes to `weak` too (round 6 MAJOR-A: only listed writes into it count, not code that may write)."""
         name = recog.checked_runner(word)
         if not name or "/" in word or not state.activated:
             return None
         for vb in state.activated:
+            cand = os.path.join(vb, name)
             if vb not in run_dirs:
                 run_dirs.append(vb)
-            cand = os.path.join(vb, name)
+                if weak is not None and not os.path.lexists(cand):
+                    weak.append(vb)  # round 6: no such file there — a write into it counts, code that may write not
             if recog._executable(cand) and not recog.trusted_bin_dir(cand) and not recog._alt_ok(
                     name, cand, hook_path, self.ctx.env, lambda x: self.missing_risky(x, run_cwds)):
                 import shutil
@@ -2818,8 +2821,8 @@ class Walker(object):
             cmd_paths, cmd_pm = None, True
         elif cmd_paths is None and cmd_pm:
             unread_why = state.path_why  # `path=($D $path); node`
-        run_dirs = []
-        act_why = self.activated_problem(words[0].value, state, hook_path, run_dirs, cmd.run_cwds)
+        run_dirs, weak = [], []
+        act_why = self.activated_problem(words[0].value, state, hook_path, run_dirs, cmd.run_cwds, weak)
         why_runner = act_why or recog.runner_problem(
             words[0].value, run, hook_path, cmd_paths, cmd_pm, unread_why, run_dirs, sourced, self.ctx.env,
             lambda d: self.missing_risky(d, cmd.run_cwds))
@@ -2828,7 +2831,7 @@ class Walker(object):
         elif run_dirs:
             # round 3 MAJOR E: folders this PATH puts before the interpreter that the command must not write into
             # (judge.check_path_dirs)
-            cmd.path_dirs = (recog.checked_runner(words[0].value), list(run_dirs))
+            cmd.path_dirs = (recog.checked_runner(words[0].value), list(run_dirs), list(weak))
         form = recog.s2v_like(words, run, self.ctx.s2v_path, hook_path) if not why_runner else None
         if form is not None:
             cmd.s2v = recog.classify_s2v(words, run, self.ctx.s2v_path, state.paths or [], self.ctx.fs, hook_path)
@@ -5298,9 +5301,11 @@ def b_source(w, cmd, cwds, state):
     else:
         cwd = cmd.cwds[0] if cmd.cwds else None
         res = w.where.resolve(p.value, cwd) if p.value is not None and (cwd or os.path.isabs(p.value)) else None
-        if res is not None and res.abs and os.path.basename(res.abs).startswith("activate"):
-            vb = os.path.dirname(res.abs)  # round 5 MINOR-6: `source <venv>/bin/activate`
-            if os.path.basename(vb) == "bin" and vb not in state.activated:  # with or without its pyvenv.cfg
+        for ap in dict.fromkeys(x for x in ((res.real, res.abs) if res is not None else ()) if x):
+            # round 5 MINOR-6, round 6 MINOR D: `source <venv>/bin/activate`, by its resolved path too (a link)
+            vb = os.path.dirname(ap)
+            if os.path.basename(ap).startswith("activate") and os.path.basename(vb) == "bin" and \
+                    vb not in state.activated:  # with or without its pyvenv.cfg
                 state.activated.append(vb)
         if res is not None and res.abs in state.written:
             op = Opaque("source", payload=state.written[res.abs], origin="linked-heredoc", cwds=cwd_list(cwds),
@@ -5637,11 +5642,71 @@ def b_set(w, cmd, cwds, state):
     return (cwds, cwds)
 
 
+TRAP_RUNNER_RE = re.compile(r"(?<![\w.-])(?:node|nodejs|bun|deno|tsx|python[0-9.]*|sh|bash|zsh|dash|ksh|git)(?![\w.-])|"
+                            r"PATH|/bin/|activate")
+
+
+def trap_walk(w, cmd, act, kinds, cwds, state):
+    """round 6 MAJOR-B: a readable trap action's commands, walked as a hook body (TRAPEXIT(){…} for EXIT, any time for
+    other signals): the interpreter rules and the call's writes judge them (judge.check_path_dirs). An action the guard
+    cannot read that names an interpreter, PATH or a bin folder is refused (path-runner)."""
+    if act is None:
+        sk = " ".join(a.skeleton for a in _args(cmd)[:1])
+        if TRAP_RUNNER_RE.search(sk or "") or not sk:
+            w.emit_opaque(Opaque("path-runner", payload="a trap action the guard cannot read may run node, python, "
+                                 "a shell or git", cwds=cwd_list(cwds)), cmd)
+        return
+    if not act.strip() or act == "-":
+        return
+    from .parse import Parser
+    from .scanctx import Oracle
+    ctx = w.ctx
+    saved = (ctx.oracle, ctx.depth)
+    try:
+        ctx.oracle, ctx.depth = Oracle([], lambda taken, n: False), 0
+        try:
+            ast = Parser(act, ctx).parse_program()
+        finally:
+            ctx.oracle, ctx.depth = saved
+    except limits.LimitExceeded as e:
+        if e.kind == "budget":
+            raise
+        ast = None
+    except Exception:  # noqa: BLE001 — an action the guard cannot parse: as one it cannot read
+        ast = None
+    if ast is None:
+        if TRAP_RUNNER_RE.search(act):
+            w.emit_opaque(Opaque("path-runner", payload="a trap action the guard cannot read may run node, python, "
+                                 "a shell or git", cwds=cwd_list(cwds)), cmd)
+        return
+    w.push("function-body")
+    exit_hook = kinds == {"exit"}
+    if exit_hook:
+        w.push("exit-hook")
+    w.func_depth += 1
+    try:
+        w.walk_list(ast, cwds, state.copy())
+    except limits.LimitExceeded as e:
+        if e.kind == "budget":
+            raise
+    except Exception:  # noqa: BLE001 — the walk of the action failed: as an action the guard cannot read
+        if TRAP_RUNNER_RE.search(act):
+            w.emit_opaque(Opaque("path-runner", payload="a trap action the guard cannot read may run node, python, "
+                                 "a shell or git", cwds=cwd_list(cwds)), cmd)
+    finally:
+        w.func_depth -= 1
+        if exit_hook:
+            w.pop()
+        w.pop()
+
+
 def b_trap(w, cmd, cwds, state):
     args = _args(cmd)
     if args:
         w.emit_opaque(Opaque("trap", payload=args[0].value, cwds=cwd_list(cwds)), cmd)
         act = args[0].value
+        if not (act is not None and act.startswith("-") and len(args) == 1) and not w.dry:
+            trap_walk(w, cmd, act, {trap_kind(a.value) for a in args[1:]} or {None}, cwds, state)
         if act is None or EVAL_SOURCE_RE.search(act):
             mark_sourced(w)  # fix-0104 §1.5: an action that may source (EXIT hooks too): the 0.0.26 guard judges too
         if act is None or (act not in ("", "-") and not (act.startswith("-") and len(args) == 1)):

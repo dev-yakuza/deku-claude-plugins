@@ -547,6 +547,62 @@ def _is_binary(p):
     return _head(p).startswith(BINARY_MAGIC)
 
 
+PYTHON_NAME_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$")
+NODE_NAME_RE = re.compile(r"^node(?:js)?$")
+# round 6 MINOR C: programs a python or a node must not be a copy of
+OTHER_PROGRAMS = ("/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/ksh", "/bin/csh", "/bin/tcsh",
+                  "/usr/bin/perl", "/usr/bin/env", "/usr/bin/ruby", "/usr/bin/osascript", "/usr/bin/awk")
+MARKER_LIMIT = 64 * 1024 * 1024
+NODE_MIN_SIZE = 8 * 1024 * 1024
+
+
+def _same_bytes(a, b):
+    import filecmp
+    try:
+        return os.path.getsize(a) == os.path.getsize(b) and filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
+
+
+def _copy_of_other(p):
+    return any(os.path.isfile(o) and _same_bytes(p, o) for o in OTHER_PROGRAMS)
+
+
+def _has_marker(p, markers, limit=MARKER_LIMIT):
+    """round 6 MINOR C: one of `markers` in the first `limit` bytes (read in chunks)."""
+    try:
+        with open(p, "rb") as f:
+            tail, n = b"", 0
+            while n < limit:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    return False
+                if any(m in tail + chunk for m in markers):
+                    return True
+                tail, n = chunk[-32:], n + len(chunk)
+    except OSError:
+        return False
+    return False
+
+
+def _python_program(real):
+    """round 6 MINOR C: `real` (a realpath) is a python program: named python / python3 / python3.N, Mach-O or ELF,
+    not a copy of a shell or another interpreter, and holding the interpreter's symbols (`Py_`) or `libpython`."""
+    return bool(PYTHON_NAME_RE.match(os.path.basename(real))) and _is_binary(real) and \
+        not _copy_of_other(real) and _has_marker(real, (b"Py_", b"libpython"))
+
+
+def _node_program(real):
+    """round 6 MINOR C: `real` is a node program: named node / nodejs, Mach-O or ELF, of a node's size (not a small
+    shell) and not a copy of a shell or another interpreter."""
+    try:
+        big = os.path.getsize(real) >= NODE_MIN_SIZE
+    except OSError:
+        return False
+    return bool(NODE_NAME_RE.match(os.path.basename(real))) and _is_binary(real) and big and \
+        not _copy_of_other(real)
+
+
 def default_risky(p, cwd=None, env=None):
     """round 5: a folder the agent's own work may fill — the run folder or a temporary folder (outside the home
     folder); walk.missing_risky adds the repositories."""
@@ -580,7 +636,7 @@ def _venv_ok(name, d, hook_path, env=None, risky=None):
     real = os.path.realpath(cand)
     if real in _hook_pythons(hook_path):
         return True
-    if os.path.basename(real) in SHELL_BINARIES or not _is_binary(real):
+    if os.path.basename(real) in SHELL_BINARIES or not _python_program(real):
         return False
     risky = risky or (lambda x: default_risky(x, None, env))
     if real != os.path.normpath(os.path.abspath(cand)):  # a link (the usual venv)
@@ -601,7 +657,8 @@ def _venv_ok(name, d, hook_path, env=None, risky=None):
         for n in dict.fromkeys((name, "python3", "python")):
             src = os.path.join(h, n)
             try:
-                if os.path.isfile(src) and filecmp.cmp(cand, src, shallow=False):
+                if os.path.isfile(src) and _python_program(os.path.realpath(src)) and \
+                        filecmp.cmp(cand, src, shallow=False):
                     return True
             except OSError:
                 continue
@@ -623,7 +680,7 @@ def _vm_node_ok(name, cand, hook_path):
     if not mine or not _executable(cand):
         return False
     rm, rc = os.path.realpath(mine), os.path.realpath(cand)
-    if not _is_binary(rc):
+    if not _node_program(rc):
         return False
     for m in NODE_VM_MARKERS:
         i = rm.find(m)
@@ -639,7 +696,7 @@ def _python_install_ok(name, cand, hook_path, env=None, risky=None):
     if interp_family(name) != "python" or not _executable(cand):
         return False
     real = os.path.realpath(cand)
-    if os.path.basename(real) in SHELL_BINARIES or not _is_binary(real):
+    if os.path.basename(real) in SHELL_BINARIES or not _python_program(real):
         return False
     risky = risky or (lambda x: default_risky(x, None, env))
     return not risky(real) and not risky(cand) and _python_home_ok(os.path.dirname(cand), name, hook_path, env) and \

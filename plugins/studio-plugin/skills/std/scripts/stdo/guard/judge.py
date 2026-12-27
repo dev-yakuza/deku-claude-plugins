@@ -3459,7 +3459,6 @@ def decide_bash(ctx, command):
     check_dynamic_writers(ctx, sc, terms, infos)
     for o in sc.opaque:
         check_opaque(ctx, o, by_id.get(o.cmd), terms, infos, src_notes)
-    check_path_dirs(ctx, sc, src_notes)
     for c in sc.commands:
         ctx.current = c
         per_command(ctx, c, infos, sc)
@@ -3472,12 +3471,12 @@ def decide_bash(ctx, command):
         sub_ids = {c.id: c for c in nd.sub.commands}
         for o in nd.sub.opaque:
             check_opaque(ctx, o, sub_ids.get(o.cmd), terms, infos, src_notes)
-        check_path_dirs(ctx, nd.sub, src_notes)
         for c in nd.sub.commands:
             ctx.current = c
             per_command(ctx, c, infos, nd.sub)
         ctx.current = None
     ctx.scan, ctx.command = sc, command
+    check_path_dirs(ctx, [sc] + [nd.sub for nd in flat if nd.sub is not None], src_notes)
     for c in list(sc.commands) + nested_cmds:  # §1.10
         if unmodelled(ctx, c):
             ctx.current = c
@@ -4906,6 +4905,11 @@ LAST_TARGET = {"cp", "ln", "install", "gcp", "gln", "ginstall", "rsync", "ditto"
 ALL_TARGETS = {"mv", "gmv", "rm", "grm", "rmdir", "unlink", "srm"}
 
 
+# round 6: builtins whose words are text or code (judged where they run), not files they write
+TEXT_BUILTINS = {"trap", "eval", "echo", "print", "printf", "alias", "unalias", "type", "whence", "which", "where",
+                 "functions", "zle", "bindkey", "fc", "history"}
+
+
 def _write_values(c):
     """The path values a writing command may write (round 3 MAJOR E): redirect targets, and its path arguments — the
     target of cp / ln / install / rsync / ditto (`-t DIR` or the last), every one for mv (its sources leave), rm,
@@ -4913,7 +4917,7 @@ def _write_values(c):
     vals = [r.target.value for r in c.redirs if r.target is not None and r.target.value is not None and
             r.mode in ("write", "append", "rw")]
     prog = os.path.basename(c.prog or "")
-    if not is_writer(c) and prog not in ALL_TARGETS:
+    if (not is_writer(c) and prog not in ALL_TARGETS) or prog in TEXT_BUILTINS:
         return vals
     args = [w.value for w in c.words[1:]]
     if prog in ("dd", "gdd"):
@@ -4935,43 +4939,146 @@ def _write_values(c):
 AWK_WRITE_RE = re.compile(r"system\s*\(|print[f]?[^;}]*[>|]|\|\s*getline|close\s*\(")
 
 
-def _may_write_anything(c):
-    """round 4 MINOR H, round 5 MINOR-4: a command whose writes the guard does not list — `make`, an interpreter's
-    code (inline `-c`/`-e`, stdin or a heredoc, a script file other than Studio's own), awk whose program may run or
-    write (`system(`, `print >`, a pipe), find -exec / -ok, xargs: a text naming it, else None."""
+# round 6 MAJOR-A: inline code that may write files or hide what it does
+SUSPECT_CODE_RE = re.compile(
+    r"\bchr\s*\(|\bexec\b|\beval\b|__import__|base64|\bgetattr\b|\bsetattr\b|\bsystem\s*\(|sub(?:process)|"  # (split: the structure test scans for the module name)
+    r"\bshutil\b|\bopen\s*\([^)]*['\"][^'\"]*[wax+]|\bos\.(?:rename|replace|symlink|link|chmod|remove|unlink|"
+    r"makedirs|mkdir|write|open|popen|exec|spawn|fork)|\bpathlib\b|\.write_(?:text|bytes)|\bcodecs\b|\bcompile\s*\(|"
+    r"\bmarshal\b|\bpickle\b|\bimportlib\b|\bctypes\b|\bsocket\b|urllib|requests|\bfs\b|child_process|"
+    r"\brequire\s*\(|\bimport\s*\(|process\.binding|\bFunction\s*\(|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|"
+    r"fromhex|\bdecode\s*\(|\bunhexlify\b|\bzlib\b|\bsystem\b|`|\bopen\b\s*[(]?\s*[>|]|\bunlink\b|\brename\b|"
+    r"\bFile\.|\bIO\.|\bKernel\b|%x|\bspawn\b")
+
+
+def _names_dir(text, dirs, cwds):
+    """round 6 MAJOR-A: whether code text names one of the guarded folders (absolute, real or relative to its run
+    folder, or the folder's last two parts)."""
+    forms = set()
+    for d in dirs:
+        forms |= _forms(d)
+        parts = d.rstrip("/").split("/")
+        if len(parts) >= 2:
+            forms.add("/".join(parts[-2:]))
+        for c in cwds or ():
+            try:
+                rel = os.path.relpath(d, c)
+            except ValueError:
+                continue
+            if not rel.startswith(".."):
+                forms.add(rel)
+    for f in forms:
+        if f and f != "." and re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(f), text):
+            return True
+    return False
+
+
+INFO_OPTIONS = {"-v", "-V", "-VV", "--version", "-h", "--help", "-help"}
+
+
+def _maker(c):
+    """round 4 MINOR H, round 5 MINOR-4, round 6 MAJOR-A: code whose writes the guard does not list, as (kind, text,
+    detail) or None — kind "make" (detail: its makefile names), "script" (the script's path value, None when it cannot
+    be read), "code" (inline / heredoc text, None when it cannot be read), "awk", "unread"."""
     prog = os.path.basename(c.prog or "")
+    if prog in ("rename", "prename", "perl-rename"):
+        return ("unread", "`%s`" % prog, None)  # its targets come from an expression
     if prog in ("make", "gmake", "bmake"):
-        return "`%s`" % prog
-    if prog in ("xargs", "gxargs"):
-        return "`xargs`"
-    if prog in ("find", "gfind", "bfs") and any(w.value in ("-exec", "-execdir", "-ok", "-okdir") or w.value is None
-                                               for w in c.words[1:]):
-        return "`find -exec`"
+        files = []
+        ws = [w.value for w in c.words[1:]]
+        for i, v in enumerate(ws):
+            if v in ("-f", "--file", "--makefile") and i + 1 < len(ws):
+                files.append(ws[i + 1])
+            elif v is not None and v.startswith(("--file=", "--makefile=")):
+                files.append(v.split("=", 1)[1])
+            elif v is not None and v.startswith("-f") and len(v) > 2:
+                files.append(v[2:])
+        return ("make", "`%s`" % prog, files or ["GNUmakefile", "makefile", "Makefile"])
     if prog in ("awk", "gawk", "nawk", "mawk"):
-        args = c.words[1:]
-        if any(w.value is None or w.value.startswith("-f") or AWK_WRITE_RE.search(w.value) for w in args):
-            return "`%s`'s program" % prog
+        if any(w.value is None or w.value.startswith("-f") or AWK_WRITE_RE.search(w.value) for w in c.words[1:]):
+            return ("awk", "`%s`'s program" % prog, " ".join(w.value for w in c.words[1:] if w.value is not None)
+                    if all(w.value is not None for w in c.words[1:]) else None)
         return None
     fam = recog.interp_family(prog)
-    if fam is not None:
-        try:
-            mode, val = recog.parse_interp(fam, prog, c.words[1:])[:2]
-        except Exception:  # noqa: BLE001 — cannot tell: the closed side
-            mode, val = "other", None
-        if mode == "script":
+    if fam is None:
+        return None
+    args = c.words[1:]
+    try:
+        mode, val = recog.parse_interp(fam, prog, args)[:2]
+    except Exception:  # noqa: BLE001 — cannot tell: the closed side
+        mode, val = "other", None
+    stdin_file = [r.target.value if r.target is not None else None for r in c.redirs
+                  if r.mode == "read" and r.fd in (None, "0")]
+    body = [r.body for r in c.redirs if r.mode in ("heredoc", "herestring") and r.fd in (None, "0")]
+    fed = bool(stdin_file or body) or "pipeline" in (c.ctx or ())
+    if mode in ("other", "stdin") and args and not fed and all(w.value in INFO_OPTIONS for w in args):
+        return None  # `node -v`, `python3 --version`: only options that print and exit
+    if mode == "script":
+        v = getattr(val, "value", val)
+        if isinstance(v, str) and "/.claude/studio/scripts/" in "/" + v.lstrip("./"):
+            return None  # Studio's own scripts (they write Studio's files only)
+        return ("script", "`%s`'s script" % prog, v if isinstance(v, str) else None)
+    if mode == "inline":
+        if fam == "shell":
             v = getattr(val, "value", val)
-            if isinstance(v, str) and "/.claude/studio/scripts/" in "/" + v.lstrip("./"):
-                return None  # Studio's own scripts (they write Studio's files only)
-            return "`%s`'s script" % prog
-        args = c.words[1:]
-        fed = any(r.mode in ("heredoc", "herestring", "read") and r.fd in (None, "0") for r in c.redirs) or \
-            "pipeline" in (c.ctx or ())
-        if mode in ("other", "stdin") and args and not fed and \
-                not any(w.value is None or w.value == "-" or not w.value.startswith("-") for w in args):
-            return None  # `node -v`, `python3 --version`: options only, no input
-        if mode in ("inline", "stdin", "other"):
-            return "`%s`'s %s code" % (prog, "inline" if mode == "inline" else "unread")
+            return None if isinstance(v, str) else ("unread", "`%s`'s code" % prog, None)  # a nested scan judges it
+        v = getattr(val, "value", val)
+        return ("code", "`%s`'s inline code" % prog, v if isinstance(v, str) else None)
+    if mode == "stdin":
+        if stdin_file and "pipeline" not in (c.ctx or ()) and not body:
+            return ("script", "`%s`'s script" % prog, stdin_file[0])
+        if body and "pipeline" not in (c.ctx or ()) and not stdin_file:
+            return ("code", "`%s`'s heredoc" % prog, body[0] if isinstance(body[0], str) else None)
+        return ("unread", "`%s`'s input" % prog, None)
+    if mode == "other":
+        return ("unread", "`%s`'s code" % prog, None)
     return None
+
+
+def _written_in_call(ctx, cmds, value, cwd_cmd):
+    """round 6 MAJOR-A: whether a command of the call writes `value` (resolved against `cwd_cmd`'s folders), or one
+    that holds it."""
+    targets = [ab for ab, _real, _ri in resolve_all(ctx, cwd_cmd, value) if ab is not None]
+    if not targets:
+        return True
+    for o in cmds:
+        if o is cwd_cmd:
+            continue
+        tree = _tree_writer(o)
+        # an interpreter's own arguments are its script and data, not files it is known to write (its redirects are)
+        vals = _write_values(o) if recog.interp_family(os.path.basename(o.prog or "")) is None else [
+            r.target.value for r in o.redirs if r.target is not None and r.target.value is not None and
+            r.mode in ("write", "append", "rw")]
+        for v in vals:
+            for ab, real, _ri in resolve_all(ctx, o, v):
+                if ab is not None and any(_overlap(ab, [t], tree) or (real and _overlap(real, [t], tree))
+                                          for t in targets):
+                    return True
+    return False
+
+
+def _may_write_anything(ctx, o, c, dirs, strong, cmds):
+    """round 6 MAJOR-A: a text naming `o` when it may write the guarded folders unseen, else None: make (unless every
+    guarded folder is a venv's bin and the makefile was not written in the call), a script or stdin file the call
+    wrote (or one it cannot name), inline or heredoc code that names a guarded folder, looks hidden or cannot be read,
+    awk that may run or write, code the guard cannot read."""
+    m = _maker(o)
+    if m is None:
+        return None
+    kind, text, detail = m
+    if not strong:  # only folders without a file of that name (an activated venv's): code that names them
+        return text if kind in ("code", "awk") and detail and _names_dir(detail, dirs, run_folders(o)) else None
+    if kind == "make":
+        venvs = all(os.path.isfile(os.path.join(os.path.dirname(d), "pyvenv.cfg")) for d in strong)
+        if venvs and not any(_written_in_call(ctx, cmds, f, o) for f in detail):
+            return None
+        return text
+    if kind == "script":
+        return text if detail is None or _written_in_call(ctx, cmds, detail, o) else None
+    if kind == "code":
+        if detail is None or SUSPECT_CODE_RE.search(detail) or _names_dir(detail, dirs, run_folders(o)):
+            return text
+        return None
+    return text
 
 
 PLAIN_CTX = {"cond", "may-fail", "group"}
@@ -4998,7 +5105,7 @@ def _forms(p):
 # round 5 MAJOR-1: programs that may replace, move or fill a whole tree (a folder holding a PATH folder counts)
 TREE_PROGS = {"mv", "gmv", "rm", "grm", "rmdir", "unlink", "srm", "ln", "gln", "cp", "gcp", "rsync", "ditto",
               "install", "ginstall", "tar", "gtar", "bsdtar", "unzip", "ditto", "cpio", "pax", "7z", "7za", "bsdcpio",
-              "mkdir", "gmkdir"}
+              "mkdir", "gmkdir", "hdiutil", "mount", "mount_apfs", "bindfs"}
 GIT_TREE = {"clone", "checkout", "restore", "switch", "reset", "stash", "pull", "merge", "rebase", "worktree", "apply",
             "am", "cherry-pick", "revert", "clean", "mv", "rm", "submodule", "init"}
 
@@ -5023,29 +5130,34 @@ def _overlap(p, dirs, tree=True):
     return None
 
 
-def check_path_dirs(ctx, sc, src_notes):
-    """round 3 MAJOR E, round 5 MAJOR-1: a folder a PATH this command sets puts before the interpreter (walk: neither
-    trusted nor on the hook's PATH; the folder of a venv python or version-manager node accepted by its path; the
-    nearest existing ancestor of one that does not exist yet) is refused when any command of the call writes a path
-    inside it or one that holds it (`cp x nb/node`, `mv .venv old && mv e .venv`, `ln -s e ~/.cargo`), or runs code
-    whose writes the guard does not list (_may_write_anything) unless that command runs strictly after the
-    interpreter (_strictly_after)."""
-    for c in sc.commands:
+def check_path_dirs(ctx, scans, src_notes):
+    """round 3 MAJOR E, round 5 MAJOR-1, round 6: a folder a PATH this command sets puts before the interpreter (walk:
+    neither trusted nor on the hook's PATH; the folder of a venv python or version-manager node accepted by its path;
+    the nearest existing ancestor of one that does not exist yet; an activated venv's bin) is refused when any command
+    of the call — in any of its scans: `bash -c`, `eval`, a trap action — writes a path inside it or one that holds it
+    (`cp x nb/node`, `mv .venv old && mv e .venv`, `ln -s e ~/.cargo`), or runs code that may write it unseen
+    (_may_write_anything) unless that command runs strictly after the interpreter in the same plain list."""
+    allc = [(c, i) for i, sc in enumerate(scans) for c in sc.commands]
+    cmds = [c for c, _i in allc]
+    for c, ci in allc:
         pd = getattr(c, "path_dirs", None)
         if not pd:
             continue
-        name, dirs = pd
-        for o in sc.commands:
+        name, dirs = pd[0], pd[1]
+        weak = set(pd[2]) if len(pd) > 2 else set()
+        strong = [d for d in dirs if d not in weak]
+        for o, oi in allc:
             if o is c or os.path.basename(o.prog or "") in SHELL_STATE or o.prog in ("source", "."):
                 continue  # the interpreter's own arguments, `source venv/bin/activate`, `export PATH=…`
-            maker = _may_write_anything(o)
-            if maker and not _strictly_after(o, c):  # round 4 MINOR H: code the guard does not read in the same call may write those folders
-                ctx.current = c
-                ctx.deny("G-OPAQUE", PATH_RUNNER_WHY % (
-                    "%s runs from a PATH with %s, a folder %s in this call may write into — not the %s on PATH" % (
-                        name, dirs[0], maker, name)), src_notes)
-                ctx.current = None
-                return
+            if not (oi == ci and _strictly_after(o, c)):
+                maker = _may_write_anything(ctx, o, c, dirs, strong, cmds)
+                if maker:
+                    ctx.current = c
+                    ctx.deny("G-OPAQUE", PATH_RUNNER_WHY % (
+                        "%s runs from a PATH with %s, a folder %s in this call may write into — not the %s on PATH" % (
+                            name, (strong or dirs)[0], maker, name)), src_notes)
+                    ctx.current = None
+                    return
             tree = _tree_writer(o)
             for v in _write_values(o):
                 for ab, real, _ri in resolve_all(ctx, o, v):

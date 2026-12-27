@@ -361,13 +361,20 @@ person's gates stay behind everything listed here.
   elsewhere (`$HOME/.cargo/bin`) it, like every accepted folder, must not be written by the call (`cp`, `ln`, `mv`,
   `install`, `dd of=`, `tee`, a redirect, `chmod`, `mkdir`, `rm`), nor moved, removed or replaced through a folder
   that holds it (`mv .venv old && mv e .venv`, `ln -s e ~/.cargo`; for a missing folder its nearest existing ancestor
-  counts too). `make`, `xargs`, `find -exec`, awk that may run or write (`system(`, `print >`, a pipe) and an
-  interpreter's own code (inline `-c`/`-e`, stdin, a heredoc, a script file other than Studio's) in the same call
-  count as writing it unless they run strictly after the interpreter in a plain list. The venv python must be a
-  program (not a `#!` script or a shell) in a `bin` folder next to `pyvenv.cfg`, resolving outside the repository,
-  the run folder and the temporary folders; `source <venv>/bin/activate` makes that folder one the call must not
-  write into, and a python there must pass the same check. Other programs in the call (`cargo build`, `npm install`,
-  `npm run …`, `pip install`) may still write there unseen.
+  counts too; `find -exec` and `xargs` by their template). In the same call, unless they run strictly after the
+  interpreter in a plain list, these count as writing it: `make` (except when every such folder is a venv's bin and
+  the call did not write the makefile), a script or stdin file the call wrote, inline or heredoc code (`-c`/`-e`)
+  that names such a folder, looks hidden (`exec`, `eval`, `__import__`, `base64`, `subprocess`, `shutil`, `open(…,
+  'w')`, `require(`, …) or cannot be read, awk that may run or write (`system(`, `print >`, a pipe) and `rename`. A
+  trap action is judged as the commands it runs (EXIT at the end of the call, other signals at any time); one the
+  guard cannot read that names an interpreter is refused. The venv python must be a python program by its real name
+  and content (Mach-O or ELF holding `Py_`, not a `#!` script, a shell or another interpreter) in a `bin` folder
+  next to `pyvenv.cfg`, resolving outside the repository, the run folder and the temporary folders; a version
+  manager's node must be a node program (its name and size, not a copy of a shell). `source <venv>/bin/activate`
+  (by its resolved path) makes that folder one the call must not write into, and a python there must pass the same
+  check. Programs whose writes the guard cannot see may still write there unseen: scripts that already existed,
+  `python -m pytest` and other `-m` modules, `node --test` / `--import` / `--require`, `cargo build`, `npm install`,
+  `npm run …`, `pip install`.
 - Static analysis of shell text cannot catch every multi-step way of changing which file a name runs (across calls, a
   function from the snapshot, a file written earlier): these rules narrow it, and the person's permission prompt
   stays the first line of defence.
