@@ -164,6 +164,21 @@ def note_problems(state, lang, cur, text):
     return [NOTES_CHANGED + (": " + "; ".join(spots) if spots else "")]
 
 
+SPEC_CHANGED = ("board does not change a generated video's gen=, from=, fallback=, seconds=, takes=, seed=, aspect= or "
+                "bg= — they are the script's, approved at ① (back to /std script)")
+
+
+def spec_problems(state, lang, cur):
+    """0.2.10: the generated videos' attributes (collect's `clips_spec`, which ① binds) are the ones ① approved — else
+    the board check fails at once (the router would send the work back to verify)."""
+    rec1 = ((state.get("langs") or {}).get(lang) or {}).get("approved", {}).get("1")
+    if not isinstance(rec1, dict):
+        return []
+    if (rec1.get("tuple") or {}).get("clips_spec") == cur.get("clips_spec"):
+        return []
+    return [SPEC_CHANGED]
+
+
 def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
     """(result, details, cur)."""
     problems = []
@@ -198,6 +213,8 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
     problems += look.problems(repo, vdir, ins, text, output)  # the brand's look (0.0.26 P16)
     problems += check_mod.video_problems(text, ins, res.diagnostics, stage="board", consent=consent)
     if consent[0] == "ok":  # 0.2.9: every clip the output shows has the person's pick or kept fallback
+        problems += clips_mod.translation_problems(vdir, state, lang, ctx, providers, ins)  # 0.2.10 (D16)
+        problems += spec_problems(state, lang, cur)  # 0.2.10: the generation's attributes are ①'s
         problems += clips_mod.board_problems(state, ins, output, proxy)
         problems += clips_mod.credit_problems(vdir, state, lang, ins, output, consent[0], proxy,
                                               ins_of=clips_mod.inspect_of(vdir, dict(ctx, lang=lang), providers))

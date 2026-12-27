@@ -250,6 +250,10 @@ def _next(state, lang, ctx, o, providers):
             _err("the format's criteria cannot be read (%s)" % e)
             return C.FAIL
         res["frontmatter"] = fm_lines
+        from .. import clips as clips_mod  # 0.2.10 (§5.1): only when the repository has a consent record
+        clips_value = clips_mod.writer_value(ctx["repo"], ctx.get("s2v_path"), lambda: providers.clip_status(ctx))
+        if clips_value is not None:
+            res["clips"] = clips_value
     src_line = None
     if enter == "copy" and not (d.done or d.stop or d.held) and d.enter not in ("refused", "null-hash"):
         from ..distribute import rules as rules_mod
@@ -296,7 +300,7 @@ def _next(state, lang, ctx, o, providers):
             _print(res, o.get("--json"), "%s: cannot enter (a hash is missing)" % enter)
             return C.FAIL
         _print(res, o.get("--json"), "%s: go" % enter)
-        _extra(o, fm_lines, notes, ask, src_line, where=where_lines)
+        _extra(o, fm_lines, notes, ask, src_line, where=where_lines, clips=res.get("clips"))
         return C.OK
     _print(res, o.get("--json"), "%s: next %s" % (lang, where or "nothing to redo"))
     _extra(o, fm_lines, notes, ask, where=where_lines)
@@ -313,7 +317,7 @@ def _where(ctx, state, lang):
             "copy": rel(vpaths.copy_dir("", ctx["studio_root"], state, lang))}
 
 
-def _extra(o, fm_lines, notes, ask, src_line=None, where=()):
+def _extra(o, fm_lines, notes, ask, src_line=None, where=(), clips=None):
     """next's lines after its verdict (text mode; --json carries them as `frontmatter`, `ask_before`, `scope`, `out`
     and `copy`)."""
     if o.get("--json"):
@@ -323,6 +327,8 @@ def _extra(o, fm_lines, notes, ask, src_line=None, where=()):
     if fm_lines:
         sys.stdout.write("frontmatter (the writer puts these lines in the script exactly; targetDuration: a number "
                          "in that range):\n%s\n" % "\n".join("  " + l for l in fm_lines))
+    if clips is not None:
+        sys.stdout.write("clips: %s\n" % clips)
     for n in notes:
         _err(n)
     if src_line:

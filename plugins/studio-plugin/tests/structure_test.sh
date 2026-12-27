@@ -432,7 +432,8 @@ LEGACY_DEPS_CHANGED = {
     "stdo/commit/checks.py": "0.2.7 (fix-0207 §5.2): overlay_problem names a missing sha record (text only)",
     "stdo/commit/approvals.py": "0.2.0: light_check(local_done=True) for a local video's done (the default unchanged) · 0.2.9: "
                                 "a clip picked in the proxy mode refuses the commit (like proxy credits), naming credit-prune for a clip "
-                                "no longer in the script",
+                                "no longer in the script · 0.2.10: a picked clip needs the committed consent record, "
+                                "whole, for a known license and the model revision the clip was made with",
     "stdo/commit/video.py": "0.2.0: the copy path through stdo/vpaths.py (unchanged for a public video); a public "
                             "video's assets.json from a check_scope without the internal flag is not checked · 0.2.4: "
                             "a URL source's recheck rule at --stage only (the hook and allowed() unchanged) · 0.2.5: at --stage "
@@ -461,11 +462,15 @@ LEGACY_DEPS_CHANGED = {
     "stdo/commit/summary.py": "0.0.28 (fix-0028 §11) · 0.1.2 (fix-0102 §2.4): the value block shows brand.json's "
                               "name, accent and logo, and role model changes · 0.2.3: `capture` is a protected key · "
                               "0.2.9: `video_generation` is a protected key · 0.2.10: `language` is a protected key",
-    "stdo/state/tuples.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.9: ③ binds proxy_clips",
-    "stdo/state/router.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.9: proxy_clips is board's",
+    "stdo/state/tuples.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.9: ③ binds proxy_clips · "
+                            "0.2.10: ① binds clips_spec, ③ binds clip_consent (only with generated videos)",
+    "stdo/state/router.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.9: proxy_clips is board's · "
+                            "0.2.10: clips_spec is verify's, clip_consent board's",
     "stdo/state/schema.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.0: four kinds, platform_ok "
                             "by name only · 0.2.8: STAGE_CHECKS fail_cues (s2v's cue warnings fail at board only) · "
-                            "0.2.9: board's check inputs bind the clip records, s2v's clips and proxy picks",
+                            "0.2.9: board's check inputs bind the clip records, s2v's clips and proxy picks · "
+                            "0.2.10: clips_spec and clip_consent producers; script, verify and board bind the consent "
+                            "and the lock, board the clips' spec",
     "stdo/setup/labels.py": "0.1.2 (fix-0102 §2): agent-model set is a 설정 command · 0.2.1: platform "
                             "apply|remove need 플랫폼 <h12> · 0.2.10: config video-consent needs 영상동의 <h12>",
     "stdo/state/store.py": "0.0.28 (fix-0028 §1.1): video_dir refuses an id that is not a video id (exit 2)",

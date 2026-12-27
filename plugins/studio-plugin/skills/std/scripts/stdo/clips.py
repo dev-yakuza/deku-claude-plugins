@@ -31,6 +31,7 @@ KEY_RE = re.compile(r"^[0-9a-f]{16}$")
 PICK_RE = re.compile(r"^r(\d{1,4})-([1-4])$")
 PICKED_RE = re.compile(r"^clips/([0-9a-f]{16})\.mp4$")
 TAKES_MAX = 2  # takes= 1–2: the pick question has room for every candidate
+PROMPT_MAX = 400  # gen="…": English in plain ASCII, at most this many characters (0.2.10, D16)
 
 OFF_WHY = "AI video generation cannot be turned on in this version of Studio"
 NO_CONSENT = "this repository has no person's consent to AI video generation (setup.py config video-consent)"
@@ -281,6 +282,27 @@ def machine_why(status, s2v_path=None):
     return "s2v says this machine is not ready for clips (s2v clip status)"
 
 
+def writer_value(repo, s2v_path, clip_status):
+    """What `next --enter script` tells the writer after `clips: ` (plan §5.1) — None when the repository has no
+    consent record (the output stays 0.2.9's). `clip_status`: a function () → s2v's clip status, called only when
+    the consent is ok. "on" (the model not set up still counts: the person can fix that), "off — <why>",
+    "no-machine — <why>" or "unknown — s2v clip status failed"."""
+    if consent_record(read_config(repo)) is None:
+        return None
+    state, why = repo_consent(repo, s2v_path)
+    if state != "ok":
+        return "off — %s" % why
+    try:
+        st = clip_status()
+    except Exception:  # noqa: BLE001 — any failure: the writer writes no gen block
+        return "unknown — s2v clip status failed"
+    if not isinstance(st, dict):
+        return "unknown — s2v clip status failed"
+    if st.get("platform_ok") is True and st.get("ram_ok") is True:
+        return "on"
+    return "no-machine — %s" % machine_why(st, s2v_path)
+
+
 # ---------- the build's form (the guard and lock.py judge it with the same function) ----------
 
 BUILD_FORM = ("in a Studio repository clip build runs only as `node <this machine's s2v>/packages/cli/dist/main.js "
@@ -471,6 +493,87 @@ def clip_images(ins):
                 have.add(p)
                 out.append({"path": p, "sha256": sha, "kind": "image"})
     return out
+
+
+# ---------- the generation's attributes (① binds them) and a translation's clips ----------
+
+SPEC_FIELDS = ("clip_id", "key", "prompt_sha256", "from", "from_sha256", "fallback", "takes")
+
+
+def spec_of(ins):
+    """The hash of what the shown generated videos are made of (inspect's clips, by clip id): the prompt, the from=
+    picture's path and bytes, the fallback, takes, and through the key the length, size, seed and an I2V bg= — None
+    without generated videos. ① binds it (collect's `clips_spec`)."""
+    items = sorted((dict((k, x.get(k)) for k in SPEC_FIELDS) for x in visible(entries(ins))),
+                   key=lambda d: str(d.get("clip_id")))
+    return hash_of(items) if items else None
+
+
+def shown_keys(ins):
+    """The keys of the shown generated videos in script order (None for an inspect without a clips list)."""
+    if not isinstance((ins or {}).get("clips"), list):
+        return None
+    return [x.get("key") for x in visible(entries(ins))]
+
+
+TRANSLATION_WHY = ("a translation keeps every `::video{gen=…}` line as it is — the clips are shared by every "
+                   "language")
+
+
+def translation_problem(ins, source_ins):
+    """A translated script's generated videos must be the source language's (the same keys in the same order; only
+    fallback= may differ — it is not in the key). The line, or None."""
+    mine, theirs = shown_keys(ins), shown_keys(source_ins)
+    if mine is None or theirs is None or mine == theirs:
+        return None
+    return "%s (this script: %d generated video(s), the source language's: %d, or other prompts or pictures)" % (
+        TRANSLATION_WHY, len(mine), len(theirs))
+
+
+def translation_problems(vdir, state, lang, ctx, providers, ins):
+    """[the line] when `lang` is not the source language and its generated videos are not the source script's."""
+    src = state.get("source_lang")
+    if not src or lang == src:
+        return []
+    try:
+        src_ins = inspect_of(vdir, dict(ctx, lang=lang), providers)(src)
+    except Exception as e:  # noqa: BLE001 — the source language's script cannot be inspected: closed
+        return ["%s (the source language's script cannot be read: %s)" % (TRANSLATION_WHY, e)]
+    why = translation_problem(ins, src_ins)
+    return [why] if why else []
+
+
+def consent_value(cfg):
+    """③'s `clip_consent` for an output that shows a generated video: the committed record's preview_h12, or "off" —
+    never this machine's lock (a colleague's other s2v does not send the video back to board, D19)."""
+    rec = consent_record(cfg)
+    h = rec.get("preview_h12") if rec else None
+    return h if isinstance(h, str) and h else "off"
+
+
+def committed_consent_problem(record, vdir, picks):
+    """The video commit's check (no s2v, no machine.json, D19): with a picked clip, the committed consent record is
+    there and whole (its hash is its own fields' with Studio's conditions now), names a license Studio knows, and
+    every picked clip was made with the model revision it names. The line, or None (nothing picked: no check)."""
+    if not picks:
+        return None
+    if not CONSENT_COMMAND:
+        return "AI video consent is off: %s" % OFF_WHY
+    if not isinstance(record, dict):
+        return "AI video consent is off — /std config"
+    if record.get("preview_h12") != consent_h12(record):
+        return "the AI video consent is for another version of Studio's conditions (%s) — /std config consents " \
+               "again" % record.get("terms")
+    if record.get("license_sha256") not in LICENSE_TERMS:
+        return "this Studio does not know the consented license (sha %s) — update Studio" % (
+            str(record.get("license_sha256"))[:12])
+    want = record.get("model_revision")
+    for key in sorted(picks):
+        made = picked_model(vdir, key)
+        if made != want:
+            return "clip %s was made with %s, the consent names %s — /std board" % (
+                key[:8], made[:12] if made else "an unknown model revision", str(want)[:12])
+    return None
 
 
 # ---------- the model revision a clip was made with (D14: unknown is refused) ----------

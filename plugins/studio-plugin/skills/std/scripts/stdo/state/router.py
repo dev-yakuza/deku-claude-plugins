@@ -22,6 +22,8 @@ OWN_TABLE = {
     "render": "4a", "renders": "copy", "copy": "4b", "credits": "copy", "proxy_credits": "board",
     "proxy_clips": "board",  # 0.2.9: the person picks the proxy's clips again at board
     "notes": "verify",  # 0.1.2: a teaching-note marker added or removed after ①
+    "clips_spec": "verify",  # 0.2.10: a generated video's prompt, pictures or takes changed after ①
+    "clip_consent": "board",  # 0.2.10: the consent record changed (turned off, given again)
 }
 
 

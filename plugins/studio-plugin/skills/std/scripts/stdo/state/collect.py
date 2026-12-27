@@ -163,6 +163,11 @@ class Providers(object):
         notes = script_notes(ctx.get("script"))
         if notes is not None:  # 0.1.2: only when the script marks teaching notes (① binds them; s2v drops the marker)
             out["notes"] = notes
+        from .. import clips as clips_mod
+        spec = clips_mod.spec_of(ins)
+        if spec is not None:  # 0.2.10: only with generated videos (① binds what they are made of)
+            out["clips_spec"] = spec
+        out["clip_consent"] = clip_consent(ctx, ins, names)
         return out
 
 
@@ -203,6 +208,18 @@ def proxy_clips(state, repo, env=None):
     from .. import sandbox
     mode = "proxy" if sandbox.active(dict(os.environ) if env is None else env, repo) else "person"
     return "%s %s" % (mode, " ".join(keys))
+
+
+def clip_consent(ctx, ins, outputs):
+    """0.2.10 (D19): {output: the committed consent record's preview_h12 or "off"} for each output that shows a
+    generated video — ③ binds it, so turning the consent off or giving it again sends those outputs back to board.
+    Never this machine's lock: a colleague's other s2v keeps the tuple."""
+    from .. import clips as clips_mod
+    shown = [o for o in outputs if clips_mod.visible(clips_mod.entries(ins), o)]
+    if not shown:
+        return {}
+    value = clips_mod.consent_value(clips_mod.read_config(ctx["repo"]))
+    return {o: value for o in shown}
 
 
 CLIP_FIELDS = ("key", "state", "round", "closed", "clip_sha256", "candidates", "failed")

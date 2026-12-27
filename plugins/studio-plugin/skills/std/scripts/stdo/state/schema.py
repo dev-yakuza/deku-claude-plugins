@@ -79,6 +79,7 @@ FIELD_PRODUCER = {
     "engine.defaults_presentation": "visual-check",
     "render": "render", "renders": "render", "copy": "copy", "proxy_credits": "board", "proxy_clips": "board",
     "notes": "script",  # 0.1.2: the teaching-note markers are the script's
+    "clips_spec": "script", "clip_consent": "board",  # 0.2.10
 }
 
 
@@ -151,9 +152,10 @@ STAGE_CHECKS = {
     # (M1b re-review Z3 · J32; s2vlint.run(fail_unread=…) takes it from here). fail_cues (0.2.8): whether s2v's cue
     # warnings (s2vlint.CUE_WARNINGS) fail — only at board, which makes the cues; information at script and cast
     "script": {"file": "script", "script": "check_claims.py", "scope": None, "s2v": True, "fail_unread": False,
-               "fail_cues": False, "inputs": ("script", "claims_map", "format", "assets_json", "script_files")},
+               "fail_cues": False, "inputs": ("script", "claims_map", "format", "assets_json", "script_files",
+                                              "clip_consent_lock")},
     "verify": {"file": "verify-claims", "script": "check_claims.py", "scope": None, "s2v": False,
-               "inputs": ("verify_draft", "source_copy", "claims_map", "script")},
+               "inputs": ("verify_draft", "source_copy", "claims_map", "script", "clip_consent_lock")},
     "cast": {"file": "cast", "script": "check_assets.py", "scope": None, "s2v": True, "fail_unread": True,
              "fail_cues": False, "inputs": ("script", "cast_roster", "pronounce_changes")},
     "tts": {"file": "tts", "script": "check_tts.py", "scope": None, "s2v": True,
@@ -164,7 +166,9 @@ STAGE_CHECKS = {
               "fail_cues": True, "inputs": ("script", "assets_json", "credits", "script_files", "config_protected", "overlay_sha",
                          "credit_approvals", "proxy_credits", "brand_json",
                          # 0.2.9: the clip records and where the clips stand (nothing without generated videos)
-                         "clip_records", "clips_state", "proxy_clips")},
+                         "clip_records", "clips_state", "proxy_clips",
+                         # 0.2.10: the consent and this machine's lock, the generated videos' attributes
+                         "clip_consent_lock", "clips_spec")},
     "render": {"file": "render", "script": "run_s2v.py", "scope": "output", "s2v": True,
                "inputs": ("render_result",)},
     "copy": {"file": "copy", "script": "validate_copy.py", "scope": "platform", "s2v": False,

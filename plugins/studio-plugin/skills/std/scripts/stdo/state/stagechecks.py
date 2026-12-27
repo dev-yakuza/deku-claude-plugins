@@ -221,6 +221,26 @@ def _proxy_clips(inp):
     return [("clips:proxy", v)] if v else []
 
 
+def _clip_consent_lock(inp):
+    """0.2.10: with generated videos, the consent's state, its record's hash and this machine's lock (machine.json's
+    s2v, its videogen.lock.json) — a consent turned off or a changed lock makes the check result stale. Nothing
+    without generated videos (the input sha as before)."""
+    if not inp.cur.get("clips"):
+        return []
+    from .. import clips
+    lock = clips.lock_from_file(inp.ctx.get("s2v_path"))
+    st, _why = clips.repo_consent(inp.repo, inp.ctx.get("s2v_path"))
+    rec = clips.consent_record(clips.read_config(inp.repo)) or {}
+    return [("clips:consent", hashes.hash_of([st, rec.get("preview_h12"),
+                                               [(lock or {}).get(k) for k in clips.CONSENT_FIELDS]]))]
+
+
+def _clips_spec(inp):
+    """0.2.10: what the generated videos are made of (collect's `clips_spec`) — nothing without them."""
+    v = inp.cur.get("clips_spec")
+    return [("clips:spec", v)] if v else []
+
+
 RESOLVERS = {
     "script": _script,
     "claims_map": lambda i: _file(i, i.work("claims-map.json")),
@@ -246,6 +266,8 @@ RESOLVERS = {
     "clip_records": _clip_records,
     "clips_state": _clips_state,
     "proxy_clips": _proxy_clips,
+    "clip_consent_lock": _clip_consent_lock,
+    "clips_spec": _clips_spec,
     "render_result": _render_result,
     "copy_text": _copy_text,
     "copy_verify": lambda i: (_file(i, i.work("copy-verify.%s.json" % i.scope)) if schema.platform_ok(i.scope)

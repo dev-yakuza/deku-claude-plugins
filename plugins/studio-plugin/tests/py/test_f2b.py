@@ -12,14 +12,17 @@ import unittest
 from unittest import mock
 
 import helpers
+import state_fixtures as F
 import transcripts as TR
 from helpers import StudioTestCase
 from stdo import clips, machine, paths
-from stdo.state import evidence
-from test_f2 import FAKE_LOCK, MAIN, GenBoardCase, on
+from stdo.claims import check as ccheck
+from stdo.commit import approvals
+from stdo.state import collect, evidence, router, schema, stagechecks, tuples
+from test_f2 import FAKE_LOCK, K1, K2, MAIN, GenBoardCase, on
 from test_guard_judge import JudgeCase
 from test_m1c import SETUP, SID, InitCase, need_node
-from test_m1e import FAKE_ROOT
+from test_m1e import FAKE_ROOT, FlowCase
 
 
 # ---------------------------------------------------------------- the lock from videogen.lock.json
@@ -677,6 +680,277 @@ class CreditModel(GenBoardCase):
         h = [l.split()[1] for l in self.out.splitlines() if l.startswith("hash12 ")][0]
         self.assertEqual(self.state("clip-pick", "v1", k[:8], "r0-1", "--expect", h), 1)
         self.assertIn("another model revision", self.err)
+
+
+# ---------------------------------------------------------------- step 4: the checks and the tuples
+
+HEAD = "---\ntitle: t\nlang: ko\n---\n\n# 하나 {#one}\n\n문장입니다.\n\n"
+OK = ("ok", None)
+
+
+def gen(prompt, extra="fallback=a.png"):
+    return '::video{gen="%s" %s}' % (prompt, extra)
+
+
+class GenRules2(unittest.TestCase):
+    def problems(self, body):
+        return ccheck.video_problems(HEAD + body + "\n", consent=OK)
+
+    def test_the_prompt(self):
+        self.assertEqual(self.problems(gen("a" * clips.PROMPT_MAX)), [])
+        self.assertIn("at most 400 characters (it has 401)", self.problems(gen("a" * 401))[0])
+        for bad in ("새벽 거리", "caf\u00e9 at dawn", "tab\there", ""):
+            got = self.problems(gen(bad))
+            self.assertTrue(any("English text in plain ASCII" in g for g in got), (bad, got))
+
+    def test_one_per_scene(self):
+        two = gen("rain on a window") + "\n\n" + gen("a slow pan over hills")
+        got = self.problems(two)
+        self.assertEqual(got, ["scene 1 — more than one generated video in a scene (at most one per scene)"])
+        apart = gen("rain on a window") + "\n\n# 둘 {#two}\n\n문장.\n\n" + gen("a slow pan over hills")
+        self.assertEqual(self.problems(apart), [])
+        three = two + "\n\n" + gen("a third one")
+        self.assertEqual(len(self.problems(three)), 1)
+
+    def test_off_wording_is_unchanged(self):
+        got = ccheck.video_problems(HEAD + gen("새벽") + "\n")
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0].endswith(clips.OFF_WHY))
+
+    def test_translation_keeps_the_keys(self):
+        def ins(*keys):
+            return {"clips": [{"clip_id": "c%d" % i, "key": k, "outputs": ["youtube"], "fallback": "f%d.png" % i}
+                              for i, k in enumerate(keys)]}
+        self.assertIsNone(clips.translation_problem(ins(K1, K2), ins(K1, K2)))
+        same_keys = ins(K1, K2)
+        same_keys["clips"][0]["fallback"] = "other.png"  # fallback= is not in the key
+        self.assertIsNone(clips.translation_problem(same_keys, ins(K1, K2)))
+        for mine in (ins(K2, K1), ins(K1), ins(K1, K2, "3" * 16), ins()):
+            self.assertIn("a translation keeps every `::video{gen=…}` line", clips.translation_problem(mine, ins(K1, K2)))
+        self.assertIsNone(clips.translation_problem({}, ins(K1)))  # an inspect without clips: s2v's check says so
+
+    def test_translation_problems_reads_the_source_script(self):
+        class P(object):
+            def __init__(self, by_lang):
+                self.by_lang, self.calls = by_lang, []
+
+            def inspect(self, ctx):
+                self.calls.append(ctx["script"])
+                return self.by_lang[os.path.basename(ctx["script"])]
+        one = {"clips": [{"clip_id": "a", "key": K1, "outputs": ["youtube"]}]}
+        st = {"source_lang": "ko"}
+        p = P({"script.ko.md": one})
+        self.assertEqual(clips.translation_problems("/v", st, "ko", {"script": "/v/script.ko.md"}, p, one), [])
+        self.assertEqual(p.calls, [])
+        self.assertEqual(clips.translation_problems("/v", st, "en", {"script": "/v/script.en.md"}, p, one), [])
+        self.assertEqual(p.calls, ["/v/script.ko.md"])
+        got = clips.translation_problems("/v", st, "en", {"script": "/v/script.en.md"}, p, {"clips": []})
+        self.assertEqual(len(got), 1)
+        P.inspect = lambda self, ctx: (_ for _ in ()).throw(ValueError("no script"))
+        self.assertIn("cannot be read", clips.translation_problems("/v", st, "en", {}, p, one)[0])
+
+
+def spec_entry(**over):
+    e = {"clip_id": "exit.1", "key": K1, "prompt_sha256": "p" * 64, "from": None, "from_sha256": None,
+         "fallback": "a.png", "takes": 2, "outputs": ["youtube"], "scene": "exit", "line": 9, "seconds": 5,
+         "state": "fallback", "round": 0, "candidates": []}
+    e.update(over)
+    return e
+
+
+class ClipsSpec(unittest.TestCase):
+    def test_spec_of(self):
+        self.assertIsNone(clips.spec_of({"clips": []}))
+        self.assertIsNone(clips.spec_of({}))
+        self.assertIsNone(clips.spec_of({"clips": [spec_entry(outputs=[])]}))  # no output shows it
+        base = clips.spec_of({"clips": [spec_entry()]})
+        self.assertTrue(base)
+        for over in ({"key": K2}, {"prompt_sha256": "q" * 64}, {"from": "b.png"}, {"from_sha256": "f" * 64},
+                     {"fallback": "b.png"}, {"takes": 1}, {"clip_id": "exit.2"}):
+            self.assertNotEqual(clips.spec_of({"clips": [spec_entry(**over)]}), base, over)
+        for over in ({"line": 12}, {"state": "picked"}, {"round": 1}, {"candidates": [{"name": "r0-1"}]},
+                     {"outputs": ["youtube", "shorts"]}):
+            self.assertEqual(clips.spec_of({"clips": [spec_entry(**over)]}), base, over)
+        two = clips.spec_of({"clips": [spec_entry(), spec_entry(clip_id="a.1", key=K2)]})
+        self.assertEqual(two, clips.spec_of({"clips": [spec_entry(clip_id="a.1", key=K2), spec_entry()]}))
+
+    def test_tuple_router_and_tables(self):
+        c = F.current()
+        self.assertNotIn("clips_spec", tuples.tuple_for("1", c))
+        c["clips_spec"] = "s1"
+        self.assertEqual(tuples.tuple_for("1", c)["clips_spec"], "s1")
+        self.assertNotIn("clips_spec", tuples.tuple_for("3", c, output="youtube"))
+        self.assertEqual((tuples.OWNER["clips_spec"], router.OWN_TABLE["clips_spec"],
+                          schema.FIELD_PRODUCER["clips_spec"]), ("1", "verify", "script"))
+        s = F.state()
+        F.approve_all(s, F.current(), upto="2")
+        s["langs"]["ko"]["approved"]["1"]["tuple"]["clips_spec"] = "s1"
+        self.assertEqual(router.decide(s, "ko", c).redo["stage"], "board")
+        self.assertEqual(router.decide(s, "ko", F.changed(c, clips_spec="s2")).redo["stage"], "verify")
+        gone = dict(c)
+        del gone["clips_spec"]
+        self.assertEqual(router.decide(s, "ko", gone).redo["stage"], "verify")
+
+    def test_board_fails_at_once(self):
+        from stdo import board
+        s = F.state()
+        F.approve_all(s, F.current(), upto="2")
+        self.assertEqual(board.spec_problems(s, "ko", F.current()), [])
+        self.assertEqual(board.spec_problems(s, "ko", dict(F.current(), clips_spec="s1")), [board.SPEC_CHANGED])
+        s["langs"]["ko"]["approved"]["1"]["tuple"]["clips_spec"] = "s1"
+        self.assertEqual(board.spec_problems(s, "ko", dict(F.current(), clips_spec="s1")), [])
+        self.assertEqual(board.spec_problems(F.state(), "ko", {}), [])  # no ① yet
+
+
+class ClipConsentTuple(StudioTestCase):
+    def setUp(self):
+        super().setUp()
+        on(self)
+        self.repo = helpers.make_repo(self.tmp, s2v=FAKE_ROOT)
+
+    def test_collect_tuple_router(self):
+        ins = {"clips": [spec_entry(outputs=["youtube"])]}
+        ctx = {"repo": self.repo}
+        self.assertEqual(collect.clip_consent(ctx, {"clips": []}, ["youtube"]), {})
+        self.assertEqual(collect.clip_consent(ctx, ins, ["youtube", "shorts"]), {"youtube": "off"})
+        rec = write_consent(self.repo)
+        self.assertEqual(collect.clip_consent(ctx, ins, ["youtube", "shorts"]), {"youtube": rec["preview_h12"]})
+        with mock.patch.object(clips, "lock_from_file", side_effect=AssertionError("the lock is not read")):
+            collect.clip_consent(ctx, ins, ["youtube"])
+        c = dict(F.current(outputs=("youtube", "shorts")), clip_consent={"youtube": rec["preview_h12"]})
+        self.assertEqual(tuples.tuple_for("3", c, output="youtube")["clip_consent"], rec["preview_h12"])
+        self.assertEqual(tuples.tuple_for("4a", c, output="youtube")["clip_consent"], rec["preview_h12"])
+        self.assertNotIn("clip_consent", tuples.tuple_for("3", c, output="shorts"))
+        self.assertNotIn("clip_consent", tuples.tuple_for("2", c))
+        self.assertNotIn("clip_consent", tuples.tuple_for("1", c))
+        self.assertEqual((tuples.OWNER["clip_consent"], router.OWN_TABLE["clip_consent"],
+                          schema.FIELD_PRODUCER["clip_consent"]), ("3", "board", "board"))
+        s = F.state()
+        F.approve_all(s, F.current(), upto="3")
+        s["langs"]["ko"]["approved"]["3"]["youtube"]["tuple"]["clip_consent"] = rec["preview_h12"]
+        c = dict(F.current(), clip_consent={"youtube": rec["preview_h12"]})
+        self.assertEqual(router.decide(s, "ko", c).redo["stage"], "render")
+        for other in ("off", "0" * 12):
+            self.assertEqual(router.decide(s, "ko", dict(c, clip_consent={"youtube": other})).redo["stage"], "board")
+
+
+class CheckInputs(StudioTestCase):
+    def setUp(self):
+        super().setUp()
+        on(self)
+        self.repo = helpers.make_repo(self.tmp, s2v=FAKE_ROOT)
+
+    def value(self, cur, s2v=FAKE_ROOT):
+        ctx = {"repo": self.repo, "vdir": os.path.join(self.repo, "studio", "videos", "v1"), "studio_root": "studio",
+               "script": "/none.md", "s2v_path": s2v}
+        return stagechecks.RESOLVERS["clip_consent_lock"](stagechecks.Inputs(ctx, {"video": "v1"}, "ko", None, cur))
+
+    def test_resolver(self):
+        self.assertEqual(self.value({"clips": []}), [])
+        for stage in ("script", "verify", "board"):
+            self.assertIn("clip_consent_lock", stagechecks.spec(stage)["inputs"])
+        self.assertIn("clips_spec", stagechecks.spec("board")["inputs"])
+        cur = {"clips": [{"key": K1}]}
+        off = self.value(cur)
+        write_consent(self.repo)
+        ok = self.value(cur)
+        self.assertNotEqual(off, ok)
+        copy = helpers.fake_s2v_copy(self.tmp, {"revision": "e" * 40})
+        self.assertNotEqual(self.value(cur, copy), ok)
+        self.assertEqual(self.value(cur), ok)
+        self.assertEqual(stagechecks.RESOLVERS["clips_spec"](
+            stagechecks.Inputs({"repo": self.repo}, {}, "ko", None, {"clips_spec": "s1"})), [("clips:spec", "s1")])
+        self.assertEqual(stagechecks.RESOLVERS["clips_spec"](stagechecks.Inputs({"repo": self.repo}, {}, "ko")), [])
+
+
+class CommittedConsent(StudioTestCase):
+    def setUp(self):
+        super().setUp()
+        on(self)
+        self.repo = helpers.make_repo(self.tmp, s2v="/abs/none")
+        self.vdir = os.path.join(self.repo, "studio", "videos", "v1")
+        os.makedirs(os.path.join(self.vdir, "clips"))
+        self.state = {"clips": {K1: {"choice": "pick", "approved_by": "human"}}}
+
+    def picked(self, model="a" * 40):
+        pf = {"round": 0, "n": 1}
+        if model is not None:
+            pf["model"] = model
+        with open(os.path.join(self.vdir, "clips", "clips.json"), "w") as f:
+            json.dump({"version": 1, "clips": {K1: {"pick": "r0-1", "round": 0, "picked_from": pf}}}, f)
+
+    def test_light_check_part(self):
+        why = approvals.consent_problem
+        self.picked()
+        self.assertEqual(why(self.vdir, {"clips": {K1: {"choice": "fallback"}}}), None)
+        self.assertEqual(why(self.vdir, {}), None)
+        self.assertEqual(why(self.vdir, self.state), "AI video consent is off — /std config")
+        rec = write_consent(self.repo)
+        with mock.patch.object(clips, "lock_from_file", side_effect=AssertionError("no lock")), \
+                mock.patch("subprocess.run", side_effect=AssertionError("no s2v")):
+            self.assertIsNone(why(self.vdir, self.state))  # machine.json names no s2v: not looked at
+        self.picked("e" * 40)
+        self.assertEqual(why(self.vdir, self.state), "clip %s was made with %s, the consent names %s — /std board"
+                         % (K1[:8], "e" * 12, "a" * 12))
+        self.picked(None)
+        self.assertIn("an unknown model revision", why(self.vdir, self.state))
+        self.picked()
+        write_consent(self.repo, dict(FAKE_LOCK, license_sha256="d" * 64))
+        self.assertIn("this Studio does not know the consented license (sha dddddddddddd) — update Studio",
+                      why(self.vdir, self.state))
+        rec["terms"] = 0
+        rec["preview_h12"] = "0" * 12
+        p = os.path.join(self.repo, ".claude", "studio", "config.json")
+        with open(p) as f:
+            cfg = json.load(f)
+        cfg["video_generation"] = {"consent": rec}
+        with open(p, "w") as f:
+            json.dump(cfg, f)
+        self.assertIn("another version of Studio's conditions", why(self.vdir, self.state))
+        cfg["video_generation"] = "off"
+        with open(p, "w") as f:
+            json.dump(cfg, f)
+        self.assertEqual(why(self.vdir, self.state), "AI video consent is off — /std config")
+
+    def test_off_in_this_version(self):
+        self.picked()
+        write_consent(self.repo)
+        with mock.patch.object(clips, "CONSENT_COMMAND", False):
+            self.assertIn(clips.OFF_WHY, approvals.consent_problem(self.vdir, self.state))
+
+
+class WriterLine(FlowCase):
+    def next_script(self, *extra):
+        code = self.state("next", "v1", "--enter", "script", *extra)
+        return code, self.out
+
+    def test_no_record_keeps_the_output(self):
+        self.to_brief()
+        self.providers.clip_status = lambda ctx: self.fail("clip status is not called without a record")
+        code, out = self.next_script()
+        self.assertEqual(code, 0, self.err)
+        self.assertNotIn("clips:", out)
+        code, out = self.next_script("--json")
+        self.assertNotIn("clips", json.loads(out))
+
+    def test_values(self):
+        on(self)
+        self.to_brief()
+        status = {"ready": False, "platform_ok": True, "ram_ok": True, "ram_gb": 64, "lock": dict(FAKE_LOCK),
+                  "model_set_up": False}
+        self.providers.clip_status = lambda ctx: dict(status)
+        write_consent(self.repo)
+        self.assertIn("\nclips: on\n", self.next_script()[1])
+        self.assertEqual(json.loads(self.next_script("--json")[1])["clips"], "on")
+        status.update(ram_ok=False, ram_gb=16)
+        self.assertIn("\nclips: no-machine — this Mac has 16 GB of memory", self.next_script()[1])
+        self.providers.clip_status = lambda ctx: (_ for _ in ()).throw(collect.CollectError("x"))
+        self.assertIn("\nclips: unknown — s2v clip status failed\n", self.next_script()[1])
+        self.providers.clip_status = lambda ctx: self.fail("clip status is called only when the consent is ok")
+        machine.write(self.repo, helpers.fake_s2v_copy(self.tmp, {"license_url": "https://example.invalid/2"}))
+        out = self.next_script()[1]
+        self.assertIn("\nclips: off — ", out)
+        self.assertIn("license_url", out)
 
 
 if __name__ == "__main__":

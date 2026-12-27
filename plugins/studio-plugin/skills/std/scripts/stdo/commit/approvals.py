@@ -74,9 +74,37 @@ def light_check(vdir, video, local_done=False):
             out.append(Problem(4, "video %s: the clip %s was picked in the proxy mode — a person runs \"state.py "
                                   "clip-pick\" for it again before a commit (a clip no longer in the script: "
                                   "\"state.py credit-prune %s\" removes its record)" % (video, key[:8], video)))
+    why = consent_problem(vdir, state)
+    if why:
+        out.append(Problem(1, "video %s: %s" % (video, why)))
     if state.get("location") == "local" and not local_done:
         out.append(Problem(1, "video %s is a local (machine-only) video — it is never committed" % video))
     return out
+
+
+def consent_problem(vdir, state):
+    """0.2.10 (D19): a video with a picked clip needs the repository's consent record (config.json, which the commit
+    carries) to be whole, for a license Studio knows and for the model revision every picked clip was made with —
+    no s2v, no machine.json (a colleague's machine pins what it pins). None without a picked clip."""
+    from .. import clips
+    picks = [k for k, r in (state.get("clips") or {}).items() if isinstance(r, dict) and r.get("choice") == "pick"]
+    if not picks:
+        return None
+    repo = _repo_of(vdir)
+    record = clips.consent_record(clips.read_config(repo)) if repo else None
+    return clips.committed_consent_problem(record, vdir, picks)
+
+
+def _repo_of(vdir):
+    """The repository folder above a video folder (the first with .claude/studio/config.json), or None."""
+    d = os.path.abspath(vdir)
+    while True:
+        if os.path.isfile(os.path.join(d, ".claude", "studio", "config.json")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
 
 
 def full_check(state, lang, cur, video):

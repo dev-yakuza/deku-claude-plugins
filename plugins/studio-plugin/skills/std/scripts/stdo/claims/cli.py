@@ -146,6 +146,8 @@ def script_check(repo, vdir, state, lang, ctx, providers, env, runner):
     problems += check.unused_problems(ins, assets_data, cm)
     problems += check.title_scene_problems(text)
     problems += check.video_problems(text, ins, lint.diagnostics, consent=consent)  # 0.2.9: gen only with consent
+    if consent[0] == "ok":  # 0.2.10 (D16): a translation keeps the source language's generated videos
+        problems += clips_mod.translation_problems(vdir, state, lang, ctx, providers, ins)
     outs = look.outputs_of(text)
     for o in outputs:
         cast, art = look.cast_art(ins, o)
@@ -206,6 +208,7 @@ def verify_check(repo, vdir, state, lang, ctx, providers):
     draft, why = check._read_json(os.path.join(w, "verify.draft.json"), "work/%s/verify.draft.json" % lang)
     copy = check.copy_text(vdir, state)
     cm, problems = check.claims_map(vdir, lang, state, copy)
+    ins = None
     if why:
         problems.append(why)
     else:
@@ -228,7 +231,8 @@ def verify_check(repo, vdir, state, lang, ctx, providers):
         v = check.verify_json(state, lang, draft, check.file_shas(ctx, vdir, lang, state))
         _atomic(os.path.join(w, "verify.json"), json.dumps(v, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
         _atomic(os.path.join(w, "verify.md"), check.verify_md(v))
-    inp = stagechecks.Inputs(ctx, state, lang, None)
+    from ..state.collect import clips_state  # 0.2.10: the inputs know whether there are generated videos
+    inp = stagechecks.Inputs(ctx, state, lang, None, {"clips": clips_state(ins)} if ins is not None else None)
     p = stagechecks.write(vdir, lang, "verify", None, result, {"problems": problems},
                           stagechecks.input_sha("verify", inp))
     _report("verify", result, problems, os.path.relpath(p, repo))

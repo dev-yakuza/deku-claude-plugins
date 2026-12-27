@@ -736,8 +736,16 @@ def directive_attrs(line):
 
 
 def gen_rules(where, attrs):
-    """The writer's rules for one `::video{gen=…}` once generated videos are on (0.2.9 ships them off)."""
+    """The writer's rules for one `::video{gen=…}` once generated videos are on: the prompt is English in plain
+    ASCII and at most 400 characters (0.2.10, D16), a fallback or from= picture, takes= 1–2, no src=."""
+    from ..clips import PROMPT_MAX
     out = []
+    prompt = attrs.get("gen")
+    if not prompt or not prompt.strip() or any(not (0x20 <= ord(c) <= 0x7e) for c in prompt):
+        out.append("%s — the prompt is English text in plain ASCII (gen=\"…\": letters, digits, spaces and "
+                   "punctuation)" % where)
+    elif len(prompt) > PROMPT_MAX:
+        out.append("%s — the prompt is at most %d characters (it has %d)" % (where, PROMPT_MAX, len(prompt)))
     if "src" in attrs:
         out.append("%s — gen= and src= together: a generated video has no file of its own" % where)
     if not attrs.get("fallback") and not attrs.get("from"):
@@ -760,7 +768,7 @@ def video_problems(text, ins=None, diagnostics=(), stage="script", consent=None)
     on = state == "ok"
     note = " (at the script stage)" if stage == "board" else ""
     why = VIDEO_WHY + note
-    out, gens = [], 0
+    out, gens, per_scene = [], 0, {}
     for scene, line in leaf_directives(text):
         if V_LEAF.match(line).group(1) != "video":
             continue
@@ -768,6 +776,9 @@ def video_problems(text, ins=None, diagnostics=(), stage="script", consent=None)
         attrs = directive_attrs(line)
         if "gen" in attrs:
             gens += 1
+            per_scene[scene] = per_scene.get(scene, 0) + 1
+            if on and per_scene[scene] == 2:
+                out.append("scene %d — more than one generated video in a scene (at most one per scene)" % scene)
             out += gen_rules(where, attrs) if on else ["%s — %s — %s" % (where, why, why_c)]
         else:
             out.append("%s — %s" % (where, (SRC_WHY + note) if on else why))
