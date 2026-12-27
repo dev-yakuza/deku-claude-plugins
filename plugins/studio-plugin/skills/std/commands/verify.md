@@ -16,14 +16,17 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    claims map, an empty verdict; a text the script marks as a teaching note gets `kind: "note"`, an empty `basis` and,
    when it holds words of the excerpts, their `terms`); an entry still in the script keeps what the fact-checker wrote
    (one that was marked or unmarked since starts again). It prints
-   `kept N · added M · dropped K`. Then spawn the fact-checker (`std-fact-checker`) with the script, `s2v inspect`'s
+   `kept N · added M · dropped K`. A script with `::video{gen=…}` blocks (AI video clips on) also gets a top-level
+   `clips` list, one entry per generated video with its prompt and an empty verdict (`skeleton clips: kept N · added
+   M`); an entry whose prompt did not change keeps its verdict. Then spawn the fact-checker (`std-fact-checker`) with the script, `s2v inspect`'s
    screen text, `s2v sentences`, `work/<lang>/claims-map.json`, `work/source.md`, `work/source/` and the draft. It
    fills the draft with Edit and writes nothing else.
 3. `python3 .claude/studio/scripts/check_claims.py <video>` — every excerpt in the source copy, no `unsupported` or
    `contradicted`, every `fact` mapped to claims, every sentence and on-screen text judged, at most 2 link sentences,
    or a quarter of the judged entries (rounded down) when that is more; exactly the marked texts are `note` entries,
    each `supported` with a one-line `basis` that names its `terms`, and the teaching-note checks of the script stage
-   pass again. It writes `verify.json` and `verify.md` (never
+   pass again; every generated video is judged for the script's prompt now, and only `ok` passes (`misleading` or
+   `forbidden`: back to the script with the fact-checker's note). It writes `verify.json` and `verify.md` (never
    write them yourself). Exit 1: `python3 .claude/studio/scripts/state.py loop <video> verify`, then fix the script or
    the claims (the writer) and go back to step 2 (`--skeleton`, then the fact-checker). The third loop holds the
    video (`held:stagnation`, exit 4): ask the person.
@@ -35,11 +38,13 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 6. **Gate ①**: `python3 .claude/studio/scripts/state.py shown <video> 1` (right as you show `verify.md` and the
    script) prints `hash12 <h12>`, an `in the question:` line per commit to the source after begin
    (`원본이 begin 뒤에 커밋됨: <sha> <subject> (<diffstat>)`), one per teaching note (`원문 밖 설명: "<text>" — 근거:
-   <basis>`, with `— 원문 용어: <words>` when it names words of the source) and the `question` block (`[<video>] ① 대본 — <script
+   <basis>`, with `— 원문 용어: <words>` when it names words of the source), one per generated video (`AI 클립
+   <clip id>: "<prompt>" — 판정: ok`: the prompt as the script has it) and the `question` block (`[<video>] ① 대본 — <script
    path> · hash <h12>` with those lines, up to `end of question`), then an `unused: <script_src> — <reason>` line for
    each image of the source the script does not show (the claims map's `unused_images`). Tell the person the
    `원문 밖 설명` lines are not from the source: general knowledge the fact-checker gave a basis for, which `승인`
-   approves too. Before asking, run `git show <sha> --
+   approves too; each `AI 클립` line is a prompt Studio sends to the video model on this machine — `승인` approves
+   making those clips (the person picks one or keeps the fallback at board). Before asking, run `git show <sha> --
    <source path> <image paths>` for each commit and show the person what changed. Ask with AskUserQuestion: the
    question is **the block pasted unchanged** — never retype a line (the guard compares each character) — with the
    auditor's findings after it and every `unused:` line pasted below the block (each on its own line, as printed);

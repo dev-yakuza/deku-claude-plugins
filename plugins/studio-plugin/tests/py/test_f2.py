@@ -19,7 +19,7 @@ from stdo import clips, s2vlint
 from stdo.claims import check as ccheck
 from stdo.commit import approvals, summary
 from stdo.guard.repos import RepoInfo
-from stdo.state import clipcmd, collect, stagechecks, store, tuples
+from stdo.state import clipcmd, collect, evidence, stagechecks, store, tuples
 from test_guard_judge import JudgeCase
 from test_m1b import FlowCase as HoldCase
 from test_m1e import FAKE_ROOT, FlowCase, S2, SCRIPT
@@ -334,6 +334,32 @@ class GenBoardCase(BoardCase):
         helpers.git(self.repo, "add", p)
         helpers.git(self.repo, "commit", "-q", "--no-verify", "-m", "consent (a test stands in for a person)")
         super().to_brief()
+
+    def draft(self):
+        """0.2.10: the fact-checker judges the generated video too (verify's clip verdicts)."""
+        super().draft()
+        p = os.path.join(self.w, "verify.draft.json")
+        with open(p) as f:
+            d = json.load(f)
+        d["clips"] = [{"clip_id": x["clip_id"], "prompt_sha256": x["prompt_sha256"], "verdict": "ok", "note": ""}
+                      for x in self.ins()["clips"]]
+        with open(p, "w") as f:
+            json.dump(d, f, ensure_ascii=False)
+
+    def show(self, gate):
+        h = super().show(gate)
+        self.shown_out = self.out  # 0.2.10: ①'s question shows the AI clip line (approve checks it)
+        return h
+
+    def pend(self, argv, answer):
+        super().pend(argv, answer)
+        if getattr(self, "shown_out", None):
+            p = evidence.pending_path(self.repo)
+            with open(p) as f:
+                ev = json.load(f)
+            ev["question"] = self.shown_out
+            with open(p, "w") as f:
+                json.dump(ev, f)
 
     def fake(self, *args):
         r = subprocess.run(["node", MAIN] + list(args), capture_output=True, text=True, cwd=self.repo,

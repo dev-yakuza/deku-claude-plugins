@@ -129,7 +129,9 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    their bytes, and a viewer may save what it opens). The last `shown 3 … --end` (printed by the snapshot) printed
    `hash12 <h12>` and the `question` block: `[<video>] ③ 정지 화면 — <stills folder> · hash <h12>`, then one
    `화면 캡처 <name>: <address> · png <sha12> · <floor>` line per board capture the script uses (with a warning when
-   the page did not settle and the count of blocked hosts), up to `end of question`. `approve` refuses an answer
+   the page did not settle and the count of blocked hosts), then — when the output shows a picked AI clip — one
+   `AI 클립 ③: clips/<key>.mp4 · <clip ids>` line per clip and `스틸은 클립의 한 프레임이다 — 클립 자체는 고르기에서
+   봤다`, up to `end of question`. `approve` refuses an answer
    whose question lacks one of those lines (`gate-lines-not-shown`: paste the block again). With several outputs, the
    snapshot of each but the last prints `shown <output> (other scopes not shown yet)`; the last prints `hash12` and
    the block with every output's capture lines — one question and one `approve` (with any output) approve every

@@ -221,6 +221,7 @@ def verify_check(repo, vdir, state, lang, ctx, providers):
         problems += check.draft_problems(draft, cm, copy, sentences, ins.get("screen_text"),
                                          [x.get("title") for x in ins.get("scenes") or [] if isinstance(x, dict)],
                                          nts)
+        problems += check.clip_verdict_problems(draft, ins)  # 0.2.10: every generated video judged
     for name in ("verify.json", "verify.md"):  # a failed or repeated check never leaves the last ones behind
         try:
             os.remove(os.path.join(w, name))
@@ -228,9 +229,9 @@ def verify_check(repo, vdir, state, lang, ctx, providers):
             pass
     result = "fail" if problems else "pass"
     if result == "pass":
-        v = check.verify_json(state, lang, draft, check.file_shas(ctx, vdir, lang, state))
+        v = check.verify_json(state, lang, draft, check.file_shas(ctx, vdir, lang, state), ins)
         _atomic(os.path.join(w, "verify.json"), json.dumps(v, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-        _atomic(os.path.join(w, "verify.md"), check.verify_md(v))
+        _atomic(os.path.join(w, "verify.md"), check.verify_md(v, ins))
     from ..state.collect import clips_state  # 0.2.10: the inputs know whether there are generated videos
     inp = stagechecks.Inputs(ctx, state, lang, None, {"clips": clips_state(ins)} if ins is not None else None)
     p = stagechecks.write(vdir, lang, "verify", None, result, {"problems": problems},
@@ -480,9 +481,16 @@ def skeleton(repo, vdir, lang, ctx, providers):
         added += 1
     dropped = [s["text"] for s in have.values()] + dupes
     os.makedirs(w, exist_ok=True)
-    _atomic(p, json.dumps({"sentences": entries}, ensure_ascii=False, indent=2) + "\n", check_writes=False)
+    draft = {"sentences": entries}
+    from .. import clips as clips_mod  # 0.2.10: the generated videos to judge, with the consent on
+    if check.shown_clips(ins) and clips_mod.repo_consent(repo, ctx.get("s2v_path"))[0] == "ok":
+        draft["clips"], ckept = check.clip_skeleton(old.get("clips") if isinstance(old, dict) else None, ins)
+    _atomic(p, json.dumps(draft, ensure_ascii=False, indent=2) + "\n", check_writes=False)
     sys.stdout.write("skeleton: kept %d · added %d · dropped %d → %s\n" % (kept, added, len(dropped),
                                                                           os.path.relpath(p, repo)))
+    if "clips" in draft:
+        sys.stdout.write("skeleton clips: kept %d · added %d (judge each: ok, misleading or forbidden)\n"
+                         % (ckept, len(draft["clips"]) - ckept))
     for t in dropped:
         sys.stdout.write("  - dropped (no longer in the script): %s\n" % t[:80])
     return C.OK

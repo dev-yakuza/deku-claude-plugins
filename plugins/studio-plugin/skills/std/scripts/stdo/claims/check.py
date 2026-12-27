@@ -330,15 +330,21 @@ def screen_warnings(screen, cm, notes=()):
     return out
 
 
-def verify_json(state, lang, draft, shas):
+def verify_json(state, lang, draft, shas, ins=None):
     def keys(s):  # a teaching note also keeps its basis and terms (fact and link entries keep their keys)
         return ("text", "kind", "verdict", "claims", "excerpts", "note") + (("basis", "terms") if s.get("kind") == "note"
                                                                            else ())
-    return {"schema": 1, "video": state["video"], "lang": lang, "from": shas,
-            "sentences": [{k: s.get(k) for k in keys(s) if s.get(k) is not None} for s in draft["sentences"]]}
+    v = {"schema": 1, "video": state["video"], "lang": lang, "from": shas,
+         "sentences": [{k: s.get(k) for k in keys(s) if s.get(k) is not None} for s in draft["sentences"]]}
+    shown = shown_clips(ins)
+    if shown:  # 0.2.10: the verdicts and the prompt hashes they were given for (only with generated videos)
+        by_id = {e.get("clip_id"): e for e in draft.get("clips") or [] if isinstance(e, dict)}
+        v["clips"] = [{k: by_id.get(x.get("clip_id"), {}).get(k) for k in ("clip_id", "prompt_sha256", "verdict",
+                                                                            "note")} for x in shown]
+    return v
 
 
-def verify_md(v):
+def verify_md(v, ins=None):
     facts = [s for s in v["sentences"] if s["kind"] == "fact"]
     links = [s for s in v["sentences"] if s["kind"] == "link"]
     lines = ["# Verify — %s (%s)" % (v["video"], v["lang"]), "",
@@ -366,6 +372,16 @@ def verify_md(v):
             lines.append("   - basis: %s" % s.get("basis"))
             if s.get("terms"):
                 lines.append("   - words of the source: %s" % ", ".join(s["terms"]))
+    if v.get("clips"):  # 0.2.10: the prompts as the script has them (inspect), not as the draft wrote them
+        prompts = {x.get("clip_id"): x for x in shown_clips(ins)}
+        lines += ["", "## AI clips (generated videos: a supporting picture, never evidence — approved at ①)", ""]
+        for n, c in enumerate(v["clips"], 1):
+            x = prompts.get(c.get("clip_id"), {})
+            lines.append("%d. %s [%s] \"%s\"" % (n, c.get("clip_id"), c.get("verdict"), sanitize_prompt(x.get("prompt"))))
+            if x.get("from"):
+                lines.append("   - animates: %s" % x["from"])
+            if c.get("note"):
+                lines.append("   - note: %s" % c["note"])
     return "\n".join(lines) + "\n"
 
 
@@ -563,6 +579,91 @@ def sanitize_reason(reason):
     t = CONTROL.sub("", t)
     t = re.sub(re.escape(END_OF_QUESTION), "", t, flags=re.I)
     return " ".join(t.split())[:REASON_MAX]
+
+
+def sanitize_prompt(prompt):
+    """A generated video's prompt as ①'s question shows it: one line, no control characters, no "end of question",
+    at most clips.PROMPT_MAX characters (the script check allows no longer one, so nothing is cut)."""
+    from ..clips import PROMPT_MAX
+    t = " ".join(str(prompt or "").split())
+    t = CONTROL.sub("", t)
+    t = re.sub(re.escape(END_OF_QUESTION), "", t, flags=re.I)
+    return " ".join(t.split())[:PROMPT_MAX]
+
+
+# ---------- the fact-checker's verdicts on the generated videos (0.2.10) ----------
+
+CLIP_VERDICTS = ("ok", "misleading", "forbidden")
+CLIP_NOTE_MAX = 200
+
+
+def shown_clips(ins):
+    """The generated videos an output shows, one per clip id, in script order (inspect's entries)."""
+    from ..clips import entries, visible
+    out, seen = [], set()
+    for x in visible(entries(ins)):
+        if x.get("clip_id") not in seen:
+            seen.add(x.get("clip_id"))
+            out.append(x)
+    return out
+
+
+def clip_verdict_problems(draft, ins):
+    """Each shown generated video has the draft's `clips` entry of its clip id, judged for the script's prompt now
+    (`prompt_sha256` is inspect's; a `prompt` the draft carries is the script's text exactly — no swapped text), with
+    a verdict: `ok` passes, `misleading` or `forbidden` sends the work back to the script (its note, one line of at
+    most 200 characters, says why)."""
+    items = draft.get("clips") if isinstance(draft, dict) else None
+    by_id = {}
+    for e in items if isinstance(items, list) else []:
+        if isinstance(e, dict) and isinstance(e.get("clip_id"), str):
+            by_id.setdefault(e["clip_id"], e)
+    out = []
+    for x in shown_clips(ins):
+        cid = x.get("clip_id")
+        e = by_id.get(cid)
+        if e is None:
+            out.append("clip %s: no verdict in the draft — run check_claims.py --skeleton and judge it" % cid)
+            continue
+        if e.get("prompt_sha256") != x.get("prompt_sha256"):
+            out.append("clip %s: judged for another prompt — run --skeleton" % cid)
+            continue
+        if "prompt" in e and e.get("prompt") != x.get("prompt"):
+            out.append("clip %s: the draft's prompt is not the script's" % cid)
+            continue
+        v, note = e.get("verdict"), e.get("note")
+        if v not in CLIP_VERDICTS:
+            out.append("clip %s: verdict must be one of %s" % (cid, ", ".join(CLIP_VERDICTS)))
+            continue
+        if note not in (None, "") and (not isinstance(note, str) or "\n" in note or len(note) > CLIP_NOTE_MAX):
+            out.append("clip %s: the note is one line of at most %d characters" % (cid, CLIP_NOTE_MAX))
+            continue
+        if v != "ok":
+            if not isinstance(note, str) or not note.strip():
+                out.append("clip %s: a %s verdict needs a note (why, one line)" % (cid, v))
+            else:
+                out.append("clip %s is %s: %s — back to the script" % (cid, v, note))
+    return out
+
+
+def clip_skeleton(old, ins):
+    """The draft's `clips` for the shown generated videos: clip id, key, prompt, prompt_sha256 and from= copied from
+    inspect (information), the verdict and note kept from `old` when the clip id and prompt_sha256 are the same.
+    (entries, kept)."""
+    have = {}
+    for e in old if isinstance(old, list) else []:
+        if isinstance(e, dict):
+            have.setdefault((e.get("clip_id"), e.get("prompt_sha256")), e)
+    out, kept = [], 0
+    for x in shown_clips(ins):
+        e = {"clip_id": x.get("clip_id"), "key": x.get("key"), "prompt": x.get("prompt"),
+             "prompt_sha256": x.get("prompt_sha256"), "from": x.get("from"), "verdict": "", "note": ""}
+        prev = have.get((e["clip_id"], e["prompt_sha256"]))
+        if prev is not None:
+            e["verdict"], e["note"] = prev.get("verdict", ""), prev.get("note", "")
+            kept += 1
+        out.append(e)
+    return out, kept
 
 
 def unused_shape_problems(ui):

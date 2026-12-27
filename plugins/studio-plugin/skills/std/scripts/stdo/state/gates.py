@@ -65,6 +65,9 @@ def shown(vdir, state, lang, ctx, o, providers, hooks):
         box["lines"] = gate4b.lines(vdir, lang, scope, _write_text)
     if gate == "1":  # 0.1.2: one line per teaching note of verify.json (not from the source: approving ① approves it)
         box["lines"] = note_lines(vdir, lang)
+        if cur.get("clips"):  # 0.2.10: one line per generated video, its prompt as the script has it
+            box["lines"] += clip_lines(vdir, lang, providers.inspect(ctx))
+    ins3 = providers.inspect(ctx) if gate == "3" and end and cur.get("clips") else None  # 0.2.10: ③'s clip lines
     def check(s):
         first = precheck(s, lang)
         if first:
@@ -81,6 +84,7 @@ def shown(vdir, state, lang, ctx, o, providers, hooks):
             # 0.2.5: one line per board capture the script uses (address, bytes, floor, warnings), read under the
             # state lock, next to the shown hash that binds the same values
             box["lines"] = [c["line"] for _p, c in sorted(shown_captures(ctx, s, cur).items())]
+            box["lines"] += clip_lines3(ins3, scope)
 
     def change(s):
         L = s["langs"][lang]
@@ -183,6 +187,49 @@ def note_lines(vdir, lang):
             line += " — 원문 용어: %s" % ", ".join(terms)
         out.append(line)
     return out
+
+
+CLIP_LINE = "AI 클립 %s: \"%s\" — 판정: %s"
+CLIP_LINE3 = "AI 클립 ③: clips/%s.mp4 · %s"
+CLIP_STILL = "스틸은 클립의 한 프레임이다 — 클립 자체는 고르기에서 봤다"
+
+
+def clip_lines(vdir, lang, ins):
+    """0.2.10: `AI 클립 <clip id>: "<prompt>" — 판정: <verdict>` per generated video the script shows — the prompt is
+    inspect's (sanitized: one line, at most 400 characters), the verdict verify.json's for that clip id and that
+    prompt's sha256. A clip without one refuses `shown 1` (verify again)."""
+    from ..claims.check import sanitize_prompt, shown_clips
+    shown = shown_clips(ins)
+    if not shown:
+        return []
+    try:
+        with open(os.path.join(vdir, "work", lang, "verify.json"), encoding="utf-8") as f:
+            judged = json.load(f).get("clips")
+    except (OSError, ValueError, AttributeError):
+        judged = None
+    by = {(c.get("clip_id"), c.get("prompt_sha256")): c for c in judged or [] if isinstance(c, dict)} \
+        if isinstance(judged, list) else {}
+    out = []
+    for x in shown:
+        c = by.get((x.get("clip_id"), x.get("prompt_sha256")))
+        if c is None or c.get("verdict") != "ok":
+            _refuse("clip %s has no verdict for its prompt in verify.json — verify again (check_claims.py --verify)"
+                    % x.get("clip_id"), C.FAIL)
+        out.append(CLIP_LINE % (x.get("clip_id"), sanitize_prompt(x.get("prompt")), c.get("verdict")))
+    return out
+
+
+def clip_lines3(ins, output):
+    """0.2.10: ③'s lines for the picked clips an output shows — `AI 클립 ③: clips/<key>.mp4 · <clip ids>` per key
+    and the fixed line that a still is one frame of the clip. [] without a picked clip (③'s record unchanged)."""
+    from .. import clips
+    picked = {}
+    for x in clips.visible(clips.entries(ins), output):
+        if x.get("state") == "picked" and x.get("key"):
+            picked.setdefault(x["key"], []).append(str(x.get("clip_id")))
+    if not picked:
+        return []
+    return [CLIP_LINE3 % (k, ", ".join(ids)) for k, ids in sorted(picked.items())] + [CLIP_STILL]
 
 
 def unused_lines(vdir, lang):

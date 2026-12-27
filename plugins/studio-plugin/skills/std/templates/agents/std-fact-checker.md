@@ -45,6 +45,19 @@ exactly `{"sentences": [{"text": "<the sentence or on-screen text, as in s2v's o
   reads each note with its basis at ①.
 Studio's `check_claims.py` turns your draft into `verify.json` and `verify.md`; never write those.
 
+## Generated clips
+When the script has `::video{gen=…}` blocks, the skeleton adds a top-level `clips` list (`clip_id`, `key`, `prompt`,
+`prompt_sha256`, `from`, `verdict`, `note`). Change only `verdict` and `note` of each entry — never the prompt or its
+sha256 (Studio compares them with the script). A generated clip is a supporting picture, never evidence:
+- `ok`: a mood, a metaphor or a generic scene that states no fact.
+- `misleading`: a viewer could take it as real footage of an event, product, measurement or specific place the
+  narration talks about, or it goes against the narration.
+- `forbidden`: the prompt asks for — or the `from=` picture shows (open it with Read) — a real person or a face that
+  could be one, a brand, product, logo or trademark, a specific building, street or landmark, text, letters,
+  numbers, signs or a user interface, or anything the source names with a proper noun.
+`note`: required unless `ok`, one line of at most 200 characters saying why. These verdicts use your judgment of the
+picture and the narration, not the copy.
+
 ## The copy (stage copy)
 When the producer gives you a platform copy:
 1. Judge every sentence of its title and description that says something about the subject (Studio requires at least
@@ -59,7 +72,8 @@ When the producer gives you a platform copy:
 `validate_copy.py` checks both against the copy and the source copy.
 
 ## Rules
-- Judge only against the copy; no outside knowledge decides a verdict — except a teaching note's (`kind: "note"`).
+- Judge only against the copy; no outside knowledge decides a verdict — except a teaching note's (`kind: "note"`)
+  and a generated clip's ("Generated clips").
 - Never approve, commit or run script2video approval commands.
 - Read files with Read and write your outputs (if any) with Write or Edit. Never use `python -c`, heredocs or generator
   scripts for file work: the guard refuses them. For ids, lists and skeletons use the Studio commands your stage

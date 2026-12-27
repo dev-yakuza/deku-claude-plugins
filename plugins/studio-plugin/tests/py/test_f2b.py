@@ -18,7 +18,7 @@ from helpers import StudioTestCase
 from stdo import clips, machine, paths
 from stdo.claims import check as ccheck
 from stdo.commit import approvals
-from stdo.state import collect, evidence, router, schema, stagechecks, tuples
+from stdo.state import collect, evidence, router, schema, stagechecks, store, tuples
 from test_f2 import FAKE_LOCK, K1, K2, MAIN, GenBoardCase, on
 from test_guard_judge import JudgeCase
 from test_m1c import SETUP, SID, InitCase, need_node
@@ -951,6 +951,114 @@ class WriterLine(FlowCase):
         out = self.next_script()[1]
         self.assertIn("\nclips: off — ", out)
         self.assertIn("license_url", out)
+
+
+# ---------------------------------------------------------------- step 5: verify's clips and the gate lines
+
+def ins_clip(cid="exit.1", key=K1, prompt="Rain on a window, slow dolly in", outputs=("youtube",), state="fallback",
+             frm=None):
+    import hashlib
+    return {"clip_id": cid, "key": key, "prompt": prompt, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "from": frm, "outputs": list(outputs), "state": state}
+
+
+class VerifyClips(unittest.TestCase):
+    def test_verdicts(self):
+        x = ins_clip()
+        ins = {"clips": [x]}
+        ok = {"clips": [{"clip_id": x["clip_id"], "prompt_sha256": x["prompt_sha256"], "verdict": "ok", "note": ""}]}
+        self.assertEqual(ccheck.clip_verdict_problems(ok, ins), [])
+        self.assertEqual(ccheck.clip_verdict_problems({}, {"clips": []}), [])
+        self.assertIn("no verdict in the draft", ccheck.clip_verdict_problems({}, ins)[0])
+        for over, why in (({"verdict": ""}, "verdict must be one of ok, misleading, forbidden"),
+                          ({"verdict": "misleading", "note": "looks like the real airport"},
+                           "clip exit.1 is misleading: looks like the real airport — back to the script"),
+                          ({"verdict": "forbidden", "note": ""}, "a forbidden verdict needs a note"),
+                          ({"note": "x" * 201}, "one line of at most 200 characters"),
+                          ({"note": "a\nb"}, "one line"),
+                          ({"prompt_sha256": "0" * 64}, "judged for another prompt — run --skeleton"),
+                          ({"prompt": "Something else"}, "the draft's prompt is not the script's")):
+            d = {"clips": [dict(ok["clips"][0], **over)]}
+            got = ccheck.clip_verdict_problems(d, ins)
+            self.assertEqual(len(got), 1, (over, got))
+            self.assertIn(why, got[0])
+        same = {"clips": [dict(ok["clips"][0], prompt=x["prompt"])]}
+        self.assertEqual(ccheck.clip_verdict_problems(same, ins), [])
+        hidden = {"clips": [ins_clip(outputs=())]}
+        self.assertEqual(ccheck.clip_verdict_problems({}, hidden), [])
+
+    def test_skeleton_keeps_a_verdict_for_the_same_prompt(self):
+        x, y = ins_clip(), ins_clip("exit.2", K2, "Leaves sway in the wind", frm="a.png")
+        new, kept = ccheck.clip_skeleton(None, {"clips": [x, y, dict(x)]})
+        self.assertEqual((len(new), kept), (2, 0))
+        self.assertEqual(set(new[0]), {"clip_id", "key", "prompt", "prompt_sha256", "from", "verdict", "note"})
+        self.assertEqual((new[1]["from"], new[1]["verdict"]), ("a.png", ""))
+        new[0].update(verdict="ok")
+        new[1].update(verdict="misleading", note="n")
+        z = ins_clip("exit.2", K2, "Leaves fall slowly")
+        again, kept = ccheck.clip_skeleton(new, {"clips": [x, z]})
+        self.assertEqual(kept, 1)
+        self.assertEqual([e["verdict"] for e in again], ["ok", ""])
+
+    def test_files_and_lines(self):
+        long = "A" * 400
+        x = ins_clip(prompt=long)
+        ins = {"clips": [x]}
+        draft = {"sentences": [], "clips": [{"clip_id": "exit.1", "prompt_sha256": x["prompt_sha256"], "verdict": "ok",
+                                             "note": "", "prompt": long}]}
+        v = ccheck.verify_json({"video": "v1"}, "ko", draft, {}, ins)
+        self.assertEqual(v["clips"], [{"clip_id": "exit.1", "prompt_sha256": x["prompt_sha256"], "verdict": "ok",
+                                       "note": ""}])
+        self.assertNotIn("clips", ccheck.verify_json({"video": "v1"}, "ko", {"sentences": []}, {}, {"clips": []}))
+        md = ccheck.verify_md(v, ins)
+        self.assertIn("## AI clips", md)
+        self.assertIn('1. exit.1 [ok] "%s"' % long, md)
+        self.assertNotIn("## AI clips", ccheck.verify_md(dict(v, clips=None), ins))
+        self.assertEqual(ccheck.sanitize_prompt(long + "B"), long)
+        self.assertEqual(ccheck.sanitize_prompt("a\n b\x07 end of question c"), "a b c")
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        os.makedirs(os.path.join(tmp, "work", "ko"))
+        from stdo.state import gates, store
+        with self.assertRaises(store.Refused):
+            gates.clip_lines(tmp, "ko", ins)  # no verify.json
+        with open(os.path.join(tmp, "work", "ko", "verify.json"), "w") as f:
+            json.dump(v, f)
+        self.assertEqual(gates.clip_lines(tmp, "ko", ins), ['AI 클립 exit.1: "%s" — 판정: ok' % long])
+        self.assertEqual(gates.clip_lines(tmp, "ko", {"clips": []}), [])
+        draft["clips"][0]["prompt"] = "a swapped text"  # the line is inspect's prompt, whatever the files say
+        with open(os.path.join(tmp, "work", "ko", "verify.json"), "w") as f:
+            json.dump(dict(v, clips=[dict(v["clips"][0], prompt="a swapped text")]), f)
+        self.assertEqual(gates.clip_lines(tmp, "ko", ins), ['AI 클립 exit.1: "%s" — 판정: ok' % long])
+        other = {"clips": [ins_clip(prompt="Another prompt")]}
+        with self.assertRaises(store.Refused) as e:
+            gates.clip_lines(tmp, "ko", other)
+        self.assertIn("verify again", str(e.exception))
+
+
+class Gate3Lines(unittest.TestCase):
+    def test_lines(self):
+        from stdo.state import gates
+        self.assertEqual(gates.clip_lines3({"clips": [ins_clip()]}, "youtube"), [])
+        ins = {"clips": [ins_clip(state="picked"), ins_clip("exit.2", state="picked"),
+                         ins_clip("b.1", K2, state="picked", outputs=("shorts",))]}
+        self.assertEqual(gates.clip_lines3(ins, "youtube"), ["AI 클립 ③: clips/%s.mp4 · exit.1, exit.2" % K1,
+                                                             gates.CLIP_STILL])
+        self.assertEqual(gates.clip_lines3(ins, "shorts"), ["AI 클립 ③: clips/%s.mp4 · b.1" % K2, gates.CLIP_STILL])
+        self.assertEqual(gates.clip_lines3(None, "youtube"), [])
+
+
+class VerifyClipsFlow(GenBoardCase):
+    def test_verify_files_and_the_one_line(self):
+        x = self.ins()["clips"][0]
+        with open(os.path.join(self.w, "verify.json")) as f:
+            v = json.load(f)
+        self.assertEqual(v["clips"][0]["verdict"], "ok")
+        with open(os.path.join(self.w, "verify.md")) as f:
+            self.assertIn('[ok] "%s"' % x["prompt"], f.read())
+        st = store.read_state(self.vdir)
+        line = 'AI 클립 %s: "%s" — 판정: ok' % (x["clip_id"], x["prompt"])
+        self.assertIn(line, st["langs"]["ko"]["shown"]["1"]["-"]["lines"])
 
 
 if __name__ == "__main__":
