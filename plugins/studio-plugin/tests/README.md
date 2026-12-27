@@ -667,5 +667,7 @@ its resolved path.
 Round 7: code that renames a holding folder or writes by another spelling, written scripts / makefiles with an
 activated venv, read-writer outputs, MAKEFILES / MAKEFLAGS, `trap --` / `command trap` / substituted actions,
 find / xargs templates' `sh -c` bodies and unnamed tree-writer operands.
+Round 8: everyday lines with an activated venv (find / xargs rm, inline code that names no venv folder) and
+narrowed inline-code terms (`sys.stdout.write`, `d.copy()`, `from os import path`) must pass.
 `stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
 `router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.

@@ -4959,9 +4959,12 @@ SUSPECT_CODE_RE = re.compile(
     r"fromhex|\bdecode\s*\(|\bunhexlify\b|\bzlib\b|\bsystem\b|`|\bopen\b\s*[(]?\s*[>|]|\bunlink\b|\brename\b|"
     r"\bFile\.|\bIO\.|\bKernel\b|%x|\bspawn\b|"
     # round 7 MAJOR-1: renames, moves, copies and writes by any spelling, a module loaded by a built name
+    # (round 8 MINOR-2: narrowed so `sys.stdout.write(`, `d.copy()` and `from os import path` pass)
     r"\breplace\s*\(|\b(?:sym)?link\s*\(|rename\w*|\bmove\s*\(|FileUtils|File::|getBuiltinModule|"
-    r"module\.constructor|_load\s*\(|copy\w*\s*\(|write\w*\s*\(|mkdir|makedirs|chmod|\bfrom\s+os\b|"
-    r"\bimport\s+os\s+as\b|\bimport\s+os\.path\s+as\b")
+    r"module\.constructor|_load\s*\(|shutil\.copy\w*\s*\(|\bcopy(?:file|tree|2|fileobj)\s*\(|"
+    r"\.write_(?:text|bytes)\s*\(|\bos\.write\s*\(|\bfs\.\w*[wW]rite\w*\s*\(|writeFile\w*\s*\(|"
+    r"\bos\.(?:mkdir|makedirs)\s*\(|mkdirSync|\b(?:mkdir|makedirs)\s*\(|chmod|"
+    r"\bfrom\s+os\s+import\s+(?!path\b)|\bimport\s+os\s+as\b|\bimport\s+os\.path\s+as\b")
 
 
 def _stop_roots(cwds):
@@ -5148,8 +5151,9 @@ def _may_write_anything(ctx, o, c, dirs, strong, cmds):
     kind, text, detail = m
     if not strong:
         # only folders without a file of that name (an activated venv's): a script, stdin file or makefile the call
-        # wrote, inline code that looks hidden or names them, awk that names them (round 7 MAJOR-2)
-        if kind == "awk":
+        # wrote (round 7 MAJOR-2); inline code or awk that names them or a folder holding them (round 8 MAJOR-1:
+        # hidden code into such a folder is a documented limit)
+        if kind in ("awk", "code"):
             return text if detail and _names_dir(detail, dirs, run_folders(o)) else None
         if kind == "unread":
             return None
@@ -5249,19 +5253,17 @@ XARGS_REPLACE = ("-I", "-J", "-i", "--replace")
 
 
 def _template_writes_any(o, by_id):
-    """round 7 MAJOR-3: a find -exec / xargs template that moves, copies, links or removes recursively a path the
-    guard cannot name (`{}`, xargs's appended input) — it may write any guarded folder (`echo .venv | xargs -I{} mv {}
-    old`). rm without -r, rmdir and unlink are left out: a file that goes lets the PATH fall through."""
+    """round 7 MAJOR-3: a find -exec / xargs template that moves, copies or links a path the guard cannot name (`{}`,
+    xargs's appended input) — it may write any guarded folder (`echo .venv | xargs -I{} mv {} old`). rm, rmdir and
+    unlink are left out (round 8): a path that goes lets the PATH fall through."""
     if "exec-template" not in (o.ctx or ()):
         return False
     prog = os.path.basename(o.prog or "")
     if prog not in LAST_TARGET and prog not in ALL_TARGETS:
         return False
     args = list(o.words[1:])
-    if prog in ("rmdir", "unlink") or (prog in ("rm", "grm", "srm") and not any(
-            a.value is not None and (a.value in ("-r", "-R", "--recursive") or re.match(r"^-[a-zA-Z]*[rR]", a.value))
-            for a in args)):
-        return False
+    if prog in ("rm", "grm", "srm", "rmdir", "unlink"):
+        return False  # round 8 MAJOR-1: removing cannot plant an interpreter (a refill is a listed write)
     parent = by_id.get(o.parent)
     rs = None
     if parent is not None and os.path.basename(parent.prog or "") in ("xargs", "gxargs"):

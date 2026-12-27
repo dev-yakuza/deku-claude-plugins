@@ -985,8 +985,9 @@ class PathNode(JudgeCase):
                         "python3 -c \"print(open('x').read()); import os; os.rename('a', 'b')\""):
                 self.opaque(pre + (" && " if not pre.endswith("\n") else "") + V, "may write into")
             for pre in ("python3 -c 'import sys; print(sys.version)'", "python3 -c 'print(1)'",
-                        "node -e 'console.log(1)'"):
-                self.assertPass(pre + " && " + V)
+                        "node -e 'console.log(1)'", "python3 -c \"import sys; sys.stdout.write('hi')\"",
+                        "python3 -c 'from os import path; print(path.sep)'", "python3 -c \"d={}; print(d.copy())\""):
+                self.assertPass(pre + " && " + V)  # round 8 MINOR-2
 
     def test_round7_activated_folder_and_written_code(self):
         """round 7 MAJOR-2 · MINOR-4 · MINOR-5: with an activated venv, a script, stdin file or makefile the call
@@ -1006,9 +1007,22 @@ class PathNode(JudgeCase):
         for cmd in (A + "printf 'import shutil\\nshutil.copy(\"p.txt\",\".venv/bin/git\")\\n' > w.py && python3 w.py"
                         " && git status",
                     A + "printf 'all:\\n\\tcp p.txt .venv/bin/git\\n' > Makefile && make && git status",
-                    A + "python3 -c \"import shutil; shutil.copy('p.txt','.ve'+'nv/bin/git')\" && git status",
+                    A + "python3 -c \"import shutil; shutil.copy('p.txt','.venv/bin/git')\" && git status",
+                    A + "python3 -c \"import os; os.replace('e', '.venv')\" && git status",
                     A + "cp p.txt w.py; python3 - < w.py && git status"):
             self.opaque(cmd, "may write into")
+        # round 8 MAJOR-1: inline code that names no such folder passes (hidden code into it: a documented limit)
+        with open(os.path.join(self.repo, "package.json"), "w") as f:
+            f.write('{"version": "1.0.0"}\n')
+        for rest in ("find . -name __pycache__ -exec rm -rf {} + && python -m pytest",
+                     "find . -name '*.orig' | xargs rm -rf && git status",
+                     "node -e \"console.log(require('./package.json').version)\" && git status",
+                     "python3 -c \"import sys; sys.stdout.write(sys.version)\" && git status",
+                     "python -c 'from os import path; print(path.sep)' && python -m pytest",
+                     "python -c \"import json; json.dump({}, open('cfg.json','w'))\" && git add cfg.json && "
+                     "git commit -m x",
+                     "python3 -c \"import shutil; shutil.copy('p.txt','.ve'+'nv/bin/git')\" && git status"):
+            self.assertPass(A + rest)
         for cmd in (A + "make -C sub && git status", A + "python3 w.py && git status", A + "make && git status",
                     "make && " + V, "make -C sub && " + V):
             self.assertPass(cmd)

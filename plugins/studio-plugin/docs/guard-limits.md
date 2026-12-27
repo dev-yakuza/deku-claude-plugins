@@ -375,7 +375,8 @@ person's gates stay behind everything listed here.
   check. Code also counts when it names a folder holding such a folder (up to the run folder, the repository
   root or HOME: `.venv`, `~/.cargo`) or renames, moves, copies or writes by any spelling (`replace(`, `File::`,
   `FileUtils`, `getBuiltinModule`, …); with an activated venv, a script, stdin file or makefile the call wrote counts
-  too. `MAKEFILES` / `MAKEFLAGS` set or exported in the call take away the `make` allowance; `sort -o`, `uniq` and
+  too, while inline code counts there only when it names the venv's folders (code that hides the path it writes
+  into an activated venv's `bin`, such as `'.ve'+'nv'`, is not seen). `MAKEFILES` / `MAKEFLAGS` set or exported in the call take away the `make` allowance; `sort -o`, `uniq` and
   `xxd -r` outputs are writes. The `sh -c` body of a find -exec / xargs template is read, and a template that moves,
   copies, links or removes recursively a path the guard cannot name (`{}`, xargs's input) counts as writing every
   such folder. Programs whose writes the guard cannot see may still write there unseen: scripts that already existed,
