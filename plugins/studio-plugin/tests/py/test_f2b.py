@@ -5,6 +5,7 @@ in a child process come with the constant turned on."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1171,6 +1172,379 @@ class TurnedOnLock(StudioTestCase):
                               "clip", "build", "x.md")
         self.assertEqual(code, 3, err)
         self.assertIn("license_url", err)
+
+
+# ---------------------------------------------------------------- end to end with the fake s2v (subprocesses)
+
+from test_e2e_m1 import PY, FlowCase as E2EFlow, question_block  # noqa: E402
+from test_m1e import E1, E2, S1, S2, SCRIPT, branded, cid, rendered  # noqa: E402
+from test_m1h import COPY, FACT, NOTICE  # noqa: E402
+from stdo import credits as credits_mod  # noqa: E402
+
+E2E_IMG = "../../../docs/img/gate.png"
+SETUP_E2E = "python3 %s " % os.path.join(helpers.SCRIPTS, "setup.py")
+# two generated videos, one per scene after the title scene: a text-to-video with a fallback, an image-to-video
+GEN_T2V = '::video{gen="Early morning airport hall, slow dolly forward" seconds=3 fallback=%s}' % E2E_IMG
+GEN_I2V = '::video{gen="The departure gate sign glows softly, gentle push in" seconds=3 from=%s}' % E2E_IMG
+S3 = "심사가 끝나면 탑승구로 갑니다."
+
+
+def gen_e2e_script(text):
+    text = text.replace("::image{", GEN_T2V + "\n\n::image{", 1)
+    return text.rstrip("\n") + "\n\n# 탑승 {#gate}\n\n%s\n\n%s\n" % (S3, GEN_I2V)
+
+
+class GenE2ECase(E2EFlow):
+    """The M1 end-to-end flow (real guard.py, the copied scripts as processes, the fake s2v) with the repository's
+    consent and two generated videos; the person's answers in the transcript."""
+
+    def fake(self, *args):
+        return subprocess.run(["node", MAIN] + list(args), capture_output=True, text=True, cwd=self.repo,
+                              env=dict(self.env, STUDIO_TEST_FAKE_S2V_SCENARIO=self.scen))
+
+    def ins(self):
+        return json.loads(self.fake("inspect", os.path.join(self.vdir, "script.ko.md"), "--json").stdout)
+
+    def calls(self):
+        p = os.path.join(os.path.dirname(self.scen), "calls.log")
+        if not os.path.exists(p):
+            return []
+        with open(p) as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def builds(self):
+        return [c for c in self.calls() if c["argv"][:2] == ["clip", "build"] and "--dry-run" not in c["argv"]]
+
+    def clear_calls(self):
+        p = os.path.join(os.path.dirname(self.scen), "calls.log")
+        if os.path.exists(p):
+            os.remove(p)
+
+    # ---- the consent (setup.py, the person's answer) ----
+    def consent(self):
+        r = self.do(SETUP_E2E + "config video-consent-preview")
+        p = json.loads(r.out)
+        self.s.ask("\n".join(p["question"][1:-1]), [p["label"], "아니"], p["label"])
+        self.do(SETUP_E2E + "config video-consent --expect %s" % p["h12"])
+        return p["h12"]
+
+    def consent_off(self):
+        r = self.do(SETUP_E2E + "config preview video_generation off")
+        p = json.loads(r.out)
+        self.s.ask("%s · hash %s" % (p["line"], p["h12"]), [p["label"], "아니"], p["label"])
+        self.do(SETUP_E2E + "config set video_generation off --expect %s" % p["h12"])
+
+    def prepare(self):
+        self.consent()
+        super().prepare()  # the harness commit carries the consent
+
+    # ---- source → ① with the two generated videos ----
+    def source_to_one(self):
+        self.prepare()
+        self.do(PY + "state.py begin v1 --source docs/airport.md --kind youtube")
+        self.do(PY + "state.py record-source v1")
+        self.do(PY + "resolve_assets.py v1")
+        self.write("studio/videos/v1/work/source.md", (
+            "# Source\n\n## Claims\n- %s: the counter first\n  > %s\n- %s: then passport control\n  > %s\n\n"
+            "<!-- studio:images -->\n```json\n{\"img-01\": {\"class\": \"diagram\", \"reason\": \"own\"}}\n```\n"
+            "<!-- /studio:images -->\n") % (cid(E1), E1, cid(E2), E2))
+        self.do(PY + "check_scope.py v1")
+        self.do(PY + "state.py record-source v1")
+        self.write("studio/videos/v1/work/brief.json", json.dumps({
+            "claims": [cid(E1), cid(E2)], "roles": [{"name": "narrator"}], "outputs": ["youtube"],
+            "platforms": {"youtube": ["youtube"]}}))
+        self.do(PY + "state.py record-brief v1 --from work/brief.json")
+        r = self.do(PY + "state.py next v1 --enter script")
+        self.assertIn("clips: on", r.out)
+        self.write("studio/videos/v1/script.ko.md",
+                   gen_e2e_script(SCRIPT % {"s1": S1, "s2": S2, "max": 600, "target": 9}))
+        self.write("studio/videos/v1/work/ko/claims-map.json", json.dumps({
+            "claims": {cid(E1): {"excerpt": E1, "sentences": [S1, "空港(くうこう)", "공항"]},
+                       cid(E2): {"excerpt": E2, "sentences": [S2, "출국", S3, "탑승"]}},
+            "excerpts": [E1, E2], "copy_excerpts": {}}, ensure_ascii=False))
+        self.do(PY + "check_claims.py v1 --narration")
+        self.do(PY + "state.py stage-done v1 script")
+        clips_v = [{"clip_id": x["clip_id"], "prompt_sha256": x["prompt_sha256"], "verdict": "ok", "note": ""}
+                   for x in self.ins()["clips"]]
+        self.assertEqual(len(clips_v), 2)
+        self.write("studio/videos/v1/work/ko/verify.draft.json", json.dumps({"sentences": [
+            {"text": S1, "kind": "fact", "verdict": "supported", "claims": [cid(E1)], "excerpts": [E1]},
+            {"text": "空港(くうこう)", "kind": "fact", "verdict": "supported", "claims": [cid(E1)], "excerpts": [E1]},
+            {"text": S2, "kind": "fact", "verdict": "supported", "claims": [cid(E2)], "excerpts": [E2]},
+            {"text": "출국", "kind": "fact", "verdict": "supported", "claims": [cid(E2)], "excerpts": [E2]},
+            {"text": S3, "kind": "fact", "verdict": "supported", "claims": [cid(E2)], "excerpts": [E2]},
+            {"text": "탑승", "kind": "fact", "verdict": "supported", "claims": [cid(E2)], "excerpts": [E2]}]
+            + rendered(), "clips": clips_v}, ensure_ascii=False))
+        self.do(PY + "check_claims.py v1")
+        self.do(PY + "state.py stage-done v1 verify")
+        r = self.do(PY + "state.py shown v1 1")
+        self.one_block = question_block(r.out)
+        self.gate("1", "① 대본 — studio/videos/v1/script.ko.md")
+
+    # ---- board: the clip step, the credits ----
+    def status(self, code=1):
+        r = self.do(PY + "state.py clip-status v1", code=code)
+        return r.out
+
+    def build(self):
+        out = self.status()
+        cmd = re.search(r"^command: (.+)$", out, re.M).group(1)
+        self.assertIn("studio-run: yes", out)
+        return self.do(PY + "lock.py run --kind gen -- " + cmd)
+
+    def pick(self, key, want):
+        """clip-pick-preview → the block and options → the person's choice (the first option starting with `want`)
+        → clip-pick."""
+        r = self.do(PY + "state.py clip-pick-preview v1 %s" % key[:8])
+        h = re.search(r"^hash12 ([0-9a-f]{12})$", r.out, re.M).group(1)
+        opts = re.search(r"^options: (.+)$", r.out, re.M).group(1).split(" | ")
+        label = [o for o in opts if o.startswith(want)][0]
+        self.s.ask(question_block(r.out), opts, label)
+        choice = {"고르기": None, "다시 만들기": "redo", "대체 유지": "fallback", "그대로": "keep"}[want] or label.split()[2]
+        self.do(PY + "state.py clip-pick v1 %s %s --expect %s" % (key[:8], choice, h))
+        return label
+
+    def credit_of(self, path):
+        r = self.do(PY + "state.py credit-preview v1 %s" % path)
+        h = re.search(r"label 출처 v1 ([0-9a-f]{12})", r.out).group(1)
+        label = "출처 v1 %s" % h
+        block = question_block(r.out)
+        self.assertTrue(block.startswith("[v1] 출처 — %s · hash %s" % (path, h)), block)
+        self.s.ask(block, [label, "고칠 곳이 있다"], label)
+        return self.do(PY + "state.py credit v1 %s --expect %s" % (path, h)), block
+
+    def clip_step(self):
+        out = self.status()
+        self.assertEqual(len(re.findall(r"^clip [0-9a-f]{8} need-build", out, re.M)), 2, out)
+        self.build()
+        out = self.status()
+        self.assertEqual(len(re.findall(r"^clip [0-9a-f]{8} need-pick", out, re.M)), 2, out)
+        a, b = [x["key"] for x in self.ins()["clips"]]
+        self.pick(a, "고르기")
+        self.pick(b, "다시 만들기")
+        out = self.status()
+        self.assertIn("clip %s need-build" % b[:8], out)
+        self.build()
+        self.assertIn("clip %s need-pick" % b[:8], self.status())
+        self.pick(b, "고르기")
+        self.assertIn("all recorded", self.status(code=0))
+        return a, b
+
+    def to_three(self):
+        script = os.path.join(self.vdir, "script.ko.md")
+        with open(script) as f:
+            self.write("studio/videos/v1/script.ko.md", branded(f.read()))
+        self.write("studio/videos/v1/CREDITS.draft.yaml", json.dumps({"schema": 1, "items": [{
+            "path": E2E_IMG, "license": "own work", "credit_line": "the author", "floor": "public/-",
+            "license_checked": True, "public_ok": True, "redistribute": True, "commercial": True}]}))
+        self.do(PY + "state.py next v1 --enter board --output youtube")
+        self.keys = self.clip_step()
+        self.credit_of(E2E_IMG)
+        r = self.do(PY + "check_assets.py v1 --output youtube", code=1)  # the picked clips have no entry yet
+        for k in self.keys:
+            self.assertIn("clips/%s.mp4 has no CREDITS entry" % k, r.out + r.err)
+            _r, block = self.credit_of("clips/%s.mp4" % k)
+            self.assertIn('floor="generated/ai"', block)
+            self.assertIn('ai_generated.model="fake/ltx-model"', block)
+        self.do(PY + "check_assets.py v1 --output youtube")
+        self.do(PY + "state.py stage-done v1 board --output youtube")
+        return self.three_gen()
+
+    def three_gen(self):
+        r = self.do(PY + "run_s2v.py snapshot v1 --output youtube")
+        h3 = re.search(r"hash12 ([0-9a-f]{12})", r.out).group(1)
+        self.three_block = question_block(r.out)
+        self.do(PY + "state.py stage-done v1 visual-check --output youtube")
+        label = "승인 v1 %s" % h3
+        self.s.ask(self.three_block, [label, "고칠 곳이 있다"], label)
+        self.do(PY + "state.py approve v1 3 --expect %s --output youtube" % h3)
+        return h3
+
+    def copy_text(self, ai=True):
+        chapters = open(os.path.join(self.repo, "studio", "out", "v1", "ko", "youtube.ko.chapters.txt")).read().strip()
+        credit = "the author" + ("\n" + credits_mod.AI_LINE["ko"] if ai else "")
+        return COPY % {"chapters": chapters, "credit": credit, "notice": NOTICE, "fact": FACT}
+
+    def copy(self, ai=True, code=0):
+        self.write("studio/copy/v1/ko/youtube.md", self.copy_text(ai))
+        self.write("studio/videos/v1/work/ko/copy-verify.youtube.json", json.dumps({"sentences": [
+            {"text": FACT, "kind": "fact", "verdict": "supported", "excerpts": [E2]}]}, ensure_ascii=False))
+        cm_p = os.path.join(self.w, "claims-map.json")
+        cm = json.load(open(cm_p))
+        cm["copy_excerpts"] = {"youtube": [E2]}
+        self.write("studio/videos/v1/work/ko/claims-map.json", json.dumps(cm, ensure_ascii=False))
+        return self.do(PY + "validate_copy.py v1 --platform youtube", code=code)
+
+    def to_four_b(self):
+        self.render()
+        self.gate("4a", "④a 최종 — studio/out/v1/ko/youtube.ko.mp4", ("--output", "youtube"))
+        self.copy()
+        self.do(PY + "state.py stage-done v1 copy --platform youtube")
+        r = self.do(PY + "state.py shown v1 4b --platform youtube")
+        self.four_b_block = question_block(r.out)
+        self.gate("4b", "④b 배포용 글 — studio/copy/v1/ko/youtube.md", ("--platform", "youtube"))
+
+    def commit_question(self):
+        """check_commit.py --stage video → the person's answer (the commit itself is the caller's)."""
+        r = self.do(PY + "check_commit.py --stage video v1")
+        line = re.search(r"put this line in the question as it is:\n(.+)\n", r.out).group(1)
+        label = line.split(" | ")[0]
+        self.s.ask("[v1] 영상을 커밋할까요?\n%s" % line, [label, "아직"], label)
+        return r
+
+    def ask_commit_again(self, r):
+        line = re.search(r"put this line in the question as it is:\n(.+)\n", r.out).group(1)
+        label = line.split(" | ")[0]
+        self.s.ask("[v1] 영상을 커밋할까요?\n%s" % line, [label, "아직"], label)
+
+
+class EndToEndFake(GenE2ECase):
+    def test_consent_to_the_video_commit(self):
+        self.source_to_one()
+        self.assertEqual(len([l for l in self.one_block.splitlines() if l.startswith("AI 클립 ")]), 2, self.one_block)
+        self.one_to_two()
+        self.to_three()
+        a, b = self.keys
+        for k in (a, b):
+            self.assertIn("AI 클립 ③: clips/%s.mp4" % k, self.three_block)
+        self.assertIn("스틸은 클립의 한 프레임이다 — 클립 자체는 고르기에서 봤다", self.three_block)
+        self.render()
+        self.gate("4a", "④a 최종 — studio/out/v1/ko/youtube.ko.mp4", ("--output", "youtube"))
+        r = self.copy(ai=False, code=1)  # the AI line left out of the description
+        self.assertIn(credits_mod.AI_LINE["ko"], r.out + r.err)
+        self.copy()
+        self.do(PY + "state.py stage-done v1 copy --platform youtube")
+        r = self.do(PY + "state.py shown v1 4b --platform youtube")
+        self.assertIn("AI 클립: 2개 — 설명란에 AI 고지 줄", question_block(r.out))
+        self.gate("4b", "④b 배포용 글 — studio/copy/v1/ko/youtube.md", ("--platform", "youtube"))
+        self.commit_question()
+        staged = self.git("diff", "--cached", "--name-only").splitlines()
+        self.assertEqual(sorted(p for p in staged if "/clips/" in p),
+                         sorted(["studio/videos/v1/clips/%s.mp4" % a, "studio/videos/v1/clips/%s.mp4" % b,
+                                 "studio/videos/v1/clips/clips.json"]))
+        self.do('git commit -m "studio: video v1"')
+        cred = self.git("show", "HEAD:studio/videos/v1/CREDITS.yaml")
+        self.assertEqual(cred.count("ai_generated"), 2, cred)
+        self.assertEqual(self.git("log", "-1", "--format=%s").strip(), "studio: video v1")
+        builds = self.builds()
+        self.assertEqual(len(builds), 2)
+        self.assertTrue(all(c["node_env"] == {"NODE_OPTIONS": None, "NODE_PATH": None} for c in builds), builds)
+
+class ConsentAfter3(GenE2ECase):
+    """D19 through the processes: the consent changes after ③ — `next`, board's check, run_s2v.py render and its
+    stage, the video commit's stage and its pre-commit hook (light_check: no s2v)."""
+
+    def at_three(self):
+        self.source_to_one()
+        self.one_to_two()
+        self.to_three()
+
+    @staticmethod
+    def said(r):
+        return r.out + r.err
+
+    def test_off_then_a_new_consent(self):
+        self.at_three()
+        self.consent_off()
+        self.harness_commit("studio: AI video clips off")
+        r = self.do(PY + "state.py next v1 --enter render --output youtube", code=3)
+        self.assertIn("board", self.said(r))
+        r = self.do(PY + "check_assets.py v1 --output youtube", code=1)
+        self.assertIn(clips.NO_CONSENT, self.said(r))
+        # run_s2v.py renders from the state only (a person's records: unmarked); its stage needs ③ current
+        self.do(PY + "run_s2v.py render v1 --output youtube")
+        self.do(PY + "state.py record-render v1 --output youtube")
+        r = self.do(PY + "state.py stage-done v1 render --output youtube", code=None)
+        self.assertNotEqual(r.code, 0, self.said(r))
+        self.assertIn("board", self.said(r))
+        r = self.do(PY + "check_commit.py --stage video v1", code=1)
+        self.assertIn("video v1: AI video consent is off — /std config", self.said(r))
+        # a new consent (another lock: a new h12) → board and ③ again, then the render's stage passes
+        machine.write(self.repo, helpers.fake_s2v_copy(self.tmp, {"license_url": "https://example.invalid/LICENSE-2"}))
+        self.assertNotEqual(self.consent(), clips.consent_h12(FAKE_LOCK))
+        self.harness_commit("studio: AI video clips again")
+        r = self.do(PY + "state.py next v1 --enter render --output youtube", code=3)
+        self.assertIn("board", self.said(r))
+        self.do(PY + "state.py next v1 --enter board --output youtube")
+        self.do(PY + "check_assets.py v1 --output youtube")
+        self.do(PY + "state.py stage-done v1 board --output youtube")
+        self.three_gen()
+        self.render()
+
+    def test_the_lock_changes_or_a_colleagues_machine(self):
+        """Only machine.json differs (another s2v, another model revision): ③ stays current, new clips and credits
+        are refused, the picked clips render, the copy passes and the video is committed."""
+        self.at_three()
+        other = helpers.fake_s2v_copy(self.tmp, {"revision": "e" * 40})
+        machine.write(self.repo, other)
+        self.do(PY + "state.py next v1 --enter render --output youtube")  # not board
+        a, b = self.keys
+        r = self.do(PY + "state.py credit-preview v1 clips/%s.mp4" % a, code=None)
+        self.assertNotEqual(r.code, 0, self.said(r))
+        r = self.do(PY + "state.py clip-status v1", code=3)
+        self.assertIn("model_revision", self.said(r))
+        r = self.do(PY + "state.py clip-pick-preview v1 %s" % a[:8], code=None)
+        self.assertNotEqual(r.code, 0, self.said(r))
+        build = "node %s clip build studio/videos/v1/script.ko.md --only %s --no-open --no-commands" % (
+            os.path.join(other, "packages", "cli", "dist", "main.js"), a)
+        builds = len(self.builds())
+        r = self.s.bash(PY + "lock.py run --kind gen -- " + build)
+        self.assertTrue(r.decision == "deny" or r.code == 3, r)
+        self.assertEqual(len(self.builds()), builds)
+        self.to_four_b()
+        self.commit_question()
+        self.do('git commit -m "studio: video v1"')
+        self.assertEqual(self.git("log", "-1", "--format=%s").strip(), "studio: video v1")
+
+    def test_the_hook_checks_the_committed_record(self):
+        """The pre-commit hook's light_check against config.json's record and clips.json's picked_from — no s2v."""
+        self.at_three()
+        self.to_four_b()
+        r = self.commit_question()
+        a = sorted(self.keys)[0]
+        cj = os.path.join(self.vdir, "clips", "clips.json")
+        with open(cj, "rb") as f:
+            original = f.read()
+        cfg_p = os.path.join(self.repo, ".claude", "studio", "config.json")
+        with open(cfg_p, "rb") as f:
+            cfg_bytes = f.read()
+
+        def with_model(model):
+            data = json.loads(original)
+            pf = data["clips"][a]["picked_from"]
+            if model is None:
+                pf.pop("model")
+            else:
+                pf["model"] = model
+            with open(cj, "w") as f:
+                json.dump(data, f)
+
+        def refused(why):
+            c = self.do('git commit -m "studio: video v1"', code=None)
+            self.assertNotEqual(c.code, 0)
+            self.assertIn(why, self.said(c))
+            self.ask_commit_again(r)
+
+        with_model("e" * 40)
+        refused("video v1: clip %s was made with eeeeeeeeeeee, the consent names aaaaaaaaaaaa — /std board" % a[:8])
+        with_model(None)
+        refused("video v1: clip %s was made with an unknown model revision, the consent names aaaaaaaaaaaa" % a[:8])
+        with open(cj, "wb") as f:
+            f.write(original)
+        cfg = json.loads(cfg_bytes)
+        rec = cfg["video_generation"]["consent"]
+        rec["license_sha256"] = "d" * 64  # a record edited by hand: its hash made to match
+        rec["preview_h12"] = clips.consent_h12(rec)
+        with open(cfg_p, "w") as f:
+            json.dump(cfg, f, indent=2)
+        refused("this Studio does not know the consented license (sha dddddddddddd) — update Studio")
+        with open(cfg_p, "wb") as f:
+            f.write(cfg_bytes)
+        os.remove(machine.path(self.repo))  # no s2v on this machine: the hook does not look
+        self.clear_calls()
+        self.do('git commit -m "studio: video v1"')
+        self.assertEqual(self.git("log", "-1", "--format=%s").strip(), "studio: video v1")
+        self.assertEqual(self.calls(), [])
 
 
 if __name__ == "__main__":

@@ -255,6 +255,24 @@ def repo_consent(repo, s2v_path):
     return consent_state(read_config(repo), lock_from_file(s2v_path))
 
 
+def record_consent(repo):
+    """The video commit's consent (D19): the repository's committed record judged by itself — whole (its hash is its
+    own fields' with Studio's conditions now) and for a license Studio knows — never this machine's lock (a
+    colleague's other s2v still commits clips already picked). (`ok` | `off` | `stale`, why or None)."""
+    if not CONSENT_COMMAND:
+        return "off", OFF_WHY
+    rec = consent_record(read_config(repo))
+    if rec is None:
+        return "off", NO_CONSENT
+    if rec.get("preview_h12") != consent_h12(rec):
+        return "stale", "the AI video consent is for another version of Studio's conditions (%s) — /std config " \
+                        "consents again" % rec.get("terms")
+    if rec.get("license_sha256") not in LICENSE_TERMS:
+        return "stale", "this Studio does not know the consented license (sha %s) — update Studio" % (
+            str(rec.get("license_sha256"))[:12])
+    return "ok", None
+
+
 # ---------- this machine (s2v clip status --json) ----------
 
 def setup_command(s2v_path):

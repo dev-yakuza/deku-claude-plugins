@@ -179,8 +179,9 @@ def spec_problems(state, lang, cur):
     return [SPEC_CHANGED]
 
 
-def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
-    """(result, details, cur)."""
+def check(repo, vdir, state, lang, ctx, output, providers, env, runner, committed=False):
+    """(result, details, cur). `committed`: the video commit's run (D19) — the consent is the committed record judged
+    by itself (clips.record_consent), not against this machine's lock."""
     problems = []
     fail_unread = schema.STAGE_CHECKS["board"]["fail_unread"]
     res = s2vlint.run(ctx["s2v_path"], ctx["script"], "check", env=env, runner=runner, lang=lang,
@@ -200,7 +201,7 @@ def check(repo, vdir, state, lang, ctx, output, providers, env, runner):
         problems.append(why)
     from . import clips as clips_mod
     proxy = sandbox.active(env or {}, repo)
-    consent = clips_mod.repo_consent(repo, ctx.get("s2v_path"))
+    consent = clips_mod.record_consent(repo) if committed else clips_mod.repo_consent(repo, ctx.get("s2v_path"))
     pics = ins  # 0.2.9: with generated videos on, their from= and fallback pictures follow the picture rules too
     if consent[0] == "ok" and clips_mod.clip_images(ins):
         pics = dict(ins, files=list(ins.get("files") or []) + clips_mod.clip_images(ins))

@@ -636,6 +636,13 @@ candidate and of a picked clip (D14: another or unknown revision is left out of 
 `clips:` line (none without a record: 0.2.9's output); verify's clip verdicts (the skeleton's `clips`, a swapped
 prompt or sha refused, `verify.md`'s "AI clips"), ①'s `AI 클립` lines from inspect's prompt, ③'s picked-clip lines,
 ④b's AI line after the facts' overflow; the templates' clip rules; with the constant on in a child process, `lock.py
-run --kind gen` (exit 2 for another form, 3 without consent, the build's environment) and the consent after ③.
+run --kind gen` (exit 2 for another form, 3 without consent, the build's environment); through the real guard and the
+copied scripts as processes (`e2e_runner`, the fake s2v): `ConsentAfter3` (the consent off after ③: `next` back to
+board, board's check fails, `run_s2v.py render` runs from the state but its stage is refused, the video commit's stage
+refuses with the off wording; a new consent → board and ③ again; another lock on this machine or a colleague's: ③
+stays, `credit-preview`, `clip-status`, the pick and the build refused, the render, the copy and the video commit
+pass — the commit's board check judges the committed record; the pre-commit hook's `light_check`: another or no
+`picked_from.model`, an unknown license sha, no s2v in machine.json and no s2v call) and `EndToEndFake` (the consent,
+two generated videos, ①–④b with their AI lines, the video commit staging the two clips and `clips/clips.json`).
 `stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
 `router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.

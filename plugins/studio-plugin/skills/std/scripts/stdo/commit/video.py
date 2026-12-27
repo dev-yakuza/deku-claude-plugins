@@ -356,7 +356,7 @@ class VideoKind(object):
                     out.append(Problem(1, "video %s [%s] %s: a board capture is not the picture ③ approved (taken "
                                           "again, added or removed since) — board and ③ again" % (video, lang, o)))
                 res, details, _cur = board.check(ctx.top, vdir, state, lang, sctx, o, providers, ctx.env,
-                                                 self.runner)
+                                                 self.runner, committed=True)
                 out += [Problem(1, "video %s [%s] %s: check_assets: %s" % (video, lang, o, p))
                         for p in details["problems"]]
             for p in schema.current_platforms(state, lang):
