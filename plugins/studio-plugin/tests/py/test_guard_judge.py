@@ -1992,20 +1992,23 @@ class FileTools(JudgeCase):
     def test_config_keys(self):
         cfgp = os.path.join(self.repo, ".claude", "studio", "config.json")
         cfg = json.load(open(cfgp))
-        new = dict(cfg, language="en")
+        new = dict(cfg, commit_audio=True)  # not protected (0.2.10: `language` is)
         self.assertIsNone(self.decide("Write", {"file_path": cfgp, "content": json.dumps(new)}))
+        new = dict(cfg, language="en")
+        self.assertEqual(self.decide("Write", {"file_path": cfgp, "content": json.dumps(new)}).rule, "G-PROT")
         new = dict(cfg, visibility={"default": "public"})
         self.assertEqual(self.decide("Write", {"file_path": cfgp, "content": json.dumps(new)}).rule, "G-PROT")
         text = open(cfgp).read()
-        old_lang = '"language": "%s"' % cfg["language"]
+        old_lang = '"commit_audio": false'
+        self.assertIn(old_lang, text)
         self.assertIsNone(self.decide("Edit", {"file_path": cfgp, "old_string": old_lang,
-                                               "new_string": '"language": "en"'}))
+                                               "new_string": '"commit_audio": true'}))
         self.assertEqual(self.decide("Edit", {"file_path": cfgp, "old_string": '"allow_internal_commits": false',
                                               "new_string": '"allow_internal_commits": true'}).rule, "G-PROT")
         self.assertEqual(self.decide("Write", {"file_path": cfgp, "content": "not json"}).rule, "G-PROT")
         self.assertIsNone(self.decide("Edit", {"file_path": cfgp, "old_string": "nope-not-there", "new_string": "x"}))
         self.assertEqual(self.decide("MultiEdit", {"file_path": cfgp, "edits": [
-            {"old_string": old_lang, "new_string": '"language": "en"'},
+            {"old_string": old_lang, "new_string": '"commit_audio": true'},
             {"old_string": '"gates": [', "new_string": '"gates": ["0", '}]}).rule, "G-PROT")
         del text
 

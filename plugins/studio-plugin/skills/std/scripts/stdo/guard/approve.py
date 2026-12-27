@@ -166,7 +166,9 @@ def _gate_lines(ri, argv):
 def setup_py(hook, env, ri, argv):
     """Verdict for the plugin's `setup.py <argv>` approval commands (m1-plan §5.1, D-M1-5): `config set` of a protected
     key or s2v.path and `narrator set` (설정 <h12>), `update apply` (갱신 <h12>), `platform apply|remove` (플랫폼 <h12>,
-    0.2.1). Never in the proxy mode. A config or narrator question must also show the change as a line `설정 <key>:
+    0.2.1), `config video-consent` (영상동의 <h12>, 0.2.10: the question shows the consent's header and its ten lines
+    in the repository's language, computed here from machine.json's s2v and its videogen.lock.json). Never in the proxy
+    mode. A config or narrator question must also show the change as a line `설정 <key>:
     <old> → <new>` — the old value is read here (config.json, machine.json, the narrator's status.json), the new one
     from the command line; a platform question every line `platform preview` prints, computed here from the draft (or,
     for remove, the platform file)."""
@@ -180,7 +182,8 @@ def setup_py(hook, env, ri, argv):
         label, h12 = sl.expected(argv)
     except labels.NoLabel as e:
         return Verdict("G-APPROVAL", "%s. Run the preview (setup.py config preview / narrator preview / agent-model "
-                                     "preview / platform preview / update plan) and ask the person first." % e)
+                                     "preview / platform preview / config video-consent-preview / update plan) and "
+                                     "ask the person first." % e)
     line = None
     try:
         line = _setup_line(ri, argv, sl)
@@ -212,7 +215,8 @@ def setup_py(hook, env, ri, argv):
 
 
 def _setup_line(ri, argv, sl):
-    """The change line a config/narrator/agent-model question must show (None for update apply)."""
+    """The change line a config/narrator/agent-model question must show (None for update apply); the lines of a
+    platform or video-consent question."""
     from ..state.argv import canonical
     c = canonical(argv)
     words = [c["cmd"]] + c["pos"]
@@ -231,6 +235,21 @@ def _setup_line(ri, argv, sl):
             return sl.config_line(key, old, new, old is not None)
         present, old = sl.lookup(ri.config if isinstance(ri.config, dict) else {}, key)
         return sl.config_line(key, old, new, present)
+    if words[:2] == ["config", "video-consent"]:  # 0.2.10: the header and the ten lines in the repository's language
+        if len(words) != 2:
+            raise ValueError("config video-consent --expect <h12>")
+        from .. import clips, machine
+        try:
+            s2v = machine.s2v_path(ri.worktree)
+        except paths.UnsafeLocal as e:
+            raise ValueError(str(e))
+        if s2v is None:
+            raise ValueError("this machine's s2v path is not set (machine.json)")
+        lock = clips.lock_from_file(s2v)
+        # `language` is a protected key (D21): the agent cannot switch the lines' language without the person
+        lang = (ri.config if isinstance(ri.config, dict) else {}).get("language")
+        lines = clips.consent_lines(lock, lang)  # UnknownLicense is a ValueError: no lock, an unknown license
+        return [clips.consent_header(clips.consent_h12(lock), lang)] + lines
     if words[:2] == ["narrator", "set"]:
         if len(words) != 3:
             raise ValueError("narrator set <lang> --engine … --style …")

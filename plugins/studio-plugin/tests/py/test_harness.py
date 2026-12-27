@@ -77,6 +77,14 @@ class Repos(StudioTestCase):
         for key in ("visibility", "internal_overlay", "public_domains", "web_roots",
                     "allow_internal_commits", "s2v", "models", "gates", "roles"):
             self.assertIn(key, cfg["protected_keys"])
+        # 0.2.10 (D21): `language` is protected by Studio's fixed list, not by the template's
+        from stdo.commit.summary import FIXED_PROTECTED
+        from stdo.guard.repos import RepoInfo
+        self.assertNotIn("language", cfg["protected_keys"])
+        self.assertIn("language", FIXED_PROTECTED)
+        ri = RepoInfo.__new__(RepoInfo)
+        ri.config = cfg
+        self.assertIn("language", ri.protected_keys)
         self.assertNotIn("sandbox_root", cfg)  # per machine: ~/.claude/studio-sandbox.json
         self.assertEqual(git(repo, "status", "--porcelain").stdout, "")
 

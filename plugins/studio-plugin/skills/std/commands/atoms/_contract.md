@@ -21,7 +21,8 @@ document.
   `vim` or another editor: the guard refuses an editor on a protected file as a write).
 - Every line meant for the person (replies, questions, summaries, labels you write) is in the repository's
   `language` (config.json), not in English — Studio's own fixed lines (labels, `question` blocks) are pasted as
-  printed.
+  printed. The AI video consent's lines come out already in the repository's language as fixed translations: paste
+  them as printed, never translate them again.
 - Studio's words in the person's language (Korean): 하네스 (harness), 발췌 (excerpt), 챕터 (chapter), 크레딧 (credit) —
   spelled exactly so.
 
@@ -102,6 +103,7 @@ Each script has its own table; a code means only what its script's table says.
 | 2 | usage or setup (no harness — everything but `init`; a value or path that is not allowed; `--proxy`) | fix the command, or stop and report |
 | 3 | refused: a harness (or an earlier install's traces) exists for `init`; the folder name is taken; the value is already set; an update that would raise `s2v.min_version` while videos are in progress | tell the person |
 | 6 | no usable evidence of the person's answer (`config set` of a protected key or `s2v.path`, `narrator set`, `agent-model set`, `update apply`) | ask with AskUserQuestion (fixed label, the change line), then run the command once |
+| 0 · 1 · 2 · 3 · 6 | `config video-consent`: recorded · `--expect` is not the consent's hash now · no `--expect`, no git user.name, `--proxy` · the same consent is there, s2v older than 0.18.0, no readable `videogen.lock.json`, a license Studio has no summary for (`video-consent-preview` exits 3 for the last three too) · no answer, or its question lacked a line (`lines-not-shown`) | 1: preview and ask again; 2: fix it or ask the person; 3: tell the person; 6: ask with the block unchanged, run once |
 
 **`check_claims.py`** (`--narration`: the script stage; without it: verify; `--source [--fill]`: the claim ids of
 `work/source.md`; `--skeleton`: the verify draft — these exclude each other)

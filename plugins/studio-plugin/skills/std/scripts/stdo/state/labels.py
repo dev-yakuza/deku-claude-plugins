@@ -12,8 +12,8 @@ HASH12 = re.compile(r"^[0-9a-f]{12}$")
 
 # The label template (m1-plan §3.2, D-M1-1): a video's labels name the video, so an answer about one video never
 # approves another (two videos with the same content still have different hash12s, since hash12 hashes the video,
-# the language and the gate too). Labels without a video (`사내설정` · `설정` · `갱신` · `커밋` · `플랫폼`) rely on the
-# repository-wide one-use record (paths.consumed_log).
+# the language and the gate too). Labels without a video (`사내설정` · `설정` · `갱신` · `커밋` · `플랫폼` · `영상동의`) rely on
+# the repository-wide one-use record (paths.consumed_log).
 
 
 def approve(video, h12):
@@ -58,6 +58,12 @@ def update(h12):
 
 def platform(h12):
     return "플랫폼 %s" % h12
+
+
+def video_consent(h12):
+    """0.2.10: the repository's consent to AI video clips (setup.py config video-consent; `영상동의`, not `동의` — the
+    actors' consent folder keeps that word free)."""
+    return "영상동의 %s" % h12
 
 
 def commit(tree12):

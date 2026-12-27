@@ -445,7 +445,8 @@ LEGACY_DEPS_CHANGED = {
     "stdo/hooks/templates.py": "0.1.1 (fix-0029 §2): the shim's hint names hooks.py install only",
     "stdo/state/labels.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.2.1: the 플랫폼 <h12> label · "
                             "0.2.4: a URL source's capture line among ①'s source lines (none for repository Markdown) · "
-                            "0.2.9: the clip labels (그대로, 고르기, 다시 만들기, 대체 유지, 다른 선택) and clip-pick's label",
+                            "0.2.9: the clip labels (그대로, 고르기, 다시 만들기, 대체 유지, 다른 선택) and clip-pick's label · "
+                            "0.2.10: the 영상동의 <h12> label (setup.py config video-consent)",
     "stdo/commit/kinds.py": "0.1.1 (fix-0029 §3): no milestone names in messages",
     "stdo/commit/harness.py": "0.1.1 (fix-0029 §3): no milestone names in messages · 0.1.2 (fix-0102 §2.4): "
                               "std-auditor.md is a protected persona",
@@ -458,14 +459,14 @@ LEGACY_DEPS_CHANGED = {
                               "clip-pick-preview and credit-prune are evidence-free, clip-pick needs evidence",
     "stdo/commit/summary.py": "0.0.28 (fix-0028 §11) · 0.1.2 (fix-0102 §2.4): the value block shows brand.json's "
                               "name, accent and logo, and role model changes · 0.2.3: `capture` is a protected key · "
-                              "0.2.9: `video_generation` is a protected key",
+                              "0.2.9: `video_generation` is a protected key · 0.2.10: `language` is a protected key",
     "stdo/state/tuples.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.9: ③ binds proxy_clips",
     "stdo/state/router.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.9: proxy_clips is board's",
     "stdo/state/schema.py": "0.1.2 (fix-0102 §1.6): ① binds the teaching notes · 0.2.0: four kinds, platform_ok "
                             "by name only · 0.2.8: STAGE_CHECKS fail_cues (s2v's cue warnings fail at board only) · "
                             "0.2.9: board's check inputs bind the clip records, s2v's clips and proxy picks",
     "stdo/setup/labels.py": "0.1.2 (fix-0102 §2): agent-model set is a 설정 command · 0.2.1: platform "
-                            "apply|remove need 플랫폼 <h12>",
+                            "apply|remove need 플랫폼 <h12> · 0.2.10: config video-consent needs 영상동의 <h12>",
     "stdo/state/store.py": "0.0.28 (fix-0028 §1.1): video_dir refuses an id that is not a video id (exit 2)",
     "stdo/s2vcall.py": "0.2.9: `clip` is a two-word s2v command; clip setup and a clip build (not a dry run) "
                        "take the gen lock; split reads s2v's option table (a string option's value skipped, positionals after `--` "

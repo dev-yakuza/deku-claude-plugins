@@ -19,7 +19,8 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 1. `python3 <<SKILL_DIR>>/scripts/setup.py config preview <key> <value>` — the value is JSON (`'["a/**"]'`,
    `false`) or plain text. It says whether the key is protected.
 2. Not protected: `python3 <<SKILL_DIR>>/scripts/setup.py config set <key> <value>`.
-3. Protected (the template's `protected_keys`, and `s2v.path`): ask with AskUserQuestion — the question shows the
+3. Protected (the preview's `protected` is true: the template's `protected_keys`, Studio's fixed list — `language`
+   among them — and `s2v.path`): ask with AskUserQuestion — the question shows the
    preview's `line` exactly (`설정 <key>: <old> → <new>`) and its `h12`; options: the fixed label `설정 <h12>` and
    "그만두기". Then, alone as your next tool call, in the same turn, right after the answer — do not wait for the person;
    never in the same assistant message as the question — run
@@ -29,6 +30,34 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
 Images of public posts often live outside the writing's folder (`public/blog-images/**`): put that folder in
 `visibility.public` too, or its images are `unknown` and need a licence at board. Never suggest removing such a glob.
 Videos in progress pick the change up when the source stage runs again (`/std source <video>`).
+
+## AI video clips (consent)
+
+AI video clips (`::video{gen=…}`) are off until a person consents for the whole repository. The consent is the
+person's own: never in the proxy mode.
+
+1. `python3 <<SKILL_DIR>>/scripts/setup.py config video-consent-preview` — exit 3: tell the person the reason (AI
+   clips need s2v 0.18.0 or later; s2v's `videogen.lock.json` is missing; the s2v pins a license Studio has no summary
+   for — update Studio) and stop. Say its `machine_lines` to the person in their language (this machine cannot make
+   clips, or the model is not set up — the consent is the repository's and can still be given). When `already` is
+   true the repository already has this consent: say so and stop.
+2. Ask with AskUserQuestion: the question is the preview's `question` block exactly as printed (it is already in the
+   repository's language — do not translate it, do not retype a line); options: the fixed label `영상동의 <h12>` and
+   "그만두기". Then, alone as your next tool call, in the same turn, right after the answer — do not wait for the person;
+   never in the same assistant message as the question — run
+   `python3 <<SKILL_DIR>>/scripts/setup.py config video-consent --expect <h12>` (exit 6: the answer is missing or its
+   question lacked a line — show the block again and ask again; exit 2 for a missing `git user.name`: ask the person to
+   set it).
+3. The harness commit below. Its question shows only `video_generation: 키 1개` (the record is longer than a value
+   line): `open` the summary file the value block names and tell the person what is recorded — the model and its
+   revision, the license and its sha256, Studio's conditions version and their git user.name.
+4. When `clip-status` or a check says "consent stale (…)" (another model, license or Studio's conditions), run this
+   section again. Turning clips off is "Change a setting" with `video_generation off` (`설정 <h12>`); a forked or
+   copied repository that wants the consent under its own name turns it off and consents again.
+
+The model itself is downloaded by the person in their own terminal (`clip setup --accept-ltx-license`, about 46 GB —
+the download is the model license's acceptance; s2v's README "AI video clips" says how to log in). Studio never runs
+`clip setup`: show the command `clip-status` prints and stop.
 
 ## The brand
 

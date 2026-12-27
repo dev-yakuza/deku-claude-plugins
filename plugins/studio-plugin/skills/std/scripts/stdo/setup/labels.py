@@ -8,6 +8,9 @@
     agent-model set <role> <model> --expect <h12>   설정 <h12>  h12 = H("agent-model" · role · old · new) (0.1.2)
     platform apply|remove <name> --expect <h12>     플랫폼 <h12>  h12 = H(action · name · the draft's / file's sha)
                                                     (0.2.1; the question shows every `platform preview` line)
+    config video-consent --expect <h12>             영상동의 <h12>  h12 = clips.consent_h12 (s2v's lock, Studio's
+                                                    conditions version; 0.2.10 — the question shows the header and
+                                                    every line of `config video-consent-preview`)
 
 A protected `config set` question must also show the line `설정 <key>: <old> → <new>` (canonical JSON; the guard
 reads the old value itself and compares); an `agent-model set` question the line `설정 <role> model: <old> → <new>`. Everything else of setup.py needs no evidence: `init` (the first harness
@@ -17,7 +20,7 @@ import json
 
 from ..state.argv import canonical
 from ..state.hashes import hash_of
-from ..state.labels import HASH12, NoLabel, platform, setting, update
+from ..state.labels import HASH12, NoLabel, platform, setting, update, video_consent
 
 NONE = "(없음)"
 SPECIAL = ("s2v.path",)  # machine.json: decides which code runs as s2v (m1-plan §3.1)
@@ -95,7 +98,7 @@ def needs_evidence(argv, protected_keys):
     if pos[:2] == ["config", "set"]:
         return len(pos) >= 3 and is_protected(pos[2], protected_keys)
     return pos[:2] in (["narrator", "set"], ["update", "apply"], ["agent-model", "set"], ["platform", "apply"],
-                       ["platform", "remove"])
+                       ["platform", "remove"], ["config", "video-consent"])
 
 
 def expected(argv):
@@ -114,4 +117,6 @@ def expected(argv):
         return setting(expect), expect
     if pos[:2] in (["platform", "apply"], ["platform", "remove"]):
         return platform(expect), expect
+    if pos[:2] == ["config", "video-consent"]:
+        return video_consent(expect), expect
     raise NoLabel("setup.py %s is not an approval command" % " ".join(pos[:2]))

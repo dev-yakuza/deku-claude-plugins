@@ -7,6 +7,9 @@
     setup.py config get [<key>]
     setup.py config preview <key> <value>                         the label and line of a protected change
     setup.py config set <key> <value> [--expect <h12>]            protected keys and s2v.path: 설정 <h12>
+    setup.py config video-consent-preview                         AI video clips: the consent's lines, h12, label,
+                                                                  question block, this machine (read-only)
+    setup.py config video-consent --expect <h12>                  the person's consent — 영상동의 <h12>
     setup.py narrator preview <lang> --engine qwen:<X> --style <s> [--id narrator]
     setup.py narrator set <lang> --engine qwen:<X> --style <s> [--id narrator] --expect <h12>      설정 <h12>
     setup.py agent-model preview <role> <haiku|sonnet|opus|inherit>   the label and line of a role's model change
@@ -134,6 +137,18 @@ def main(argv, cwd=None, env=None, version=None):
             if sub == "get":
                 o = _opts(rest, ())
                 _print({"value": configcmd.get(top, o["_"][0] if o["_"] else None)})
+                return 0
+            if sub == "video-consent-preview":
+                o = _opts(rest, ())
+                if o["_"]:
+                    raise SetupError(USAGE, "config video-consent-preview takes no arguments")
+                _print(configcmd.video_consent_preview(top))
+                return 0
+            if sub == "video-consent":
+                o = _opts(rest, ("--expect",))
+                if o["_"]:
+                    raise SetupError(USAGE, "config video-consent --expect <h12> takes no other arguments")
+                _print(configcmd.video_consent(top, o.get("--expect"), list(argv), proxy=bool(o.get("--proxy"))))
                 return 0
             if sub in ("preview", "set"):
                 o = _opts(rest, ("--expect",))

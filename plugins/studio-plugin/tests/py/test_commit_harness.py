@@ -46,8 +46,8 @@ class Stage(HarnessCase):
         self.config(public_domains=["example.com"], language="en")
         self.assertEqual(self.stage(env=self.claude_env()).returncode, 0)
         ok, _ = okfile.read(self.repo)
-        self.assertEqual([c["key"] for c in ok["protected_changes"]], ["public_domains"])
-        self.assertIn("보호 키: public_domains", ok["summary"])
+        self.assertEqual([c["key"] for c in ok["protected_changes"]], ["language", "public_domains"])
+        self.assertIn("보호 키: language, public_domains", ok["summary"])
         self.approve_as_guard(mode="proxy")
         out = self.commit(env=self.claude_env())
         self.assertNotEqual(out.returncode, 0)
@@ -318,7 +318,7 @@ class SummaryUnit(HarnessCase):
         ch = summary.protected_changes({"s2v": {"path": "a"}, "language": "ko"},
                                        {"s2v": {"path": "b"}, "language": "en", "protected_keys": ["brand"],
                                         "brand": 1})
-        self.assertEqual([c["key"] for c in ch], ["brand", "protected_keys", "s2v"])
+        self.assertEqual([c["key"] for c in ch], ["brand", "language", "protected_keys", "s2v"])
 
 
 class AllowList(HarnessCase):

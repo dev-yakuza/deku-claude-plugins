@@ -14,7 +14,7 @@ from .. import machine, narrator
 from ..voice import frontmatter
 from ..commit.summary import FIXED_PROTECTED
 from . import labels as L
-from .common import REFUSED, USAGE, SetupError, read_config, with_evidence, write_text
+from .common import NO_EVIDENCE, REFUSED, USAGE, SetupError, git, read_config, with_evidence, write_text
 
 CONFIG_REL = ".claude/studio/config.json"
 
@@ -71,9 +71,9 @@ def _old_new(top, cfg, key, raw):
     if top_key not in _known_top(cfg):
         raise SetupError(USAGE, "%s is not a Studio setting (config.json keys: %s)"
                          % (top_key, ", ".join(sorted(_known_top(cfg)))))
-    if top_key == "video_generation" and (key != top_key or new != "off"):  # 0.2.9: never turned on by config set
+    if top_key == "video_generation" and (key != top_key or new != "off"):  # turned on only by video-consent
         raise SetupError(USAGE, "video_generation is turned on only by a person's consent (setup.py config "
-                                "video-consent, not in this version): config set takes only off")
+                                "video-consent-preview, ask, config video-consent): config set takes only off")
     present, old = L.lookup(cfg, key)
     if top_key == "capture":  # the host lists capture.py reads: host names only (a bad value would stop every capture)
         from ..capture.rules import config_problem
@@ -138,6 +138,103 @@ def set_(top, key, raw, expect, argv, proxy=False):
     if expect != p["h12"]:
         raise _expect_problem(expect, p)
     return dict(p, wrote=with_evidence(top, argv, p["label"], False, write, "config set"))
+
+
+# ---------- AI video clips: the person's consent (0.2.10) ----------
+
+def _consent_view(top):
+    """(cfg, lock, lang, lines, h12, status) of the consent the repository would give now. Exit 2: no harness, no
+    s2v path; 3: s2v older than 0.18.0, no readable lock, a license Studio has no summary for."""
+    from .. import clips
+    from ..state.collect import CollectError, run_clip_status
+    cfg = read_config(top)
+    try:
+        s2v = machine.s2v_path(top)
+    except Exception as e:  # noqa: BLE001 — paths.UnsafeLocal: machine.json is not read through a link
+        raise SetupError(USAGE, str(e))
+    if s2v is None:
+        raise SetupError(USAGE, machine.HINT)
+    try:
+        status = run_clip_status(s2v)
+    except CollectError as e:
+        raise SetupError(REFUSED, "AI video clips need s2v %s or later (%s)" % (
+            ".".join(map(str, clips.MIN_S2V)), e))
+    lock = clips.lock_from_file(s2v)
+    if lock is None:
+        raise SetupError(REFUSED, "s2v's videogen.lock.json is missing or unreadable — update s2v (yarn build)")
+    lang = clips.consent_lang(cfg.get("language"))
+    try:
+        lines = clips.consent_lines(lock, lang)
+    except clips.UnknownLicense as e:
+        raise SetupError(REFUSED, str(e))
+    return cfg, lock, lang, lines, clips.consent_h12(lock), status if isinstance(status, dict) else {}, s2v
+
+
+def video_consent_preview(top):
+    """The consent's lines in the repository's language, h12, the label `영상동의 <h12>`, the question block to paste
+    unchanged, this machine's state (outside the question) and the current consent. Writes nothing."""
+    from .. import clips
+    from ..state.labels import question_block, video_consent as label
+    cfg, lock, lang, lines, h, st, s2v = _consent_view(top)
+    cur, why = clips.consent_state(cfg, lock)
+    machine_lines = []
+    m = clips.machine_why(st, s2v)
+    if m:
+        machine_lines.append(m)
+        machine_lines.append("the consent is the repository's: it can be given on this machine too, and this "
+                             "machine's videos keep their fallback pictures")
+    return {"h12": h, "label": label(h), "language": lang, "lines": lines,
+            "question": question_block(clips.consent_header(h, lang), lines), "current": cur, "why": why,
+            "already": cur == "ok" and (clips.consent_record(cfg) or {}).get("preview_h12") == h,
+            "machine": {k: st.get(k) for k in ("platform_ok", "ram_gb", "ram_ok", "model_set_up", "ready")},
+            "machine_lines": machine_lines}
+
+
+def _now_utc():
+    import time
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def video_consent(top, expect, argv, proxy=False):
+    """`config video-consent --expect <h12>`: the person's answer `영상동의 <h12>` (the guard found it and checked that
+    the question showed the header and every line), checked again here before it is used, then the record replaces
+    config.json's `video_generation`. Exit 1: another h12 now; 2: no --expect, no git user.name, --proxy; 3: the same
+    consent is there, or what video_consent_preview refuses; 6: no answer, or the answer's question lacks a line."""
+    from .. import clips
+    from ..commit.summary import first_missing, missing_text
+    from ..state.labels import video_consent as label
+    if proxy:
+        raise SetupError(USAGE, "the consent to AI video clips is the person's own: the proxy mode cannot (--proxy "
+                                "refused)")
+    cfg, lock, lang, lines, h, _st, _s2v = _consent_view(top)
+    p = {"h12": h, "label": label(h), "line": clips.consent_header(h, lang)}
+    if expect != h:
+        raise _expect_problem(expect, p)
+    if clips.consent_state(cfg, lock)[0] == "ok" and (clips.consent_record(cfg) or {}).get("preview_h12") == h:
+        raise SetupError(REFUSED, "this repository already has the consent %s (to record it again under your name: "
+                                  "config set video_generation off, then consent again)" % h)
+    by = git(top, "config", "user.name", check=False).stdout.strip()
+    if not by:
+        raise SetupError(USAGE, "git user.name is not set: the consent records who gave it (git config user.name …)")
+    shown = [clips.consent_header(h, lang)] + lines
+
+    def lines_shown(ev):
+        miss = first_missing(shown, ev.get("question") or "")
+        if miss:
+            raise SetupError(NO_EVIDENCE, "lines-not-shown: %s" % missing_text(miss, "config video-consent-preview"))
+    rec = {"by": by, "at": _now_utc(), "language": lang, "terms": clips.CONSENT_TERMS, "preview_h12": h,
+           "runner_revision": lock.get("runner_revision")}
+    rec.update({k: lock.get(k) for k in clips.CONSENT_FIELDS})
+
+    def write():
+        new_cfg = copy.deepcopy(read_config(top))
+        new_cfg["video_generation"] = {"consent": rec}
+        write_config(top, new_cfg)
+        return CONFIG_REL
+    wrote = with_evidence(top, argv, p["label"], False, write, "config video-consent", ev_check=lines_shown)
+    return {"h12": h, "label": p["label"], "consent": rec, "wrote": wrote,
+            "next": "a harness commit records it (its question shows `video_generation: 키 1개`; open the summary "
+                    "file it names to show the person the record)"}
 
 
 # ---------- the narrator ----------
