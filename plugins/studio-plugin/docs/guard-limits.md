@@ -345,6 +345,16 @@ person's gates stay behind everything listed here.
   `PATH` finds (and not in a system bin folder) are treated as opaque (G-OPAQUE), and so is any of them called by name
   under a `PATH` the command itself sets (`PATH=…`, `export PATH=…`) when that PATH finds another file or has a
   relative or empty folder before it.
+  Under such a `PATH` it is also refused when the value cannot be read and the unreadable part is the command's own
+  (a variable it assigned: `read D <<< …`, `D=$(cat …)`, `for`, …; a variable that is neither in the session's
+  environment nor assigned; a `$(…)` output), when a folder before the interpreter that is neither a system bin folder
+  nor on the session's `PATH` does not exist yet or is one the command writes into (`cp`, `ln`, `mv`, `install`,
+  `tee`, a redirect, `chmod`, `mkdir`), or when it finds a python that is not a virtual environment's (`pyvenv.cfg`)
+  built from a system python or one on the session's `PATH`. A value from the session's environment (`$NVM_BIN`,
+  `$VIRTUAL_ENV`) or from a sourced file the guard cannot read is left to the earlier rules.
+- Static analysis of shell text cannot catch every multi-step way of changing which file a name runs (across calls, a
+  function from the snapshot, a file written earlier): these rules narrow it, and the person's permission prompt
+  stays the first line of defence.
 - `setup.py config video-consent` needs the person's `영상동의 <h12>` answer to a question that shows the label and
   every consent line in the repository's language (the guard compares them; the script checks them again); the
   record in `config.json` is a protected key, and so is `language`.

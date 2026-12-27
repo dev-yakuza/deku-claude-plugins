@@ -289,6 +289,10 @@ class State(object):
         self.trap_names = set()  # review 10 M1: words of active trap actions (a function so named is a hook)
         self.complete = {}  # review 10: name -> the candidates union_values found complete (cands_complete)
         self.funcs_disabled = {}  # review 11 B1: functions of this call `disable -f` turned off (enable -f restores)
+        # 0.2.10 round 3 MAJOR D: names the call's own text (not a sourced file) last set to a value the guard cannot
+        # read (read, X=$(…), for, getopts, mapfile, …)
+        self.own_dyn = set()
+        self.path_why = None  # why $PATH, set by the call to a value the guard cannot read, is the call's own
 
     @property
     def env_unknown(self):
@@ -308,7 +312,7 @@ class State(object):
             v = getattr(self, k)
             setattr(s, k, v if isinstance(v, StackAlts) else list(v) if v is not None else None)
         for k in ("aliases_defined", "shadowed", "named_dirs_unknown", "arrays", "steer_names", "safe_values",
-                  "trap_names", "alias_src", "fn_shadowed"):
+                  "trap_names", "alias_src", "fn_shadowed", "own_dyn"):
             setattr(s, k, set(getattr(self, k)))
         return s
 
@@ -1515,6 +1519,13 @@ class Walker(object):
             state.vars[name] = old + val.value if isinstance(old, str) and val.value is not None else DYN
         else:
             state.vars[name] = val.value if val.value is not None else DYN
+        self.own_value(state, name)
+        if name == "PATH":
+            try:
+                val.in_source = bool(self.via_source)  # round 3 MAJOR D: where an unreadable PATH value was written
+            except AttributeError:
+                pass
+            state.path_why = self.path_source_problem(val, state) if val.value is None else None
         state.env_ops.append(EnvOp(via, "set", name + sub, val))
         if name == "argv":
             _positionals_moved(state)  # `argv=(…)`, `argv[2]=…`: every $N may change (review 7 M3)
@@ -1528,6 +1539,9 @@ class Walker(object):
                 if state.paths is None:
                     state.paths = before
                     paths_unknown(state, keep=self.func_depth > 0)
+                    state.path_why = self.path_text_problem(raw_val, state)
+                else:
+                    state.path_why = None
             else:
                 # fix-0104 §1.4c: an assignment the call itself makes (outside function bodies and sourced files)
                 # drops the PATH before; any other keeps it
@@ -2270,6 +2284,51 @@ class Walker(object):
             return v if isinstance(v, str) else m.group(0)
         return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", sub, text)
 
+    def own_value(self, state, name):
+        """round 3 MAJOR D: whether `name` now holds a value the call's own text set and the guard cannot read."""
+        if state.vars.get(name) is DYN and not self.via_source:
+            state.own_dyn.add(name)
+        else:
+            state.own_dyn.discard(name)
+
+    def path_source_problem(self, word, state):
+        """round 3 MAJOR D: where the unreadable part of a PATH value the command sets comes from — a text naming it
+        when that is the command's own (a variable it assigned and the guard cannot read, a variable that is neither in
+        the session's environment nor assigned, an output or expansion of its own text); None when it is a variable of
+        the session's environment, one a sourced file set or one code the guard cannot read may have set."""
+        in_source = getattr(word, "in_source", bool(self.via_source))
+        for d in word.dyn or ():
+            if d.startswith(("param:", "array:")):
+                n = d.split(":", 1)[1]
+                if n in ("PATH", "path"):
+                    if state.path_why:  # `PATH=$D:$PATH; PATH=/usr/bin:$PATH node`
+                        return state.path_why
+                    continue
+                if n in state.own_dyn:
+                    return "set from $%s, a value this command assigned that the guard cannot read" % n
+                if n in state.vars or n in self.ctx.env or state.env_unknown or in_source:
+                    continue
+                return "set from $%s, a variable that is not in the session's environment" % n
+            if not in_source:
+                return "set from a value the guard cannot read (%s)" % d
+        return None
+
+    def path_text_problem(self, text, state):
+        """round 3 MAJOR D: path_source_problem for `path=(…)` the guard cannot read, from its text."""
+        if self.via_source:
+            return None
+        for n in re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", text):
+            if n in ("PATH", "path"):
+                if state.path_why:
+                    return state.path_why
+            elif n in state.own_dyn:
+                return "set from $%s, a value this command assigned that the guard cannot read" % n
+            elif not (n in state.vars or n in self.ctx.env or state.env_unknown):
+                return "set from $%s, a variable that is not in the session's environment" % n
+        if "$(" in text or "`" in text:
+            return "set from a value the guard cannot read (cmdsubst)"
+        return None
+
     def param_written(self, state, name, via, cwds, cmd=None, raw=None, value=None):
         """A parameter written other than by an assignment (read, for/select, print -v, set -A, ${X::=…}, …): its
         value is unknown from here on, or `value` when the guard knows it (`${X::=lit}`, `for X in lit`). A §1.9
@@ -2279,6 +2338,7 @@ class Walker(object):
         if raw is not None and value is None and "$" in raw:
             raw = raw + " " + self.resolve_text(raw, state, cwds)  # `X=<R>; read HOME <<< $X` (review 7 M5)
         state.vars[name] = DYN if value is None else value
+        self.own_value(state, name)
         state.safe_values.discard(name)
         if value is not None:
             state.cands.pop(name, None)
@@ -2691,17 +2751,28 @@ class Walker(object):
         hook_path = self.ctx.env.get("PATH") or ""
         # 0.2.10 review: node, python, a shell or git by a path that is not the hook PATH's, or by its name under a PATH
         # this command sets to another folder — a file the agent may have written: not that interpreter (G-OPAQUE)
-        cmd_paths, cmd_pm = state.paths, state.path_modified
+        cmd_paths, cmd_pm, unread_why, sourced = state.paths, state.path_modified, None, False
         if "PATH" in cmd.env.set:  # the PATH this command runs with (`PATH=… node`, `export PATH=…; node`)
             pw = cmd.env.set["PATH"]
+            sourced = bool(getattr(pw, "in_source", False))
             cmd_paths = [pw.value] if pw is not None and pw.value is not None else (
                 state.paths if state.path_modified else None)
             cmd_pm = True
+            if pw is not None and pw.value is None and recog.checked_runner(words[0].value):
+                unread_why = self.path_source_problem(pw, state)
         elif "PATH" in cmd.env.unset or cmd.env.cleared or cmd.env.unknown:
             cmd_paths, cmd_pm = None, True
-        why_runner = recog.runner_problem(words[0].value, run, hook_path, cmd_paths, cmd_pm)
+        elif cmd_paths is None and cmd_pm:
+            unread_why = state.path_why  # `path=($D $path); node`
+        run_dirs = []
+        why_runner = recog.runner_problem(words[0].value, run, hook_path, cmd_paths, cmd_pm, unread_why, run_dirs,
+                                          sourced)
         if why_runner:
             self.emit_later(deferred, Opaque("path-runner", payload=why_runner, cwds=cwd_list(cwds)), cmd)
+        elif run_dirs:
+            # round 3 MAJOR E: folders this PATH puts before the interpreter that the command must not write into
+            # (judge.check_path_dirs)
+            cmd.path_dirs = (recog.checked_runner(words[0].value), list(run_dirs))
         form = recog.s2v_like(words, run, self.ctx.s2v_path, hook_path) if not why_runner else None
         if form is not None:
             cmd.s2v = recog.classify_s2v(words, run, self.ctx.s2v_path, state.paths or [], self.ctx.fs, hook_path)

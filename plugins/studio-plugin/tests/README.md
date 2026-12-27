@@ -652,5 +652,8 @@ comparing a picked clip's model revision with the consent record as the commit d
 Round 2: `PathNode` also covers python, the shells and git by a path that is not the hook PATH's, and any of them by
 name under a PATH the command sets (`PATH=… node`, `export PATH=…; python3`, absolute and relative folders) —
 `recog.runner_problem`; a pick made with another model revision is neither offered nor taken as `keep`.
+Round 3: `PathNode` adds a PATH value the guard cannot read from the command's own variable or output (`read D <<<
+…`, `D=$(cat …)`, an unset variable — walk `path_source_problem`), a folder before the interpreter the command creates
+or writes into (`judge.check_path_dirs`) and a virtual environment's python (`pyvenv.cfg` `home`).
 `stdo/commit/approvals.py`, `summary.py`, `stdo/credits.py`, `stdo/setup/labels.py`, `stdo/state/labels.py`,
 `router.py`, `schema.py`, `tuples.py` and `stdo/__init__.py` have 0.2.10 reasons in `LEGACY_DEPS_CHANGED`.

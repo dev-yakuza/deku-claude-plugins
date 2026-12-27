@@ -614,6 +614,112 @@ class PathNode(JudgeCase):
         self.assertPass("/bin/sh -c true")  # a trusted bin folder
         self.assertPass("PATH=/usr/bin:$PATH git status")  # a trusted folder first on PATH
 
+    def both(self, fn):
+        write_consent(self.repo)
+        for mode in ("with", "none"):
+            self.mode = mode
+            fn()
+
+    def test_round3_unreadable_path_of_the_commands_own(self):
+        """round 3 MAJOR D: a PATH value the guard cannot read, from a variable this call assigned, a variable neither
+        in the session's environment nor assigned, or an output — refused for node, python, the shells and git; one
+        from the session's environment keeps the earlier rules."""
+        with open(os.path.join(self.repo, "p.txt"), "w") as f:
+            f.write(os.path.join(self.repo, "bin") + "\n")
+        self.env["NVM_BIN"] = self.bin
+        own, unset, out = "a value this command assigned", "not in the session's environment", "cannot read"
+
+        def check():
+            for cmd, why in (("read D <<< %s/bin; PATH=$D:$PATH node -v" % self.repo, own),
+                             ("D=$(cat p.txt); PATH=$D:$PATH node -v", own),
+                             ("D=$(cat p.txt); PATH=$D:$PATH; node -v", own),
+                             ("D=$(cat p.txt); export PATH=$D:$PATH; node -v", own),
+                             ("read D <<< %s/bin; PATH=$D:$PATH python3 -c 1" % self.repo, own),
+                             ("D=$(cat p.txt); PATH=$D:$PATH python3 -c 1", own),
+                             ("D=$(cat p.txt); PATH=$D:$PATH bash x.sh", own),
+                             ("D=$(cat p.txt); PATH=$D:$PATH git status", own),
+                             ("for D in $(cat p.txt); do PATH=$D:$PATH node -v; done", own),
+                             ("read -r D < p.txt; PATH=$D:$PATH node -v", own),
+                             ("f(){ D=$(cat p.txt); PATH=$D:$PATH node -v; }; f", own),
+                             ("D=$(cat p.txt); PATH=$D:$PATH; PATH=/usr/bin:$PATH node -v", own),
+                             ("D=$(cat p.txt); path=($D $path); node -v", own),
+                             ("D=$(cat p.txt); PATH+=:$D; PATH=$D:$PATH python3 -c 1", own),
+                             ("PATH=$D:$PATH node -v", unset), ("PATH=${D}:$PATH python3 -c 1", unset),
+                             ("PATH=$(cat p.txt):$PATH node -v", out)):
+                self.opaque(cmd, why)
+            self.assertPass("PATH=$NVM_BIN:$PATH node -v")  # the session's environment
+            self.assertPass("D=$(cat p.txt); echo $D; node -v")
+            self.assertPass("PATH=$D:$PATH ls")  # not a checked interpreter
+        self.both(check)
+
+    def test_round3_folder_the_command_creates_or_writes(self):
+        """round 3 MAJOR E: a folder put before the hook PATH's interpreter that is neither trusted nor on the hook's
+        PATH must exist, and the command must not write inside it."""
+        with open(os.path.join(self.repo, "p.txt"), "w") as f:
+            f.write("#!/bin/sh\n")
+        ex = os.path.join(self.repo, "ex")
+        os.makedirs(ex)
+        with open(os.path.join(ex, "a.txt"), "w") as f:
+            f.write("a\n")
+        new, wrote = "does not exist yet", "writes into"
+
+        def check():
+            for cmd, why in (("mkdir -p nb && cp p.txt nb/node && chmod +x nb/node && PATH=$PWD/nb:$PATH node -v", new),
+                             ("mkdir -p nb && ln -s %s/bin/node nb/node && PATH=%s/nb:$PATH node -v" % (
+                                 self.repo, self.repo), new),
+                             ("mkdir -p nc && cp p.txt nc/python3 && PATH=%s/nc:$PATH python3 -c 1" % self.repo, new),
+                             ("PATH=%s/nope:$PATH git status" % self.repo, new),
+                             ("cp p.txt ex/node && chmod +x ex/node && PATH=$PWD/ex:$PATH node -v", wrote),
+                             ("ln -s /bin/sh ex/node; PATH=%s:$PATH node -v" % ex, wrote),
+                             ("echo x > ex/node; PATH=%s:$PATH node -v" % ex, wrote),
+                             ("chmod +x ex/node && PATH=%s:$PATH node -v" % ex, wrote),
+                             ("mv p.txt ex/ && PATH=%s:$PATH node -v" % ex, wrote),
+                             ("install p.txt %s/python3 && PATH=%s:$PATH python3 -c 1" % (ex, ex), wrote),
+                             ("tee ex/sh < p.txt; PATH=%s:$PATH sh -c true" % ex, wrote),
+                             ("mkdir ex/sub; PATH=%s:$PATH git status" % ex, wrote),
+                             ("PATH=%s:$PATH node -v; cp p.txt ex/node" % ex, wrote)):
+                self.opaque(cmd, why)
+            self.assertPass("PATH=%s:$PATH node -v" % ex)  # an existing folder without a node, not written
+            self.assertPass("cp ex/a.txt b.txt && PATH=%s:$PATH node -v" % ex)  # read from it only
+            # a sourced env file adding a folder that does not exist: only a folder the call must not create
+            self.assertPass("source scripts/envx.sh && git status")
+            self.opaque("source scripts/envx.sh && mkdir -p nd && cp p.txt nd/git && git status", wrote)
+        with open(os.path.join(self.repo, "scripts", "envx.sh"), "w") as f:
+            f.write('export PATH="%s/nd:$PATH"\n' % self.repo)
+        self.both(check)
+
+    def test_round3_virtual_environment(self):
+        """round 3 MINOR F: a virtual environment's python built from a trusted python or the hook PATH's (pyvenv.cfg
+        `home`, or its link's real folder) is accepted; one built from elsewhere is not, nor one the command writes
+        into."""
+        for v, home, target in (("venv", "/usr/bin", "/usr/bin/python3"),
+                                ("venv2", "/opt/nowhere/bin", os.path.join(self.bin, "python3")),
+                                ("badvenv", "/opt/nowhere/bin", os.path.join(self.repo, "python3"))):
+            os.makedirs(os.path.join(self.repo, v, "bin"))
+            with open(os.path.join(self.repo, v, "pyvenv.cfg"), "w") as f:
+                f.write("home = %s\nversion = 3.9\n" % home)
+            os.symlink(target, os.path.join(self.repo, v, "bin", "python3"))
+            with open(os.path.join(self.repo, v, "bin", "activate"), "w") as f:
+                f.write('VIRTUAL_ENV="%s"\nexport VIRTUAL_ENV\nPATH="$VIRTUAL_ENV/bin:$PATH"\nexport PATH\n' %
+                        os.path.join(self.repo, v))
+        os.makedirs(os.path.join(self.repo, "novenv", "bin"))
+        os.symlink("/usr/bin/python3", os.path.join(self.repo, "novenv", "bin", "python3"))
+        self.assertNotEqual(shutil.which("python3", path=self.env["PATH"]), "/usr/bin/python3")
+
+        def check():
+            for v in ("venv", "venv2"):
+                self.assertPass("PATH=%s/%s/bin:$PATH python3 -c 1" % (self.repo, v))
+                self.assertPass("source %s/bin/activate && python3 -c 1" % v)
+                self.assertPass("source %s/bin/activate && git status" % v)
+            for cmd in ("PATH=%s/badvenv/bin:$PATH python3 -c 1" % self.repo,
+                        "source badvenv/bin/activate && python3 -c 1",
+                        "PATH=%s/novenv/bin:$PATH python3 -c 1" % self.repo):
+                self.opaque(cmd, "runs from")
+            self.opaque("touch venv/bin/x; PATH=%s/venv/bin:$PATH python3 -c 1" % self.repo, "writes into")
+            self.opaque("source venv/bin/activate && ln -sf %s/python3 venv/bin/python3 && python3 -c 1" % self.repo,
+                        "writes into")
+        self.both(check)
+
 
 class BuildForm(unittest.TestCase):
     def test_function(self):

@@ -192,11 +192,13 @@ class GuardApproval(JudgeCase):
 
     def test_env_changes_mean_no_allow(self):
         self.turn()
+        x = os.path.join(self.tmp, "x")  # round 3: a folder that exists (one that does not is refused, test_f2b)
+        os.makedirs(x)
         for pre in ("PYTHONPATH=/tmp/x ", "PYTHONHOME=/tmp/x ", "PYTHONSTARTUP=/tmp/x.py ",
-                    "DYLD_INSERT_LIBRARIES=/tmp/x.dylib ", "PYTHONDONTWRITEBYTECODE=1 ", "PATH=/tmp/x:$PATH ",
+                    "DYLD_INSERT_LIBRARIES=/tmp/x.dylib ", "PYTHONDONTWRITEBYTECODE=1 ", "PATH=%s:$PATH " % x,
                     "env ", "env PYTHONPATH=/tmp/x "):
             self.assertNoDecision(pre + APPROVE)
-        self.assertNoDecision('export PATH="/tmp/x:$PATH" && ' + APPROVE)
+        self.assertNoDecision('export PATH="%s:$PATH" && ' % x + APPROVE)
         self.assertNoDecision("unset PYTHONPATH && " + APPROVE)
 
     def test_alias_and_other_interpreters_mean_no_allow(self):

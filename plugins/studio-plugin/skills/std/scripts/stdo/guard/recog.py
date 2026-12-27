@@ -459,11 +459,43 @@ def path_runner_ok(word, cwd, path=None):
     return bool(found) and os.path.realpath(w) == os.path.realpath(found)
 
 
-def runner_problem(word, cwd, hook_path, paths, path_modified):
+def _trusted_dir(d):
+    return trusted_bin_dir(os.path.join(d, "x"))
+
+
+def _venv_ok(name, d, hook_dirs):
+    """0.2.10 round 3 MINOR F: `d/name` is a virtual environment's python (`d/../pyvenv.cfg`) built from a python in a
+    trusted bin folder or on the hook's PATH (its `home`, or the folder of the file its link resolves to)."""
+    if interp_family(name) != "python":
+        return False
+    cfg = os.path.join(os.path.dirname(d), "pyvenv.cfg")
+    if not os.path.isfile(cfg):
+        return False
+    homes = []
+    try:
+        with open(cfg, encoding="utf-8", errors="replace") as f:
+            for line in f.read(65536).splitlines():
+                k, sep, v = line.partition("=")
+                if sep and k.strip() == "home" and v.strip():
+                    homes.append(os.path.normpath(v.strip()))
+    except OSError:
+        return False
+    homes.append(os.path.dirname(os.path.realpath(os.path.join(d, name))))
+    return any(h in hook_dirs or _trusted_dir(h) for h in homes if os.path.isabs(h))
+
+
+def runner_problem(word, cwd, hook_path, paths, path_modified, unread_why=None, dirs=None, sourced=False):
     """Why a checked interpreter (checked_runner) is not the one the hook's PATH runs, or None: by a path,
     path_runner_ok against the hook's PATH only; by its name under a PATH the command itself set (`PATH=… node`, `export PATH=…;
-    python3`), the file that PATH finds must be the hook PATH's (realpath) or in a trusted bin folder, every folder
-    before it absolute. A PATH whose value the guard cannot read is left to the rules that judged it before."""
+    python3`), the file that PATH finds must be the hook PATH's (realpath), in a trusted bin folder or a virtual
+    environment's python built from one of those (_venv_ok), every folder before it absolute, and every folder up to
+    it that is neither trusted nor on the hook's PATH must exist (round 3 MAJOR E: not one the command creates) —
+    those folders are added to `dirs`, for the rule that the command must not write into them (judge). A PATH whose
+    value the guard cannot read is refused when `unread_why` says the unreadable part is the command's own (round 3
+    MAJOR D: a variable it assigned, an output); otherwise it is left to the rules that judged it before (a sourced
+    file, a shell function, the session's environment). `sourced`: the PATH was set by a sourced file the guard read
+    (`export PATH="$HOME/.local/bin:$PATH"` in an env file): a folder that does not exist is then only one the call
+    must not write into (create)."""
     name = checked_runner(word)
     if name is None:
         return None
@@ -474,19 +506,32 @@ def runner_problem(word, cwd, hook_path, paths, path_modified):
     if not path_modified:
         return None
     if paths is None:
+        if unread_why:
+            return "%s runs under a PATH %s — not the %s on PATH" % (name, unread_why, name)
         return None  # a PATH the guard cannot read (a sourced file, a shell function): the environment rules judge it
     import shutil
     mine = shutil.which(name, path=hook_path or "")
+    hook_dirs = {os.path.normpath(h) for h in (hook_path or "").split(os.pathsep) if h and os.path.isabs(h)}
     for pv in paths:
         if pv is None:
             continue
         for d in pv.split(os.pathsep):
             if not d or not os.path.isabs(d):
                 return "%s runs under a PATH this command sets with a relative or empty folder (%r)" % (name, d)
-            cand = os.path.join(d, name)
+            nd = os.path.normpath(d)
+            known = nd in hook_dirs or _trusted_dir(nd)
+            if not known:
+                if not os.path.isdir(nd) and not sourced:
+                    return ("%s runs under a PATH this command sets with %s, a folder that does not exist yet (the "
+                            "command may create it) — not the %s on PATH" % (name, nd, name))
+                if dirs is not None and nd not in dirs:
+                    dirs.append(nd)
+            cand = os.path.join(nd, name)
             if not _executable(cand):
                 continue
-            if trusted_bin_dir(os.path.normpath(cand)) or (mine and os.path.realpath(cand) == os.path.realpath(mine)):
+            if trusted_bin_dir(cand) or (mine and os.path.realpath(cand) == os.path.realpath(mine)):
+                break
+            if not known and _venv_ok(name, nd, hook_dirs):
                 break
             return "%s runs from %s, a folder this command puts on PATH — not the %s on PATH" % (name, d, name)
     return None

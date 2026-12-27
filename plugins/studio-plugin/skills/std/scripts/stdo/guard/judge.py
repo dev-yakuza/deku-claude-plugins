@@ -3459,6 +3459,7 @@ def decide_bash(ctx, command):
     check_dynamic_writers(ctx, sc, terms, infos)
     for o in sc.opaque:
         check_opaque(ctx, o, by_id.get(o.cmd), terms, infos, src_notes)
+    check_path_dirs(ctx, sc, src_notes)
     for c in sc.commands:
         ctx.current = c
         per_command(ctx, c, infos, sc)
@@ -3471,6 +3472,7 @@ def decide_bash(ctx, command):
         sub_ids = {c.id: c for c in nd.sub.commands}
         for o in nd.sub.opaque:
             check_opaque(ctx, o, sub_ids.get(o.cmd), terms, infos, src_notes)
+        check_path_dirs(ctx, nd.sub, src_notes)
         for c in nd.sub.commands:
             ctx.current = c
             per_command(ctx, c, infos, nd.sub)
@@ -4896,6 +4898,65 @@ def studio_related(ctx, cmd, infos):
     if cmd.s2v is not None or studio_script(ctx, cmd):
         return True
     return False
+
+
+# round 3 MAJOR E: programs that write the last of their path arguments (the others they read)
+LAST_TARGET = {"cp", "mv", "ln", "install", "gcp", "gmv", "gln", "ginstall", "rsync", "ditto"}
+
+
+def _write_values(c):
+    """The path values a writing command may write (round 3 MAJOR E): redirect targets, and its path arguments — the
+    target of cp / mv / ln / install (`-t DIR` or the last), every one for any other writer (tee, chmod, mkdir, …)."""
+    vals = [r.target.value for r in c.redirs if r.target is not None and r.target.value is not None and
+            r.mode in ("write", "append", "rw")]
+    if not is_writer(c):
+        return vals
+    args = [w.value for w in c.words[1:]]
+    prog = os.path.basename(c.prog or "")
+    if prog in LAST_TARGET:
+        for i, a in enumerate(args):
+            if a is not None and (a in ("-t", "--target-directory") and i + 1 < len(args)):
+                vals.append(args[i + 1])
+            elif a is not None and a.startswith("--target-directory="):
+                vals.append(a.split("=", 1)[1])
+        plain = [a for a in args if a is not None and not a.startswith("-")]
+        if plain:
+            vals.append(plain[-1])
+    else:
+        vals.extend(a for a in args if a is not None and not a.startswith("-"))
+    return vals
+
+
+def _inside_any(p, dirs):
+    for d in dirs:
+        for x in {d, os.path.realpath(d)}:
+            if p == x or p.startswith(x.rstrip("/") + "/"):
+                return d
+    return None
+
+
+def check_path_dirs(ctx, sc, src_notes):
+    """round 3 MAJOR E: a folder a PATH this command sets puts before the interpreter (walk: neither trusted nor on
+    the hook's PATH) is refused when any command of the call writes a path inside it (`cp x nb/node`, `ln -s …`,
+    `chmod +x nb/node`, `echo … > nb/node`): the interpreter may be a file the call wrote."""
+    for c in sc.commands:
+        pd = getattr(c, "path_dirs", None)
+        if not pd:
+            continue
+        name, dirs = pd
+        for o in sc.commands:
+            if o is c or os.path.basename(o.prog or "") in SHELL_STATE or o.prog in ("source", "."):
+                continue  # the interpreter's own arguments, `source venv/bin/activate`, `export PATH=…`
+            for v in _write_values(o):
+                for ab, real, _ri in resolve_all(ctx, o, v):
+                    hit = ab is not None and (_inside_any(ab, dirs) or (real and _inside_any(real, dirs)))
+                    if hit:
+                        ctx.current = c
+                        ctx.deny("G-OPAQUE", PATH_RUNNER_WHY % (
+                            "%s runs from a PATH with %s, a folder this command writes into — not the %s on PATH" % (
+                                name, hit, name)), src_notes)
+                        ctx.current = None
+                        return
 
 
 def check_opaque(ctx, o, cmd, terms, infos, src_notes):

@@ -84,7 +84,9 @@ class GuardCommit(CommitCase):
     def test_no_allow_for_changed_environment_or_other_git(self):
         ok = self.staged()
         self.answer(ok["label"])
-        for cmd in ("PATH=/tmp/x:$PATH git commit -m x", "GIT_TRACE=1 git commit -m x", 'export X=1 && git commit -m x',
+        x = os.path.join(self.tmp, "x")  # round 3: a folder that exists (one that does not is refused, test_f2b)
+        os.makedirs(x, exist_ok=True)
+        for cmd in ("PATH=%s:$PATH git commit -m x" % x, "GIT_TRACE=1 git commit -m x", 'export X=1 && git commit -m x',
                     "git commit -m x && git push", "git commit -m x; echo ok", "env git commit -m x"):
             self.assertGate(cmd, allow=False)
         # review MJ-1: git options that run programs or change the repository — never allow
