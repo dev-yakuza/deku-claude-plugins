@@ -39,7 +39,8 @@ files to the person with `open <path>` only (never `code`, `vim` or another edit
    (Japanese goes on screen), that every image is a usable `script_src` of `work/assets.json`, that every usable image
    is shown or has a one-line reason in `unused_images`, that scene 1 is the title scene (its only visual
    `::title[<frontmatter title>]`; skipped when the script has its own `::thumbnail{src=…}`), that no presenter or
-   dialogue layout is set without character art, that there is no `::video` block, and the teaching notes (`<!-- studio:note -->` blocks: a blank line
+   dialogue layout is set without character art, `::video{gen}` only with `clips: on`, every gen block with its fallback or from picture (an English prompt in plain
+   ASCII of at most 400 characters, at most one per scene, a translation's the source language's), and the teaching notes (`<!-- studio:note -->` blocks: a blank line
    above the marker, a narration paragraph or a bullets/table/markdown card right below it, not in scene 1, plain
    text found as it is in s2v's output, no number or date, never a claims-map sentence, at most 4 blocks and 8 texts of
    at most 120 characters each, at most 15 % of the narration). Exit 1: give the

@@ -10,7 +10,23 @@ from ..commit.values import overflows
 from . import factcheck
 
 
+AI_LINE4B = "AI 클립: %d개 — 설명란에 AI 고지 줄, 업로드 때 플랫폼의 AI 생성(합성) 콘텐츠 고지 설정을 확인"
+
+
 def lines(vdir, lang, platform, write):
+    return _fact_lines(vdir, lang, platform, write) + ai_lines(vdir)
+
+
+def ai_lines(vdir):
+    """0.2.10: one fixed line when CREDITS.yaml has generated clips (`ai_generated` objects) — after the facts, never
+    in their overflow file, so the question always shows it. [] otherwise (the shown record as before)."""
+    from .. import credits
+    entries, _why = credits.read(os.path.join(vdir, credits.FILE))
+    n = sum(1 for e in (entries or {}).values() if isinstance(e.get("ai_generated"), dict))
+    return [AI_LINE4B % n] if n else []
+
+
+def _fact_lines(vdir, lang, platform, write):
     full = factcheck.fact_lines(vdir, lang, platform)
     name = "gate4b-lines.%s.txt" % platform
     p = os.path.join(vdir, "work", lang, name)

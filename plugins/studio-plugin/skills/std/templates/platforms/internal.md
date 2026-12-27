@@ -34,6 +34,11 @@ commit question).
   chapters exactly as the render's `.chapters.txt`, every `credit_line` of CREDITS.yaml and the required notice.
 - In-house terms are allowed (the video stays inside the organization); home paths are not.
 
+## AI clips
+- Sharing inside the organization is a use too: the clip model's license (LTX-2 Community License, Attachment A item
+  5) requires saying that content is machine-generated — the description's AI credit line says it. Never strip
+  metadata from the rendered file.
+
 ## Sharing checklist (the person)
 - Share the `.mp4` from the `out:` folder where the organization keeps internal material (it is never committed).
 - Paste the title and the share message from the copy.

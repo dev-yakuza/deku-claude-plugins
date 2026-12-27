@@ -56,3 +56,10 @@ How this repository's videos look. The visual director reads it.
 
 - Layout `shorts`, as 9:16 (s2v gives that layout word subtitles).
 - Pictures: square ones fit best; a wide picture is a strip as in 9:16. No thumbnail and no chapters.
+
+## Generated clips
+
+- `fit=slow` (the default: the clip plays slower to fill its span, down to 0.6× its speed), `hold` (the last frame
+  stays) or `loop`; `start=` skips the clip's first seconds.
+- A 16:9 clip in a 9:16 output is cropped: keep what matters in the middle (the safe area above).
+- A still at ③ is one frame of the clip; the person saw the clip itself when they picked it.

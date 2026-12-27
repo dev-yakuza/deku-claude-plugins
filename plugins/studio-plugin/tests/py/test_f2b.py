@@ -1061,5 +1061,59 @@ class VerifyClipsFlow(GenBoardCase):
         self.assertIn(line, st["langs"]["ko"]["shown"]["1"]["-"]["lines"])
 
 
+# ---------------------------------------------------------------- step 6: ④b's AI line, the templates
+
+class Gate4bLine(unittest.TestCase):
+    def setUp(self):
+        self.vdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.vdir)
+        os.makedirs(os.path.join(self.vdir, "work", "ko"))
+
+    def credits(self, n_ai):
+        items = [{"path": "assets/a.png", "license": "own work"}]
+        items += [{"path": "clips/%s.mp4" % (str(i) * 16), "ai_generated": {"model": "m"}} for i in range(n_ai)]
+        with open(os.path.join(self.vdir, "CREDITS.yaml"), "w") as f:
+            json.dump({"schema": 1, "items": items}, f)
+
+    def test_line(self):
+        from stdo.distribute import factcheck, gate4b
+        written = []
+        facts = ["근거: \"f%d\" ← \"e\"" % i for i in range(3)]
+        with mock.patch.object(factcheck, "fact_lines", return_value=list(facts)):
+            self.assertEqual(gate4b.lines(self.vdir, "ko", "youtube", lambda p, t: written.append(p)), facts)
+            self.credits(0)
+            self.assertEqual(gate4b.lines(self.vdir, "ko", "youtube", lambda p, t: written.append(p)), facts)
+            self.credits(2)
+            got = gate4b.lines(self.vdir, "ko", "youtube", lambda p, t: written.append(p))
+        self.assertEqual(got, facts + ["AI 클립: 2개 — 설명란에 AI 고지 줄, 업로드 때 플랫폼의 AI 생성(합성) 콘텐츠 고지 "
+                                       "설정을 확인"])
+        many = ["근거: \"%s\" ← \"%s\"" % ("f" * 150, "e" * 150)] * 40
+        with mock.patch.object(factcheck, "fact_lines", return_value=many):
+            got = gate4b.lines(self.vdir, "ko", "youtube", lambda p, t: written.append(p))
+        self.assertEqual(len(got), 2, got)
+        self.assertTrue(got[0].startswith("④b 근거 목록 파일: "))
+        self.assertTrue(got[1].startswith("AI 클립: 2개"))
+        self.assertTrue(written)
+
+
+class Templates(unittest.TestCase):
+    def read(self, rel):
+        with open(os.path.join(helpers.PLUGIN, "skills", "std", rel), encoding="utf-8") as f:
+            return f.read()
+
+    def test_texts(self):
+        w = self.read("templates/agents/std-writer.md")
+        self.assertIn("only when `next … --enter script` printed `clips: on`", w)
+        self.assertNotIn("Never write `::video`", w)
+        self.assertIn("## Generated clips", self.read("templates/guides/script.md"))
+        self.assertIn("## Generated clips", self.read("templates/agents/std-fact-checker.md"))
+        self.assertIn("AI clips", self.read("templates/agents/std-auditor.md"))
+        self.assertIn("Keep every `::video{gen=…}` line exactly as it is", self.read("templates/agents/std-translator.md"))
+        self.assertIn("only `fit=`", self.read("templates/agents/std-visual-director.md"))
+        for p in ("youtube", "youtube-shorts"):
+            self.assertIn("Attachment A item 5", self.read("templates/platforms/%s.md" % p))
+        self.assertIn("## AI clips", self.read("templates/platforms/internal.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

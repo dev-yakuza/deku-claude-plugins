@@ -43,6 +43,10 @@ person changes this file (the guard protects it; a change shows up in the harnes
 - Not needing it: cloning one's own voice for voiceovers, and production help such as writing the script.
 - A generic AI narrator for an explainer most likely needs no disclosure, but the person decides at upload.
 - The required notice above is Studio's own transparency rule, independent of that disclosure.
+- A realistic AI-generated clip (`::video{gen}`) may need the disclosure — the person decides at upload. The clip
+  model's license separately requires saying that content is machine-generated wherever it is used (LTX-2 Community
+  License, Attachment A item 5) and keeping any watermark or provenance data (section 6): Studio's AI credit line in the
+  description covers the first; never strip metadata from the rendered file.
 
 ## Upload checklist (the person)
 - Upload the `.mp4`, set the thumbnail (`.thumbnail.png`) and the subtitles (`.srt`).

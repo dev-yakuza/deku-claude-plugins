@@ -72,8 +72,34 @@ draws a warning.
 - `:::svg`: simple shapes, arrows and labels you draw. Colors only `var(--s2v-…)` (the theme is board's: a shape left
   black fails on a dark theme, `svg-color`). Never copy a picture, logo or third-party mark of the source. A drawing
   needs no CREDITS entry: the person approves it as content at ① and sees it at ③.
-- No `::video`: Studio's check fails it (a generated clip has no credit, notice or person's pick yet, and a video
-  file is not a usable asset).
+- `::video`: only a generated clip, and only as "## Generated clips" below says.
 - Motion is board's: leave out `reveal`, `appear`, `pace`, `count` and `:cue`, and keep the ones board wrote. A cue
   warning s2v prints at this stage (`reveal-no-cue`, `reveal-unreached`, `svg-part`) is a `warning:` line for board,
   not a failure here.
+
+## Generated clips
+
+- `::video{gen=…}` only when `next … --enter script` printed `clips: on` (no `clips:` line, or any other value: none);
+  never `::video{src=…}` (a video file is not a usable asset).
+- A generated clip is a supporting picture — a mood, a metaphor, a generic scene — never the evidence for a fact:
+  numbers, procedures, comparisons and names stay in the blocks of the table above. At most one per scene (Studio
+  checks), only where motion helps more than a still picture; a few per video (each 5-second candidate takes about 6
+  minutes to make).
+- The prompt (`gen="…"`) is English in plain ASCII, one or two sentences, at most 400 characters (Studio checks): the
+  subject, what moves and how, the camera (static, slow dolly in, slow pan left), the light and the look
+  (photorealistic, watercolor, flat illustration). Describe only what is seen: no story, no sound, no negatives
+  ("no …").
+- Never ask for, and never animate a picture that shows, a real person or a face that could be one, a brand,
+  product, logo or trademark, a specific building, street or landmark, text, letters, numbers, signs, captions or a
+  user interface, or anything the source names with a proper noun — use generic words ("a small café", "hands typing
+  on a laptop").
+- From text (T2V): `fallback=` is a usable image of `work/assets.json` that fits the same span (shown until a clip is
+  picked, on a machine that cannot make clips, and when the person keeps it). Animating a picture (I2V): `from=` is a
+  usable image that shows none of the above, and the prompt says only how it moves ("slow zoom in, leaves sway in the
+  wind"); it is also the fallback.
+- `seconds=` 2–5: about as long as the narration the clip covers (default 5). Leave out `takes=` (2 candidates),
+  `seed=` (only to make two blocks with the same prompt differ), `aspect=` (give it only when the brief's first
+  output is 9:16 or 1:1: that aspect), `bg=` (an I2V picture's transparency fill, default white), and `fit=`,
+  `start=`, `appear=` (board's).
+- The fact-checker judges each prompt and `from=` picture and the person reads every prompt at ①; a clip changed
+  after ① goes back to verify.

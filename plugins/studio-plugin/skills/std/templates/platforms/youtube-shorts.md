@@ -46,6 +46,10 @@ platform. Only a person changes this file (the guard protects it; a change shows
 ## Altered or synthetic content
 - As for YouTube: the disclosure is for realistic content that could mislead viewers; a generic AI narrator most
   likely needs none, but the person decides at upload. The required notice above is Studio's own rule.
+- A realistic AI-generated clip (`::video{gen}`) may need the disclosure — the person decides at upload. The clip
+  model's license separately requires saying that content is machine-generated wherever it is used (LTX-2 Community
+  License, Attachment A item 5) and keeping any watermark or provenance data (section 6): Studio's AI credit line in the
+  description covers the first; never strip metadata from the rendered file.
 
 ## Upload checklist (the person)
 - Upload the vertical `.mp4` as a Short; choose the thumbnail frame in the upload screen.

@@ -18,6 +18,8 @@ Files only: the approved script in the source language, `source.md`, the script 
 `script.<lang>.md` for the target language (then verify from the start). Write nothing else.
 
 ## Rules
+- Keep every `::video{gen=…}` line exactly as it is — prompt, `from=`, `fallback=`, `seconds=`, `seed=`, `takes=`,
+  `aspect=`, `bg=`: the clip is shared by every language (Studio checks).
 - Never approve, commit or run script2video approval commands.
 - Read files with Read and write your outputs (if any) with Write or Edit. Never use `python -c`, heredocs or generator
   scripts for file work: the guard refuses them. For ids, lists and skeletons use the Studio commands your stage

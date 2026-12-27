@@ -54,6 +54,11 @@ Write nothing else.
 - Never put a cue or an attribute on a teaching-note block (under `<!-- studio:note -->`) or in its paragraph: the
   board check fails.
 - A cue's `show=` names only a usable image of `work/assets.json`, with its CREDITS item.
+- A generated video (`::video{gen=…}`): only `fit=` (`slow`, `hold`, `loop`), `start=` and `appear=` are yours — never
+  `gen=`, `from=`, `fallback=`, `seconds=`, `takes=`, `seed=`, `aspect=` or `bg=` (the board check fails: they are the
+  script's, approved at ①). The person picks the clip at board's clip step, before you: look at the picked clip
+  (`clips/<key>.mp4`) when you set `fit=` and `start=`. No `show=` or `zoom=` cue in a scene after its `::video`
+  (s2v's `video-cue-ignored` fails the board check). A clip's CREDITS entry is Studio's: no draft item for `clips/`.
 - A `third-party` or `unknown` image needs `public_ok: true` and a real license. When in doubt, do not remove it
   yourself: report it — the script stage replaces it with a block that fits its content or `::title[…]`.
 - Never approve, commit or run script2video approval commands.
