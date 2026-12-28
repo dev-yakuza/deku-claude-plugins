@@ -107,6 +107,18 @@ class Table(unittest.TestCase):
         self.assertEqual(SE.counts_of(sig), {"correction": 2, "escalation": 0, "loopback": 0, "friction": 0})
 
 
+    def test_an_allowance_entry_of_a_line_before_1_5_8_is_no_correction(self):
+        """1.5.8 D: the ledger held every test-change-allowed line as an allow-test-change answer — the leader's
+        allowances too; a person's allowance rides on their own answer, which is the correction."""
+        sig, _, _ = SE.signals_of([issue_line(6, "2026-11-20T00:00:00Z",
+                                              human_answers=[answer("allow-test-change", "implement", "t1")]),
+                                   issue_line(7, "2026-11-20T00:00:00Z",
+                                              human_answers=[answer("rerun", "implement", "t2"),
+                                                             answer("allow-test-change", "implement", "t2")])])
+        self.assertEqual(SE.counts_of(sig)["correction"], 1)
+        self.assertEqual([s["issue"] for s in sig if s["kind"] == "correction"], [7])
+
+
 class RealEngine(unittest.TestCase):
     """The script as evolve runs it: one python3 call, the real engine underneath."""
 

@@ -8,13 +8,30 @@
 `answers` are the /api/chat replies in order (then `responder(body)` when set) (a dict is sent as JSON; ("status", n) answers HTTP n; ("raw", bytes)
 sends the bytes; ("sleep", s, dict) waits s seconds first). /api/tags, /api/ps and /api/version answer `models`,
 `loaded` and `version`. 1.5.6 L2 A1: POST /api/show answers `shows[name]` (default {"parameters": ""}) for a model
-the server has, 404 otherwise.
+the server has, 404 otherwise. 1.5.8 T: POST /v1/messages (any query) — the Anthropic-compatible path — is recorded
+in `requests` and answered as Ollama does: an SSE stream with a thinking block unless the body's `thinking` is
+{"type": "disabled"} (`messages_answer(thinks)` → the bytes; the answer ends when the connection closes).
 """
 
 import http.server
 import json
 import threading
 import time
+
+
+def messages_answer(thinks):
+    """1.5.8 T: the SSE bytes of a /v1/messages answer — a thinking block first when `thinks`, then the text "ok"."""
+    blocks = ([{"type": "thinking", "thinking": "Let me think about this."}] if thinks else []) + \
+        [{"type": "text", "text": "ok"}]
+    evs = [("message_start", {"type": "message_start", "message": {"id": "msg_f", "type": "message",
+                                                                    "role": "assistant", "content": [],
+                                                                    "usage": {"input_tokens": 9, "output_tokens": 0}}})]
+    for i, b in enumerate(blocks):
+        evs.append(("content_block_start", {"type": "content_block_start", "index": i, "content_block": b}))
+        evs.append(("content_block_stop", {"type": "content_block_stop", "index": i}))
+    evs += [("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                               "usage": {"output_tokens": 3}}), ("message_stop", {"type": "message_stop"})]
+    return "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in evs).encode()
 
 
 def chat_answer(output, done_reason="stop", load_ns=12_900_000_000, prompt_n=447, eval_n=28):
@@ -70,6 +87,15 @@ class FakeOllama:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n).decode()) if n else None
                 fake.requests.append(("POST", self.path, body))
+                if self.path.split("?")[0] == "/v1/messages":          # 1.5.8 T
+                    data = messages_answer((body or {}).get("thinking") != {"type": "disabled"})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    for i in range(0, len(data), 64):                  # in pieces, as a stream comes
+                        self.wfile.write(data[i:i + 64])
+                        self.wfile.flush()
+                    return
                 if self.path == "/api/show":
                     name = (body or {}).get("model")
                     if name not in [m["name"] for m in fake.models]:

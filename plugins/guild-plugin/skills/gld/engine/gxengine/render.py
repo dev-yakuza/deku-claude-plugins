@@ -336,7 +336,10 @@ class RenderInput:
                         session before) or "local" (defaults.LOCAL_REVIEW_PROVIDER: the same CLI with a loopback Ollama
                         as its server, localprovider) (role only)
       local             provider "local" only: {"base_url": a loopback address, "model": the review model, "num_ctx":
-                        its /api/show window, "model_digest"?} — and paths.local_config_dir (the CLI's own config
+                        its /api/show window, "model_digest"?, "thinking"? (1.5.8 R1: "on" — the default — / "off",
+                        llm.json review.thinking: render_env), "relay"? (1.5.8 T: the loopback address of the
+                        session's localllm.ThinkingRelay — required with thinking "off", refused with "on"; the CLI's
+                        ANTHROPIC_BASE_URL then)} — and paths.local_config_dir (the CLI's own config
                         folder of a local session, <engine home>/llm/claude-config)
       command           the named command string (run only)
       bash_timeout_ms   BASH_MAX_TIMEOUT_MS = the run time limit (I13)
@@ -552,21 +555,35 @@ class RenderInput:
     def _check_local(self):
         """1.5.6 L2 A2 (§3.1, §3.2): a provider-local session is a judge of a low-risk review seat with Read / Write,
         the review model alone (never the Claude allow-list or ladder), effort low, no resume, no code mode; its
-        server a loopback address, its window in range, its CLI config folder its own (never the person's)."""
+        server a loopback address, its window in range, its CLI config folder its own (never the person's).
+        1.5.8 R3: or of the writer seat (defaults.LOCAL_WRITER_STEPS) — then its outputs are exactly the one document
+        of the seat (defaults.LOCAL_WRITER_OUTPUTS), nothing else to write."""
         if self.role_class != codes.RoleClass.JUDGE.value or self.code_mode is True or self.resume is not None:
             raise RenderError("provider local: a judge session only (no work role, no code mode, no resume)")
-        if self.step not in defaults.LOCAL_REVIEW_STEPS:
-            raise RenderError(f"provider local: step {self.step!r} is not a local review seat "
-                              f"({', '.join(defaults.LOCAL_REVIEW_STEPS)})")
+        if self.step in defaults.LOCAL_WRITER_STEPS:
+            one = defaults.LOCAL_WRITER_OUTPUTS[self.step].replace("{issue}", str(self.issue))
+            if self.outputs != [one]:
+                raise RenderError(f"provider local: the writer seat {self.step} writes {one} only, got {self.outputs!r}")
+        elif self.step not in defaults.LOCAL_REVIEW_STEPS:
+            raise RenderError(f"provider local: step {self.step!r} is not a local seat "
+                              f"({', '.join(defaults.LOCAL_STEPS)})")
         loc = self.local
-        if not isinstance(loc, dict) or set(loc) - {"base_url", "model", "num_ctx", "model_digest"} \
+        if not isinstance(loc, dict) or set(loc) - {"base_url", "model", "num_ctx", "model_digest", "thinking",
+                                                    "relay"} \
                 or not {"base_url", "model", "num_ctx"} <= set(loc):
-            raise RenderError("local: {base_url, model, num_ctx[, model_digest]} for provider local")
+            raise RenderError("local: {base_url, model, num_ctx[, model_digest, thinking, relay]} for provider local")
         try:
             localprovider.check_base_url(loc["base_url"])
             localprovider.check_num_ctx(loc["num_ctx"])
+            off = localprovider.check_thinking(loc.get("thinking", localprovider.THINKING_ON)) \
+                == localprovider.THINKING_OFF                                               # 1.5.8 R1
+            if "relay" in loc:
+                localprovider.check_base_url(loc["relay"])
         except ValueError as e:
             raise RenderError(f"local: {e}") from None
+        if off != ("relay" in loc):     # 1.5.8 T: the env alone never turned the model's thinking off
+            raise RenderError("local: thinking off needs the thinking relay (localllm.session_local) — the CLI sends no "
+                              "thinking field to this model" if off else "local: a relay with thinking off only")
         if not isinstance(loc["model"], str) or not _LOCAL_MODEL.match(loc["model"]):
             raise RenderError(f"local.model: a model name, got {loc['model']!r}")
         if self.model != loc["model"]:
@@ -1301,7 +1318,9 @@ def render_env(inp, base_env):
 
     1.5.6 L2 A2: a provider-local role render (RenderInput.provider "local") gets localprovider.session_env after the
     scrub (ANTHROPIC_BASE_URL = the loopback server, ANTHROPIC_AUTH_TOKEN, an empty ANTHROPIC_API_KEY,
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC) and CLAUDE_CONFIG_DIR = paths.local_config_dir; the parent's
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC; 1.5.8 R1: with local.thinking "off" MAX_THINKING_TOKENS "0" — a
+    parent's value of it is scrubbed for every render, `*TOKEN*`; 1.5.8 T: and ANTHROPIC_BASE_URL = local.relay, the
+    session's thinking relay — the env value alone reaches no model) and CLAUDE_CONFIG_DIR = paths.local_config_dir; the parent's
     ANTHROPIC_* are scrubbed as for every render, and base_env's CLAUDE_CONFIG_DIR is still checked against
     paths.claude_config_dir (the person's folder, which stays on the deny list).
 
@@ -1347,7 +1366,8 @@ def render_env(inp, base_env):
         env["BASH_MAX_TIMEOUT_MS"] = str(inp.bash_timeout_ms)
         env["TMPDIR"] = p["run_tmp"]
         if inp.is_local():      # 1.5.6 L2 A2: after the scrub — the loopback server, the CLI's own config folder
-            env.update(localprovider.session_env(inp.local["base_url"]))
+            env.update(localprovider.session_env(inp.local.get("relay") or inp.local["base_url"],      # 1.5.8 T
+                                                 inp.local.get("thinking", localprovider.THINKING_ON)))
             env["CLAUDE_CONFIG_DIR"] = p["local_config_dir"]
     else:
         env["TMPDIR"] = p["srt_tmpdir"]

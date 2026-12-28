@@ -209,6 +209,10 @@ _REQUEST_FIELDS = (
     # 1.5.7 A P2: the done gate with features.plan-notes-to-done-gate on — the person's plan-gate `plan` decisions of
     # this analysis with their notes (driver._human_plan_decisions: [{"at", "note", "acs", "rolled_back"}]), else None
     "human_plan_decisions",
+    # 1.5.8 A: the done gate with features.done-approval-reuse on — the person's done-gate approve before a PR review
+    # this done gate may carry (driver._human_done_approval: {"at", "note", "head", "pr_review_rounds", "changed_paths",
+    # "changed", "unmet"}), else None
+    "human_approval",
 )
 _RESULT_FIELDS = (
     "situation", "called", "answer", "step", "reason", "note", "recommendation", "extra",
@@ -333,6 +337,12 @@ class LeaderRequest:
                     the input's `done_gate.human_plan_decisions`, the done gate's human-deferral sentence when some
                     decision names an AC, and check_answer's approve with an `unmet` AC of some decision's `acs`. None
                     (off): as before.
+    human_approval  1.5.8 A: the done gate (stage 3+) with features.done-approval-reuse on, when a person approved this
+                    Issue's done gate, a PR review came back, and the analysis is the same since (type, risk, risk kinds,
+                    criteria — policy.judgment.approval_reuse) with no new plan and no new irreversible change —
+                    {"at", "note", "head", "pr_review_rounds", "changed_paths", "changed", "unmet"} (driver.
+                    _human_done_approval). Given: the input's `done_gate.human_approval`, the done gate's human-approval
+                    sentence, and check_answer's approve with an `unmet` AC of its `unmet`. None (off, or none): as before.
     """
 
     def __init__(self, **fields):
@@ -1001,7 +1011,7 @@ def check_answer(situation, answer, allowed, ids=None, *, checklist_acs=None, or
                 out.append((F.APPROVE_WITH_OUT_OF_SCOPE.value, f"approve with out-of-scope fixes {foreign}: rerun the "
                             "developer step to take them out, or escalate"))
         if a == A.APPROVE.value:
-            deferred = human_deferred_acs(inp)          # 1.5.7 A P2 — off: empty, the rule of before
+            deferred = human_deferred_acs(inp) | human_approved_acs(inp)    # 1.5.7 A P2, 1.5.8 A — off: empty
             unmet = [v["ac"] for v in verdicts if v["status"] == codes.AcVerdict.UNMET.value and v["ac"] not in deferred]
             if unmet:
                 out.append((F.APPROVE_WITH_UNMET.value, "approve with unmet AC " + _ac_list(unmet)))
@@ -1047,6 +1057,18 @@ def human_deferred_acs(inp):
         if isinstance(d, dict):
             out.update(a for a in d.get("acs") or () if isinstance(a, int) and not isinstance(a, bool))
     return out
+
+
+def human_approved_acs(inp):
+    """1.5.8 A (done-approval-reuse): the AC ids a person approved over `unmet` at this Issue's done gate before a PR
+    review, as far as the engine can bound them — `done_gate.human_approval.unmet` of the call's input (present only with
+    the switch on, and only while the analysis is the same). An `unmet` verdict of one of them does not stop `approve`;
+    whether the review's changes leave the person's grounds standing is the leader's judgment (the done gate's
+    human-approval sentence)."""
+    got = ((inp or {}).get("done_gate") or {}).get("human_approval")
+    if not isinstance(got, dict):
+        return set()
+    return {a for a in got.get("unmet") or () if isinstance(a, int) and not isinstance(a, bool)}
 
 
 def _names_binary(evidence, binary):
@@ -2379,6 +2401,12 @@ def _done_gate_section(r, head, analysis, prior, opened=()):
             extra["human_plan_decisions"] = [
                 {"at": d["at"], "note": _clip(d["note"]), "acs": sorted(d["acs"]), "rolled_back": bool(d["rolled_back"])}
                 for d in r.human_plan_decisions]
+        if _done_approval_on(r):                     # 1.5.8 A — off: the input of before
+            h = r.human_approval
+            extra["human_approval"] = {"at": h["at"], "note": _clip(h["note"]), "head": h["head"],
+                                       "pr_review_rounds": int(h["pr_review_rounds"]),
+                                       "changed_paths": [_clip(p) for p in h["changed_paths"]],
+                                       "changed": int(h["changed"]), "unmet": sorted(h["unmet"])}
     if r.stage >= codes.STAGE4:
         extra.update({"mutations": _mutations(r), "commits": [
             {"sha": sha, "message": _clip(msg)} for sha, msg in _fact("commit_messages", gitops.commit_messages,
@@ -2953,6 +2981,14 @@ def _plan_notes_on(r):
             and isinstance(getattr(r, "human_plan_decisions", None), list) and features.enabled(r.config, PLAN_NOTES))
 
 
+def _done_approval_on(r):
+    """1.5.8 A: features.done-approval-reuse is in effect for this done-gate call (stage 3+, the request's settings) and
+    the request carries a person's earlier approve (LeaderRequest.human_approval). Off or none: the done gate of before."""
+    return (r.situation == SR.DONE_GATE.value and _stage3(r.stage)
+            and isinstance(getattr(r, "human_approval", None), dict)
+            and features.enabled(r.config, judgment.DONE_APPROVAL_REUSE))
+
+
 def _leader_limits_on(r):
     """1.2.0 L2 (plan-4-5 §3.2): features.leader-limits is in effect for this call (stage 3+, the request's settings):
     the count caps count this review round (statemachine.round_used)."""
@@ -3021,12 +3057,14 @@ def _text_switches(r):
     """The switches the leader's task text is read with: _rule_switches, then 1.2.0 L6 stage-select at a plan gate
     whose request carries the engine's selection (features.stage-select in effect — the {{stage-select:…}} sentences
     on). Off: _rule_switches alone, the text of before. 1.5.7 D2 P7: then bug-route at a plan gate
-    (_bug_route_on — the {{allowance:leader.bug-route}} sentence). 1.5.7 D2 P1b: then additive-schema
+    (_bug_route_on — the {{allowance:leader.bug-route}} sentence). 1.5.8 A: done-approval-reuse after the plan-notes one
+    (_done_approval_on — the {{allowance:leader.human-approval}} sentence). 1.5.7 D2 P1b: then additive-schema
     (_additive_schema_on — the {{allowance:leader.additive-schema}} sentence)."""
     return (_rule_switches(r) + ((stages.SWITCH,) if r.situation == SR.PLAN_GATE.value
                                  and getattr(r, "stage_select", None) is not None else ())
             + ((judgment.PLAN_DECISION_REUSE,) if _plan_reuse_on(r) else ())          # 1.5.7 A P1
             + ((PLAN_NOTES,) if _plan_notes_on(r) and any(d["acs"] for d in r.human_plan_decisions) else ())
+            + ((judgment.DONE_APPROVAL_REUSE,) if _done_approval_on(r) else ())       # 1.5.8 A
             + ((BUG_ROUTE,) if r.situation == SR.PLAN_GATE.value and _bug_route_on(r) else ())
             + ((judgment.ADDITIVE_SCHEMA,) if _additive_schema_on(r) else ()))
 

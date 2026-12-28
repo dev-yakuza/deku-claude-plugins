@@ -21,6 +21,21 @@ review-tests seat with provider local in a disposable canary layout, under the h
 the end) → <home>/llm.json `review` {enabled, model, base_url, num_ctx, model_digest, steps, the §3.3 numbers,
 smoke {at, ok, cli_version, model_digest, end, code, …}}. The step-1 settings (`enabled`, tasks) are left as they
 are. `llm status` shows a `review:` line (the block, the server's num_ctx now, smoke-stale).
+
+1.5.8 R1 (v158-l-report.md §3): `llm setup --review --thinking off|on` — review.thinking (default on: the sessions
+of before; without the option the set value stays). The smoke runs with it and records `thinking` and the
+`thinking_tokens` its stream counted (localprovider.thinking_tokens); with thinking off a smoke above
+LOCAL_REVIEW_THINKING_OFF_MAX of them fails (`thinking-not-off`: the means does not reach this model). A smoke of
+another thinking value than the set one is stale. `llm status` shows the value and the smoke's count.
+1.5.8 T (ops/v158-t-report.md): the env value never reached the model (the CLI sends no thinking field to a model it
+does not know) and the R1 smoke passed on 0 tokens of a prompt that asks for no thought. Now a thinking-off smoke runs
+behind localllm.ThinkingRelay (session_local — as replay's sessions do), its instruction asks for a small reckoning
+first (the model thinks on it when thinking is on), and it records the thinking blocks / characters of its stream
+(localprovider.thinking_seen), `thinking_means` relay and the relay's counts — one thinking character, more than
+LOCAL_REVIEW_THINKING_OFF_MAX tokens, or a relay that disabled no request fails it (`thinking-not-off`); a
+thinking-off smoke without `thinking_means` (the R1 ones) is stale.
+`--size-ratio R` (0.5–0.8) sets review.size_ratio — the share of num_ctx a local session's estimated input may take
+(default 0.6; the size check of replay provider:local reads it); it changes no session, so no smoke is stale for it.
 """
 
 import argparse
@@ -35,7 +50,7 @@ import tempfile
 import time
 
 from . import (canary, codes, defaults, feed as feedmod, fsafe, lifecycle, llmtasks as T, localllm as L,
-               localprovider as P, paths as pathsmod, render, schema, session, store)
+               localprovider as P, paths as pathsmod, render, schema, session, store, streamjson)
 
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED = 0, 2, 4
 SWITCH = "local-llm"
@@ -577,8 +592,14 @@ review_settings = T.review_settings           # 1.5.6 L2 A4: llmtasks' and local
 ensure_config_dir = L.ensure_config_dir
 
 
+SMOKE_RECKON = ("Before anything else, work out in your head which of 391, 397 and 403 are prime numbers (keep the "
+                "answer to yourself; it changes nothing below). ")
+"""1.5.8 T: a small reckoning the smoke asks for first — a thinking model thinks on it when thinking is on, so a
+thinking-off smoke that shows no thinking says the means works (a read-and-write alone gave 0 either way)."""
+
+
 def smoke_instruction(in_dir, token_rel):
-    return (f"Smoke check of the review seat. Read the file {os.path.join(in_dir, SMOKE_TOKEN_FILE)} with the Read "
+    return (f"Smoke check of the review seat. {SMOKE_RECKON}Read the file {os.path.join(in_dir, SMOKE_TOKEN_FILE)} with the Read "
             f"tool; it holds one word. Write that word, alone, into {token_rel} with the Write tool. Then answer: "
             f"status done, outputs [\"{token_rel}\"], requests [], blocked_by null, discoveries [], note \"smoke\", "
             f"verdict pass, reviewed [\"{token_rel}\"], checks [{{\"id\": \"{SMOKE_CHECK}\", \"result\": \"pass\", "
@@ -599,7 +620,10 @@ def run_smoke(home, environ, review, client, plugin_root, claude_bin="claude", v
             from None
     rec = {"at": None, "ok": False, "cli_version": version, "model_digest": review.get("model_digest"), "end": None,
            "code": None, "duration_s": None, "turns": None, "prompt_tokens_max": None, "output_tokens_max": None,
-           "structured": False}
+           "structured": False, "thinking": review.get("thinking") or P.THINKING_ON, "thinking_tokens": None,
+           "thinking_blocks": None, "thinking_chars": None}
+    if rec["thinking"] == P.THINKING_OFF:               # 1.5.8 T
+        rec["thinking_means"] = P.THINKING_MEANS
     root = None
     try:
         cfgdir = ensure_config_dir(home)
@@ -613,18 +637,21 @@ def run_smoke(home, environ, review, client, plugin_root, claude_bin="claude", v
         paths["local_config_dir"] = cfgdir
         word = word or "gld-smoke-" + os.urandom(4).hex()       # the tests' fake claude writes a known one
         fsafe.write_text(os.path.join(paths["in_dir"], SMOKE_TOKEN_FILE), word + "\n", root=paths["engine_records"])
-        inp = render.RenderInput(
-            kind="role", role=SMOKE_ROLE, role_class=codes.RoleClass.JUDGE.value, step=SMOKE_STEP, attempt=1,
-            issue=SMOKE_ISSUE, outputs=[SMOKE_OUTPUT], paths=paths, config=config, model=review["model"],
-            effort=defaults.LOCAL_REVIEW_EFFORT, tools=list(defaults.TOOLS[codes.RoleClass.JUDGE.value]),
-            max_budget_usd=session.session_budget(SMOKE_ROLE, defaults.CANARY_BUDGET_KEY), json_schema="result-review",
-            instruction=smoke_instruction(paths["in_dir"], SMOKE_OUTPUT), system_prompt=SMOKE_SYSTEM, resume=None,
-            bash_timeout_ms=60000, provider=P.PROVIDER,
-            local={"base_url": review["base_url"], "model": review["model"], "num_ctx": review["num_ctx"],
-                   "model_digest": review.get("model_digest")})
-        sres = run_session(inp, os.path.dirname(paths["in_dir"]), base_env, claude_bin=claude_bin,
-                           limits={"wall_clock_s": review["wall_clock_s"], "no_output_s": review["no_output_s"]},
-                           version=version, budget_key=defaults.CANARY_BUDGET_KEY)
+        local = {"base_url": review["base_url"], "model": review["model"], "num_ctx": review["num_ctx"],
+                 "model_digest": review.get("model_digest"), "thinking": rec["thinking"]}
+        with L.session_local(local, review["no_output_s"]) as (loc, relay):     # 1.5.8 T: off → behind the relay
+            inp = render.RenderInput(
+                kind="role", role=SMOKE_ROLE, role_class=codes.RoleClass.JUDGE.value, step=SMOKE_STEP, attempt=1,
+                issue=SMOKE_ISSUE, outputs=[SMOKE_OUTPUT], paths=paths, config=config, model=review["model"],
+                effort=defaults.LOCAL_REVIEW_EFFORT, tools=list(defaults.TOOLS[codes.RoleClass.JUDGE.value]),
+                max_budget_usd=session.session_budget(SMOKE_ROLE, defaults.CANARY_BUDGET_KEY),
+                json_schema="result-review", instruction=smoke_instruction(paths["in_dir"], SMOKE_OUTPUT),
+                system_prompt=SMOKE_SYSTEM, resume=None, bash_timeout_ms=60000, provider=P.PROVIDER, local=loc)
+            sres = run_session(inp, os.path.dirname(paths["in_dir"]), base_env, claude_bin=claude_bin,
+                               limits={"wall_clock_s": review["wall_clock_s"], "no_output_s": review["no_output_s"]},
+                               version=version, budget_key=defaults.CANARY_BUDGET_KEY)
+        if relay is not None:
+            rec["relay"] = dict(relay.stats)
         lo = sres.local or {}
         try:
             with open(os.path.join(paths["worktree"], SMOKE_OUTPUT), encoding="utf-8") as f:
@@ -634,8 +661,17 @@ def run_smoke(home, environ, review, client, plugin_root, claude_bin="claude", v
         st = sres.structured
         valid = isinstance(st, dict) and not schema.errors(st, schema.load_schema("result-review")) \
             and st.get("verdict") == "pass"
+        try:                                    # 1.5.8 R1: what the model thought — 1.5.8 T: and its thinking blocks
+            seen = P.thinking_seen(streamjson.read_file(sres.stream_file))
+        except (OSError, TypeError):
+            seen = None
+        rec["thinking_tokens"], rec["thinking_blocks"], rec["thinking_chars"] = (
+            (seen["tokens"], seen["blocks"], seen["chars"]) if seen else (None, None, None))
+        thought = rec["thinking"] == P.THINKING_OFF and (
+            P.thinking_leaked(seen) is not False or not (rec.get("relay") or {}).get("disabled"))
         code = (lo.get("code") or (sres.end if sres.end != codes.SessionEnd.COMPLETED.value else None)
-                or (None if valid else "schema") or (None if wrote else "no-write"))
+                or (None if valid else "schema") or (None if wrote else "no-write")
+                or (P.CODE_THINKING if thought else None))
         rec.update(end=sres.end, code=code, duration_s=round(sres.duration_s or 0.0, 1), turns=lo.get("turns"),
                    prompt_tokens_max=lo.get("prompt_tokens_max"), output_tokens_max=lo.get("output_tokens_max"),
                    structured=st is not None)
@@ -656,11 +692,16 @@ def run_smoke(home, environ, review, client, plugin_root, claude_bin="claude", v
     return rec
 
 
-def setup_review(home, environ, model, base_url, now, client_factory=client_of, smoke=None):
+def setup_review(home, environ, model, base_url, now, client_factory=client_of, smoke=None, steps=None, thinking=None,
+                 size_ratio=None):
     """`llm setup --review`: the review model on the loopback server, its digest and num_ctx (/api/show, in range)
     and — `smoke` given (run_smoke bound to the plugin) — one smoke session → llm.json `review` (enabled). The step-1
     settings stay as they are (no file: the defaults, step 1 off). Refused (nothing written) when the server, the
-    model or its num_ctx is not right; written and then Refused when the smoke failed (the block says why)."""
+    model or its num_ctx is not right; written and then Refused when the smoke failed (the block says why).
+    1.5.8 R3 `steps` (--steps): the seats review.steps names from now on — some of defaults.LOCAL_STEPS (the writer
+    seat test-cases is one only by name); None keeps the block's (a new block: the review seats).
+    1.5.8 R1: `thinking` "on" / "off" sets review.thinking before the smoke, `size_ratio` review.size_ratio (None:
+    the set value stays)."""
     if L.env_off(environ):
         raise Refused(f"{L.ENV_SWITCH}=off in this environment")
     raw, problem = T.read_config(home)
@@ -670,8 +711,17 @@ def setup_review(home, environ, model, base_url, now, client_factory=client_of, 
     old, _ = P.review_of(cfg)
     review = dict(old or P.default_review())
     review["model"] = model or review["model"]
+    if steps is not None:
+        review["steps"] = list(steps)
+        try:
+            P.check_review(review)
+        except ValueError as e:
+            raise Refused(str(e)) from None
     try:
         review["base_url"] = L.check_base_url(base_url or review.get("base_url") or cfg["base_url"])
+        review["thinking"] = P.check_thinking(thinking or review.get("thinking") or P.THINKING_ON)
+        review["size_ratio"] = P.check_size_ratio(size_ratio if size_ratio is not None else
+                                                  review.get("size_ratio", defaults.LOCAL_REVIEW_SIZE_RATIO))
     except ValueError as e:
         raise Refused(str(e)) from None
     client = client_factory({"base_url": review["base_url"], "model": review["model"],
@@ -710,7 +760,8 @@ def review_status(home, environ, raw, client_factory=client_of, cli_version=None
     rep = {"why_off": why, "server": None, "stale": None}
     if r is None:
         return rep
-    rep.update({k: r[k] for k in ("enabled", "model", "base_url", "num_ctx", "steps", "smoke")})
+    rep.update({k: r[k] for k in ("enabled", "model", "base_url", "num_ctx", "steps", "smoke", "thinking",
+                                  "size_ratio")})
     if not r["enabled"]:
         rep["why_off"] = f"{T.CONFIG_FILE} review.enabled is false"
     if L.env_off(environ):
@@ -744,11 +795,28 @@ def format_review(rv):
         line += f" (server: {srv['code']})"
     elif srv and srv["num_ctx"] is not None:
         line += f" (server {srv['num_ctx']})"
+    if rv.get("thinking") == P.THINKING_OFF:            # 1.5.8 R1 (on: the line of before)
+        line += " · thinking off"
+    if rv.get("size_ratio") not in (None, defaults.LOCAL_REVIEW_SIZE_RATIO):
+        line += f" · size ratio {rv['size_ratio']:g}"
     line += f" · {len(rv['steps'])} seats · smoke " + (("ok" if sm.get("ok") else f"failed ({sm.get('code') or sm.get('end')})")
                                                        + f" {sm.get('at')} (CLI {sm.get('cli_version')})" if sm else "none")
+    if sm and sm.get("thinking_tokens") is not None:
+        line += f" · smoke thinking {sm.get('thinking') or P.THINKING_ON}: {sm['thinking_tokens']} tokens"
+        if sm.get("thinking_chars") is not None:        # 1.5.8 T: the blocks of its stream, and by what means
+            line += f", {sm.get('thinking_blocks')} blocks / {sm['thinking_chars']} chars"
+        if sm.get("thinking_means"):
+            line += f" ({sm['thinking_means']})"
     if rv.get("stale"):
         line += f" — {rv['stale']}"
     return line
+
+
+def _steps_arg(value):
+    """1.5.8 R3: --steps `a,b` → [a, b] (None when not given); setup_review checks them (check_review)."""
+    if value is None:
+        return None
+    return [v.strip() for v in value.split(",") if v.strip()]
 
 
 def _cli_version_or_none(environ):
@@ -947,6 +1015,17 @@ def add_parsers(sub, repo_type, issue_type, parser_class):
                         f"{defaults.LOCAL_REVIEW_NUM_CTX_MIN}–{defaults.LOCAL_REVIEW_NUM_CTX_MAX}): its num_ctx and one "
                         "smoke session (provider local, under the heavy-run lock) → llm.json `review`")
     x.add_argument("--no-smoke", action="store_true", help="with --review: no smoke session (the last one stays)")
+    x.add_argument("--steps", metavar="STEP[,STEP…]",
+                   help="1.5.8 R3: with --review — the seats llm.json review.steps names, some of "
+                        f"{', '.join(defaults.LOCAL_STEPS)} (default: the block's; a new one: the review seats)")
+    x.add_argument("--thinking", choices=defaults.LOCAL_REVIEW_THINKINGS,
+                   help="1.5.8 R1, with --review: review.thinking of the local sessions (default: the set value; a new "
+                        f"block {defaults.LOCAL_REVIEW_THINKING}) — the smoke runs with it and counts its thinking tokens")
+    x.add_argument("--size-ratio", type=float, metavar="R",
+                   help="1.5.8 R1, with --review: review.size_ratio — a local session starts when its estimated input "
+                        f"is ≤ R × num_ctx ({defaults.LOCAL_REVIEW_SIZE_RATIO_RANGE[0]}–"
+                        f"{defaults.LOCAL_REVIEW_SIZE_RATIO_RANGE[1]}; default: the set value, a new block "
+                        f"{defaults.LOCAL_REVIEW_SIZE_RATIO})")
     x = hidden(lm.add_parser("run", allow_abbrev=False, help="one batch now, under the heavy-run rules"))
     x.add_argument("--task", action="append", choices=[t for t, s in T.TASKS.items() if s["built"]],
                    help="one each (default: the tasks on in the settings)")
@@ -997,20 +1076,32 @@ def run_cli(args, environ, out, plugin_root=None, client_factory=client_of, cloc
                     raise Refused("the smoke session needs the plugin root (run it through engine.py)")
                 smoke = functools.partial(run_smoke, plugin_root=plugin_root)
             try:
-                r = setup_review(home, environ, args.model, args.base_url, now, client_factory, smoke)
+                r = setup_review(home, environ, args.model, args.base_url, now, client_factory, smoke,
+                                 steps=_steps_arg(args.steps), thinking=args.thinking, size_ratio=args.size_ratio)
             except Refused as e:
                 out.write(f"refused: {e}\n")
                 return EXIT_REFUSED
             sm = r.get("smoke") or {}
             out.write(f"local review model on: {r['model']} (digest {(r['model_digest'] or '')[:12]}, num_ctx "
                       f"{r['num_ctx']}) at {r['base_url']} — {T.config_path(home)}\n"
+                      + f"thinking {r['thinking']} · size ratio {r['size_ratio']:g}\n"
                       + (f"smoke: ok in {sm.get('duration_s')}s, {sm.get('turns')} turns, prompt ≤ "
-                         f"{sm.get('prompt_tokens_max')} tokens (CLI {sm.get('cli_version')})\n" if sm.get("ok")
+                         f"{sm.get('prompt_tokens_max')} tokens, thinking {sm.get('thinking_tokens')} tokens · "
+                         f"{sm.get('thinking_blocks')} blocks · {sm.get('thinking_chars')} chars"
+                         + (f" (relay: {sm['relay'].get('disabled')}/{sm['relay'].get('requests')} requests "
+                            "disabled)" if isinstance(sm.get("relay"), dict) else "")
+                         + f" (CLI {sm.get('cli_version')})\n" if sm.get("ok")
                          else "smoke: not run (--no-smoke) — the review model is ineligible until one passes\n"
                          if not sm else "")
+                      + f"seats: {', '.join(r['steps'])}\n"
                       + "stage A: only `engine.py replay run --variant provider:local` uses it\n")
             return EXIT_OK
         if args.action == "setup":
+            if args.steps is not None:
+                raise Refused("--steps goes with --review (the seats of the local review model)")
+            if args.thinking is not None or args.size_ratio is not None:      # 1.5.8 R1: the review sessions' only
+                out.write("refused: --thinking / --size-ratio go with --review (the local review sessions')\n")
+                return EXIT_REFUSED
             cfg = setup(home, environ, args.model, args.base_url, now, client_factory)
             out.write(f"local model on: {cfg['model']} (digest {cfg['model_digest'][:12]}) at {cfg['base_url']}, "
                       f"Ollama {cfg['ollama_version']} — {T.config_path(home)}\n"

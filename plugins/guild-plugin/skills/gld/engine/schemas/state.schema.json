@@ -453,7 +453,8 @@
           "by": {"enum": ["leader"], "description": "1.1.3: absent = a human's allowance."},
           "basis": {"enum": ["moved", "issue-requires"], "description": "1.1.3, the leader's: codes.TestChangeBasis."},
           "ac": {"type": ["integer", "null"], "description": "1.1.3: the acceptance criterion of an issue-requires allowance."},
-          "reason": {"type": "string", "description": "1.1.3: the leader's reason (shown in the PR body), at most testchange.REASON_MAX characters."}
+          "reason": {"type": "string", "description": "1.1.3: the leader's reason (shown in the PR body), at most testchange.REASON_MAX characters."},
+          "reused": {"type": "object", "additionalProperties": false, "required": ["records", "at"], "description": "1.5.8 A (features.test-change-reuse): a person's allowance of a rolled-back run of this Issue the engine took again before a verification-frozen run (testchange.reuse) — the records folder name and the ts of that allowance.", "properties": {"records": {"type": "string", "minLength": 1}, "at": {"$ref": "#/$defs/ts"}}}
         }
       }
     },

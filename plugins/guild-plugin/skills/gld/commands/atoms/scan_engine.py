@@ -8,8 +8,9 @@ ledger per repository instead (records/<o>/<r>/digest.jsonl, read through `engin
 turns its lines into signals of the same shape as a ground-truth entry, without an LLM:
 
     | digest                                                   | signal kind  |
-    | human_answers[] rerun · replan · close-as-decided ·      | correction   |  a human changed the engine's course
-    |   allow-test-change                                      |              |
+    | human_answers[] rerun · replan · close-as-decided        | correction   |  a human changed the engine's course
+    |   (1.5.8 D: an allow-test-change entry of a line before  |              |  (a leader's allowance was one; a
+    |   1.5.8 is none)                                         |              |  person's rides on their answer)
     | a rollback line (rolled-back · reverted)                 | correction   |  a human undid the run (surprise)
     | leader[] answer escalate                                 | escalation   |  the leader handed it to a human
     | steps[].returns >= 2                                     | loopback     |  the same step sent back again and again
@@ -36,7 +37,7 @@ ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.ab
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
-CORRECTION_ANSWERS = ("rerun", "replan", "close-as-decided", "allow-test-change")
+CORRECTION_ANSWERS = ("rerun", "replan", "close-as-decided")       # 1.5.8 D: no allow-test-change
 FRICTION_STOPS = ("base-red", "rule-unfillable")
 LOOPBACK_MIN = 2
 COUNTED_KINDS = ("correction", "escalation", "loopback", "friction")

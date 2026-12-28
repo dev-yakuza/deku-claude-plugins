@@ -508,7 +508,8 @@ def _writer(w, got):
     """One writing output compared the way replay.compare_session compares writer outputs."""
     e = {"present": got is not None}
     if w["ac_ids"] is not None:
-        e["ac_ids"] = [sorted(w["ac_ids"]), replaymod._ac_ids(got) if got is not None else None]
+        e["ac_ids"] = [sorted(w["ac_ids"]), replaymod._ac_ids(got, os.path.basename(w["path"])) if got is not None
+                       else None]                        # 1.5.8 R3: a writer seat's document by its file name
         e["ac_same"] = got is not None and e["ac_ids"][0] == e["ac_ids"][1]
     else:
         e["jaccard"] = round(replaymod.jaccard(w["paths"], replaymod.path_refs(got)), 4) if got is not None else 0.0
@@ -1027,7 +1028,7 @@ def _human_answers(issue_dir):
     log, _ = measuremod._lines(os.path.join(issue_dir, "log.jsonl"))
     out = []
     for l in log:
-        if l.get("event") != codes.LogEvent.ANSWER.value or l.get("who") != codes.Actor.HUMAN.value:
+        if not codes.is_human_answer(l):
             continue
         d = l.get("data") if isinstance(l.get("data"), dict) else {}
         if not isinstance(d.get("answer"), str):
@@ -1216,7 +1217,7 @@ def _draft(records, f, overrides, environ):
             text = replaymod._blob_text(checkout, o["blob"], environ)
             if text is None:
                 continue
-            ids = replaymod._ac_ids(text)
+            ids = replaymod._ac_ids(text, os.path.basename(o["path"]))         # 1.5.8 R3: test-cases.md too
             writers.append({"step": st, "path": o["path"], "ac_ids": ids,
                             "paths": [] if ids is not None else sorted(replaymod.path_refs(text))})
             for stage in ((codes.STAGE4, 2) if ids is not None and not ac_text else ()):

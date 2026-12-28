@@ -23,7 +23,19 @@ is two sections of one path: one row.
 
 Pure: no git, no file. The driver gives the review roles' text (with features.slim-review-diff on and a step whose
 checks allow it — instructions.slim_review_diff); replay_variants.slim_review_diff gives a recorded one.
+
+1.5.8 R1 (v158-l-report.md §3 R1-2): the local model's diet — `diet(text, issue)`: the review diff of a session the
+local model answers without the sections of four kinds (diet_kind), listed in front instead (path, ±lines, kind; at
+most DIET_LISTED rows): `spec` — every file of this Issue's docs/specs/<issue>/ (not only the session's inputs: the
+spec documents were 39% of the seats' diffs, and the role reads its inputs apart), `lock` — a dependency lock file,
+`asset` — a binary-like or data file, or any file under an assets folder, `generated` — a file a generator writes
+(build_runner parts, protobuf, minified bundles, a generated folder). Source and test sections stay byte for byte;
+a section whose header leave_out could not read stays too. No step name decides it — the local seats' input alone
+(replay_variants.local_diet; the engine never gives it to a Claude session).
 """
+
+import posixpath
+import re
 
 from .. import defaults
 
@@ -185,3 +197,93 @@ def leave_out(text, issue, paths):
     rows = left_out(text, issue, paths)
     kept = "".join("".join(lines) for p, lines in parts if not _out(p, top, paths))
     return block(rows, issue) + kept
+
+
+# --- 1.5.8 R1: the local model's diet ------------------------------------------------------------------------------
+
+DIET_LISTED = 60
+"""The most rows diet's block lists; the rest are one line per kind with their count and lines."""
+DIET_KINDS = ("spec", "lock", "asset", "generated")
+
+LOCK_NAMES = frozenset({"pubspec.lock", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+                        "bun.lockb", "podfile.lock", "gemfile.lock", "cargo.lock", "poetry.lock", "pipfile.lock",
+                        "composer.lock", "go.sum", "package.resolved", "flake.lock", "uv.lock", "mix.lock",
+                        "packages.lock.json", "gradle.lockfile"})
+ASSET_EXTS = frozenset({"png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "svg", "heic", "tif", "tiff",
+                        "ttf", "otf", "woff", "woff2", "eot", "mp3", "wav", "ogg", "m4a", "aac", "flac", "mp4", "mov",
+                        "webm", "pdf", "db", "sqlite", "sqlite3", "riv", "lottie", "zip", "gz", "jar", "keystore"})
+ASSET_DIRS = frozenset({"assets", "asset"})
+GENERATED_DIRS = frozenset({"generated", "__generated__", "gen"})
+_GENERATED_FILE = re.compile(r"\.(g|freezed|gr|mocks|config|pb|pbenum|pbjson|pbserver|chopper|reflectable)\.dart\Z"
+                             r"|_pb2(_grpc)?\.pyi?\Z|\.pb\.(go|cc|h|swift)\Z|\.min\.(js|css)\Z"
+                             r"|\.generated\.[A-Za-z0-9]+\Z|\.(js|css)\.map\Z")
+
+
+def diet_kind(path, issue):
+    """The kind of `path` diet takes out of a local session's review diff — "spec" (under docs/specs/<issue>/),
+    "lock", "asset", "generated" — or None (it stays: source, tests, configuration, other documents, l10n)."""
+    if not isinstance(path, str) or not path:
+        return None
+    if path.startswith(folder(issue)):
+        return "spec"
+    name = posixpath.basename(path).lower()
+    parts = [p.lower() for p in path.split("/")[:-1]]
+    if name in LOCK_NAMES or name.endswith(".lock"):
+        return "lock"
+    if any(p in GENERATED_DIRS for p in parts) or _GENERATED_FILE.search(name):
+        return "generated"
+    ext = name.rsplit(".", 1)[-1] if "." in name else ""
+    if ext in ASSET_EXTS or any(p in ASSET_DIRS for p in parts):
+        return "asset"
+    return None
+
+
+def diet_rows(text, issue):
+    """[{path, kind, added, deleted, binary, new, deleted_file}] of the sections diet takes out, in diff order (a path
+    of two sections — a type change — is one row)."""
+    rows = {}
+    for path, lines in _sections(text):
+        kind = diet_kind(path, issue)
+        if kind is None:
+            continue
+        a, d, b, n, g = _count(lines)
+        r = rows.setdefault(path, {"path": path, "kind": kind, "added": 0, "deleted": 0, "binary": False,
+                                   "new": False, "deleted_file": False})
+        r["added"] += a
+        r["deleted"] += d
+        r["binary"] |= b
+        r["new"] |= n
+        r["deleted_file"] |= g
+    for r in rows.values():
+        if r["new"] and r["deleted_file"]:
+            r["new"] = r["deleted_file"] = False
+    return list(rows.values())
+
+
+def diet_block(rows, issue):
+    """The lines diet puts in front of the diff for `rows` (diet_rows'), "" for none."""
+    if not rows:
+        return ""
+    added, deleted = sum(r["added"] for r in rows), sum(r["deleted"] for r in rows)
+    kinds = ", ".join(k for k in DIET_KINDS if any(r["kind"] == k for r in rows))
+    head = (f"Left out of this diff for this session: {len(rows)} file{'' if len(rows) == 1 else 's'}, +{added} "
+            f"-{deleted} lines — this Issue's documents under {folder(issue)}, lock files, assets and generated files "
+            f"({kinds}). The branch changes them as listed; every source and test file of the branch follows whole. "
+            f"Read one with Read only when your review needs its content.\n")
+    out = [head] + [_row(r).rstrip("\n") + f" [{r['kind']}]\n" for r in rows[:DIET_LISTED]]
+    rest = rows[DIET_LISTED:]
+    for k in DIET_KINDS:
+        ks = [r for r in rest if r["kind"] == k]
+        if ks:
+            out.append(f"  … and {len(ks)} more [{k}]: +{sum(r['added'] for r in ks)} -{sum(r['deleted'] for r in ks)}\n")
+    return "".join(out) + "\n"
+
+
+def diet(text, issue):
+    """`text` without the sections diet_kind names and with diet_block() in front; `text` itself when it has none."""
+    parts = _sections(text)
+    if not any(diet_kind(p, issue) for p, _ in parts):
+        return text
+    rows = diet_rows(text, issue)
+    kept = "".join("".join(lines) for p, lines in parts if diet_kind(p, issue) is None)
+    return diet_block(rows, issue) + kept

@@ -188,7 +188,7 @@ python3 <<SKILL_DIR>>/commands/atoms/scan_engine.py --repo <owner>/<repo>
 
 | From the ledger | Signal `kind` | Notes |
 |---|---|---|
-| the human's answer `rerun` · `replan` · `close-as-decided` · an allowed test change | `correction` | a human changed the engine's course — same weight as a captured correction |
+| the human's answer `rerun` · `replan` · `close-as-decided` | `correction` | a human changed the engine's course — same weight as a captured correction. An `allow-test-change` entry of a line before 1.5.8 is none: it was every allowance, the leader's too (a person's rides on their answer) |
 | a rollback line (`rolled-back` · `reverted`) | `correction`, `surprise: true` | a human undid the run — the strongest kind, like a revert |
 | a leader call answered `escalate` | `escalation` | `role: leader`, by reason |
 | a step sent back ≥2 times | `loopback` | a role-instruction / standard candidate |

@@ -181,6 +181,21 @@ class Metrics(unittest.TestCase):
         self.assertEqual({p["issue"]: p["cost"]["total"] for p in self.r["per_issue"]}, {10: 5.0, 11: 3.0})
 
 
+class DigestCheckHumanAnswers(unittest.TestCase):
+    """1.5.8 D: a ledger line of before held its test-change-allowed lines as allow-test-change answers; the check
+    compares the person's answers (digest.human_answers_of) with the log's answer lines who=human."""
+
+    def test_an_allowance_entry_is_no_mismatch(self):
+        issue = dict(_scan()["issues"][0], issue=99, human_answers=1, test_change_allowed=1)
+        a = {"answer": "rerun", "step": "implement", "stop_reason": "blocked", "at": "t"}
+        line = {"kind": "issue", "issue": 99, "cost": {"total": issue["cost"]["total"]},
+                "human_answers": [a, dict(a, answer="allow-test-change")]}
+        self.assertEqual(measure.digest_check([issue], ([line], 0))["human_answer_mismatch"], [])
+        line["human_answers"] = [dict(a, answer="allow-test-change")]
+        self.assertEqual(measure.digest_check([issue], ([line], 0))["human_answer_mismatch"],
+                         [{"issue": 99, "digest_latest": 0, "log_answer_human": 1, "log_test_change_allowed": 1}])
+
+
 class Classify(unittest.TestCase):
     def setUp(self):
         self.t = measure.load_classes()

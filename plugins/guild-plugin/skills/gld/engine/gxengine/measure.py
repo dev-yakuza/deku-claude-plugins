@@ -417,10 +417,9 @@ def _human_wait(log):
     waits, pending = [], None
     for l in log:
         ev = l.get("event")
-        if (ev == codes.LogEvent.STOP.value and l.get("to") == NEEDS_HUMAN and pending is None
-                and l.get("code") not in codes.WAITING_STOPS):        # 1.5.7 P5: a prerequisite wait asks nobody
+        if ev == codes.LogEvent.STOP.value and codes.asks_person(l) and pending is None:    # 1.5.7 P5 / 1.5.8 D
             pending = _epoch(l.get("ts"))
-        elif ev == codes.LogEvent.ANSWER.value and l.get("who") == codes.Actor.HUMAN.value and pending is not None:
+        elif codes.is_human_answer(l) and pending is not None:
             at = _epoch(l.get("ts"))
             if at is not None:
                 waits.append(max(at - pending, 0.0))
@@ -493,7 +492,7 @@ def issue_facts(issue_dir, repo, number, table):
         "outcome": digestmod.outcome_of(state), "template": _template(state, log), "size": _size(attempts),
         "cost": _cost(state), "log_bad_lines": bad,
         "stops": stops,
-        "human_answers": sum(1 for l in answers if l.get("who") == codes.Actor.HUMAN.value),
+        "human_answers": sum(1 for l in answers if codes.is_human_answer(l)),
         "test_change_allowed": sum(1 for l in log if l.get("event") == codes.LogEvent.TEST_CHANGE_ALLOWED.value),
         "leader_reruns": leader_reruns,
         "back_to": sum(back_by.values()), "back_to_by_cause": back_by,
@@ -602,7 +601,7 @@ def metrics(issues):
             if s["class"] == "unclassified":
                 rs["unclassified"].append({"issue": i["issue"], "folder": i["folder"], "ts": s["ts"], "to": s["to"],
                                            "code": s["code"], "step": s["step"], "key": s["key"], "why": s["basis"]})
-            if s["to"] == NEEDS_HUMAN and s["code"] not in codes.WAITING_STOPS:    # 1.5.7 P5: asks nobody
+            if codes.asks_person(s):                    # 1.5.7 P5: a prerequisite-wait asks nobody (1.5.8 D: one rule)
                 hq["stops"] += 1
                 _add(hq["by_code"], str(s["code"]))
                 _add(hq["by_cause"], s["cause"])
@@ -677,7 +676,8 @@ def prediction(issues):
 
 def digest_check(issues, digest_lines):
     """The ledger against the canonical values for `issues` (the window's): their lines, the latest line's cost vs
-    state.totals, human answers (digest also counts test-change-allowed), Issues with no line."""
+    state.totals, human answers (digest.human_answers_of — 1.5.8 D: a line of before also held its test-change-allowed
+    lines, which are left out; log_test_change_allowed still names them), Issues with no line."""
     lines, broken = digest_lines
     by = {}
     for l in lines:
@@ -699,7 +699,7 @@ def digest_check(issues, digest_lines):
             out["cost_mismatch"].append({"issue": i["issue"], "digest_latest": dc, "state": sc,
                                          "digest_lines": len(ls), "digest_sum": round(sum(
                                              _num((l.get("cost") or {}).get("total")) or 0.0 for l in ls), 4)})
-        dh = len(last.get("human_answers") or ())
+        dh = len(digestmod.human_answers_of(last))
         if dh != i["human_answers"]:
             out["human_answer_mismatch"].append({"issue": i["issue"], "digest_latest": dh,
                                                  "log_answer_human": i["human_answers"],
@@ -734,8 +734,7 @@ def report(scanned, *, records, since=None, until=None, now=None, quality=None):
             "digest_check": digest_check(iss, r["digest"]),
             "per_issue": [{k: i[k] for k in ("issue", "version", "outcome", "template", "size", "cost",
                                              "human_answers", "attempt_duration_s", "elapsed_s")}
-                          | {"stops_needs_human": sum(1 for s in i["stops"] if s["to"] == NEEDS_HUMAN
-                                                    and s["code"] not in codes.WAITING_STOPS)}         # 1.5.7 P5
+                          | {"stops_needs_human": sum(1 for s in i["stops"] if codes.asks_person(s))}   # 1.5.7 P5
                           for i in iss],
         }
         if quality is not None:
@@ -998,8 +997,7 @@ def engine_prs(log, state):
                   and l["ts"] <= ts and _sha((l.get("data") or {}).get("sha"))]
         reviews = [l for l in log if l.get("event") == codes.LogEvent.STOP.value
                    and l.get("code") == codes.StopReason.PR_REVIEW.value and str(l.get("ts") or "") >= ts]
-        answers = [l for l in log if l.get("event") == codes.LogEvent.ANSWER.value
-                   and l.get("who") == codes.Actor.HUMAN.value and str(l.get("ts") or "") > ts]
+        answers = [l for l in log if codes.is_human_answer(l) and str(l.get("ts") or "") > ts]
         heads = []
         for l in log:
             ev, d = l.get("event"), l.get("data") if isinstance(l.get("data"), dict) else {}

@@ -334,7 +334,8 @@ class On(unittest.TestCase):
                 self.assertEqual(driver._rule_switches(types.SimpleNamespace(stage=stage, config=S.config())), want)
 
 
-P2_RULES = {"leader.human-deferral"}     # 1.5.7 A P2: plan-notes-to-done-gate's sentence (test_plan_notes_to_done_gate)
+P2_RULES = {"leader.human-deferral",     # 1.5.7 A P2: plan-notes-to-done-gate's sentence (test_plan_notes_to_done_gate)
+            "leader.human-approval"}     # 1.5.8 A: done-approval-reuse's sentence (test_done_approval_reuse)
 
 
 class TestsOnlyBug(unittest.TestCase):

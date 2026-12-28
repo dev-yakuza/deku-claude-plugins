@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import unittest
 
-from gxengine import canary, codes, defaults, render
+from gxengine import canary, codes, defaults, localprovider, render
 from gxengine.render import RenderError
 
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -640,6 +640,44 @@ class LocalProvider(unittest.TestCase):
                 self.assertNotIn(k, plain, "the parent's ANTHROPIC_* / CLAUDE_CODE_* are scrubbed as before")
         self.assertEqual(plain["CLAUDE_CONFIG_DIR"], "/Users/u/.claude-personal")
 
+    def test_thinking_off_is_one_env_value_of_a_local_session_only(self):
+        """1.5.8 R1: local.thinking "off" → MAX_THINKING_TOKENS "0"; "on" / absent → the env of before; a parent's
+        value reaches no session (scrubbed, `*TOKEN*`); a Claude session keeps the render of before."""
+        base = dict(self.BASE, MAX_THINKING_TOKENS="31999")
+        relay = "http://127.0.0.1:50123"
+        off_loc = dict(self.LOCAL, thinking="off", relay=relay)
+        on = render.render_env(self.build(), self.BASE)
+        self.assertEqual(render.render_env(self.build(local=dict(self.LOCAL, thinking="on")), self.BASE), on)
+        off = render.render_env(self.build(local=off_loc), self.BASE)
+        self.assertEqual(off, dict(on, MAX_THINKING_TOKENS="0", ANTHROPIC_BASE_URL=relay))
+        self.assertEqual(render.render_env(self.build(local=off_loc), base), off)
+        self.assertEqual(render.render_env(self.build(), base), on, "a parent's value: dropped")
+        plain = render.render_env(self.anthropic(), base)
+        self.assertEqual(plain, render.render_env(self.anthropic(), self.BASE))
+        self.assertTrue(render.is_scrubbed(localprovider.ENV_THINKING))
+        for loc in (off_loc, dict(self.LOCAL, thinking="on")):
+            with self.subTest(thinking=loc["thinking"]):      # argv and settings: the same as without it
+                self.assertEqual(render.render_claude_argv(self.build(local=loc), "/c", "/s.json"),
+                                 render.render_claude_argv(self.build(), "/c", "/s.json"))
+                self.assertEqual(render.render_settings(self.build(local=loc)), render.render_settings(self.build()))
+        with self.assertRaises(RenderError):
+            self.build(local=dict(self.LOCAL, thinking="low"))
+
+    def test_thinking_off_renders_only_behind_the_relay(self):
+        """1.5.8 T (ops/v158-t-report.md §1): the env value alone never reached the model (the CLI sends no thinking
+        field to a model it does not know) — a thinking-off local render without local.relay is refused, a relay with
+        thinking on too, and a relay that is not a loopback address."""
+        relay = "http://127.0.0.1:50123"
+        with self.assertRaisesRegex(RenderError, "thinking off needs the thinking relay"):
+            self.build(local=dict(self.LOCAL, thinking="off"))
+        for loc in (dict(self.LOCAL, relay=relay), dict(self.LOCAL, thinking="on", relay=relay)):
+            with self.subTest(loc=loc), self.assertRaisesRegex(RenderError, "a relay with thinking off only"):
+                self.build(local=loc)
+        with self.assertRaisesRegex(RenderError, "loopback"):
+            self.build(local=dict(self.LOCAL, thinking="off", relay="http://10.0.0.2:11434"))
+        env = render.render_env(self.build(local=dict(self.LOCAL, thinking="off", relay=relay)), self.BASE)
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], relay)
+
     def test_the_person_s_config_dir_stays_checked_and_denied(self):
         with self.assertRaises(RenderError):     # base_env names another config dir than paths.claude_config_dir
             render.render_env(self.build(), dict(self.BASE, CLAUDE_CONFIG_DIR="/Users/u/.claude-other"))
@@ -711,6 +749,32 @@ class LocalProvider(unittest.TestCase):
     def test_a_run_has_no_provider(self):
         with self.assertRaises(RenderError):
             build("run-test.json", provider="local")
+
+    def test_the_writer_seat(self):
+        """1.5.8 R3: test-cases (a judge of Read / Write whose result is work) on the local model — the same env, argv
+        and settings as a local review seat but for its one output (whatever a later local-session setting adds to
+        the local branch reaches it too: the same is_local path); any other output list is refused."""
+        one = "docs/specs/42/test-cases.md"
+        w = self.build(step="test-cases", outputs=[one])
+        r = self.build(outputs=[one])                                     # review-tests with the same outputs
+        self.assertTrue(w.is_local())
+        self.assertEqual(render.render_env(w, self.BASE), render.render_env(r, self.BASE))
+        self.assertEqual(render.render_claude_argv(w, "/usr/local/bin/claude", "/tmp/s.json"),
+                         render.render_claude_argv(r, "/usr/local/bin/claude", "/tmp/s.json"))
+        st = render.render_settings(w)
+        self.assertEqual(st, render.render_settings(r))
+        self.assertIn(f"Edit(//Users/u/projects/.gld-app-42/{one})", st["permissions"]["allow"])
+        for why, outs in {"none": [], "another file": ["docs/specs/42/design.md"], "two files": [one, "docs/specs/42/x.md"],
+                          "another Issue": ["docs/specs/7/test-cases.md"], "a glob": ["docs/specs/42/*.md"]}.items():
+            with self.subTest(why=why):
+                with self.assertRaises(RenderError) as e:
+                    self.build(step="test-cases", outputs=outs)
+                self.assertIn("writer seat test-cases", str(e.exception))
+        for step in ("analyze", "diagnose", "design"):                     # writers that are no seat
+            with self.subTest(step=step):
+                with self.assertRaises(RenderError) as e:
+                    self.build(step=step, outputs=[f"docs/specs/42/{step}.md"])
+                self.assertIn("not a local seat", str(e.exception))
 
 
 class RunControlDenyPerFolder(unittest.TestCase):

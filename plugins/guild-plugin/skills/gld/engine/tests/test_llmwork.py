@@ -527,6 +527,28 @@ class ReviewSetup(World):
         rc, out = self.cli("run", "--dry-run")
         self.assertEqual(rc, 0, "step 1 reads its settings as before (the review block is kept, not in its way)")
 
+    def test_setup_review_steps_name_the_writer_seat(self):
+        """1.5.8 R3: --steps sets review.steps (the writer seat test-cases only by name); a later setup without it keeps
+        them; a step outside LOCAL_STEPS, or --steps without --review, is refused and writes nothing."""
+        rc, out = self.cli("setup", "--review", "--no-smoke", "--base-url", self.srv.url,
+                           "--steps", "review-tests, qa,test-cases")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("seats: review-tests, qa, test-cases", out)
+        cfg, _ = T.read_config(self.home)
+        self.assertEqual(cfg["review"]["steps"], ["review-tests", "qa", "test-cases"])
+        with open(T.config_path(self.home)) as f:
+            S.validate(json.load(f), "llm-config")
+        rc, out = self.cli("setup", "--review", "--no-smoke", "--base-url", self.srv.url)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(T.read_config(self.home)[0]["review"]["steps"], ["review-tests", "qa", "test-cases"])
+        before = self.raw()
+        for argv in (("--review", "--no-smoke", "--steps", "analyze"), ("--review", "--no-smoke", "--steps", "qa,qa"),
+                     ("--review", "--no-smoke", "--steps", ","), ("--steps", "test-cases")):
+            with self.subTest(argv=argv):
+                rc, out = self.cli("setup", *argv, "--base-url", self.srv.url)
+                self.assertEqual(rc, LW.EXIT_REFUSED, out)
+                self.assertEqual(self.raw(), before)
+
     def test_refused_writes_nothing(self):
         cases = [("no num_ctx", {"parameters": "temperature 1"}, (), "sets no num_ctx"),
                  ("too large", {"parameters": "num_ctx 131072"}, (), "outside 32768..98304"),
@@ -569,6 +591,68 @@ class ReviewSetup(World):
         self.assertFalse(cfg["review"]["smoke"]["ok"], "a failed smoke is written")
         self.assertIn("failed", localprovider.smoke_stale(cfg["review"], "2.1.352", "e" * 64))
 
+    def test_setup_review_thinking(self):
+        """1.5.8 R1: `--thinking off|on` sets review.thinking (without it the set value stays); without --review it is
+        refused; the status line names thinking off and the smoke's count."""
+        rc, out = self.cli("setup", "--review", "--no-smoke", "--thinking", "off", "--base-url", self.srv.url)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("thinking off · size ratio 0.6\n", out)
+        cfg, _ = T.read_config(self.home)
+        self.assertEqual(cfg["review"]["thinking"], "off")
+        with open(T.config_path(self.home)) as f:
+            S.validate(json.load(f), "llm-config")
+        rc, out = self.cli("setup", "--review", "--no-smoke", "--base-url", self.srv.url)
+        self.assertEqual((rc, T.read_config(self.home)[0]["review"]["thinking"]), (0, "off"), "the set value stays")
+        seen = []
+
+        def smoke(home, environ, review, client):
+            seen.append(review["thinking"])
+            return {"at": "2026-12-22T00:00:00Z", "ok": True, "cli_version": "2.1.352", "model_digest": "e" * 64,
+                    "end": "completed", "code": None, "structured": True, "thinking": review["thinking"],
+                    "thinking_tokens": 0, "thinking_blocks": 0, "thinking_chars": 0,
+                    **({"thinking_means": "relay", "relay": {"requests": 2, "disabled": 2, "errors": 0}}
+                       if review["thinking"] == "off" else {})}
+        r = LW.setup_review(self.home, self.env, None, self.srv.url, W.NOW_EPOCH, smoke=smoke, thinking="on")
+        self.assertEqual((seen, r["thinking"], r["smoke"]["thinking"]), (["on"], "on", "on"))
+        r = LW.setup_review(self.home, self.env, None, self.srv.url, W.NOW_EPOCH, smoke=smoke, thinking="off")
+        self.assertEqual((seen[-1], r["smoke"]["thinking_tokens"]), ("off", 0))
+        self.assertIsNone(localprovider.smoke_stale(r, "2.1.352", "e" * 64))
+        with open(T.config_path(self.home)) as f:
+            S.validate(json.load(f), "llm-config")
+        rep = LW.status_report(self.home, self.env, W.NOW_EPOCH, repos_doc={"data": {"repos": []}},
+                               cli_version=lambda: "2.1.352")
+        self.assertEqual(LW.format_review(rep["review"]),
+                         f"review: on — model {REVIEW_MODEL} · num_ctx 65536 (server 65536) · thinking off · 7 seats · "
+                         "smoke ok 2026-12-22T00:00:00Z (CLI 2.1.352) · smoke thinking off: 0 tokens, 0 blocks / 0 chars (relay)")
+        before = self.raw()
+        rc, out = self.cli("setup", "--thinking", "off", "--base-url", self.srv.url)
+        self.assertEqual((rc, self.raw()), (LW.EXIT_REFUSED, before), out)
+        rc, out = self.cli("setup", "--review", "--thinking", "low")
+        self.assertEqual((rc, self.raw()), (LW.EXIT_USAGE, before), out)
+
+    def test_setup_review_size_ratio(self):
+        """1.5.8 R1: `--size-ratio R` (0.5–0.8) sets review.size_ratio; the set value stays without it; outside the
+        range refused, nothing written; the status line names a ratio other than 0.6."""
+        rc, out = self.cli("setup", "--review", "--no-smoke", "--size-ratio", "0.75", "--base-url", self.srv.url)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("size ratio 0.75\n", out)
+        self.assertEqual(T.read_config(self.home)[0]["review"]["size_ratio"], 0.75)
+        with open(T.config_path(self.home)) as f:
+            S.validate(json.load(f), "llm-config")
+        rc, out = self.cli("setup", "--review", "--no-smoke", "--base-url", self.srv.url)
+        self.assertEqual((rc, T.read_config(self.home)[0]["review"]["size_ratio"]), (0, 0.75))
+        before = self.raw()
+        for bad in ("0.4", "0.81", "1"):
+            with self.subTest(bad=bad):
+                rc, out = self.cli("setup", "--review", "--no-smoke", "--size-ratio", bad, "--base-url", self.srv.url)
+                self.assertEqual((rc, self.raw()), (LW.EXIT_REFUSED, before), out)
+                self.assertIn("size_ratio must be a number in 0.5..0.8", out)
+        rc, out = self.cli("setup", "--size-ratio", "0.7", "--base-url", self.srv.url)
+        self.assertEqual((rc, self.raw()), (LW.EXIT_REFUSED, before), out)
+        rep = LW.status_report(self.home, self.env, W.NOW_EPOCH, repos_doc={"data": {"repos": []}},
+                               cli_version=lambda: "2.1.352")
+        self.assertIn(" · num_ctx 65536 (server 65536) · size ratio 0.75 · 7 seats · smoke none", LW.format_review(rep["review"]))
+
     def test_status_review_line(self):
         rep = LW.status_report(self.home, self.env, W.NOW_EPOCH, repos_doc={"data": {"repos": []}})
         self.assertIsNone(rep["review"])
@@ -609,9 +693,9 @@ class ReviewSmoke(World):
         self.fake_home = os.path.join(self.root, "realhome")
         os.makedirs(os.path.join(self.fake_home, ".claude"))
 
-    def scenario(self, write=True, verdict="pass", prompt=20000):
+    def scenario(self, write=True, verdict="pass", prompt=20000, thought=0, block=None, messages=False):
         out = LW.SMOKE_OUTPUT
-        path = os.path.join(self.root, f"smoke-{write}-{verdict}-{prompt}.json")
+        path = os.path.join(self.root, f"smoke-{write}-{verdict}-{prompt}-{thought}-{block}-{messages}.json")
         res = {"status": "done", "outputs": [out], "requests": [], "blocked_by": None, "discoveries": [], "note": "smoke",
                "verdict": verdict, "reviewed": [out], "checks": [{"id": LW.SMOKE_CHECK, "result": "pass", "note": "x"}],
                "findings": []}
@@ -620,9 +704,20 @@ class ReviewSmoke(World):
                       "input_tokens": prompt, "output_tokens": 50}}},
                   {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "total_cost_usd": 0.2,
                    "usage": {}}]
+        if thought:                                 # 1.5.8 R1: the CLI's running count while the model thinks
+            events[1:1] = [{"type": "system", "subtype": "thinking_tokens", "estimated_tokens": thought // 2,
+                            "estimated_tokens_delta": thought // 2},
+                           {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": thought,
+                            "estimated_tokens_delta": thought - thought // 2}]
+        if block:                                   # 1.5.8 T: a thinking block of the model's own words
+            events[1:1] = [{"type": "assistant", "message": {"id": "a0", "content": [
+                {"type": "thinking", "thinking": block, "signature": ""}]}}]
+        actions = [{"op": "write", "path": out, "content": self.WORD + "\n"}] if write else []
+        if messages:                                # 1.5.8 T: the CLI's one request to its server
+            actions.append({"at": "start", "op": "messages", "path": os.path.join(self.root, "messages-answer.txt")})
         with open(path, "w") as f:
             json.dump({"format": 1, "events": events, "init_from_argv": True, "structured_output": res,
-                       "actions": [{"op": "write", "path": out, "content": self.WORD + "\n"}] if write else []}, f)
+                       "actions": actions}, f)
         return path
 
     def env_with(self, scn):
@@ -659,6 +754,54 @@ class ReviewSmoke(World):
                 rec = self.smoke(scn)
                 self.assertFalse(rec["ok"])
                 self.assertEqual(rec["code"], code)
+
+    def test_the_smoke_counts_thinking_and_fails_thinking_off_that_still_thinks(self):
+        """1.5.8 R1: the smoke runs with review.thinking (off → the CLI's MAX_THINKING_TOKENS 0 in its env) and records
+        the thinking tokens its stream counted; thinking off above LOCAL_REVIEW_THINKING_OFF_MAX fails. 1.5.8 T: off
+        runs behind the relay — the (fake) CLI's request reaches the server with thinking disabled, the record has the
+        relay's counts, `thinking_means` relay and the stream's thinking blocks; one thinking character fails it, and
+        so does a session whose requests never went through the relay (nothing disabled)."""
+        rec = self.smoke(self.scenario(thought=900, messages=True))
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual((rec["thinking"], rec["thinking_tokens"]), ("on", 900))
+        call = fakes.claude_calls(self.log)[0]
+        self.assertNotIn("MAX_THINKING_TOKENS", call["env"])
+        self.assertEqual(call["env"]["ANTHROPIC_BASE_URL"], self.srv.url, "thinking on: no relay")
+        self.assertNotIn("thinking_means", rec)
+        self.assertNotIn("relay", rec)
+        self.assertNotIn("thinking", self.messages()[-1])
+        self.review = dict(self.review, thinking="off")
+        rec = self.smoke(self.scenario(messages=True))
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual((rec["thinking"], rec["thinking_tokens"], rec["thinking_blocks"], rec["thinking_chars"],
+                          rec["thinking_means"], rec["relay"]),
+                         ("off", 0, 0, 0, "relay", {"requests": 1, "disabled": 1, "errors": 0}))
+        env = fakes.claude_calls(self.log)[0]["env"]
+        self.assertEqual(env["MAX_THINKING_TOKENS"], "0")
+        self.assertNotEqual(env["ANTHROPIC_BASE_URL"], self.srv.url, "the CLI talks to the relay")
+        self.assertEqual(self.messages()[-1]["thinking"], {"type": "disabled"})
+        self.assertIsNone(localprovider.smoke_stale(dict(self.review, smoke=rec), rec["cli_version"],
+                                                    rec["model_digest"]))
+        self.assertTrue(self.smoke(self.scenario(thought=defaults.LOCAL_REVIEW_THINKING_OFF_MAX, messages=True))["ok"])
+        for why, scn, n in (("tokens", self.scenario(thought=defaults.LOCAL_REVIEW_THINKING_OFF_MAX + 2, messages=True),
+                             defaults.LOCAL_REVIEW_THINKING_OFF_MAX + 2),
+                            ("a thinking block", self.scenario(block="I think", messages=True), 0),
+                            ("no request through the relay", self.scenario(), 0)):
+            with self.subTest(why=why):
+                rec = self.smoke(scn)
+                self.assertEqual((rec["ok"], rec["code"], rec["thinking_tokens"]), (False, "thinking-not-off", n))
+        self.assertEqual(rec["relay"], {"requests": 0, "disabled": 0, "errors": 0})
+        self.assertEqual(set(rec) - {"error"}, set(localprovider.SMOKE_KEYS))
+
+    def test_the_smoke_asks_for_a_reckoning(self):
+        """1.5.8 T: the R1 smoke (read a word, write it) gave a thinking model nothing to think about — 0 thinking with
+        thinking on or off; the instruction now asks for a small reckoning first."""
+        self.smoke(self.scenario())
+        argv = fakes.claude_calls(self.log)[0]["argv"]
+        self.assertIn(LW.SMOKE_RECKON, argv[argv.index("-p") + 1])
+
+    def messages(self):
+        return [b for m, p, b in self.srv.requests if m == "POST" and p.startswith("/v1/messages")]
 
     def test_the_heavy_lock_held_refuses_and_unloads_nothing(self):
         fd = LW.take(pathsmod.heavy_run_lock(self.home), self.home)

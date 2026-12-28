@@ -137,6 +137,99 @@ class Real(unittest.TestCase):
         self.assertEqual(reviewdiff.leave_out("", ISSUE, GIVEN), "")
 
 
+class Diet(unittest.TestCase):
+    """1.5.8 R1 (v158-l-report.md §3 R1-2): the local model's diet — every file of this Issue's docs/specs/<N>/, lock
+    files, assets and generated files leave a local session's review diff (listed in front with ±lines and kind);
+    source, tests, configuration, other documents and l10n stay byte for byte. Real git output."""
+
+    KINDS = {
+        f"{SPECS}analysis.md": "spec", f"{SPECS}procedure.yaml": "spec", f"{SPECS}evidence/run.txt": "spec",
+        f"{SPECS}shot.png": "spec", "pubspec.lock": "lock", "web/package-lock.json": "lock", "ios/Podfile.lock": "lock",
+        "go.sum": "lock", "assets/img/logo.png": "asset", "assets/data/words.json": "asset", "fonts/a.ttf": "asset",
+        "lib/model.g.dart": "generated", "lib/model.freezed.dart": "generated", "lib/generated/l10n.dart": "generated",
+        "web/app.min.js": "generated", "api/x_pb2.py": "generated",
+    }
+    KEPT = ("docs/specs/120/analysis.md", "docs/specs/12.md", "docs/guide.md", "src/a.py", "test/a_test.py",
+            "lib/l10n/app_en.arb", ".github/workflows/ci.yml", "package.json", "lib/generator.dart", "lnk")
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="gx-diet-")
+        self.addCleanup(self._tmp.cleanup)
+        tmp = os.path.realpath(self._tmp.name)
+        self.repo = GitRepo.create(tmp, files={"README.md": "init\n", "src/a.py": "x = 1\n", "pubspec.lock": "a: 1\n",
+                                               "lnk": "file\n"})
+        base = self.repo.head()
+        self.ctx = gitops.create_issue_worktree(self.repo.path, os.path.join(tmp, ".gld-repo-12"), "gld/12", base,
+                                                base_env=self.repo.env)
+        wt = self.ctx.work_tree
+        for rel in list(self.KINDS) + list(self.KEPT):
+            if rel == "lnk":
+                continue
+            full = os.path.join(wt, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            if rel.endswith((".png", ".ttf")):
+                with open(full, "wb") as f:
+                    f.write(b"\x89PNG\x00\x01" + rel.encode())
+            else:
+                self.repo.write(rel, f"line of {rel}\nmore\n", cwd=wt)
+        self.repo.write("src/a.py", "x = 2\n", cwd=wt)
+        self.repo.write("pubspec.lock", "a: 2\nb: 1\n", cwd=wt)
+        os.remove(os.path.join(wt, "lnk"))
+        os.symlink("README.md", os.path.join(wt, "lnk"))
+        self.head = self.repo.commit("work", cwd=wt)
+        self.full = gitops.review_diff_text(self.ctx, self.head)
+
+    def test_kinds(self):
+        for path, kind in self.KINDS.items():
+            with self.subTest(path=path):
+                self.assertEqual(reviewdiff.diet_kind(path, ISSUE), kind)
+        for path in self.KEPT + ("src/assets_loader.py", "lib/gen_utils.dart", "lib/lockscreen.dart", "", None):
+            with self.subTest(path=path):
+                self.assertIsNone(reviewdiff.diet_kind(path, ISSUE))
+        self.assertIsNone(reviewdiff.diet_kind(f"{SPECS}analysis.md", 120), "another Issue's folder is a document")
+
+    def test_the_rest_is_the_same_bytes_in_the_same_order(self):
+        got = reviewdiff.diet(self.full, ISSUE)
+        head, body = got.split("\n\n", 1)
+        want = "".join("".join(lines) for p, lines in reviewdiff._sections(self.full)
+                       if reviewdiff.diet_kind(p, ISSUE) is None)
+        self.assertEqual(body, want)
+        for kept in self.KEPT:
+            with self.subTest(kept=kept):
+                self.assertIn(f"diff --git a/{kept} b/{kept}", body)
+        self.assertEqual(body.count("diff --git a/lnk b/lnk"), 2)
+        for gone in self.KINDS:
+            with self.subTest(gone=gone):
+                self.assertNotIn(f"a/{gone} b/{gone}", body)
+                self.assertIn(f"  {gone}: ", head)
+        self.assertLess(len(got), len(self.full))
+
+    def test_block(self):
+        got = reviewdiff.diet(self.full, ISSUE)
+        head = got.split("\n\n", 1)[0] + "\n"
+        rows = reviewdiff.diet_rows(self.full, ISSUE)
+        self.assertEqual({r["path"]: r["kind"] for r in rows}, self.KINDS)
+        a, d = sum(r["added"] for r in rows), sum(r["deleted"] for r in rows)
+        self.assertTrue(head.startswith(f"Left out of this diff for this session: {len(rows)} files, +{a} -{d} lines — "
+                                        f"this Issue's documents under {SPECS}, lock files, assets and generated "
+                                        "files (spec, lock, asset, generated)."), head)
+        self.assertIn("  pubspec.lock: +2 -1 [lock]\n", head)
+        self.assertIn(f"  {SPECS}shot.png: binary (new) [spec]\n", head)
+        self.assertIn(f"  {SPECS}analysis.md: +2 -0 (new) [spec]\n", head)
+        self.assertIn("Read one with Read only when your review needs its content.", head)
+
+    def test_listed_max_and_nothing_to_leave_out(self):
+        many = "".join(f"diff --git a/assets/i{n}.png b/assets/i{n}.png\nBinary files differ\n" for n in range(70))
+        text = many + "diff --git a/pubspec.lock b/pubspec.lock\n@@ -1 +1 @@\n-a\n+b\n"
+        head = reviewdiff.diet(text, ISSUE)
+        self.assertEqual(head.count(" [asset]\n"), reviewdiff.DIET_LISTED)
+        self.assertIn(f"  … and {70 - reviewdiff.DIET_LISTED} more [asset]: +0 -0\n", head)
+        self.assertIn("  … and 1 more [lock]: +1 -1\n", head)
+        src = "diff --git a/src/a.py b/src/a.py\n@@ -1 +1 @@\n-x\n+y\n"
+        self.assertIs(reviewdiff.diet(src, ISSUE), src)
+        self.assertEqual(reviewdiff.diet("", ISSUE), "")
+
+
 class FromContracts(unittest.TestCase):
     """D6s2: what a review leaves out follows from the step contracts (data/steps `reads`) and the S3 registry — no
     step name. Every role step that reads in:review.diff leaves out the docs/specs/<N>/ documents of its `reads` only;

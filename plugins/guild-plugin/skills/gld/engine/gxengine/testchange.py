@@ -34,6 +34,13 @@ with a done-gate `rerun` too, and the safety-net checks count it (removal_allowa
 covers any verification file of the base (golden, runner, CI, comparison config — an acceptance criterion requires
 the change), `moved` stays for test files. A base file DELETED on the branch is refused for either seat at once:
 an allowance is a content change; deleting a base test file has no allowance kind before 1.2.0.
+
+1.5.8 A (features.test-change-reuse, off by default): a person's allowance is gone after `/gld rollback` (the state is
+archived with the records folder) and the new run stopped on the same files again. With the switch on, a person's
+allowance logs the base blob of each file (BASE_BLOBS); before a verification-frozen run of a later run of the same Issue
+the engine (driver._reuse_test_changes) takes those allowances again (`reuse`) when every file the check would fail on
+is one the person allowed, with the same base blob — the same files or fewer. A new file, a change that is no content
+change, another base version or a condition apply would refuse → nothing is reused, the stop of before.
 """
 
 import hashlib
@@ -167,7 +174,7 @@ def _leader_basis_problem(grant, removals, acs):
 
 
 def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answer=codes.LeaderAnswer.RERUN.value,
-          who=codes.Actor.HUMAN.value, grants=None, removals=None, acs=None, switches=()):
+          who=codes.Actor.HUMAN.value, grants=None, removals=None, acs=None, switches=(), record_base=False):
     """Add `paths` to state["allowed_test_changes"] and return [log (event, fields)]; Refused otherwise.
 
     Conditions (all): the stop waits for a human and is one `answer` answers (ANSWERS: rerun — `blocked`,
@@ -186,7 +193,8 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
     verification file of the base (golden, runner, CI, comparison config too) or a file the gate lists; and the basis
     must hold: `removals` = test_removals(ctx, plugin_root) for `moved`, `acs` = the analysis' AC ids for
     `issue-requires`. 1.2.0 C1: `switches` = the ③ rule switches in effect — with allow-foreign-file a file a step owns
-    is no refusal (E10 lifted: the developer may change it, disclosed as other-role-file)."""
+    is no refusal (E10 lifted: the developer may change it, disclosed as other-role-file). 1.5.8 A: `record_base` (a
+    person's allowance with features.test-change-reuse in effect) — the log line's data also carries BASE_BLOBS."""
     leader = who == codes.Actor.LEADER.value
     if leader:
         problem = leader_problem(answer, grants)
@@ -212,35 +220,9 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
         if target.role_class != codes.RoleClass.WORK.value:
             raise Refused(f"{step!r} is not a work step — only a developer step changes files")
     by_path = {g["path"]: g for g in grants or ()} if leader else {}
-    try:
-        head = gitops.head(ctx)
-    except gitops.GitError as e:
-        raise Refused(f"HEAD could not be read: {e}") from e
-    for p in paths:
-        try:
-            got = gitops.blob(ctx, ctx.base_sha, p)
-            at_head = gitops.blob(ctx, head, p)
-        except gitops.GitError as e:
-            raise Refused(f"{p}: the recorded base could not be read: {e}") from e
-        if got is None or got[2] is None or not gitops.is_regular_mode(got[0]):
-            raise Refused(f"{p}: not a regular file of the recorded base {ctx.base_sha[:12]} "
-                          "(a new test file needs no allowance)")
-        if at_head is None:
-            raise Refused(f"{p}: deleted on the branch — an allowance lets the content of a base file change, never "
-                          "delete it (deleting a base test file has no allowance before 1.2.0: keep the file with what "
-                          "remains, or escalate)")
-        listed = p in (removals or {})
-        kind = policypaths.classify(p, config)                       # 1.2.0 B1: the one path definition
-        if leader and by_path[p]["basis"] == codes.TestChangeBasis.MOVED.value:
-            if not kind.base_test and not listed:
-                raise Refused(f"{p}: not a test of the base (no verification rule of category test, and the commit "
-                              "gate lists no assertion it lost) — `moved` is for test files")
-        elif not kind.verification and not listed:
-            raise Refused(f"{p}: under no verification rule of the repository settings, and the commit gate lists no "
-                          "assertion it lost — nothing freezes it")
-        owner = ownership.owner(p, {"procedure": procedure, "owned": owned})
-        if owner is not None and ownership.FOREIGN_FILE not in switches:                      # 1.2.0 C1
-            raise Refused(f"{p}: owned by step {owner!r} — such a file (a safety net) can never be allowed (E10)")
+    moved = {p for p, g in by_path.items() if g["basis"] == codes.TestChangeBasis.MOVED.value}
+    base_blobs = _checked_paths(paths, ctx=ctx, config=config, procedure=procedure, owned=owned, removals=removals,
+                                switches=switches, moved=moved)
     for g in grants or () if leader else ():
         problem = _leader_basis_problem(g, removals, acs)
         if problem:
@@ -260,9 +242,92 @@ def apply(state, paths, note, *, step, procedure, config, ctx, owned, now, answe
             **({"answer": answer} if answer != codes.LeaderAnswer.RERUN.value else {})}
     if leader:
         data["grants"] = [{"path": g["path"], "basis": g["basis"], "ac": g["ac"]} for g in grants]
+    elif record_base:                                   # 1.5.8 A: features.test-change-reuse — what the person allowed
+        data[BASE_BLOBS] = {p: base_blobs[p] for p in sorted(paths)}
     return [(codes.LogEvent.TEST_CHANGE_ALLOWED.value,
              {"who": codes.Actor.LEADER.value if leader else codes.Actor.HUMAN.value, "step": step or stop.get("step"),
               "data": data})]
+
+
+SWITCH = "test-change-reuse"
+"""1.5.8 A: the switch (features.KNOWN) that reuses a person's allowance after a rollback."""
+BASE_BLOBS = "base_blobs"
+"""1.5.8 A (features.test-change-reuse): the `test-change-allowed` log line data key of a person's allowance — {path: the
+blob sha of that file at the recorded base} — the version of the file the person allowed to change; a later run of the
+same Issue after a rollback reuses the allowance only for a file whose base blob is still this one (reuse)."""
+
+
+def _checked_paths(paths, *, ctx, config, procedure, owned, removals, switches, moved=(), same_mode=False):
+    """The per-path conditions of an allowance (apply's, and reuse's again) → {path: its blob sha at the recorded base};
+    Refused at the first path that fails: a regular file of the recorded base (ctx.base_sha) that HEAD still holds,
+    under a `verification` rule of `config` or listed by the commit gate (`removals`) — a `moved` path (a leader's) a
+    test of the base — and in no step's files (`owned`, E10; allow-foreign-file among `switches` lifts it). `same_mode`
+    (reuse): HEAD holds it with the base's mode too — what an allowance covers is the content alone."""
+    try:
+        head = gitops.head(ctx)
+    except gitops.GitError as e:
+        raise Refused(f"HEAD could not be read: {e}") from e
+    out = {}
+    for p in paths:
+        try:
+            got = gitops.blob(ctx, ctx.base_sha, p)
+            at_head = gitops.blob(ctx, head, p)
+        except gitops.GitError as e:
+            raise Refused(f"{p}: the recorded base could not be read: {e}") from e
+        if got is None or got[2] is None or not gitops.is_regular_mode(got[0]):
+            raise Refused(f"{p}: not a regular file of the recorded base {ctx.base_sha[:12]} "
+                          "(a new test file needs no allowance)")
+        if at_head is None:
+            raise Refused(f"{p}: deleted on the branch — an allowance lets the content of a base file change, never "
+                          "delete it (deleting a base test file has no allowance before 1.2.0: keep the file with what "
+                          "remains, or escalate)")
+        if same_mode and at_head[0] != got[0]:
+            raise Refused(f"{p}: its mode changed on the branch ({got[0]} → {at_head[0]}) — an allowance covers the "
+                          "content alone")
+        listed = p in (removals or {})
+        kind = policypaths.classify(p, config)                       # 1.2.0 B1: the one path definition
+        if p in moved:
+            if not kind.base_test and not listed:
+                raise Refused(f"{p}: not a test of the base (no verification rule of category test, and the commit "
+                              "gate lists no assertion it lost) — `moved` is for test files")
+        elif not kind.verification and not listed:
+            raise Refused(f"{p}: under no verification rule of the repository settings, and the commit gate lists no "
+                          "assertion it lost — nothing freezes it")
+        owner = ownership.owner(p, {"procedure": procedure, "owned": owned})
+        if owner is not None and ownership.FOREIGN_FILE not in switches:                      # 1.2.0 C1
+            raise Refused(f"{p}: owned by step {owner!r} — such a file (a safety net) can never be allowed (E10)")
+        out[p] = got[1]
+    return out
+
+
+def reuse(state, decided, *, procedure, config, ctx, owned, now, removals=None, switches=()):
+    """1.5.8 A (features.test-change-reuse): a person's allowances from a rolled-back run of this Issue, taken again by
+    the engine — `decided` = {path: {"blob", "records", "at", "note_sha256"}} (driver._rolled_back_test_changes, only the
+    paths the check needs now). Each path passes apply's conditions again (_checked_paths) and its blob at the recorded
+    base is the one the person allowed (`blob` — another version of the file is another decision: Refused). All or
+    nothing: the state changes only when every path passes. A path allowed in this run already keeps its entry. The new
+    entries are a person's (no `by`) with `reused` {records, at}. Returns the new entries."""
+    paths = sorted(decided)
+    if not paths:
+        raise Refused("no allowance to reuse")
+    base = _checked_paths(paths, ctx=ctx, config=config, procedure=procedure, owned=owned, removals=removals,
+                          switches=switches, same_mode=True)
+    for p in paths:
+        if base[p] != decided[p].get("blob"):
+            raise Refused(f"{p}: the recorded base holds another version of it than the one the person allowed "
+                          f"({str(decided[p].get('blob'))[:12]} then, {base[p][:12]} now)")
+    have = list(state.get("allowed_test_changes") or [])
+    known = {x["path"] for x in have}
+    rows = [{"path": p, "at": now, "note_sha256": decided[p]["note_sha256"],
+             "reused": {"records": decided[p]["records"], "at": decided[p]["at"]}} for p in paths if p not in known]
+    state["allowed_test_changes"] = have + rows
+    return rows
+
+
+def reused(state):
+    """1.5.8 A: {path: {"records", "at"}} of the entries reuse made (the PR body says whose decision they carry)."""
+    return {x["path"]: dict(x["reused"]) for x in (state or {}).get("allowed_test_changes") or ()
+            if isinstance(x, dict) and isinstance(x.get("reused"), dict)}
 
 
 def allowed(state):

@@ -893,15 +893,20 @@ class LocalProvider(unittest.TestCase):
         srv.models.append({"name": self.MODEL, "model": self.MODEL, "digest": self.DIGEST, "size": 1})
         return srv
 
-    def local_scenario(self, name, structured, prompt=20000, output=50):
+    def local_scenario(self, name, structured, prompt=20000, output=50, messages=False, block=None):
         path = os.path.join(self.tmp, name)
         events = [{"type": "system", "subtype": "init", "session_id": "s", "tools": [], "model": "m"},
                   {"type": "assistant", "message": {"id": "a1", "content": [], "usage": {
                       "input_tokens": prompt, "output_tokens": output}}},
                   {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "total_cost_usd": 0.7,
                    "usage": {}}]
+        if block:                                       # 1.5.8 T: the model's thinking in the stream
+            events[1:1] = [{"type": "assistant", "message": {"id": "a0", "content": [
+                {"type": "thinking", "thinking": block, "signature": ""}]}}]
+        actions = [{"at": "start", "op": "messages", "path": path + ".answer"}] if messages else []   # 1.5.8 T
         with open(path, "w", encoding="utf-8") as f:
-            json.dump({"format": 1, "events": events, "init_from_argv": True, "structured_output": structured}, f)
+            json.dump({"format": 1, "events": events, "init_from_argv": True, "structured_output": structured,
+                       "actions": actions}, f)
         return path
 
     def local_runner(self, records, scenarios=(), env=None, **kw):
@@ -947,8 +952,8 @@ class LocalProvider(unittest.TestCase):
             unloads = self.unloads(srv)
         st = {s["n"]: s for s in rep["sessions"]}
         writer_n = 1 + [it["step"] for it in items].index("analyze")
-        self.assertTrue(st[writer_n]["status"].startswith("skip: variant: provider:local: a review (judge) role session only"),
-                        st[writer_n]["status"])
+        self.assertEqual(st[writer_n]["status"], "skip: variant: provider:local: ineligible-step: analyze is no local "
+                                                 "writer seat")                 # 1.5.8 R3: test-cases is the one
         done = [s for s in rep["sessions"] if s["status"] == "done"]
         self.assertEqual(len(done), 2, rep["sessions"])
         self.assertEqual(held, [True, True], "the heavy-run lock is the run's during every session")
@@ -989,6 +994,61 @@ class LocalProvider(unittest.TestCase):
         self.assertIn("### 좌석 × 구간", md)
         self.assertIn("| review-tests · ≤64k | 1 | 1 | 1/1 (100%) | 0 |", md)
         self.assertEqual(snapshot(records), before)
+
+    def test_thinking_off_of_llm_json_reaches_the_local_sessions(self):
+        """1.5.8 R1: llm.json review.thinking off → every session of the run gets the CLI's MAX_THINKING_TOKENS 0
+        (argv as with on); run.json `local.thinking` says which; a smoke of thinking on is stale for it. 1.5.8 T: off
+        runs each session behind the thinking relay — the (fake) CLI's request reaches the server with thinking
+        disabled, with on unchanged; the row keeps the relay's counts and run.json `thinking_means` relay; a smoke of
+        thinking off by the env alone (R1) is stale."""
+        records, _ = self.seat_records()
+        items = [it for it in replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+                 if it["step"] == "review-tests"]
+        argvs = {}
+        with self.server() as srv:
+            for thinking in ("on", "off"):
+                self.llm_json(srv, thinking=thinking, smoke=dict(
+                    {"at": "2026-12-22T00:00:00Z", "ok": True, "cli_version": "2.1.323", "model_digest": self.DIGEST,
+                     "thinking": thinking}, **({"thinking_means": "relay"} if thinking == "off" else {})))
+                r = self.local_runner(records, [self.local_scenario(f"t-{thinking}.json", review(), messages=True)],
+                                      run_id=f"think-{thinking}")
+                rep = r.run(items)
+                self.assertEqual((rep["sessions"][0]["status"], rep["local"]["thinking"]), ("done", thinking))
+                self.assertEqual(rep["local"].get("thinking_means"), "relay" if thinking == "off" else None)
+                call = self.calls()[-1]
+                argvs[thinking] = call["argv"]
+                self.assertEqual(call["env"].get("MAX_THINKING_TOKENS"), "0" if thinking == "off" else None)
+                self.assertEqual(call["env"]["ANTHROPIC_BASE_URL"] == srv.url, thinking == "on")
+                sent = [b for m, p, b in srv.requests if m == "POST" and p.startswith("/v1/messages")][-1]
+                self.assertEqual(sent.get("thinking"), {"type": "disabled"} if thinking == "off" else None)
+                with open(os.path.join(r.run_dir, "sessions", "1", "replay.json"), encoding="utf-8") as f:
+                    loc = json.load(f)["local"]
+                self.assertEqual((loc["thinking"], loc.get("relay"), loc.get("thinking_seen")),
+                                 (thinking, {"requests": 1, "disabled": 1, "errors": 0},
+                                  {"tokens": 0, "blocks": 0, "chars": 0}) if thinking == "off" else (thinking, None, None))
+                if thinking == "off":
+                    self.assertEqual(replay.compare(r.run_dir)["thinking_off"],
+                                     {"started": 1, "unread": 0, "thought": [], "blocks": 0, "chars": 0, "relayed": 1})
+                else:
+                    self.assertNotIn("thinking_off", replay.compare(r.run_dir))
+            self.llm_json(srv, thinking="off")                  # the smoke ran with thinking on
+            with self.assertRaisesRegex(replay.ReplayError, "smoke-stale: smoke with thinking on, today off"):
+                self.local_runner(records, run_id="think-stale").run(items)
+            self.llm_json(srv, thinking="off", smoke={"at": "2026-12-22T00:00:00Z", "ok": True, "cli_version": "2.1.323",
+                                                      "model_digest": self.DIGEST, "thinking": "off"})
+            with self.assertRaisesRegex(replay.ReplayError, "smoke with thinking off by the env alone, today relay"):
+                self.local_runner(records, run_id="think-r1").run(items)
+            self.llm_json(srv, thinking="off", smoke={"at": "2026-12-22T00:00:00Z", "ok": True, "cli_version": "2.1.323",
+                                                      "model_digest": self.DIGEST, "thinking": "off",
+                                                      "thinking_means": "relay"})
+            r = self.local_runner(records, [self.local_scenario("t-leak.json", review(), messages=True, block="hm")],
+                                  run_id="think-leak")
+            r.run(items)                                    # a model that thinks anyway: said at once, kept in the row
+            self.assertIn("⚠ thinking off but session 1 thought: 1 blocks · 2 chars", r.out.getvalue())
+            self.assertEqual(replay.compare(r.run_dir)["thinking_off"]["thought"][0]["chars"], 2)
+        self.assertEqual(len(argvs["on"]), len(argvs["off"]))
+        self.assertEqual(argvs["on"][argvs["on"].index("--model"):argvs["on"].index("--max-budget-usd")],
+                         argvs["off"][argvs["off"].index("--model"):argvs["off"].index("--max-budget-usd")])
 
     def test_overflow_and_runaway_are_seat_codes(self):
         records, _ = self.seat_records(prompt_tokens=90000)
@@ -1037,6 +1097,38 @@ class LocalProvider(unittest.TestCase):
         dry = r.dry_run(items)
         self.assertTrue(dry[0]["variant_status"].startswith("skip: variant: ineligible-size"))
         self.assertEqual(dry[0]["expected_usd"], 0.0)
+
+    def test_the_size_ratio_of_llm_json(self):
+        """1.5.8 R1: llm.json review.size_ratio (0.5–0.8) — the size check's share of num_ctx: a session above
+        0.6 × num_ctx starts at 0.75; the row keeps `ratio` and its limit, the skip names the ratio, slim_fit /
+        compare count with the rows' ratio, run.json `local.size_ratio`."""
+        records, folder = self.seat_records()
+        items = [it for it in replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+                 if it["step"] == "review-tests"]
+        with self.server() as srv:
+            self.llm_json(srv, num_ctx=32768)
+            base = self.local_runner(records, run_id="ratio-base").dry_run(items)[0]["local_estimate"]["tokens"]
+            want = int(0.7 * 32768)                             # between 0.6 and 0.75 of the window
+            self.assertLess(base, want)
+            with open(os.path.join(folder, "in", "big.md"), "w", encoding="utf-8") as f:
+                f.write("x" * int((want - base) * 3.2))
+            row = self.local_runner(records, run_id="ratio-06").dry_run(items)[0]
+            self.assertTrue(row["variant_status"].startswith("skip: variant: ineligible-size: about "), row)
+            self.assertIn("(0.6 × num_ctx)", row["variant_status"])
+            self.assertEqual((row["local_estimate"]["ratio"], row["local_estimate"]["limit"]), (0.6, int(0.6 * 32768)))
+            self.llm_json(srv, num_ctx=32768, size_ratio=0.75)
+            r = self.local_runner(records, [self.local_scenario("ratio.json", review())], run_id="ratio-075")
+            row = r.dry_run(items)[0]
+            self.assertEqual(row["variant_status"], replay.VARIANT_APPLIES, row)
+            self.assertEqual((row["local_estimate"]["ratio"], row["local_estimate"]["limit"]), (0.75, int(0.75 * 32768)))
+            rep = r.run(items)
+        self.assertEqual((rep["sessions"][0]["status"], rep["local"]["size_ratio"]), ("done", 0.75))
+        fit = {"num_ctx": 32768, "tokens": want, "ratio": 0.75, "unslimmed": {"tokens": want + 9000}}
+        got = replay.slim_fit([{"slim": {"applied": True}, "local_estimate": fit}])
+        self.assertEqual(got, {"sessions": 1, "applied": 1, "ratio": 0.75, "fit_before": 0, "fit_after": 1})
+        self.assertIn("크기 적합(≤ 0.75 × num_ctx) 전 0/1 → 후 1/1", replay.slim_fit_line(got))
+        old = dict(fit, ratio=None)                             # a row before 1.5.8: 0.6
+        self.assertEqual(replay.slim_fit([{"slim": {"applied": True}, "local_estimate": old}])["fit_after"], 0)
 
     def test_the_run_is_refused_before_anything_runs(self):
         records, _ = self.seat_records()
@@ -1117,8 +1209,8 @@ class LocalProvider(unittest.TestCase):
             self.assertGreater(est["unslimmed"]["tokens"], est["limit"])
             self.assertLessEqual(est["tokens"], est["limit"])
             self.assertTrue(dry[2 - judge_n]["variant_status"].startswith(
-                "skip: variant: provider:local: a review (judge) role session only"), dry[2 - judge_n])
-            self.assertEqual(replay.slim_fit(dry), {"sessions": 1, "applied": 1, "fit_before": 0, "fit_after": 1})
+                "skip: variant: provider:local: ineligible-step: analyze is no local writer seat"), dry[2 - judge_n])
+            self.assertEqual(replay.slim_fit(dry), {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0, "fit_after": 1})
 
             rep = r.run(items)
             self.assertEqual(self.unloads(srv), [("POST", "/api/chat", localprovider.unload_body(self.MODEL))])
@@ -1141,7 +1233,7 @@ class LocalProvider(unittest.TestCase):
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], self.MODEL)
         cmp = replay.compare(r.run_dir)
         self.assertEqual(cmp["variants"], ["slim-review-diff", "provider:local"])
-        self.assertEqual(cmp["slim"], {"sessions": 1, "applied": 1, "fit_before": 0, "fit_after": 1})
+        self.assertEqual(cmp["slim"], {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0, "fit_after": 1})
         self.assertEqual(cmp["seats"]["sessions"][0]["slim"], True)
         md = replay.compare_markdown(cmp)
         self.assertIn("# R0 재생 비교 — slim (provider:local+slim-review-diff)", md)
@@ -1172,7 +1264,7 @@ class LocalProvider(unittest.TestCase):
                 got = json.load(f)
             self.assertEqual((got["dry_run"], got["variant"], got["variants"], got["slim"]),
                              (True, replay_variants.LOCAL_SLIM, ["slim-review-diff", "provider:local"],
-                              {"sessions": 1, "applied": 1, "fit_before": 0, "fit_after": 1}))
+                              {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0, "fit_after": 1}))
             new = [s["id"] for s in got["sessions"] if s.get("slim", {}).get("applied")
                    and s["local_estimate"]["unslimmed"]["tokens"] > s["local_estimate"]["limit"]
                    >= s["local_estimate"]["tokens"]]
@@ -1197,8 +1289,97 @@ class LocalProvider(unittest.TestCase):
         self.assertEqual(row["slim"]["applied"], False)
         self.assertEqual(row["local_estimate"]["unslimmed"]["tokens"], row["local_estimate"]["tokens"])
         self.assertEqual(len(self.calls()), 1, "no second session")
-        self.assertEqual(replay.compare(r2.run_dir)["slim"], {"sessions": 1, "applied": 0, "fit_before": 1,
+        self.assertEqual(replay.compare(r2.run_dir)["slim"], {"sessions": 1, "applied": 0, "ratio": 0.6, "fit_before": 1,
                                                                "fit_after": 1})
+
+    def test_local_with_the_diet_judges_the_size_of_the_dieted_input(self):
+        """1.5.8 R1: `provider:local+local-diet` — the diet first (this Issue's documents, lock files … listed; the
+        code-search.md out), then provider:local; the size check reads the dieted in/ and `unslimmed` the input before
+        it. The dry run and compare count it (`diet`), --json rows carry it; nothing to leave out → skipped after the
+        estimate. The records stay byte for byte."""
+        records, folder = self.seat_records()
+        self.whole_diff(folder)
+        with open(os.path.join(folder, "in", "code-search.md"), "w", encoding="utf-8") as f:
+            f.write("src/app.py:1: x = 1\n" * 200)
+        before = snapshot(records)
+        items = replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+        judge_n = 1 + [it["step"] for it in items].index("review-tests")
+        with self.server() as srv:
+            self.llm_json(srv, num_ctx=32768)
+            scn = self.local_scenario("local-diet.json", review(verdict="pass"))
+            r = self.local_runner(records, [scn], run_id="diet", variant=replay_variants.LOCAL_DIET_COMBO)
+            dry = r.dry_run(items)
+            row = dry[judge_n - 1]
+            self.assertEqual(row["variant_status"], replay.VARIANT_APPLIES, row)
+            self.assertNotIn("slim", row)
+            d = row["diet"]
+            self.assertTrue(d["applied"])
+            self.assertEqual(d["in_bytes"][0] - d["in_bytes"][1], (d["diff_bytes"][0] - d["diff_bytes"][1]) + 4000)
+            est = row["local_estimate"]
+            self.assertEqual(est["unslimmed"]["bytes"] - est["bytes"], d["in_bytes"][0] - d["in_bytes"][1])
+            self.assertGreater(est["unslimmed"]["tokens"], est["limit"])
+            self.assertLessEqual(est["tokens"], est["limit"])
+            self.assertEqual(replay.slim_fit(dry, "diet"), {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0, "fit_after": 1})
+            self.assertIsNone(replay.slim_fit(dry))
+            rep = r.run(items)
+        st = {s["n"]: s for s in rep["sessions"]}
+        self.assertEqual(st[judge_n]["status"], "done", st[judge_n])
+        self.assertEqual(rep["variants"], ["local-diet", "provider:local"])
+        sdir = os.path.join(r.run_dir, "sessions", str(judge_n))
+        self.assertFalse(os.path.exists(os.path.join(sdir, "in", "code-search.md")))
+        with open(os.path.join(sdir, "in", "review.diff"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertTrue(text.startswith("Left out of this diff for this session: 1 file"), text[:120])
+        self.assertTrue(text.endswith("diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
+                                      "@@ -1 +1 @@\n-x = 1\n+x = 2\n"))
+        cmp = replay.compare(r.run_dir)
+        self.assertEqual(cmp["diet"], {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0, "fit_after": 1})
+        self.assertNotIn("slim", cmp)
+        self.assertEqual(cmp["seats"]["sessions"][0]["diet"], True)
+        md = replay.compare_markdown(cmp)
+        self.assertIn("변형 조합: local-diet → provider:local (이 순서로 적용)", md)
+        self.assertIn("local-diet: 1/1 로컬 좌석 세션에 적용 · 크기 적합(≤ 0.6 × num_ctx) 전 0/1 → 후 1/1", md)
+        self.assertEqual(snapshot(records), before, "the records are read only")
+
+        # nothing to leave out (a source diff, no code-search.md): skipped after its size, the size kept
+        self.whole_diff(folder, doc_bytes=0)
+        os.remove(os.path.join(folder, "in", "code-search.md"))
+        judge = [it for it in items if it["step"] == "review-tests"]
+        with self.server() as srv:
+            self.llm_json(srv, num_ctx=32768)
+            row = self.local_runner(records, run_id="diet-none", variant=replay_variants.LOCAL_DIET_COMBO).run(
+                judge)["sessions"][0]
+        self.assertTrue(row["status"].startswith("skip: variant: local-diet: nothing to leave out"), row)
+        self.assertEqual(row["diet"]["applied"], False)
+        self.assertEqual(row["local_estimate"]["unslimmed"]["tokens"], row["local_estimate"]["tokens"])
+        self.assertEqual(len(self.calls()), 1, "no second session")
+
+    def test_the_estimate_counts_the_worktree_inputs(self):
+        """1.5.8 R1: the size check counts the worktree documents among the session's inputs at its start_head
+        (`docs` — `git ls-tree -l`; an absent one 0) — before, only instruction, system prompt and in/ (the dry run
+        reads the same estimate)."""
+        records, folder = self.seat_records()
+        with open(os.path.join(folder, "brief.json"), encoding="utf-8") as f:
+            b = json.load(f)
+        head = b["start_head"]
+        names = replay._git(self.w.repo.path, "ls-tree", "-r", "-l", head).stdout.decode().splitlines()
+        sizes = {line.split("\t", 1)[1]: int(line.split()[3]) for line in names if line.split()[1] == "blob"}
+        two = sorted(sizes)[:2]
+        items = [it for it in replay.plan(records, environ=self.env(), checkouts={"acme/app": self.w.repo.path})["items"]
+                 if it["step"] == "review-tests"]
+        with self.server() as srv:
+            self.llm_json(srv)
+            r = self.local_runner(records, run_id="docs-none")
+            self.edit_brief(folder, inputs=[x for x in b.get("inputs") or () if not localprovider.worktree_inputs([x])])
+            bare = r.dry_run(items)[0]["local_estimate"]
+            self.edit_brief(folder, inputs=list(b.get("inputs") or ()) + two + ["no/such/file.md", "in:issue.md"])
+            got = r.dry_run(items)[0]["local_estimate"]
+        self.assertEqual(bare["docs"], 0)
+        self.assertEqual(got["docs"], sum(sizes[n] for n in set(two) | set(localprovider.worktree_inputs(b.get("inputs"))
+                                                                        ) if n in sizes))
+        self.assertGreater(got["docs"], 0)
+        self.assertEqual(got["bytes"] - bare["bytes"], got["docs"])
+        self.assertEqual(got["tokens"], localprovider.estimate_tokens(got["bytes"]))
 
     def test_a_combination_part_is_in_no_set_the_runner_reads_by_name(self):
         """1.5.7: replay.Runner reads the per-variant sets (REBUILT, REWRITTEN, NEEDS_*, …) by the run's name, which
@@ -1223,10 +1404,19 @@ class LocalProvider(unittest.TestCase):
         self.assertEqual((b["session"]["provider"], b["session"]["effort"], b["session"]["model"], d),
                          ("local", "low", "sonnet", "/x/in"))         # the model is llm.json's (the Runner's)
         rv = {"kind": "role", "role_class": "judge", "result_kind": "review", "step": "qa"}
+        tc = {"kind": "role", "role_class": "judge", "result_kind": "work", "step": "test-cases"}     # 1.5.8 R3
+        b, _ = t(dict(tc, session={"model": "sonnet", "effort": "high"}), "/x/in")
+        self.assertEqual((b["session"]["provider"], b["session"]["effort"]), ("local", "low"))
         for odd in (dict(rv, role_class="work"), dict(rv, kind="leader"), dict(rv, result_kind="work"),
-                    dict(rv, step="analyze"), dict(rv, step="review-audit"), dict(rv, session={"code_mode": True})):
+                    dict(rv, step="analyze"), dict(rv, step="review-audit"), dict(rv, session={"code_mode": True}),
+                    dict(rv, step="test-cases"), dict(tc, step="analyze"), dict(tc, step="diagnose"),
+                    dict(tc, role_class="work"), dict(tc, result_kind="leader"), dict(tc, session={"code_mode": True})):
             with self.subTest(odd=odd), self.assertRaises(replay_variants.VariantError):
                 t(odd, "/x/in")
+        with self.assertRaisesRegex(replay_variants.VariantError, "ineligible-step: analyze is no local writer seat"):
+            t(dict(tc, step="analyze"), "/x/in")
+        with self.assertRaisesRegex(replay_variants.VariantError, "ineligible-step: test-cases is no local review seat"):
+            t(dict(rv, step="test-cases"), "/x/in")
         for bad in ("provider:anthropic", "provider:", "provider:ollama"):
             with self.subTest(bad=bad), self.assertRaises(replay_variants.VariantError):
                 replay_variants.get(bad)
@@ -1289,6 +1479,119 @@ class SeatTable(unittest.TestCase):
         self.assertEqual(got, {"runs": ["a", "b", "c"], "sessions": 2, "flipped": ["/r/2"], "pass": False})
         self.assertTrue(replay.repeat_flips([("a", one), ("c", one)])["pass"])
 
+
+    def test_thinking_and_reading_columns_and_against(self):
+        """1.5.8 R1 (v158-l-report §3 R1-5): per started session its stream's thinking tokens and the characters it
+        read of the repository (Read results outside its in/, no error), their medians per seat; `compare RUN --against
+        CONTROL` of the same sessions — both runs' thinking (run.json local), the sessions both completed, the
+        decisions that flip between them."""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "rec", "a")
+            os.makedirs(src)
+            for f, obj in (("facts.json", {"outcome": {"status": "failed", "code": "check-failed",
+                                                       "detail": "verdict-block"}}),
+                           ("brief.json", {"checks": ["test-quality"]}), ("result.json", review(verdict="block"))):
+                with open(os.path.join(src, f), "w", encoding="utf-8") as fh:
+                    json.dump(obj, fh)
+            src2 = os.path.join(tmp, "rec", "b")
+            shutil.copytree(src, src2)
+
+            def stream(sd, thought, repo_text):
+                ins = os.path.join(sd, "in", "review.diff")
+                ev = [{"type": "system", "subtype": "thinking_tokens", "estimated_tokens": thought,
+                       "estimated_tokens_delta": thought},
+                      {"type": "assistant", "message": {"id": "m1", "content": [
+                          {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": ins}},
+                          {"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": "/repo/lib/a.dart"}},
+                          {"type": "tool_use", "id": "t3", "name": "Read", "input": {"file_path": "/repo/gone.dart"}},
+                          {"type": "tool_use", "id": "t4", "name": "Write", "input": {"file_path": "/repo/x.md"}}]}},
+                      {"type": "user", "message": {"content": [
+                          {"type": "tool_result", "tool_use_id": "t1", "content": "D" * 500},
+                          {"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": repo_text}]},
+                          {"type": "tool_result", "tool_use_id": "t3", "content": "no such file", "is_error": True},
+                          {"type": "tool_result", "tool_use_id": "t4", "content": "W" * 99}]}}]
+                with open(os.path.join(sd, "stream.jsonl"), "w", encoding="utf-8") as fh:
+                    fh.write("".join(json.dumps(e) + "\n" for e in ev))
+
+            def run(rid, verdicts, thought, thinking=None):
+                rd = os.path.join(tmp, rid)
+                for n, (s_, v) in enumerate(zip((src, src2), verdicts), 1):
+                    sd = os.path.join(rd, "sessions", str(n))
+                    os.makedirs(os.path.join(sd, "in"))
+                    for f, obj in (("replay.json", {"n": n, "id": s_, "source": s_, "kind": replay.KIND_JUDGE,
+                                                    "step": "qa", "status": "done", "end": "completed",
+                                                    "duration_s": 120 * n, "local": {"code": None}}),
+                                   ("result.json", review(verdict=v)), ("original-result.json", review(verdict="block"))):
+                        with open(os.path.join(sd, f), "w", encoding="utf-8") as fh:
+                            json.dump(obj, fh)
+                    stream(sd, thought * n, "R" * (1000 * n))
+                rep = {"run_id": rid, "variant": "provider:local", "sessions": [{"n": 1}, {"n": 2}],
+                       "local": dict({"model": "gld-review"}, **({"thinking": thinking} if thinking else {}))}
+                with open(os.path.join(rd, "run.json"), "w", encoding="utf-8") as fh:
+                    json.dump(rep, fh)
+                return rd
+            self.assertEqual(replay.stream_stats(os.path.join(tmp, "nowhere")), None)
+            off = run("off", ("block", "pass"), 0, "off")
+            on = run("on", ("block", "block"), 9000)                # a 1.5.6 run: no local.thinking = on
+            self.assertEqual(replay.stream_stats(os.path.join(off, "sessions", "2")),
+                             {"thinking_tokens": 0, "thinking_blocks": 0, "thinking_chars": 0, "repo_read_chars": 2000,
+                              "repo_reads": 1})
+            cmp = replay.compare(off, against=on)
+            rows = {r["source"]: r for r in cmp["seats"]["sessions"]}
+            self.assertEqual([(rows[s_]["thinking_tokens"], rows[s_]["repo_read_chars"]) for s_ in (src, src2)],
+                             [(0, 1000), (0, 2000)])
+            a = cmp["seats"]["aggregate"]
+            self.assertEqual((a["thinking_median"], a["repo_read_median"]), (0, 1500.0))
+            ag = cmp["against_seats"]
+            self.assertEqual((ag["runs"], ag["sessions"], ag["flipped"], ag["pass"], ag["thinking"]),
+                             (["off", "on"], 2, [src2], False, {"run": "off", "control": "on"}))
+            self.assertEqual([(r["run"], r["control"], r["run_thinking"], r["control_thinking"])
+                              for r in ag["sessions_rows"]], [("block", "block", 0, 9000), ("pass", "block", 0, 18000)])
+            md = replay.compare_markdown(cmp)
+            self.assertIn("### 생각·읽기", md)
+            self.assertIn("| 전체 | 2 | 0 | 1500 |", md)
+            self.assertIn("### 대조군 대비 — 같은 세션, 둘 다 완주 (thinking: 이 실행 off · 대조군 on)", md)
+            self.assertIn("둘 다 완주한 세션 2 중 판정 뒤집힘 1 (기준 ≤ 10%) — 미달", md)
+            self.assertIn(f"| {src2} | qa | block | pass | block (뒤집힘) | 0 / 18000 | 4 / 4 |", md)
+            self.assertNotIn("against_seats", replay.compare(off))
+            self.assertEqual(cmp["thinking_off"], {"started": 2, "unread": 0, "thought": [], "blocks": 0, "chars": 0,
+                                                   "relayed": 0})
+            self.assertIn("thinking off 확인: 시작한 세션 2/2 의 stream 에 thinking 0자 (relay 로 보낸 세션 0/2)", md)
+            self.assertNotIn("thinking_off", replay.compare(on), "thinking on: no check")
+
+    def test_a_thinking_off_run_whose_model_thought_is_flagged(self):
+        """1.5.8 T (ops/v158-t-report.md §3): run.json says thinking off, the streams show thinking blocks (the 1.5.8
+        R1 runs: v158-m1-think-off had 20–62k characters in a session) → compare's `thinking_off` lists them and its
+        Markdown opens with a warning: the run's thinking / time / overflow numbers are not thinking off's."""
+        with tempfile.TemporaryDirectory() as tmp:
+            rd = os.path.join(tmp, "run")
+            blocks = {1: ["abc", "de"], 2: [], 3: None}           # 3: no stream to read
+            for n, texts in blocks.items():
+                sd = os.path.join(rd, "sessions", str(n))
+                os.makedirs(sd)
+                with open(os.path.join(sd, "replay.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"n": n, "id": f"s{n}", "source": f"/rec/s{n}", "kind": replay.KIND_JUDGE,
+                               "step": "qa", "status": "done", "end": "completed", "duration_s": 60,
+                               "local": {"code": None, "thinking": "off",
+                                         **({"relay": {"requests": 2, "disabled": 2, "errors": 0}} if n == 2 else {})}},
+                              fh)
+                if texts is not None:
+                    ev = [{"type": "assistant", "message": {"id": f"m{i}", "content": [
+                        {"type": "thinking", "thinking": t}]}} for i, t in enumerate(texts)]
+                    with open(os.path.join(sd, "stream.jsonl"), "w", encoding="utf-8") as fh:
+                        fh.write("".join(json.dumps(e) + "\n" for e in ev))
+            with open(os.path.join(rd, "run.json"), "w", encoding="utf-8") as fh:
+                json.dump({"run_id": "r1-off", "variant": "provider:local", "sessions": [{"n": n} for n in blocks],
+                           "local": {"model": "gld-review", "thinking": "off"}}, fh)
+            cmp = replay.compare(rd)
+            self.assertEqual(cmp["thinking_off"], {"started": 3, "unread": 1, "blocks": 2, "chars": 5, "relayed": 1,
+                                                   "thought": [{"source": "/rec/s1", "step": "qa", "tokens": 0,
+                                                                "blocks": 2, "chars": 5}]})
+            md = replay.compare_markdown(cmp).split("\n")
+            self.assertEqual(md[2], "⚠ thinking off 실행인데 stream 에 thinking 이 보인 세션 1/3 (블록 2개 · 5자; relay 로 "
+                                    "보낸 세션 1/3) — 끄기가 모델에 닿지 않았다: 이 실행의 thinking·시간·overflow 수치는 "
+                                    "thinking off 의 측정이 아니다.")
+            self.assertEqual(md[3], "- /rec/s1 (qa): 블록 2 · 5자 · 토큰 0")
 
     def test_with_counts_two_runs_as_one(self):
         """`compare RUN --with RUN2`: a pilot and the rest of the sample in one table; the same session in both, or

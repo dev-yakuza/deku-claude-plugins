@@ -8,7 +8,8 @@ records (the replay gives it only its own copy).
 
 Names: `none` (the control group — the recorded session unchanged) and the parametric `model:<value>` and
 `effort:<value>` (1.5.6 L2 A4: and `provider:local` — the judge sessions of a local review seat on the local
-model; 1.5.7: and the combination `provider:local+slim-review-diff` — COMBOS, the only names with "+").
+model, 1.5.8 R3 also of the writer seat test-cases; 1.5.7: and the combination `provider:local+slim-review-diff` — COMBOS, the only names with "+"; 1.5.8 R1:
+and `provider:local+local-diet` — local-diet is a part only, PARTS).
 The render still checks the value against the repository's allow-list (render.RenderInput), so
 an unknown model is a refused session, never a silent default. Later bundles add theirs here (a new frame section,
 a slim diff, `disclosure.report` as an extra input).
@@ -1392,26 +1393,70 @@ def _provider(value):
     """1.5.6 L2 A4: `provider:local` — a recorded judge role session of a local review seat
     (defaults.LOCAL_REVIEW_STEPS; result_kind review) as the local model would answer it: session.provider local, effort low
     (defaults.LOCAL_REVIEW_EFFORT). replay.Runner gives it the rest from llm.json `review` (the model, num_ctx, the
-    seats it narrows to, the size check, the heavy-run lock, the unload). Not applicable (VariantError): a leader, a
-    writer or the developer, another step, a code-mode session (Bash)."""
+    seats it narrows to, the size check, the heavy-run lock, the unload). 1.5.8 R3: or of the writer seat
+    (defaults.LOCAL_WRITER_STEPS; a judge role whose result_kind is work — the writer of replay). Not applicable
+    (VariantError): a leader, another writer or the developer, another step, a code-mode session (Bash)."""
     if value != localprovider.PROVIDER:
         raise VariantError(f"{PROVIDER}: only {LOCAL_PROVIDER} (anthropic is the control `{NONE}`)")
+    seats = {codes.ResultKind.REVIEW.value: defaults.LOCAL_REVIEW_STEPS,
+             codes.ResultKind.WORK.value: defaults.LOCAL_WRITER_STEPS}
 
     def transform(brief, in_dir):
         sess = brief.setdefault("session", {})
         if brief.get("kind") != codes.StepKind.ROLE.value or brief.get("role_class") != codes.RoleClass.JUDGE.value \
-                or brief.get("result_kind") != codes.ResultKind.REVIEW.value:
-            raise VariantError(f"{LOCAL_PROVIDER}: a review (judge) role session only")
-        if brief.get("step") not in defaults.LOCAL_REVIEW_STEPS:
-            raise VariantError(f"{LOCAL_PROVIDER}: {localprovider.CODE_STEP}: {brief.get('step')} is no local review "
+                or brief.get("result_kind") not in seats:
+            raise VariantError(f"{LOCAL_PROVIDER}: a judge role session only (a review, or the writer seat)")
+        if brief.get("step") not in seats[brief["result_kind"]]:
+            raise VariantError(f"{LOCAL_PROVIDER}: {localprovider.CODE_STEP}: {brief.get('step')} is no local "
+                               f"{'review' if brief['result_kind'] == codes.ResultKind.REVIEW.value else 'writer'} "
                                "seat")
         if sess.get("code_mode") is True:
-            raise VariantError(f"{LOCAL_PROVIDER}: a code-mode session (Bash) is no local review seat")
+            raise VariantError(f"{LOCAL_PROVIDER}: a code-mode session (Bash) is no local seat")
         sess["provider"] = localprovider.PROVIDER
         sess["effort"] = defaults.LOCAL_REVIEW_EFFORT
         return brief, in_dir
     transform.__doc__ = f"session.provider = {value!r}, effort {defaults.LOCAL_REVIEW_EFFORT}"
     return transform
+
+
+LOCAL_DIET = "local-diet"
+CODE_SEARCH = codes.InFile.CODE_SEARCH.value
+CODE_SEARCH_OMITTED = "omitted for this session (the engine left it out of the folder)"
+_CODE_SEARCH_LINE = re.compile(r"(?m)^- `" + re.escape(CODE_SEARCH) + r"`.*$")
+
+
+def local_diet(brief, in_dir):
+    """1.5.8 R1 (v158-l-report.md §3 R1-2): the local model's diet of a recorded role session — the part of
+    `provider:local+local-diet` (PARTS: never a variant alone, never a Claude session's input). in/review.diff through
+    policy.reviewdiff.diet (this Issue's docs/specs/<N>/, lock files, assets and generated files → a list of paths and
+    ±lines in front; source and test sections byte for byte), and in/code-search.md out of the folder, out of
+    `in_files`, its line of the instruction's input list saying CODE_SEARCH_OMITTED (the local model read on from
+    that git grep dump; 13–26% of the seats' in/). Unlike slim-review-diff no "documents that are the step's input"
+    condition and no step's checks keep the whole diff. Not applicable (VariantError): not a role session, or nothing
+    to leave out (the input would be provider:local's)."""
+    if brief.get("kind") != codes.StepKind.ROLE.value:
+        raise VariantError(f"{LOCAL_DIET}: a role session only")
+    changed = []
+    path = os.path.join(in_dir, REVIEW_DIFF)
+    if REVIEW_DIFF in (brief.get("in_files") or ()) and os.path.isfile(path):
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", "surrogateescape")        # as store.write_in_file wrote it
+        slim = reviewdiff.diet(text, brief.get("issue"))
+        if slim is not text:
+            with open(path, "wb") as f:
+                f.write(slim.encode("utf-8", "surrogateescape"))
+            changed.append(REVIEW_DIFF)
+    cs = os.path.join(in_dir, CODE_SEARCH)
+    if os.path.isfile(cs):
+        os.remove(cs)
+        brief["in_files"] = [n for n in brief.get("in_files") or () if n != CODE_SEARCH]
+        brief["instruction"] = _CODE_SEARCH_LINE.sub(f"- `{CODE_SEARCH}` — {CODE_SEARCH_OMITTED}",
+                                                     brief.get("instruction") or "")
+        changed.append(CODE_SEARCH)
+    if not changed:
+        raise VariantError(f"{LOCAL_DIET}: nothing to leave out (no spec / lock / asset / generated section in "
+                           f"in/{REVIEW_DIFF}, no in/{CODE_SEARCH})")
+    return brief, in_dir
 
 
 def is_local(name):
@@ -1431,7 +1476,8 @@ _NAME = re.compile(r"\A[a-z][a-z0-9-]*(?::[A-Za-z0-9._-]+)?\Z")
 
 COMBINE = "+"
 LOCAL_SLIM = LOCAL_PROVIDER + COMBINE + SLIM_REVIEW_DIFF
-COMBOS = {LOCAL_SLIM: (SLIM_REVIEW_DIFF, LOCAL_PROVIDER)}
+LOCAL_DIET_COMBO = LOCAL_PROVIDER + COMBINE + LOCAL_DIET
+COMBOS = {LOCAL_SLIM: (SLIM_REVIEW_DIFF, LOCAL_PROVIDER), LOCAL_DIET_COMBO: (LOCAL_DIET, LOCAL_PROVIDER)}
 """1.5.7: the combinations `replay run --variant` takes — {name: its parts in the order their transforms run}; any
 other name with COMBINE is refused. `provider:local+slim-review-diff`: a recorded review session of a local seat as the
 engine with features.slim-review-diff on would give it to the local model — in/review.diff through slim-review-diff's
@@ -1440,10 +1486,17 @@ switch adds). A session slim-review-diff does not apply to (no document of the s
 be the provider:local run's) is skipped like that variant's, after the size estimate (replay.Runner: DEFERRED — the
 dry run counts the fit of every local seat session). Each part must be in none of the per-variant sets replay.Runner
 reads by the run's name (REBUILT, REWRITTEN, NEEDS_*, …: tests/test_replay holds it) — those sets know single names
-only."""
-DEFERRED = frozenset({SLIM_REVIEW_DIFF})
+only. 1.5.8 R1: `provider:local+local-diet` — the local model's diet (local_diet) first, then provider:local's; the
+size check reads the dieted in/ (local_estimate `unslimmed`: the same input before the diet)."""
+PARTS = {LOCAL_DIET: local_diet}
+"""1.5.8 R1: the transforms that are a combination's part only (`--variant local-diet` alone is refused: its input is
+the local model's — a Claude session never gets it)."""
+DEFERRED = frozenset({SLIM_REVIEW_DIFF, LOCAL_DIET})
 """1.5.7: the parts of a combination whose not-applicable skip replay.Runner writes after the local size estimate
-(the row keeps `local_estimate` and `slim`); any other part's VariantError stops the session at once."""
+(the row keeps `local_estimate` and the part's CUTS mark); any other part's VariantError stops the session at once."""
+CUTS = {SLIM_REVIEW_DIFF: "slim", LOCAL_DIET: "diet"}
+"""1.5.8 R1: the parts that make in/ smaller → the row key replay.Runner marks them with ({applied, diff_bytes[,
+in_bytes]} or {applied: false, why}) and the size before them goes into local_estimate `unslimmed`."""
 
 
 def parts(name):
@@ -1451,8 +1504,14 @@ def parts(name):
     return COMBOS.get(name, (name,))
 
 
+def part(name):
+    """A combination part's transform (1.5.8 R1): a PARTS one, else get's — replay.Runner's per part, after get of
+    the run's name refused a PARTS name alone."""
+    return PARTS[name] if name in PARTS else get(name)
+
+
 def _combined(name):
-    fns = [get(p) for p in COMBOS[name]]
+    fns = [part(p) for p in COMBOS[name]]
 
     def transform(brief, in_dir):
         for fn in fns:
@@ -1469,6 +1528,9 @@ def get(name):
         return _combined(name)
     if isinstance(name, str) and COMBINE in name:
         raise VariantError(f"undefined variant combination {name!r} (defined: {', '.join(sorted(COMBOS))})")
+    if isinstance(name, str) and name in PARTS:
+        raise VariantError(f"{name} is a part of a combination only "
+                           f"({', '.join(c for c in sorted(COMBOS) if name in COMBOS[c])})")
     if not isinstance(name, str) or not _NAME.match(name):
         raise VariantError(f"bad variant name {name!r}")
     if name in NAMED:

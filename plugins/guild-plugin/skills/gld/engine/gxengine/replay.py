@@ -2,6 +2,8 @@
 and compare the answers (design/guild/24-redesign/v120/plan-1-2.md §4).
 
     engine.py replay plan    [selection] [--json OUT]                  the sample and its expected cost (read only)
+                             selection 1.5.8 R3: [--max-prompt TOKENS]  the original's largest prompt ≤ TOKENS
+                                                 [--per-repo N]         ≤ N sessions of each repository per step
     engine.py replay run     (--plan FILE | [selection]) [--variant V] [--max-total-usd 40] [--yes] [--run-id ID]
                              [--json OUT]                          1.5.7: the dry run's rows (no --yes; dry_run_json)
                              [--resume]                            continue run ID: only its sessions not started
@@ -57,6 +59,9 @@ Rebuilding one session (§4.1 ①–⑥), never writing into the records:
      same input with the whole diff); a session slim-review-diff does not apply to is skipped after the estimate
      (DEFERRED). Row `slim` {applied, diff_bytes | why}, run.json / compare `variants`, slim_fit — "N/M applied, fit
      before → after" in the dry run and compare's Markdown
+  1.5.8 R1: `--variant provider:local+local-diet` the same way (replay_variants.CUTS: a part that makes in/ smaller
+     and its row mark) — row `diet` {applied, diff_bytes, in_bytes | why}, `unslimmed` = the input before the diet,
+     compare / dry run / --json `diet` (slim_fit with mark "diet")
 
 Boundary of the replayed session = the engine's, with these paths: engine_records = <engine home>/replay (every
 run of every replay, so one run never reads another's results; its in/ is re-opened as usual), and the real
@@ -94,6 +99,7 @@ import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import types
@@ -336,10 +342,14 @@ def candidate(repo, issue, rel, folder, state=None):
     }
 
 
-def scan(records, repos=None, issues=None, steps=None, kinds=None, since=None, after_pass=False):
+def scan(records, repos=None, issues=None, steps=None, kinds=None, since=None, after_pass=False, max_prompt=None):
     """(candidates, counts) of every replayable session under `records` (read only). 1.2.0 L9 `after_pass`: only the
-    review sessions whose step's previous attempt passed (candidate `after_pass`)."""
+    review sessions whose step's previous attempt passed (candidate `after_pass`). 1.5.8 R3 `max_prompt`: only the
+    sessions whose original's largest prompt of one turn (its stream.jsonl, localprovider.prompt_tokens_max) is known
+    and at most that many tokens — the candidate gets `prompt_tokens`; counts `over_prompt` the ones left out."""
     out, counts = [], {"sessions": 0, "excluded_developer": 0, "no_result": 0}
+    if max_prompt is not None:
+        counts["over_prompt"] = 0
     if not os.path.isdir(records):
         raise ReplayError(f"no records folder: {records}")
     for owner in sorted(os.listdir(records)):
@@ -372,6 +382,11 @@ def scan(records, repos=None, issues=None, steps=None, kinds=None, since=None, a
                         continue
                     if after_pass and not c.get("after_pass"):
                         continue
+                    if max_prompt is not None:                       # 1.5.8 R3: what the window would hold
+                        c["prompt_tokens"] = _source_prompt_max(folder)
+                        if c["prompt_tokens"] is None or c["prompt_tokens"] > max_prompt:
+                            counts["over_prompt"] += 1
+                            continue
                     counts["sessions"] += 1
                     if not c["has_result"]:
                         counts["no_result"] += 1
@@ -388,7 +403,7 @@ def _desc(s):
     return tuple(-ord(ch) for ch in s)
 
 
-def select(cands, limit=DEFAULT_LIMIT, per_step=DEFAULT_PER_STEP, all_tagged=False):
+def select(cands, limit=DEFAULT_LIMIT, per_step=DEFAULT_PER_STEP, all_tagged=False, per_repo=None):
     """The stratified sample (§4.3 표본) → (items, tagged sessions in it).
 
     Per group (the step, or leader:<situation> for leader/<k>) at most `per_step`, picked in `_rank` order (1.1.6+
@@ -396,9 +411,15 @@ def select(cands, limit=DEFAULT_LIMIT, per_step=DEFAULT_PER_STEP, all_tagged=Fal
     tagged ones up to half the group's share, then untagged ones, the share filled from either side when the other
     runs out. Groups are then taken in rounds (first pick of every group, then the second …) until `limit`, so
     every group's tagged sessions come before any group's later picks. `all_tagged`: every tagged session too,
-    past `limit`. Sessions without a recorded result are never picked."""
-    groups = {}
+    past `limit`. Sessions without a recorded result are never picked. 1.5.8 R3 `per_repo`: a group's pool is at most
+    that many sessions of each repository (the first in `_rank` order) — a sample of several repositories."""
+    groups, seen_repo = {}, {}
     for c in sorted((c for c in cands if c["has_result"]), key=_rank):
+        if per_repo is not None:
+            k = (c["group"], c["repo"])
+            if seen_repo.get(k, 0) >= per_repo:
+                continue
+            seen_repo[k] = seen_repo.get(k, 0) + 1
         groups.setdefault(c["group"], []).append(c)
     picks = {}
     for g, cs in sorted(groups.items()):
@@ -1175,6 +1196,15 @@ def _size(path):
         return None
 
 
+def _dir_size(path):
+    """1.5.8 R1: the bytes of the files under a folder (in/ — what a local session's size estimate reads)."""
+    size = 0
+    for dirpath, _dirs, files in os.walk(path):
+        for f in files:
+            size += _size(os.path.join(dirpath, f)) or 0
+    return size
+
+
 def _writes(wt, environ):
     p = _git(wt, "status", "--porcelain", "--untracked-files=all", environ=environ, check=False)
     return [line[3:] for line in p.stdout.decode("utf-8", "replace").splitlines() if len(line) > 3]
@@ -1193,7 +1223,7 @@ class Runner:
         self.environ = dict(environ)
         self.variant = variant
         self.transform = replay_variants.get(variant)
-        self.parts = [(p, replay_variants.get(p)) for p in replay_variants.parts(variant)]    # 1.5.7: COMBOS
+        self.parts = [(p, replay_variants.part(p)) for p in replay_variants.parts(variant)]   # 1.5.7: COMBOS
         self.cap = float(max_total_usd)
         self.claude_bin = claude_bin
         self.engine_home = pathsmod.engine_home(self.environ)
@@ -1282,35 +1312,57 @@ class Runner:
         return 0.0 if self.local is not None else _expected(item)
 
     def local_input(self):
-        """1.5.6 L2 A4: render.RenderInput `local` of a provider:local session."""
+        """1.5.6 L2 A4: render.RenderInput `local` of a provider:local session (1.5.8 R1: with llm.json
+        review.thinking)."""
         r = self.local
-        return {"base_url": r["base_url"], "model": r["model"], "num_ctx": r["num_ctx"],
+        return {"base_url": r["base_url"], "model": r["model"], "num_ctx": r["num_ctx"], "thinking": r["thinking"],
                 **({"model_digest": r["model_digest"]} if isinstance(r.get("model_digest"), str) else {})}
 
-    def local_fit(self, work, rb, in_dir, row, slim_cut=None):
+    def local_fit(self, work, rb, in_dir, row, cut=None, doc_bytes=0):
         """1.5.6 L2 A4 (§3.2 시작 전): None when a provider:local session starts — its step is one of llm.json
         review.steps and its estimated input (in/ files + instruction + system prompt bytes, localprovider.estimate_tokens)
-        fits 0.6 × num_ctx — else the skip's code and why. The estimate goes into the row (`local_estimate`) either
+        fits llm.json review.size_ratio (1.5.8 R1; default 0.6) × num_ctx — else the skip's code and why. The estimate goes into the row (`local_estimate`) either
         way; the model of the session becomes review.model. It reads in/ after every transform: 1.5.7 in a combination
-        with slim-review-diff (`slim_cut` = the bytes it took out of in/review.diff, 0 when it did not apply) the slim
-        input's — and the estimate also has `unslimmed` {bytes, tokens}, the same input with the whole diff."""
+        with slim-review-diff (`cut` = the bytes it took out of in/, 0 when it did not apply) the slim input's — and
+        the estimate also has `unslimmed` {bytes, tokens}, the same input with the whole diff. 1.5.8 R1: the same for
+        local-diet (replay_variants.CUTS) — `unslimmed` is the input before the diet. 1.5.8 R1: one estimate
+        (localprovider.estimate_input) with `doc_bytes` — the worktree documents among the session's inputs at its
+        start_head (local_docs) — in it (`docs`)."""
         r = self.local
         if work.get("step") not in r["steps"]:
             return f"{localprovider.CODE_STEP}: {work.get('step')} is not in llm.json review.steps"
-        size = len((work.get("instruction") or "").encode("utf-8")) + len((rb.system_prompt or "").encode("utf-8"))
-        for dirpath, _dirs, files in os.walk(in_dir):
-            for f in files:
-                size += _size(os.path.join(dirpath, f)) or 0
-        est = localprovider.estimate_tokens(size)
-        limit = int(defaults.LOCAL_REVIEW_SIZE_RATIO * r["num_ctx"])
-        row["local_estimate"] = {"bytes": size, "tokens": est, "limit": limit, "num_ctx": r["num_ctx"]}
-        if slim_cut is not None:
-            whole = size + slim_cut
+        got = localprovider.estimate_input(work.get("instruction"), rb.system_prompt, in_dir, doc_bytes)
+        size, est = got["bytes"], got["tokens"]
+        ratio = r["size_ratio"]
+        limit = int(ratio * r["num_ctx"])
+        row["local_estimate"] = {"bytes": size, "tokens": est, "limit": limit, "num_ctx": r["num_ctx"],
+                                 "docs": got["docs"], "ratio": ratio}
+        if cut is not None:
+            whole = size + cut
             row["local_estimate"]["unslimmed"] = {"bytes": whole, "tokens": localprovider.estimate_tokens(whole)}
-        if not localprovider.size_eligible(est, r["num_ctx"]):
-            return f"{localprovider.CODE_SIZE}: about {est} tokens > {limit} ({defaults.LOCAL_REVIEW_SIZE_RATIO} × num_ctx)"
+        if not localprovider.size_eligible(est, r["num_ctx"], ratio):
+            return f"{localprovider.CODE_SIZE}: about {est} tokens > {limit} ({ratio:g} × num_ctx)"
         work.setdefault("session", {})["model"] = r["model"]
         return None
+
+    def local_docs(self, checkout, brief):
+        """1.5.8 R1: the bytes of the worktree documents among a session's inputs (localprovider.worktree_inputs of
+        brief.inputs) at its start_head — `git ls-tree -l`, one call; a path absent there counts 0 (the session does
+        not find it either). 0 when there is none or no start_head."""
+        paths = localprovider.worktree_inputs(brief.get("inputs"))
+        head = brief.get("start_head")
+        if not paths or not isinstance(head, str) or not head:
+            return 0
+        p = _git(checkout, "ls-tree", "-l", "-z", head, "--", *paths, environ=self.environ, check=False)
+        if p.returncode != 0:
+            return 0
+        total = 0
+        for rec in p.stdout.split(b"\0"):
+            meta, _, _path = rec.partition(b"\t")
+            f = meta.split()
+            if len(f) == 4 and f[1] == b"blob" and f[3].isdigit():
+                total += int(f[3])
+        return total
 
     def local_check(self, version):
         """1.5.6 L2 A4: before a provider:local run — the server has review.model with the digest of its last smoke,
@@ -1361,7 +1413,8 @@ class Runner:
                     try:
                         got = self.prepare(n, item, os.path.join(tmp, str(n)))
                         row["variant_status"] = got[0]["status"] if got[1] is None else VARIANT_APPLIES
-                        row.update({k: got[0][k] for k in ("slim", "local_estimate") if k in got[0]})   # 1.5.7
+                        row.update({k: got[0][k] for k in ("slim", "diet", "local_estimate")   # 1.5.7, 1.5.8 R1
+                                    if k in got[0]})
                     except (ReplayError, OSError) as e:
                         row["variant_status"] = f"error: {e}"[:500]
                 rows.append(row)
@@ -1532,7 +1585,10 @@ class Runner:
         self.local_dir = localllm.ensure_config_dir(self.engine_home)
         r = self.local
         return {"model": r["model"], "model_digest": digest, "num_ctx": r["num_ctx"], "base_url": r["base_url"],
-                "steps": list(r["steps"]), "smoke_at": (r.get("smoke") or {}).get("at"),
+                "steps": list(r["steps"]), "smoke_at": (r.get("smoke") or {}).get("at"), "thinking": r["thinking"],
+                **({"thinking_means": localprovider.THINKING_MEANS} if r["thinking"] == localprovider.THINKING_OFF
+                   else {}),                                # 1.5.8 T: off = the relay (an R1 run: the env alone)
+                "size_ratio": r["size_ratio"],
                 "wall_clock_s": r["wall_clock_s"], "no_output_s": r["no_output_s"],
                 "lock_waited_s": round(queue.waited, 1), "heavy_lock": queue.path}
 
@@ -1665,26 +1721,31 @@ class Runner:
                                    self.environ)
             _write_json(os.path.join(sdir, replay_variants.FINDINGS_FILE), got)
             rb.differences.append(FINDINGS_DIFFERENCE)
-        deferred, slim_cut = None, 0
+        deferred, cut, marked = None, 0, False
         for part, fn in self.parts:                                 # 1.5.7: a combination's parts in order
             diff = os.path.join(in_dir, replay_variants.REVIEW_DIFF)
-            size = _size(diff) if part == replay_variants.SLIM_REVIEW_DIFF else None
+            mark = replay_variants.CUTS.get(part) if len(self.parts) > 1 else None     # 1.5.8 R1: slim / diet
+            size, in_size = (_size(diff), _dir_size(in_dir)) if mark else (None, None)
             try:
                 work, in_dir2 = fn(work, in_dir)
             except replay_variants.VariantError as e:
-                if len(self.parts) > 1 and part in replay_variants.DEFERRED and self.local is not None:
+                if mark and part in replay_variants.DEFERRED and self.local is not None:
                     deferred = str(e)                               # after the size estimate (COMBOS)
-                    row["slim"] = {"applied": False, "why": deferred[:300]}
+                    row[mark] = {"applied": False, "why": deferred[:300]}
+                    marked = True
                     continue
                 return stop(f"skip: variant: {e}")
             if os.path.realpath(in_dir2) != os.path.realpath(in_dir):
                 raise ReplayError(f"variant {self.variant}: in_dir may not move")
-            if size is not None and len(self.parts) > 1:
-                after = _size(diff)
-                row["slim"] = {"applied": True, "diff_bytes": [size, after]}
-                slim_cut = size - after
+            if mark:
+                row[mark] = {"applied": True, "diff_bytes": [size, _size(diff)]}
+                in_after = _dir_size(in_dir)
+                if part != replay_variants.SLIM_REVIEW_DIFF:        # the diet takes code-search.md out too
+                    row[mark]["in_bytes"] = [in_size, in_after]
+                cut += in_size - in_after
+                marked = True
         if self.local is not None:                                  # 1.5.6 L2 A4: §3.2 before the start
-            why = self.local_fit(work, rb, in_dir, row, slim_cut if "slim" in row else None)
+            why = self.local_fit(work, rb, in_dir, row, cut if marked else None, self.local_docs(checkout, brief))
             if why is not None:
                 return stop(f"skip: variant: {why}")
         if deferred is not None:
@@ -1772,21 +1833,24 @@ class Runner:
                 paths["local_config_dir"] = self.local_dir
             outputs = list(brief.get("outputs") or []) + [o for o in brief.get("optional_outputs") or []
                                                           if o not in (brief.get("outputs") or [])]
-            inp = render.RenderInput(
-                kind="role", role=brief["role"], role_class=brief["role_class"], step=brief["step"],
-                attempt=brief["attempt"], issue=item["issue"], outputs=outputs, paths=paths, config=rb.config,
-                model=sess.get("model"), effort=sess.get("effort"), tools=list(sess.get("tools") or []),
-                max_budget_usd=rb.budget, json_schema=rb.schema, instruction=work["instruction"],
-                system_prompt=rb.system_prompt, resume=None,
-                bash_timeout_ms=defaults.RUN_TIMEOUT_MIN * 60 * 1000,
-                **({"code_mode": True} if sess.get("code_mode") is True else {}),      # 1.2.0 R4b
-                **({"provider": localprovider.PROVIDER, "local": self.local_input()} if self.local is not None
-                   else {}))                                                            # 1.5.6 L2 A4
             limits = {k: sess.get(k) for k in ("wall_clock_s", "no_output_s") if sess.get(k) is not None}
             if self.local is not None:                  # the local review's own limits (llm.json review)
                 limits = {k: self.local[k] for k in ("wall_clock_s", "no_output_s")}
-            sres = session.run_session(inp, sdir, self.environ, claude_bin=self.claude_bin, limits=limits,
-                                       version=version, budget_key=rb.budget_key, stage=rb.budget_stage)
+            relayed = (localllm.session_local(self.local_input(), self.local["no_output_s"])
+                       if self.local is not None else contextlib.nullcontext((None, None)))
+            with relayed as (loc, relay):               # 1.5.8 T: thinking off → the session behind the relay
+                inp = render.RenderInput(
+                    kind="role", role=brief["role"], role_class=brief["role_class"], step=brief["step"],
+                    attempt=brief["attempt"], issue=item["issue"], outputs=outputs, paths=paths, config=rb.config,
+                    model=sess.get("model"), effort=sess.get("effort"), tools=list(sess.get("tools") or []),
+                    max_budget_usd=rb.budget, json_schema=rb.schema, instruction=work["instruction"],
+                    system_prompt=rb.system_prompt, resume=None,
+                    bash_timeout_ms=defaults.RUN_TIMEOUT_MIN * 60 * 1000,
+                    **({"code_mode": True} if sess.get("code_mode") is True else {}),      # 1.2.0 R4b
+                    **({"provider": localprovider.PROVIDER, "local": loc} if self.local is not None
+                       else {}))                                                            # 1.5.6 L2 A4
+                sres = session.run_session(inp, sdir, self.environ, claude_bin=self.claude_bin, limits=limits,
+                                           version=version, budget_key=rb.budget_key, stage=rb.budget_stage)
             if sres.structured is not None:
                 _write_json(os.path.join(sdir, "result.json"), sres.structured)
             ev = sres.result_event if isinstance(sres.result_event, dict) else {}
@@ -1804,8 +1868,22 @@ class Runner:
                         "outputs": _collect_outputs(wt, outputs, sdir), "writes": _writes(wt, self.environ)})
             if sres.local is not None:
                 row["local"] = dict(sres.local)
+                row["local"]["thinking"] = loc.get("thinking", localprovider.THINKING_ON)      # 1.5.8 T
+                if relay is not None:
+                    row["local"]["relay"] = dict(relay.stats)
+                    ss = stream_stats(sdir)                 # set off — what the model did, at once
+                    if ss is not None:
+                        seen = {"tokens": ss["thinking_tokens"], "blocks": ss["thinking_blocks"],
+                                "chars": ss["thinking_chars"]}
+                        row["local"]["thinking_seen"] = seen
+                        if localprovider.thinking_leaked(seen):
+                            self.say(f"⚠ thinking off but session {row.get('n')} thought: {seen['blocks']} blocks · "
+                                     f"{seen['chars']} chars (relay {relay.stats})")
             if self.variant in replay_variants.NEEDS_NOTES and sres.structured is not None:      # 1.2.0 R5
                 row["notes"] = worktree_notes(wt, sres.structured)
+            check = defaults.LOCAL_WRITER_CHECKS.get(brief.get("step"))           # 1.5.8 R3: a writer seat's
+            if check is not None:
+                row["writer_check"] = worktree_check(wt, item["issue"], check, self.plugin_root, self.environ)
         except (render.RenderError, session.SessionError) as e:
             row["status"] = f"refused: {e}"[:500]
         except (ReplayError, OSError) as e:
@@ -1827,6 +1905,28 @@ class Runner:
 
 
 NOTES_DROPPED_SHOWN = 5
+WRITER_CHECK_LINES = 5
+WRITER_CHECK_TIMEOUT_S = 60
+
+
+def worktree_check(wt, issue, check, plugin_root, environ):
+    """1.5.8 R3: {"check", "result": pass / fail / cannot-judge, "lines": its first WRITER_CHECK_LINES output lines} of
+    a writer seat's plugin check script (defaults.LOCAL_WRITER_CHECKS → runner.PLUGIN_SCRIPTS, `--issue N`, exit 0 / 1
+    / 2) run in the replayed session's worktree before it is removed — start_head (the Issue's analysis.md as the
+    session saw it) plus what the session wrote: what the engine's next step would have said of the answer. Not under
+    srt (the engine's run is): the plugin's own script, reading two spec files; -B writes no bytecode."""
+    script = runnermod.PLUGIN_SCRIPTS.get(check)
+    if script is None or not plugin_root:
+        return {"check": check, "result": "cannot-judge", "lines": [f"no plugin script for {check}"]}
+    path = os.path.join(plugin_root, runnermod.SCRIPTS_REL, script)
+    try:
+        p = subprocess.run([sys.executable, "-I", "-B", path, "--issue", str(issue)], cwd=os.path.realpath(wt),
+                           env=dict(environ), capture_output=True, timeout=WRITER_CHECK_TIMEOUT_S)
+        code, lines = p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace").splitlines()
+    except (OSError, subprocess.SubprocessError) as e:
+        code, lines = acparse.EXIT_CANNOT_JUDGE, [f"{type(e).__name__}: {e}"]
+    result = {acparse.EXIT_PASS: "pass", acparse.EXIT_FAIL: "fail"}.get(code, "cannot-judge")
+    return {"check": check, "result": result, "lines": [str(x)[:300] for x in lines[:WRITER_CHECK_LINES]]}
 
 
 def worktree_notes(wt, result):
@@ -2467,7 +2567,15 @@ def jaccard(a, b):
     return 1.0 if not a and not b else len(a & b) / len(a | b)
 
 
-def _ac_ids(text):
+def _ac_ids(text, rel=None):
+    """The AC ids of a writer output: an analysis' own ACs; 1.5.8 R3: of a writer seat's document (`rel` its file
+    name, _WRITER_REF_FILES — test-cases.md) the ids its cases reference (acparse.parse_test_case_refs) — None when it
+    is neither or does not parse."""
+    if rel is not None and rel in _WRITER_REF_FILES:
+        try:
+            return sorted(acparse.parse_test_case_refs(text))
+        except Exception:      # an unparseable AC-like token (the check fails it too)
+            return None
     for stage in (codes.STAGE4, 2):
         try:
             return sorted(acparse.parse_analysis(text, stage=stage)["acs"])
@@ -2476,6 +2584,11 @@ def _ac_ids(text):
         except Exception:      # a writer output that is no analysis at all
             return None
     return None
+
+
+_WRITER_REF_FILES = frozenset(os.path.basename(f) for f in defaults.LOCAL_WRITER_OUTPUTS.values())
+"""1.5.8 R3: the file names of the writer seats' documents (defaults.LOCAL_WRITER_OUTPUTS: test-cases.md) — compare's
+AC set of such an output is the AC ids its cases reference, as its check reads them."""
 
 
 def compare_session(kind, base, other, base_outputs=None, other_outputs=None, brief=None, facts=None,
@@ -2506,9 +2619,9 @@ def compare_session(kind, base, other, base_outputs=None, other_outputs=None, br
         for rel, text in sorted(base_outputs.items()):
             got = (other_outputs or {}).get(rel)
             e = {"present": got is not None}
-            ids = _ac_ids(text)
+            ids = _ac_ids(text, os.path.basename(rel))
             if ids is not None:
-                e["ac_ids"] = [ids, _ac_ids(got) if got is not None else None]
+                e["ac_ids"] = [ids, _ac_ids(got, os.path.basename(rel)) if got is not None else None]
                 e["ac_same"] = got is not None and e["ac_ids"][0] == e["ac_ids"][1]
             else:
                 e["jaccard"] = round(jaccard(path_refs(text), path_refs(got)), 4) if got is not None else 0.0
@@ -2561,6 +2674,7 @@ def _load_run(run_dir):
         rj["source_brief"] = _read_json(os.path.join(src, "brief.json")) if isinstance(src, str) else None
         rj["source_facts"] = _read_json(os.path.join(src, "facts.json")) if isinstance(src, str) else None
         _quota_from_stream(rj, sdir)
+        rj["session_dir"] = sdir                     # 1.5.8 R1: its stream, read for the seat table (stream_stats)
         rj["outputs_text"] = _texts(os.path.join(sdir, "outputs"))
         rj["original_outputs_text"] = _texts(os.path.join(sdir, "original-outputs"))
         out[rj.get("source") or row.get("id")] = rj
@@ -2678,7 +2792,9 @@ def seat_row(src, rj):
            "error": None, "minutes": None,
            "estimate": (rj.get("local_estimate") or {}).get("tokens"),
            "local_prompt_max": loc.get("prompt_tokens_max"),
-           "slim": (rj["slim"].get("applied") if isinstance(rj.get("slim"), dict) else None)}   # 1.5.7
+           "slim": (rj["slim"].get("applied") if isinstance(rj.get("slim"), dict) else None),   # 1.5.7
+           "diet": (rj["diet"].get("applied") if isinstance(rj.get("diet"), dict) else None),   # 1.5.8 R1
+           "thinking_tokens": None, "repo_read_chars": None}
     if status.startswith("skip"):
         row["skip"] = next((v for k, v in SEAT_SKIP_CODES.items() if k in status), "other")
         return row
@@ -2686,6 +2802,9 @@ def seat_row(src, rj):
         row["error"] = status[:200]
         return row
     row["started"] = True
+    ss = stream_stats(rj.get("session_dir")) if isinstance(rj.get("session_dir"), str) else None   # 1.5.8 R1
+    if ss is not None:
+        row["thinking_tokens"], row["repo_read_chars"] = ss["thinking_tokens"], ss["repo_read_chars"]
     d = _num(rj.get("duration_s"))
     row["minutes"] = None if d is None else round(d / 60, 2)
     row["replay"] = _replayed_side(rj)
@@ -2731,7 +2850,10 @@ def seat_aggregate(rows):
             "wrong_pass": [sum(1 for r in ob if r["replay"] == "pass"), len(ob)],
             "wrong_block": [sum(1 for r in op if r["replay"] == "block"), len(op)],
             "minutes_median": _median(mins), "minutes_p90": _p90(mins), "skips": sk,
-            "errors": sum(1 for r in rows if r["error"])}
+            "errors": sum(1 for r in rows if r["error"]),
+            "thinking_median": _median([r.get("thinking_tokens") for r in st if r.get("thinking_tokens") is not None]),
+            "repo_read_median": _median([r.get("repo_read_chars") for r in st
+                                         if r.get("repo_read_chars") is not None])}       # 1.5.8 R1
 
 
 def seat_judge(a):
@@ -2764,29 +2886,202 @@ def seats(sessions):
             "by_step_band": _seat_groups(rows, lambda r: f"{r['step']} · {r['band']}"), "sessions": rows}
 
 
-def slim_fit(rows):
+def slim_fit(rows, mark="slim"):
     """1.5.7 (variant provider:local+slim-review-diff): over the rows of a run or a dry run (replay.json / dry-run rows)
     that have a local size estimate and a slim mark — the local seat sessions — {"sessions": M, "applied": N (slim
-    took something out), "fit_before": with the whole diff, "fit_after": with the slim one (≤ 0.6 × num_ctx,
-    localprovider.size_eligible)}; None when no row has both (another variant)."""
-    rs = [r for r in rows if isinstance(r, dict) and isinstance(r.get("slim"), dict)
+    took something out), "fit_before": with the whole diff, "fit_after": with the slim one (≤ ratio × num_ctx,
+    localprovider.size_eligible), "ratio"}; None when no row has both (another variant). 1.5.8 R1: `mark` "diet" —
+    the same for provider:local+local-diet (replay_variants.CUTS); the ratio is the rows' (llm.json
+    review.size_ratio; a row before it: 0.6)."""
+    rs = [r for r in rows if isinstance(r, dict) and isinstance(r.get(mark), dict)
           and isinstance(r.get("local_estimate"), dict)]
     if not rs:
         return None
 
     def fits(est, tokens):
-        return tokens is not None and localprovider.size_eligible(tokens, est["num_ctx"])
-    return {"sessions": len(rs), "applied": sum(1 for r in rs if r["slim"].get("applied")),
+        return tokens is not None and localprovider.size_eligible(tokens, est["num_ctx"], _ratio_of(est))
+    ratios = sorted({_ratio_of(r["local_estimate"]) for r in rs})
+    return {"sessions": len(rs), "applied": sum(1 for r in rs if r[mark].get("applied")),
+            "ratio": ratios[0] if len(ratios) == 1 else ratios,
             "fit_before": sum(1 for r in rs if fits(r["local_estimate"],
                                                     (r["local_estimate"].get("unslimmed") or {}).get("tokens"))),
             "fit_after": sum(1 for r in rs if fits(r["local_estimate"], r["local_estimate"].get("tokens")))}
 
 
-def slim_fit_line(s):
-    """The one line of slim_fit for the dry run and compare's Markdown."""
-    return (f"slim-review-diff: {s['applied']}/{s['sessions']} 로컬 좌석 세션에 적용 · 크기 적합(≤ "
-            f"{defaults.LOCAL_REVIEW_SIZE_RATIO} × num_ctx) 전 {s['fit_before']}/{s['sessions']} → 후 "
+CUT_PARTS = {mark: part for part, mark in replay_variants.CUTS.items()}
+
+
+def _ratio_of(est):
+    """1.5.8 R1: the size ratio a row's local_estimate was judged with (a row before 1.5.8: the default)."""
+    r = est.get("ratio") if isinstance(est, dict) else None
+    return r if isinstance(r, (int, float)) and not isinstance(r, bool) else defaults.LOCAL_REVIEW_SIZE_RATIO
+
+
+def _ratio_text(r):
+    if isinstance(r, list):
+        return "/".join(f"{x:g}" for x in r)
+    return f"{(defaults.LOCAL_REVIEW_SIZE_RATIO if r is None else r):g}"
+
+
+def slim_fit_line(s, mark="slim"):
+    """The one line of slim_fit for the dry run and compare's Markdown (1.5.8 R1: of either CUTS part)."""
+    return (f"{CUT_PARTS[mark]}: {s['applied']}/{s['sessions']} 로컬 좌석 세션에 적용 · 크기 적합(≤ "
+            f"{_ratio_text(s.get('ratio'))} × num_ctx) 전 {s['fit_before']}/{s['sessions']} → 후 "
             f"{s['fit_after']}/{s['sessions']}")
+
+
+# --- 1.5.8 R3: the writer seats (test-cases) — per seat and per context band ---------------------------------------
+
+WRITER_COMPLETION = 0.85        # R3: a done result with the seat's document written, no overflow / timeout, of started
+WRITER_AC_SAME = 0.90           # R3: of the completed sessions whose original names AC ids, the same id set
+WRITER_CHECK_PASS = 0.95        # R3: of the completed sessions, the seat's check (ac-coverage) passes in the worktree
+
+
+def writer_seat_row(src, rj):
+    """One writer seat session of a run (defaults.LOCAL_WRITER_STEPS) for the writer seat table, or None (another
+    step, a usage limit, not started, running). `started` = a session ran; `completed` = started, result status done,
+    the seat's document written and no stream code; `code` = why a started one did not complete (context-overflow,
+    runaway, wall-clock, no-output, `status:<s>` for another result status, no-output-file, or the end); `ac_same` =
+    the AC ids the document references equal the original's (None: no original ids); `check` = the seat's check in
+    the replayed worktree (pass / fail / cannot-judge); `writes_jaccard` = the files the session left changed vs the
+    original's outputs; `thinking_tokens` = the local summary's, when the run records it."""
+    step = rj.get("step")
+    if step not in defaults.LOCAL_WRITER_OUTPUTS:
+        return None
+    status = str(rj.get("status") or "")
+    if _quota(rj) or status.startswith(RESUMABLE_PREFIX) or status in (STATUS_RUNNING, STATUS_INTERRUPTED):
+        return None
+    tokens = _source_prompt_max(src) if isinstance(src, str) else None
+    loc = rj.get("local") if isinstance(rj.get("local"), dict) else {}
+    issue = (rj.get("source_brief") or {}).get("issue")
+    doc = defaults.LOCAL_WRITER_OUTPUTS[step].replace("{issue}", str(issue))
+    base = (rj.get("original_outputs_text") or {}).get(doc)
+    got = (rj.get("outputs_text") or {}).get(doc)
+    row = {"source": src, "step": step, "band": band_of(tokens), "prompt_tokens": tokens, "started": False,
+           "completed": False, "code": None, "skip": None, "error": None, "minutes": None,
+           "estimate": (rj.get("local_estimate") or {}).get("tokens"), "local_prompt_max": loc.get("prompt_tokens_max"),
+           "thinking_tokens": loc.get("thinking_tokens"), "ac_ids": None, "ac_same": None, "check": None,
+           "check_lines": [], "writes_jaccard": None}
+    if status.startswith("skip"):
+        row["skip"] = next((v for k, v in SEAT_SKIP_CODES.items() if k in status), "other")
+        return row
+    if not _ran(rj):
+        row["error"] = status[:200]
+        return row
+    row["started"] = True
+    d = _num(rj.get("duration_s"))
+    row["minutes"] = None if d is None else round(d / 60, 2)
+    res = rj.get("result") if isinstance(rj.get("result"), dict) else None
+    if loc.get("code"):
+        row["code"] = loc["code"]
+    elif rj.get("end") in _TIMEOUT_ENDS:
+        row["code"] = rj["end"]
+    elif status != "done" or res is None:
+        row["code"] = rj.get("end") or "no-result"
+    elif res.get("status") != codes.ResultStatus.DONE.value:
+        row["code"] = f"status:{res.get('status')}"
+    elif got is None:
+        row["code"] = "no-output-file"
+    row["completed"] = row["code"] is None
+    ids = [_ac_ids(base, os.path.basename(doc)) if base is not None else None,
+           _ac_ids(got, os.path.basename(doc)) if got is not None else None]
+    row["ac_ids"] = ids
+    if row["completed"] and ids[0] is not None:
+        row["ac_same"] = ids[0] == ids[1]
+    wc = rj.get("writer_check") if isinstance(rj.get("writer_check"), dict) else {}
+    row["check"], row["check_lines"] = wc.get("result"), list(wc.get("lines") or [])
+    orig_writes = (rj.get("original") or {}).get("outputs")
+    if isinstance(rj.get("writes"), list) and isinstance(orig_writes, list):
+        row["writes_jaccard"] = round(jaccard(rj["writes"], orig_writes), 4)
+    return row
+
+
+def writer_seat_aggregate(rows):
+    """The R3 numbers of some writer seat rows: started, completed [n, of started], codes, ac_same [n, of the completed
+    with original ids], check [passes, of the completed with a check], writes_jaccard mean (completed), minutes median
+    / p90 (started), skips, errors — and `judge` {completion, ac_same, check} (True / False / None)."""
+    st = [r for r in rows if r["started"]]
+    done = [r for r in st if r["completed"]]
+    cs = {}
+    for r in st:
+        if r["code"]:
+            cs[r["code"]] = cs.get(r["code"], 0) + 1
+    sk = {"size": 0, "step": 0, "other": 0}
+    for r in rows:
+        if r["skip"]:
+            sk[r["skip"]] += 1
+    acs = [r for r in done if r["ac_same"] is not None]
+    chk = [r for r in done if r["check"] is not None]
+    jac = [r["writes_jaccard"] for r in done if r["writes_jaccard"] is not None]
+    mins = [r["minutes"] for r in st]
+    a = {"sessions": len(rows), "started": len(st), "completed": [len(done), len(st)], "codes": dict(sorted(cs.items())),
+         "overflow": cs.get(localprovider.CODE_OVERFLOW, 0),
+         "ac_same": [sum(1 for r in acs if r["ac_same"]), len(acs)],
+         "check": [sum(1 for r in chk if r["check"] == "pass"), len(chk)],
+         "writes_jaccard_mean": round(sum(jac) / len(jac), 4) if jac else None,
+         "minutes_median": _median(mins), "minutes_p90": _p90(mins), "skips": sk,
+         "errors": sum(1 for r in rows if r["error"])}
+    c, s_, k = _rate(*a["completed"]), _rate(*a["ac_same"]), _rate(*a["check"])
+    a["judge"] = {"completion": None if c is None else c >= WRITER_COMPLETION,
+                  "ac_same": None if s_ is None else s_ >= WRITER_AC_SAME,
+                  "check": None if k is None else k >= WRITER_CHECK_PASS}
+    return a
+
+
+def writer_seats(sessions):
+    """1.5.8 R3: the writer seat table of a run's writer seat sessions vs their originals (None when it has none):
+    all, by step, by context band, and the rows."""
+    rows = [r for src, rj in sorted(sessions.items()) if rj.get("kind") == KIND_WRITER
+            for r in [writer_seat_row(src, rj)] if r is not None]
+    if not rows:
+        return None
+    groups = {}
+    for key, fn in (("by_step", lambda r: str(r["step"])), ("by_band", lambda r: r["band"])):
+        g = {}
+        for r in rows:
+            g.setdefault(fn(r), []).append(r)
+        groups[key] = {k: writer_seat_aggregate(v) for k, v in sorted(g.items())}
+    return {"aggregate": writer_seat_aggregate(rows), **groups, "sessions": rows}
+
+
+def _writer_line(name, a):
+    j = a["judge"]
+    other = sum(v for k, v in a["codes"].items() if k != localprovider.CODE_OVERFLOW)
+    sk = a["skips"]
+    jac = a["writes_jaccard_mean"]
+    return (f"| {name} | {a['sessions']} | {a['started']} | {_frac(a['completed'])} | {a['overflow']} | {other} | "
+            f"{_frac(a['ac_same'])} | {_frac(a['check'])} | {'—' if jac is None else jac} | "
+            f"{_min(a['minutes_median'])} / {_min(a['minutes_p90'])} | {sk['size']}·{sk['step']}·{sk['other']} | "
+            f"{a['errors']} | {_yn(j['completion'])}·{_yn(j['ac_same'])}·{_yn(j['check'])} |")
+
+
+def writer_seats_markdown(ws):
+    """1.5.8 R3: the writer seat table of compare_markdown."""
+    head = ["| 묶음 | 세션 | 시작 | 완주 | overflow | 그 밖 미완 | AC 집합 같음 | 검사(ac-coverage) 통과 | 쓴 파일 Jaccard | "
+            "분 중앙 / p90 | skip 크기·좌석·기타 | 오류 | 판정 완주·AC·검사 |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["", "## 작성 좌석 (writer, 원본 대비 — R3)", "",
+             f"완주 = 시작한 세션 중 결과 status done 이고 좌석의 문서를 쓰고 overflow·runaway·시간 초과가 없는 것 (기준 ≥ "
+             f"{WRITER_COMPLETION:.0%}). AC 집합 같음 = 완주한 세션 중 문서가 참조하는 AC id 집합이 원본 문서의 것과 같음 "
+             f"(기준 ≥ {WRITER_AC_SAME:.0%}). 검사 = 좌석의 검사 스크립트를 재생 작업 트리(start_head + 쓴 것)에서 다시 돌린 "
+             f"결과, 완주한 세션 중 통과 (기준 ≥ {WRITER_CHECK_PASS:.0%}). 쓴 파일 Jaccard = 세션이 바꾼 파일 집합 대 원본 "
+             "출력 파일 집합(참고). 문맥 구간 = 원본 세션의 한 턴 최대 프롬프트 토큰(원본 stream.jsonl).", ""]
+    lines += head + [_writer_line("전체", ws["aggregate"])]
+    for title, key in (("좌석(단계)별", "by_step"), ("문맥 구간별", "by_band")):
+        lines += ["", f"### {title}", ""] + head + [_writer_line(k, a) for k, a in ws[key].items()]
+    lines += ["", "### 세션 (작성 좌석 표)", "",
+              "| 원본 | 구간 (원본 토큰) | 추정 토큰 | AC 원본 → 재생 | 검사 | 미완·skip | thinking 토큰 | 분 |",
+              "|---|---|---|---|---|---|---|---|"]
+    for r in ws["sessions"]:
+        why = r["code"] or (f"skip: {r['skip']}" if r["skip"] else "") or (f"오류: {r['error']}" if r["error"] else "") or "—"
+        ids = r["ac_ids"] or [None, None]
+        acs = " → ".join("—" if x is None else ",".join(str(i) for i in x) for x in ids)
+        chk = r["check"] or "—"
+        if r["check"] not in (None, "pass") and r["check_lines"]:
+            chk += f" ({r['check_lines'][0][:80]})"
+        lines.append(f"| {r['source']} | {r['band']} ({_min(r['prompt_tokens'])}) | {_min(r['estimate'])} | {acs} | "
+                     f"{chk} | {why} | {_min(r['thinking_tokens'])} | {_min(r['minutes'])} |")
+    return lines
 
 
 def repeat_flips(runs):
@@ -2871,12 +3166,19 @@ def compare(run_dir, against=None, repeats=(), withs=()):
     out["skipped"] = {src: rj.get("status") for src, rj in sorted(sessions.items()) if not _ran(rj) and not _quota(rj)}
     out["quota"] = {src: {"status": rj.get("status"), "reset_at": rj.get("quota_reset_at")}
                     for src, rj in sorted(sessions.items()) if _quota(rj)}
-    sf = slim_fit(sessions.values())                         # 1.5.7: provider:local+slim-review-diff
-    if sf is not None:
-        out["slim"] = sf
+    for mark in CUT_PARTS:                                   # 1.5.7 slim, 1.5.8 R1 diet
+        sf = slim_fit(sessions.values(), mark)
+        if sf is not None:
+            out[mark] = sf
+    to = thinking_off_check(rep, sessions)                   # 1.5.8 T: set off — did the model think?
+    if to is not None:
+        out["thinking_off"] = to
     st = seats(sessions)                                     # 1.5.6 L2 A4
     if st is not None:
         out["seats"] = st
+    ws = writer_seats(sessions)                              # 1.5.8 R3
+    if ws is not None:
+        out["writer_seats"] = ws
     if repeats:
         runs = [(rep.get("run_id"), sessions)]
         for rd in repeats:
@@ -2906,6 +3208,8 @@ def compare(run_dir, against=None, repeats=(), withs=()):
         brows = _rows_between(csessions, sessions)
         out["groups"]["run-vs-control"] = {"aggregate": aggregate(brows), "by_kind": _by(brows, "kind"),
                                            "by_step": _by(brows, "step"), "sessions": brows}
+        if st is not None:                                   # 1.5.8 R1: e.g. thinking off vs on, the same sessions
+            out["against_seats"] = against_seats(rep, sessions, crep, csessions)
     out["pass"] = passes(out)
     return out
 
@@ -2965,8 +3269,11 @@ def compare_markdown(rep):
              f"({rep['variant']})", ""]
     if rep.get("variants"):                                  # 1.5.7: a combination
         lines += [f"변형 조합: {' → '.join(rep['variants'])} (이 순서로 적용)", ""]
-    if rep.get("slim"):
-        lines += [slim_fit_line(rep["slim"]), ""]
+    if rep.get("thinking_off"):                              # 1.5.8 T
+        lines += thinking_off_markdown(rep["thinking_off"])
+    for mark in CUT_PARTS:                                   # 1.5.7 slim, 1.5.8 R1 diet
+        if rep.get(mark):
+            lines += [slim_fit_line(rep[mark], mark), ""]
     if rep.get("control"):
         lines += [f"대조군: {rep['control']}", ""]
     lines += ["판정 일치는 엔진의 실효 판정(results.review_rules — 필수 check fail 은 block)으로 센다. "
@@ -3008,7 +3315,9 @@ def compare_markdown(rep):
         lines.append(f"| {step} | {a['sessions']} | {_frac(a['same'])} | {_frac(a['ac'])} | {_frac(a['major'])} | "
                      f"{a['discoveries'][0]}/{a['discoveries'][1]} |")
     if rep.get("seats"):
-        lines += seats_markdown(rep["seats"], rep.get("repeat"))
+        lines += seats_markdown(rep["seats"], rep.get("repeat"), rep.get("against_seats"))
+    if rep.get("writer_seats"):                             # 1.5.8 R3
+        lines += writer_seats_markdown(rep["writer_seats"])
     lines += ["", "## 세션", "", "원본 결과에 없던 필드를 그 시절 값으로 채운 세션은 원본 칸에 `(채움: …)` 으로 적는다 "
               "(LATER_REQUIRED — 비교는 그 필드를 읽지 않는다).", "",
               "| 원본 | 실효 판정(기준 → 재생) | 일치 | raw(기준 → 재생) |", "|---|---|---|---|"]
@@ -3047,8 +3356,8 @@ def _seat_line(name, a):
             f"{_yn(j['completion'])}·{_yn(j['block_agree'])}·{_yn(j['wrong_block'])}·{_yn(j['time'])} |")
 
 
-def seats_markdown(st, repeat=None):
-    """1.5.6 L2 A4: the seat table of compare_markdown."""
+def seats_markdown(st, repeat=None, against=None):
+    """1.5.6 L2 A4: the seat table of compare_markdown (1.5.8 R1: the thinking / reading table and `against`)."""
     head = ["| 묶음 | 세션 | 시작 | 완주 | overflow | 그 밖 미완 | 원본 막음(완주/시작) | 같이 막음 | 잘못된 통과 | "
             "잘못된 막음 | 분 중앙 / p90 | skip 크기·좌석·기타 | 오류 | 판정 완주·막음·잘못 막음·시간 |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -3057,7 +3366,8 @@ def seats_markdown(st, repeat=None):
              f"{SEAT_COMPLETION:.0%}). 같이 막음·잘못된 통과 = 원본(Claude)이 막고 완주한 세션 중 (같이 막음 기준 ≥ "
              f"{SEAT_BLOCK_AGREE:.0%}), 잘못된 막음 = 원본이 통과시키고 완주한 세션 중 (≤ {SEAT_WRONG_BLOCK:.0%}). 시간 = "
              f"중앙 ≤ {SEAT_MEDIAN_MIN}분 · p90 ≤ {SEAT_P90_MIN}분. 문맥 구간 = 원본 세션의 한 턴 최대 프롬프트 토큰"
-             "(원본 stream.jsonl). skip 크기 = 추정 입력이 0.6 × num_ctx 를 넘어 시작하지 않은 세션(ineligible-size). "
+             "(원본 stream.jsonl). skip 크기 = 추정 입력이 llm.json review.size_ratio(기본 0.6) × num_ctx 를 넘어 "
+             "시작하지 않은 세션(ineligible-size). "
              "놓친 막음이 기능 결함 종류인지는 아래 세션 표를 보고 조율자가 판정한다.", ""]
     lines += head + [_seat_line("전체", st["aggregate"])]
     for title, key in (("좌석(단계)별", "by_step"), ("문맥 구간별", "by_band"), ("좌석 × 구간", "by_step_band")):
@@ -3067,23 +3377,156 @@ def seats_markdown(st, repeat=None):
                   f"실행 {', '.join(str(r) for r in repeat['runs'])} 모두 완주한 세션 {repeat['sessions']} 중 뒤집힘 "
                   f"{len(repeat['flipped'])} — {_yn(repeat['pass'])}"]
         lines += [f"- {src}" for src in repeat["flipped"]]
-    lines += ["", "### 세션 (좌석 표)", "", "| 원본 | 단계 | 구간 (원본 토큰) | 추정 토큰 | 원본 → 재생 | 미완·skip | 분 |",
-              "|---|---|---|---|---|---|---|"]
+    lines += ["", "### 생각·읽기 (1.5.8 R1 — 시작한 세션의 stream: thinking 토큰 = system/thinking_tokens 합, 저장소 "
+              "Read = in/ 밖 파일을 Read 해 받은 글자)", "", "| 묶음 | 시작 | thinking 토큰 중앙 | 저장소 Read 글자 중앙 |",
+              "|---|---|---|---|", _think_line("전체", st["aggregate"])]
+    lines += [_think_line(k, a) for k, a in st["by_step"].items()]
+    if against:
+        lines += against_markdown(against)
+    lines += ["", "### 세션 (좌석 표)", "", "| 원본 | 단계 | 구간 (원본 토큰) | 추정 토큰 | 원본 → 재생 | 미완·skip | 분 | "
+              "thinking 토큰 | 저장소 Read 글자 |", "|---|---|---|---|---|---|---|---|---|"]
     for r in st["sessions"]:
         why = r["code"] or (f"skip: {r['skip']}" if r["skip"] else "") or (f"오류: {r['error']}" if r["error"] else "") or "—"
         lines.append(f"| {r['source']} | {r['step']} | {r['band']} ({_min(r['prompt_tokens'])}) | {_min(r['estimate'])} | "
-                     f"{r['orig'] or '—'} → {r['replay'] or '—'} | {why} | {_min(r['minutes'])} |")
+                     f"{r['orig'] or '—'} → {r['replay'] or '—'} | {why} | {_min(r['minutes'])} | "
+                     f"{_min(r.get('thinking_tokens'))} | {_min(r.get('repo_read_chars'))} |")
+    return lines
+
+
+def _think_line(name, a):
+    return (f"| {name} | {a['started']} | {_min(a.get('thinking_median'))} | {_min(a.get('repo_read_median'))} |")
+
+
+def stream_stats(sdir):
+    """1.5.8 R1: {thinking_tokens, repo_read_chars, repo_reads} of a replayed session's stream.jsonl — what its model
+    thought (localprovider.thinking_tokens) and what it read of the repository: the text of every Read result that
+    was no error, of a path not under the session's own in/ (sdir/in). None when the stream cannot be read."""
+    try:
+        events = streamjson.read_file(os.path.join(sdir, session.STREAM_FILE))
+    except (OSError, TypeError):
+        return None
+    in_dir = os.path.join(sdir, "in")
+    results = streamjson.tool_results(events)
+    chars = reads = 0
+    for use in streamjson.tool_uses(events):
+        fp = use["input"].get("file_path")
+        if use["name"] != "Read" or not isinstance(fp, str) or not os.path.isabs(fp) or _inside(fp, in_dir):
+            continue
+        res = results.get(use["id"])
+        if res is None or res["is_error"]:
+            continue
+        reads += 1
+        chars += len(res["content"])
+    seen = localprovider.thinking_seen(events)          # 1.5.8 T: the blocks too
+    return {"thinking_tokens": seen["tokens"], "thinking_blocks": seen["blocks"], "thinking_chars": seen["chars"],
+            "repo_read_chars": chars, "repo_reads": reads}
+
+
+THINKING_OFF_SHOWN = 10
+
+
+def thinking_off_check(rep, sessions):
+    """1.5.8 T (ops/v158-t-report.md §3): None unless the run had thinking off (run.json local.thinking); else
+    {"started": sessions that ran, "unread": of them without a readable stream, "thought": [{source, step, tokens,
+    blocks, chars}] — the ones whose stream shows thinking (localprovider.thinking_leaked), "blocks" / "chars" their
+    sums, "relayed": the ones that ran behind the thinking relay (replay.json local.relay with a disabled request)}.
+    run.json says what was set; this says what the model did — the 1.5.8 R1 runs set off and thought on (the env
+    alone), and their thinking / time / overflow numbers measured thinking on."""
+    if (rep.get("local") or {}).get("thinking") != localprovider.THINKING_OFF:
+        return None
+    out = {"started": 0, "unread": 0, "thought": [], "blocks": 0, "chars": 0, "relayed": 0}
+    for src, rj in sorted(sessions.items()):
+        if not _ran(rj) or not isinstance(rj.get("session_dir"), str):
+            continue
+        out["started"] += 1
+        relay = (rj.get("local") or {}).get("relay") if isinstance(rj.get("local"), dict) else None
+        if isinstance(relay, dict) and (relay.get("disabled") or 0) > 0:
+            out["relayed"] += 1
+        ss = stream_stats(rj["session_dir"])
+        seen = None if ss is None else {"tokens": ss["thinking_tokens"], "blocks": ss["thinking_blocks"],
+                                        "chars": ss["thinking_chars"]}
+        leaked = localprovider.thinking_leaked(seen)
+        if leaked is None:
+            out["unread"] += 1
+        elif leaked:
+            out["thought"].append(dict({"source": src, "step": rj.get("step")}, **seen))
+            out["blocks"] += seen["blocks"]
+            out["chars"] += seen["chars"]
+    return out
+
+
+def thinking_off_markdown(t):
+    """The lines of thinking_off_check for compare_markdown (a warning first when a session thought)."""
+    if t["thought"]:
+        lines = [f"⚠ thinking off 실행인데 stream 에 thinking 이 보인 세션 {len(t['thought'])}/{t['started']} (블록 "
+                 f"{t['blocks']}개 · {t['chars']}자; relay 로 보낸 세션 {t['relayed']}/{t['started']}) — 끄기가 모델에 "
+                 "닿지 않았다: 이 실행의 thinking·시간·overflow 수치는 thinking off 의 측정이 아니다."]
+        lines += [f"- {r['source']} ({r['step']}): 블록 {r['blocks']} · {r['chars']}자 · 토큰 {r['tokens']}"
+                  for r in t["thought"][:THINKING_OFF_SHOWN]]
+        if len(t["thought"]) > THINKING_OFF_SHOWN:
+            lines.append(f"- … 그 밖 {len(t['thought']) - THINKING_OFF_SHOWN}")
+    else:
+        lines = [f"thinking off 확인: 시작한 세션 {t['started'] - t['unread']}/{t['started']} 의 stream 에 thinking 0자 "
+                 f"(relay 로 보낸 세션 {t['relayed']}/{t['started']}"
+                 + (f"; stream 을 못 읽은 세션 {t['unread']}" if t["unread"] else "") + ")"]
+    return lines + [""]
+
+
+def _thinking_of(rep):
+    """1.5.8 R1: run.json local.thinking (a local run before 1.5.8: on; not a local run: None)."""
+    loc = rep.get("local") if isinstance(rep, dict) else None
+    return (loc.get("thinking") or localprovider.THINKING_ON) if isinstance(loc, dict) else None
+
+
+def against_seats(rep, sessions, crep, csessions):
+    """1.5.8 R1: `compare RUN --against CONTROL` of two runs over the same judge sessions (M1: thinking off against
+    a thinking-on run of the same plan) — repeat_flips of the two (the sessions both completed with a decision, the
+    flipped ones, ≤ SEAT_FLIPS), each run's thinking, and per such session both sides and both thinking counts."""
+    out = dict(repeat_flips([(rep.get("run_id"), sessions), (crep.get("run_id"), csessions)]),
+               thinking={"run": _thinking_of(rep), "control": _thinking_of(crep)}, sessions_rows=[])
+    for src, rj in sorted(sessions.items()):
+        cj = csessions.get(src)
+        if rj.get("kind") != KIND_JUDGE or not isinstance(cj, dict):
+            continue
+        a, b = seat_row(src, rj), seat_row(src, cj)
+        if a is None or b is None or not (a["completed"] and b["completed"]):
+            continue
+        out["sessions_rows"].append({"source": src, "step": a["step"], "orig": a["orig"], "run": a["replay"],
+                                     "control": b["replay"], "run_thinking": a["thinking_tokens"],
+                                     "control_thinking": b["thinking_tokens"], "run_minutes": a["minutes"],
+                                     "control_minutes": b["minutes"]})
+    return out
+
+
+def against_markdown(ag):
+    """1.5.8 R1: the `against_seats` part of the seat table."""
+    th = ag.get("thinking") or {}
+    lines = ["", f"### 대조군 대비 — 같은 세션, 둘 다 완주 (thinking: 이 실행 {th.get('run') or '—'} · 대조군 "
+                 f"{th.get('control') or '—'})", "",
+             f"실행 {', '.join(str(r) for r in ag['runs'])} 둘 다 완주한 세션 {ag['sessions']} 중 판정 뒤집힘 "
+             f"{len(ag['flipped'])} (기준 ≤ {SEAT_FLIPS:.0%}) — {_yn(ag['pass'])}", "",
+             "| 원본 | 단계 | 원본 | 이 실행 | 대조군 | thinking 토큰 (이 실행 / 대조군) | 분 (이 실행 / 대조군) |",
+             "|---|---|---|---|---|---|---|"]
+    for r in ag["sessions_rows"]:
+        lines.append(f"| {r['source']} | {r['step']} | {r['orig'] or '—'} | {r['run']} | {r['control']}"
+                     f"{' (뒤집힘)' if r['run'] != r['control'] else ''} | {_min(r['run_thinking'])} / "
+                     f"{_min(r['control_thinking'])} | {_min(r['run_minutes'])} / {_min(r['control_minutes'])} |")
     return lines
 
 
 # --- plan output and the CLI ---------------------------------------------------------------------------------------
 
 def plan(records, repos=None, issues=None, steps=None, kinds=None, since=None, limit=DEFAULT_LIMIT,
-         per_step=DEFAULT_PER_STEP, checkouts=None, environ=None, all_tagged=False, after_pass=False):
-    """The sample + its read-only check (start_head reachable, schema known) + expected cost."""
-    cands, counts = scan(records, repos, issues, steps, kinds, since, after_pass)
+         per_step=DEFAULT_PER_STEP, checkouts=None, environ=None, all_tagged=False, after_pass=False, max_prompt=None,
+         per_repo=None):
+    """The sample + its read-only check (start_head reachable, schema known) + expected cost. 1.5.8 R3: `max_prompt`
+    (scan) and `per_repo` (select)."""
+    for name, v in (("--max-prompt", max_prompt), ("--per-repo", per_repo)):
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+            raise ReplayError(f"{name} must be a whole number of 1 or more, got {v!r}")
+    cands, counts = scan(records, repos, issues, steps, kinds, since, after_pass, max_prompt)
     counts["tagged"] = sum(1 for c in cands if c["has_result"] and c["tags"])
-    picked, must = select(cands, limit, per_step, all_tagged)
+    picked, must = select(cands, limit, per_step, all_tagged, per_repo)
     items = []
     for c in picked:
         rb = rebuild(c, _checkout_of(c, checkouts), environ=environ, records=records)
@@ -3094,7 +3537,9 @@ def plan(records, repos=None, issues=None, steps=None, kinds=None, since=None, l
         if it["check"]["skip"]:
             skips[it["check"]["skip"]] = skips.get(it["check"]["skip"], 0) + 1
     return {"format": 1, "records": records, "created_at": _now(), "counts": counts, "selected": len(items),
-            "must": must, "all_tagged": all_tagged, "limit": limit, "per_step": per_step, "expected_usd": usd, "unknown_cost": unknown,
+            "must": must, "all_tagged": all_tagged, "limit": limit, "per_step": per_step,
+            **({"max_prompt": max_prompt} if max_prompt is not None else {}),
+            **({"per_repo": per_repo} if per_repo is not None else {}), "expected_usd": usd, "unknown_cost": unknown,
             "cost_factor": COST_FACTOR, "skips": skips, "items": items}
 
 
@@ -3109,7 +3554,10 @@ def plan_markdown(p):
                                                      "--all-tagged)"),
              f"- 예상 비용 ${p['expected_usd']:.2f} (원래 세션 비용 합 × {p['cost_factor']}"
              + (f", 비용 기록 없음 {p['unknown_cost']}" if p["unknown_cost"] else "") + ")",
-             "- skip: " + (", ".join(f"{k} {v}" for k, v in sorted(p["skips"].items())) or "없음"), "",
+             "- skip: " + (", ".join(f"{k} {v}" for k, v in sorted(p["skips"].items())) or "없음"),
+             *([f"- 원본 한 턴 최대 프롬프트 ≤ {p['max_prompt']} 토큰만 (넘거나 모름 {c.get('over_prompt', 0)} 제외)"]
+               if p.get("max_prompt") is not None else []),
+             *([f"- 저장소당 ≤ {p['per_repo']} (단계마다)"] if p.get("per_repo") is not None else []), "",
              "| # | 원본 | 종류 | 단계 | 원래 결정 | 표지 | 비용 | 모델·effort | 엔진 | 스키마 | in_dir 치환 | skip | 다름 |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n, it in enumerate(p["items"], 1):
@@ -3153,15 +3601,16 @@ def _records_arg(args, environ):
 def _plan_from_args(args, environ, records, checkouts):
     return plan(records, repos=args.repo, issues=args.issue, steps=args.step, kinds=args.kind, since=args.since,
                 limit=args.limit, per_step=args.per_step, checkouts=checkouts, environ=environ,
-                all_tagged=args.all_tagged, after_pass=args.after_pass)
+                all_tagged=args.all_tagged, after_pass=args.after_pass, max_prompt=args.max_prompt,
+                per_repo=args.per_repo)
 
 
-def dry_run_json(runner, rows, slim=None):
+def dry_run_json(runner, rows, fits=None):
     """1.5.7: `replay run --json OUT` without --yes — the dry run's rows (Runner.dry_run: the rebuild check,
-    `variant_status`, and for a local variant `local_estimate` / `slim`) with the run's variant and parts and slim_fit;
-    the ids pick a sample of a plan (its `items[].id`)."""
+    `variant_status`, and for a local variant `local_estimate` / `slim` / 1.5.8 R1 `diet`) with the run's variant and
+    parts and slim_fit ({mark: it}); the ids pick a sample of a plan (its `items[].id`)."""
     return {"format": 1, "dry_run": True, "created_at": _now(), "variant": runner.variant, **runner.variants_record(),
-            **({"slim": slim} if slim is not None else {}), "sessions": rows}
+            **{k: v for k, v in (fits or {}).items() if v is not None}, "sessions": rows}
 
 
 def run_cli(args, environ, out, plugin_root):
@@ -3222,11 +3671,12 @@ def run_cli(args, environ, out, plugin_root):
                       f"{'; '.join(r['differences']) or '—'} |\n")
         applies = sum(1 for n, _ in todo if rows[n - 1].get("variant_status") == VARIANT_APPLIES)
         out.write(f"variant {args.variant}: applies to {applies} of {len(todo)} session(s)\n")
-        sf = slim_fit([rows[n - 1] for n, _ in todo])          # 1.5.7: provider:local+slim-review-diff
-        if sf is not None:
-            out.write(slim_fit_line(sf) + "\n")
+        fits = {m: slim_fit([rows[n - 1] for n, _ in todo], m) for m in CUT_PARTS}     # 1.5.7 slim, 1.5.8 R1 diet
+        for m, sf in fits.items():
+            if sf is not None:
+                out.write(slim_fit_line(sf, m) + "\n")
         if args.json:                                       # 1.5.7: the rows, to pick a sample from (dry_run_json)
-            _write_out(args.json, json.dumps(dry_run_json(runner, [rows[n - 1] for n, _ in todo], sf),
+            _write_out(args.json, json.dumps(dry_run_json(runner, [rows[n - 1] for n, _ in todo], fits),
                                              ensure_ascii=False, indent=1) + "\n", records)
         return 0
     rep = runner.run(items, resume=args.resume)
@@ -3271,6 +3721,11 @@ def add_parsers(sub, repo_type, parser_class):
         x.add_argument("--per-step", type=int, default=DEFAULT_PER_STEP)
         x.add_argument("--all-tagged", action="store_true",
                        help="every original block / rerun / escalate session, past --limit")
+        x.add_argument("--max-prompt", type=int, metavar="TOKENS",
+                       help="1.5.8 R3: only sessions whose original's largest prompt of one turn (stream.jsonl) is at "
+                            "most TOKENS (unknown: left out)")
+        x.add_argument("--per-repo", type=int, metavar="N",
+                       help="1.5.8 R3: at most N sessions of each repository per step (a sample of several)")
         x.add_argument("--checkout", action="append", metavar="O/N=PATH",
                        help="main checkout of a repository (default: state.json git.main_checkout)")
 
@@ -3292,7 +3747,8 @@ def add_parsers(sub, repo_type, parser_class):
                         "repository's — O/N, else the file's checkout's origin, else the sample's one repository; "
                         "a sample of several repositories needs one each")
     x.add_argument("--json", metavar="OUT",
-                   help="1.5.7: the dry run's rows (no --yes): variant_status, local_estimate, slim — to pick a sample")
+                   help="1.5.7: the dry run's rows (no --yes): variant_status, local_estimate, slim / diet — to pick a "
+                        "sample")
     x.add_argument("--max-total-usd", type=float, default=DEFAULT_MAX_TOTAL_USD)
     x.add_argument("--yes", action="store_true", help="really run (paid sessions)")
     x.add_argument("--claude", default="claude", help=argparse.SUPPRESS)

@@ -317,6 +317,46 @@ class HumanRuns(unittest.TestCase):
         self.assertEqual(digest.summary([])["issues"]["human_runs"], 0)
 
 
+class HumanAnswersAreThePersons(unittest.TestCase):
+    """1.5.8 D (ops/v158-a-report.md, a defect seen by the way): an issue line's human_answers held every
+    test-change-allowed log line — the leader's allowances too (14 of the records) and a person's allowance a second
+    time beside their answer. The rule now: a person's answer = an answer line with who human; a test-change-allowed
+    line rides on an answer line of the same seat (driver.apply_answer) and is none. A line written before is read
+    through digest.human_answers_of."""
+
+    LOG = [
+        {"event": "answer", "who": "leader", "ts": "t1", "code": "blocked", "step": "implement",
+         "data": {"answer": "rerun", "target": "implement"}},
+        {"event": "test-change-allowed", "who": "leader", "ts": "t1", "step": "implement",
+         "data": {"paths": ["test/a_test.dart"]}},
+        {"event": "answer", "who": "human", "ts": "t2", "code": "blocked", "step": "implement",
+         "data": {"answer": "rerun", "target": "implement"}},
+        {"event": "test-change-allowed", "who": "human", "ts": "t2", "step": "implement",
+         "data": {"paths": ["test/b_test.dart"]}},
+        {"event": "answer", "who": "sprint", "ts": "t3", "code": "infra-stop", "data": {"answer": "rerun"}},
+        {"event": "answer", "who": "human", "ts": "t4", "code": "on-fail-exceeded", "step": "review-tests",
+         "data": {"dismiss": "review-tests"}},
+    ]
+
+    def test_only_a_person_s_answer_lines(self):
+        self.assertEqual([(a["answer"], a["at"]) for a in digest._human_answers(self.LOG)],
+                         [("rerun", "t2"), ("dismiss", "t4")])
+
+    def test_a_leader_s_allowance_alone_is_no_human_answer(self):
+        self.assertEqual(digest._human_answers(self.LOG[:2]), [])
+
+    def test_a_line_of_before_is_read_without_its_allowance_entries(self):
+        def a(answer, at):
+            return {"answer": answer, "step": "implement", "stop_reason": None, "at": at}
+        old = {"kind": digest.KIND_ISSUE, "issue": 1, "outcome": "done", "pr": 3, "cost": {},
+               "human_answers": [a(digest.LEGACY_ALLOWANCE, "t1")]}                      # a leader's allowance
+        both = dict(old, issue=2, human_answers=[a("rerun", "t2"), a(digest.LEGACY_ALLOWANCE, "t2")])
+        self.assertEqual(digest.human_answers_of(old), [])
+        self.assertEqual([x["answer"] for x in digest.human_answers_of(both)], ["rerun"])
+        self.assertEqual(digest.human_answers_of({"kind": digest.KIND_ISSUE}), [])
+        self.assertEqual(digest.summary([old, both])["issues"]["automated"], 1)         # #1 was automated
+
+
 class Overrides(unittest.TestCase):
     """1.4.0 P9: the line's `ov` — the first 12 of the contract overrides' manifest blob; none without one."""
 

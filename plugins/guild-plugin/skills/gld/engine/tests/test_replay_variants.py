@@ -139,8 +139,8 @@ class Usage(KE.Store):
 
 
 class Combination(unittest.TestCase):
-    """1.5.7: `provider:local+slim-review-diff` — the only defined combination (COMBOS); its transform is its parts'
-    in their order, every other name with "+" is refused."""
+    """1.5.7: `provider:local+slim-review-diff` — a defined combination (COMBOS; 1.5.8 R1: and
+    `provider:local+local-diet`); its transform is its parts' in their order, every other name with "+" is refused."""
 
     DIFF = ("diff --git a/docs/specs/7/analysis.md b/docs/specs/7/analysis.md\nnew file mode 100644\n"
             "--- /dev/null\n+++ b/docs/specs/7/analysis.md\n@@ -0,0 +1,2 @@\n+AC 1\n+AC 2\n"
@@ -174,7 +174,7 @@ class Combination(unittest.TestCase):
                 V.get(V.LOCAL_SLIM)(json.loads(json.dumps(self.BRIEF)), in_dir)
             with open(os.path.join(in_dir, "review.diff"), "w", encoding="utf-8") as f:
                 f.write(self.DIFF)
-            with self.assertRaisesRegex(V.VariantError, "provider:local: a review \\(judge\\) role session only"):
+            with self.assertRaisesRegex(V.VariantError, "provider:local: a judge role session only"):
                 V.get(V.LOCAL_SLIM)(dict(json.loads(json.dumps(self.BRIEF)), role_class="writer"), in_dir)
 
     def test_undefined_combinations_are_refused(self):
@@ -182,9 +182,102 @@ class Combination(unittest.TestCase):
                     "provider:local+slim-review-diff+model:opus", "model:opus+effort:low", "provider:local+",
                     "+slim-review-diff", "provider:local+rebuilt", "provider:local+code-mode"):
             with self.subTest(bad=bad), self.assertRaisesRegex(V.VariantError, "undefined variant combination .* "
-                                                                               "\\(defined: provider:local\\+slim"):
+                                                                               "\\(defined: provider:local\\+local-diet, "
+                                                                               "provider:local\\+slim"):
                 V.get(bad)
         self.assertFalse(V.is_local("slim-review-diff+provider:local"))
+
+
+class LocalDiet(unittest.TestCase):
+    """1.5.8 R1 (v158-l-report.md §3 R1-2): `provider:local+local-diet` — the local model's diet first (this Issue's
+    docs/specs, lock, asset and generated sections of in/review.diff listed instead; in/code-search.md out and its
+    instruction line "omitted for this session"), then provider:local's. local-diet is a part only."""
+
+    SRC = "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    TEST = ("diff --git a/test/a_test.py b/test/a_test.py\n--- a/test/a_test.py\n+++ b/test/a_test.py\n"
+            "@@ -1 +1,2 @@\n assert 1\n+assert 2\n")
+    DIFF = ("diff --git a/docs/specs/7/qa.md b/docs/specs/7/qa.md\nnew file mode 100644\n--- /dev/null\n"
+            "+++ b/docs/specs/7/qa.md\n@@ -0,0 +1,2 @@\n+QA 1\n+QA 2\n" + SRC +
+            "diff --git a/pubspec.lock b/pubspec.lock\n--- a/pubspec.lock\n+++ b/pubspec.lock\n@@ -1 +1 @@\n-a\n+b\n"
+            "diff --git a/assets/logo.png b/assets/logo.png\nBinary files a/assets/logo.png and b/assets/logo.png differ\n"
+            + TEST +
+            "diff --git a/lib/m.g.dart b/lib/m.g.dart\n--- a/lib/m.g.dart\n+++ b/lib/m.g.dart\n@@ -1 +1 @@\n-g\n+h\n")
+    INSTRUCTION = ("Review.\n\nEngine-made input files, in the folder `/r/in` (the only engine folder you may read):\n\n"
+                   "- `review.diff`\n- `code-search.md` — `git grep` hits at this branch's HEAD for the code tokens\n"
+                   "- `issue.md` — the Issue as written\n\nDone.")
+    BRIEF = {"kind": "role", "role_class": "judge", "result_kind": "review", "step": "qa", "issue": 7,
+             "checks": ["qa-check"], "in_files": ["review.diff", "code-search.md", "issue.md"], "inputs": [],
+             "session": {"model": "sonnet", "effort": "medium"}, "instruction": INSTRUCTION}
+
+    def folder(self, t, diff=DIFF, code_search=True):
+        in_dir = os.path.join(t, "in")
+        os.makedirs(in_dir, exist_ok=True)
+        with open(os.path.join(in_dir, "review.diff"), "w", encoding="utf-8") as f:
+            f.write(diff)
+        if code_search:
+            with open(os.path.join(in_dir, "code-search.md"), "w", encoding="utf-8") as f:
+                f.write("# code search\nsrc/a.py:1: x = 1\n")
+        with open(os.path.join(in_dir, "issue.md"), "w", encoding="utf-8") as f:
+            f.write("issue\n")
+        return in_dir
+
+    def brief(self):
+        return json.loads(json.dumps(self.BRIEF))
+
+    def test_the_combination(self):
+        self.assertEqual(V.LOCAL_DIET_COMBO, "provider:local+local-diet")
+        self.assertEqual(V.parts(V.LOCAL_DIET_COMBO), (V.LOCAL_DIET, V.LOCAL_PROVIDER))
+        self.assertIn(V.LOCAL_DIET_COMBO, V.names())
+        self.assertTrue(V.is_local(V.LOCAL_DIET_COMBO))
+        self.assertIn(V.LOCAL_DIET, V.DEFERRED)
+        self.assertEqual(V.CUTS, {V.SLIM_REVIEW_DIFF: "slim", V.LOCAL_DIET: "diet"})
+        self.assertEqual(V.slug(V.LOCAL_DIET_COMBO), "provider-local-local-diet")
+        for bad in (V.LOCAL_DIET, "local-diet+provider:local", "provider:local+local-diet+slim-review-diff"):
+            with self.subTest(bad=bad), self.assertRaises(V.VariantError):
+                V.get(bad)
+        with self.assertRaisesRegex(V.VariantError, "a part of a combination only \\(provider:local\\+local-diet\\)"):
+            V.get(V.LOCAL_DIET)
+
+    def test_the_diet(self):
+        with tempfile.TemporaryDirectory() as t:
+            in_dir = self.folder(t)
+            got, d = V.get(V.LOCAL_DIET_COMBO)(self.brief(), in_dir)
+            self.assertEqual(d, in_dir)
+            self.assertEqual((got["session"]["provider"], got["session"]["effort"]), ("local", "low"))
+            with open(os.path.join(in_dir, "review.diff"), encoding="utf-8") as f:
+                text = f.read()
+            head, body = text.split("\n\n", 1)
+            head += "\n"
+            self.assertEqual(body, self.SRC + self.TEST, "source and test sections byte for byte, in order")
+            for listed in ("docs/specs/7/qa.md: +2 -0 (new) [spec]", "pubspec.lock: +1 -1 [lock]",
+                           "assets/logo.png: binary [asset]", "lib/m.g.dart: +1 -1 [generated]"):
+                with self.subTest(listed=listed):
+                    self.assertIn(f"  {listed}\n", head)
+            self.assertFalse(os.path.exists(os.path.join(in_dir, "code-search.md")))
+            self.assertEqual(sorted(os.listdir(in_dir)), ["issue.md", "review.diff"])
+            self.assertEqual(got["in_files"], ["review.diff", "issue.md"])
+            self.assertEqual(got["instruction"], self.INSTRUCTION.replace(
+                "- `code-search.md` — `git grep` hits at this branch's HEAD for the code tokens",
+                f"- `code-search.md` — {V.CODE_SEARCH_OMITTED}"))
+
+    def test_one_of_the_two_and_neither(self):
+        with tempfile.TemporaryDirectory() as t:              # the diff alone: no code-search.md recorded
+            in_dir = self.folder(t, code_search=False)
+            b = dict(self.brief(), in_files=["review.diff", "issue.md"])
+            got, _ = V.local_diet(b, in_dir)
+            self.assertEqual(got["instruction"], self.INSTRUCTION)
+        with tempfile.TemporaryDirectory() as t:              # code-search.md alone: the diff has source only
+            in_dir = self.folder(t, diff=self.SRC)
+            got, _ = V.local_diet(self.brief(), in_dir)
+            with open(os.path.join(in_dir, "review.diff"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), self.SRC)
+            self.assertNotIn("code-search.md", got["in_files"])
+        with tempfile.TemporaryDirectory() as t:              # nothing: the input would be provider:local's
+            in_dir = self.folder(t, diff=self.SRC, code_search=False)
+            with self.assertRaisesRegex(V.VariantError, "local-diet: nothing to leave out"):
+                V.local_diet(self.brief(), in_dir)
+            with self.assertRaisesRegex(V.VariantError, "local-diet: a role session only"):
+                V.local_diet(dict(self.brief(), kind="leader"), in_dir)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ Usage (standard library only; `python3 -I`):
       branch is the checkout's (main or release/guild-X.Y.Z; --branch only confirms it) and HEAD must be origin/main
       when the checkout knows it (--any-base: release on another base anyway)
   promote.py compare RELEASED [--src PLUGIN_DIR]      a release copy = the development tree (but version, PROMOTED.md)
+  promote.py compare RELEASED --rc DIR                1.5.8 R: a release (a build, the public tree) = the rc build DIR
+                                                      (X.Y.Z-rc.N) — the same version, every file but PROMOTED.md
   promote.py check-version [PLUGIN_DIR] [--marketplace FILE]   the version rule of a development or a released tree
   promote.py check-names [PLUGIN_DIR]                 no name of the retired development channel outside an
                                                       `old-channel:` line
@@ -32,14 +34,16 @@ Usage (standard library only; `python3 -I`):
       1.5.7 R: open the line after a release — branch feat/gld-<next X.Y.Z> and its worktree DIR from REV (default:
       the commit the release was made from), plugin.json + marketplace.json at the next X.Y.Z-dev.1, one commit
   promote.py ship --public CHECKOUT --out DIR [--src PLUGIN_DIR] [--branch B] [--source tag|relative] [--replace]
-                  [--green-dir DIR] [--any-base] [--json]
+                  [--green-dir DIR] [--any-base] [--rev REV] [--rc DIR] [--json]
       1.5.6 G1 N5: the whole release in one command, each step only after the one before passed — (1.5.7 R) no
       release tag of the version yet, run_all's green record of the source commit (GREEN_DIR), build --out DIR,
-      compare, check-names, check-excluded and check-version on the build, release into CHECKOUT, check-version on
-      CHECKOUT's tree and marketplace. Nothing is pushed: the push, the plugin update and the next development
-      version are printed for a human. A step that fails stops it
-      (exit 1; after release: the commit and the tag stay local, with the two commands that undo them). release and
-      ship print the push command alone on the last line of their text output
+      compare, (1.5.8 R --rc) the build = the rc DIR, check-names, check-excluded and check-version on the build,
+      release into CHECKOUT, check-version on CHECKOUT's tree and marketplace. Nothing is pushed: the push, the plugin
+      update and the next development version are printed for a human. A step that fails stops it, every problem of
+      it listed (exit 1; after release: the commit and the tag stay local, with the two commands that undo them).
+      release and ship print the push command alone on the last line of their text output.
+      1.5.8 R --rev REV: release commit REV (its green record), not --src's working tree — REV's plugin tree is read
+      into a temporary folder (git ls-tree + cat-file: no checkout, no worktree entry) and removed at the end
 Exit: 0 ok · 1 a check failed · 2 usage / refused.
 The whole release procedure, step by step with what stays by hand: tools/promote/README.md.
 
@@ -169,6 +173,85 @@ def _source_rev(src):
     return rev or None, dirty
 
 
+class CommitTree:
+    """1.5.8 R `ship --rev`: the plugin tree of a commit in a temporary folder, the working tree not used — the blobs
+    as the commit holds them (git ls-tree + cat-file: no checkout, no hook, no worktree entry, nothing written in the
+    repository), the folders build leaves out not written. `with CommitTree(src, rev) as ct:` → ct.tree (the plugin
+    folder), ct.commit (the full sha), ct.repo; the folder is removed on the way out, whatever happened."""
+
+    def __init__(self, src, rev):
+        self.src = os.path.realpath(src)
+        self.repo = _git_top(self.src)
+        if not self.repo:
+            raise Refused(f"{src} is not in a git checkout — --rev names a commit of the repository holding --src")
+        self.commit = _ref_sha(self.repo, rev)
+        if not self.commit:
+            raise Refused(f"{rev} is no commit in {self.repo}")
+        prefix = os.path.relpath(self.src, self.repo).replace(os.sep, "/")
+        self.prefix = "" if prefix == "." else prefix
+        self.tmp = self.tree = None
+
+    def __enter__(self):
+        self.tmp = tempfile.mkdtemp(prefix="gld-rev-")
+        try:
+            self.tree = os.path.join(self.tmp, os.path.basename(self.src))
+            self._write()
+        except BaseException:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        return False
+
+    def _write(self):
+        args = ["git", "-C", self.repo, "ls-tree", "-r", "-z", "--full-tree", self.commit]
+        p = subprocess.run(args + (["--", self.prefix] if self.prefix else []), capture_output=True)
+        if p.returncode != 0:
+            raise Refused(f"git ls-tree {self.commit[:12]} failed: {p.stderr.decode(errors='replace').strip()[:300]}")
+        entries = []
+        for item in (e for e in p.stdout.split(b"\0") if e):
+            meta, path = item.split(b"\t", 1)
+            mode, kind, oid = meta.decode().split(" ")
+            path = os.fsdecode(path)
+            if self.prefix and not path.startswith(self.prefix + "/"):
+                continue                                                 # a neighbour the pathspec let in
+            rel = path[len(self.prefix) + 1:] if self.prefix else path
+            if kind != "blob":
+                raise Refused(f"{self.commit[:12]}: {rel} is a {kind} (a submodule) — --rev copies files only")
+            if rel.startswith("/") or any(part in ("", ".", "..") for part in rel.split("/")):
+                raise Refused(f"{self.commit[:12]}: an odd path in the tree: {rel!r}")
+            if not _excluded(rel):
+                entries.append((mode, oid, rel))
+        if not any(rel == PLUGIN_JSON for _, _, rel in entries):
+            raise Refused(f"commit {self.commit[:12]} has no {self.prefix or '.'}/{PLUGIN_JSON} in {self.repo}")
+        p = subprocess.run(["git", "-C", self.repo, "cat-file", "--batch"], capture_output=True,
+                           input=b"".join(oid.encode() + b"\n" for _, oid, _ in entries))
+        if p.returncode != 0:
+            raise Refused(f"git cat-file failed: {p.stderr.decode(errors='replace').strip()[:300]}")
+        out, pos = p.stdout, 0
+        for mode, oid, rel in entries:
+            end = out.index(b"\n", pos)
+            head = out[pos:end].decode().split(" ")
+            if len(head) != 3 or head[0] != oid:
+                raise Refused(f"git cat-file: {oid} not read ({' '.join(head)})")
+            size = int(head[2])
+            data, pos = out[end + 1:end + 1 + size], end + 1 + size + 1
+            target = os.path.join(self.tree, rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if mode == "120000":
+                os.symlink(os.fsdecode(data), target)
+                continue
+            with open(target, "wb") as f:
+                f.write(data)
+            os.chmod(target, 0o755 if mode == "100755" else 0o644)
+
+    def origin(self):
+        """What build / release / green_of take instead of the source folder's git state."""
+        return {"commit": self.commit, "dirty": False, "repo": self.repo}
+
+
 def _set_version_text(text, version):
     """plugin.json text with its top-level version replaced, every other byte kept."""
     new, n = re.subn(r'("version"\s*:\s*")[^"]*(")', lambda m: m.group(1) + version + m.group(2), text, count=1)
@@ -191,10 +274,9 @@ def promoted_md(dev_version, version, rev, dirty):
 RC_DIR = re.compile(r"^(\d+\.\d+\.\d+)-rc\.(\d+)$")
 
 
-def rc_out(src, parent, version, rev, dirty):
+def rc_out(top, parent, version, rev, dirty):
     """1.5.7 R: the next rc folder parent/X.Y.Z-rc.N (N = 1 + the highest there) — refused when the version is released
-    (its tag exists) or the last rc is this very commit (clean) already."""
-    top = _git_top(src)
+    (its tag exists in the source repository `top`) or the last rc is this very commit (clean) already."""
     if top and _ref_sha(top, f"refs/tags/{TAG_PREFIX}{version}"):
         raise Refused(f"the tag {TAG_PREFIX}{version} exists — {version} is released; an rc is of the next version "
                       "(`promote.py next-dev --worktree <DIR> --patch|--minor`)")
@@ -209,22 +291,26 @@ def rc_out(src, parent, version, rev, dirty):
     return os.path.join(parent, f"{version}-rc.{(ns[-1] if ns else 0) + 1}")
 
 
-def build(src, out, replace=False, allow_dirty=False, rc=False):
+def build(src, out, replace=False, allow_dirty=False, rc=False, origin=None):
     """The development tree `src` → out/guild-plugin (version X.Y.Z, PROMOTED.md); with rc, `out` is the folder of the
-    rc builds and the copy goes to out/X.Y.Z-rc.N/guild-plugin (`rc_out`). Returns (dst, report)."""
+    rc builds and the copy goes to out/X.Y.Z-rc.N/guild-plugin (`rc_out`). `origin` (1.5.8 R, `CommitTree.origin`):
+    `src` is a commit's tree outside the repository — its commit, clean, and the repository out must stay outside of.
+    Returns (dst, report)."""
     src = os.path.realpath(src)
     data = plugin_json(src)
     dev_version = data.get("version")
     version = stable_of(dev_version)
-    rev, dirty = _source_rev(src)
+    if origin:
+        rev, dirty, top = origin["commit"], bool(origin.get("dirty")), origin["repo"]
+    else:
+        (rev, dirty), top = _source_rev(src), _git_top(src)
     if dirty and not allow_dirty:
         raise Refused(f"{src} has uncommitted changes — release a commit (or pass --allow-dirty for a trial build)")
     out = os.path.realpath(os.path.expanduser(out))
     if rc:
         if replace:
             raise Refused("--rc makes a new rc folder — --replace does not go with it")
-        out = rc_out(src, out, version, rev, dirty)
-    top = _git_top(src)
+        out = rc_out(top, out, version, rev, dirty)
     if top and _inside(out, top):
         raise Refused(f"{out} is inside the source repository {top} — build writes outside it")
     dst = os.path.join(out, PLUGIN)
@@ -260,13 +346,13 @@ def build(src, out, replace=False, allow_dirty=False, rc=False):
 
 # --- compare (a release copy = the development tree) ----------------------------------------------------------------
 
-def compare(released, src):
+def compare(released, src, names=("the development tree", "the release")):
     """Differences between the development tree `src` and a release copy: none but plugin.json's version,
-    PROMOTED.md and the left-out folders."""
+    PROMOTED.md and the left-out folders. `names`: what to call the two sides (compare_rc: the rc, the release)."""
     fa = {r for r in tree_files(src) if not _excluded(r)}
     fb = {r for r in tree_files(released) if not _excluded(r)}
-    diffs = [f"only in the development tree: {r}" for r in sorted(fa - fb)]
-    diffs += [f"only in the release: {r}" for r in sorted(fb - fa)]
+    diffs = [f"only in {names[0]}: {r}" for r in sorted(fa - fb)]
+    diffs += [f"only in {names[1]}: {r}" for r in sorted(fb - fa)]
     for r in sorted(fa & fb):
         pa, pb = os.path.join(src, r), os.path.join(released, r)
         da, ta = _read(pa)
@@ -287,6 +373,34 @@ def compare(released, src):
         elif (os.stat(pa).st_mode & 0o111) != (os.stat(pb).st_mode & 0o111):
             diffs.append(f"{r}: the executable bit differs")
     return diffs
+
+
+def rc_plugin(path):
+    """An rc folder (X.Y.Z-rc.N holding guild-plugin/) or the guild-plugin folder itself → the plugin folder."""
+    p = os.path.realpath(os.path.expanduser(path))
+    for cand in (os.path.join(p, PLUGIN), p):
+        if os.path.isfile(os.path.join(cand, PLUGIN_JSON)):
+            return cand
+    raise Refused(f"{path}: no {PLUGIN} build there (neither {PLUGIN}/{PLUGIN_JSON} nor {PLUGIN_JSON} in it)")
+
+
+def _made_from(plugin):
+    """The commit PROMOTED.md says a build was made from, or None."""
+    prov = os.path.join(plugin, "PROMOTED.md")
+    m = PROVENANCE_COMMIT.search(open(prov, encoding="utf-8").read()) if os.path.isfile(prov) else None
+    return m.group(1) if m else None
+
+
+def compare_rc(released, rc):
+    """1.5.8 R: a release (ship's build, or the public tree after the push) = the rc build the real runs were made on
+    (~/projects/.gx-promoted/X.Y.Z-rc.N): the same version, every file the same but PROMOTED.md (the -dev.N and the
+    commit it names) and the left-out folders. → (differences, {rc, version, rc_commit, commit})"""
+    rcp = rc_plugin(rc)
+    released = os.path.realpath(released)
+    va, vb = plugin_json(rcp).get("version"), plugin_json(released).get("version")
+    diffs = [] if va == vb else [f"version: the rc is {va}, the release {vb} — an rc of another version"]
+    diffs += compare(released, rcp, ("the rc", "the release"))
+    return diffs, {"rc": rcp, "version": va, "rc_commit": _made_from(rcp), "commit": _made_from(released)}
 
 
 # --- the marketplace entry ------------------------------------------------------------------------------------------
@@ -362,12 +476,14 @@ def _release_head(public, version, branch=None, any_base=False):
     return head
 
 
-def release(src, public, branch=None, source_mode="tag", allow_dirty=False, any_base=False):
-    """Build `src` into the public checkout, edit its marketplace entry, one commit, an annotated tag. No push."""
+def release(src, public, branch=None, source_mode="tag", allow_dirty=False, any_base=False, origin=None):
+    """Build `src` into the public checkout, edit its marketplace entry, one commit, an annotated tag. No push.
+    `origin`: as build's (1.5.8 R, ship --rev)."""
     src, public = os.path.realpath(src), os.path.realpath(public)
     if _git_top(public) != public:
         raise Refused(f"{public} is not the top of a git checkout")
-    if _git_top(src) and _git_top(src) == public:
+    src_top = origin["repo"] if origin else _git_top(src)
+    if src_top and src_top == public:
         raise Refused("the development tree is inside the public checkout — release copies between two repositories")
     mk = os.path.join(public, MARKETPLACE)
     if not os.path.isfile(mk):
@@ -384,7 +500,7 @@ def release(src, public, branch=None, source_mode="tag", allow_dirty=False, any_
     new_mk, old = marketplace_text(mk_text, version, source_mode)     # refuse before anything is written
     work = tempfile.mkdtemp(prefix="gld-release-")
     try:
-        built, rep = build(src, work, allow_dirty=allow_dirty)
+        built, rep = build(src, work, allow_dirty=allow_dirty, origin=origin)
         dst = os.path.join(public, PLUGIN_DIR)
         if os.path.lexists(dst):
             shutil.rmtree(dst)
@@ -472,9 +588,9 @@ def green_dir(environ=None):
     return os.path.join(os.path.realpath(os.path.expanduser(home)), GREEN_DIR)
 
 
-def green_of(src, gdir):
-    """The green record of `src`'s commit → (record, None) or (None, why not)."""
-    rev, dirty = _source_rev(src)
+def green_of(src, gdir, origin=None):
+    """The green record of `src`'s commit (or origin's — 1.5.8 R ship --rev) → (record, None) or (None, why not)."""
+    rev, dirty = (origin["commit"], False) if origin else _source_rev(src)
     if not rev:
         return None, f"{src} is not in a git repository — ship releases a commit"
     if dirty:
@@ -494,48 +610,81 @@ def green_of(src, gdir):
     return dict(rec, path=path), None
 
 
-def ship(src, public, out, branch=None, source_mode="tag", replace=False, gdir=None, say=print, any_base=False):
-    """version unreleased → run_all's green record of the source commit → build → compare → check-names →
-    check-excluded → check-version (the build) → release → check-version (the public tree). → the report {ok, steps:
-    [{step, ok, detail}], …, push, next}; the first failed step ends it. Never pushes."""
+def ship(src, public, out, branch=None, source_mode="tag", replace=False, gdir=None, say=print, any_base=False,
+         rev=None, rc=None):
+    """version unreleased → run_all's green record of the source commit → build → compare → (with rc) compare rc →
+    check-names → check-excluded → check-version (the build) → release → check-version (the public tree). → the report
+    {ok, steps: [{step, ok, detail}], …, push, next}; the first failed step ends it, its whole list of problems in
+    `problems`. Never pushes.
+    1.5.8 R `rev`: release that commit, not `src`'s working tree (which may be anywhere, dirty or not) — its plugin
+    tree goes to a temporary folder (`CommitTree`, removed at the end) and the first step `source commit` names it.
+    `rc`: the rc folder the real runs were made on — the build must equal it (`compare_rc`) before release."""
     src = os.path.realpath(src)
+    rcp = rc_plugin(rc) if rc else None                                  # a wrong --rc is refused before anything
+    if rev is None:
+        return _ship(src, src, None, public, out, branch, source_mode, replace, gdir, say, any_base, rcp)
+    with CommitTree(src, rev) as ct:
+        return _ship(ct.tree, src, ct, public, out, branch, source_mode, replace, gdir, say, any_base, rcp)
+
+
+def _ship(tree, src, ct, public, out, branch, source_mode, replace, gdir, say, any_base, rcp):
+    """ship's steps on `tree` (`src` itself, or a commit's tree `ct` — then origin says its commit and repository)."""
+    origin = ct.origin() if ct else None
     steps = []
 
-    def step(name, ok, detail=""):
+    def step(name, ok, detail="", problems=None):
         steps.append({"step": name, "ok": bool(ok), "detail": detail})
         say(f"  {'ok  ' if ok else 'FAIL'} {name}" + (f" — {detail}" if detail else ""))
+        if not ok and problems:
+            steps[-1]["problems"] = list(problems)
         return ok
 
     def done(ok, **extra):
-        return dict({"ok": ok, "steps": steps}, **extra)
+        rep = dict({"ok": ok, "steps": steps}, **extra)
+        if not ok and steps and steps[-1].get("problems"):
+            rep["problems"] = steps[-1]["problems"]
+        return rep
 
-    released, why = released_already(src, public)
+    def first(items):
+        return (": " + items[0].splitlines()[0]) if items else ""
+
+    if ct:
+        step("source commit", True, f"{ct.commit} ({ct.prefix or '.'} of that commit — the working tree of {src} "
+                                    "is not used)")
+    released, why = released_already(tree, public, origin["repo"] if origin else None)
     if not step("version unreleased", not why, why or f"{released}: no tag {TAG_PREFIX}{released} yet"):
         return done(False)
-    rec, why = green_of(src, gdir or green_dir())
+    rec, why = green_of(tree, gdir or green_dir(), origin)
     if not step("run_all green", rec, why or f"{rec['tests']} tests, at {rec.get('at')} ({rec['path']})"):
         return done(False)
     try:
-        built, rep = build(src, out, replace=replace)
+        built, rep = build(tree, out, replace=replace, origin=origin)
     except Refused as e:
         step("build", False, str(e))
         return done(False)
     step("build", True, f"{rep['to']['version']} from {rep['from']['version']}: {built} ({rep['files']} files)")
-    diffs = compare(built, src)
-    if not step("compare", not diffs, f"{len(diffs)} difference(s)" + (": " + diffs[0].splitlines()[0] if diffs else "")):
+    diffs = compare(built, tree)
+    if not step("compare", not diffs, f"{len(diffs)} difference(s)" + first(diffs), diffs):
         return done(False, built=built)
-    names = check_names(built)
-    if not step("check-names", not names, f"{len(names)} problem(s)" + (f": {names[0][0]}:{names[0][1]}" if names else "")):
+    if rcp:
+        diffs, info = compare_rc(built, rcp)
+        same = (f"made from {(info['rc_commit'] or '?')[:12]}, the same commit" if info["rc_commit"] and info["rc_commit"] == info["commit"]
+                else f"made from {(info['rc_commit'] or '?')[:12]}, this release from {(info['commit'] or '?')[:12]}")
+        if not step("compare rc", not diffs, f"{info['rc']}: {len(diffs)} difference(s)" + first(diffs)
+                    + f" ({same})", diffs):
+            return done(False, built=built, rc=info)
+    names = [f"{r}:{i}: {t}" for r, i, t in check_names(built)]
+    if not step("check-names", not names, f"{len(names)} problem(s)" + first(names), names):
         return done(False, built=built)
-    excl = check_excluded(built)
-    if not step("check-excluded", not excl, f"{len(excl)} problem(s)" + (f": {excl[0][0]}:{excl[0][1]}" if excl else "")):
+    excl = [f"{r}:{i}: {t}" for r, i, t in check_excluded(built)]
+    if not step("check-excluded", not excl, f"{len(excl)} problem(s)" + first(excl), excl):
         return done(False, built=built)
     cv = check_version(built)
-    if not step("check-version (build)", not cv["problems"], f"{cv['kind']} {cv['version']}"
-                + (": " + cv["problems"][0] if cv["problems"] else "")):
+    if not step("check-version (build)", not cv["problems"], f"{cv['kind']} {cv['version']}" + first(cv["problems"]),
+                cv["problems"]):
         return done(False, built=built)
     try:
-        rel = release(src, public, branch, source_mode, any_base=any_base)
+        rel = release(tree, public, branch, source_mode, any_base=any_base, origin=origin)
     except Refused as e:
         step("release", False, str(e))
         return done(False, built=built)
@@ -543,8 +692,8 @@ def ship(src, public, out, branch=None, source_mode="tag", replace=False, gdir=N
     pub = os.path.realpath(public)
     cv = check_version(os.path.join(pub, PLUGIN_DIR), os.path.join(pub, MARKETPLACE))
     undo = [f"git -C {pub} tag -d {rel['tag']}", f"git -C {pub} reset --hard HEAD~1"]
-    if not step("check-version (public)", not cv["problems"], f"{cv['kind']} {cv['version']}"
-                + (": " + cv["problems"][0] if cv["problems"] else "")):
+    if not step("check-version (public)", not cv["problems"], f"{cv['kind']} {cv['version']}" + first(cv["problems"]),
+                cv["problems"]):
         return done(False, built=built, release=rel, undo=undo)
     nxt = [rel["push"],
            rel["confirm"] + f"   # after the push: both lines {rel['commit'][:12]}",
@@ -555,18 +704,20 @@ def ship(src, public, out, branch=None, source_mode="tag", replace=False, gdir=N
     return done(True, built=built, release=rel, undo=undo, next=nxt, push=rel["push"])
 
 
-def released_already(src, public):
-    """(X.Y.Z, None) when the development tree's release version has no tag yet in the development repository nor in
-    the public checkout, else (X.Y.Z or None, why) — 1.5.7 R: after the 1.5.6 release the line went on at 1.5.6-dev.1
-    (no next-dev), and a ship of it would build, compare and check before release refused the existing tag."""
+def released_already(src, public, repo=None):
+    """(X.Y.Z, None) when the development tree's release version has no tag yet in the development repository (`repo`,
+    default the one holding `src`) nor in the public checkout, else (X.Y.Z or None, why) — 1.5.7 R: after the 1.5.6
+    release the line went on at 1.5.6-dev.1 (no next-dev), and a ship of it would build, compare and check before
+    release refused the existing tag."""
     try:
         version = stable_of(plugin_json(src).get("version"))
     except (Refused, OSError, ValueError) as e:
         return None, str(e)
     tag = TAG_PREFIX + version
-    for repo in dict.fromkeys(r for r in (_git_top(src), _git_top(public) if os.path.isdir(public) else None) if r):
-        if _ref_sha(repo, f"refs/tags/{tag}"):
-            return version, (f"the tag {tag} exists in {repo} — {version} is released; open the next development "
+    tops = (repo or _git_top(src), _git_top(public) if os.path.isdir(public) else None)
+    for top in dict.fromkeys(r for r in tops if r):
+        if _ref_sha(top, f"refs/tags/{tag}"):
+            return version, (f"the tag {tag} exists in {top} — {version} is released; open the next development "
                              "version (`promote.py next-dev --worktree <DIR> --patch|--minor`) and release that")
     return version, None
 
@@ -787,6 +938,7 @@ def next_dev_worktree(root, path, step, rev=None, branch=None):
 
 # --- command line ---------------------------------------------------------------------------------------------------
 
+SHOW_MAX = 40                                         # ship's text output: a failed step's problems shown
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(HERE))
 
@@ -818,7 +970,10 @@ def main(argv=None):
     r.add_argument("--json", action="store_true")
     c = sub.add_parser("compare")
     c.add_argument("released")
-    c.add_argument("--src", default=PLUGIN_ROOT)
+    cg = c.add_mutually_exclusive_group()
+    cg.add_argument("--src", help="the development tree to compare with (default: this tool's)")
+    cg.add_argument("--rc", metavar="DIR", help="1.5.8 R: compare with an rc build instead — DIR = X.Y.Z-rc.N (or its "
+                    "guild-plugin folder); the same version, every file the same but PROMOTED.md")
     v = sub.add_parser("check-version")
     v.add_argument("root", nargs="?", default=PLUGIN_ROOT)
     v.add_argument("--marketplace")
@@ -853,6 +1008,10 @@ def main(argv=None):
     s.add_argument("--replace", action="store_true")
     s.add_argument("--any-base", action="store_true", help="release even when HEAD is not origin/main")
     s.add_argument("--green-dir", help="default: <GLD_ENGINE_HOME or ~/.gld>/run-all")
+    s.add_argument("--rev", help="1.5.8 R: release this commit (its green record needed), not the working tree of --src "
+                   "— its plugin tree is read into a temporary folder, removed at the end")
+    s.add_argument("--rc", metavar="DIR", help="1.5.8 R: the rc folder the real runs were made on (X.Y.Z-rc.N) — the "
+                   "build must equal it before release")
     s.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -876,10 +1035,14 @@ def main(argv=None):
                 print(rep["push"])
             return 0
         if a.cmd == "compare":
-            diffs = compare(a.released, a.src)
+            if a.rc:
+                diffs, info = compare_rc(a.released, a.rc)
+                print(f"rc {info['rc']}: made from {info['rc_commit'] or '?'}; the release from {info['commit'] or '?'}")
+            else:
+                diffs = compare(a.released, a.src or PLUGIN_ROOT)
             for x in diffs:
                 print(x)
-            print(f"compare: {'OK' if not diffs else 'FAIL'} ({len(diffs)} difference(s))")
+            print(f"compare{' --rc' if a.rc else ''}: {'OK' if not diffs else 'FAIL'} ({len(diffs)} difference(s))")
             return 1 if diffs else 0
         if a.cmd == "check-version":
             res = check_version(a.root, a.marketplace)
@@ -903,7 +1066,7 @@ def main(argv=None):
             return 1 if bad else 0
         if a.cmd == "ship":
             rep = ship(a.src, a.public, a.out, a.branch, a.source, a.replace, a.green_dir,
-                       say=(lambda t: None) if a.json else print, any_base=a.any_base)
+                       say=(lambda t: None) if a.json else print, any_base=a.any_base, rev=a.rev, rc=a.rc)
             if a.json:
                 print(json.dumps(rep, ensure_ascii=False))
                 return 0 if rep["ok"] else 1
@@ -916,6 +1079,13 @@ def main(argv=None):
                 print("the push (1.), alone on the last line:")
                 print(rep["push"])
                 return 0
+            problems = rep.get("problems") or []
+            if len(problems) > 1:                                        # the step's line names the first only
+                print(f"  {rep['steps'][-1]['step']}: all {len(problems)} —")
+                for line in problems[:SHOW_MAX]:
+                    print("    " + line.splitlines()[0])
+                if len(problems) > SHOW_MAX:
+                    print(f"    … {len(problems) - SHOW_MAX} more (--json has them all)")
             print(f"ship: FAIL at {rep['steps'][-1]['step']} — nothing pushed")
             if rep.get("release"):
                 print("  the release commit and tag are local only; to undo them:")

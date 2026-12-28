@@ -1365,6 +1365,25 @@ def waits_for_person(stop):
     return bool(stop) and stop.get("status") == StepStatus.NEEDS_HUMAN.value and stop.get("reason") not in WAITING_STOPS
 
 
+def asks_person(stop_line):
+    """1.5.8 D: a log.jsonl stop line (or measure's stop row of one — its `to` and `code`) that asks a person:
+    to needs_human and not one of WAITING_STOPS — waits_for_person's rule on the log. Every 「사람 질문」 count
+    and every human wait's start (measure) asks this."""
+    return isinstance(stop_line, dict) and stop_line.get("to") == StepStatus.NEEDS_HUMAN.value \
+        and stop_line.get("code") not in WAITING_STOPS
+
+
+def is_human_answer(line):
+    """1.5.8 D: a log.jsonl line that is a person's answer — event answer, who human (a dismissal is one:
+    data.dismiss). Every 「사람 답」 count and lookup asks this (digest human_answers, measure, evalset,
+    driver). None: an answer of the leader or of the sprint / flow supervisor (who leader / sprint), a
+    test-change-allowed line (it rides on an answer line of the same seat — a person's allowance is counted by that
+    answer, a leader's is no person's), a flow log `answer` line (the supervisor relaying a person's answer file; the
+    Issue log has the answer itself)."""
+    return isinstance(line, dict) and line.get("event") == LogEvent.ANSWER.value \
+        and line.get("who") == Actor.HUMAN.value
+
+
 class PrerequisiteState(_Str):
     """1.5.7 P5: what GitHub says of one prerequisite of a prerequisite-wait stop (github.prerequisite_state)."""
     OPEN = "open"                # an open Issue or pull request — the stop keeps waiting

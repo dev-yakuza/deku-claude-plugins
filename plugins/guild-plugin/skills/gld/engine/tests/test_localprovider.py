@@ -8,7 +8,7 @@ import json
 import os
 import unittest
 
-from gxengine import defaults, localllm as L, localprovider as P
+from gxengine import codes, defaults, localllm as L, localprovider as P, roles
 from tests.fake_ollama import FakeOllama
 
 MODEL = defaults.LOCAL_REVIEW_MODEL
@@ -114,6 +114,49 @@ class Size(unittest.TestCase):
             P.estimate_tokens(-1)
 
 
+class Estimate(unittest.TestCase):
+    """1.5.8 R1 (v158-l-report.md §3 R1-3): one estimate of a local session — instruction, system prompt, in/ and the
+    worktree documents among its inputs (never counted before: slim-grow started at 31–39k and overflowed at 57–68k)."""
+
+    def test_worktree_inputs(self):
+        inputs = ["in:review.diff", "/rec/1/runs/qa/1/in/review.diff", "docs/specs/7/analysis.md", "{path:test-code}",
+                  "docs/specs/7/evidence/", "docs/specs/7/*.md", "../x.md", "README.md", "docs/specs/7/analysis.md",
+                  None, ""]
+        self.assertEqual(P.worktree_inputs(inputs), ["docs/specs/7/analysis.md", "README.md"])
+        self.assertEqual(P.worktree_inputs(None), [])
+
+    def test_size_ratio(self):
+        """1.5.8 R1: llm.json review.size_ratio — 0.6 by default (an older file), 0.5–0.8 allowed."""
+        r, why = P.review_of({"review": {"enabled": True}})
+        self.assertEqual((r["size_ratio"], why), (0.6, None))
+        r, why = P.review_of({"review": {"enabled": True, "size_ratio": 0.75}})
+        self.assertEqual((r["size_ratio"], why), (0.75, None))
+        for bad in (0.49, 0.81, "0.7", True, None):
+            with self.subTest(bad=bad):
+                r, why = P.review_of({"review": {"enabled": True, "size_ratio": bad}})
+                self.assertIsNone(r)
+                self.assertIn("size_ratio", why)
+        self.assertTrue(P.size_eligible(49152, 65536, 0.75))
+        self.assertFalse(P.size_eligible(49153, 65536, 0.75))
+        self.assertEqual(P.check_size_ratio(0.5), 0.5)
+
+    def test_estimate_input(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "sub"))
+            for rel, n in (("review.diff", 3000), ("sub/x.md", 200)):
+                with open(os.path.join(t, rel), "w") as f:
+                    f.write("x" * n)
+            got = P.estimate_input("ab", "é", t)
+            self.assertEqual(got, {"bytes": 3204, "tokens": P.estimate_tokens(3204), "docs": 0})
+            got = P.estimate_input("ab", "é", t, doc_bytes=6400)
+            self.assertEqual(got, {"bytes": 9604, "tokens": P.estimate_tokens(9604), "docs": 6400})
+            self.assertEqual(got["tokens"] - P.estimate_input("ab", "é", t)["tokens"], 2000)
+            for bad in (-1, True, 1.5, None):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    P.estimate_input("", "", t, doc_bytes=bad)
+
+
 class Watch(unittest.TestCase):
     def test_overflow_at_95_percent(self):
         w = P.StreamWatch(65536)
@@ -130,6 +173,21 @@ class Watch(unittest.TestCase):
         self.assertEqual(w.feed(json.dumps(assistant("m2", inp=900, out=8193))), P.CODE_RUNAWAY)
         self.assertEqual(w.summary()["turns"], 2)
         self.assertEqual(w.feed(json.dumps(assistant("m3", inp=65000))), P.CODE_RUNAWAY, "the first code stays")
+
+    def test_the_writer_seat_s_runaway_limit_is_its_own(self):
+        """1.5.8 R3: the writer seat's Write turn carries the whole document — its limit is LOCAL_WRITER_RUNAWAY_TOKENS;
+        every review seat keeps LOCAL_REVIEW_RUNAWAY_TOKENS (the default of StreamWatch)."""
+        self.assertEqual(P.runaway_tokens("test-cases"), defaults.LOCAL_WRITER_RUNAWAY_TOKENS)
+        for step in defaults.LOCAL_REVIEW_STEPS:
+            self.assertEqual(P.runaway_tokens(step), defaults.LOCAL_REVIEW_RUNAWAY_TOKENS, step)
+        self.assertGreater(defaults.LOCAL_WRITER_RUNAWAY_TOKENS, defaults.LOCAL_REVIEW_RUNAWAY_TOKENS)
+        w = P.StreamWatch(65536, P.runaway_tokens("test-cases"))
+        self.assertIsNone(w.feed(json.dumps(assistant("m1", inp=500, out=9000))), "a document, not a runaway")
+        self.assertIsNone(w.feed(json.dumps(assistant("m2", inp=900, out=defaults.LOCAL_WRITER_RUNAWAY_TOKENS))))
+        self.assertEqual(w.feed(json.dumps(assistant("m3", inp=900, out=defaults.LOCAL_WRITER_RUNAWAY_TOKENS + 1))),
+                         P.CODE_RUNAWAY)
+        self.assertEqual(P.watch_events([assistant("m1", out=9000)], 65536)["code"], P.CODE_RUNAWAY)
+        self.assertIsNone(P.watch_events([assistant("m1", out=9000)], 65536, P.runaway_tokens("test-cases"))["code"])
 
     def test_other_lines(self):
         w = P.StreamWatch(32768)
@@ -162,11 +220,45 @@ class Review(unittest.TestCase):
     def test_steps_narrow_never_widen(self):
         r, why = P.review_of({"review": {"enabled": True, "steps": ["qa", "review-tests"]}})
         self.assertEqual((r["steps"], why), (["qa", "review-tests"], None))
-        for steps in (["review-audit"], ["implement"], ["qa", "qa"], []):
+        for steps in (["review-audit"], ["implement"], ["qa", "qa"], [], ["analyze"], ["diagnose"]):
             with self.subTest(steps=steps):
                 r, why = P.review_of({"review": {"enabled": True, "steps": steps}})
                 self.assertIsNone(r)
                 self.assertIn("steps", why)
+
+    def test_the_writer_seat_is_named_never_a_default(self):
+        """1.5.8 R3: review.steps may name the writer seat (alone or beside review seats); the default list is the
+        review seats only — a machine's block written before keeps its seats."""
+        for steps in (["test-cases"], ["qa", "test-cases"], list(defaults.LOCAL_STEPS)):
+            with self.subTest(steps=steps):
+                r, why = P.review_of({"review": {"enabled": True, "steps": steps}})
+                self.assertEqual((r["steps"], why), (steps, None))
+        self.assertNotIn("test-cases", P.default_review()["steps"])
+        self.assertEqual(defaults.LOCAL_STEPS, defaults.LOCAL_REVIEW_STEPS + defaults.LOCAL_WRITER_STEPS)
+        self.assertFalse(set(defaults.LOCAL_REVIEW_STEPS) & set(defaults.LOCAL_WRITER_STEPS))
+
+    def test_the_writer_seat_is_what_its_contract_says(self):
+        """1.5.8 R3 drift guard: each writer seat is a judge role step of Read / Write (no Bash) whose contract writes
+        exactly the one file of LOCAL_WRITER_OUTPUTS, under the spec folder; the llm.json schema's step enum is
+        LOCAL_STEPS."""
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for step, one in defaults.LOCAL_WRITER_OUTPUTS.items():
+            with self.subTest(step=step):
+                with open(os.path.join(here, "data", "steps", f"{step}.json"), encoding="utf-8") as f:
+                    c = json.load(f)
+                self.assertEqual((c["kind"], sorted(c["tools"])), ("role", ["Read", "Write"]))
+                self.assertEqual(roles.role_class(c["role"]), codes.RoleClass.JUDGE.value)
+                self.assertEqual([w["path"] for w in c["writes"]], [one])
+                self.assertTrue(one.startswith(defaults.SPECS_DIR + "/"), one)
+                with open(os.path.join(here, "data", "steps", f"{defaults.LOCAL_WRITER_CHECKS[step]}.json"),
+                          encoding="utf-8") as f:
+                    chk = json.load(f)                  # the seat's check is the plugin run that sends back to it
+                self.assertEqual((chk["kind"], chk["command"], chk["on_fail"]["back_to"]),
+                                 ("run", {"plugin": defaults.LOCAL_WRITER_CHECKS[step]}, step))
+                self.assertIn(one, [r["path"] for r in chk["reads"]])
+        with open(os.path.join(here, "schemas", "llm-config.schema.json"), encoding="utf-8") as f:
+            sch = json.load(f)
+        self.assertEqual(sch["properties"]["review"]["properties"]["steps"]["items"]["enum"], list(defaults.LOCAL_STEPS))
 
     def test_refused_values(self):
         for bad in ({"base_url": "http://10.1.1.1:11434"}, {"num_ctx": 131072}, {"wall_clock_s": 0},
@@ -186,6 +278,142 @@ class Review(unittest.TestCase):
         self.assertIn("failed", P.smoke_stale({"smoke": dict(ok, ok=False, code="schema")}, "2.1.352", "sha256:1"))
         for code in (P.CODE_OVERFLOW, P.CODE_RUNAWAY, P.CODE_SMOKE):
             self.assertTrue(code)
+
+
+class Thinking(unittest.TestCase):
+    """1.5.8 R1 (v158-l-report.md §3 R1-1): llm.json review.thinking — "on" (the default, the session of before) or
+    "off": one environment value of a local session (the CLI's thinking budget 0); the smoke's count of its stream."""
+
+    URL = "http://127.0.0.1:11434"
+
+    def test_off_adds_the_cli_value_on_adds_nothing(self):
+        self.assertEqual(P.session_env(self.URL, "on"), P.session_env(self.URL))
+        self.assertNotIn(P.ENV_THINKING, P.session_env(self.URL))
+        off = P.session_env(self.URL, "off")
+        self.assertEqual(off, dict(P.session_env(self.URL), MAX_THINKING_TOKENS="0"))
+        self.assertEqual(P.ENV_THINKING, "MAX_THINKING_TOKENS")
+        for bad in ("no", None, "", True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                P.session_env(self.URL, bad)
+
+    def test_the_block_s_value(self):
+        r, why = P.review_of({"review": {"enabled": True}})
+        self.assertEqual((r["thinking"], why), ("on", None), "an older file without it: on")
+        r, why = P.review_of({"review": {"enabled": True, "thinking": "off"}})
+        self.assertEqual((r["thinking"], why), ("off", None))
+        r, why = P.review_of({"review": {"enabled": True, "thinking": "low"}})
+        self.assertIsNone(r)
+        self.assertIn("thinking", why)
+
+    def test_the_smoke_of_another_thinking_is_stale(self):
+        ok = {"ok": True, "cli_version": "2.1.352", "model_digest": "sha256:1"}
+        self.assertIsNone(P.smoke_stale({"smoke": ok, "thinking": "on"}, "2.1.352", "sha256:1"), "older smoke = on")
+        self.assertEqual(P.smoke_stale({"smoke": ok, "thinking": "off"}, "2.1.352", "sha256:1"),
+                         "smoke-stale: smoke with thinking on, today off")
+        self.assertEqual(P.smoke_stale({"smoke": dict(ok, thinking="off"), "thinking": "off"}, "2.1.352", "sha256:1"),
+                         "smoke-stale: smoke with thinking off by the env alone, today relay", "1.5.8 T: the R1 smokes")
+        relayed = dict(ok, thinking="off", thinking_means="relay")
+        self.assertIsNone(P.smoke_stale({"smoke": relayed, "thinking": "off"}, "2.1.352", "sha256:1"))
+        self.assertIn("thinking off, today on",
+                      P.smoke_stale({"smoke": relayed, "thinking": "on"}, "2.1.352", "sha256:1"))
+        r, why = P.review_of({"review": {"enabled": True, "thinking": "off", "smoke": dict(
+            relayed, thinking_blocks=0, thinking_chars=0, relay={"requests": 2, "disabled": 2, "errors": 0})}})
+        self.assertIsNone(why, "the smoke's 1.5.8 T fields are the block's")
+
+    def test_thinking_tokens_of_a_stream(self):
+        def ev(delta, total):
+            return {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": total,
+                    "estimated_tokens_delta": delta}
+        evs = [ev(1, 1), ev(2, 3), assistant("a", inp=10), ev(5, 5), {"type": "system", "subtype": "init"},
+               ev(None, 9), ev(-3, 1), ("warning", "x")]
+        self.assertEqual(P.thinking_tokens(evs), 8)
+        self.assertEqual(P.thinking_tokens([assistant("a", inp=10)]), 0)
+
+    def test_thinking_seen_reads_the_blocks_too(self):
+        """1.5.8 T: the thinking blocks of a stream's assistant messages and their characters, with the CLI's token
+        estimate — a thinking-off stream leaks with one character or more than LOCAL_REVIEW_THINKING_OFF_MAX tokens."""
+        def think(mid, text, kind="thinking"):
+            return {"type": "assistant", "message": {"id": mid, "content": [dict({"type": kind}, **(
+                {"thinking": text} if text is not None else {"data": "x"}))]}}
+        evs = [think("a", "abc"), assistant("a", inp=10), think("b", "defgh"), think("c", None, "redacted_thinking"),
+               {"type": "system", "subtype": "thinking_tokens", "estimated_tokens_delta": 7}, ("junk",),
+               {"type": "assistant", "message": {"content": "text"}}]
+        self.assertEqual(P.thinking_seen(evs), {"tokens": 7, "blocks": 3, "chars": 8})
+        self.assertEqual(P.thinking_seen([assistant("a", inp=10)]), {"tokens": 0, "blocks": 0, "chars": 0})
+        mx = defaults.LOCAL_REVIEW_THINKING_OFF_MAX
+        for seen, leaked in (({"tokens": 0, "blocks": 0, "chars": 0}, False), ({"tokens": mx, "blocks": 0, "chars": 0},
+                             False), ({"tokens": 0, "blocks": 1, "chars": 1}, True),
+                             ({"tokens": mx + 1, "blocks": 0, "chars": 0}, True),
+                             ({"tokens": 0, "blocks": 1, "chars": 0}, False), (None, None)):
+            with self.subTest(seen=seen):
+                self.assertIs(P.thinking_leaked(seen), leaked)
+
+    def test_the_relay_body(self):
+        """1.5.8 T: POST /v1/messages (any query) gets thinking disabled — absent (what CLI 2.1.352 sends) or any
+        other value; count_tokens, other paths and methods pass; a body that is no object is not touched."""
+        sent = {"model": "gld-review:latest", "max_tokens": 32000, "stream": True, "output_config": {"effort": "low"},
+                "messages": []}
+        out = P.thinking_off_body(sent)
+        self.assertEqual(out, dict(sent, thinking={"type": "disabled"}))
+        self.assertNotIn("thinking", sent, "a copy")
+        self.assertEqual(P.thinking_off_body(dict(sent, thinking={"type": "enabled", "budget_tokens": 9}))["thinking"],
+                         {"type": "disabled"})
+        self.assertIsNone(P.thinking_off_body(["x"]))
+        for method, path, yes in (("POST", "/v1/messages", True), ("POST", "/v1/messages?beta=true", True),
+                                  ("POST", "/v1/messages/count_tokens", False), ("GET", "/v1/messages", False),
+                                  ("POST", "/api/chat", False), ("POST", None, False)):
+            with self.subTest(path=path, method=method):
+                self.assertIs(P.relays_body(method, path), yes)
+
+
+class Relay(unittest.TestCase):
+    """1.5.8 T: localllm.ThinkingRelay against the fake Ollama — what reaches the server and what comes back."""
+
+    def post(self, url, path, body, headers=None):
+        import urllib.request
+        req = urllib.request.Request(url + path, data=json.dumps(body).encode(), method="POST",
+                                     headers=dict({"content-type": "application/json"}, **(headers or {})))
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.headers.get("content-type"), r.read()
+
+    def test_the_relay_disables_thinking_and_passes_the_stream(self):
+        from tests.fake_ollama import messages_answer
+        body = {"model": MODEL, "max_tokens": 32000, "stream": True, "messages": []}
+        with FakeOllama(models=(MODEL,)) as srv:
+            st, ct, raw = self.post(srv.url, "/v1/messages?beta=true", body)
+            self.assertEqual(raw, messages_answer(True), "the server thinks without the field (as Ollama does)")
+            with L.ThinkingRelay(srv.url) as relay:
+                self.assertRegex(relay.url, r"^http://127\.0\.0\.1:[0-9]+$")
+                st, ct, raw = self.post(relay.url, "/v1/messages?beta=true", body, {"anthropic-beta": "x-1"})
+                self.assertEqual((st, ct, raw), (200, "text/event-stream", messages_answer(False)))
+                self.assertEqual(self.post(relay.url, "/api/show", {"model": MODEL})[0], 200)
+                stats = dict(relay.stats)
+            self.assertEqual(srv.requests[1], ("POST", "/v1/messages?beta=true", dict(body, thinking={"type": "disabled"})))
+            self.assertEqual(srv.requests[2], ("POST", "/api/show", {"model": MODEL}), "another path: unchanged")
+            self.assertEqual(stats, {"requests": 2, "disabled": 1, "errors": 0})
+        with self.assertRaises(ValueError):
+            L.ThinkingRelay("http://10.0.0.2:11434")
+
+    def test_a_server_that_is_gone_is_an_api_error(self):
+        import urllib.error
+        with FakeOllama() as srv:
+            url = srv.url
+        with L.ThinkingRelay(url) as relay:
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                self.post(relay.url, "/v1/messages", {"messages": []})
+            self.assertEqual(cm.exception.code, 502)
+            with cm.exception as err:
+                self.assertEqual(json.loads(err.read())["error"]["type"], "api_error")
+            self.assertEqual(relay.stats["errors"], 1)
+
+    def test_session_local(self):
+        """thinking on: the local block as it is, no relay; off: with `relay` = a running relay's address."""
+        loc = {"base_url": "http://127.0.0.1:11434", "model": MODEL, "num_ctx": 65536}
+        for given in (loc, dict(loc, thinking="on")):
+            with L.session_local(given) as (out, relay):
+                self.assertEqual((out, relay), (given, None))
+        with L.session_local(dict(loc, thinking="off")) as (out, relay):
+            self.assertEqual(out, dict(loc, thinking="off", relay=relay.url))
 
 
 if __name__ == "__main__":

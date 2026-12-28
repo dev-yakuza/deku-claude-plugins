@@ -232,11 +232,84 @@ tool release --src "$P" --public "$U8" > "$T/r11.out" 2>&1 \
        "git -C $U8 push --atomic origin main guild-plugin--v1.2.0" || bad "release text" "$(cat "$T/r11.out")"
 U5="$T/public5"; cp -R "$T/public-pristine" "$U5"
 printf 'refuse %s\n' 'gx:analyze' > "$P/skills/gld/old.md"     # old-channel: the test input
+printf 'refuse %s\n' 'guild''-exp' > "$P/skills/gld/old2.md"
 g "$E" add -A && g "$E" commit -q -m "an old name" && green "$(g "$E" rev-parse HEAD)"
 tool ship --src "$P" --public "$U5" --out "$T/ship2" --green-dir "$GD" > "$T/s2.out" 2>&1; rc=$?
 same "a failed check stops ship before release (exit 1, the public checkout untouched)" \
   "$rc $(grep -c 'FAIL check-names' "$T/s2.out") $(g "$U5" rev-parse HEAD) $(g "$U5" tag | wc -l | tr -d ' ')" "1 1 $PUB0 0"
+same "1.5.8 R: the failed check's every problem listed (both files), not the first only" \
+  "$(grep -c 'check-names: all 2 —' "$T/s2.out") $(grep -c '^    skills/gld/old2\?.md:1: refuse' "$T/s2.out")" "1 2"
 g "$E" reset -q --hard "$DEV_SHA"
+
+echo "== compare --rc, ship --rc (1.5.8 R)"
+tool compare "$T/ship1/guild-plugin" --rc "$RCS/1.2.0-rc.1" > "$T/c1.out" 2>&1 \
+  && grep -q "made from $DEV_SHA; the release from $DEV_SHA" "$T/c1.out" \
+  && ok "compare --rc: ship's build = the rc of the same commit (PROMOTED.md aside), both commits named" || bad "compare --rc" "$(cat "$T/c1.out")"
+tool compare "$T/ship1/guild-plugin" --rc "$RCS/1.2.0-rc.1/guild-plugin" >/dev/null 2>&1; same "compare --rc takes the guild-plugin folder too" "$?" 0
+RCX="$T/rcx/1.2.0-rc.7"; mkdir -p "$RCX"; cp -R "$RCS/1.2.0-rc.1/guild-plugin" "$RCX/"
+printf 'changed after the rc\n' >> "$RCX/guild-plugin/skills/gld/a.md"; chmod -x "$RCX/guild-plugin/skills/gld/run.sh"
+r="$(tool compare "$T/ship1/guild-plugin" --rc "$RCX")"; rc=$?
+same "compare --rc names every file that differs (content, executable bit)" \
+  "$rc $(echo "$r" | grep -c '^skills/gld/a.md: differs\|^skills/gld/run.sh: the executable bit differs')" "1 2"
+RCV="$T/rcv/1.1.0-rc.1"; mkdir -p "$RCV"; cp -R "$RCS/1.2.0-rc.1/guild-plugin" "$RCV/"
+sed -i.bak 's/"1.2.0"/"1.1.0"/' "$RCV/guild-plugin/.claude-plugin/plugin.json"; rm "$RCV/guild-plugin/.claude-plugin/plugin.json.bak"
+r="$(tool compare "$T/ship1/guild-plugin" --rc "$RCV")"; rc=$?
+same "compare --rc: an rc of another version fails on the version alone" "$rc $(echo "$r" | grep -c '^version: the rc is 1.1.0, the release 1.2.0')" "1 1"
+tool compare "$T/ship1/guild-plugin" --rc "$T/nowhere" >/dev/null 2>&1; same "compare --rc of a folder without a build is refused" "$?" 2
+U10="$T/public10"; cp -R "$T/public-pristine" "$U10"
+tool ship --src "$P" --public "$U10" --out "$T/ship10" --green-dir "$GD" --rc "$RCX" > "$T/s10.out" 2>&1; rc=$?
+same "ship --rc: an rc that differs stops it before release (exit 1, the public checkout untouched)" \
+  "$rc $(grep -c 'FAIL compare rc' "$T/s10.out") $(g "$U10" rev-parse HEAD) $(g "$U10" tag | wc -l | tr -d ' ')" "1 1 $PUB0 0"
+grep -q "compare rc: all 2 —" "$T/s10.out" && grep -q "^    skills/gld/run.sh: the executable bit differs" "$T/s10.out" \
+  && ok "ship's text output lists every problem of the failed step, not the first only" || bad "ship --rc list" "$(cat "$T/s10.out")"
+tool ship --src "$P" --public "$U10" --out "$T/ship10" --replace --green-dir "$GD" --rc "$RCX" --json > "$T/s10.json" 2>/dev/null
+same "ship --json: the failed step's problems in full" "$(jq_ "$T/s10.json" 'len(d["problems"]), d["steps"][-1]["step"]')" "(2, 'compare rc')"
+tool ship --src "$P" --public "$U10" --out "$T/ship10" --replace --green-dir "$GD" --rc "$RCS/1.2.0-rc.1" --json > "$T/s11.json" 2>"$T/s11.err"; rc=$?
+same "ship --rc: the same rc → compare rc between compare and check-names, then the release" \
+  "$rc $(jq_ "$T/s11.json" '" ".join(s["step"].replace(" ", "_") for s in d["steps"])')" \
+  "0 version_unreleased run_all_green build compare compare_rc check-names check-excluded check-version_(build) release check-version_(public)"
+U13="$T/public13"; cp -R "$T/public-pristine" "$U13"
+tool ship --src "$P" --public "$U13" --out "$T/ship15" --green-dir "$GD" --rc "$T/nowhere" >/dev/null 2>&1; rc=$?
+same "ship --rc of a folder without a build is refused before anything" "$rc $([ -e "$T/ship15" ] && echo built || echo none) $(g "$U13" rev-parse HEAD)" "2 none $PUB0"
+
+echo "== ship --rev (1.5.8 R)"
+U11="$T/public11"; cp -R "$T/public-pristine" "$U11"
+printf 'a later change, not released\n' >> "$P/skills/gld/a.md"; g "$E" commit -q -am "later"; LATER2="$(g "$E" rev-parse HEAD)"
+printf 'uncommitted\n' > "$P/skills/gld/wip.md"; chmod -x "$P/skills/gld/run.sh"     # the working tree: another commit, dirty
+n_wt() { g "$E" worktree list --porcelain | wc -l | tr -d ' '; }
+n_refs() { g "$E" for-each-ref | wc -l | tr -d ' '; }
+WT0="$(n_wt)"; REFS0="$(n_refs)"; ST0="$(g "$E" status --porcelain)"; TD="$T/tmpd"; mkdir -p "$TD"
+TMPDIR="$TD" tool ship --src "$P" --public "$U11" --out "$T/ship11" --green-dir "$GD" --rev "${DEV_SHA:0:10}" --json > "$T/s12.json" 2>"$T/s12.err"; rc=$?
+same "ship --rev: a source commit step first, then every step, each ok" \
+  "$rc $(jq_ "$T/s12.json" '" ".join(s["step"].replace(" ", "_") + ("" if s["ok"] else "!") for s in d["steps"])')" \
+  "0 source_commit version_unreleased run_all_green build compare check-names check-excluded check-version_(build) release check-version_(public)"
+grep -q "\"detail\": \"$DEV_SHA (plugins/guild-plugin of that commit" "$T/s12.json" && ok "ship --rev: the source commit step names the full commit" \
+  || bad "ship --rev source step" "$(cat "$T/s12.json" "$T/s12.err")"
+same "ship --rev: the release is the commit's tree, not the working tree (a later commit, an untracked file, a lost x bit)" \
+  "$(cat "$U11/plugins/guild-plugin/skills/gld/a.md")|$([ -e "$U11/plugins/guild-plugin/skills/gld/wip.md" ] && echo wip || echo no-wip)|$([ -x "$U11/plugins/guild-plugin/skills/gld/run.sh" ] && echo x || echo no-x)" \
+  "run /gld dev 42 — labels guild:analyze, branch gld/42|no-wip|x"
+grep -q "at commit \`$DEV_SHA\`" "$U11/plugins/guild-plugin/PROMOTED.md" && ! grep -q "uncommitted" "$U11/plugins/guild-plugin/PROMOTED.md" \
+  && ok "ship --rev: PROMOTED.md names that commit, clean" || bad "ship --rev PROMOTED.md" "$(cat "$U11/plugins/guild-plugin/PROMOTED.md")"
+same "ship --rev: the release commit's message names that commit" "$(g "$U11" log -1 --format=%s)" \
+  "guild-plugin 1.2.0 — released from guild-plugin 1.2.0-dev.3 (${DEV_SHA:0:7})"
+same "ship --rev: the public copy = the rc of that commit" "$(tool compare "$U11/plugins/guild-plugin" --rc "$RCS/1.2.0-rc.1" | tail -n 1)" \
+  "compare --rc: OK (0 difference(s))"
+same "ship --rev leaves nothing: no worktree, no ref, the working tree as it was, the temporary folder empty" \
+  "$(n_wt) $(n_refs) $([ "$(g "$E" status --porcelain)" = "$ST0" ] && echo same || echo changed) $(ls -A "$TD" | wc -l | tr -d ' ')" "$WT0 $REFS0 same 0"
+grep -q "next-dev $P --worktree <DIR> --patch" "$T/s12.json" && ok "ship --rev: the next steps name the development tree's tool" || bad "ship --rev next" "$(cat "$T/s12.json")"
+U12="$T/public12"; cp -R "$T/public-pristine" "$U12"
+TMPDIR="$TD" tool ship --src "$P" --public "$U12" --out "$T/ship13" --green-dir "$GD" --rev HEAD > "$T/s13.out" 2>&1; rc=$?
+same "ship --rev of a commit without a green record: stopped there, whatever the working tree (nothing built, nothing left)" \
+  "$rc $(grep -c "FAIL run_all green — no green run_all of ${LATER2:0:12}" "$T/s13.out") $([ -e "$T/ship13" ] && echo built || echo none) $(ls -A "$TD" | wc -l | tr -d ' ')" "1 1 none 0"
+TMPDIR="$TD" tool ship --src "$P" --public "$U11" --out "$T/ship16" --green-dir "$GD" --rev "$DEV_SHA" > "$T/s16.out" 2>&1; rc=$?
+same "ship --rev of a released commit: stopped at version unreleased" "$rc $(grep -c 'FAIL version unreleased' "$T/s16.out") $([ -e "$T/ship16" ] && echo built || echo none)" "1 1 none"
+tool ship --src "$P" --public "$U12" --out "$T/ship14" --green-dir "$GD" --rev no-such-rev > "$T/s14.out" 2>&1; rc=$?
+same "ship --rev of no commit is refused before anything" "$rc $(grep -c 'no-such-rev is no commit' "$T/s14.out") $([ -e "$T/ship14" ] && echo built || echo none)" "2 1 none"
+EMPTY="$(g "$E" commit-tree "$(g "$E" mktree < /dev/null)" -m "a commit without the plugin")"
+TMPDIR="$TD" tool ship --src "$P" --public "$U12" --out "$T/ship14" --green-dir "$GD" --rev "$EMPTY" > "$T/s14.out" 2>&1; rc=$?
+same "ship --rev of a commit without the plugin is refused, nothing left" \
+  "$rc $(grep -c "has no plugins/guild-plugin/.claude-plugin/plugin.json" "$T/s14.out") $(ls -A "$TD" | wc -l | tr -d ' ') $(g "$U12" rev-parse HEAD)" "2 1 0 $PUB0"
+rm -f "$P/skills/gld/wip.md"; g "$E" reset -q --hard "$DEV_SHA"
 
 echo "== next-dev --worktree (1.5.7 R)"
 tool next-dev "$P" --worktree "$T/nd0" --patch > "$T/nd0.out" 2>&1; rc=$?

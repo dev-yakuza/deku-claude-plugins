@@ -1827,7 +1827,8 @@ FACTS_DEFINITIONS = {
     "cycle_s": "항목 시작(흐름 log 의 그 이슈 첫 member-start, 없으면 장부 row.started) → gld/<N> PR 의 가장 이른 merged_at(초)",
     "review_wait_s": sprintfacts.DEFINITIONS["review_wait_s"],
     "human_wait_s": "흐름 log 의 member-end(outcome stopped) → 같은 이슈의 다음 member-start 구간 합(초). 마지막 구간이 "
-                    "열려 있으면 지금까지(human_ongoing)",
+                    "열려 있으면 지금까지(human_ongoing). data.stop_reason 이 codes.WAITING_STOPS(prerequisite-wait)인 "
+                    "정지는 아무에게도 묻지 않으므로 빼고(1.5.8 D — human_queue 의 codes.waits_for_person 과 같은 기준)",
     "waits": "flow.json waits — 이 실행이 사유별로 기다린 초(window·quota·base·merge·human·idle)",
 }
 
@@ -1883,12 +1884,15 @@ def report(fp, out, segment=None):
 
 
 def _human_wait(lines, issue, now):
-    """(seconds or None, ongoing) of member-end stopped → the issue's next member-start (FACTS_DEFINITIONS)."""
+    """(seconds or None, ongoing) of member-end stopped → the issue's next member-start (FACTS_DEFINITIONS). 1.5.8 D: a
+    stop of WAITING_STOPS (a prerequisite-wait: nobody is asked) opens no human wait — human_queue's rule
+    (codes.waits_for_person), so tune's answer wait (answer_wait_h) is a person's wait only."""
     total, opened, seen = 0.0, None, False
     for ln in lines:
         if ln.get("issue") != issue:
             continue
-        if ln.get("event") == EV.MEMBER_END.value and ln.get("outcome") == O.STOPPED.value:
+        if ln.get("event") == EV.MEMBER_END.value and ln.get("outcome") == O.STOPPED.value \
+                and (ln.get("data") or {}).get("stop_reason") not in codes.WAITING_STOPS:
             seen = True
             opened = opened or ln.get("ts")
         elif ln.get("event") == EV.MEMBER_START.value and opened is not None:

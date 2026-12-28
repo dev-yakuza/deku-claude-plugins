@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "_about": "1.5.8 R3 (design/guild/24-redesign/ops/v158-l-report.md §2 (a), §3 R3): the seats of a local session beyond the review seats (defaults.LOCAL_REVIEW_STEPS). `writer` {step: {writes: the one file it writes, check: the plugin check script that reads it after the step (codes.PluginCommand)}} — a judge role of Read / Write whose result is a work result and whose answer is that one document of the Issue's spec folder (the step's contract `writes`), checked by a script after it and read again by a review. defaults.LOCAL_WRITER_OUTPUTS reads it (a step name lives in data, not in code: tests/test_architecture_baseline); render lets a local session of such a step write that file only; llm.json review.steps names it to replay it on the local model, and replay runs `check` in the replayed session's worktree (compare's writer seat table).",
+  "writer": {
+    "test-cases": {
+      "writes": "docs/specs/{issue}/test-cases.md",
+      "check": "ac-coverage"
+    }
+  }
+}

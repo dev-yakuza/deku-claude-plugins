@@ -691,8 +691,8 @@ def _human_reanalysis(env):
     at = None
     for i, line in enumerate(lines):
         d = line.get("data") or {}
-        if line.get("event") == codes.LogEvent.ANSWER.value and line.get("who") == lifecycle.HUMAN \
-                and d.get("answer") == codes.LeaderAnswer.RERUN.value and d.get("target") == target:
+        if codes.is_human_answer(line) and d.get("answer") == codes.LeaderAnswer.RERUN.value \
+                and d.get("target") == target:
             at = i
     if at is None:
         return None
@@ -1609,17 +1609,27 @@ def _done_gate_discoveries(env, key="discoveries"):
     """The engine-numbered discoveries (D1…Dn) of the latest done-gate call — its
     in/leader-input.json `done_gate.discoveries` (the numbering lives in leader.py), or None. 1.2.0 L8: `key`
     "open_findings" — its open review findings (O1…On)."""
+    disc = (_done_gate_record(env, "input") or {}).get(key)
+    return disc if isinstance(disc, list) else None
+
+
+def _done_gate_record(env, which):
+    """The latest done-gate attempt's record — "input": its in/leader-input.json `done_gate` object, "result": its
+    result.json (the leader's answer: ac_verdicts …) — or None (no attempt, a file that cannot be read). 1.5.8 A: shared
+    by _done_gate_discoveries and the done-approval-reuse basis."""
     st = next((s for s in env.proc.steps if s.kind == CHECK and s.name == codes.CheckKind.DONE_GATE.value), None)
     n = _sstate(env, st.id).get("latest_attempt") if st is not None else None
     if not n:
         return None
+    path = os.path.join(env.paths.in_dir(st.id, n), codes.InFile.LEADER_INPUT.value) if which == "input" \
+        else env.paths.attempt_file(st.id, n, "result.json")
     try:
-        raw = fsafe.read_bytes(os.path.join(env.paths.in_dir(st.id, n), codes.InFile.LEADER_INPUT.value),
-                               root=store._root(env.paths), max_bytes=store.MAX_RECORD_BYTES)
-        disc = (json.loads(raw.decode("utf-8")).get("done_gate") or {}).get(key)
+        raw = fsafe.read_bytes(path, root=store._root(env.paths), max_bytes=store.MAX_RECORD_BYTES)
+        got = json.loads(raw.decode("utf-8"))
+        got = got.get("done_gate") if which == "input" else got
     except (FileNotFoundError, ValueError, UnicodeDecodeError, AttributeError):
         return None
-    return disc if isinstance(disc, list) else None
+    return got if isinstance(got, dict) else None
 
 
 def _read_is_private(env):
@@ -4653,12 +4663,15 @@ def _run_run(env, step, attempt, head):
         return bad, None
     start = u.facts.start_facts(env.ctx, step.id, attempt, env.issue, RUN)
     pcommit = env.state["procedure"]["commit"]
+    kw = _run_kw(env, step, entry)
+    if _reuse_test_changes(env, step, attempt, entry, head, kw):         # 1.5.8 A — off: the run of before
+        kw = _run_kw(env, step, entry)
     sr = u.runner.run_step(
         env.ctx, env.config, env.proc, step, env.paths.attempt_dir(step.id, attempt), env.environ, srt,
         env.plugin_root, issue=env.issue, attempt=attempt, paths=paths,
         prepare_tree=lambda tree: _prepare_worktree(env, tree),
         control_check=lambda h: u.results.check_control_files(env.ctx, pcommit, env.issue, h),
-        **_run_kw(env, step, entry))
+        **kw)
     for n in getattr(sr, "notes", None) or ():
         env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt, note=str(n)[:1000])
     run_obj = sr.run
@@ -4884,6 +4897,9 @@ def _pr_body(env, head, followups=None, log=False):
         found = _done_gate_discoveries(env, "open_findings") if env.stage >= 3 else None
         if found:                                                  # 1.2.0 L8: the dispositions beside the majors
             lead["open_findings"] = found
+        approved = (_done_gate_record(env, "input") or {}).get("human_approval") if env.stage >= 3 else None
+        if isinstance(approved, dict):                             # 1.5.8 A: done-approval-reuse's AC sentence
+            lead["human_approval"] = approved
         extra = {"leader": lead,
                  "public_repo": _public_repo(env) if prbodymod.security_discovery_count(disc) else None}
     if env.stage >= 3:
@@ -4895,6 +4911,9 @@ def _pr_body(env, head, followups=None, log=False):
         grants = testchangemod.leader_grants(env.state)
         if grants:
             extra["stage4"]["test_change_grants"] = grants                                 # 1.1.3: the leader's
+        carried = testchangemod.reused(env.state)
+        if carried:
+            extra["stage4"]["test_change_reused"] = carried         # 1.5.8 A: a person's, from before a rollback
         if env.state.get("epic") is not None:
             extra["stage4"]["epic"] = env.state["epic"]                                     # 1.1.0 E4
         if log and _methods_on(env):
@@ -6390,6 +6409,8 @@ def apply_answer(env, answer, step=None, reason=None, note="", who=lifecycle.HUM
         _check_models(env, new_proc or env.proc, plan.get("models") or ())
     elif answer == codes.LeaderAnswer.PLAN.value:
         new_proc = _plan_procedure(env)
+    if answer == codes.LeaderAnswer.APPROVE.value and who == lifecycle.HUMAN:
+        log_data = _with_done_basis(env, log_data)                                  # 1.5.8 A
     allow_events = []
     if test_changes:
         if answer != codes.LeaderAnswer.PLAN.value or who != lifecycle.HUMAN:
@@ -6523,6 +6544,8 @@ def _allow_test_changes(env, answer, procedure=None):
             kw["removals"] = env.units.testchange.test_removals(env.ctx, env.plugin_root)
         except testchangemod.Refused:
             pass
+    if _test_change_reuse_on(env):
+        kw["record_base"] = True                    # 1.5.8 A: the base blobs a later run after a rollback compares
     try:
         return env.units.testchange.apply(
             env.state, paths, answer.get("note") or "", step=answer.get("step"),
@@ -6968,6 +6991,10 @@ def leader_request(env, situation, kind, step_id):
             fields["human_plan"] = reuse
     if situation == SR.DONE_GATE.value and _plan_notes_on(env):   # 1.5.7 A P2 — off: the request of before
         fields["human_plan_decisions"] = _human_plan_decisions(env)
+    if situation == SR.DONE_GATE.value and _done_approval_on(env):   # 1.5.8 A — off: the request of before
+        approved = _human_done_approval(env)
+        if approved is not None:
+            fields["human_approval"] = approved
     if situation in (SR.PLAN_GATE.value, SR.DONE_GATE.value):    # 1.4.0 H1 — off or a failure: the request of before
         health = _health_plan(env) if situation == SR.PLAN_GATE.value else _health_done(env)
         if health is not None:
@@ -7048,8 +7075,7 @@ def _last_human_plan_answer(env):
                 return None
             continue
         for line in lines:
-            if line.get("event") == codes.LogEvent.ANSWER.value and line.get("who") == lifecycle.HUMAN \
-                    and line.get("code") == SR.PLAN_GATE.value:
+            if codes.is_human_answer(line) and line.get("code") == SR.PLAN_GATE.value:
                 last = (name, not own, line)
     return last
 
@@ -7133,7 +7159,7 @@ def _human_plan_decisions(env):
         return []
 
     def plans(lines):
-        return [x for x in lines if x.get("event") == codes.LogEvent.ANSWER.value and x.get("who") == lifecycle.HUMAN
+        return [x for x in lines if codes.is_human_answer(x)
                 and x.get("code") == SR.PLAN_GATE.value and (x.get("data") or {}).get("answer") == codes.LeaderAnswer.PLAN.value
                 and str(x.get("note") or "").strip()]
     reused = {((x.get("data") or {}).get("from") or {}).get("at") for x in own
@@ -7168,6 +7194,11 @@ def _human_deferred_acs(env, answer):
     if not unmet:
         return []
     decisions = [d for d in _done_gate_discoveries(env, "human_plan_decisions") or () if isinstance(d, dict)]
+    approved = (_done_gate_record(env, "input") or {}).get("human_approval")          # 1.5.8 A
+    over = set((approved or {}).get("unmet") or ()) if isinstance(approved, dict) else set()
+    unmet = [ac for ac in unmet if ac not in over]     # a person approved over them before the review: no follow-up
+    if not unmet:
+        return []
     try:
         texts = _analysis(env, gitops.head(env.ctx)).get("ac_text") or {}
     except acparse.AcError:
@@ -7180,6 +7211,200 @@ def _human_deferred_acs(env, answer):
                                        f"AC #{ac} is unmet in an approve and no person's plan note deferred it")
         out.append({"ac": ac, "text": texts.get(ac) or "", "at": d.get("at"), "note": d.get("note")})
     return out
+
+
+DONE_BASIS = "done_basis"
+"""1.5.8 A: the `answer` log line data key of a person's done-gate `approve` (features.done-approval-reuse on) —
+policy.judgment.approval_basis of the analysis at HEAD (with the ACs the leader's last verdict left `unmet`) and `head`."""
+REUSE_DONE_APPROVAL = "done-gate-approve"
+"""1.5.8 A: data.kind of the `human-decision-reused` line of a done gate that carries a person's earlier approve."""
+CHANGED_PATHS_MAX = 200
+"""1.5.8 A: at most this many changed paths in done_gate.human_approval (`changed` counts them all)."""
+
+
+def _done_approval_on(env):
+    """1.5.8 A: features.done-approval-reuse is in effect (stage 3+, the base commit's settings)."""
+    return env.stage >= 3 and featuresmod.enabled(env.config, judgment.DONE_APPROVAL_REUSE)
+
+
+def _with_done_basis(env, log_data):
+    """1.5.8 A: `log_data` with DONE_BASIS when a person answers `approve` at a done gate with the switch on — what a done
+    gate after a PR review compares (_human_done_approval): the analysis at HEAD (policy.judgment.approval_basis), the
+    ACs the leader's last done-gate verdict left `unmet` (its result.json — what the person approved over) and HEAD.
+    Another stop, the switch off, or an analysis / HEAD that cannot be read (said, never a refusal): as it was."""
+    if not _done_approval_on(env) or (env.state.get("stop") or {}).get("reason") != SR.DONE_GATE.value:
+        return log_data
+    verdicts = (_done_gate_record(env, "result") or {}).get("ac_verdicts")
+    unmet = sorted({v["ac"] for v in verdicts or () if isinstance(v, dict) and isinstance(v.get("ac"), int)
+                    and v.get("status") == codes.AcVerdict.UNMET.value}) if isinstance(verdicts, list) else []
+    try:
+        head = gitops.head(env.ctx)
+        basis = judgment.approval_basis(_analysis(env, head), unmet)
+    except gitops.UnsafePath:
+        raise
+    except (acparse.AcError, ValueError, gitops.GitError) as e:
+        env.say(f"done-approval-reuse: this approval is not kept for a done gate after a PR review — {e}"[:300])
+        return log_data
+    return dict(log_data or {}, **{DONE_BASIS: dict(basis, head=head)})
+
+
+def _human_done_approval(env):
+    """1.5.8 A (features.done-approval-reuse; v157-a-report §3 「done-gate 사람 approve」): the person's done-gate `approve`
+    a done gate after a PR review carries to the leader — LeaderRequest.human_approval — or None. Only this records folder
+    (a rollback starts the pull request over). Fail-closed, None unless all hold: the person's LAST done-gate answer is
+    an `approve` with DONE_BASIS (the switch was on); a `pr-review` stop came after it (the re-entry); no
+    `procedure-written` (no new plan) and no `irreversible-detected` line after it; the approved HEAD is in HEAD's history
+    (nothing rewritten); policy.judgment.approval_reuse — the analysis 「그대로」 (type, risk, risk kinds, the set of
+    criteria). Whether the changes since only answer the review is the leader's judgment (`changed_paths` given).
+    Logged once per stop (human-decision-reused, kind done-gate-approve)."""
+    try:
+        lines = list(store.read_log(env.paths))
+    except (store.CorruptFile, store.FormatMismatch, ValueError, OSError):
+        return None
+    at = None
+    for i, x in enumerate(lines):
+        if codes.is_human_answer(x) and x.get("code") == SR.DONE_GATE.value:      # 1.5.8 D: the one rule
+            at = i
+    if at is None:
+        return None
+    line, after = lines[at], lines[at + 1:]
+    data = line.get("data") or {}
+    basis = data.get(DONE_BASIS)
+    if data.get("answer") != codes.LeaderAnswer.APPROVE.value or not isinstance(basis, dict) \
+            or not isinstance(basis.get("head"), str):
+        return None
+    rounds = [x for x in after if x.get("event") == codes.LogEvent.STOP.value and x.get("code") == SR.PR_REVIEW.value]
+    if not rounds or any(x.get("event") in (codes.LogEvent.PROCEDURE_WRITTEN.value,
+                                            codes.LogEvent.IRREVERSIBLE_DETECTED.value) for x in after):
+        return None
+    try:
+        head = gitops.head(env.ctx)
+        if not gitops.is_forward(env.ctx, basis["head"], head):
+            return None
+        held = judgment.approval_reuse(basis, _analysis(env, head))
+        changed = gitops.changed_between(env.ctx, basis["head"], head) if held is not None else []
+    except gitops.UnsafePath:
+        raise
+    except (acparse.AcError, ValueError, gitops.GitError):
+        return None
+    if held is None:
+        return None
+    out = {"at": str(line.get("ts") or ""), "note": str(line.get("note") or ""), "head": basis["head"],
+           "pr_review_rounds": len(rounds), "changed_paths": changed[:CHANGED_PATHS_MAX], "changed": len(changed),
+           "unmet": held["unmet"]}
+    stop_at = (env.state.get("stop") or {}).get("at")
+    if getattr(env, "_done_approval_logged", None) != (stop_at, out["at"]):
+        env._done_approval_logged = (stop_at, out["at"])
+        env.log(codes.LogEvent.HUMAN_DECISION_REUSED.value, step=(env.state.get("stop") or {}).get("step"),
+                code=SR.DONE_GATE.value,
+                data={"kind": REUSE_DONE_APPROVAL, "from": {"records": str(env.issue), "at": out["at"]},
+                      "head": basis["head"], "changed": len(changed), "unmet": held["unmet"],
+                      "pr_review_rounds": len(rounds)})
+    return out
+
+
+REUSE_TEST_CHANGE = "test-change"
+"""1.5.8 A: data.kind of a `human-decision-reused` line that carries a person's allowance into a run after a rollback."""
+REUSE_JUDGE = "frozen"
+"""1.5.8 A: the policy.allowance judge whose check a reused allowance is for (data/policy/allowance.json `checks`: the
+verification-frozen run) — the check is named by the table, not here."""
+
+
+def _test_change_reuse_on(env):
+    """1.5.8 A: features.test-change-reuse is in effect (stage 4 — an allowance is a stage-4 state field)."""
+    return env.stage >= codes.STAGE4 and featuresmod.enabled(env.config, testchangemod.SWITCH)
+
+
+def _rolled_back_test_changes(env):
+    """1.5.8 A: {path: {"blob", "records", "at", "note_sha256"}} — the last allowance a person gave for each file in this
+    Issue's rolled-back records folders (oldest first, later lines win): `test-change-allowed` lines of who human whose
+    data has testchange.BASE_BLOBS (the switch was on), and the `human-decision-reused` test-change lines a run after an
+    earlier rollback left (the same person's decision, carried). A log that cannot be read gives nothing (fail-closed);
+    this records folder is not read — its allowances are still in the state."""
+    out = {}
+    for name, paths in _archived_records(env):
+        try:
+            lines = list(store.read_log(paths))
+        except (store.CorruptFile, store.FormatMismatch, ValueError, OSError):
+            continue
+        for x in lines:
+            data = x.get("data") or {}
+            ev = x.get("event")
+            if ev == codes.LogEvent.TEST_CHANGE_ALLOWED.value and x.get("who") == lifecycle.HUMAN:
+                blobs = data.get(testchangemod.BASE_BLOBS)
+                rows = [(p, b, x.get("ts"), name, data.get("note_sha256")) for p, b in blobs.items()
+                        if p in set(data.get("paths") or ())] if isinstance(blobs, dict) else []
+            elif ev == codes.LogEvent.HUMAN_DECISION_REUSED.value and data.get("kind") == REUSE_TEST_CHANGE:
+                blobs = data.get(testchangemod.BASE_BLOBS)
+                rows = [(s.get("path"), blobs.get(s.get("path")), s.get("at"), s.get("records"), s.get("note_sha256"))
+                        for s in data.get("sources") or () if isinstance(s, dict)] if isinstance(blobs, dict) else []
+            else:
+                continue
+            for p, blob, at, records, digest in rows:
+                if all(isinstance(v, str) and v for v in (p, blob, at, records)) and isinstance(digest, str) \
+                        and re.fullmatch(r"[0-9a-f]{64}", digest):
+                    out[p] = {"blob": blob, "records": records, "at": at, "note_sha256": digest}
+    return out
+
+
+def _reuse_test_changes(env, step, attempt, entry, head, kw):
+    """1.5.8 A (features.test-change-reuse; v157-a-report §3 「롤백 뒤 --allow-test-change」): before a verification-frozen
+    run, a person's allowance from a rolled-back run of this Issue is taken again when this run's change needs it — the
+    files the check would fail on now (runner.frozen_violations with the run's own arguments `kw`) are all files the
+    person allowed (_rolled_back_test_changes): the same files or fewer. Strict, fail-closed — nothing is reused (said
+    once, the run of before) when one of them is a file the person did not allow, a change that is not one of content
+    (deleted, renamed, another type: no allowance covers it), the base holds another version of it than the one the
+    person allowed, apply's conditions fail (testchange.reuse), or the check cannot be computed. Reused: the state's
+    allowance entries (by a person, `reused`), one `human-decision-reused` line (code verification-frozen, data.kind
+    test-change). True when the state changed (the caller builds `kw` again)."""
+    if allowance.judge_of(check=entry.get("plugin")) != REUSE_JUDGE or not _test_change_reuse_on(env):
+        return False
+    decided = _rolled_back_test_changes(env)
+    if not decided:
+        return False
+    switches = ((allowance.TEST_CHANGE,) if kw.get("disclose_test_changes") else ()) \
+        + ((allowance.CONFIG_CHANGE,) if kw.get("disclose_config_changes") else ()) \
+        + ((allowance.ORPHAN_GOLDENS,) if kw.get("disclose_orphan_goldens") else ())
+    try:
+        bad = runnermod.frozen_violations(env.ctx, env.config, head, allowed=kw.get("allowed_test_changes") or (),
+                                          human=kw.get("human_paths") or (), disclosed=[] if switches else None,
+                                          switches=switches or (allowance.TEST_CHANGE,))
+    except gitops.UnsafePath:
+        raise
+    except (runnermod.RunnerError, gitops.GitError) as e:
+        env.say(f"test-change-reuse: not reused — the files the check would fail on could not be read: {e}"[:300])
+        return False
+    if not bad:
+        return False
+    paths = sorted({v["path"] for v in bad})
+    other = sorted({v["path"] for v in bad if v.get("change") != "modified"})
+    new = [p for p in paths if p not in decided]
+    why = (f"{len(other)} file(s) changed otherwise than in content ({', '.join(other[:3])})" if other
+           else f"{len(new)} file(s) the person did not allow ({', '.join(new[:3])})" if new else None)
+    if why is None:
+        owned = {"owned": env.units.results.owned_files(env.paths, env.proc)}
+        try:
+            env.units.testchange.reuse(env.state, {p: decided[p] for p in paths}, procedure=env.proc,
+                                       config=env.config, ctx=env.ctx, now=store.now_ts(), **owned,
+                                       **_owned_switch_kw(env))
+        except testchangemod.Refused as e:
+            why = str(e)
+    if why is not None:
+        env.say(f"test-change-reuse: a person's allowance from before the rollback is not reused — {why}"[:400])
+        return False
+    env.save()
+    last = max(paths, key=lambda p: decided[p]["at"])
+    env.log(codes.LogEvent.HUMAN_DECISION_REUSED.value, step=step.id, attempt=attempt,
+            code=entry["plugin"],
+            data={"kind": REUSE_TEST_CHANGE, "reuse": "same" if set(paths) == set(decided) else "narrowed",
+                  "paths": paths, testchangemod.BASE_BLOBS: {p: decided[p]["blob"] for p in paths},
+                  "decided": len(decided),
+                  "from": {"records": decided[last]["records"], "at": decided[last]["at"]},
+                  "sources": [{"path": p, "records": decided[p]["records"], "at": decided[p]["at"],
+                               "note_sha256": decided[p]["note_sha256"]} for p in paths]})
+    env.say(f"test-change-reuse: {len(paths)} file(s) a person allowed before the rollback are allowed again "
+            f"({', '.join(paths[:3])}{' …' if len(paths) > 3 else ''})")
+    return True
 
 
 def _hand_to_human(env, reason=None, note=None, recommendation=None, leader_failed=None, detail=None):

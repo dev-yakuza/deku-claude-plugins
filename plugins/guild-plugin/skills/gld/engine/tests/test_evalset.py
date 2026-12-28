@@ -370,6 +370,15 @@ class ScoreCase(unittest.TestCase):
         self.assertEqual(w["docs/specs/42/design.md"], {"present": False, "jaccard": 0.0})
         self.assertTrue(evalset.score_case(make_case(), res)["pass"], "writers are no part of a case's pass")
 
+    def test_a_test_cases_output_is_compared_by_its_ac_references(self):
+        """1.5.8 R3: replay._ac_ids by file name — a test-cases.md's AC set is the ids its cases reference (before:
+        the path Jaccard of a text that is no analysis)."""
+        tc = "docs/specs/42/test-cases.md"
+        w = {"step": "test-cases", "path": tc, "ac_ids": [1, 2], "paths": []}
+        self.assertEqual(evalset._writer(w, "- C1: a. (AC #1)\n- C2: b. (AC #2)\n"),
+                         {"present": True, "ac_ids": [[1, 2], [1, 2]], "ac_same": True})
+        self.assertEqual(evalset._writer(w, "- C1: a. (AC #1)\n")["ac_same"], False)
+
 
 class Versions(unittest.TestCase):
     def results(self):

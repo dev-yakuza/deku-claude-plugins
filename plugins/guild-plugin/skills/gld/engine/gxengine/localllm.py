@@ -15,12 +15,18 @@ call `off` without a connection.
 
 It knows no prompt and no check of a task (llmtasks) and writes nothing (llmwork) but, 1.5.6 L2 A4, the CLI's own
 config folder of a local review session (ensure_config_dir — llmwork's smoke and replay's provider:local make it alike).
+
+1.5.8 T: ThinkingRelay / session_local — the loopback relay of a thinking-off local session: the CLI talks to it, it
+sets `thinking` disabled on every /v1/messages body and passes everything else (and the answer stream) unchanged.
 """
 
+import contextlib
 import http.client
+import http.server
 import json
 import os
 import socket
+import threading
 import time
 import urllib.parse
 
@@ -237,3 +243,130 @@ class Client:
     def unload(self):
         """Ask the server to unload the model now (keep_alive 0, no messages) — a batch that stopped early."""
         self._request("POST", "/api/chat", localprovider.unload_body(self.model), timeout=self.connect_timeout * 5)
+
+
+# --- 1.5.8 T: the thinking relay of a thinking-off local session -----------------------------------------------------
+
+RELAY_DROP_HEADERS = ("host", "content-length", "connection", "keep-alive", "transfer-encoding", "accept-encoding",
+                      "proxy-connection", "proxy-authorization", "te", "upgrade")
+"""Request headers the relay does not pass on (http.client sets its own Host and Content-Length; no compression, so
+the stream it passes back is the server's own bytes)."""
+RELAY_KEEP_ANSWER_HEADERS = ("content-type", "content-length", "content-encoding", "cache-control", "request-id",
+                             "x-request-id")
+"""Answer headers passed back; the answer ends when the connection closes (HTTP/1.0), so a chunked stream needs no
+re-framing."""
+
+
+class ThinkingRelay:
+    """1.5.8 T (ops/v158-t-report.md §2): a loopback HTTP relay between the claude CLI of one thinking-off local session
+    and the Ollama at `upstream` — every POST /v1/messages body gets `thinking` {"type": "disabled"}
+    (localprovider.thinking_off_body: CLI 2.1.352 sends no such field for a model it does not know, and Ollama thinks
+    without it); every other request and every answer (the SSE stream, byte for byte) passes unchanged. On 127.0.0.1,
+    a free port, for the `with` block only (a thread; nothing outlives it). `stats` {requests, disabled, errors} — the
+    session's record keeps it: requests with disabled < requests of /v1/messages would show a body it could not read.
+    Not the run path's: replay's provider:local and llmwork's smoke start it around their session (session_local)."""
+
+    def __init__(self, upstream, timeout=defaults.LOCAL_REVIEW_NO_OUTPUT_S):
+        self.upstream = check_base_url(upstream)
+        u = urllib.parse.urlsplit(self.upstream)
+        self.host, self.port = u.hostname, u.port or 11434
+        self.timeout = timeout
+        self.stats = {"requests": 0, "disabled": 0, "errors": 0}
+        self._lock = threading.Lock()
+        self._server = self._thread = None
+
+    def _count(self, key):
+        with self._lock:
+            self.stats[key] += 1
+
+    def __enter__(self):
+        relay = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _fail(self, code, message):
+                relay._count("errors")
+                data = json.dumps({"type": "error", "error": {"type": "api_error",
+                                                              "message": f"gld thinking relay: {message}"}}).encode()
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    pass
+
+            def _relay(self):
+                relay._count("requests")
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n > 0 else None
+                if body and localprovider.relays_body(self.command, self.path):
+                    try:
+                        new = localprovider.thinking_off_body(json.loads(body.decode("utf-8")))
+                    except (UnicodeDecodeError, ValueError):
+                        new = None
+                    if new is not None:
+                        body = json.dumps(new).encode("utf-8")
+                        relay._count("disabled")
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in RELAY_DROP_HEADERS}
+                conn = http.client.HTTPConnection(relay.host, relay.port, timeout=relay.timeout)
+                try:
+                    try:
+                        conn.request(self.command, self.path, body=body, headers=headers)
+                        resp = conn.getresponse()
+                    except (OSError, http.client.HTTPException) as e:
+                        return self._fail(502, f"{relay.upstream} unreachable ({type(e).__name__})")
+                    self.send_response(resp.status)
+                    for k, v in resp.getheaders():
+                        if k.lower() in RELAY_KEEP_ANSWER_HEADERS:
+                            self.send_header(k, v)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    while True:
+                        try:
+                            chunk = resp.read1(65536)
+                        except (OSError, http.client.HTTPException):
+                            relay._count("errors")
+                            break
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except OSError:                 # the CLI went away (killed session): nothing to answer
+                    relay._count("errors")
+                finally:
+                    conn.close()
+                    self.close_connection = True
+
+            do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = _relay
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        self._thread.start()
+        return self
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    def __exit__(self, *exc):
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(5)
+        return False
+
+
+@contextlib.contextmanager
+def session_local(local, timeout=defaults.LOCAL_REVIEW_NO_OUTPUT_S):
+    """1.5.8 T: (the RenderInput `local` of one local session, its relay or None) for a `with` block around the session
+    — thinking on: `local` as it is; thinking off: with `relay` = a ThinkingRelay's address in front of its base_url
+    (render gives the CLI that address; it refuses thinking off without one)."""
+    if (local or {}).get("thinking", localprovider.THINKING_ON) != localprovider.THINKING_OFF:
+        yield dict(local or {}), None
+        return
+    with ThinkingRelay(local["base_url"], timeout) as relay:
+        yield dict(local, relay=relay.url), relay

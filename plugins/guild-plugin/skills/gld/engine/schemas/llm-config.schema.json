@@ -32,11 +32,13 @@
         "base_url": {"type": ["string", "null"], "pattern": "^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]{1,5})?/?$"},
         "num_ctx": {"type": ["integer", "null"], "minimum": 32768, "maximum": 98304, "description": "Read from /api/show (the Modelfile's PARAMETER num_ctx), never set by hand."},
         "model_digest": {"type": ["string", "null"]},
-        "steps": {"type": "array", "minItems": 1, "items": {"enum": ["review-tests", "review-design", "qa", "i18n-review", "ux-review", "data-review", "infra-review"]}},
+        "steps": {"type": "array", "minItems": 1, "items": {"enum": ["review-tests", "review-design", "qa", "i18n-review", "ux-review", "data-review", "infra-review", "test-cases"]}, "description": "defaults.LOCAL_STEPS: the review seats (the default list) and 1.5.8 R3 the writer seat test-cases (engine.py llm setup --review --steps)."},
         "wall_clock_s": {"type": "number", "minimum": 0.001},
         "no_output_s": {"type": "number", "minimum": 0.001},
         "lock_wait_s": {"type": "number", "minimum": 0.001},
         "issue_local_max_s": {"type": "number", "minimum": 0.001},
+        "size_ratio": {"type": "number", "minimum": 0.5, "maximum": 0.8, "description": "1.5.8 R1: a local session starts when its estimated input is at most this × num_ctx (localprovider.check_size_ratio). Absent (an older file) = 0.6."},
+        "thinking": {"enum": ["on", "off"], "description": "1.5.8 R1: the local sessions' thinking (localprovider.session_env: off = MAX_THINKING_TOKENS 0 for the CLI — 1.5.8 T: which reaches no model the CLI does not know; off = the session behind the engine's thinking relay, localllm.ThinkingRelay, which sets thinking disabled on every /v1/messages body). Absent (an older file) = on."},
         "smoke": {
           "type": ["object", "null"],
           "additionalProperties": false,
@@ -46,7 +48,13 @@
             "model_digest": {"type": ["string", "null"]}, "end": {"type": ["string", "null"]}, "code": {"type": ["string", "null"]},
             "duration_s": {"type": ["number", "null"]}, "turns": {"type": ["integer", "null"]},
             "prompt_tokens_max": {"type": ["integer", "null"]}, "output_tokens_max": {"type": ["integer", "null"]},
-            "structured": {"type": "boolean"}
+            "structured": {"type": "boolean"},
+            "thinking": {"enum": ["on", "off"], "description": "1.5.8 R1: review.thinking the smoke ran with (absent = on)."},
+            "thinking_tokens": {"type": ["integer", "null"], "minimum": 0, "description": "1.5.8 R1: the thinking tokens its stream counted (system/thinking_tokens events)."},
+            "thinking_blocks": {"type": ["integer", "null"], "minimum": 0, "description": "1.5.8 T: the thinking blocks of its stream's assistant messages (localprovider.thinking_seen)."},
+            "thinking_chars": {"type": ["integer", "null"], "minimum": 0, "description": "1.5.8 T: their characters — with thinking off one fails the smoke (thinking-not-off)."},
+            "thinking_means": {"enum": ["relay"], "description": "1.5.8 T: how thinking off reached the model (thinking off only): the engine's loopback relay (localllm.ThinkingRelay) — a thinking-off smoke without it (the 1.5.8 R1 ones: the env alone) is stale."},
+            "relay": {"type": "object", "additionalProperties": false, "required": ["requests", "disabled", "errors"], "description": "1.5.8 T: the relay's counts of the smoke (thinking off only) — no disabled request fails it.", "properties": {"requests": {"type": "integer", "minimum": 0}, "disabled": {"type": "integer", "minimum": 0}, "errors": {"type": "integer", "minimum": 0}}}
           }
         },
         "set_at": {"type": ["string", "null"]}

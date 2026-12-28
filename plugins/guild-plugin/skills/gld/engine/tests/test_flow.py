@@ -1130,6 +1130,28 @@ class ReportFacts(Case):
         self.assertEqual(set(obj["definitions"]), {"cycle_s", "review_wait_s", "human_wait_s", "waits"})
 
 
+class HumanWaitFacts(unittest.TestCase):
+    """1.5.8 D: `flow facts` human_wait_s — member-end stopped → the next member-start, but a stop of
+    codes.WAITING_STOPS (prerequisite-wait: nobody is asked) opens none (human_queue's rule, codes.waits_for_person);
+    tune's answer_wait_h reads it."""
+
+    @staticmethod
+    def end(ts, reason):
+        return {"issue": 7, "ts": ts, "event": "member-end", "outcome": "stopped", "data": {"stop_reason": reason}}
+
+    @staticmethod
+    def start(ts):
+        return {"issue": 7, "ts": ts, "event": "member-start"}
+
+    def test_a_prerequisite_wait_is_no_human_wait(self):
+        lines = [self.end("2026-12-09T00:00:00Z", "prerequisite-wait"), self.start("2026-12-09T05:00:00Z"),
+                 self.end("2026-12-09T06:00:00Z", "plan-gate"), self.start("2026-12-09T07:00:00Z"),
+                 self.end("2026-12-09T08:00:00Z", "prerequisite-wait")]
+        self.assertEqual(flow._human_wait(lines, 7, "2026-12-09T10:00:00Z"), (3600.0, False))
+        self.assertEqual(flow._human_wait(lines[:2], 7, "2026-12-09T10:00:00Z"), (None, False))
+        self.assertEqual(flow._human_wait(lines[2:3], 7, "2026-12-09T10:00:00Z"), (4 * 3600.0, True))
+
+
 class Feed(Case):
     """F1-8 (§6): the feed snapshot's `flows` — FlowSummary from flow.json only, valid against the schema."""
 

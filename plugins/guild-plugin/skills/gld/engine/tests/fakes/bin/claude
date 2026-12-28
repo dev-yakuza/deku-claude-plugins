@@ -32,6 +32,10 @@ Scenario (JSON, see tests/fixtures/claude/README.md):
                                   kills the engine ends the orphaned session by it)
    "stderr": "", "exit_code": 0}
 Paths in actions are relative to the process cwd (the worktree) unless absolute.
+1.5.8 T: op "messages" POSTs one Messages API request to $ANTHROPIC_BASE_URL/v1/messages?beta=true — the body
+CLI 2.1.352 sends a model it does not know (model, max_tokens, messages, stream, output_config {effort}; no
+`thinking` field, whatever MAX_THINKING_TOKENS says: recorded in ops/v158-t-report.md §1) — and writes
+"<status>\n<answer bytes>" to `path`.
 """
 
 import json
@@ -40,6 +44,8 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 
@@ -105,6 +111,23 @@ def _do(action):
         with open(path + ".tmp", "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
         os.rename(path + ".tmp", path)
+    elif op == "messages":           # 1.5.8 T: what the real CLI sends its server (no thinking field)
+        body = {"model": _arg_value(sys.argv[1:], "--model"), "max_tokens": 32000, "stream": True,
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}],
+                "output_config": {"effort": _arg_value(sys.argv[1:], "--effort")}}
+        req = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages?beta=true",
+                                     data=json.dumps(body).encode(), method="POST",
+                                     headers={"content-type": "application/json", "anthropic-version": "2023-06-01",
+                                              "authorization": "Bearer " + os.environ.get("ANTHROPIC_AUTH_TOKEN", "")})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                status, data = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, data = e.code, e.read()
+        except OSError as e:
+            status, data = 0, type(e).__name__.encode()
+        with open(path, "wb") as f:
+            f.write(f"{status}\n".encode() + data)
     else:
         raise SystemExit(f"fake claude: unknown action op {op!r}")
 

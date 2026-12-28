@@ -482,6 +482,37 @@ def plan_reuse(basis, analysis):
         else NARROWED
 
 
+DONE_APPROVAL_REUSE = "done-approval-reuse"
+"""1.5.8 A (features.done-approval-reuse): a person's done-gate `approve` carried to the done gate after a PR review."""
+
+
+def approval_basis(analysis, unmet=()):
+    """1.5.8 A: what a person's done-gate `approve` was given on — plan_basis of the analysis at HEAD with `unmet`
+    {str(AC id): _ac_hash of its text} of the AC ids the leader's last done-gate verdict left `unmet` (the person approved
+    over them). ValueError when `analysis` is no parsed analysis."""
+    return dict(plan_basis(analysis), unmet=ac_hashes(analysis, unmet))
+
+
+def approval_reuse(basis, analysis):
+    """1.5.8 A: may a done gate after a PR review carry the `approve` a person gave on `basis` (approval_basis)? The
+    analysis now is 「그대로」: the same type, risk, risk kinds and the same set of criteria (each criterion's text, white
+    space aside; a renumbering is the same set) — then {"unmet": the AC ids now whose text is one the person approved over
+    `unmet`, sorted}; None otherwise (a criterion added, dropped or changed, another risk or kind, a basis that is not
+    one — an older line, a hand-edited one — or an analysis that does not parse). Fail-closed."""
+    if not _basis_ok(basis) or not isinstance(basis.get("unmet"), dict) or not isinstance(analysis, dict):
+        return None
+    try:
+        now = plan_basis(analysis)
+        texts = ac_hashes(analysis, analysis.get("acs") or ())
+    except ValueError:
+        return None
+    if (now["type"], now["risk"], now["risk_kinds"], now["acs"]) != (
+            basis["type"], basis.get("risk"), sorted(set(basis["risk_kinds"])), sorted(set(basis["acs"]))):
+        return None
+    over = {h for h in basis["unmet"].values() if isinstance(h, str) and _HEX64.match(h)}
+    return {"unmet": sorted(int(n) for n, h in texts.items() if h in over)}
+
+
 def _human(situation, facts):
     stage = _stage(facts)
     if situation not in codes.StopReason.values():

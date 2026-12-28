@@ -82,6 +82,7 @@
         },
         "human_answers": {
           "type": "array",
+          "description": "A person's answers: log.jsonl answer lines with who human (a dismissal is one). 1.5.8 D: a test-change-allowed line is none (it rides on an answer line of the same seat); a line of before also held every one of them, of any seat, as answer allow-test-change — readers leave those out (digest.human_answers_of).",
           "items": {
             "type": "object",
             "additionalProperties": false,

@@ -59,6 +59,10 @@ bug is planned on the refactor template — the bug template's repro-red cannot 
 a docs-only / config-only bug on the feature template).
 1.5.7 D2 P1b adds additive-schema, off by default (user decision 12-24: a repository opts in — a schema change that
 only adds is the leader's to plan, and the engine checks the real diff against the analysis' word).
+1.5.8 A adds test-change-reuse, off by default (v158-a: a person's --allow-test-change is taken again after a
+rollback when the same files, or fewer, need it — the base content of each the one the person allowed).
+1.5.8 A also adds done-approval-reuse, off by default (v158-a: a person's done-gate approve is carried to the done
+gate after a PR review while the analysis is the same — the leader decides, the engine bounds the unmet criteria).
 
   - `built`: whether THIS version has the capability's code. A switch that is on for a capability this version
     does not have changes nothing (fail-closed): `enabled` is False and the reason says why.
@@ -568,6 +572,26 @@ KNOWN = {
         "what": "a schema change that only adds (a new table or column, a migration test — risk kind additive-schema "
                 "with its `## Schema change`) is planned by the leader with data-design and data-review, listed first "
                 "for the reviewer; a diff that drops, renames or alters what exists still stops for a human",
+    },
+    "test-change-reuse": {
+        "default": False,
+        "built": True,           # 1.5.8 A: testchange.apply record_base (data.base_blobs), driver._reuse_test_changes
+                                 # before a verification-frozen run → testchange.reuse (state entry `reused`), the
+                                 # human-decision-reused line (kind test-change), prbody's line
+        "what": "a person's --allow-test-change after a rollback: when a later run of the same Issue changes base "
+                "verification files again, and every file the verification-frozen check would fail on is one the person "
+                "allowed with the same base content (the same files or fewer), the engine allows them again with that "
+                "record instead of asking the person again; a new file stops as before (1.5.8)",
+    },
+    "done-approval-reuse": {
+        "default": False,
+        "built": True,           # 1.5.8 A: driver._with_done_basis (data.done_basis on a person's done-gate approve),
+                                 # driver._human_done_approval → leader done_gate.human_approval / the human-approval
+                                 # sentence / check_answer (human_approved_acs), policy.judgment.approval_reuse
+        "what": "a person's done-gate approve after a PR review: when the done gate comes again after a pull request "
+                "review and the analysis is the same (type, risk, risk kinds, every criterion's text), with no new plan "
+                "and nothing irreversible detected, the done-gate leader gets that approval and what changed since, and "
+                "may approve on the person's grounds instead of asking again (1.5.8)",
     },
 }
 

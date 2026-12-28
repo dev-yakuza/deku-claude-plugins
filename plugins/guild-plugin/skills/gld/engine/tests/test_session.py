@@ -452,6 +452,25 @@ class LocalProvider(Base):
         r = self.run_local(self.scenario("edge.json", [self.turn("m1", 62259, out=8192)]))
         self.assertEqual((r.end, r.killed, r.local["code"]), (codes.SessionEnd.COMPLETED.value, None, None))
 
+    def test_the_writer_seat_s_write_turn_is_no_runaway(self):
+        """1.5.8 R3: test-cases' Write turn carries its whole document — 9000 output tokens complete there (a review
+        seat's runaway); above LOCAL_WRITER_RUNAWAY_TOKENS it is runaway too."""
+        def writer(name, out, n):
+            env = self.lay.env(scenarios=[self.scenario(name, [self.turn("m1", 9000, out=out)] +
+                                                        [self.turn(f"n{i}", 1000) for i in range(30)],
+                                                        hang_after_turn=1)], log=f"{self.log}-{n}")
+            env["CLAUDE_CONFIG_DIR"] = self.lay.config_dir
+            inp = self.inp(step="test-cases", outputs=["docs/specs/42/test-cases.md"],
+                           attempt=n, paths=dict(self.lay.render_paths("test-cases", n), local_config_dir=self.cfg))
+            return session.run_session(inp, self.lay.attempt_dir("test-cases", n), env, claude_bin=fakes.FAKE_CLAUDE,
+                                       limits={"no_output_s": 2})
+        r = writer("w-ok.json", 9000, 1)
+        self.assertNotEqual(r.killed, "runaway")
+        self.assertIsNone(r.local["code"])
+        self.assertEqual(r.local["output_tokens_max"], 9000)
+        r = writer("w-run.json", defaults.LOCAL_WRITER_RUNAWAY_TOKENS + 1, 2)
+        self.assertKilledWhileHanging(r, "runaway", 1)
+
     def test_the_config_folder_must_be_a_0700_folder(self):
         os.chmod(self.cfg, 0o755)
         with self.assertRaises(session.SessionError):

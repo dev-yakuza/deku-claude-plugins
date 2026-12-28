@@ -214,18 +214,31 @@ def _roles(paths, state, log):
     return [out[k] for k in sorted(out)]
 
 
+LEGACY_ALLOWANCE = "allow-test-change"
+"""Before 1.5.8 (D) an issue line's human_answers also held every test-change-allowed log line — of any seat — as an
+entry of this answer. It was never a person's answer of its own: a person's allowance rides on their answer line (one
+resume, one answer), a leader's is no person's. human_answers_of leaves such entries out of a line already written."""
+
+
 def _human_answers(log):
+    """A person's answers: the log's answer lines with who human (a dismissal is one). 1.5.8 (D): a test-change-allowed
+    line is none — it rides on an answer line of the same seat (lifecycle.apply_answer), so a person's allowance is
+    counted by that answer and a leader's never."""
     out = []
     for l in log:
-        ev, data = l.get("event"), l.get("data") or {}
-        if ev == codes.LogEvent.ANSWER.value and l.get("who") == codes.Actor.HUMAN.value:
+        data = l.get("data") or {}
+        if codes.is_human_answer(l):
             answer = "dismiss" if data.get("dismiss") else data.get("answer")
             out.append({"answer": answer if isinstance(answer, str) else None, "step": data.get("target") or l.get("step"),
                         "stop_reason": l.get("code"), "at": l.get("ts")})
-        elif ev == codes.LogEvent.TEST_CHANGE_ALLOWED.value:
-            out.append({"answer": "allow-test-change", "step": l.get("step"), "stop_reason": l.get("code"),
-                        "at": l.get("ts")})
     return out
+
+
+def human_answers_of(line):
+    """1.5.8 (D): the person's answers of a ledger issue line — its human_answers without LEGACY_ALLOWANCE entries (a
+    line written before 1.5.8). Every reader of the ledger's human answers counts through this."""
+    return [a for a in line.get("human_answers") or ()
+            if not (isinstance(a, dict) and a.get("answer") == LEGACY_ALLOWANCE)]
 
 
 def _human_runs(log):
@@ -454,8 +467,9 @@ def summary(lines):
     human_runs}, triage: {meetings, held, cost_usd}, rollback: {rolled_back, reverted}}. The outcome, the cost and the
     human runs are the latest line's per Issue (a run's cost and its count of human runs only grow — _human_runs
     counts the whole log); every stop line counts for the stop reasons. automated = done with a pull request and no
-    human answer (the N10 rate's numerator). human_runs (1.5.0): the person's evidence runs, apart from the human
-    answers; a line without the key has none."""
+    human answer (the N10 rate's numerator; 1.5.8 D: human_answers_of — a leader's test-change allowance in a line of
+    before is no human answer). human_runs (1.5.0): the person's evidence runs, apart from the human answers; a line
+    without the key has none."""
     latest, reasons = {}, {}
     for l in lines:
         if l["kind"] != KIND_ISSUE:
@@ -470,7 +484,7 @@ def summary(lines):
         by[l["outcome"]] = by.get(l["outcome"], 0) + 1
         for k in cost:
             cost[k] += _num(l["cost"].get(k))
-        if l["outcome"] == OUTCOME_DONE and l.get("pr") and not l.get("human_answers"):
+        if l["outcome"] == OUTCOME_DONE and l.get("pr") and not human_answers_of(l):
             automated += 1
         n = l.get("human_runs")
         human_runs += n if isinstance(n, int) and not isinstance(n, bool) else 0

@@ -290,8 +290,10 @@ def _decision_lines(state, results_by_step, proc, notes, ids=()):
     return lines
 
 
-def _verdict_lines(proc, results_by_step, an):
-    """The AC verdict table lines, or None when the procedure has no done-gate."""
+def _verdict_lines(proc, results_by_step, an, approved=None):
+    """The AC verdict table lines, or None when the procedure has no done-gate. 1.5.8 A: `approved` = the done-gate
+    input's human_approval (done-approval-reuse) — an unmet AC of its `unmet` is one a person approved over before the PR
+    review, said so (no follow-up); None: the lines of before."""
     st = _check_step(proc, codes.CheckKind.DONE_GATE.value)
     if st is None:
         return None
@@ -303,9 +305,15 @@ def _verdict_lines(proc, results_by_step, an):
         if res is not None and res.get("answer") == codes.LeaderAnswer.APPROVE.value \
         and isinstance(res.get("ac_verdicts"), list) else []
     # 1.5.7 A P2 (plan-notes-to-done-gate): an approve with unmet ACs exists only for ACs a person's plan-gate note
-    # deferred (leader.check_answer) — the sentence says what the engine checked then
+    # deferred (leader.check_answer) — the sentence says what the engine checked then. 1.5.8 A (done-approval-reuse):
+    # or ACs a person approved over before the PR review
+    over = sorted(set(unmet) & set((approved or {}).get("unmet") or ())) if isinstance(approved, dict) else []
+    unmet = [n for n in unmet if n not in over]
+    checked = ("`unmet` AC가 사람이 plan gate note 로 미룬 AC이거나 PR 리뷰 전 done gate 에서 사람이 승인하며 넘긴 AC뿐임"
+               if over and unmet else "`unmet` AC가 PR 리뷰 전 done gate 에서 사람이 승인하며 넘긴 AC뿐임" if over
+               else "`unmet` AC가 사람이 plan gate note 로 미룬 AC뿐임" if unmet else "`unmet` 없음")
     lines = ["리더(LLM)가 쓴 판정입니다 — 엔진이 확인한 사실이 아닙니다. 엔진은 모든 AC의 판정 유무, "
-             + ("`unmet` AC가 사람이 plan gate note 로 미룬 AC뿐임" if unmet else "`unmet` 없음")
+             + checked
              + ", `manual` AC의 체크리스트 참조" + (", `manual` AC의 자동화하지 않은 이유 유무" if reasons else "")
              + "만 확인했습니다."]
     if res is None or not isinstance(res.get("ac_verdicts"), list):
@@ -316,6 +324,10 @@ def _verdict_lines(proc, results_by_step, an):
     if unmet:
         lines += ["", "- " + ", ".join(f"AC #{n}" for n in unmet) + " 은(는) 이 PR 에 없습니다 — plan gate 에서 사람이 "
                       "note 로 미룬 인수 기준이며, 엔진이 후속 이슈 하나로 남깁니다."]
+    if over:
+        lines += ["", "- " + ", ".join(f"AC #{n}" for n in over) + f" 은(는) PR 리뷰 전 done gate 에서 사람이 `unmet` 인 채로 "
+                      f"승인한 인수 기준입니다({_one_line(str(approved.get('at') or '?'))}) — 그 뒤 분석(유형·위험·기준 문구)이 "
+                      "그대로임은 엔진이 확인했고, 리뷰 변경이 사람의 승인 근거를 바꾸지 않는다는 것은 리더 판단입니다."]
     by_ac = {}
     for v in res["ac_verdicts"]:
         if isinstance(v, dict) and isinstance(v.get("ac"), int):
@@ -1492,11 +1504,16 @@ def _disclosures(proc, state, facts_by_step, results_by_step, cfg, analysis, an,
             add("risk-high", "- 위험 high: " + (", ".join(f"`{k}`" for k in kinds) if kinds else "종류 미기재")
                 + " — 분석이 높은 위험으로 표시한 변경입니다. 이 부분을 검토해 주세요.", "analysis")
     grants = {g.get("path"): g for g in s4.get("test_change_grants") or () if isinstance(g, dict)}
+    carried = s4.get("test_change_reused") if isinstance(s4.get("test_change_reused"), dict) else {}
     for p in s4.get("allowed_test_changes") or ():              # H21 (E9-2)
         here = "이 PR에서 바뀌었습니다" if p in changed else "이 PR에서 바뀌지 않았습니다"
         g = grants.get(p)
         if g is None:
-            add("test-change-human", f"- 사람이 허용한 기존 테스트 수정(내용만): `{_one_line(p)}` — {here}",
+            r = carried.get(p)
+            # 1.5.8 A (features.test-change-reuse): the person's allowance of a rolled-back run, taken again
+            again = (f" — 롤백 전 실행({_one_line(str(r.get('at') or '?'))})에서 사람이 준 허락을 엔진이 이어 썼습니다"
+                     "(검사에 걸린 파일이 모두 그때 허락한 파일이고 base 의 파일 내용이 그때와 같음)") if r else ""
+            add("test-change-human", f"- 사람이 허용한 기존 테스트 수정(내용만): `{_one_line(p)}` — {here}{again}",
                 "stage4:allowed_test_changes", paths=(p,))
             continue
         # 1.1.3 (jli #274): the leader's allowance, with what the engine checked
@@ -1649,7 +1666,9 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
                      "stack" = None or {"issue": D, "tracker": T or None, "draft": bool} (the stack block with
                      defaults.SPRINT_STACK_MARKER … END), "allowed_test_changes" = [path] (H21: "allowed by a
                      human"), 1.1.3 "test_change_grants" = [{path, basis, ac, reason}] of the paths the LEADER allowed
-                     (testchange.leader_grants; optional — such a path is shown with its basis), "mutations" = the HEAD's mutation-record dict or None (VB9); 1.1.0 E4: "epic" = the
+                     (testchange.leader_grants; optional — such a path is shown with its basis), 1.5.8 A
+                     "test_change_reused" = {path: {records, at}} (testchange.reused; optional — a person's allowance
+                     of a rolled-back run the engine took again, said on its line), "mutations" = the HEAD's mutation-record dict or None (VB9); 1.1.0 E4: "epic" = the
                      parent Issue of a child the epic supervisor started (state.epic), or None.
     disclosure_summary  1.2.0 D4, stage 3+ with features.disclosure on: policy.disclosure.summary of the branch's
                      report — None keeps the body (and the work log) byte for byte. Given: its lines join
@@ -1796,7 +1815,7 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     add(P_INCLUDED, _section("범위 밖이지만 포함한 수정", included))
 
     # 7. stage 2: the leader's verdicts and decisions (nothing is added when there is nothing to show)
-    verdict = _verdict_lines(proc, results_by_step, an)
+    verdict = _verdict_lines(proc, results_by_step, an, approved=leader.get("human_approval"))
     if verdict is not None:
         add(P_VERDICTS, ["**인수 기준 판정 (리더)**", ""] + verdict + [""])
     decisions = _decision_lines(state, results_by_step, proc, leader.get("notes"),

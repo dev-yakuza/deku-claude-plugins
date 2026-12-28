@@ -15,7 +15,8 @@ whole group is killed either way (§6.2).
 1.5.6 L2 A2 (v153/l2-local-llm-stage2-design.md §3.1, §3.2): a provider-local input (render.RenderInput.provider
 "local") runs the same way with these differences: the CLI's config folder is paths.local_config_dir (it must be a
 0700 folder already); every stream line goes through localprovider.StreamWatch — a turn whose prompt reaches 0.95 ×
-num_ctx (`context-overflow`: Ollama cuts the front silently) or whose output passes 8192 tokens (`runaway`) kills the
+num_ctx (`context-overflow`: Ollama cuts the front silently) or whose output passes 8192 tokens (`runaway`; 1.5.8 R3:
+16384 for the writer seat, localprovider.runaway_tokens) kills the
 group at once (end error, killed = the code, no structured output used); a result whose api_error says the server
 cut a turn at its length limit (localprovider.window_full — prompt + output reached num_ctx) is context-overflow too; the no-output limit has no Bash floor when
 the session has no Bash; SessionResult.provider / .local, and cost_usd None (the CLI's figure kept as local
@@ -381,7 +382,8 @@ def run_session(inp, attempt_dir, base_env, claude_bin="claude", limits=None, ve
             raise SessionError(f"the local session's config dir {cd!r} does not exist") from None
         if not stat.S_ISDIR(st.st_mode) or st.st_mode & 0o077:
             raise SessionError(f"the local session's config dir {cd!r} is not a 0700 folder")
-        watch = localprovider.StreamWatch(inp.local["num_ctx"])
+        watch = localprovider.StreamWatch(inp.local["num_ctx"],
+                                          localprovider.runaway_tokens(inp.step))    # 1.5.8 R3: per seat
     attempt_dir = os.path.realpath(attempt_dir)
     if not os.path.isdir(attempt_dir):
         raise SessionError(f"attempt folder {attempt_dir!r} does not exist")

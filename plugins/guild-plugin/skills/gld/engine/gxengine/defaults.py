@@ -300,6 +300,33 @@ LOCAL_LLM_ENV = "GLD_LLM"                              # `GLD_LLM=off`: every co
 LOCAL_REVIEW_PROVIDER = "local"                        # RenderInput.provider / facts.session.provider of such a session
 LOCAL_REVIEW_STEPS = ("review-tests", "review-design", "qa", "i18n-review", "ux-review", "data-review",
                       "infra-review")                  # the low-risk review seats (judge, Read / Write only, §2.4)
+# 1.5.8 R3 (ops/v158-l-report.md §2 (a), §3 R3): the writer seats — a judge role of Read / Write whose result is a
+# work result and whose answer is one document of the Issue's spec folder (the step's contract `writes`), checked by a
+# script after it (test-cases: ac-coverage) and read again by a review (review-tests). The model, effort, window and
+# limits below are theirs too; llm.json review.steps may name them (`llm setup --review --steps`). The table is
+# data/llm/local-seats.json `writer` {step: {writes: the one file, check: the plugin check script that reads it after
+# the step}} — read once here, fail-closed.
+LOCAL_SEATS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "llm",
+                                "local-seats.json")
+
+
+def _local_writers():
+    with open(LOCAL_SEATS_FILE, encoding="utf-8") as fh:
+        got = json.load(fh)["writer"]
+    if not isinstance(got, dict) or not got or any(
+            not isinstance(k, str) or not isinstance(v, dict) or set(v) != {"writes", "check"}
+            or not isinstance(v["writes"], str) or not v["writes"].startswith("docs/specs/{issue}/")
+            or "*" in v["writes"] or ".." in v["writes"].split("/")
+            or v["check"] not in codes.PluginCommand.values() for k, v in got.items()):
+        raise ValueError(f"{LOCAL_SEATS_FILE}: writer must be {{step: {{writes: docs/specs/{{issue}}/<file>, check: "
+                         "a plugin check}}")
+    return got
+
+
+LOCAL_WRITER_OUTPUTS = {k: v["writes"] for k, v in _local_writers().items()}
+LOCAL_WRITER_CHECKS = {k: v["check"] for k, v in _local_writers().items()}
+LOCAL_WRITER_STEPS = tuple(LOCAL_WRITER_OUTPUTS)
+LOCAL_STEPS = LOCAL_REVIEW_STEPS + LOCAL_WRITER_STEPS  # every seat a local session may take (review.steps: some of)
 LOCAL_REVIEW_MODEL = "gld-review"                      # `ollama create gld-review -f Modelfile` (PARAMETER num_ctx)
 LOCAL_REVIEW_EFFORT = "low"                            # §3.1 thinking runaway: a local session's only effort
 LOCAL_REVIEW_NUM_CTX_MIN = 32768                       # /api/show num_ctx of the review model: below → refused …
@@ -311,10 +338,30 @@ LOCAL_REVIEW_NO_OUTPUT_S = 300                         # … without a stream ev
 LOCAL_REVIEW_LOCK_WAIT_S = 600                         # … waiting for the heavy-run lock at most
 LOCAL_REVIEW_ISSUE_MAX_S = 2700                        # … local seconds per Issue (stage B)
 LOCAL_REVIEW_SIZE_RATIO = 0.6                          # §3.2 ineligible-size: estimated input > this × num_ctx
+LOCAL_REVIEW_SIZE_RATIO_RANGE = (0.5, 0.8)             # 1.5.8 R1: llm.json review.size_ratio may be set within this
 LOCAL_REVIEW_BYTES_PER_TOKEN = 3.2                     # … the estimate: input bytes / this …
 LOCAL_REVIEW_CLI_TOKENS = 12000                        # … + the CLI's own share (its system prompt, tool definitions)
 LOCAL_REVIEW_OVERFLOW_RATIO = 0.95                     # context-overflow: a turn's prompt tokens ≥ this × num_ctx
 LOCAL_REVIEW_RUNAWAY_TOKENS = 8192                     # runaway: a turn's output tokens above this
+LOCAL_WRITER_RUNAWAY_TOKENS = 16384                    # … of a writer seat: its Write turn carries the whole document
+                                                       # (records: test-cases.md ≤ 23.9 KB ≈ 7.5k tokens, p95 14.8 KB)
+# 1.5.8 R1 (v158-l-report.md §3): the local model's thinking — 87% of its output and 60–76% of the server's time in the
+# 1.5.6–1.5.7 measurements. llm.json review.thinking "on" (default: the sessions of before) or "off"; off gives a
+# local session one environment value (localprovider.session_env) and, 1.5.8 T, the relay below — the env alone never
+# reached the model; the coordinator's smoke (`llm setup --review --thinking off`: its thinking tokens and the thinking
+# blocks of its stream) tells whether it works.
+LOCAL_REVIEW_THINKING = "on"
+LOCAL_REVIEW_THINKINGS = ("on", "off")
+LOCAL_REVIEW_THINKING_OFF_ENV = ("MAX_THINKING_TOKENS", "0")      # the CLI's budget — kept, but not the means (T)
+LOCAL_REVIEW_THINKING_OFF_MAX = 200                    # a smoke with thinking off fails above this many thinking tokens
+                                                       # (1.5.8 T: or with one thinking character in its stream)
+# 1.5.8 T (ops/v158-t-report.md §1): the env above does not reach the model — CLI 2.1.352 sends no `thinking` field for
+# a model it does not know (gld-review:latest: `unrecognized_model`), with or without MAX_THINKING_TOKENS=0 or
+# CLAUDE_CODE_DISABLE_THINKING=1, and Ollama thinks when the field is absent. The means is the engine's loopback relay
+# (localllm.ThinkingRelay): a local session with thinking off talks to it, it sets `thinking: {"type": "disabled"}` on
+# every /v1/messages body (Ollama then thinks 0 characters) and passes the rest through unchanged.
+LOCAL_REVIEW_THINKING_MEANS = "relay"                  # smoke.thinking_means: a thinking-off smoke of another is stale
+LOCAL_REVIEW_THINKING_DISABLED = {"type": "disabled"}  # the field the relay sets (the Anthropic Messages API's own)
 SESSION_WALL_CLOCK_S = {}          # role key → int
 SESSION_NO_OUTPUT_S = None         # N minutes without a stream-json event, in seconds
 

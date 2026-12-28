@@ -262,6 +262,17 @@ lists every answer). They change which stops reach a human, never how one is ans
   the note deferred it — only an AC the note named whose text did not change since. The engine opens one follow-up
   Issue for them and the PR's AC section says they are not in it. So write a deferral in the `plan` note with the AC
   ids; a criterion the note does not name is a rerun or a question at the done-gate as before.
+- `test-change-reuse` (1.5.8): an `--allow-test-change` given while the switch is on keeps each file's content at
+  the base. After `/gld rollback` and a new `/gld dev`, when the `verification-frozen` check would fail only on files
+  allowed that way, with the same base content (the same files or fewer), the engine allows them again before the
+  check runs — the log says `human-decision-reused` (kind `test-change`), the PR names the earlier decision. One file
+  more, a deletion or rename, or a file the base changed since: nothing is carried, the stop of before.
+- `done-approval-reuse` (1.5.8): a done-gate `approve` given while the switch is on keeps the analysis it was
+  given on, the HEAD and the criteria the leader had left `unmet`. When `--pr-review` brings the Issue back to the done
+  gate with the same analysis (type, risk, risk kinds, every criterion's text), no new plan and nothing irreversible
+  detected, the done-gate leader gets that approval and what changed since and may approve on your grounds — `unmet`
+  only for a criterion you approved over; the log says `human-decision-reused` (kind `done-gate-approve`). A change
+  beyond the review is judged on its own: a rerun, or a question about that new thing only.
 
 After the pull request (stage 3), only when the human asks for it:
 - **PR reviews**: `--pr-review` (no answer) — the engine fast-forwards to commits people pushed on
