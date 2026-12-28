@@ -491,7 +491,7 @@ class Supervisor(TF.Case):
         super().setUp()
         self.ticks, self.answer = [], None
 
-    def fake(self, gh, fp, items, *, home, now, environ):
+    def fake(self, gh, fp, items, *, home, now, environ, **kw):
         self.ticks.append(now)
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -524,6 +524,23 @@ class Supervisor(TF.Case):
         self.assertEqual(lines[0]["data"]["merged"], [901])
         self.assertIn("after the PRs: merged #901, closed #101, labels off 1, merged 1", self.out.getvalue())
         self.assertTrue(any("stopped at `forbidden`" in (x.get("note") or "") for x in self.log("warning")))
+
+    def wt_answer(self, worktrees):
+        return {"log": {"checked": [901], "merged": [], "closed": [], "labels": {}, "notified": {}, "errors": [],
+                        "stopped": None, "reads": 1, "worktrees": worktrees}, "reads": 1, "warnings": []}
+
+    def test_1_5_9_w6_the_worktrees_are_said_a_retried_kept_one_is_not_news(self):
+        self.answer = self.wt_answer({"removed": [101], "kept": {"102": "unpushed", "103": "running"}})
+        self.go(AC_ON, max_issues=1)
+        out = self.out.getvalue()
+        self.assertIn("after the PRs: worktrees removed #101, worktrees kept #102 (unpushed)\n", out)
+        self.assertNotIn("(running)", out)
+
+    def test_1_5_9_w6_a_tick_with_nothing_new_says_no_empty_line(self):
+        self.answer = self.wt_answer({"removed": [], "kept": {"103": "running"}})
+        self.go(AC_ON, max_issues=1)
+        self.assertTrue(self.log("aftercare"), "the log line keeps it")
+        self.assertNotIn("after the PRs:", self.out.getvalue())
 
     def test_an_error_never_stops_the_flow(self):
         self.answer = RuntimeError("boom")

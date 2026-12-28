@@ -12,10 +12,13 @@ It runs the engine's tree and the request's command outside the sandbox and leav
      humanevidence.overlay_tree), green = the Issue HEAD; `setup` then the command (runner.run_plain — no sandbox),
      the runs humanevidence.next_run gives, with the credential variables of the engine's scrub list removed;
   5. the envelope (sealed with the engine home's key) and the logs in the Issue's records; the temporary trees removed.
+     1.5.9 E: tmp/he-<hex>/owner.json names the helper's pid — a helper killed with its terminal leaves its trees,
+     and `records worktrees --apply --evidence-trees` removes them for a person once that pid is gone.
 
 Only this module may call runner.run_plain (test_architecture_baseline.PlainRun).
 """
 
+import fcntl
 import fnmatch
 import hashlib
 import os
@@ -29,6 +32,12 @@ from . import codes, defaults, fsafe, gitops, humanevidence as he, paths as path
 
 EXIT_OK, EXIT_REFUSED = 0, 4
 TMP_PREFIX = "he-"
+OWNER_JSON = "owner.json"
+"""1.5.9 E: <engine home>/tmp/he-<hex>/owner.json — the helper's pid, written before any tree is made, and flock-ed
+(LOCK_EX) by the helper with that descriptor handed to every command it runs (runner.run_plain keep_fds): a command
+runs in its own session, so it can outlive a helper killed with its terminal — the lock is free only when the
+helper and all its commands are gone. A tree whose lock is free and whose pid does not run is what `records
+worktrees` lists for a person (worktrees.evidence_trees)."""
 SCRUB_EXTRA = ("CLAUDE_*", pathsmod.ENV_ENGINE_HOME)
 """Removed from the run's environment besides defaults.ENV_SCRUB_PATTERNS (the CLI's config dir, the engine home)."""
 NOT_TTY = ("refused: the evidence helper runs only in a terminal (stdin and stdout a TTY) — run it yourself, not from "
@@ -125,14 +134,19 @@ def _clean(t, tree):
     return st["clean"]
 
 
-def _one(request, name, t, tree, ready, folder, tmp, env, records_root):
+def _fds(lock):
+    """1.5.9 E: the owner.json lock a command inherits (none in a call without one)."""
+    return () if lock is None else (lock,)
+
+
+def _one(request, name, t, tree, ready, folder, tmp, env, records_root, lock=None):
     """`setup` (while this tree has not had a green one) then the command → (envelope entry, RunResult, ready)."""
     timeout = request["timeout_s"]
     started = store.now_ts()
     parts, ran, result = [], he.TEST, None
     if request.get("setup") and not ready:
         slog = os.path.join(tmp, f"{name}-setup.log")
-        r = runner.run_plain(request["setup"], t.work_tree, env, timeout, slog, tmp)
+        r = runner.run_plain(request["setup"], t.work_tree, env, timeout, slog, tmp, keep_fds=_fds(lock))
         parts.append(slog)
         if not r.green:
             ran, result = he.SETUP, r
@@ -142,7 +156,8 @@ def _one(request, name, t, tree, ready, folder, tmp, env, records_root):
         ready = True
     if result is None:
         clog = os.path.join(tmp, f"{name}-command.log")
-        result = runner.run_plain(he.run_command(request, name), t.work_tree, env, timeout, clog, tmp)
+        result = runner.run_plain(he.run_command(request, name), t.work_tree, env, timeout, clog, tmp,
+                                  keep_fds=_fds(lock))
         parts.append(clog)
     finished = store.now_ts()
     data = b"".join(_read(p) for p in parts)
@@ -163,6 +178,11 @@ def run_request(paths, ctx, request, repo, issue, environ, engine_version):
     tag = f"{TMP_PREFIX}{secrets.token_hex(6)}"     # 1.5.3 N5: not the request id (he-<N>-<step>-<k>: `test`, `lint` …)
     tmp = os.path.join(tmp_root, tag)
     fsafe.make_dirs(tmp, root=paths.engine_home)
+    owner = os.path.join(tmp, OWNER_JSON)                                                         # 1.5.9 E
+    fsafe.write_json(owner, {"pid": os.getpid(), "started_at": store.now_ts(), "repo": repo, "issue": int(issue)},
+                     root=paths.engine_home)
+    lock = os.open(owner, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    fcntl.flock(lock, fcntl.LOCK_EX)
     env = run_env(environ)
     done, trees = [], {}
     queue = runner.HeavyQueue(pathsmod.heavy_run_lock(paths.engine_home))
@@ -176,7 +196,8 @@ def run_request(paths, ctx, request, repo, issue, environ, engine_version):
                 if key_ not in trees:
                     trees[key_] = list(_tree(ctx, request, name, os.path.join(tmp, f"tree-{key_}"))) + [False]
                 t, tree, ready = trees[key_]
-                entry, r, trees[key_][2] = _one(request, name, t, tree, ready, folder, tmp, env, paths.issue_dir)
+                entry, r, trees[key_][2] = _one(request, name, t, tree, ready, folder, tmp, env, paths.issue_dir,
+                                                lock)
                 done.append((entry, r))
     finally:
         for t, _, _ in trees.values():
@@ -185,6 +206,7 @@ def run_request(paths, ctx, request, repo, issue, environ, engine_version):
             except gitops.GitError:
                 pass
         shutil.rmtree(tmp, ignore_errors=True)
+        os.close(lock)
     envelope = {"format": he.FORMAT, "kind": he.KIND, "request": request["request"], "nonce": request["nonce"],
                 "repo": repo, "issue": int(issue), "step": request["step"], "expect": request["expect"],
                 "base_sha": request["base_sha"], "head_sha": request["head_sha"],

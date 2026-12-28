@@ -260,6 +260,25 @@ Issue's worktree gets them — only where git ignores the path there, so the tre
 one. It prints `prepared: <paths>` (`worktree.json` `prepared`); settings it cannot read, or a glob that finds no file
 in `REPO_ROOT` (1.2.0 DC4), print `prepare problem: …` (`worktree.json` `prepare_problem`) — the worktree still stands,
 the hook will say what is missing.
+1.5.9 E — **an ended run's worktree goes** (`features.worktree-cleanup`, on by default, read from the base's settings;
+no settings there: off). A fresh run's call looks at every earlier run's worktree that opened its PR (`pr.json`) and
+whose own ledger heading `evolve #<k>` (no other run's number before it on the heading line) is in the base's ledger
+or its archive — the entry is inside the run's one commit,
+so only its merge brings it there (no GitHub read). Each is removed like an ended Issue's worktree (worktrees.remove:
+`git worktree remove` without --force under the shared git lock, never the branch `gld/evolve-<k>`) unless it has a
+change git would lose, a commit GitHub does not have (`pr.json`'s sha or a remote-tracking ref), is locked or on
+another branch, or its run folder was written in the last hour. It prints `cleared: run <k>'s worktree …` or `kept:
+run <k>'s worktree (<why>)`; a failure prints `earlier runs' worktrees not looked at: …` and the new run goes on. A
+run with no `pr.json` (it runs, or resumes) is never touched; a closed one is the human's (`records worktrees`, below).
+When run `<n>`'s worktree is gone (removed so, or by hand), the same call **makes it again** at the same place from
+`gld/evolve-<n>` and copies the `worktree_prepare` files again (`remade: …`); `apply` / `commit` / `pr` on a gone
+worktree refuse with that call's line. The branch gone too → refused: start a new run. A run whose recorded checkout
+is gone (a worktree made to run evolve from, removed since) is taken on by a checkout of the very repository its
+worktree belongs to — the same git common dir (`worktree.json` `common_dir`, recorded since 1.5.9 E and when the
+worktree is removed; for an older run, read from the standing worktree's gitfile), never a look-alike clone with the
+same remote — and `worktree.json` names it from then on. Files git ignores in a removed worktree (a person's
+`.env.local`, build output) go with the folder, as an Issue worktree's do; the `worktree_prepare` copies come back on
+a re-make.
 
 ```bash
 python3 -I <<SKILL_DIR>>/engine/engine.py evolve apply --repo OWNER/REPO --run N

@@ -476,7 +476,7 @@ def _copy_pipe(rfd, fd, stop, eof):
         sel.close()
 
 
-def _spawn_group(argv, cwd, env, timeout_s, log_path, records_root, output_fd=None):
+def _spawn_group(argv, cwd, env, timeout_s, log_path, records_root, output_fd=None, keep_fds=()):
     """Run `argv` in its own process group, stdout+stderr → log. → (exit_code|None, timed_out, seconds).
 
     The output goes through a PIPE that the engine copies into the log (P3-Z, measured with
@@ -504,7 +504,7 @@ def _spawn_group(argv, cwd, env, timeout_s, log_path, records_root, output_fd=No
         rfd, wfd = os.pipe()               # both ends non-inheritable (PEP 446); Popen dups wfd onto 1 and 2
         try:
             proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=wfd,
-                                    stderr=wfd, start_new_session=True)
+                                    stderr=wfd, start_new_session=True, pass_fds=tuple(keep_fds))
         except OSError as e:
             raise RunnerError(f"could not start {argv[0]}: {e}") from e
         finally:
@@ -563,7 +563,10 @@ def _with(inp, command=None, paths=None):
 # --- one srt invocation ----------------------------------------------------------------
 
 BROWSER_LOST = ("the engine's browser ended during the run")
-"""1.4.2: the run.log line of a run whose browser server was gone before the command ended (ENV_FAILED_LINES)."""
+"""1.4.2: the run.log line of a run whose browser ended by itself (ENV_FAILED_LINES). 1.5.9 L: asked once the browser's
+server has ended (browserbox.Browser.lost after its block), not only right after the command — a browser that ended as
+the command ended was missed when its server had not ended yet. The line is a fact in every case; the verdict order
+is _env_failed's: a timeout is a timeout, a green run is green, only a red one is evidence-env-failed."""
 
 
 def browser_for(config, name):
@@ -683,8 +686,8 @@ def run_named(inp, attempt_dir, base_env, srt_bin, timeout_s, log_name=LOG_MAIN,
                 if served is not None:
                     env = dict(env, **{render.BROWSER_WS_ENV: served.endpoint})
                 rc, timed_out, secs = _spawn_srt(argv, cwd, env, timeout_s, log_path, records, out_fd)
-                if served is not None and served.lost():
-                    _append_log(log_path, records, f"\n[gld engine] {BROWSER_LOST}\n")
+            if served is not None and served.lost():      # 1.5.9 L: after its server ended (BROWSER_LOST)
+                _append_log(log_path, records, f"\n[gld engine] {BROWSER_LOST}\n")
         finally:
             if out_fd is not None:
                 _drop_output_file(out_fd, out_path)
@@ -745,16 +748,19 @@ def _spawn_srt(argv, cwd, env, timeout_s, log_path, records, output_fd, sleep=No
                       f"{os.path.basename(log_path)}")
 
 
-def run_plain(command, cwd, env, timeout_s, log_path, records_root):
+def run_plain(command, cwd, env, timeout_s, log_path, records_root, keep_fds=()):
     """1.3.0 E2: one shell command WITHOUT the sandbox — `/bin/sh -c command` in `cwd`, its own process group, the time
     limit, stdout + stderr into the new file `log_path` (below `records_root`, never through a link). → RunResult.
 
     Only the human evidence helper (evidencehelper, which a person starts from a terminal and confirms by typing the
     request id) may call it: a role's code never runs outside srt by the engine's own decision
-    (test_architecture_baseline.PlainRun counts every other caller)."""
+    (test_architecture_baseline.PlainRun counts every other caller). 1.5.9 E `keep_fds`: descriptors the command
+    inherits — the helper's lock on its owner.json, so a command that outlives a killed helper (its own session: the
+    terminal's hang-up never reaches it) still holds it."""
     if not isinstance(command, str) or not command.strip():
         raise RunnerError("run_plain: no command")
-    rc, timed_out, secs = _spawn_group(["/bin/sh", "-c", command], cwd, env, timeout_s, log_path, records_root)
+    rc, timed_out, secs = _spawn_group(["/bin/sh", "-c", command], cwd, env, timeout_s, log_path, records_root,
+                                       keep_fds=keep_fds)
     return RunResult(rc, timed_out, log_path, round(secs, 3))
 
 

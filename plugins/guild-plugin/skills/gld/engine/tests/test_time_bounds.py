@@ -41,7 +41,8 @@ BOUNDS = {
     ("test_runner.py", '"waited for the escaped child instead of DRAIN_S"'):
         "8 s against the escaped child's 60 s (≈ 1 s idle); the child is still alive after it (fact)",
     ("test_runner.py", '"waited for the escaped child instead of the limit + DRAIN_S"'):
-        "9 s against a 30 s leader and a 60 s escaped child (≈ 1.5 s idle); the child is still alive after it (fact)",
+        "13 s against a 30 s leader and a 60 s escaped child (≈ 5.5 s idle: a 5 s limit, 1.5.9); the child is still "
+        "alive after it (fact)",
 }
 
 

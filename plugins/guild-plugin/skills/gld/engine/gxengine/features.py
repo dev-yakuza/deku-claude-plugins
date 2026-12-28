@@ -63,6 +63,10 @@ only adds is the leader's to plan, and the engine checks the real diff against t
 rollback when the same files, or fewer, need it — the base content of each the one the person allowed).
 1.5.8 A also adds done-approval-reuse, off by default (v158-a: a person's done-gate approve is carried to the done
 gate after a PR review while the analysis is the same — the leader decides, the engine bounds the unmet criteria).
+1.5.9 W adds worktree-cleanup, on by default (the user's request of 12-28, ops/v159-w-report.md: local folders only —
+the branch stays, so it can be brought back; every removal through worktrees.remove's safeguards). No requires: the
+flow's after-the-PR tick removes a merged / closed PR's Issue worktree only with flow-aftercare on as well (that tick is
+where the flow reads the PR), retro's `records prune` with it alone.
 
   - `built`: whether THIS version has the capability's code. A switch that is on for a capability this version
     does not have changes nothing (fail-closed): `enabled` is False and the reason says why.
@@ -592,6 +596,21 @@ KNOWN = {
                 "review and the analysis is the same (type, risk, risk kinds, every criterion's text), with no new plan "
                 "and nothing irreversible detected, the done-gate leader gets that approval and what changed since, and "
                 "may approve on the person's grounds instead of asking again (1.5.8)",
+    },
+    # 1.5.9 W (the user's request of 12-28 "the engine leaves worktrees without end", ops/v159-w-report.md): on by
+    # default — what goes is a local folder and its git registration only (never the branch gld/<N>, never anything on
+    # GitHub), and only through worktrees.remove (no change git would lose, no engine on the Issue, the engine's own
+    # path and branch, no commit GitHub does not have). `false` keeps every Issue worktree as before 1.5.9.
+    "worktree-cleanup": {
+        "default": True,
+        "built": True,           # 1.5.9 W: aftercare._Tick.worktrees (flow, with flow-aftercare: a merged / closed PR's
+                                 # Issue worktree), retention.prune_members (retro `records prune`: a pruned member's
+                                 # worktree before its records) → worktrees.remove
+        "what": "the engine's Issue worktrees (.gld-<repo>-<N>) removed when their work is over: the flow's after-the-PR "
+                "tick (with flow-aftercare) removes the worktree of a pull request seen merged or closed, retro's "
+                "records prune the worktree of a member it prunes — only a worktree with nothing git would lose, no "
+                "engine running on the Issue, on the engine's own path and branch gld/<N>, with no commit GitHub does "
+                "not have (that one is kept and said); the branch always stays (1.5.9)",
     },
 }
 

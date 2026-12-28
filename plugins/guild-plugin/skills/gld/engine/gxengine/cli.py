@@ -349,7 +349,8 @@ from . import (aftermath as aftermathmod, basecheck, canary, canaryrun, channel 
                paths as pathsmod, repoconfig,
                replay as replaymod, retention,
                rollback as rollbackmod, sprint as sprintmod,
-               sprintdag, sprintfacts as sprintfactsmod, sprinttracker, store, testchange, triage as triagemod)
+               sprintdag, sprintfacts as sprintfactsmod, sprinttracker, store, testchange, triage as triagemod,
+               worktrees as worktreesmod)
 
 EXIT_OK = driver.EXIT_OK
 EXIT_USAGE = driver.EXIT_USAGE
@@ -378,6 +379,17 @@ def _issue_number(v):
     if n < 1 or str(n) != v:
         raise argparse.ArgumentTypeError(f"not an Issue number: {v!r}")
     return n
+
+
+def _worktree_pick(v):
+    """1.5.9 E: `records worktrees --pick` — an Issue number N, or `evolve-<n>` (an evolve run's worktree) →
+    N or ("evolve", n)."""
+    if v.startswith("evolve-"):
+        try:
+            return ("evolve", _issue_number(v[len("evolve-"):]))
+        except argparse.ArgumentTypeError:
+            raise argparse.ArgumentTypeError(f"not an evolve run: {v!r}") from None
+    return _issue_number(v)
 
 
 def _sha(v):
@@ -585,6 +597,23 @@ def _retention_parsers(sub):
     x.add_argument("--tracker", required=True, type=_issue_number, help="the sprint tracking Issue")
     x.add_argument("--issue", action="append", type=_issue_number, help="only these members (one each)")
     x.add_argument("--apply", action="store_true")
+    x.add_argument("--json", action="store_true")
+    x = rec.add_parser("worktrees", allow_abbrev=False,
+                       help="1.5.9 W: the engine's Issue worktrees of a checkout (1.5.9 E: and its evolve runs') — "
+                            "what would happen to each (nothing removed without --apply)")
+    x.add_argument("--repo", required=True, type=_repo, help="owner/name")
+    x.add_argument("--checkout", required=True, help="a checkout of the repository (its main one is read)")
+    x.add_argument("--days", type=int, default=worktreesmod.STALE_DAYS,
+                   help="no activity for this many days and no open PR: removable (default 14)")
+    x.add_argument("--apply", action="store_true", help="remove the --pick ones (checked again) / the --temp-trees")
+    x.add_argument("--pick", action="append", type=_worktree_pick, metavar="N|evolve-N", default=[],
+                   help="an Issue's worktree, or (1.5.9 E) evolve-N: evolve run N's")
+    x.add_argument("--temp-trees", action="store_true", help="with --apply: the temporary trees dead runs left")
+    x.add_argument("--evidence-trees", action="store_true",
+                   help="with --apply (1.5.9 E): the evidence-run trees a killed helper left (its pid gone)")
+    x.add_argument("--replay-trees", action="store_true",
+                   help="with --apply (1.5.9 E): the replay worktrees a killed replay run left (its run not "
+                        "running, no change in the tree)")
     x.add_argument("--json", action="store_true")
     x = rec.add_parser("stale", allow_abbrev=False, help="Issue records untouched for --days (default 90)")
     x.add_argument("--days", type=int, default=retention.STALE_DAYS)
@@ -1974,15 +2003,161 @@ def _records_digest(args, home, out):
     return EXIT_OK
 
 
+def _worktree_line(r):
+    pr = f"PR #{r['pr']} {r['pr_state'] or '?'}" if r.get("pr") else "no PR in the records"
+    age = f" · {r['age_days']} days" if r.get("age_days") is not None else ""
+    if r["action"] == worktreesmod.WOULD:
+        what = f"removable ({r['verdict']})"
+    else:
+        what = r["action"] + (f" ({r['why']}" + (f": {r['detail']}" if r.get("detail") else "") + ")" if r["why"] else "")
+    if "run" in r:                                    # 1.5.9 E: an evolve run's worktree
+        pr = f"PR #{r['pr']} {r['pr_state'] or '?'}" if r.get("pr") else "no PR opened"
+        return f"  evolve-{r['run']} run-{r['run']}/{worktreesmod.EVOLVE_TREE} — {what} · {pr}{age}"
+    return f"  #{r['issue']} {os.path.basename(r['path'] or '')} — {what} · {pr}{age}"
+
+
+def _records_worktrees(args, home, environ, out, units):
+    """1.5.9 W (worktrees.py): list the engine's Issue worktrees of the checkout's repository with what would happen
+    to each (the dry run: reads git and the PRs' states, removes nothing), or --apply: the --pick ones checked again
+    and removed / the temporary trees dead runs left. Exit 0, or 4 (refused — git or a records file that cannot be
+    read too, W6 — or a pick kept)."""
+    try:
+        return _records_worktrees_run(args, home, environ, out, units)
+    except (gitops.GitError, fsafe.UnsafePath, OSError, ValueError) as e:
+        out.write(f"refused: {type(e).__name__}: {e}"[:500] + " — nothing more was removed\n")
+        return EXIT_REFUSED
+
+
+def _records_worktrees_run(args, home, environ, out, units):
+    if args.days < 1:
+        out.write("refused: --days must be at least 1\n")
+        return EXIT_REFUSED
+    sweeps = args.temp_trees or args.evidence_trees or args.replay_trees
+    if args.apply and not (args.pick or sweeps):
+        out.write("refused: --apply goes with --pick N (one or more), --temp-trees, --evidence-trees or "
+                  "--replay-trees\n")
+        return EXIT_REFUSED
+    if (args.pick or sweeps) and not args.apply:
+        out.write("refused: --pick, --temp-trees, --evidence-trees and --replay-trees go with --apply (without it: "
+                  "the list)\n")
+        return EXIT_REFUSED
+    try:
+        main = worktreesmod.main_of(os.path.abspath(args.checkout), environ)
+    except gitops.GitError as e:
+        out.write(f"refused: {args.checkout} is not a checkout: {e}"[:500] + "\n")
+        return EXIT_REFUSED
+    gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
+
+    def pr_state(n):
+        return github.pr_state(gh, n)
+    picks = [p for p in args.pick if isinstance(p, int)]
+    runs = [p[1] for p in args.pick if isinstance(p, tuple)]
+    if args.apply:
+        rows = (worktreesmod.remove_picked(home, args.repo, main, picks, pr_state, days=args.days,
+                                           base_env=environ) if picks else [])
+        evolve_rows = (worktreesmod.remove_picked_evolve(home, args.repo, main, runs, pr_state, base_env=environ)
+                       if runs else [])
+        temp, temp_error, evid, evid_error = [], None, [], None
+        if args.temp_trees:
+            try:                                          # W6: the picks' rows are said whatever happens here
+                ctx = gitops.read_context(main, worktreesmod._head(main, environ), environ)
+                temp = worktreesmod.clear_run_trees(ctx, home, args.repo)
+            except (gitops.GitError, fsafe.UnsafePath, OSError) as e:
+                temp_error = f"{type(e).__name__}: {e}"[:300]
+        if args.evidence_trees:                           # 1.5.9 E
+            try:
+                ctx = gitops.read_context(main, worktreesmod._head(main, environ), environ)
+                evid = worktreesmod.clear_evidence_trees(ctx, home)
+            except (gitops.GitError, fsafe.UnsafePath, OSError) as e:
+                evid_error = f"{type(e).__name__}: {e}"[:300]
+        replay_rows, replay_error = [], None
+        if args.replay_trees:                             # 1.5.9 E
+            try:
+                replay_rows = replaymod.clear_leftover_trees(home, args.repo, main, environ)
+            except (gitops.GitError, fsafe.UnsafePath, OSError) as e:
+                replay_error = f"{type(e).__name__}: {e}"[:300]
+        if args.json:
+            out.write(json.dumps({"picked": rows, "evolve_picked": evolve_rows, "temp_trees_removed": temp,
+                                  "temp_trees_error": temp_error, "evidence_trees_removed": evid,
+                                  "evidence_trees_error": evid_error, "replay_trees": replay_rows,
+                                  "replay_trees_error": replay_error}, ensure_ascii=False, indent=2) + "\n")
+        else:
+            for r in rows:
+                out.write(f"#{r['issue']}: {r['action']}" + (f" ({r['why']})" if r["why"] else "")
+                          + (f" — {r['detail']}" if r.get("detail") else "") + "\n")
+            for r in evolve_rows:
+                out.write(f"evolve-{r['run']}: {r['action']}" + (f" ({r['why']})" if r["why"] else "")
+                          + (f" — {r['detail']}" if r.get("detail") else "") + "\n")
+            if args.temp_trees:
+                out.write(f"temporary trees removed: {len(temp)}"
+                          + (f" — not cleared: {temp_error}" if temp_error else "") + "\n")
+            if args.evidence_trees:
+                out.write(f"evidence-run trees removed: {len(evid)}"
+                          + (f" — not cleared: {evid_error}" if evid_error else "") + "\n")
+            if args.replay_trees:
+                out.write(f"replay worktrees removed: {sum(1 for r in replay_rows if r['action'] == 'removed')}"
+                          + (f" — not cleared: {replay_error}" if replay_error else "") + "\n")
+                for r in replay_rows:
+                    if r["action"] != "removed":
+                        out.write(f"  {os.path.basename(r['path'])}: kept — {r['why']}\n")
+        if temp_error or evid_error or replay_error or any(r["action"] != "removed" for r in replay_rows):
+            return EXIT_REFUSED                           # 1.5.9 E: a kept replay tree is said as a kept pick is
+        return (EXIT_OK if all(r["action"] in (worktreesmod.REMOVED, worktreesmod.GONE) for r in rows + evolve_rows)
+                else EXIT_REFUSED)
+    rep = worktreesmod.survey(home, args.repo, main, pr_state, days=args.days, base_env=environ)
+    rep["replay_trees"] = replaymod.leftover_trees(home, args.repo, main, environ)        # 1.5.9 E
+    if args.json:
+        out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n")
+        return EXIT_OK
+    items = rep["items"]
+    can = [r for r in items if r["action"] == worktreesmod.WOULD]
+    gone = sum(1 for r in items if r["action"] == worktreesmod.GONE)
+    by = {}
+    for r in can:
+        by[r["verdict"]] = by.get(r["verdict"], 0) + 1
+    out.write(f"engine worktrees of {rep['main']} ({args.repo}): {len(items)} — removable {len(can)}"
+              + (" (" + " · ".join(f"{k} {v}" for k, v in sorted(by.items())) + ")" if by else "")
+              + f", kept {len(items) - len(can) - gone}" + (f", already gone {gone}" if gone else "")
+              + " · nothing removed (stale: no activity for {rep['days']} days and no "
+              "open PR)\n")
+    for r in items:
+        out.write(_worktree_line(r) + "\n")
+    ev = rep.get("evolve") or []
+    ev_can = [r for r in ev if r["action"] == worktreesmod.WOULD]
+    if ev:                                                    # 1.5.9 E: the evolve runs' worktrees
+        out.write(f"evolve run worktrees: {len(ev)} — removable {len(ev_can)}, kept "
+                  f"{sum(1 for r in ev if r['action'] == worktreesmod.KEPT)}\n")
+        for r in ev:
+            out.write(_worktree_line(r) + "\n")
+    if rep["temp_trees"]:
+        out.write(f"temporary trees dead runs left: {len(rep['temp_trees'])} — `--apply --temp-trees` removes them\n")
+    if rep.get("evidence_trees"):
+        out.write(f"evidence-run trees a stopped helper left: {len(rep['evidence_trees'])} — `--apply "
+                  "--evidence-trees` removes them\n")
+    left = [r for r in rep["replay_trees"] if not r["running"]]
+    if left:
+        out.write(f"replay worktrees a killed replay run left: {len(left)} — `--apply --replay-trees` removes the "
+                  "ones with no change\n")
+    if rep["prunable"]:
+        out.write(f"registrations without a folder: {len(rep['prunable'])} — `--apply --temp-trees` prunes them\n")
+    if can or ev_can:
+        out.write("remove (each checked again): engine.py records worktrees --repo " + args.repo + " --checkout "
+                  + rep["main"] + " --apply" + "".join(f" --pick {r['issue']}" for r in can)
+                  + "".join(f" --pick evolve-{r['run']}" for r in ev_can) + "\n")
+    return EXIT_OK
+
+
 def _records(args, environ, out, units=None):
     home = pathsmod.engine_home(environ)
     if args.action == "digest":
         return _records_digest(args, home, out)
+    if args.action == "worktrees":
+        return _records_worktrees(args, home, environ, out, units)
     if args.action == "prune":
         gh = (units or driver.Units()).make_gh(args.repo, environ, _plugin_root())
         try:
             rows = retention.prune_members(home, args.repo, args.tracker, _member_pr_facts(gh), apply=args.apply,
-                                           only=args.issue)
+                                           only=args.issue, environ=environ)
         except retention.Refused as e:
             out.write(f"refused: {e}\n")
             return EXIT_REFUSED
@@ -1991,8 +2166,11 @@ def _records(args, environ, out, units=None):
             return EXIT_OK
         for r in rows:
             prs = ", ".join(f"#{p['number']} {p['state']}" for p in r["prs"]) or "—"
+            w = r.get("worktree") or {}
+            wt = (f" · worktree {w['action']}" + (f" ({w['why']})" if w.get("why") else "")) \
+                if w and w.get("action") != "off" else ""
             out.write(f"#{r['issue']}: {r['action']} ({r['why']}) — records {_mb(r['records_bytes'])}, "
-                      f"tmp {_mb(r['tmp_bytes'])} · PR {prs}\n")
+                      f"tmp {_mb(r['tmp_bytes'])} · PR {prs}{wt}\n")
         return EXIT_OK
     if args.days < 1:
         out.write("refused: --days must be at least 1\n")

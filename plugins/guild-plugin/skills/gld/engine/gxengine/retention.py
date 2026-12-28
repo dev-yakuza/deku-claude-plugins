@@ -4,7 +4,9 @@
     open) loses records/<owner>/<repo>/<N>/ and its tmp folders — tmp/r-<repo hash>/<N>/ and, when a 1.5.3 or
     older engine left one, tmp/<owner>/<repo>/<N>/ (paths.EnginePaths.tmp_roots, 1.5.4 A). A records folder an
     incident names is kept (its tmp goes). An Issue an engine runs on, or whose pull requests could not be read, is
-    not touched.
+    not touched. 1.5.9 W: with features.worktree-cleanup in effect on the default line of the member's checkout, its
+    Issue worktree `.gld-<repo>-<N>` is removed first (worktrees.remove — its safeguards; the branch stays); the row's
+    `worktree` says what happened (a worktree kept does not keep the records).
   - `stale` / `remove_stale` (`/gld status`): Issue records whose last activity (state.json, log.jsonl, engine.rc)
     is older than `days` are listed; only the ones a human picked are removed, each checked again right before.
 Sprint records (sprints/, base-green/), the summary ledger digest.jsonl (1.2.0 EV2), the knowledge store knowledge/
@@ -21,7 +23,8 @@ import re
 import stat
 import time
 
-from . import fsafe, incidents, knowingest, knowledge as knowledgemod, lifecycle, paths as pathsmod, store
+from . import (fsafe, gitops, incidents, knowingest, knowledge as knowledgemod, lifecycle, paths as pathsmod, store,
+               worktrees as worktreesmod)
 
 STALE_DAYS = 90
 ACTIVITY_FILES = ("state.json", "log.jsonl", "engine.rc")
@@ -97,11 +100,28 @@ def _remove(paths, which):
     return done
 
 
-def prune_members(engine_home, repo, tracker, pr_facts, apply=False, only=None):
+def _worktree(engine_home, repo, issue, apply, environ):
+    """1.5.9 W: the member's Issue worktree through worktrees.remove when features.worktree-cleanup is in effect on the
+    default line of its records' main checkout — {action, why, detail} (action `off` with the switch off or no
+    checkout recorded: nothing looked at)."""
+    t, why = worktreesmod.target(engine_home, repo, issue, None, environ)
+    if t is None:
+        return {"action": "off" if why == worktreesmod.NO_CHECKOUT else worktreesmod.KEPT, "why": why, "detail": None}
+    if not gitops.default_line_switch(t.main, worktreesmod.SWITCH, environ):
+        return {"action": "off", "why": None, "detail": None}
+    try:
+        row = worktreesmod.remove(t, base_env=environ, apply=apply)
+    except Exception as e:  # noqa: BLE001 — a worktree that cannot be looked at is kept; the records go on
+        row = {"action": worktreesmod.KEPT, "why": worktreesmod.GIT_FAILED, "detail": f"{type(e).__name__}: {e}"[:300]}
+    return {k: row.get(k) for k in ("action", "why", "detail")}
+
+
+def prune_members(engine_home, repo, tracker, pr_facts, apply=False, only=None, environ=None):
     """Retro: one row per sprint member {issue, action (removed / would-remove / kept), why, prs, records_bytes,
-    tmp_bytes, removed}. `pr_facts(issue, state)` → [{"number", "state" MERGED/CLOSED/OPEN}] of its pull requests
-    (raises on a read failure → kept, `pr-unknown`). `only` = the member numbers a human approved (None = all).
-    Refused when this sprint was not run on this machine, or `only` names a non-member."""
+    tmp_bytes, removed, worktree}. `pr_facts(issue, state)` → [{"number", "state" MERGED/CLOSED/OPEN}] of its pull
+    requests (raises on a read failure → kept, `pr-unknown`). `only` = the member numbers a human approved (None =
+    all). Refused when this sprint was not run on this machine, or `only` names a non-member. 1.5.9 W: `worktree` =
+    _worktree's row for a member whose records would go / went (None otherwise); `environ` the git calls'."""
     sp = pathsmod.SprintPaths(engine_home, repo, tracker)
     sprint = store.load_sprint(sp)
     if sprint is None:
@@ -117,7 +137,7 @@ def prune_members(engine_home, repo, tracker, pr_facts, apply=False, only=None):
         paths = pathsmod.EnginePaths(engine_home, repo, issue)
         row = {"issue": issue, "action": "kept", "why": None, "prs": [],
                "records_bytes": _size(paths.issue_dir) if _exists_dir(paths.issue_dir) else 0,
-               "tmp_bytes": _tmp_bytes(paths), "removed": {}}
+               "tmp_bytes": _tmp_bytes(paths), "removed": {}, "worktree": None}
         rows.append(row)
         if not _exists_dir(paths.issue_dir) and not _tmp_dirs(paths):
             row["why"] = "nothing-here"
@@ -148,6 +168,8 @@ def prune_members(engine_home, repo, tracker, pr_facts, apply=False, only=None):
         if referenced and not row["tmp_bytes"]:
             continue
         row["action"] = "would-remove"
+        if "records" in which:
+            row["worktree"] = _worktree(engine_home, repo, issue, apply, environ)   # before the records name it no more
         if apply:
             kept = _collect_first(paths, which)
             if kept:

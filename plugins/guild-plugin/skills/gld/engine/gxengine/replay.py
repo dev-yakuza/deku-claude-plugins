@@ -1130,6 +1130,86 @@ def clear_leftover_worktree(checkout, common, wt, environ):
     return None if remove_worktree(checkout, wt, common, environ) else f"{wt} exists already and could not be removed"
 
 
+def _listed(checkout, environ):
+    """The real paths `git worktree list --porcelain` of `checkout` names (empty when git cannot say)."""
+    p = _git(checkout, "worktree", "list", "--porcelain", environ=environ, check=False)
+    return [os.path.realpath(line[len("worktree "):]) for line in p.stdout.decode("utf-8", "replace").splitlines()
+            if line.startswith("worktree ")]
+
+
+def leftover_trees(home, repo, checkout, environ=None):
+    """1.5.9 E: [{path, run_id, session}] — the registered worktrees beside `checkout`'s main checkout named exactly
+    `.gld-replay-<name>-<run-id>-<n>` for a replay run folder <engine home>/replay/<run-id>/: what a replay run killed
+    mid-session left (only that session's own --resume clears one, RR1). Read only, no lock: whether the run still
+    runs and whether the tree has a change are clear_leftover_trees'."""
+    top, common = gitops.checkout_common_dir(checkout, environ)
+    main = os.path.dirname(common) if os.path.basename(common) == ".git" else top
+    root = os.path.join(home, REPLAY_DIR)
+    try:
+        runs = sorted(r for r in os.listdir(root) if _RUN_ID.match(r) and os.path.isdir(os.path.join(root, r))
+                      and not os.path.islink(os.path.join(root, r)))
+    except OSError:
+        return []
+    prefix = f".gld-replay-{pathsmod.split_repo(repo)[1]}-"
+    parent = os.path.realpath(os.path.dirname(os.path.realpath(main)))
+    out = []
+    for path in sorted(_listed(main, environ)):
+        base = os.path.basename(path)
+        if os.path.dirname(path) != parent or not base.startswith(prefix):
+            continue
+        rest = base[len(prefix):]
+        for rid in runs:
+            m = re.fullmatch(re.escape(rid) + r"-(0|[1-9][0-9]{0,5})", rest)
+            if m:
+                n = int(m.group(1))
+                out.append({"path": path, "run_id": rid, "session": n,
+                            "running": _session_running(os.path.join(root, rid), n)})
+                break
+    return out
+
+
+def _session_running(run_dir, n):
+    """1.5.9 E: True when run.json says session n runs (STATUS_RUNNING) and the pid it names still runs (a pid taken
+    again reads as running — kept, never removed early); read only, no lock."""
+    got = _read_json(os.path.join(run_dir, "run.json"))
+    for row in (got or {}).get("sessions") or () if isinstance(got, dict) else ():
+        if isinstance(row, dict) and row.get("n") == n and row.get("status") == STATUS_RUNNING:
+            pid = row.get("pid")
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return False
+                except OSError:
+                    return True
+                return True
+    return False
+
+
+def clear_leftover_trees(home, repo, checkout, environ=None):
+    """1.5.9 E: `records worktrees --apply --replay-trees` (a person's word) — each leftover_trees one removed by the
+    RR1 rule (clear_leftover_worktree: a detached worktree of the checkout with no change at all, not even an
+    untracked or ignored file) while its run's lock (run.lock) is held here, so no replay of that run starts or runs
+    meanwhile; a run that holds it is running → kept. → [row + {action removed / kept, why}]."""
+    top, common = gitops.checkout_common_dir(checkout, environ)
+    main = os.path.dirname(common) if os.path.basename(common) == ".git" else top
+    rows = []
+    for t in leftover_trees(home, repo, main, environ):
+        try:
+            fd = lock_run(os.path.join(home, REPLAY_DIR, t["run_id"]), f"replay run {t['run_id']}")
+        except (ReplayError, OSError):
+            rows.append(dict(t, action="kept", why="running (its run.lock is held)"))
+            continue
+        try:
+            why = clear_leftover_worktree(main, common, t["path"], environ)
+        except (gitops.GitError, OSError) as e:       # one tree that fails never hides the ones already removed
+            why = f"{type(e).__name__}: {e}"[:300]
+        finally:
+            os.close(fd)
+        rows.append(dict(t, action="removed" if why is None else "kept", why=why))
+    return rows
+
+
 def _safe_rel(rel):
     return isinstance(rel, str) and rel and not rel.startswith("/") and ".." not in rel.split("/")
 

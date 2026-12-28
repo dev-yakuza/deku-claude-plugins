@@ -51,3 +51,7 @@ Resolve `OWNER/REPO` once with `gh repo view --json nameWithOwner -q .nameWithOw
   GitHub left open is closed (never one a person reopened), its `guild:ready` / `guild:needs-human` / step labels come
   off, and a merge, a review asking for changes, new review comments, a failed CI run and a stop waiting for you are
   said in one flow tracker comment and a macOS notification. It never pushes, merges, retargets or deletes a branch.
+- With it, the Issue worktree of a PR seen merged or closed is removed (1.5.9, `features.worktree-cleanup`, on by
+  default — local only): never one with an uncommitted change or untracked file, one an engine runs on, a worktree that
+  is not the engine's own `.gld-<repo>-<N>` on `gld/<N>`, or one with commits GitHub does not have (kept, and said);
+  the branch `gld/<N>` always stays.

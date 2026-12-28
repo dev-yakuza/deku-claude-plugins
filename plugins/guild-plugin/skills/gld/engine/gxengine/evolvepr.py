@@ -65,6 +65,7 @@ from . import basecheck, defaults, features as featuresmod, fsafe, github, gitop
 from . import evolvesig
 from . import overrides as overridesmod                     # 1.4.0 P13: an `override` proposal
 from . import methodstats                                   # 1.4.0 merge 2 H1-11: the method ledger
+from . import worktrees                                     # 1.5.9 E: an ended run's worktree removed
 
 FORMAT = 1
 EVOLVE_DIR = evolvesig.EVOLVE_DIR
@@ -86,6 +87,9 @@ CONTRIBUTE_FILE = ".claude/guild/overlay/contribute-candidates.md"
 LEDGER_PY = os.path.join(evolvesig.SKILL_DIR, "commands", "atoms", "ledger.py")
 # A run heading of the ledger (ledger.py _ANY_RUN): the number it names is taken.
 RUN_HEADING = r"(?im)^ {{0,3}}##[ \t].*?\bevolve(?:[ \t]+run)?[ \t]*#{n}(?!\d)"
+# 1.5.9 E: a run's own heading — no `#` before its `evolve #<n>` (`## Run — evolve #36 — redo of evolve #3` is run
+# 36's, not run 3's): what clear_ended reads as "run n merged".
+OWN_HEADING = r"(?im)^ {{0,3}}##[ \t][^#\n]*?\bevolve(?:[ \t]+run)?[ \t]*#{n}(?!\d)"
 SIGNAL_PREFIXES = evolvesig.SIGNAL_PREFIXES      # 1.4.0 merge 3: every head evolve signals makes (its one list)
 FOLLOW_UP_KINDS = ("follow-up", "decide", "dropped", "contribute", "resolved")
 LARGE_FILE_LINES = 300          # a new file longer than this is a follow-up issue's code, not evolve's commit
@@ -139,7 +143,11 @@ def load_meta(home, repo, n):
         raise EvolvePrError(f"worktree.json of run {n} is not this run's ({repo})")
     wt = meta.get("worktree")
     if not isinstance(wt, str) or not os.path.isdir(wt):
-        raise EvolvePrError(f"the worktree {wt!r} of run {n} is gone — `engine.py evolve worktree` makes it")
+        main = meta.get("main_checkout")
+        main = main if isinstance(main, str) and os.path.isdir(main) else "<a checkout of the repository>"
+        raise EvolvePrError(f"the worktree {wt!r} of run {n} is gone (1.5.9 E: removed after its PR ended, or by hand) "
+                            f"— `engine.py evolve worktree --repo {repo} --repo-dir {main} --run {n} --base "
+                            f"{meta.get('base')}` makes it again from {meta.get('branch')} (the branch stays)")
     got = _git(wt, ["rev-parse", "--abbrev-ref", "HEAD"])
     if got != meta.get("branch"):
         raise EvolvePrError(f"the worktree {wt} is on {got!r}, not {meta.get('branch')!r}")
@@ -294,10 +302,17 @@ def make_worktree(repo, main, n, base, home, environ=None):
     meta_path = os.path.join(rd, WORKTREE_JSON)
     main = os.path.realpath(main)
     if os.path.exists(meta_path):
+        raw = _read_json(meta_path, "worktree.json")
+        if (isinstance(raw, dict) and raw.get("format") == FORMAT and raw.get("repo") == repo and raw.get("run") == n
+                and isinstance(raw.get("worktree"), str) and not os.path.lexists(raw["worktree"])):
+            return remake_worktree(raw, repo, main, n, base, home, environ)      # 1.5.9 E
         meta = load_meta(home, repo, n)
-        if meta.get("base") != base or meta.get("main_checkout") != main:
+        if not same_run_checkout(meta, main, base, environ):
             raise EvolvePrError(f"run {n} was started on {meta.get('base')!r} of {meta.get('main_checkout')} — "
                                 f"not {base!r} of {main}")
+        if meta.get("main_checkout") != main or not meta.get("common_dir"):
+            meta = dict(meta, main_checkout=main, common_dir=run_common(meta))
+            _write_json(meta_path, {k: v for k, v in meta.items() if k not in ("resumed", "remade")})
         return dict(meta, resumed=True)
     try:
         base_sha = _git(main, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{base}^{{commit}}"], environ)
@@ -321,11 +336,124 @@ def make_worktree(repo, main, n, base, home, environ=None):
     prepared, problem = prepare(ctx, base_sha)
     meta = {"format": FORMAT, "repo": repo, "run": n, "base": base, "base_sha": base_sha, "branch": branch_of(n),
             "worktree": ctx.work_tree, "main_checkout": main, "remote_url": ctx.remote_url,
-            "created_at": store.now_ts(), "prepared": prepared}
+            "common_dir": os.path.realpath(ctx.common_dir), "created_at": store.now_ts(), "prepared": prepared}
     if problem:
         meta["prepare_problem"] = problem
     _write_json(meta_path, meta)
-    return dict(meta, resumed=False)
+    cleared, clear_problem = clear_ended(repo, main, n, base_sha, home, environ)       # 1.5.9 E
+    return dict(meta, resumed=False, cleared=cleared, clear_problem=clear_problem)
+
+
+def run_common(meta):
+    """1.5.9 E: the git common dir run n's worktree belongs to — worktree.json `common_dir` (recorded since 1.5.9 E,
+    and by worktrees when it removes the worktree), else the one the standing worktree's gitfile names
+    (`<common>/worktrees/<name>`); None when neither can say."""
+    got = meta.get("common_dir")
+    if isinstance(got, str) and os.path.isabs(got):
+        return os.path.realpath(got)
+    wt = meta.get("worktree")
+    if not isinstance(wt, str) or not os.path.isdir(wt) or os.path.islink(wt):
+        return None
+    try:
+        with open(os.path.join(wt, ".git"), encoding="utf-8") as f:
+            line = f.read(4096).strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not line.startswith("gitdir: "):
+        return None
+    admin = os.path.realpath(os.path.join(wt, line[len("gitdir: "):]))
+    return os.path.dirname(os.path.dirname(admin)) if os.path.basename(os.path.dirname(admin)) == "worktrees" else None
+
+
+def same_run_checkout(meta, main, base, environ=None):
+    """Whether `evolve worktree` on `main` / `base` is run n's again: the same base, and the checkout it recorded —
+    or, 1.5.9 E, when that checkout is gone (a worktree a person or a session made to run evolve from, removed since:
+    word_app #35 recorded `.gld-word_app-retro-2513`), a checkout of the very repository the run's worktree belongs to
+    (run_common — its git common dir, never a look-alike clone with the same remote); worktree.json then names
+    `main`."""
+    if meta.get("base") != base:
+        return False
+    if meta.get("main_checkout") == main:
+        return True
+    old = meta.get("main_checkout")
+    if not isinstance(old, str) or os.path.lexists(old):
+        return False
+    common = run_common(meta)
+    if common is None:
+        return False
+    try:
+        return os.path.realpath(gitops.checkout_common_dir(main, environ)[1]) == common
+    except gitops.GitError:
+        return False
+
+
+def remake_worktree(meta, repo, main, n, base, home, environ=None):
+    """1.5.9 E: run n's worktree is gone (worktrees removed it after its PR ended — `records worktrees --apply --pick
+    evolve-<n>` or the next run's start — or a person did): made again at the same place from the branch
+    gld/evolve-<n> (it stays: nothing removes it), under the shared git lock after a prune of the gone
+    registration, and its worktree_prepare files copied again. Refused (EvolvePrError) when the run was another
+    base or checkout, the folder worktree.json names is not the run's, or the branch is not here."""
+    if not same_run_checkout(meta, main, base, environ):
+        raise EvolvePrError(f"run {n} was started on {meta.get('base')!r} of {meta.get('main_checkout')} — "
+                            f"not {base!r} of {main}")
+    rd = run_dir(home, repo, n)
+    wt, branch = os.path.join(rd, WORKTREE_DIR), branch_of(n)
+    if os.path.realpath(meta["worktree"]) != os.path.realpath(wt) or meta.get("branch") != branch:
+        raise EvolvePrError(f"worktree.json of run {n} names {meta['worktree']!r} on {meta.get('branch')!r} — not "
+                            f"{wt} on {branch}")
+    base_sha = meta.get("base_sha")
+    if not isinstance(base_sha, str) or not gitops._is_sha(base_sha):
+        raise EvolvePrError(f"worktree.json of run {n} has no base sha")
+    try:
+        _git(main, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], environ)
+    except gitops.GitError:
+        raise EvolvePrError(f"the worktree of run {n} is gone and so is its branch {branch} here — the run cannot "
+                            "resume; start a new run") from None
+    try:
+        _top, common = gitops.checkout_common_dir(main, environ)
+
+        def add():
+            listed = gitops._plain_git(main, ["worktree", "list", "--porcelain"], environ).splitlines()
+            if any(os.path.realpath(l[len("worktree "):]) == os.path.realpath(wt) for l in listed
+                   if l.startswith("worktree ")):
+                gitops._plain_git(main, ["worktree", "prune"], environ)       # only its gone registration is why
+            gitops._plain_git(main, ["worktree", "add", "-q", wt, branch], environ)
+        gitops._shared(common, add, retry_ok=lambda: not os.path.lexists(wt))
+        real = os.path.realpath(wt)
+        admin = gitops._resolve_admin(real, os.path.realpath(common))
+    except (gitops.GitError, gitops.UnsafePath) as e:
+        raise EvolvePrError(f"the worktree of run {n} is gone and could not be made again from {branch}: {e} — "
+                            f"`git worktree add {wt} {branch}` by hand, then run again"[:900]) from None
+    ctx = gitops.GitContext(admin, common, real, main, base_sha, meta.get("remote_url"), branch, base_env=environ)
+    prepared, problem = prepare(ctx, base_sha)
+    meta = dict(meta, prepared=prepared, remade_at=store.now_ts(), main_checkout=main,
+                common_dir=os.path.realpath(common))
+    meta.pop("prepare_problem", None)
+    if problem:
+        meta["prepare_problem"] = problem
+    _write_json(os.path.join(rd, WORKTREE_JSON), meta)
+    return dict(meta, resumed=True, remade=True)
+
+
+def clear_ended(repo, main, n, base_sha, home, environ=None):
+    """1.5.9 E: at run n's start (a fresh worktree made), the worktrees of earlier runs whose PR merged —
+    worktrees.after_evolve, features.worktree-cleanup on in the base's settings (no settings there: off). Merged =
+    the run's own ledger heading `evolve #<k>` (OWN_HEADING) is in the base's ledger or its archive: the entry is inside
+    the run's one commit, so only its merge brings it there — no GitHub read. → (rows, problem or None); never a refusal: the
+    new run goes on whatever this says."""
+    try:
+        text = blob_text(main, base_sha, defaults.ENGINE_SETTINGS)
+        cfg = json.loads(text) if text else None
+        if not isinstance(cfg, dict) or not featuresmod.enabled(cfg, worktrees.SWITCH):
+            return [], None
+        ledgers = [blob_text(main, base_sha, p) or "" for p in LEDGER_FILES]
+
+        def merged(k):
+            rx = re.compile(OWN_HEADING.format(n=int(k)))
+            return any(rx.search(t) for t in ledgers)
+        return worktrees.after_evolve(home, repo, main, merged, this_run=n, base_env=environ), None
+    except Exception as e:  # noqa: BLE001 — a cleanup never stops the run that starts
+        return [], f"{type(e).__name__}: {e}"[:300]
 
 
 def prepare(ctx, base_sha):
@@ -1092,6 +1220,16 @@ def add_parsers(ev, repo_type):
     return ev
 
 
+def _cleared_line(r):
+    """1.5.9 E: one line of an earlier run's worktree looked at by clear_ended."""
+    if r["action"] == worktrees.REMOVED:
+        return (f"cleared: run {r['run']}'s worktree (its PR merged — evolve #{r['run']} is in the base's ledger); "
+                f"the branch {branch_of(r['run'])} stays\n")
+    if r["action"] == worktrees.GONE:
+        return ""
+    return f"kept: run {r['run']}'s worktree ({r['why']}" + (f": {r['detail']}" if r.get("detail") else "") + ")\n"
+
+
 def _problem_lines(problems):
     return [f"  - `{c}` {t}" for c, t in problems]
 
@@ -1113,7 +1251,11 @@ def _run_cli(args, environ, out, plugin_root, make_gh):
             out.write(json.dumps(res, ensure_ascii=False, indent=1) + "\n")
         else:
             out.write(f"worktree: {res['worktree']}\nbranch: {res['branch']}\nbase: {res['base']} {res['base_sha']}\n"
-                      + ("resumed: the worktree this run made before\n" if res["resumed"] else "")
+                      + ("remade: the worktree was gone — made again from its branch\n" if res.get("remade")
+                         else "resumed: the worktree this run made before\n" if res["resumed"] else "")
+                      + "".join(_cleared_line(r) for r in res.get("cleared") or ())
+                      + (f"earlier runs' worktrees not looked at: {res['clear_problem']}\n"
+                         if res.get("clear_problem") else "")
                       + (f"prepared: {', '.join(res['prepared'])}\n" if res.get("prepared") else "")
                       + (f"prepare problem: {res['prepare_problem']}\n" if res.get("prepare_problem") else ""))
         return 0

@@ -116,6 +116,7 @@ from .policy import methods as methodsmod                # 1.4.0 P8: a repositor
 from . import worknotes                                  # 1.2.0 R5
 from . import knowingest, knowledge as knowledgemod, knowsearch     # 1.3.0 K1: the knowledge store
 from . import health as healthmod, healthscan                       # 1.4.0 H1: code health (features.health-facts)
+from . import worktrees as worktreesmod                             # 1.5.9 W: dead runs' temporary trees
 from .policy import knowledge as policyknowledge
 from . import overrides as overridesmod                  # 1.4.0 P4: repository contract overrides
 
@@ -1467,6 +1468,19 @@ def _recorded_linked(env):
                       f"there — /gld rollback {env.issue}, then start it again from the main checkout")
 
 
+def _restore_worktree(env):
+    """1.5.9 W6: the Issue worktree the engine removed after its PR ended (merged / closed — `worktree-cleanup`) is
+    re-made from its branch before the pins are checked, so a reopened PR's review round or a resume continues."""
+    try:
+        made = gitops.restore_issue_worktree(env.ctx)
+    except gitops.GitError as e:
+        raise Refused(f"the Issue worktree {env.ctx.work_tree} was removed after its PR ended and cannot be re-made "
+                      f"({e}) — `git worktree add {env.ctx.work_tree} {env.ctx.branch}` by hand, then run again"[:900]) from None
+    if made:
+        env.say(f"the Issue worktree {env.ctx.work_tree} was removed after its PR ended — re-made from "
+                f"{env.ctx.branch}")
+
+
 def _reopen(env):
     env.say(f"continue Issue {env.repo}#{env.issue} (existing state)")
     st = env.state
@@ -1481,6 +1495,7 @@ def _reopen(env):
         raise Refused(f"PreToolUse gate check failed (S9): {why}", SR.SELF_CHECK_FAILED.value)
     env.ctx = gitops.GitContext.from_state(st, base_env=env.environ)
     _recorded_linked(env)
+    _restore_worktree(env)
     gitops.verify_pins(env.ctx)
     env.config = _load_config(env.ctx, env.ctx.base_sha, env.units.repoconfig, _env_catalog(env))
     _browser_ready(env)
@@ -8292,6 +8307,26 @@ def _run_epic(env, data, answer, checkout, epic_run):
     return epicmod.run(opts, units)
 
 
+def _clear_run_trees(env, when):
+    """1.5.9 W ③: the temporary trees (base-tree, gate-tree, overlay-tree, mutation-tree) dead runs of this
+    repository's Issues left — worktrees.clear_run_trees under the Issue lock this run holds — at the run's start and
+    its end, then `git worktree prune`. Never changes the run: a failure is a warning line, what it removed one."""
+    ctx = getattr(env, "ctx", None)
+    if ctx is None:
+        return
+    try:
+        gone = worktreesmod.clear_run_trees(ctx, env.paths.engine_home, env.paths.repo)
+    except Exception as e:  # noqa: BLE001 — a tree left over never stops or fails a run
+        env.log(codes.LogEvent.WARNING.value, note=f"left-over temporary trees not cleared ({when}): "
+                                                   f"{type(e).__name__}: {e}"[:500])
+        return
+    if gone:
+        env.log(codes.LogEvent.WARNING.value,
+                note=f"removed {len(gone)} temporary tree(s) a dead run left ({when}): "
+                     + ", ".join(sorted({os.path.basename(g) for g in gone})),
+                data={"temp_trees_removed": len(gone)})
+
+
 def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None, stage=1, out=None,
               answer=None, start=None, epic_run=None):
     """Run (or continue) one Issue until it finishes or stops. Returns the exit status code.
@@ -8392,6 +8427,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         if (env.state.get("stop") or {}).get("status") != codes.StepStatus.NEEDS_HUMAN.value:
             _needs_human_label(env, False)
         _sync_knowledge(env)                       # 1.3.0 K1: never changes the run
+        _clear_run_trees(env, "start")             # 1.5.9 W ③: never changes the run
         _canary_preflight(env)
         rc = _loop(env)
         return rc
@@ -8423,6 +8459,10 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         rc = _engine_error(env, paths, e)
         return rc
     finally:
+        try:
+            _clear_run_trees(env, "end")           # 1.5.9 W ③: under the Issue lock, before it is let go
+        except (Exception, Interrupted):  # noqa: BLE001 — W6: a signal here never skips the digest, exit log, lock release
+            pass
         _record_digest(env, rc)
         _record_knowledge(env, rc)                 # 1.3.0 K1: never changes the result
         try:

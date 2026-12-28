@@ -14,6 +14,13 @@ exactly three kinds of writes:
   ③ notifications (codes.AftercareKind, §5): one flow tracker comment per tick with every new one and one desktop
      notification (macOS osascript, local; its failure changes nothing).
 
+1.5.9 W (features.worktree-cleanup, worktrees.py): with that switch on too, a pull request seen merged or closed without
+a merge has its Issue's worktree `.gld-<repo>-<N>` removed (local only — worktrees.remove's safeguards: no change git
+would lose, no engine on the Issue, the engine's own path and branch, no commit GitHub does not have; the branch
+`gld/<N>` stays). The PR's record keeps what happened (`worktree`: removed / gone / kept and why); a worktree kept for
+commits GitHub does not have is said (`worktree-kept`). Kept for a reason that may pass (an engine runs on the Issue, a
+git failure) it is looked at again at the next ticks; at most AFTERCARE_WORKTREES_MAX a tick.
+
 Never: a push, a merge, a retarget, a branch deletion, a pull request comment, a review's text copied.
 
 Reads: `pulls/<P>`; open — github.pr_review_items (reviews, review comments, conversation comments past the watermarks)
@@ -40,6 +47,7 @@ SCHEMA = "flow-aftercare"
 COMMENT_IDS_MAX = 50
 K, A = codes.AftercareKind, codes.AftercareAction
 RK = codes.PrReviewKind
+WA, WW = codes.WorktreeAction, codes.WorktreeWhy
 P = defaults.LABEL_PREFIX
 CLEANED = (P + defaults.READY_LABEL_NAME, P + defaults.NEEDS_HUMAN_LABEL_NAME)
 """§4: the labels always taken off a merged Guild PR's closed Issue (with its step labels)."""
@@ -92,7 +100,8 @@ def ledger_path(fp):
 def empty(repo, tracker):
     return {"format": defaults.FORMAT, "repo": repo, "tracker": tracker, "last_tick": None, "ticks": 0, "prs": {},
             "notified": [], "pending": [], "recent": [], "counts": {k: 0 for k in K.values()},
-            "done": dict({a: 0 for a in A.values()}, labels_removed=0), "errors": [], "desktop_failed": 0}
+            "done": dict({a: 0 for a in A.values()}, labels_removed=0, worktrees_removed=0), "errors": [],
+            "desktop_failed": 0}
 
 
 def _posted(led, cid):
@@ -186,6 +195,7 @@ class _Tick:
         self.gh, self.r = gh, _Reads(gh, defaults.AFTERCARE_READS_MAX)     # writes through gh: never cut by the cap
         self.fp, self.led, self.items, self.now, self.home = fp, led, items, now, home
         self.notes, self.checked, self.merged, self.closed, self.labels, self.errors = [], [], [], [], {}, []
+        self.wt_removed, self.wt_kept = [], {}
 
     def error(self, code, what, pr=None):
         self.errors.append(code)
@@ -369,6 +379,41 @@ class _Tick:
               and (not statuses or status.get("state") == "success")):
             rec["ci_sha"], rec["ci"] = sha, "passed"                # nothing pending, nothing failed: not read again
 
+    # -- 1.5.9 W: the ended pull requests' Issue worktrees (features.worktree-cleanup; local only) --
+    def worktrees(self, remove, checkout, environ):
+        """`remove` (worktrees.after_pr — the flow's, which imports it: this module stays below lifecycle) for the
+        Issue of each pull request seen merged or closed whose worktree is not settled (no `worktree` yet, or kept for
+        a reason in codes.WORKTREE_RETRY) — never for a merged PR that is not the Issue's Guild PR — at most
+        AFTERCARE_WORKTREES_MAX a tick, the longest unseen first."""
+        todo = [r for r in self.led["prs"].values() if r["state"] in ("merged", "closed")
+                and (r.get("worktree") is None or (r["worktree"]["action"] == WA.KEPT.value
+                                                   and r["worktree"]["why"] in codes.WORKTREE_RETRY))]
+        todo.sort(key=lambda r: ((r.get("worktree") or {}).get("at") or "", r["pr"]))
+        for rec in todo[:defaults.AFTERCARE_WORKTREES_MAX]:
+            self.worktree(rec, remove, checkout, environ)
+
+    def worktree(self, rec, remove, checkout, environ):
+        issue, pr = rec["issue"], rec["pr"]
+        tries = int((rec.get("worktree") or {}).get("tries") or 0) + 1
+        if rec["issue_action"] == A.NOT_GUILD_PR.value:
+            row = {"action": WA.KEPT.value, "why": WW.NOT_GUILD_PR.value, "detail": None}
+        else:
+            try:
+                row = remove(self.home, self.r.repo, issue, pr, rec["head_sha"], checkout, environ)
+            except Exception as e:  # noqa: BLE001 — a removal never stops the tick (kept, tried again)
+                row = {"action": WA.KEPT.value, "why": WW.GIT_FAILED.value, "detail": f"{type(e).__name__}: {e}"[:300]}
+        if row["why"] == WW.GIT_FAILED.value and tries >= defaults.AFTERCARE_WRITE_TRIES:
+            row = dict(row, why=WW.GIT_FAILED_GIVEN_UP.value)
+        rec["worktree"] = {"action": row["action"], "why": row["why"], "at": store.now_ts(self.now), "tries": tries,
+                           "detail": str(row["detail"])[:300] if row.get("detail") else None}
+        if row["action"] == WA.REMOVED.value:
+            self.led["done"]["worktrees_removed"] = self.led["done"].get("worktrees_removed", 0) + 1
+            self.wt_removed.append(issue)
+        elif row["action"] == WA.KEPT.value:
+            self.wt_kept[str(issue)] = row["why"]
+            if row["why"] == WW.UNPUSHED.value:
+                self.add(note(K.WORKTREE_KEPT, issue=issue, pr=pr, key=f"worktree:{pr}", code=row["why"]))
+
     # -- the flow's stops waiting for a person (local records only) --
     def human(self):
         last = {}
@@ -417,11 +462,15 @@ def line(n):
         return f"- review comments: {at} — {n['n']} new{resume}"
     if n["kind"] == K.CI_FAILED.value:
         return f"- CI failed: {at} at `{(n['sha'] or '?')[:7]}` — {n['n']} failing"
+    if n["kind"] == K.WORKTREE_KEPT.value:
+        return (f"- worktree kept: {at} — its HEAD has commits GitHub does not have (`{n['code']}`); the branch "
+                f"`gld/{issue}` stays — a person looks at it (`engine.py records worktrees` lists it)")
     return f"- could not {'close' if n['what'] == 'close' else 'clean the labels of'} #{issue} (`{n['code']}`) — a person does it"
 
 
 SHORT = {K.MERGED.value: "merged", K.CHANGES_REQUESTED.value: "changes requested", K.REVIEW_COMMENT.value: "review",
-         K.CI_FAILED.value: "CI failed", K.HUMAN_WAIT.value: "waiting", K.WRITE_FAILED.value: "could not"}
+         K.CI_FAILED.value: "CI failed", K.HUMAN_WAIT.value: "waiting", K.WRITE_FAILED.value: "could not",
+         K.WORKTREE_KEPT.value: "worktree kept"}
 
 
 def comment_text(notes, at):
@@ -483,7 +532,7 @@ def _deliver(t, gh, tracker, now, notify, environ):
     if ok:
         for n in pending:
             led["notified"].append(n["key"])
-            led["counts"][n["kind"]] += 1
+            led["counts"][n["kind"]] = led["counts"].get(n["kind"], 0) + 1     # 1.5.9: a ledger from before a kind
             led["recent"].append({"at": at, "kind": n["kind"], "issue": n["issue"], "pr": n["pr"]})
         led["pending"] = []
     else:
@@ -506,10 +555,12 @@ def _deliver(t, gh, tracker, now, notify, environ):
             led["desktop_failed"] += 1
 
 
-def tick(gh, fp, items, *, home, now, environ=None, notify=desktop_notify):
+def tick(gh, fp, items, *, home, now, environ=None, notify=desktop_notify, worktrees=None, checkout=None):
     """One tick (§2): the flow's pull requests (`items` = flow.json items), its stops waiting for a person, the
     notifications. Returns {log: the flow log line's data or None (nothing happened), reads, warnings: []}.
-    Unreadable when the ledger does not read."""
+    Unreadable when the ledger does not read. 1.5.9 W: `worktrees` = worktrees.after_pr when features.worktree-cleanup
+    is in effect (None: off) — the ended pull requests' Issue worktrees (`checkout`: the flow's checkout, for an Issue
+    whose records name none)."""
     led = load(fp)
     if led is None:
         led = empty(fp.repo, fp.tracker)
@@ -523,6 +574,8 @@ def tick(gh, fp, items, *, home, now, environ=None, notify=desktop_notify):
         stopped = e.code
         if e.code == "reads-max":
             t.errors.append("reads-max")
+    if worktrees is not None:
+        t.worktrees(worktrees, checkout, environ)
     t.human()
     _deliver(t, gh, fp.tracker, now, notify, environ)
     led["last_tick"], led["ticks"] = store.now_ts(now), led["ticks"] + 1
@@ -530,9 +583,11 @@ def tick(gh, fp, items, *, home, now, environ=None, notify=desktop_notify):
     kinds = {}
     for n in t.notes:
         kinds[n["kind"]] = kinds.get(n["kind"], 0) + 1
-    did = t.merged or t.closed or t.labels or kinds or t.errors
+    did = t.merged or t.closed or t.labels or kinds or t.errors or t.wt_removed or t.wt_kept
     log = None if not did else {"checked": t.checked, "merged": t.merged, "closed": t.closed, "labels": t.labels,
                                 "notified": kinds, "errors": t.errors, "stopped": stopped, "reads": t.r.count}
+    if log is not None and (t.wt_removed or t.wt_kept):
+        log["worktrees"] = {"removed": t.wt_removed, "kept": t.wt_kept}
     warnings = [f"after the pull requests: stopped at `{stopped}`"] if stopped and stopped != "reads-max" else []
     return {"log": log, "reads": t.r.count, "warnings": warnings}
 
@@ -556,6 +611,7 @@ def summary(led):
             "merged": sum(1 for r in led["prs"].values() if r["state"] == "merged"),
             "issues_closed": led["done"][A.CLOSED.value], "github_closed": led["done"][A.GITHUB_CLOSED.value],
             "reopened_left": led["done"][A.REOPENED_LEFT.value], "labels_removed": led["done"]["labels_removed"],
+            "worktrees_removed": led["done"].get("worktrees_removed", 0),
             "notified": dict(led["counts"]), "pending": len(led["pending"]), "errors": len(led["errors"])}
 
 
@@ -568,6 +624,7 @@ def facts_lines(a):
     sent = " · ".join(f"{k} {v}" for k, v in a["notified"].items() if v) or "none"
     return [f"after the PRs (last tick {a['last_tick'] or '—'}): watched {a['watched']} · merged {a['merged']} · "
             f"Issues closed by the flow {a['issues_closed']} (by GitHub {a['github_closed']}, reopened left "
-            f"{a['reopened_left']}) · labels taken off {a['labels_removed']}",
+            f"{a['reopened_left']}) · labels taken off {a['labels_removed']}"
+            + (f" · worktrees removed {a['worktrees_removed']}" if a.get("worktrees_removed") else ""),
             f"after the PRs, notified: {sent}" + (f" · pending {a['pending']}" if a["pending"] else "")
             + (f" · errors {a['errors']}" if a["errors"] else "")]

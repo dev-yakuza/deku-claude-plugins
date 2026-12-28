@@ -656,6 +656,7 @@ AFTERCARE_NOTIFIED_MAX = 200                # the ledger keeps this many notific
 AFTERCARE_LINES_MAX = 30                    # notification lines in one tracker comment (the rest: a count)
 AFTERCARE_MARKER_NAME = "flow-aftercare"    # github.post_comment's marker: <!-- guild:flow-aftercare -->
 AFTERCARE_DESKTOP_TIMEOUT_S = 10            # the macOS notification (osascript) at most
+AFTERCARE_WORKTREES_MAX = 5                 # 1.5.9 W: ended PRs whose Issue worktree one tick looks at (local git)
 # 1.5.7 B (user decision 12-24; features.board-cards): the sprint run and the flow move the sprint board's cards
 BOARD_WRITE_TRIES = 3                       # a card whose write failed this many chances is given up (counted)
 BOARD_RESOLVE_TRIES = 3                     # the project's ids not read this many times → no card write in this run

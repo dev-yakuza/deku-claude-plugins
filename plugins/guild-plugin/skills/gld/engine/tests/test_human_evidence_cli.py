@@ -149,6 +149,49 @@ class Runs(Base):
         self.assertRegex(rel, r"\Ahe-[0-9a-f]{12}/tree-(run|base)\Z")
         self.assertEqual(r["step"], "test")
 
+    def test_the_helpers_pid_is_beside_its_trees_while_they_stand(self):
+        """1.5.9 E: tmp/he-<hex>/owner.json names the helper's pid before any tree runs — what `records worktrees`
+        reads when a helper killed with its terminal leaves its trees; the folder goes with them at the end."""
+        import json
+        seen, real = [], eh._one
+
+        def spy(request, name, t, *rest):
+            from gxengine import worktrees
+            owner = os.path.join(os.path.dirname(t.work_tree), eh.OWNER_JSON)
+            with open(owner, encoding="utf-8") as f:
+                seen.append(json.load(f))
+            self.assertTrue(worktrees._owner_locked(owner), "the helper holds owner.json's lock while it runs")
+            return real(request, name, t, *rest)
+        with mock.patch.object(eh, "_one", side_effect=spy):
+            self.helper("green", "green")
+        self.assertEqual([(o["pid"], o["repo"], o["issue"]) for o in seen], [(os.getpid(), REPO, ISSUE)])
+        self.assertEqual(os.listdir(os.path.join(self.home, "tmp")), [])
+
+    def test_the_command_inherits_the_owner_lock(self):
+        """1.5.9 E: the command a helper runs holds owner.json's lock too (runner.run_plain keep_fds) — it runs in its
+        own session and may outlive a helper killed with its terminal."""
+        import fcntl
+        from gxengine import runner
+        lock = os.path.join(self.root, "owner.json")
+        with open(lock, "w", encoding="utf-8") as f:
+            f.write("{}")
+        fd = os.open(lock, os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        probe = os.path.join(self.root, "probe.py")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("import os, sys\nfd, path = int(sys.argv[1]), sys.argv[2]\ntry:\n"
+                    "    same = os.fstat(fd).st_ino == os.stat(path).st_ino\nexcept OSError:\n    same = False\n"
+                    "print('inherited' if same else 'not inherited')\n")
+        os.makedirs(os.path.join(self.root, "rec"))
+        log = os.path.join(self.root, "rec", "a.log")
+        for keep, want in (((fd,), "inherited"), ((), "not inherited")):
+            r = runner.run_plain(f"python3 {probe} {fd} {lock}", self.root, dict(self.repo.env), 30, log + want[:3],
+                                 os.path.join(self.root, "rec"), keep_fds=keep)
+            self.assertEqual(r.exit_code, 0)
+            with open(log + want[:3], encoding="utf-8") as f:
+                self.assertIn(want + "\n", f.read())
+        os.close(fd)
+
     def test_green_once_on_the_head_and_env_failed_once(self):
         r, got, _ = self.helper("green", "green")
         self.assertEqual([e["name"] for e, _ in got["runs"]], ["run-1"])

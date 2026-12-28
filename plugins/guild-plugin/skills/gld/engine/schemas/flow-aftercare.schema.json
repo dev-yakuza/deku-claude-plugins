@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "gld/flow-aftercare",
   "title": "The flow's after-the-pull-request ledger (1.5.6 G7, v156/flow-aftercare-design.md)",
-  "description": "Engine-local, records/<owner>/<repo>/flow/aftercare.json, written whole by aftercare.tick (features.flow-aftercare). `prs`: each pull request of the flow's items it looked at, by number — its last state, what was done to its Issue (`issue_action`, codes.AftercareAction), the labels it took off, the tries of a write, the review watermarks (`seen`, github.pr_review_watermarks) and the head whose CI it judged. `notified`: the keys of the notifications sent (newest last, AFTERCARE_NOTIFIED_MAX) — a key is never notified twice. `pending`: notifications whose tracker comment did not land yet. `counts`: notifications sent by kind; `done`: what was done to Issues and labels. Codes and numbers only — no review text, no title.",
+  "description": "Engine-local, records/<owner>/<repo>/flow/aftercare.json, written whole by aftercare.tick (features.flow-aftercare). `prs`: each pull request of the flow's items it looked at, by number — its last state, what was done to its Issue (`issue_action`, codes.AftercareAction), the labels it took off, the tries of a write, the review watermarks (`seen`, github.pr_review_watermarks) and the head whose CI it judged. `notified`: the keys of the notifications sent (newest last, AFTERCARE_NOTIFIED_MAX) — a key is never notified twice. `pending`: notifications whose tracker comment did not land yet. `counts`: notifications sent by kind; `done`: what was done to Issues and labels (1.5.9 W: and `worktrees_removed`, the Issue worktrees removed — optional in a ledger written before). `prs[].worktree` (1.5.9 W): what happened to the Issue worktree. Codes and numbers only — no review text, no title.",
   "$defs": {
     "ts": {
       "type": "string",
@@ -48,7 +48,8 @@
         "review-comment",
         "ci-failed",
         "human-wait",
-        "write-failed"
+        "write-failed",
+        "worktree-kept"
       ]
     },
     "action": {
@@ -215,6 +216,54 @@
             "passed",
             null
           ]
+        },
+        "worktree": {
+          "description": "1.5.9 W (features.worktree-cleanup, worktrees.remove): what happened to the Issue worktree once the pull request ended — removed, gone (no worktree), kept and why (worktrees' codes: dirty, running, not-engine-worktree, other-branch, locked, unpushed, no-checkout, git-failed, git-failed-given-up, not-guild-pr, not-the-issues-pr); `tries` the ticks that looked; `detail` local only (the dirty files, git's words). Absent until a tick with the switch on looked.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "why",
+            "at",
+            "tries",
+            "detail"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "removed",
+                "gone",
+                "kept"
+              ]
+            },
+            "why": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/code"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "at": {
+              "$ref": "#/$defs/ts"
+            },
+            "tries": {
+              "$ref": "#/$defs/count"
+            },
+            "detail": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
         }
       }
     },
@@ -471,6 +520,9 @@
         },
         "write-failed": {
           "$ref": "#/$defs/count"
+        },
+        "worktree-kept": {
+          "$ref": "#/$defs/count"
         }
       }
     },
@@ -506,6 +558,9 @@
           "$ref": "#/$defs/count"
         },
         "labels_removed": {
+          "$ref": "#/$defs/count"
+        },
+        "worktrees_removed": {
           "$ref": "#/$defs/count"
         }
       }

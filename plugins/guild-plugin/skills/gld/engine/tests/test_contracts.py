@@ -1384,6 +1384,7 @@ LAYERS = {
     "harnesswrite": 3,                 # 1.4.2 hwrite: init / update writes (the edition's parts injected by initharness)
     "triage": 4,                                                                # 1.2.0 TR2
     "rollback": 4,                                                              # 1.2.0 RB1
+    "worktrees": 4,                                                             # 1.5.9 W: Issue worktrees removed
     "memberrun": 4,                                                             # 1.1.0 E3
     "epic": 4,                                                                  # 1.1.0 E4
     "epicinteg": 4,                                                             # 1.1.0 E5
@@ -1547,6 +1548,17 @@ SAME_LAYER = {
     ("cli", "maintscan"), ("maintscan", "basecheck"),                           # 1.5.0 item 2: engine.py maintenance;
                                                                                 # commands.audit / outdated run as a
                                                                                 # base check runs a command (collect)
+    ("worktrees", "lifecycle"),                                                 # 1.5.9 W: the Issue lock (an engine on
+                                                                                # it keeps its worktree; held to remove)
+    ("retention", "worktrees"),                                                 # 1.5.9 W: records prune — the member's
+                                                                                # worktree first (worktrees.remove)
+    ("flow", "worktrees"),                                                      # 1.5.9 W: the tick's after_pr, handed
+                                                                                # to aftercare (L3: no lifecycle there)
+    ("driver", "worktrees"),                                                    # 1.5.9 W ③: dead runs' temporary
+                                                                                # trees at a run's start and end
+    ("cli", "worktrees"),                                                       # 1.5.9 W: engine.py records worktrees
+    ("evolvepr", "worktrees"),                                                  # 1.5.9 E: the next evolve run's start
+                                                                                # removes a merged run's worktree
 }
 
 # 1.2.0 S1: the second table — the target layer of every module (design target-design §1.1). Report only: nothing
@@ -1588,6 +1600,7 @@ TARGET_LAYERS = {
     # apps
     "cli": "apps", "sprint": "apps", "epic": "apps", "epicinteg": "apps", "memberrun": "apps", "triage": "apps",
     "initconfig": "apps", "initharness": "apps", "harnesswrite": "apps", "canaryrun": "apps", "rollback": "apps", "retention": "apps",
+    "worktrees": "apps",                                         # 1.5.9 W: the engine's Issue worktrees removed (git, locks)
     "channel": "apps", "basecheck": "apps", "digest": "apps", "incidents": "apps",
     "driver": "apps", "measure": "apps",                         # (S1) driver: apps until its loop moves to core
     "replay": "apps", "replay_variants": "apps",                 # 1.2.0 M2: the R0 tool and its variants

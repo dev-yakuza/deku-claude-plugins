@@ -545,8 +545,9 @@ class OutputNotOnSrtsPipe(Base):
         self.assertTrue(self.log("red").endswith("boom\n"), self.log("red"))
         raw = json.loads(json.dumps(CONFIG))
         paths = runner._with_dirs(self.paths("limit"), self.ctx)
-        inp = runner._run_input(raw, "limit", 1, ISSUE, paths, "echo before-the-limit; sleep 30", 2)
-        r = runner.run_named(inp, self.attempt_dir("limit"), self.base_env, SRT, 2)
+        # 1.5.9: SHORT_S, not 2 s — the echo must come before the limit, after srt's start (1.8-2.1 s at load 40-77)
+        inp = runner._run_input(raw, "limit", 1, ISSUE, paths, "echo before-the-limit; sleep 30", SHORT_S)
+        r = runner.run_named(inp, self.attempt_dir("limit"), self.base_env, SRT, SHORT_S)
         self.assertEqual((r.exit_code, r.timed_out), (None, True))
         with open(r.log_file, encoding="utf-8") as f:
             self.assertIn("before-the-limit\n", f.read(), "a timed-out command's output reaches the log")
@@ -872,9 +873,10 @@ class OutputPipeHeldOutsideTheGroup(unittest.TestCase):
         self.assert_cut_log(text)
 
     def test_returns_after_the_time_limit_and_drain(self):
-        rc, timed_out, elapsed, text = self.spawn("sleep", timeout_s=1)
+        # 1.5.9: 5 s, not 1 — the leader's start, its output and the escaped child's must come before the limit
+        rc, timed_out, elapsed, text = self.spawn("sleep", timeout_s=5)
         self.assertEqual((rc, timed_out), (None, True))
-        self.assertLess(elapsed, 9.0, "waited for the escaped child instead of the limit + DRAIN_S")
+        self.assertLess(elapsed, 13.0, "waited for the escaped child instead of the limit + DRAIN_S")
         self.assert_escaped_child_still_running()
         self.assert_cut_log(text)
 

@@ -1758,6 +1758,8 @@ class AftercareKind(_Str):
     CI_FAILED = "ci-failed"              # a check run or a commit status of the head failed
     HUMAN_WAIT = "human-wait"            # one of the flow's items stopped needs_human
     WRITE_FAILED = "write-failed"        # closing the Issue or cleaning its labels failed AFTERCARE_WRITE_TRIES times
+    WORKTREE_KEPT = "worktree-kept"      # 1.5.9 W (features.worktree-cleanup): the ended PR's Issue worktree has commits
+                                         # GitHub does not have — kept, a person looks (worktrees.UNPUSHED)
 
 
 class AftercareAction(_Str):
@@ -1768,6 +1770,39 @@ class AftercareAction(_Str):
     NOT_GUILD_PR = "not-guild-pr"        # merged, but its head is not this repository's gld/<N> of the item's Issue
     CLOSE_FAILED = "close-failed"        # merged, GitHub left it open and the close failed AFTERCARE_WRITE_TRIES times
     CLOSED_UNMERGED = "closed-unmerged"  # the pull request was closed without a merge: nothing is written
+
+
+class WorktreeAction(_Str):
+    """1.5.9 W (features.worktree-cleanup): what worktrees.remove did with one Issue worktree `.gld-<repo>-<N>`."""
+    REMOVED = "removed"                  # the folder and git's registration of it are gone (never the branch)
+    KEPT = "kept"                        # a safeguard kept it (WorktreeWhy)
+    GONE = "gone"                        # there was no worktree (a registration without its folder is pruned)
+    WOULD = "would-remove"               # the dry run: every safeguard passed, nothing was removed
+
+
+class WorktreeWhy(_Str):
+    """1.5.9 W: why worktrees.remove kept an Issue worktree (the safeguards of worktrees.py, in the order checked)."""
+    NO_CHECKOUT = "no-checkout"          # neither the records nor the caller name a main checkout that is there
+    NOT_ENGINE = "not-engine-worktree"   # not exactly paths.issue_worktree, not registered, a link, its gitfile elsewhere
+    LOCKED = "locked"                    # `git worktree lock` — a person's word
+    OTHER_BRANCH = "other-branch"        # not on gld/<N> (another branch or detached)
+    RUNNING = "running"                  # a live engine holds the Issue lock
+    DIRTY = "dirty"                      # a tracked change or an untracked file (an ignored file is no change)
+    UNPUSHED = "unpushed"                # HEAD has commits GitHub does not have (not the PR's head, not the last push,
+                                         # no remote-tracking ref reaches it)
+    GIT_FAILED = "git-failed"            # git could not say (or refused the removal)
+    GIT_FAILED_GIVEN_UP = "git-failed-given-up"   # the flow: git-failed AFTERCARE_WRITE_TRIES ticks in a row
+    NOT_GUILD_PR = "not-guild-pr"        # the flow: the merged PR is not the Issue's Guild PR (aftercare)
+    NOT_THE_ISSUES_PR = "not-the-issues-pr"       # the Issue's records name another pull request
+    WAITING = "waiting"                  # records worktrees' `stale`: the Issue's run stopped and waits (state.json
+                                         # `stop`) — a resume runs in this worktree; never offered for its age alone
+    NO_PR = "no-pr"                      # 1.5.9 E: an evolve run that has not opened its PR (no pr.json) — it is
+                                         # running or resumes in this worktree; never removed
+
+
+WORKTREE_RETRY = frozenset({WorktreeWhy.RUNNING.value, WorktreeWhy.GIT_FAILED.value})
+"""1.5.9 W: kept for a reason that may pass by itself — the flow looks again at its next tick (git-failed at most
+AFTERCARE_WRITE_TRIES times); every other reason is a person's to look at."""
 
 
 class TuneKind(_Str):

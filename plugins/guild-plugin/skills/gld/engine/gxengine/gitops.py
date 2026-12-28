@@ -561,6 +561,31 @@ def create_issue_worktree(main_checkout, worktree, branch, base_sha, remote="ori
     return ctx
 
 
+def restore_issue_worktree(ctx):
+    """1.5.9 W6: re-add an Issue worktree the engine itself removed after its PR ended (worktrees.after_pr, or a
+    person's `records worktrees --apply --pick`) — `git worktree remove` (no --force: it was clean) + prune leave
+    neither the worktree nor its admin dir, while state.json still pins both, so verify_pins would call the resume
+    tampering. Only when BOTH are gone and the branch still exists: `git worktree add <work_tree> <branch>` (hooks
+    off, under the shared git lock); the re-made admin dir must be the pinned one, else the fresh clean tree is
+    removed again and GitError says so. False (nothing done) in every other case — verify_pins then judges as
+    before. GitError when the add fails (the branch is checked out elsewhere, …)."""
+    if ctx.git_dir == ctx.common_dir or os.path.lexists(ctx.work_tree) or os.path.lexists(ctx.git_dir):
+        return False
+    branch = _need_branch(ctx.branch)
+    main = ctx.main_checkout
+    try:
+        _plain_git(main, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch], ctx.base_env)
+    except GitError:
+        return False
+    _shared(ctx.common_dir, lambda: _plain_git(main, ["worktree", "add", "-q", ctx.work_tree, branch], ctx.base_env),
+            retry_ok=lambda: not os.path.lexists(ctx.work_tree))
+    admin = _resolve_admin(os.path.realpath(ctx.work_tree), os.path.realpath(ctx.common_dir))
+    if admin != os.path.realpath(ctx.git_dir):
+        _shared(ctx.common_dir, lambda: _plain_git(main, ["worktree", "remove", ctx.work_tree], ctx.base_env))
+        raise GitError(f"re-made {ctx.work_tree} got the admin dir {admin}, not the pinned {ctx.git_dir}")
+    return True
+
+
 def head(ctx):
     """HEAD SHA of the worktree."""
     sha = git(ctx, "rev-parse", "--verify", "HEAD^{commit}").strip()

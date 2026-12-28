@@ -186,6 +186,21 @@ and 40 GitHub reads a time, the longest unseen first; an item that ended more th
   `/gld resume N`; never a review's text) and **one macOS notification** (`osascript`, local, never on another
   system or with `GLD_NO_DESKTOP_NOTIFY` set; its failure changes nothing). A comment that did not land is posted
   with the next tick's (three tries).
+- **The Issue worktree** (1.5.9, `features.worktree-cleanup`, on by default — no requires; local only, nothing on
+  GitHub): a pull request seen merged or closed without a merge has its Issue's worktree `.gld-<repo>-<N>` removed —
+  `git worktree remove` without `--force`, then `git worktree prune`, under the shared git lock and the Issue lock — at
+  most 5 a tick, only when every safeguard of worktrees.py passes: no uncommitted change and no untracked file (an
+  ignored file is fine), no live engine on the Issue, the exact path `paths.issue_worktree` of the records' main
+  checkout, registered, on `gld/<N>`, not `git worktree lock`ed, and no commit GitHub does not have (HEAD is the pull
+  request's head or an ancestor of it, the engine's last push, or reached by a remote-tracking ref). A merged pull
+  request that is not the Issue's Guild PR, or one the records do not name as the Issue's, is left alone. Kept for an
+  engine on the Issue or a git failure it is looked at again at the next ticks (a git failure three times); a worktree
+  kept for commits GitHub does not have is said once (`worktree-kept`, numbers and codes — never a local path). The
+  branch `gld/<N>` (local and remote) always stays; the Issue's next resume (a reopened pull request's review round)
+  re-makes the folder from it before anything else, and `git worktree add ../.gld-<repo>-<N> gld/<N>` brings it back
+  by hand. The pull request's ledger record keeps `worktree` {action removed / gone / kept, why, at, tries, detail}; the
+  `aftercare` log line `worktrees` {removed, kept}; `flow facts` the count. The worktrees of PRs the flow never saw
+  (older ones, a person's dev) are `engine.py records worktrees`' — `/gld status` lists them for a person's pick.
 Never: a push, a merge, a pull request retargeted or made ready, a branch deleted, a pull request comment. Nothing of
 it stops the flow or counts in its failure streak: a refused read (a rate limit, 403) ends that tick, a refused write
 is tried again at the next ticks, anything else is a `warning` line. Records: flow/aftercare.json (schema

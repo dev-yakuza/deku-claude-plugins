@@ -5,6 +5,7 @@ detached child process, as Playwright's Chromium is). No Chromium, no network, n
 The boundary of the real browser was measured (24-redesign/v142/e2e-browser-design.md, ops/v142-e2e-report.md).
 """
 
+import contextlib
 import copy
 import json
 import os
@@ -155,9 +156,13 @@ class Runs(TR.Base):
         raw = config()
         raw["commands"]["e2e"]["cmd"] = "[ -f marker.txt ] || exit 0; sleep 30.142"
         cfg = repoconfig.RepoConfig(raw)
-        cfg.command = lambda name: dict(repoconfig.RepoConfig(raw).command(name), timeout_s=2)
+        # 1.5.9: TR.SHORT_S, not 2 s — the limit is the base run's too, and its quick path (srt start + `exit 0`) took
+        # 1.8-2.1 s at load 40-77: a timed-out base is run again and a fourth browser starts (1.5.9 run_all-1, 4 != 3)
+        cfg.command = lambda name: dict(repoconfig.RepoConfig(raw).command(name), timeout_s=TR.SHORT_S)
         r = self.run_step("e2e", config=cfg)
         self.assertTrue(r.run["timed_out"])
+        self.assertTrue(r.run["rerun"]["timed_out"])
+        self.assertEqual((r.run["base_run"]["exit_code"], r.run["base_rerun"]), (0, None), "the base is green once")
         self.assert_clean(servers=3)
 
     def test_a_server_that_ignores_its_stdin_is_killed_with_its_browser(self):
@@ -183,13 +188,53 @@ class Runs(TR.Base):
 
     def test_a_browser_that_dies_is_no_verdict(self):
         raw = config()
-        raw["commands"]["e2e"]["cmd"] = "touch \"$TMPDIR/up\"; sleep 1.5; exit 1"
-        real = runner._spawn_group
+        raw["commands"]["e2e"]["cmd"] = "touch \"$TMPDIR/up\"; exit 1"
+        real, servers = runner._spawn_group, []
 
         def spawn(argv, *a, **kw):
-            with open(self.box_log(), encoding="utf-8") as f:
-                pid = int(f.read().split("PID ")[1].split()[0])
-            os.kill(pid, signal.SIGKILL)
+            if servers[0].poll() is None:        # once: srt started again (_spawn_srt, under load) finds it gone
+                with open(self.box_log(), encoding="utf-8") as f:
+                    pid = int(f.read().split("PID ")[1].split()[0])
+                os.kill(pid, signal.SIGKILL)
+                # 1.5.9: a bound, not a race — the server ends with its browser before the command starts (was:
+                # `sleep 1.5` in the command, and the server's exit had to fit in it)
+                servers[0].wait(timeout=30)
+            return real(argv, *a, **kw)
+        inp = runner._run_input(raw, "e2e", 1, TR.ISSUE, self.paths("e2e"), raw["commands"]["e2e"]["cmd"], 60)
+        browser = browserbox.Browser
+        with mock.patch.object(runner, "_spawn_group", spawn), \
+                mock.patch.object(browserbox, "Browser", lambda ws, proc: servers.append(proc) or browser(ws, proc)):
+            r = runner.run_named(inp, self.attempt_dir("e2e"), self.base_env, TR.SRT, 60, browser=VERSION)
+        self.assertEqual(r.exit_code, 1)
+        self.assertIn(runner.BROWSER_LOST, self.log("e2e"))
+        self.assertIn(runner.BROWSER_LOST, runner._env_failed(r, {"command": "x"}))
+
+    def test_a_browser_that_ends_as_the_command_ends_is_no_verdict_either(self):
+        """1.5.9 L: the browser ends by itself just before the command does, and its server says so only later (real
+        Playwright 1.59 says 'close' on the browser process's 'close', after every holder of its stdio ended — later than
+        its 'exit'; here 'close' never comes by itself, and close() waits for it as Playwright's does — past the
+        engine's STOP_GRACE_S, after which the server is killed and could not say exit 4 any more) — the engine looks again once the server has ended (its exit 4), not only right after the
+        command."""
+        core = browserbox.core_dir(self.eng, VERSION)
+        with open(core + "/index.js", "a", encoding="utf-8") as f:
+            f.write("const real = exports.chromium.launchServer;\n"
+                    "exports.chromium.launchServer = async (o) => { const s = await real(o); const c = s.process();"
+                    " c.removeAllListeners('exit'); c.on('exit', () => process.stderr.write('BROWSER EXITED\\n'));"
+                    " s.close = () => new Promise(() => {}); return s; };\n")
+        raw = config()
+        raw["commands"]["e2e"]["cmd"] = "exit 1"
+        real, killed = runner._spawn_group, []
+
+        def spawn(argv, *a, **kw):
+            if not killed:                       # once: srt started again (_spawn_srt) finds it gone
+                with open(self.box_log(), encoding="utf-8") as f:
+                    pid = int(f.read().split("PID ")[1].split()[0])
+                os.kill(pid, signal.SIGKILL)
+                killed.append(pid)
+                end = time.monotonic() + 30      # a bound, not a race: the server has seen its browser end
+                while "BROWSER EXITED" not in self.said():
+                    self.assertLess(time.monotonic(), end, "the server never saw its browser end")
+                    time.sleep(0.05)
             return real(argv, *a, **kw)
         inp = runner._run_input(raw, "e2e", 1, TR.ISSUE, self.paths("e2e"), raw["commands"]["e2e"]["cmd"], 60)
         with mock.patch.object(runner, "_spawn_group", spawn):
@@ -197,6 +242,21 @@ class Runs(TR.Base):
         self.assertEqual(r.exit_code, 1)
         self.assertIn(runner.BROWSER_LOST, self.log("e2e"))
         self.assertIn(runner.BROWSER_LOST, runner._env_failed(r, {"command": "x"}))
+        self.assert_clean()
+
+    def test_a_browser_that_lives_to_the_end_is_not_lost(self):
+        """1.5.9 L: the engine's own end of the server (stdin closed, exit 0) is never read as the browser's death."""
+        raw = config()
+        raw["commands"]["e2e"]["cmd"] = "exit 1"
+        inp = runner._run_input(raw, "e2e", 1, TR.ISSUE, self.paths("e2e"), raw["commands"]["e2e"]["cmd"], 60)
+        r = runner.run_named(inp, self.attempt_dir("e2e"), self.base_env, TR.SRT, 60, browser=VERSION)
+        self.assertEqual(r.exit_code, 1)
+        self.assertNotIn(runner.BROWSER_LOST, self.log("e2e"))
+        self.assert_clean()
+
+    def said(self):
+        with open(self.box_log(), encoding="utf-8") as f:
+            return f.read()
 
     def box_log(self):
         parent = os.path.dirname(self.paths("e2e")["run_tmp"])
@@ -305,6 +365,86 @@ class BaseCheck(TB.Base):
         self.assertEqual((res.ok, res.problem), (False, "engine-error"))
         self.assertIn("is not installed for the engine", self.out.getvalue())
         self.assertFalse(os.path.exists(os.path.join(self.home, "cache", "acme", "app", "npm", "order")))
+
+
+class LostAfterTheCommand(TR.Base):
+    """1.5.9 L: whether the browser ended by itself is asked once the browser's block is over (its server ended),
+    never only right after the command — a fake browser that is still up at the command's end and lost after."""
+
+    def run_with(self, cmd, lost_during, lost_after):
+        @contextlib.contextmanager
+        def fake(*a, **kw):
+            served = types.SimpleNamespace(endpoint="ws://127.0.0.1:1/x", over=False)
+            served.lost = lambda: lost_after if served.over else lost_during
+            try:
+                yield served
+            finally:
+                served.over = True
+        raw = config()
+        raw["commands"]["e2e"]["cmd"] = cmd
+        inp = runner._run_input(raw, "e2e", 1, TR.ISSUE, self.paths("e2e"), cmd, 60)
+        with mock.patch.object(runner, "_browser", fake):
+            r = runner.run_named(inp, self.attempt_dir("e2e"), self.base_env, TR.SRT, 60, browser=VERSION)
+        return r, self.log("e2e")
+
+    def test_lost_once_the_server_has_ended(self):
+        r, log = self.run_with("exit 1", lost_during=False, lost_after=True)
+        self.assertIn(runner.BROWSER_LOST, log)
+        self.assertIn(runner.BROWSER_LOST, runner._env_failed(r, {"command": "x"}))
+
+    def test_lost_before_stays_lost(self):
+        _, log = self.run_with("exit 1", lost_during=True, lost_after=True)
+        self.assertEqual(log.count(runner.BROWSER_LOST), 1, "one line")
+
+    def test_never_lost(self):
+        _, log = self.run_with("exit 1", lost_during=False, lost_after=False)
+        self.assertNotIn(runner.BROWSER_LOST, log)
+
+    def test_a_green_run_is_green_whatever_the_browser_did(self):
+        """The order (runner._env_failed): a timeout, then green, then a lost browser — the line is a fact either way."""
+        r, log = self.run_with("exit 0", lost_during=False, lost_after=True)
+        self.assertTrue(r.green)
+        self.assertIn(runner.BROWSER_LOST, log)
+        self.assertIsNone(runner._env_failed(r, {"command": "x"}))
+
+
+class BrowserLost(unittest.TestCase):
+    """1.5.9 L: browserbox.Browser.lost — during the run: the server ended; once the engine has ended it: it had
+    ended before, or it said with its own exit (LOST_EXIT) that its browser had ended."""
+
+    def browser(self, during):
+        proc = mock.Mock()
+        proc.poll.return_value = during
+        proc.returncode = during
+        b = browserbox.Browser("ws://127.0.0.1:1/x", proc)
+        return b, proc
+
+    def test_during_the_run(self):
+        self.assertFalse(self.browser(None)[0].lost())
+        self.assertTrue(self.browser(browserbox.LOST_EXIT)[0].lost())
+        self.assertTrue(self.browser(1)[0].lost(), "a server that crashed is gone too")
+
+    def test_once_the_engine_ended_it(self):
+        for before, code, lost in ((None, 0, False), (None, -signal.SIGKILL, False), (None, -signal.SIGTERM, False),
+                                   (None, browserbox.LOST_EXIT, True), (1, 1, True), (0, 0, True)):
+            with self.subTest(before=before, code=code):
+                b, proc = self.browser(before)
+                b.ending()
+                proc.poll.return_value = proc.returncode = code
+                self.assertIs(b.lost(), lost)
+
+    def test_serve_marks_the_end_before_it_stops_the_server(self):
+        seen = []
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        with mock.patch.object(browserbox, "problem", return_value=None), \
+                mock.patch.object(browserbox, "_start", return_value=(proc, "log")), \
+                mock.patch.object(browserbox, "_answer", return_value={"ws": "ws://127.0.0.1:1/x", "pid": 0}), \
+                mock.patch.object(browserbox, "_stop", lambda p, pid, kill: seen.append(b._ended_first)):
+            with browserbox.serve(VERSION, engine_home="/e", plugin_root="/p", srt_bin="/s", settings_path="/x",
+                                  box="/b", tmpdir="/t", env={"PATH": "/bin"}, profile_of=str, kill=None) as b:
+                self.assertIsNone(b._ended_first)
+        self.assertEqual(seen, [False])
 
 
 class Settings(unittest.TestCase):

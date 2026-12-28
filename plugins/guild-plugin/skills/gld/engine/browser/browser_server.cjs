@@ -7,7 +7,10 @@
 // First it tries its own boundary: the file must not be readable, the folder not writable, an address outside this
 // machine not reachable — each refused by the sandbox (EPERM / EACCES), or no browser starts. Then one JSON line on
 // stdout: {"ws", "pid"} or {"error"}. It ends when its stdin closes (the engine is done, or dead) and, with exit 4,
-// when the browser ends by itself.
+// when the browser ends by itself — 1.5.9 L2: also when its stdin closes after the browser process ended but before
+// Playwright said 'close' (it does on that process's 'close', once every holder of its stdio ended — a helper process
+// of the browser may keep it; its 'exit' sets exitCode before). The engine reads exit 4 as "the browser ended during
+// the run" (browserbox.LOST_EXIT).
 'use strict';
 const fs = require('fs');
 const net = require('net');
@@ -51,9 +54,14 @@ function noNetwork() {
   const server = await chromium.launchServer({ host: '127.0.0.1', port: 0 });
   let ending = false;
   server.on('close', () => { if (!ending) process.exit(4); });
+  const browser = server.process();
   const end = async () => {
     if (ending) return;
     ending = true;
+    // 1.5.9 L2: looked at again at the end. Ended → exit 4 at once: Playwright's close() would wait for that 'close'
+    // (30 s), past the engine's grace, and a killed server says nothing; the engine ends Chromium's group and removes
+    // its temp folder either way
+    if (browser.exitCode !== null || browser.signalCode !== null) process.exit(4);
     await server.close().catch(() => {});
     process.exit(0);
   };

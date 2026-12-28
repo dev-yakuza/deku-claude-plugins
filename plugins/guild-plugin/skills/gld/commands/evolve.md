@@ -561,7 +561,7 @@ it record. For the shape, the ledger's last entry is enough — reading only its
    ```
    It opens at most one such proposal a run as a `guild:proposal` issue (features.evolve-method on the default branch; the shared cap of 4 open engine proposal issues) — the engine never starts it; a person decides. Report it in one line: "방법론 제안 이슈 #n — 사람 판단 (p1-unsupported)". A `method` proposal with an `override` is in the PR (step 10), never an issue.
 
-The worktree stays at `<wt>` after the PR (the human may push a fix to the branch from anywhere); it lives under the engine home, outside the repository.
+The worktree stays at `<wt>` after the PR (the human may push a fix to the branch from anywhere); it lives under the engine home, outside the repository. 1.5.9 E: once the PR is merged, the next run's step 0 removes it (`cleared: run <k>'s worktree …` — say it in one line of the report; `kept: …` likewise); a closed run's is listed by `/gld status` for the human. A gone worktree of a run that resumes comes back from its branch with step 0's call.
 
 ## Phase 7 — Ledger update (P7 — record the run)
 

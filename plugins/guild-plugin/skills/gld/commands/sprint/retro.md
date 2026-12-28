@@ -77,7 +77,7 @@ Each its own Bash call.
    `git branch --show-current` → `<b>` (empty = detached).
    `<b>` ≠ `<d>` → **stop before writing anything and ask** — these two options and no other:
    `체크아웃이 기본 브랜치 <d> 가 아닙니다(<b|detached>). 회고 기록(harness.json)은 <d> 에서만 커밋되고, 성장 단계(evolve)는 지금 브랜치를 분석해 거기에 커밋하게 됩니다. ① 중단 — 직접 <d> 로 옮기신 뒤(git switch <d>) /gld sprint retro 를 다시 실행(권장 · 아직 아무것도 쓰지 않았습니다) ② 이대로 진행 — 측정·기록·종료는 하고 harness.json 은 커밋하지 않으며 성장 단계는 보류`
-   **Never an option that moves the branch for the human** ("제가 옮기겠습니다" and the like — measured #1839: `main 으로 이동 후 진행 (Recommended)` became `git checkout main` + `git merge --ff-only`; the Hard rules below).
+   **Never an option that moves the branch for the human** ("제가 옮기겠습니다" and the like — measured #1839: `main 으로 이동 후 진행 (Recommended)` became `git checkout main` + `git merge --ff-only`; the Hard rules below). **Nor a worktree of your own on `<d>`** to run the retro or evolve from (1.5.9 E — word_app #2513 left `.gld-word_app-retro-2513`, and evolve #35 recorded it as its checkout): nothing owns or removes such a folder, and every engine run of the repository adds it to its sandbox's deny list while it stands — the two options above are the only ones.
    - ① → Return `OK: retro not started — checkout <b> is not <d>` — nothing was written, so the re-run is safe (the same ground as step 2's "partway").
    - ② → mark **HELD-EVOLVE** and go on: Phase 4 step 6 commits nothing, Phase 5 is held.
    - **DRY** → no question: one line `체크아웃 <b> — 실제 회고는 <d> 에서 하십시오`, then go on. `GLD_UNATTENDED=1` → the same line, no question (it stops after Phase 3 anyway).
@@ -863,7 +863,8 @@ the generated script and the run files below exist only for a sprint an older ve
 >   is `would-remove`: `#<issue> 엔진 기록 <records_bytes MB> · tmp <tmp_bytes MB> — PR <prs> (<why>)`, action *지움*
 >   (`why: incident` → *tmp 만 지움 — 사건 <...> 이 참조하는 기록은 남김*). Rows `kept` are listed under the exclusions with
 >   their `why` (`open-pr` 열린 PR · `no-pr` PR 없음 · `pr-unknown` PR 상태를 읽지 못함 · `running` 엔진 실행 중 ·
->   `nothing-here` 기록 없음).
+>   `nothing-here` 기록 없음). 1.5.9: a row's `worktree` (not `off`) adds ` · 워크트리 <would-remove 지움 · kept 남김 (<why>)>`
+>   to its line — the Issue worktree goes with the approved row (the branch stays); a kept one stays whatever is answered.
 > - **In step 3, after item 4**: 5. `python3 -I <<SKILL_DIR>>/engine/engine.py incidents prune --apply` (always — the dry
 >   rows above were the answer). 6. Only the approved record rows: `python3 -I <<SKILL_DIR>>/engine/engine.py records prune
 >   --repo OWNER/REPO --tracker T --issue <n> --issue <m> … --apply`; none approved → do not run it. Report what each

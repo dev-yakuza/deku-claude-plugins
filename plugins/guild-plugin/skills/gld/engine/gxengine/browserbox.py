@@ -43,6 +43,10 @@ SERVER_LOG = "server.log"
 PROFILE_TIMEOUT_S = 60
 START_TIMEOUT_S = 60
 STOP_GRACE_S = 10
+LOST_EXIT = 4
+"""1.5.9 L: browser/browser_server.cjs's exit when its browser ended by itself — also when it learns it only as the engine
+closes its stdin (the browser was gone by then; Playwright 1.59 says 'close' on the browser process's 'close', after
+every holder of its stdio ended — later than its 'exit')."""
 ENV_KEPT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "PLAYWRIGHT_BROWSERS_PATH")
 """All the server gets of the engine's environment (+ its own TMPDIR): no credential, no NODE_OPTIONS, no repository
 `run_env`. PLAYWRIGHT_BROWSERS_PATH is the person's own, when they keep Playwright's browsers elsewhere."""
@@ -97,10 +101,20 @@ class Browser:
 
     def __init__(self, endpoint, proc):
         self.endpoint, self._proc = endpoint, proc
+        self._ended_first = None                 # None: the engine has not begun to end the server
+
+    def ending(self):
+        """serve: the engine begins to end the server — whether it had already ended is kept for lost()."""
+        if self._ended_first is None:
+            self._ended_first = self._proc.poll() is not None
 
     def lost(self):
-        """True when the server ended before the engine ended it (the browser died during the run)."""
-        return self._proc.poll() is not None
+        """True when the browser ended by itself: the server ended before the engine began to end it, or (1.5.9 L) —
+        asked once serve's block is over — it said so with its exit (LOST_EXIT). Asked during the block: the server
+        has ended. A server the engine had to kill (its stdin was not enough) is not lost: it never said so."""
+        if self._ended_first is None:
+            return self._proc.poll() is not None
+        return self._ended_first or self._proc.returncode == LOST_EXIT
 
 
 def _node(script, plugin_root, env):
@@ -204,7 +218,8 @@ def _start(version, engine_home, plugin_root, srt_bin, settings_path, box, tmpdi
 
 @contextlib.contextmanager
 def serve(version, *, engine_home, plugin_root, srt_bin, settings_path, box, tmpdir, env, profile_of, kill):
-    """The browser server of one command run → Browser; ended when the block ends, whatever ended it.
+    """The browser server of one command run → Browser; ended when the block ends, whatever ended it. Its `lost()`
+    is the final word only after the block (1.5.9 L: the server's exit tells a browser that ended by itself).
 
     settings_path   the browser's srt settings (render.render_browser_srt, whose one write root is `<box>/tmp`), a
                     file of the engine records: also the file the server must not be able to read
@@ -220,10 +235,13 @@ def serve(version, *, engine_home, plugin_root, srt_bin, settings_path, box, tmp
         raise BrowserError(why)
     env = {k: env[k] for k in ENV_KEPT if k in env}
     proc, log = _start(version, engine_home, plugin_root, srt_bin, settings_path, box, tmpdir, env, profile_of)
-    pid = None
+    pid, browser = None, None
     try:
         got = _answer(proc, log, install_command(engine_home, version))
         pid = got["pid"]
-        yield Browser(got["ws"], proc)
+        browser = Browser(got["ws"], proc)
+        yield browser
     finally:
+        if browser is not None:
+            browser.ending()
         _stop(proc, pid, kill)

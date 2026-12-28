@@ -64,7 +64,7 @@ import subprocess
 
 from . import (aftercare as aftercaremod, basecheck, boardcards, codes, defaults, features as featuresmod, flowqueue,
                fsafe, github, gitops, incidents, lifecycle, maintenance, memberrun, paths as pathsmod, repoconfig, schema,
-               sprintdag, sprintfacts, sprinttracker, store, tune)
+               sprintdag, sprintfacts, sprinttracker, store, tune, worktrees as worktreesmod)
 
 EXIT_OK, EXIT_LOCKED, EXIT_REFUSED = 0, 3, 4
 ENGINE_HEAD = re.compile(r"\Agld/(?:evolve-)?[1-9][0-9]*\Z")
@@ -1555,7 +1555,11 @@ class _Run(memberrun.Supervisor):
         self.aftercare_next = now + defaults.AFTERCARE_POLL_S
         try:
             got = self.u.aftercare(self.gh, self.sp, self.s["items"], home=self.o.engine_home, now=now,
-                                   environ=self.o.environ) or {}
+                                   environ=self.o.environ,
+                                   # 1.5.9 W: the ended PRs' Issue worktrees (features.worktree-cleanup)
+                                   worktrees=worktreesmod.after_pr
+                                   if featuresmod.enabled(self.feature_config, worktreesmod.SWITCH) else None,
+                                   checkout=self.o.checkout) or {}
         except aftercaremod.Unreadable as e:
             self.aftercare_off = True
             self.warn(f"after the pull requests: off for this run — {e}")
@@ -1581,7 +1585,14 @@ class _Run(memberrun.Supervisor):
         said += [f"{k} {v}" for k, v in data["notified"].items()]
         if data["errors"]:
             said.append("errors " + ", ".join(data["errors"]))
-        self.say("after the PRs: " + ", ".join(said))
+        wt = data.get("worktrees") or {}                  # 1.5.9 W6: a kept one retried next tick is not news
+        if wt.get("removed"):
+            said.append("worktrees removed " + " ".join(f"#{n}" for n in wt["removed"]))
+        kept = {n: w for n, w in (wt.get("kept") or {}).items() if w not in codes.WORKTREE_RETRY}
+        if kept:
+            said.append("worktrees kept " + " ".join(f"#{n} ({w})" for n, w in sorted(kept.items())))
+        if said:
+            self.say("after the PRs: " + ", ".join(said))
 
     # -- 1.5.7 E: the automatic triage meeting after a flow item (readiness/v110/triage.md §2.3; features.triage-auto) --
     def triage_after_items(self, at_end=False):
