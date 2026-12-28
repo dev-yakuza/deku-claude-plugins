@@ -70,7 +70,7 @@ LICENSE_TERMS = {
             '시험·평가·비상업 연구개발) 밖의 모든 이용에 라이선스 소유자(Lightricks)의 유료 라이선스가 필요하다 — 최종 사용자에게 영향을 주는 이용(영상 공개)이나 수익 활동은 '
             '비상업 목적이 아니다',
             '라이선스 요약 2: 생성물을 쓸 때 기계 생성임을 분명히 밝힌다(부속서 A 5항), 본인 동의 없이 실존 인물을 사칭하지 않는다(7항 — Studio는 더 엄격하게 실존 인물을 '
-            '아예 그리지 않는다, 조건 1), AI 규제(EU AI Act 등)를 지키고 워터마크·메타데이터·출처 표시를 지우거나 우회하지 않는다(6조, 19항), 상업적 경쟁 모델 학습과 '
+            '아예 그리지 않는다, 조건 1), AI 규제(EU AI Act 등)를 지키고 워터마크·메타데이터·출처 표시를 지우거나 우회하지 않는다(6조, 19항), 다른 모델의 상업적 학습과 '
             '라이선스 소유자의 상업 제품과 직접 경쟁하는 제품에 쓰지 않는다(18·20항), 부속서 A의 다른 금지 이용(속이려는 거짓 정보 3항, 의료 조언 12항 등)도 모두 지킨다',
             '라이선스 요약 3: 허용 이용 정책(AUP)은 라이선스 밖 문서로 갱신될 수 있고 이용 시점의 판이 적용된다 — 이 동의(해시)는 AUP를 묶지 않으니 쓸 때마다 최신 판을 '
             '따른다. 이 요약은 원문을 대신하지 않는다',
@@ -86,7 +86,7 @@ LICENSE_TERMS = {
             '(Attachment A item 5); do not impersonate a real person without their consent (item 7 — Studio is '
             'stricter and never depicts real people, condition 1); follow AI regulations (EU AI Act and others) '
             'and do not remove or circumvent watermarks, metadata or provenance marks (section 6, item 19); do '
-            'not use it to train competing models commercially or in products that compete directly with the '
+            'not use it to train other models for commercial use or in products that compete directly with the '
             "license owner's commercial products (items 18 and 20); follow every other prohibited use in "
             'Attachment A too (deceptive false information item 3, medical advice item 12, and others)',
             'License summary 3: the Acceptable Use Policy (AUP) is a document outside the license, may be '
@@ -98,7 +98,7 @@ LICENSE_TERMS = {
             'スト・評価・非商用の研究開発)以外のすべての利用にライセンス所有者(Lightricks)の有料ライセンスが必要 — エンドユーザーに影響する利用(動画の公開)や収益活動は非商用目的ではない',
             'ライセンス要約 2: 生成物を使うときは機械生成であることを明示する(付属書A 第5項)、本人の同意なく実在の人物になりすまさない(第7項 — '
             'Studioはより厳しく実在の人物をそもそも描かない、条件1)、AI規制(EU AI '
-            'Actなど)を守り、透かし・メタデータ・出所表示を削除・回避しない(第6条、第19項)、商用の競合モデルの学習や、ライセンス所有者の商用製品と直接競合する製品に使わない(第18・20項)、付属書Aのそ'
+            'Actなど)を守り、透かし・メタデータ・出所表示を削除・回避しない(第6条、第19項)、他のモデルの商用学習や、ライセンス所有者の商用製品と直接競合する製品に使わない(第18・20項)、付属書Aのそ'
             'の他の禁止利用(欺くための虚偽情報 第3項、医療助言 第12項など)もすべて守る',
             'ライセンス要約 3: 許容利用ポリシー(AUP)はライセンス外の文書で更新されることがあり、利用時点の版が適用される — '
             'この同意(ハッシュ)はAUPを固定しないため、使うたびに最新版に従う。この要約は原文に代わるものではない',
