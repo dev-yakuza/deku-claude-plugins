@@ -1251,6 +1251,7 @@ class _Run(memberrun.Supervisor):
             return O.CLOSED.value, None
         if rc in memberrun.MEMBER_STOPPED and rec is not None and rec.get("stop"):
             self.rows[issue]["stop_reason"] = rec["stop"]["reason"]
+            self.judged_stop(issue, rec["stop"])            # 1.5.10 M: its status → member-end data.stop_status
             return O.STOPPED.value, None
         if rc == memberrun.MEMBER_REFUSED:
             return O.REFUSED.value, None
@@ -1270,7 +1271,7 @@ class _Run(memberrun.Supervisor):
         self.s["spent_usd"] = round(sum(v for v in self.spent.values() if v), 6)
         self.save()
         data = {"rc": row["rc"], "cost_usd": cost, "pr": row["pr"], "stop_reason": row["stop_reason"],
-                "stop_detail": row["stop_detail"],
+                "stop_detail": row["stop_detail"], "stop_status": self.stop_status(row),
                 "log_code": row["stop_reason"] if row["outcome"] == O.REFUSED.value else None}
         if row["outcome"] == O.BLOCKED.value:
             self.log(EV.MEMBER_BLOCKED, issue=row["issue"], outcome=row["outcome"], block=row["block"],
@@ -1839,7 +1840,9 @@ FACTS_DEFINITIONS = {
     "review_wait_s": sprintfacts.DEFINITIONS["review_wait_s"],
     "human_wait_s": "흐름 log 의 member-end(outcome stopped) → 같은 이슈의 다음 member-start 구간 합(초). 마지막 구간이 "
                     "열려 있으면 지금까지(human_ongoing). data.stop_reason 이 codes.WAITING_STOPS(prerequisite-wait)인 "
-                    "정지는 아무에게도 묻지 않으므로 빼고(1.5.8 D — human_queue 의 codes.waits_for_person 과 같은 기준)",
+                    "정지는 아무에게도 묻지 않으므로 빼고(1.5.8 D — human_queue 의 codes.waits_for_person 과 같은 기준), "
+                    "data.stop_status 가 needs_human 이 아닌 정지(needs_leader — 리더를 다시 부름)도 뺌(1.5.10 M, "
+                    "codes.ended_waiting_for_person; 그 필드가 없는 1.5.10 전 줄은 stop_reason 만으로)",
     "waits": "flow.json waits — 이 실행이 사유별로 기다린 초(window·quota·base·merge·human·idle)",
 }
 
@@ -1897,13 +1900,14 @@ def report(fp, out, segment=None):
 def _human_wait(lines, issue, now):
     """(seconds or None, ongoing) of member-end stopped → the issue's next member-start (FACTS_DEFINITIONS). 1.5.8 D: a
     stop of WAITING_STOPS (a prerequisite-wait: nobody is asked) opens no human wait — human_queue's rule
-    (codes.waits_for_person), so tune's answer wait (answer_wait_h) is a person's wait only."""
+    (codes.waits_for_person), so tune's answer wait (answer_wait_h) is a person's wait only. 1.5.10 M: nor a member that
+    ended needs_leader (data.stop_status — codes.ended_waiting_for_person; a line without it: stop_reason alone)."""
     total, opened, seen = 0.0, None, False
     for ln in lines:
         if ln.get("issue") != issue:
             continue
         if ln.get("event") == EV.MEMBER_END.value and ln.get("outcome") == O.STOPPED.value \
-                and (ln.get("data") or {}).get("stop_reason") not in codes.WAITING_STOPS:
+                and codes.ended_waiting_for_person(ln.get("data")):               # 1.5.10 M: data.stop_status
             seen = True
             opened = opened or ln.get("ts")
         elif ln.get("event") == EV.MEMBER_START.value and opened is not None:

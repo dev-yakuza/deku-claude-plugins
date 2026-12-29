@@ -84,7 +84,7 @@
                                "answer": {"type": "string"}, "target": {"type": ["string", "null"]},
                                "reason": {"type": ["string", "null"]}, "note": {"type": ["string", "null"]}}}
     },
-    "tags": {"description": "what the original went through: rerun (a leader rerun), escalate (a needs_human stop), human-answer, back-to",
+    "tags": {"description": "what the original went through: rerun (a leader rerun), escalate (a stop that asked a person — codes.asks_person: needs_human, not a prerequisite-wait, not a quota stop a sprint / flow / epic supervisor reran; 1.5.10 M, a case built before may carry it for those), human-answer, back-to",
              "type": "array", "uniqueItems": true, "items": {"enum": ["rerun", "escalate", "human-answer", "back-to"]}},
     "source": {
       "description": "Where the case came from (provenance).",

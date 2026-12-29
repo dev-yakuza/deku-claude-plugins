@@ -273,7 +273,8 @@ class _Run(memberrun.MemberRunner):
         row["ended"] = store.now_ts() if row["started"] else None
         self.save()
         data = {"rc": row["rc"], "cost_usd": self.spent.get(row["issue"]), "pr": row["pr"],
-                "stop_reason": row["stop_reason"], "stop_detail": row["stop_detail"]}
+                "stop_reason": row["stop_reason"], "stop_detail": row["stop_detail"],
+                "stop_status": self.stop_status(row)}                                      # 1.5.10 M
         if row["outcome"] == O.BLOCKED.value:
             self.log(EV.MEMBER_BLOCKED, issue=row["issue"], outcome=row["outcome"], block=row["block"],
                      cause=row["cause"], data=data, note=(row.get("note") or None) and row["note"][:1000])
@@ -303,6 +304,7 @@ class _Run(memberrun.MemberRunner):
             return self.blocked(row, B.BASE_UNRESOLVED)
         if facts["state"] == "CLOSED" and facts["state_reason"] != "COMPLETED":
             row.update(outcome=DROPPED, block=None, cause=None)
+            self.set_stop_status(row, None)                 # 1.5.10 M: no stop (member-end data.stop_status)
             return True
         holder = lifecycle.lock_holder(paths)
         if holder is not None:

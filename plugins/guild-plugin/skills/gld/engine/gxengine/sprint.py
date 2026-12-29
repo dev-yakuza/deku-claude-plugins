@@ -212,7 +212,8 @@ class _Run(memberrun.Supervisor):
         row["ended"] = store.now_ts() if row["started"] else None
         self.save()
         data = {"rc": row["rc"], "cost_usd": self.spent.get(row["issue"]), "pr": row["pr"], "stop_reason": row["stop_reason"],
-                "stop_detail": row["stop_detail"], "log_code": row["stop_reason"] if row["outcome"] == O.REFUSED.value else None}
+                "stop_detail": row["stop_detail"], "stop_status": self.stop_status(row),          # 1.5.10 M
+                "log_code": row["stop_reason"] if row["outcome"] == O.REFUSED.value else None}
         if row["outcome"] == O.BLOCKED.value:
             self.log(EV.MEMBER_BLOCKED, issue=row["issue"], outcome=row["outcome"], block=row["block"], cause=row["cause"],
                      data=data)
@@ -319,6 +320,7 @@ class _Run(memberrun.Supervisor):
             return O.CLOSED.value, None                    # the parent is closed (Q1): its dependants start
         if rc in MEMBER_STOPPED and rec is not None and rec.get("stop"):
             self.rows[issue]["stop_reason"] = rec["stop"]["reason"]
+            self.judged_stop(issue, rec["stop"])            # 1.5.10 M: its status → member-end data.stop_status
             return O.STOPPED.value, None
         if rc == MEMBER_REFUSED:
             return O.REFUSED.value, None

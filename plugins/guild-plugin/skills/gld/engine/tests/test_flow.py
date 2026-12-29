@@ -1151,6 +1151,36 @@ class HumanWaitFacts(unittest.TestCase):
         self.assertEqual(flow._human_wait(lines[:2], 7, "2026-12-09T10:00:00Z"), (None, False))
         self.assertEqual(flow._human_wait(lines[2:3], 7, "2026-12-09T10:00:00Z"), (4 * 3600.0, True))
 
+    def test_the_stop_status_decides(self):
+        """1.5.10 M (D §6-3): member-end data.stop_status (the state.stop status the member ended on) — a member that
+        ended needs_leader (the leader is called again, nobody is asked) opens no human wait; a line without the field
+        (before 1.5.10) is read as before (stop_reason alone)."""
+        def end(ts, reason, status):
+            return dict(self.end(ts, reason), data={"stop_reason": reason, "stop_status": status})
+        lines = [end("2026-12-09T00:00:00Z", "blocked", "needs_leader"), self.start("2026-12-09T05:00:00Z"),
+                 end("2026-12-09T06:00:00Z", "blocked", "needs_human"), self.start("2026-12-09T07:00:00Z"),
+                 end("2026-12-09T08:00:00Z", "prerequisite-wait", "needs_human"), self.start("2026-12-09T09:00:00Z"),
+                 self.end("2026-12-09T09:30:00Z", "blocked")]
+        self.assertEqual(flow._human_wait(lines, 7, "2026-12-09T10:00:00Z"), (3600.0 + 1800.0, True))
+        self.assertEqual(flow._human_wait(lines[:2], 7, "2026-12-09T10:00:00Z"), (None, False))
+        self.assertTrue(codes.ended_waiting_for_person({"stop_reason": "blocked"}))          # a line before 1.5.10
+        self.assertFalse(codes.ended_waiting_for_person({"stop_reason": "prerequisite-wait"}))
+        self.assertFalse(codes.ended_waiting_for_person({"stop_reason": "blocked", "stop_status": "needs_leader"}))
+        self.assertTrue(codes.ended_waiting_for_person({"stop_reason": "blocked", "stop_status": "needs_human"}))
+
+
+class MemberEndStopStatus(Case):
+    """1.5.10 M (D §6-3): the flow log's member-end data carries `stop_status` — what `flow facts` reads."""
+
+    def test_a_member_that_ends_needs_leader(self):
+        self.script[102] = [(11, TS.state(102, done=False, stop={"status": "needs_leader", "reason": "blocked"}))]
+        self.run_flow()
+        ends = {l["issue"]: l for l in self.log("member-end")}
+        self.assertEqual((ends[102]["outcome"], ends[102]["data"]["stop_reason"], ends[102]["data"]["stop_status"]),
+                         ("stopped", "blocked", "needs_leader"))
+        self.assertIsNone(ends[101]["data"]["stop_status"])                                     # done: no stop
+        self.assertEqual(flow._human_wait(self.log(), 102, "2026-12-31T00:00:00Z"), (None, False))
+
 
 class Feed(Case):
     """F1-8 (§6): the feed snapshot's `flows` — FlowSummary from flow.json only, valid against the schema."""

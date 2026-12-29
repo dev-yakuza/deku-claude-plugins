@@ -12,6 +12,7 @@
   "pr": 1001,
   "stop_reason": null,
   "stop_detail": null,
+  "stop_status": null,
   "log_code": null
  }
 }

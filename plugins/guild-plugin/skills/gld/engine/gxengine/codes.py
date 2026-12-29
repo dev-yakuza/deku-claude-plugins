@@ -1365,18 +1365,74 @@ def waits_for_person(stop):
     return bool(stop) and stop.get("status") == StepStatus.NEEDS_HUMAN.value and stop.get("reason") not in WAITING_STOPS
 
 
-def asks_person(stop_line):
-    """1.5.8 D: a log.jsonl stop line (or measure's stop row of one — its `to` and `code`) that asks a person:
-    to needs_human and not one of WAITING_STOPS — waits_for_person's rule on the log. Every 「사람 질문」 count
-    and every human wait's start (measure) asks this."""
-    return isinstance(stop_line, dict) and stop_line.get("to") == StepStatus.NEEDS_HUMAN.value \
-        and stop_line.get("code") not in WAITING_STOPS
+SUPERVISOR_SEATS = frozenset({Actor.SPRINT.value})
+"""1.5.10 M: the seats of a supervisor's answer — the sprint, the flow and the epic all answer as `sprint`
+(lifecycle.SPRINT: the automatic `rerun` of a quota stop past its reset, sprint_rerun_problem — nothing else)."""
+
+
+def is_supervisor_answer(line):
+    """1.5.10 M: a log.jsonl answer line of a supervisor's seat (SUPERVISOR_SEATS) — nobody's question was answered."""
+    return isinstance(line, dict) and line.get("event") == LogEvent.ANSWER.value and line.get("who") in SUPERVISOR_SEATS
+
+
+def answer_seats(log):
+    """1.5.10 M: {index of a stop line in `log` (one Issue's log.jsonl, oldest first): the seat (`who`) of the answer
+    line that settled it — None when none did (yet)}. An answer settles the stops since the last stop line that was
+    no refusal (a refused resume's stop line — data.refused — joins them): a stop settled with no answer line (a
+    human-evidence stop `resume --evidence` clears, a prerequisite-wait looked at again) never takes a later answer."""
+    out, pending = {}, []
+    for i, line in enumerate(log):
+        if not isinstance(line, dict):
+            continue
+        if line.get("event") == LogEvent.STOP.value:
+            out[i] = None
+            if (line.get("data") if isinstance(line.get("data"), dict) else {}).get("refused") is not True:
+                pending = []
+            pending.append(i)
+        elif line.get("event") == LogEvent.ANSWER.value:
+            for j in pending:
+                out[j] = line.get("who")
+            pending = []
+    return out
+
+
+def ended_waiting_for_person(member_data):
+    """1.5.10 M (D §6-3): a supervisor log's member-end `data` (outcome stopped) whose stop waits for a person —
+    waits_for_person on its `stop_status` and `stop_reason` (a member that ended needs_leader asked nobody: the leader
+    is called again). A line without `stop_status` (before 1.5.10, or null) by its stop_reason alone: not of
+    WAITING_STOPS (1.5.8 D). `flow facts` human_wait_s asks this."""
+    d = member_data if isinstance(member_data, dict) else {}
+    if d.get("stop_status") is None:
+        return d.get("stop_reason") not in WAITING_STOPS
+    return waits_for_person({"status": d["stop_status"], "reason": d.get("stop_reason")})
+
+
+def asks_person(stop_line, answered_by=None):
+    """1.5.8 D: a log.jsonl stop line (or measure's stop row of one — its `to`, `code` and `answered_by`) that asks a
+    person: to needs_human and not one of WAITING_STOPS — waits_for_person's rule on the log. 1.5.10 M (D §6-2): and
+    not answered by a supervisor's seat (SUPERVISOR_SEATS — a quota stop the sprint / flow / epic reran past its reset
+    asked nobody; alone, a person resumes it: a question). `answered_by` = the seat of the answer that settled the
+    stop (answer_seats), else the row's own `answered_by`. A quota stop no answer has settled yet asks (under a
+    supervisor it is one until the supervisor's rerun — a count taken during the wait is settled by the next one). Every 「사람 질문」 count and every human wait's start (measure)
+    asks this — on a whole log through person_questions / answer_seats."""
+    if not isinstance(stop_line, dict):
+        return False
+    seat = answered_by if answered_by is not None else stop_line.get("answered_by")
+    return stop_line.get("to") == StepStatus.NEEDS_HUMAN.value and stop_line.get("code") not in WAITING_STOPS \
+        and seat not in SUPERVISOR_SEATS
+
+
+def person_questions(log):
+    """1.5.10 M: the stop lines of one Issue's log (oldest first) that asked a person — asks_person with the seat of
+    each stop's next answer (answer_seats). A stop no answer has followed yet asks (it waits)."""
+    return [log[i] for i, seat in answer_seats(log).items() if asks_person(log[i], seat)]
 
 
 def is_human_answer(line):
     """1.5.8 D: a log.jsonl line that is a person's answer — event answer, who human (a dismissal is one:
     data.dismiss). Every 「사람 답」 count and lookup asks this (digest human_answers, measure, evalset,
-    driver). None: an answer of the leader or of the sprint / flow supervisor (who leader / sprint), a
+    driver). None: an answer of the leader or of the sprint / flow supervisor (who leader / sprint —
+    is_supervisor_answer), a
     test-change-allowed line (it rides on an answer line of the same seat — a person's allowance is counted by that
     answer, a leader's is no person's), a flow log `answer` line (the supervisor relaying a person's answer file; the
     Issue log has the answer itself)."""

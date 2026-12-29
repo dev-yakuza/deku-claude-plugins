@@ -28,16 +28,23 @@ checks allow it — instructions.slim_review_diff); replay_variants.slim_review_
 local model answers without the sections of four kinds (diet_kind), listed in front instead (path, ±lines, kind; at
 most DIET_LISTED rows): `spec` — every file of this Issue's docs/specs/<issue>/ (not only the session's inputs: the
 spec documents were 39% of the seats' diffs, and the role reads its inputs apart), `lock` — a dependency lock file,
-`asset` — a binary-like or data file, or any file under an assets folder, `generated` — a file a generator writes
-(build_runner parts, protobuf, minified bundles, a generated folder). Source and test sections stay byte for byte;
-a section whose header leave_out could not read stays too. No step name decides it — the local seats' input alone
-(replay_variants.local_diet; the engine never gives it to a Claude session).
+`asset` — a binary-like file, or a file under an assets folder that is not code (1.5.10 C2) or is a built bundle,
+`generated` — a file a generator writes (build_runner parts, protobuf, minified bundles, a generated folder, a gen
+folder's data or marked code). Source and test sections stay byte for byte; 1.5.10 C1: so does a translation file
+wherever it is (policy.paths.l10n — easy_localization's assets/translations/*.json was an asset by its folder);
+1.5.10 C2: and code under an assets or gen folder (SOURCE_EXTS / _CONFIG_NAME: Phoenix assets/js and
+assets/package.json, Rails app/assets, a shader, Go cmd/gen/main.go) unless the section shows a tool wrote it — a
+hashed bundle name with a minifier's line (BUILT_LINE), a generator's name (_GENERATED_FILE) or its mark in the
+file's first lines (GENERATED_MARK); a section whose header leave_out could not read stays too. No step name
+decides it — the local seats' input alone (replay_variants.local_diet; the engine never gives it to a Claude
+session).
 """
 
 import posixpath
 import re
 
 from .. import defaults
+from . import paths as policypaths
 
 LISTED_MAX = 40
 """The most rows the block lists; the rest are one line with their count and lines."""
@@ -204,6 +211,11 @@ def leave_out(text, issue, paths):
 DIET_LISTED = 60
 """The most rows diet's block lists; the rest are one line per kind with their count and lines."""
 DIET_KINDS = ("spec", "lock", "asset", "generated")
+DIET_RULES = 2
+"""1.5.10 C3: the edition of diet_kind's rules — 1: 1.5.8 R1 (an assets / gen folder whole); 2: 1.5.10 C1 / C2
+(translations, and code without a tool's name, stay). A replay row's `diet` carries it (a row without it: 1) and
+replay compare shows the editions it read: two runs of different editions did not give the same sessions the same
+input."""
 
 LOCK_NAMES = frozenset({"pubspec.lock", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
                         "bun.lockb", "podfile.lock", "gemfile.lock", "cargo.lock", "poetry.lock", "pipfile.lock",
@@ -213,15 +225,80 @@ ASSET_EXTS = frozenset({"png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns
                         "ttf", "otf", "woff", "woff2", "eot", "mp3", "wav", "ogg", "m4a", "aac", "flac", "mp4", "mov",
                         "webm", "pdf", "db", "sqlite", "sqlite3", "riv", "lottie", "zip", "gz", "jar", "keystore"})
 ASSET_DIRS = frozenset({"assets", "asset"})
-GENERATED_DIRS = frozenset({"generated", "__generated__", "gen"})
+GENERATED_DIRS = frozenset({"generated", "__generated__"})
+GEN_DIRS = frozenset({"gen"})
+"""1.5.10 C2: a gen folder holds a generator's output (crawler data, buf's gen/go) and generators' own code (Go
+cmd/gen/main.go, tools/gen/) alike — code under it is "generated" by its name (_GENERATED_FILE) or by the generator's
+mark in the file's first lines when the section shows them (GENERATED_MARK); without either it stays."""
 _GENERATED_FILE = re.compile(r"\.(g|freezed|gr|mocks|config|pb|pbenum|pbjson|pbserver|chopper|reflectable)\.dart\Z"
                              r"|_pb2(_grpc)?\.pyi?\Z|\.pb\.(go|cc|h|swift)\Z|\.min\.(js|css)\Z"
-                             r"|\.generated\.[A-Za-z0-9]+\Z|\.(js|css)\.map\Z")
+                             r"|\.(generated|gen)\.[A-Za-z0-9]+\Z|\.(js|css)\.map\Z"
+                             r"|_(pb|connect|grpc_pb)\.(d\.ts|ts|js|mjs)\Z|\.connect\.go\Z|\.grpc\.swift\Z")
+"""1.5.10 C2 review: + protobuf-es / connect-es (*_pb.ts, *_connect.ts), grpc-js (*_grpc_pb.js), connect-go
+(*.connect.go), grpc-swift (*.grpc.swift) — buf's gen/ output by name."""
+SOURCE_EXTS = frozenset({"js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts", "css", "scss", "sass", "less", "styl",
+                         "html", "htm", "vue", "svelte", "astro", "dart", "py", "rb", "php", "go", "rs", "java", "kt",
+                         "kts", "swift", "m", "mm", "c", "h", "cc", "cpp", "hpp", "cs", "scala", "lua", "sh", "sql",
+                         "glsl", "frag", "vert", "wgsl", "hlsl", "metal", "coffee", "es6", "erb", "elm", "hbs",
+                         "handlebars", "mustache", "ejs", "pug", "haml", "twig", "liquid", "njk", "tmpl", "tpl", "j2"})
+"""1.5.10 C2: code a person writes (and its templates: Rails *.js.erb / *.hbs, a generator's *.go.tmpl) — under an
+assets or a gen folder it stays in the diet unless the section shows a tool wrote it."""
+_CONFIG_NAME = re.compile(r"(package|jsconfig|tsconfig(\.[\w-]+)?|babel\.config)\.json\Z"
+                          r"|\.(babelrc|browserslistrc|eslintrc(\.json)?|prettierrc(\.json)?)\Z")
+"""1.5.10 C2 review: the build settings an assets folder holds (Phoenix assets/package.json, tsconfig.json) — kept as
+code is; data json under assets/ is an asset still."""
+_BUILT_NAME = re.compile(r"[-.](?=[A-Za-z0-9_-]*[0-9A-Z])[A-Za-z0-9_-]{8,}\.(js|mjs|cjs|css)\Z")
+"""A bundler's output name: a content hash of 8 or more characters with a digit or a capital after `-` / `.` —
+vite index-BAeUX663.js / index-Cg-KqCNy.css, webpack main.3f2a1b9c.js, a Rails digest application-<hex>.css. A name
+alone also fits a person's chart-utils-v2.js / theme-darkMode.css: diet takes a file out by it only with a BUILT_LINE
+line in its section (diet_kind's `lines`)."""
+BUILT_LINE = 500
+"""1.5.10 C2 review: a changed line this long or longer is a minifier's (a bundle is one or a few such lines); a
+person's code has none."""
+GENERATED_MARK = re.compile(r"GENERATED CODE|DO NOT (?:EDIT|MODIFY)|@generated|auto-?generated|Code generated by",
+                            re.IGNORECASE)
+"""complexity.GENERATED_MARK's copy (a policy module imports no complexity — the same layer; tests keep them equal),
+looked for in the file's first GENERATED_HEAD lines only."""
+GENERATED_HEAD = 5
+_HUNK = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def diet_kind(path, issue):
+def _evidence(lines):
+    """(head, long) of a path's section lines: `head` = the file's first GENERATED_HEAD lines when a hunk shows them
+    (the new side from line 1, or a deleted file's old side from line 1) else None; `long` = a changed line of
+    BUILT_LINE characters or more."""
+    head, long, take, hunks = None, False, None, False
+    for line in lines:
+        if line.startswith("diff --git "):              # a type change: the path's next section
+            take, hunks = None, False
+            continue
+        m = _HUNK.match(line)
+        if m:
+            old, new = int(m.group(1)), int(m.group(2))
+            first = not hunks
+            hunks = True
+            take = ("+ " if new == 1 else "- " if new == 0 and old == 1 else None) if first else None
+            if take and head is None:
+                head = []
+            continue
+        if not hunks or line[:1] not in "+- ":
+            continue                                    # the section's header lines, "\ No newline …"
+        if line[:1] in "+-" and len(line.rstrip("\n")) - 1 >= BUILT_LINE:
+            long = True
+        if take and line[:1] in take and len(head) < GENERATED_HEAD:
+            head.append(line[1:])
+    return head, long
+
+
+def diet_kind(path, issue, lines=None):
     """The kind of `path` diet takes out of a local session's review diff — "spec" (under docs/specs/<issue>/),
-    "lock", "asset", "generated" — or None (it stays: source, tests, configuration, other documents, l10n)."""
+    "lock", "asset", "generated" — or None (it stays: source, tests, configuration, other documents, l10n). 1.5.10 C1:
+    a translation file (policy.paths.l10n) stays wherever it is — assets/translations/*.json was an "asset" by its
+    folder (a lock file in an i18n package is a lock still). 1.5.10 C2: code (SOURCE_EXTS, _CONFIG_NAME) under an
+    assets or gen folder stays unless its section shows a tool wrote it — `lines` = the path's section lines (diet
+    gives them): a built bundle is a hashed name with a BUILT_LINE line, gen/ code a generator's name or its
+    GENERATED_MARK in the first lines. Without `lines` (a path alone) the name decides: a hashed name is a bundle, gen/
+    code without a generator's name stays."""
     if not isinstance(path, str) or not path:
         return None
     if path.startswith(folder(issue)):
@@ -230,20 +307,41 @@ def diet_kind(path, issue):
     parts = [p.lower() for p in path.split("/")[:-1]]
     if name in LOCK_NAMES or name.endswith(".lock"):
         return "lock"
+    if policypaths.l10n(path):
+        return None
+    ext = name.rsplit(".", 1)[-1] if "." in name else ""
+    source = ext in SOURCE_EXTS or bool(_CONFIG_NAME.search(name))     # 1.5.10 C2: a folder alone takes no code out
+    head, long = _evidence(lines) if lines is not None else (None, None)
     if any(p in GENERATED_DIRS for p in parts) or _GENERATED_FILE.search(name):
         return "generated"
-    ext = name.rsplit(".", 1)[-1] if "." in name else ""
-    if ext in ASSET_EXTS or any(p in ASSET_DIRS for p in parts):
+    if any(p in GEN_DIRS for p in parts) and (not source or any(GENERATED_MARK.search(t) for t in head or ())):
+        return "generated"
+    if ext in ASSET_EXTS:
+        return "asset"
+    if any(p in ASSET_DIRS for p in parts) and (not source or (_BUILT_NAME.search(posixpath.basename(path))
+                                                               and long is not False)):   # the hash's case kept
         return "asset"
     return None
+
+
+def _kinds(parts, issue):
+    """{path: diet_kind} of the sections `parts` (_sections), each path judged once with all its sections' lines (a
+    type change is two sections of one path)."""
+    lines = {}
+    for p, ls in parts:
+        if p is not None:
+            lines.setdefault(p, []).extend(ls)
+    return {p: diet_kind(p, issue, ls) for p, ls in lines.items()}
 
 
 def diet_rows(text, issue):
     """[{path, kind, added, deleted, binary, new, deleted_file}] of the sections diet takes out, in diff order (a path
     of two sections — a type change — is one row)."""
     rows = {}
-    for path, lines in _sections(text):
-        kind = diet_kind(path, issue)
+    parts = _sections(text)
+    kinds = _kinds(parts, issue)
+    for path, lines in parts:
+        kind = kinds.get(path)
         if kind is None:
             continue
         a, d, b, n, g = _count(lines)
@@ -282,8 +380,9 @@ def diet_block(rows, issue):
 def diet(text, issue):
     """`text` without the sections diet_kind names and with diet_block() in front; `text` itself when it has none."""
     parts = _sections(text)
-    if not any(diet_kind(p, issue) for p, _ in parts):
+    kinds = _kinds(parts, issue)
+    if not any(kinds.values()):
         return text
     rows = diet_rows(text, issue)
-    kept = "".join("".join(lines) for p, lines in parts if diet_kind(p, issue) is None)
+    kept = "".join("".join(lines) for p, lines in parts if kinds.get(p) is None)
     return diet_block(rows, issue) + kept

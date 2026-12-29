@@ -1497,6 +1497,10 @@ DEFERRED = frozenset({SLIM_REVIEW_DIFF, LOCAL_DIET})
 CUTS = {SLIM_REVIEW_DIFF: "slim", LOCAL_DIET: "diet"}
 """1.5.8 R1: the parts that make in/ smaller → the row key replay.Runner marks them with ({applied, diff_bytes[,
 in_bytes]} or {applied: false, why}) and the size before them goes into local_estimate `unslimmed`."""
+CUT_RULES = {LOCAL_DIET: reviewdiff.DIET_RULES}
+"""1.5.10 C3: the parts whose rules have editions → the edition replay.Runner adds to the part's mark (`rules`, also
+when it did not apply); a mark without it is edition 1 (CUT_RULES_BEFORE)."""
+CUT_RULES_BEFORE = 1
 
 
 def parts(name):

@@ -195,9 +195,26 @@ class MemberRunner:
     def state(self, issue):
         return store.load_state(self.paths(issue))
 
-    def end(self, row, outcome, block=None, cause=None, stop_reason=None, stop_detail=None):
+    def end(self, row, outcome, block=None, cause=None, stop_reason=None, stop_detail=None, stop_status=None):
         row.update(outcome=outcome.value, block=block, cause=cause, stop_reason=stop_reason, stop_detail=stop_detail)
+        self.set_stop_status(row, stop_status)
         return True
+
+    def set_stop_status(self, row, status):
+        """1.5.10 M: what stop_status(row) answers until the row's next end (an outcome set without end() — the
+        epic's dropped child — sets None)."""
+        self.__dict__.setdefault("_stop_status", {})[row["issue"]] = status
+
+    def stop_status(self, row):
+        """1.5.10 M (D §6-3): the status of the stop (needs_human / needs_leader) the row's last end() named — the
+        member-end / member-blocked data's `stop_status` (not a row field: the rows' schemas are closed), None
+        without a stop. `flow facts` reads it: a member that ended needs_leader asked no person."""
+        return self.__dict__.get("_stop_status", {}).get(row["issue"])
+
+    def judged_stop(self, issue, stop):
+        """1.5.10 M: the stop a judge_member read where state.json has none (the sprint's / flow's epic member: its
+        epic record's stop) — run_member takes its status."""
+        self.__dict__.setdefault("_judged_stop", {})[issue] = stop
 
     def blocked(self, row, block, cause=None):
         return self.end(row, O.BLOCKED, getattr(block, "value", block), cause)
@@ -317,8 +334,8 @@ class MemberRunner:
             reset = stop.get("reset_at")
             if isinstance(reset, (int, float)) and self.u.now() < reset:                                 # TQ4
                 self.note_quota(stop)
-                self.blocked(row, B.QUOTA)
-                row.update(stop_reason=stop["reason"], stop_detail=stop["detail"])
+                self.end(row, O.BLOCKED, B.QUOTA.value, stop_reason=stop["reason"], stop_detail=stop["detail"],
+                         stop_status=stop.get("status"))
                 return None
         if stop and stop.get("reason") in codes.WAITING_STOPS:
             # 1.5.7 P5: no answer — the engine looks at the prerequisites itself (analyze again, a person's plan gate,
@@ -328,7 +345,8 @@ class MemberRunner:
             if lifecycle.sprint_rerun_problem(state, codes.LeaderAnswer.RERUN.value, self.u.now()) is None:
                 return ["resume", "--repo", self.o.repo, "--issue", str(issue), "--foreground",
                         "--answer", codes.LeaderAnswer.RERUN.value] + self.member_flags()            # H8, D6
-            self.end(row, O.STOPPED, stop_reason=stop["reason"], stop_detail=stop.get("detail"))
+            self.end(row, O.STOPPED, stop_reason=stop["reason"], stop_detail=stop.get("detail"),
+                     stop_status=stop["status"])
             return None
         return self.dev_argv(issue)           # crashed mid-step (S9), or the leader is called again (D24)
 
@@ -396,14 +414,17 @@ class MemberRunner:
             self.spent[issue] = round((self.spent.get(issue) or 0.0) + max(0.0, after - before), 6)
         outcome, block = self.judge_member(rc, state, issue)
         stop = (state or {}).get("stop") or {}
-        code, detail = None, None
+        judged = self.__dict__.get("_judged_stop", {}).pop(issue, None) or {}
+        code, detail, status = None, None, None
         if outcome == O.STOPPED.value or block == B.QUOTA.value:
             code, detail = stop.get("reason") or row.get("stop_reason"), stop.get("detail")
+            status = judged.get("status") or stop.get("status")     # 1.5.10 M: member-end data.stop_status — the
+            #                                                           stop the member was judged on (an epic's first)
         elif outcome == O.REFUSED.value:
             code = _refused_code(list(store.read_log(paths))[seen:])
         if block == B.QUOTA.value:
             self.note_quota(stop)
-        return self.end(row, O(outcome), block, stop_reason=code, stop_detail=detail)
+        return self.end(row, O(outcome), block, stop_reason=code, stop_detail=detail, stop_status=status)
 
     def judge_member(self, rc, state, issue):
         """(MemberOutcome value, MemberBlock value or None) of a member that ran — judge() unless the supervisor
@@ -600,7 +621,7 @@ class Supervisor(MemberRunner):
         write). Never raises — the board is a view (an unexpected error turns the cards off for the run)."""
         try:
             c = self.cards()
-            got = (column, None) if column is not None else boardcards.column_of(row)
+            got = (column, None) if column is not None else boardcards.column_of(row, self.stop_status(row))
             if c is not None and got is not None:
                 c.want(row["issue"], got[0], got[1], pr=row.get("pr"))
         except Exception as e:  # noqa: BLE001

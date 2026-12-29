@@ -62,7 +62,7 @@ to `Blocked` with `Needs human` = `needs-human`, one that fails or is refused af
 `failed:<code>` / `refused:<code>`, one that cannot start for a person's reason (`attended-run`, `remote-branch-exists`,
 `unsupported-epic`) to `Blocked` with that block, a `done` member to `In review` (`pr-unknown` without a PR), a
 `closed` one to `Done`; an `In review` card whose pull request merged goes to `Done` (read at most every 10 minutes
-before a member, and at the run's end). A dependency wait, the quota, `repo-busy`, `base-unresolved`: no write. Only
+before a member, and at the run's end). A dependency wait, the quota, `repo-busy`, `base-unresolved`, a member that stopped for the leader (1.5.10: `needs_leader` — the leader is called again; member-end `data.stop_status`; its card stays `In progress`): no write. Only
 the board's column field and `Needs human` (when `owned` names it) are written; a card the board lacks is added, never
 twice. A write that fails is recorded and tried again at the next chance (three times); a board that does not match
 its settings turns the cards off for the run with one warning — **never a halt, never a member's outcome**.

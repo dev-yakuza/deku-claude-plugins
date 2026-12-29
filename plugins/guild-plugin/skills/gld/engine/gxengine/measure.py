@@ -77,7 +77,10 @@ CATEGORY_MAX = 60                  # 1.2.0 R9: an `other` blocker's category in 
 
 DEFINITIONS = {
     "human-questions": ("사람 질문 수", "stop 줄 to=needs_human 수(코드별·codes.stop_cause 별; 1.5.7 P5: codes.WAITING_STOPS — "
-                        "prerequisite-wait 는 아무에게도 묻지 않으므로 빼고 셈) + answer 줄 who=human 수",
+                        "prerequisite-wait 는 아무에게도 묻지 않으므로 빼고 셈; 1.5.10 M: 다음 answer 줄이 감독 자리"
+                        "(who=sprint — sprint·flow·epic 의 quota 자동 rerun)인 정지도 빼고 셈, codes.person_questions — 아직 답이 "
+                        "없는 quota 정지는 감독 아래라도 그 답이 올 때까지 질문으로 셈) "
+                        "+ answer 줄 who=human 수",
                         "log.jsonl"),
     "rule-stops": ("규칙 멈춤", "needs_human·needs_leader stop 줄을 data/measure/stop-classes.json 으로 분류 "
                    "(관문/절대 선/3등급/3등급(리더 주장)/3등급(역할 주장)/환경/규칙 후보/기계/엔진 결함/옛 기록/미분류(base-red)/"
@@ -89,8 +92,8 @@ DEFINITIONS = {
     "reruns": ("rerun 수", "answer who=leader data.answer=rerun (상황=code 별) · back-to 줄 · reverify 줄 · "
                "Σ state.steps[].on_fail_count · done-gate 세션 중 result.answer=rerun 비율",
                "log.jsonl, state.json, runs/done-gate/*/result.json"),
-    "time": ("시간", "시도 시간 = Σ facts.duration_s (runs·leader 전부) · 사람 대기 = 첫 needs_human stop → 다음 "
-             "answer who=human · 경과 = state.created_at → state.updated_at", "facts.json, log.jsonl, state.json"),
+    "time": ("시간", "시도 시간 = Σ facts.duration_s (runs·leader 전부) · 사람 대기 = 첫 needs_human stop(사람 질문과 같은 "
+             "기준 — codes.asks_person) → 다음 answer who=human · 경과 = state.created_at → state.updated_at", "facts.json, log.jsonl, state.json"),
     "review-effect": ("review-design·qa 지적 → 실제 변경", "지적(findings[].file 있는 것)의 file 이 그 리뷰 시도가 끝난 뒤 "
                       "처음 시작한 developer 시도의 facts.attempt_files 에 있는 비율 · 리뷰 단계별 block/(pass+block)",
                       "runs/*/result.json, facts.json, brief.json"),
@@ -413,11 +416,13 @@ def _review_effect(attempts, steps=REVIEW_EFFECT_STEPS):
 
 
 def _human_wait(log):
-    """(waits_s, open): each first needs_human stop → the next human answer; open = a stop no human answered yet."""
+    """(waits_s, open): each first needs_human stop → the next human answer; open = a stop no human answered yet.
+    1.5.10 M: a stop a supervisor answered (codes.answer_seats — the sprint / flow / epic quota rerun) opens none."""
     waits, pending = [], None
-    for l in log:
+    seats = codes.answer_seats(log)
+    for i, l in enumerate(log):
         ev = l.get("event")
-        if ev == codes.LogEvent.STOP.value and codes.asks_person(l) and pending is None:    # 1.5.7 P5 / 1.5.8 D
+        if ev == codes.LogEvent.STOP.value and codes.asks_person(l, seats.get(i)) and pending is None:  # 1.5.10 M
             pending = _epoch(l.get("ts"))
         elif codes.is_human_answer(l) and pending is not None:
             at = _epoch(l.get("ts"))
@@ -437,7 +442,8 @@ def issue_facts(issue_dir, repo, number, table):
     ctx = {"repo": repo, "dir": issue_dir,
            "version": state.get("plugin_version") if isinstance(state.get("plugin_version"), str) else None}
     stops = []
-    for l in log:
+    seats = codes.answer_seats(log)                     # 1.5.10 M: who answered each stop (codes.asks_person reads it)
+    for i, l in enumerate(log):
         if l.get("event") == codes.LogEvent.STOP.value and l.get("to") in (NEEDS_HUMAN, NEEDS_LEADER):
             cls, basis, key = classify(l, table, ctx)
             try:
@@ -445,7 +451,7 @@ def issue_facts(issue_dir, repo, number, table):
             except ValueError:
                 cause = "unknown"
             stops.append({"ts": l.get("ts"), "to": l.get("to"), "code": l.get("code"), "step": l.get("step"),
-                          "cause": cause, "class": cls, "basis": basis, "key": key})
+                          "cause": cause, "class": cls, "basis": basis, "key": key, "answered_by": seats.get(i)})
     answers = [l for l in log if l.get("event") == codes.LogEvent.ANSWER.value]
     leader_reruns = {}
     for l in answers:

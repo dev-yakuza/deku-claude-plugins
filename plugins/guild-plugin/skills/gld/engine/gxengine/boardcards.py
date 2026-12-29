@@ -23,8 +23,9 @@ The columns the engine knows (03-sprint-board.md §4.4 / §5.2 P1–P6, as the s
   its pull request merged (sweep — In review cards)         done          cleared
 
 A dependency wait (1.5.7 P5: a stop `prerequisite-wait` too — codes.WAITING_STOPS), the quota, another engine on the
-Issue, an unresolved base: no write — the card stays where
-`sprint plan` put it (§4.4: Blocked holds only what never moves without a person).
+Issue, an unresolved base: no write — the card stays where it is (§4.4: Blocked holds only what never moves without a
+person). 1.5.10 M: a member that ended needs_leader too (the leader is called again) — its card stays In progress,
+where its start put it, as a prerequisite-wait's does.
 
 The ledger: <the supervisor's records folder>/board.json (schemas/board-cards) — written whole after a change.
 """
@@ -99,8 +100,11 @@ def _code(text):
     return out.strip("-")[:40] or "engine"
 
 
-def column_of(row):
-    """(column token, Needs human token or None) of a member / item row at its end, or None (no write)."""
+def column_of(row, stop_status=None):
+    """(column token, Needs human token or None) of a member / item row at its end, or None (no write). 1.5.10 M:
+    `stop_status` = the status of the stop the member ended on (MemberRunner.stop_status — member-end
+    data.stop_status): a stop that waits for no person (needs_leader, or of WAITING_STOPS) is no write
+    (codes.ended_waiting_for_person; None: the stop reason alone, as before)."""
     out, block = row.get("outcome"), row.get("block")
     if block == B.QUOTA.value:
         return None
@@ -110,8 +114,8 @@ def column_of(row):
     if out == O.CLOSED.value:
         return DONE, None
     if out == O.STOPPED.value:
-        if row.get("stop_reason") in codes.WAITING_STOPS:       # 1.5.7 P5: a prerequisite wait asks nobody — no write
-            return None
+        if not codes.ended_waiting_for_person({"stop_reason": row.get("stop_reason"), "stop_status": stop_status}):
+            return None                         # 1.5.7 P5: a prerequisite wait asks nobody; 1.5.10 M: nor needs_leader
         return BLOCKED, "needs-human"
     if out == O.FAILED.value:
         return BLOCKED, "failed:" + _code(row.get("stop_reason"))

@@ -17,6 +17,7 @@ import fcntl
 
 from gxengine import (canary, canaryrun, cli, codes, defaults, llmtasks, localprovider, paths as pathsmod, render,
                       replay, replay_variants, session as sessionmod)
+from gxengine.policy import reviewdiff
 from tests import a_layout, c_world as W
 from tests.fake_ollama import FakeOllama
 from tests import test_leader as TL
@@ -1319,7 +1320,9 @@ class LocalProvider(unittest.TestCase):
             self.assertEqual(est["unslimmed"]["bytes"] - est["bytes"], d["in_bytes"][0] - d["in_bytes"][1])
             self.assertGreater(est["unslimmed"]["tokens"], est["limit"])
             self.assertLessEqual(est["tokens"], est["limit"])
-            self.assertEqual(replay.slim_fit(dry, "diet"), {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0, "fit_after": 1})
+            self.assertEqual(d["rules"], reviewdiff.DIET_RULES, "1.5.10 C3: the diet's rule edition")
+            self.assertEqual(replay.slim_fit(dry, "diet"), {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0,
+                                                            "fit_after": 1, "rules": reviewdiff.DIET_RULES})
             self.assertIsNone(replay.slim_fit(dry))
             rep = r.run(items)
         st = {s["n"]: s for s in rep["sessions"]}
@@ -1333,13 +1336,53 @@ class LocalProvider(unittest.TestCase):
         self.assertTrue(text.endswith("diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
                                       "@@ -1 +1 @@\n-x = 1\n+x = 2\n"))
         cmp = replay.compare(r.run_dir)
-        self.assertEqual(cmp["diet"], {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0, "fit_after": 1})
+        self.assertEqual(cmp["diet"], {"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 0, "fit_after": 1,
+                                       "rules": reviewdiff.DIET_RULES})
+        self.assertEqual(reviewdiff.DIET_RULES, 2, "the lines below name edition 2")
         self.assertNotIn("slim", cmp)
         self.assertEqual(cmp["seats"]["sessions"][0]["diet"], True)
         md = replay.compare_markdown(cmp)
         self.assertIn("변형 조합: local-diet → provider:local (이 순서로 적용)", md)
-        self.assertIn("local-diet: 1/1 로컬 좌석 세션에 적용 · 크기 적합(≤ 0.6 × num_ctx) 전 0/1 → 후 1/1", md)
+        self.assertIn("local-diet: 1/1 로컬 좌석 세션에 적용 · 크기 적합(≤ 0.6 × num_ctx) 전 0/1 → 후 1/1 · 규칙 판 2\n", md)
         self.assertEqual(snapshot(records), before, "the records are read only")
+
+        # 1.5.10 C3: a 1.5.8 diet run (its rows carry no edition: 1) against this one — compare says the inputs differ
+        old = os.path.join(os.path.dirname(r.run_dir), "diet-1.5.8")
+        shutil.copytree(r.run_dir, old)
+        rjp = os.path.join(old, "run.json")
+        rr = replay._read_json(rjp)
+        rr["run_id"] = "diet-1.5.8"
+        with open(rjp, "w", encoding="utf-8") as f:
+            json.dump(rr, f)
+        for name in os.listdir(os.path.join(old, "sessions")):
+            rp = os.path.join(old, "sessions", name, "replay.json")
+            if os.path.isfile(rp):
+                rj = replay._read_json(rp)
+                if isinstance(rj.get("diet"), dict):
+                    rj["diet"].pop("rules")
+                    with open(rp, "w", encoding="utf-8") as f:
+                        json.dump(rj, f)
+        self.assertEqual(replay.compare(old)["diet"]["rules"], 1)
+        self.assertIn("· 규칙 판 1\n", replay.compare_markdown(replay.compare(old)))
+        ag = replay.compare(r.run_dir, against=old)
+        self.assertEqual(ag["rules_against"], {"diet": {"run": 2, "control": 1}})
+        self.assertIn("local-diet 규칙 판: 이 실행 2 · 대조군 1 — 규칙이 달라 같은 세션도 같은 로컬 입력을 받지 않았다",
+                      replay.compare_markdown(ag))
+        self.assertNotIn("rules_against", replay.compare(r.run_dir, against=r.run_dir))
+        rp = replay.compare(r.run_dir, repeats=[old])                 # the review of C3: --repeat too
+        self.assertEqual(rp["rules_repeat"], {"diet": {"diet": 2, "diet-1.5.8": 1}})
+        self.assertIn("local-diet 규칙 판(반복 실행): diet 2 · diet-1.5.8 1 — 규칙이 달라 반복 사이의 판정 뒤집힘에 입력 "
+                      "차이가 섞인다", replay.compare_markdown(rp))
+        self.assertNotIn("rules_repeat", replay.compare(r.run_dir, repeats=[r.run_dir]))
+        both = {"s1": dict(row, diet=dict(row["diet"], rules=2)), "s2": dict(row, diet={"applied": True})}
+        self.assertEqual(replay.rules_mixed([("run", both), ("control", both)]),
+                         {"diet": {"run": [1, 2], "control": [1, 2]}}, "two mixed runs are no same input either")
+        self.assertEqual(replay.rules_mixed([("run", {"s1": both["s1"]}), ("control", {"s1": both["s1"]})]), {})
+        mixed = replay.slim_fit([dict(row, diet=dict(row["diet"], rules=2)), dict(row, diet={"applied": True})], "diet")
+        self.assertEqual(mixed["rules"], [1, 2])
+        self.assertTrue(replay.slim_fit_line(mixed, "diet").endswith(" · 규칙 판 1/2 섞임"))
+        self.assertNotIn("규칙 판", replay.slim_fit_line({"sessions": 1, "applied": 1, "ratio": 0.6, "fit_before": 1,
+                                                          "fit_after": 1}))
 
         # nothing to leave out (a source diff, no code-search.md): skipped after its size, the size kept
         self.whole_diff(folder, doc_bytes=0)
@@ -1351,6 +1394,7 @@ class LocalProvider(unittest.TestCase):
                 judge)["sessions"][0]
         self.assertTrue(row["status"].startswith("skip: variant: local-diet: nothing to leave out"), row)
         self.assertEqual(row["diet"]["applied"], False)
+        self.assertEqual(row["diet"]["rules"], reviewdiff.DIET_RULES, "the edition decided it did not apply, too")
         self.assertEqual(row["local_estimate"]["unslimmed"]["tokens"], row["local_estimate"]["tokens"])
         self.assertEqual(len(self.calls()), 1, "no second session")
 

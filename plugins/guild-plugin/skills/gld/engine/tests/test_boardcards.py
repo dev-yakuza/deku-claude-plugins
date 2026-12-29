@@ -294,6 +294,11 @@ class ColumnOf(unittest.TestCase):
         self.assertIsNone(boardcards.column_of(row(O.STOPPED.value, block=B.QUOTA.value)), "the quota is a wait")
         self.assertIsNone(boardcards.column_of(row(O.STOPPED.value, stop_reason="prerequisite-wait")),
                           "1.5.7 P5: a prerequisite wait asks nobody")
+        # 1.5.10 M (D §6-3): the member's stop status (member-end data.stop_status) — needs_leader asks nobody
+        self.assertIsNone(boardcards.column_of(row(O.STOPPED.value, stop_reason="blocked"), "needs_leader"),
+                          "the leader is called again: no Needs human card")
+        self.assertEqual(boardcards.column_of(row(O.STOPPED.value, stop_reason="blocked"), "needs_human"),
+                         ("blocked", "needs-human"))
 
 
 class SprintRun(TS.Case):

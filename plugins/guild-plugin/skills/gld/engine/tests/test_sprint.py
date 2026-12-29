@@ -910,6 +910,8 @@ class Quota(Case):
         self.assertEqual((self.started(), self.s["quota_reset_at"]), ([101], self.RESET))
         self.assertEqual((self.row(101)["stop_reason"], self.row(101)["stop_detail"], self.row(103)["stop_reason"]), ("infra-stop", "quota", None))
         self.assertEqual(self.log("sprint-end")[0]["data"]["counts"], {"blocked": 3})
+        blocked = {l["issue"]: l["data"] for l in self.log("member-blocked")}       # 1.5.10 M: data.stop_status
+        self.assertEqual((blocked[101]["stop_status"], blocked[103]["stop_status"]), ("needs_human", None))
 
     def test_a_done_member_stays_done(self):
         self.save(state(103, pr=903))
@@ -941,11 +943,15 @@ class Quota(Case):
         self.save(state(101, done=False, stop=self.stop()))
         self.run_sprint()
         self.assertEqual((self.outcomes(), self.started()), ({101: "quota", 102: "upstream", 103: "quota"}, []))
+        blocked = [l["data"] for l in self.log("member-blocked") if l["issue"] == 101]
+        self.assertEqual(blocked[-1]["stop_status"], "needs_human", "1.5.10 M: continue_argv's quota block")
 
     def test_a_leader_quota_stop_is_called_again_without_an_answer(self):
         self.save(state(101, done=False, stop=self.stop(status="needs_leader", reason="plan-gate")))
         self.run_sprint()
         self.assertEqual(self.outcomes()[101], "quota")
+        blocked = [l["data"] for l in self.log("member-blocked") if l["issue"] == 101]
+        self.assertEqual(blocked[-1]["stop_status"], "needs_leader", "1.5.10 M: the leader's quota stop")
         self.t = self.RESET + 1
         self.run_sprint()
         self.assertEqual(self.spawned[0][1][0], "dev")
@@ -960,6 +966,8 @@ class Quota(Case):
             self.save(state(101, done=False, stop=stop))
             self.run_sprint()
             self.assertEqual((self.outcomes()[101], 101 in self.started()), ("stopped", False))
+            ends = [l["data"] for l in self.log("member-end") if l["issue"] == 101]
+            self.assertEqual(ends[-1]["stop_status"], "needs_human", "1.5.10 M: continue_argv's stop")
 
     def test_a_boundary_stop_of_an_earlier_run_is_only_a_stop(self):
         self.save(state(101, done=False, stop={"reason": "canary-failed"}))

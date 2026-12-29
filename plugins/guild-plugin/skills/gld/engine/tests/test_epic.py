@@ -388,6 +388,8 @@ class SprintMember(TS.Case):
         self.assertNotIn("--base-sha", tail)
         row = next(r for r in store.load_sprint(self.sp)["members"] if r["issue"] == 101)
         self.assertEqual(row["stop_reason"], "epic-waiting")
+        end = next(l for l in self.log("member-end") if l["issue"] == 101)
+        self.assertEqual(end["data"]["stop_status"], "needs_human", "1.5.10 M: the epic record's stop status")
 
     def test_a_closed_epic_lets_its_dependants_start_on_the_default_branch(self):
         self.script[101] = [self.epic(0, "done", close=True)]

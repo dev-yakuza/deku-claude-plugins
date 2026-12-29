@@ -6,6 +6,8 @@ Real git output (tests/helpers/gitrepo.py) through gitops.review_diff_text; the 
 """
 
 import os
+import posixpath
+import re
 import tempfile
 import unittest
 
@@ -228,6 +230,189 @@ class Diet(unittest.TestCase):
         src = "diff --git a/src/a.py b/src/a.py\n@@ -1 +1 @@\n-x\n+y\n"
         self.assertIs(reviewdiff.diet(src, ISSUE), src)
         self.assertEqual(reviewdiff.diet("", ISSUE), "")
+
+
+class DietKeepsL10n(unittest.TestCase):
+    """1.5.10 C1: a translation file under an assets folder stays in the local model's diet (easy_localization's
+    assets/translations/*.json, Angular's src/assets/i18n/*.json, an ARB under assets/l10n/ …) — byte for byte, as the
+    l10n sections elsewhere; the folder's real assets (a bundle, a stylesheet, a database, an image beside the
+    translations, a data file) still leave. Real git output."""
+
+    L10N = ("assets/translations/en.json", "assets/translations/ko-KR.json", "assets/translations/langs.csv",
+            "assets/l10n/app_ja.arb", "src/assets/i18n/zh_Hant.json", "assets/flutter_i18n/en.yaml",
+            "assets/locales/en/common.json", "assets/ko.json", "assets/po/de.po")
+    GONE = {"assets/index-BAeUX663.js": "asset", "assets/index-Cg-KqCNy.css": "asset", "assets/test.db": "asset",
+            "assets/translations/flags/en.png": "asset", "assets/data/words.json": "asset",
+            "assets/config/app.json": "asset", "lib/generated/intl/messages_en.dart": "generated"}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="gx-diet-l10n-")
+        self.addCleanup(self._tmp.cleanup)
+        tmp = os.path.realpath(self._tmp.name)
+        self.repo = GitRepo.create(tmp, files={"README.md": "init\n", "assets/translations/en.json": '{"a": "A"}\n'})
+        base = self.repo.head()
+        self.ctx = gitops.create_issue_worktree(self.repo.path, os.path.join(tmp, ".gld-repo-12"), "gld/12", base,
+                                                base_env=self.repo.env)
+        wt = self.ctx.work_tree
+        for rel in self.L10N[1:] + tuple(self.GONE):
+            _write(self.repo, wt, rel, None if rel.endswith((".png", ".db", ".js", ".css")) else
+                   f'{{"k": "line of {rel}"}}\n')
+        self.repo.write("assets/translations/en.json", '{"a": "A",\n "b": "B"}\n', cwd=wt)
+        self.head = self.repo.commit("work", cwd=wt)
+        self.full = gitops.review_diff_text(self.ctx, self.head)
+
+    def test_kinds(self):
+        for path in self.L10N:
+            with self.subTest(path=path):
+                self.assertIsNone(reviewdiff.diet_kind(path, ISSUE))
+        for path, kind in self.GONE.items():
+            with self.subTest(path=path):
+                self.assertEqual(reviewdiff.diet_kind(path, ISSUE), kind)
+
+    def test_translations_stay_byte_for_byte(self):
+        got = reviewdiff.diet(self.full, ISSUE)
+        head, body = got.split("\n\n", 1)
+        sections = {p: "".join(lines) for p, lines in reviewdiff._sections(self.full)}
+        for path in self.L10N:
+            with self.subTest(path=path):
+                self.assertIn(sections[path], body)
+                self.assertNotIn(f"  {path}: ", head)
+        self.assertIn('+ "b": "B"}', body)
+        for path, kind in self.GONE.items():
+            with self.subTest(path=path):
+                self.assertNotIn(f"a/{path} b/{path}", body)
+                self.assertRegex(head, rf"(?m)^  {re.escape(path)}: .* \[{kind}\]$")
+
+
+BUNDLE = "var a=" + "x" * 600 + ";export{a as default};\n"
+"""A minifier's output: one line longer than reviewdiff.BUILT_LINE."""
+
+
+def _write(repo, wt, rel, text=None):
+    full = os.path.join(wt, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    if rel.endswith((".png", ".db")):
+        with open(full, "wb") as f:
+            f.write(b"\x89PNG\x00\x01" + rel.encode())
+    elif text is not None:
+        repo.write(rel, text, cwd=wt)
+    elif reviewdiff._BUILT_NAME.search(posixpath.basename(rel)) and "/assets/" in "/" + rel:
+        repo.write(rel, BUNDLE, cwd=wt)
+    else:
+        repo.write(rel, f"line of {rel}\nmore\n", cwd=wt)
+
+
+class DietKeepsSource(unittest.TestCase):
+    """1.5.10 C2: the same kind as C1 — a folder name alone took source code out of the local review diff. A source
+    file under an assets folder (Phoenix assets/js/app.js and assets/package.json, Rails app/assets/…, a shader, a
+    webview page) or a gen folder (a generator's own code and templates: Go cmd/gen/main.go) stays byte for byte; a
+    built bundle (a hashed name and a minifier's line), a database, a generator's output (gen/ data, *.gen.dart,
+    *.pb.go, buf's *_pb.ts / *.connect.go, code with a generator's mark on its first lines) still leave. The review of
+    C1-C2: a lock file in an i18n package is a lock; a person's file whose name looks hashed (chart-utils-v2.js) stays
+    when its lines are a person's. Real git output."""
+
+    KEPT = ("assets/js/app.js", "assets/css/app.css", "app/assets/stylesheets/application.scss",
+            "app/assets/javascripts/application.js", "assets/shaders/blur.frag", "assets/html/index.html",
+            "assets/js/my-component.js", "cmd/gen/main.go", "tools/gen/make_icons.py", "internal/gen/gen.go",
+            "app/assets/javascripts/foo.coffee", "app/assets/javascripts/foo.js.erb", "assets/elm/src/Main.elm",
+            "assets/package.json", "assets/tsconfig.json", "tools/gen/templates/model.go.tmpl")
+    NAMED_LIKE_A_BUNDLE = ("assets/js/user-profile-v2.js", "assets/js/chart-utils-v2.js",
+                           "assets/css/theme-darkMode.css")
+    """A person's files whose names fit _BUILT_NAME: kept by their lines; a path alone → "asset"."""
+    GONE = {"assets/index-BAeUX663.js": "asset", "assets/index-Cg-KqCNy.css": "asset",
+            "assets/__vite-browser-external-BIHI7g3E.js": "asset", "assets/index-cg-OYssf.js": "asset",
+            "static/assets/main.3f2a1b9c.js": "asset",
+            "public/assets/application-0123456789abcdef0123456789abcdef.css": "asset", "assets/test.db": "asset",
+            "assets/data/words.json": "asset", "crawler/hsk3/gen/input.json": "generated",
+            "lib/gen/assets.gen.dart": "generated", "gen/proto/api.pb.go": "generated",
+            "api/client.gen.go": "generated", "web/src/__generated__/q.graphql.ts": "generated",
+            "lib/generated/l10n.dart": "generated", "assets/js/vendor.min.js": "generated",
+            "gen/ts/api/v1/api_pb.ts": "generated", "gen/ts/api/v1/api_connect.ts": "generated",
+            "gen/go/api/v1/apiv1connect/api.connect.go": "generated", "gen/swift/api.grpc.swift": "generated",
+            "packages/i18n/package-lock.json": "lock", "apps/l10n-service/pnpm-lock.yaml": "lock"}
+    MARKED = {"gen/openapi/client.ts": "/* eslint-disable */\n// Code generated by openapi-generator. DO NOT EDIT.\n"
+                                      "export const a = 1;\n",
+              "internal/gen/api.go": "// Code generated by oapi-codegen. DO NOT EDIT.\npackage gen\n"}
+    """gen/ code a generator marked on its first lines: "generated" by its section; a path alone → None."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="gx-diet-src-")
+        self.addCleanup(self._tmp.cleanup)
+        tmp = os.path.realpath(self._tmp.name)
+        self.repo = GitRepo.create(tmp, files={"README.md": "init\n", "assets/js/app.js": "let a = 1;\n"})
+        base = self.repo.head()
+        self.ctx = gitops.create_issue_worktree(self.repo.path, os.path.join(tmp, ".gld-repo-12"), "gld/12", base,
+                                                base_env=self.repo.env)
+        wt = self.ctx.work_tree
+        for rel in self.KEPT[1:] + tuple(self.GONE):
+            _write(self.repo, wt, rel)
+        for rel in self.NAMED_LIKE_A_BUNDLE:
+            _write(self.repo, wt, rel, "export function draw(chart) {\n  return chart.render();\n}\n")
+        for rel, text in self.MARKED.items():
+            _write(self.repo, wt, rel, text)
+        self.repo.write("assets/js/app.js", "let a = 2;\nexport { a };\n", cwd=wt)
+        self.head = self.repo.commit("work", cwd=wt)
+        self.full = gitops.review_diff_text(self.ctx, self.head)
+
+    def test_kinds_by_path(self):
+        for path in self.KEPT + tuple(self.MARKED):
+            with self.subTest(path=path):
+                self.assertIsNone(reviewdiff.diet_kind(path, ISSUE))
+        for path in self.NAMED_LIKE_A_BUNDLE:
+            with self.subTest(path=path):
+                self.assertEqual(reviewdiff.diet_kind(path, ISSUE), "asset", "a path alone: the name decides")
+        for path, kind in self.GONE.items():
+            with self.subTest(path=path):
+                self.assertEqual(reviewdiff.diet_kind(path, ISSUE), kind)
+
+    def test_kinds_by_section(self):
+        kinds = reviewdiff._kinds(reviewdiff._sections(self.full), ISSUE)
+        want = dict.fromkeys(self.KEPT + self.NAMED_LIKE_A_BUNDLE) | self.GONE | dict.fromkeys(self.MARKED,
+                                                                                               "generated")
+        self.assertEqual({p: kinds.get(p) for p in want}, want)
+
+    def test_source_stays_byte_for_byte(self):
+        got = reviewdiff.diet(self.full, ISSUE)
+        head, body = got.split("\n\n", 1)
+        sections = {p: "".join(lines) for p, lines in reviewdiff._sections(self.full)}
+        for path in self.KEPT + self.NAMED_LIKE_A_BUNDLE:
+            with self.subTest(path=path):
+                self.assertIn(sections[path], body)
+                self.assertNotIn(f"  {path}: ", head)
+        self.assertIn("+export { a };\n", body)
+        for path, kind in list(self.GONE.items()) + [(p, "generated") for p in self.MARKED]:
+            with self.subTest(path=path):
+                self.assertNotIn(f"a/{path} b/{path}", body)
+                self.assertRegex(head, rf"(?m)^  {re.escape(path)}: .* \[{kind}\]$")
+
+    def test_evidence(self):
+        """The file's first lines only when a hunk shows them (a new file, a hunk at line 1, a deleted file's old
+        side); a long changed line wherever it is, a header's ---/+++ never."""
+        E = reviewdiff._evidence
+        new = ["diff --git a/x b/x\n", "new file mode 100644\n", "--- /dev/null\n", "+++ b/x\n",
+               "@@ -0,0 +1,7 @@\n"] + [f"+l{n}\n" for n in range(7)]
+        self.assertEqual(E(new), (["l0\n", "l1\n", "l2\n", "l3\n", "l4\n"], False))
+        gone = ["diff --git a/x b/x\n", "deleted file mode 100644\n", "--- a/x\n", "+++ /dev/null\n",
+                "@@ -1,2 +0,0 @@\n", "-// Code generated. DO NOT EDIT.\n", "-package x\n"]
+        self.assertEqual(E(gone)[0], ["// Code generated. DO NOT EDIT.\n", "package x\n"])
+        mid = ["diff --git a/x b/x\n", "--- a/x\n", "+++ b/x\n", "@@ -40,3 +40,3 @@\n", " a\n", "-b\n", "+c\n",
+               "@@ -1,1 +1,1 @@\n", "-d\n", "+e\n"]
+        self.assertEqual(E(mid), (None, False), "the first hunk is not at line 1: the head is unseen")
+        top = ["diff --git a/x b/x\n", "--- a/x\n", "+++ b/x\n", "@@ -1,3 +1,3 @@\n", " a\n", "-b\n", "+c\n",
+               " d\n"]
+        self.assertEqual(E(top)[0], ["a\n", "c\n", "d\n"], "the new side's first lines")
+        self.assertTrue(E(["diff --git a/x b/x\n", "@@ -3 +3 @@\n", "-" + "-" * 600 + "\n"])[1],
+                        "a removed line starting with -- is content")
+        self.assertFalse(E(["diff --git a/x b/x\n", "--- a/" + "x" * 600 + "\n", "+++ b/x\n"])[1])
+        self.assertEqual(E([]), (None, False))
+        self.assertFalse(E(["diff --git a/x b/x\n", "@@ -1 +1 @@\n", "+" + "y" * (reviewdiff.BUILT_LINE - 1) + "\n"])[1])
+        self.assertTrue(E(["diff --git a/x b/x\n", "@@ -1 +1 @@\n", "+" + "y" * reviewdiff.BUILT_LINE + "\n"])[1])
+
+    def test_the_mark_is_complexitys(self):
+        from gxengine import complexity
+        self.assertEqual((reviewdiff.GENERATED_MARK.pattern, reviewdiff.GENERATED_MARK.flags),
+                         (complexity.GENERATED_MARK.pattern, complexity.GENERATED_MARK.flags))
+        self.assertEqual(reviewdiff.GENERATED_HEAD, complexity.GENERATED_HEAD)
 
 
 class FromContracts(unittest.TestCase):

@@ -250,6 +250,39 @@ class RuleDoc(unittest.TestCase):
         self.assertIsNone(P.classify("CLAUDE.md").rule_doc)
 
 
+class L10n(unittest.TestCase):
+    """1.5.10 C1: l10n(path) — a translation file: a translation format anywhere, a data file in a translations folder,
+    a data file named by a locale right in an assets folder. The one definition (policy.reviewdiff's diet keeps them)."""
+
+    def test_rows(self):
+        rows = {
+            # a translation format, anywhere
+            "lib/l10n/app_en.arb": True, "assets/app_ko.arb": True, "locale/de/LC_MESSAGES/django.po": True,
+            "po/messages.pot": True, "ios/Runner/en.lproj/Localizable.strings": True,
+            "ios/Localizable.stringsdict": True, "ios/Localizable.xcstrings": True, "src/Resources/App.resx": True,
+            "app/messages.xlf": True, "web/l/en.xliff": True, "locales/en-US/main.ftl": True,
+            # a data file in a translations folder
+            "assets/translations/en.json": True, "assets/translations/langs.csv": True,
+            "src/assets/i18n/ja.json": True, "assets/flutter_i18n/en.yaml": True, "public/locales/en/common.json": True,
+            "assets/lang/ko.yml": True, "assets/langs/en-US.json": True, "resources/lang/en/auth.php": False,
+            "assets/l10n/intl_en.json": True, "app/src/main/res/values-ja/strings.xml": False,
+            "config/locale/en.toml": True, "Assets/Translations/EN.JSON": True,
+            # a data file named by a locale
+            "assets/ko.json": True, "assets/en-US.json": True, "assets/zh_Hant.json": True, "assets/pt-br.yaml": True,
+            "app/assets/es-419.json": True, "assets/maps/us.json": False, "assets/lottie/ok.json": False,
+            # none
+            "assets/translations/flags/en.png": False, "assets/i18n/loader.js": False, "lib/l10n/l10n.dart": False,
+            "lib/generated/intl/messages_en.dart": False, "assets/data/words.json": False, "assets/app.json": False,
+            "assets/test.db": False, "assets/en.png": False, "assets/index-BAeUX663.js": False, "package.json": False,
+            "src/i18n.ts": False, "assets/translationsx/words.json": False, "assets/eng.json": False,
+            "assets/EN.json": False, ".github/workflows/ci.yml": False, "src/db.json": False, "web/ko.json": False,
+            "": False, None: False,
+        }
+        for path, want in rows.items():
+            with self.subTest(path=path):
+                self.assertIs(P.l10n(path), want)
+
+
 class Plain(unittest.TestCase):
     PATHS =["test/a_test.dart", "", "/abs/a.dart", "a/../b.dart", "./a.dart", "a//b.dart", "a/", "a*b.dart",
              "a?.dart", "a[1].dart", "a{b}.dart", "a\\b.dart", "a\x7fb.dart", "a\tb.dart", "src/a b.ts"]

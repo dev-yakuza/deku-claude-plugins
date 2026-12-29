@@ -80,11 +80,17 @@ a/M → 후 b/M` (M = the sessions of the seats in `review.steps` the size check
 of the same plan>` gives the verdicts slim changed. 1.5.8 R1: `--variant provider:local+local-diet` — the local model's
 diet first: in/review.diff without every file of this Issue's docs/specs/<N>/ (not only the session's inputs), lock
 files, assets and generated files — listed on top with their ±lines and kind, at most 60 rows; source, test,
-configuration, other documents and l10n sections byte for byte — and in/code-search.md left out (its line in the
-instruction says `omitted for this session`); the size check reads the dieted input (`unslimmed` = before it). A
-session with nothing to leave out is skipped after its estimate; the dry run prints `local-diet: N/M … 전 a/M → 후 b/M`,
-rows, run.json, `--json` and compare carry `diet`. `local-diet` alone is refused (a part only: no Claude session gets
-that input). These two are the only combinations: another name with `+` is refused.
+configuration, other documents and l10n sections byte for byte (1.5.10 C1: a translation file stays wherever it is —
+assets/translations/*.json, an ARB / PO / XLIFF / strings file, assets/ko.json; `policy.paths.l10n`; 1.5.10 C2: code
+under an assets or gen folder too — assets/js/app.js, assets/package.json, cmd/gen/main.go — unless its section shows a
+tool wrote it: a hashed bundle name with a minifier's line, a generator's name *.gen.dart / *_pb.ts or its mark on the
+first lines; a lock file in an i18n folder is a lock) — and in/code-search.md left out (its line in the instruction says
+`omitted for this session`); the size check reads the dieted input (`unslimmed` = before it). A session with nothing to
+leave out is skipped after its estimate; the dry run prints `local-diet: N/M … 전 a/M → 후 b/M`, rows, run.json, `--json`
+and compare carry `diet` (1.5.10 C3: with the diet's rule edition `rules` — 1 for a 1.5.8 row, 2 since C1 / C2; the line
+ends `· 규칙 판 N`, and `compare --against` / `--repeat` of diet runs of other editions says so). `local-diet` alone is
+refused (a part only: no Claude session gets that input). These two are the only combinations: another name with `+` is
+refused.
 `replay run … --json OUT` without `--yes` writes the dry run's rows (`variant_status`, `local_estimate` with
 `unslimmed`, `slim`) — the ids of the sessions slim brings into the window (`unslimmed.tokens` > `limit` ≥ `tokens`)
 pick a plan's `items` for the local run; with `--yes` it is refused (the run's rows are its run.json).

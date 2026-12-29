@@ -62,6 +62,10 @@ Rebuilding one session (§4.1 ①–⑥), never writing into the records:
   1.5.8 R1: `--variant provider:local+local-diet` the same way (replay_variants.CUTS: a part that makes in/ smaller
      and its row mark) — row `diet` {applied, diff_bytes, in_bytes | why}, `unslimmed` = the input before the diet,
      compare / dry run / --json `diet` (slim_fit with mark "diet")
+  1.5.10 C3: the diet's mark carries `rules` (replay_variants.CUT_RULES — its rule edition; a 1.5.8 row: 1); slim_fit
+     gives `rules`, its line `· 규칙 판 N`; compare --against / --repeat of diet runs of other editions (or of a run
+     whose rows read several) → `rules_against` / `rules_repeat` (rules_mixed) and a line that their sessions got
+     other inputs
 
 Boundary of the replayed session = the engine's, with these paths: engine_records = <engine home>/replay (every
 run of every replay, so one run never reads another's results; its in/ is re-opened as usual), and the real
@@ -1806,19 +1810,21 @@ class Runner:
             diff = os.path.join(in_dir, replay_variants.REVIEW_DIFF)
             mark = replay_variants.CUTS.get(part) if len(self.parts) > 1 else None     # 1.5.8 R1: slim / diet
             size, in_size = (_size(diff), _dir_size(in_dir)) if mark else (None, None)
+            rules = ({"rules": replay_variants.CUT_RULES[part]} if part in replay_variants.CUT_RULES
+                     else {})                                       # 1.5.10 C3: the diet's edition
             try:
                 work, in_dir2 = fn(work, in_dir)
             except replay_variants.VariantError as e:
                 if mark and part in replay_variants.DEFERRED and self.local is not None:
                     deferred = str(e)                               # after the size estimate (COMBOS)
-                    row[mark] = {"applied": False, "why": deferred[:300]}
+                    row[mark] = {"applied": False, "why": deferred[:300], **rules}
                     marked = True
                     continue
                 return stop(f"skip: variant: {e}")
             if os.path.realpath(in_dir2) != os.path.realpath(in_dir):
                 raise ReplayError(f"variant {self.variant}: in_dir may not move")
             if mark:
-                row[mark] = {"applied": True, "diff_bytes": [size, _size(diff)]}
+                row[mark] = {"applied": True, "diff_bytes": [size, _size(diff)], **rules}
                 in_after = _dir_size(in_dir)
                 if part != replay_variants.SLIM_REVIEW_DIFF:        # the diet takes code-search.md out too
                     row[mark]["in_bytes"] = [in_size, in_after]
@@ -2972,7 +2978,9 @@ def slim_fit(rows, mark="slim"):
     took something out), "fit_before": with the whole diff, "fit_after": with the slim one (≤ ratio × num_ctx,
     localprovider.size_eligible), "ratio"}; None when no row has both (another variant). 1.5.8 R1: `mark` "diet" —
     the same for provider:local+local-diet (replay_variants.CUTS); the ratio is the rows' (llm.json
-    review.size_ratio; a row before it: 0.6)."""
+    review.size_ratio; a row before it: 0.6). 1.5.10 C3: a part with rule editions (replay_variants.CUT_RULES — the
+    diet) also gives `rules`, the editions of its rows (one number, or the sorted list when they differ; a row without
+    one: CUT_RULES_BEFORE)."""
     rs = [r for r in rows if isinstance(r, dict) and isinstance(r.get(mark), dict)
           and isinstance(r.get("local_estimate"), dict)]
     if not rs:
@@ -2981,14 +2989,38 @@ def slim_fit(rows, mark="slim"):
     def fits(est, tokens):
         return tokens is not None and localprovider.size_eligible(tokens, est["num_ctx"], _ratio_of(est))
     ratios = sorted({_ratio_of(r["local_estimate"]) for r in rs})
-    return {"sessions": len(rs), "applied": sum(1 for r in rs if r[mark].get("applied")),
-            "ratio": ratios[0] if len(ratios) == 1 else ratios,
-            "fit_before": sum(1 for r in rs if fits(r["local_estimate"],
-                                                    (r["local_estimate"].get("unslimmed") or {}).get("tokens"))),
-            "fit_after": sum(1 for r in rs if fits(r["local_estimate"], r["local_estimate"].get("tokens")))}
+    out = {"sessions": len(rs), "applied": sum(1 for r in rs if r[mark].get("applied")),
+           "ratio": ratios[0] if len(ratios) == 1 else ratios,
+           "fit_before": sum(1 for r in rs if fits(r["local_estimate"],
+                                                   (r["local_estimate"].get("unslimmed") or {}).get("tokens"))),
+           "fit_after": sum(1 for r in rs if fits(r["local_estimate"], r["local_estimate"].get("tokens")))}
+    if CUT_PARTS.get(mark) in replay_variants.CUT_RULES:
+        eds = sorted({r[mark].get("rules") or replay_variants.CUT_RULES_BEFORE for r in rs})
+        out["rules"] = eds[0] if len(eds) == 1 else eds
+    return out
 
 
 CUT_PARTS = {mark: part for part, mark in replay_variants.CUTS.items()}
+
+
+def rules_mixed(named):
+    """1.5.10 C3: {mark: {label: rules}} of the cut parts with rule editions (replay_variants.CUT_RULES — the diet)
+    whose runs `named` [(label, sessions)] read other editions, or a run of which read several (slim_fit's list); {}
+    when every run that has the part read one and the same. compare: `--against` (labels run / control) and
+    `--repeat` (labels the run ids) — their sessions did not all get the same input."""
+    out = {}
+    for mark, part in CUT_PARTS.items():
+        if part not in replay_variants.CUT_RULES:
+            continue
+        eds = {}
+        for label, ss in named:
+            f = slim_fit(ss.values(), mark)
+            if f is not None:
+                eds[label] = f["rules"]
+        vals = list(eds.values())
+        if len(vals) > 1 and (any(isinstance(v, list) for v in vals) or len(set(vals)) > 1):
+            out[mark] = eds
+    return out
 
 
 def _ratio_of(est):
@@ -3003,11 +3035,19 @@ def _ratio_text(r):
     return f"{(defaults.LOCAL_REVIEW_SIZE_RATIO if r is None else r):g}"
 
 
+def _eds(rules):
+    """1.5.10 C3: a rule edition for the Markdown — `2`, or `1/2 섞임` for a run whose rows read several."""
+    return f"{'/'.join(map(str, rules))} 섞임" if isinstance(rules, list) else str(rules)
+
+
 def slim_fit_line(s, mark="slim"):
-    """The one line of slim_fit for the dry run and compare's Markdown (1.5.8 R1: of either CUTS part)."""
+    """The one line of slim_fit for the dry run and compare's Markdown (1.5.8 R1: of either CUTS part; 1.5.10 C3:
+    with the rule edition when it has one — `규칙 판 1/2 섞임` when its rows differ)."""
+    rules = s.get("rules")
+    ed = "" if rules is None else f" · 규칙 판 {_eds(rules)}"
     return (f"{CUT_PARTS[mark]}: {s['applied']}/{s['sessions']} 로컬 좌석 세션에 적용 · 크기 적합(≤ "
             f"{_ratio_text(s.get('ratio'))} × num_ctx) 전 {s['fit_before']}/{s['sessions']} → 후 "
-            f"{s['fit_after']}/{s['sessions']}")
+            f"{s['fit_after']}/{s['sessions']}{ed}")
 
 
 # --- 1.5.8 R3: the writer seats (test-cases) — per seat and per context band ---------------------------------------
@@ -3267,6 +3307,9 @@ def compare(run_dir, against=None, repeats=(), withs=()):
                 raise ReplayError(f"--repeat {rd}: variant {rrep.get('variant')!r}, not {rep.get('variant')!r}")
             runs.append((rrep.get("run_id"), rsessions))
         out["repeat"] = repeat_flips(runs)
+        mixed = rules_mixed([(str(rid), ss) for rid, ss in runs])        # 1.5.10 C3: the repeats' inputs differ
+        if mixed:
+            out["rules_repeat"] = mixed
     notes = [rj["notes"] for rj in sessions.values() if isinstance(rj.get("notes"), dict)]   # 1.2.0 R5
     if notes:
         out["notes"] = {"sessions": len(notes), "given": sum(n.get("given") or 0 for n in notes),
@@ -3279,6 +3322,9 @@ def compare(run_dir, against=None, repeats=(), withs=()):
                               f"the {cinst} one — compare a rebuilt variant with a `{replay_variants.REBUILT_CONTROL}` "
                               f"run, a recorded one with `{replay_variants.NONE}`")
         out["control"] = crep.get("run_id")
+        mixed = rules_mixed([("run", sessions), ("control", csessions)])   # 1.5.10 C3: cut by other editions
+        if mixed:
+            out["rules_against"] = mixed
         if inst == INSTRUCTION_REBUILT:
             out["basis"] = BASIS_CONTROL
         out["control_quota"] = sorted(src for src, rj in csessions.items() if _quota(rj))
@@ -3356,6 +3402,13 @@ def compare_markdown(rep):
             lines += [slim_fit_line(rep[mark], mark), ""]
     if rep.get("control"):
         lines += [f"대조군: {rep['control']}", ""]
+    for mark, ed in (rep.get("rules_against") or {}).items():   # 1.5.10 C3
+        lines += [f"{CUT_PARTS.get(mark, mark)} 규칙 판: 이 실행 {_eds(ed.get('run'))} · 대조군 {_eds(ed.get('control'))} — "
+                  "규칙이 달라 같은 세션도 같은 로컬 입력을 받지 않았다(차이에 입력 차이가 섞인다)", ""]
+    for mark, ed in (rep.get("rules_repeat") or {}).items():
+        lines += [f"{CUT_PARTS.get(mark, mark)} 규칙 판(반복 실행): "
+                  f"{' · '.join(f'{k} {_eds(v)}' for k, v in ed.items())} — 규칙이 달라 반복 사이의 판정 뒤집힘에 입력 "
+                  "차이가 섞인다", ""]
     lines += ["판정 일치는 엔진의 실효 판정(results.review_rules — 필수 check fail 은 block)으로 센다. "
               "raw 불일치 = 역할이 쓴 verdict/answer/status 그대로는 다른 세션 수.", ""]
     basis = rep.get("basis") or BASIS_ORIGINAL

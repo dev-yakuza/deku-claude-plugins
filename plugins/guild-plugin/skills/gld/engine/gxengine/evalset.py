@@ -1014,7 +1014,7 @@ def tags_of(f):
     t = []
     if sum(f["leader_reruns"].values()) or f["done_gate_answers"].get("rerun"):
         t.append("rerun")
-    if any(s["to"] == measuremod.NEEDS_HUMAN for s in f["stops"]):
+    if any(codes.asks_person(s) for s in f["stops"]):       # 1.5.10 M: a stop that asked a person (the one rule)
         t.append("escalate")
     if f["human_answers"]:
         t.append("human-answer")
