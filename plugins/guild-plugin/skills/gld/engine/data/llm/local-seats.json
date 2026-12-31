@@ -1,10 +1,12 @@
 {
   "format": 1,
-  "_about": "1.5.8 R3 (design/guild/24-redesign/ops/v158-l-report.md §2 (a), §3 R3): the seats of a local session beyond the review seats (defaults.LOCAL_REVIEW_STEPS). `writer` {step: {writes: the one file it writes, check: the plugin check script that reads it after the step (codes.PluginCommand)}} — a judge role of Read / Write whose result is a work result and whose answer is that one document of the Issue's spec folder (the step's contract `writes`), checked by a script after it and read again by a review. defaults.LOCAL_WRITER_OUTPUTS reads it (a step name lives in data, not in code: tests/test_architecture_baseline); render lets a local session of such a step write that file only; llm.json review.steps names it to replay it on the local model, and replay runs `check` in the replayed session's worktree (compare's writer seat table).",
+  "_about": "1.5.8 R3 (design/guild/24-redesign/ops/v158-l-report.md §2 (a), §3 R3): the seats of a local session beyond the review seats (defaults.LOCAL_REVIEW_STEPS). `writer` {step: {writes: the one file it writes, check: the plugin check script that reads it after the step (codes.PluginCommand)}} — a judge role of Read / Write whose result is a work result and whose answer is that one document of the Issue's spec folder (the step's contract `writes`), checked by a script after it and read again by a review. defaults.LOCAL_WRITER_OUTPUTS reads it (a step name lives in data, not in code: tests/test_architecture_baseline); render lets a local session of such a step write that file only; llm.json review.steps names it to replay it on the local model, and replay runs `check` in the replayed session's worktree (compare's writer seat table) — 1.5.11 R2: an engine run's local seat runs the same check (runner.check_in_tree) before its answer counts.",
   "writer": {
     "test-cases": {
       "writes": "docs/specs/{issue}/test-cases.md",
       "check": "ac-coverage"
     }
-  }
+  },
+  "_about_engine_run": "1.5.11 R2 (design/guild/24-redesign/ops/v1511-r-report.md; the user's decision of 12-30): the seats an ENGINE RUN may give the local model first (features.local-test-cases, llm.json review) — some of `writer` only. The review seats are not here: their measurement failed (v158). defaults.LOCAL_RUN_STEPS reads it; localseat tries the local model and falls back to Claude in the same attempt.",
+  "engine_run": ["test-cases"]
 }

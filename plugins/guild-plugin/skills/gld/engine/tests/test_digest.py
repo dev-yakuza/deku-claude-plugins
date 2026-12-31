@@ -317,6 +317,27 @@ class HumanRuns(unittest.TestCase):
         self.assertEqual(digest.summary([])["issues"]["human_runs"], 0)
 
 
+class LocalSeat(unittest.TestCase):
+    """1.5.11 R2: summary.issues.local — the latest issue line's `local` (localprovider.seat_summary) of each Issue,
+    summed; no key when no line has one (the summary of before)."""
+
+    def test_sum_of_the_latest_lines(self):
+        def local(answered, fallbacks, usd):
+            return {"tried": answered + fallbacks, "answered": answered, "fallbacks": fallbacks, "skipped": 0,
+                    "fallback_codes": {"check-failed": fallbacks} if fallbacks else {}, "skip_codes": {},
+                    "seconds": 60.0, "fallback_usd": usd, "steps": ["test-cases"]}
+
+        def line(issue, **more):
+            return {"kind": digest.KIND_ISSUE, "issue": issue, "outcome": "done", "cost": {}, **more}
+        lines = [line(1, local=local(0, 1, 0.5)), line(1, local=local(1, 1, 0.5)), line(2, local=local(0, 1, 1.25)),
+                 line(3)]
+        got = digest.summary(lines)["issues"]["local"]
+        self.assertEqual((got["issues"], got["tried"], got["answered"], got["fallbacks"], got["fallback_codes"],
+                          got["fallback_usd"], got["seconds"]), (2, 3, 1, 2, {"check-failed": 2}, 1.75, 120.0))
+        self.assertNotIn("local", digest.summary([line(3)])["issues"])
+        self.assertNotIn("local", digest.summary([])["issues"])
+
+
 class HumanAnswersAreThePersons(unittest.TestCase):
     """1.5.8 D (ops/v158-a-report.md, a defect seen by the way): an issue line's human_answers held every
     test-change-allowed log line — the leader's allowances too (14 of the records) and a person's allowance a second

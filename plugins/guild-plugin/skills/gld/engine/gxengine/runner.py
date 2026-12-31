@@ -81,7 +81,7 @@ import sys
 import threading
 import time
 
-from . import browserbox, canary, codes, contracts, defaults, fsafe, gitops, globs, render, repoconfig
+from . import acparse, browserbox, canary, codes, contracts, defaults, fsafe, gitops, globs, render, repoconfig
 from . import procedure as procedure_mod
 from .policy import allowance
 from .policy import paths as policypaths
@@ -898,6 +898,31 @@ def run_plugin_command(name, inp, attempt_dir, base_env, srt_bin, timeout_s, plu
         raise RunnerError("plugin_root differs from the rendered paths.plugin_root (the script would be unreadable)")
     return run_named(_with(inp, command=plugin_command_line(name, plugin_root, inp.issue, args)), attempt_dir,
                      base_env, srt_bin, timeout_s, **kw)
+
+
+CHECK_IN_TREE_LINES = 5
+CHECK_IN_TREE_TIMEOUT_S = 60
+
+
+def check_in_tree(wt, issue, check, plugin_root, environ):
+    """1.5.8 R3 (moved here from replay at 1.5.11 R2 — the engine run's local seat asks it too): {"check", "result":
+    pass / fail / cannot-judge, "lines": its first CHECK_IN_TREE_LINES output lines} of a writer seat's plugin check
+    script (defaults.LOCAL_WRITER_CHECKS → PLUGIN_SCRIPTS, `--issue N`, exit 0 / 1 / 2) run in worktree `wt` as it is
+    now — what the engine's next step would say of the seat's answer. Not under srt (the engine's own run step is): the
+    plugin's own script, reading two spec files; -I -B: no user site, no bytecode."""
+    script = PLUGIN_SCRIPTS.get(check)
+    if script is None or not plugin_root:
+        return {"check": check, "result": "cannot-judge", "lines": [f"no plugin script for {check}"]}
+    path = os.path.join(plugin_root, SCRIPTS_REL, script)
+    try:
+        p = subprocess.run([sys.executable, "-I", "-B", path, "--issue", str(issue)], cwd=os.path.realpath(wt),
+                           env=dict(environ), capture_output=True, timeout=CHECK_IN_TREE_TIMEOUT_S,
+                           stdin=subprocess.DEVNULL)
+        code, lines = p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace").splitlines()
+    except (OSError, subprocess.SubprocessError) as e:
+        code, lines = acparse.EXIT_CANNOT_JUDGE, [f"{type(e).__name__}: {e}"]
+    result = {acparse.EXIT_PASS: "pass", acparse.EXIT_FAIL: "fail"}.get(code, "cannot-judge")
+    return {"check": check, "result": result, "lines": [str(x)[:300] for x in lines[:CHECK_IN_TREE_LINES]]}
 
 
 # --- judgment of a run attempt -----------------------------------------------------------

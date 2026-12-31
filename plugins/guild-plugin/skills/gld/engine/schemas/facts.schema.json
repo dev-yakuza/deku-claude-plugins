@@ -345,6 +345,42 @@
         "removed": {"type": "array", "items": {"type": "string"}},
         "kept": {"type": "array", "items": {"type": "string"}}
       }
+    },
+    "local_try": {
+      "type": "object",
+      "description": "1.5.11 R2 (features.local-test-cases, localseat), a role attempt of an engine_run seat only: what the local model did of it. result answered = the local session is this attempt's session (session.provider local); fallback = it started and failed (code: localseat.FALLBACK_CODES), its trace was undone (reverted) and its files moved to runs/<step>/<n>/local/ (set_aside), then the Claude session of `session` ran in the same attempt; skipped = it did not start (code: localseat.SKIP_CODES) and Claude ran. Numbers, codes and one short why — no model text. Absent = the switch off or not such a seat (the attempt of before).",
+      "additionalProperties": false,
+      "required": ["seat", "result", "code"],
+      "properties": {
+        "seat": {"type": "string"},
+        "result": {"enum": ["answered", "fallback", "skipped"]},
+        "code": {"type": ["string", "null"], "maxLength": 100},
+        "why": {"type": ["string", "null"], "maxLength": 300},
+        "model": {"type": ["string", "null"]},
+        "model_digest": {"type": ["string", "null"]},
+        "estimate": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false,
+          "required": ["bytes", "tokens", "limit", "num_ctx", "ratio"],
+          "properties": {"bytes": {"type": "integer", "minimum": 0}, "tokens": {"type": "integer", "minimum": 0},
+                         "limit": {"type": "integer", "minimum": 0}, "num_ctx": {"type": "integer", "minimum": 1},
+                         "ratio": {"type": "number"}, "docs": {"type": "integer", "minimum": 0}}}]},
+        "limits": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false,
+          "required": ["wall_clock_s", "no_output_s"],
+          "properties": {"wall_clock_s": {"type": "integer", "minimum": 1}, "no_output_s": {"type": "integer", "minimum": 1}}}]},
+        "duration_s": {"type": ["number", "null"], "minimum": 0},
+        "session": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false,
+          "required": ["end"],
+          "properties": {"end": {"type": ["string", "null"]}, "turns": {"type": ["integer", "null"]},
+                         "prompt_tokens_max": {"type": ["integer", "null"]}, "output_tokens_max": {"type": ["integer", "null"]},
+                         "code": {"type": ["string", "null"]}}}]},
+        "check": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false,
+          "required": ["check", "result", "lines"],
+          "properties": {"check": {"type": "string"}, "result": {"enum": ["pass", "fail", "cannot-judge"]},
+                         "lines": {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 5}}}]},
+        "lock_waited_s": {"type": ["number", "null"], "minimum": 0},
+        "unload": {"type": ["string", "null"]},
+        "reverted": {"anyOf": [{"type": "null"}, {"type": "array", "items": {"type": "string"}}]},
+        "set_aside": {"anyOf": [{"type": "null"}, {"const": "local"}]}
+      }
     }
   },
   "$defs": {

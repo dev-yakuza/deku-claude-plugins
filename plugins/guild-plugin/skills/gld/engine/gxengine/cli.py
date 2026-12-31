@@ -348,7 +348,7 @@ from . import (aftermath as aftermathmod, basecheck, basepr, canary, canaryrun, 
                defaults, digest as digestmod, driver,
                dashboard as dashboardmod, epic as epicmod, epicgraph, feed as feedmod, knowingest,
                features as featuresmod, flow as flowmod, fsafe, github, gitops, goals as goalsmod, healthscan, methodstats, watch as watchmod, watchrun,
-               maintscan,
+               maintscan, localprovider,
                evalcompare as evalcomparemod, evalrun as evalrunmod, evalset as evalsetmod, experiments as experimentsmod, evidencehelper, evolveissues, evolvepr, humanevidence, evolverules, evolvesig, harnesswrite, incidents, overrides as overridesmod, stagesim, initconfig, initharness, lifecycle, llmwork, measure as measuremod,
                paths as pathsmod, repoconfig,
                replay as replaymod, retention,
@@ -763,6 +763,9 @@ def status_report(paths, stage=None):
         out["question"] = lifecycle.pending_question(state, stage, soft_answered=soft,
                                                      procedure=driver.recorded_procedure(state, stage))
     out["totals"] = state.get("totals")
+    local = localprovider.seat_summary(state["steps"])
+    if local is not None:              # 1.5.11 R2: no key when never tried — `status --json` of before, byte for byte
+        out["local"] = local
     out["leader_calls"] = state.get("leader_calls") or []
     out["closed"] = state.get("closed")
     for key in ("requests", "included_fixes", "followups"):
@@ -957,6 +960,8 @@ def _format_status(rep):
         for s in rep["steps"]:
             lines.append(f"  {s['id']:<16} {s['status']:<12} attempt {s['latest_attempt'] or '—'}"
                          + (f"  on_fail {s['on_fail_count']}" if s["on_fail_count"] else ""))
+        if rep.get("local"):                             # 1.5.11 R2: features.local-test-cases
+            lines.append(f"- local model ({', '.join(rep['local']['steps'])}): {localprovider.seat_text(rep['local'])}")
     waits = rep.get("prerequisite_waits") or []
     if waits:                                            # 1.5.7 P5: so that a long wait is not forgotten
         lines.append(f"- waiting for a prerequisite in {rep['repo']} on this machine ({len(waits)}):")
@@ -2049,6 +2054,8 @@ def _records_digest(args, home, out):
                   f"${i['cost']['leader']:.2f})\n")
     if i["stop_reasons"]:
         out.write("  stops: " + " · ".join(f"{r} {n}" for r, n in i["stop_reasons"]) + "\n")
+    if i.get("local"):                                   # 1.5.11 R2: the local seat of the Issues
+        out.write(f"  local model ({i['local']['issues']} Issue(s)): {localprovider.seat_text(i['local'])}\n")
     if s["triage"]["meetings"]:
         out.write(f"  triage: {s['triage']['meetings']} meeting(s), {s['triage']['held']} held, "
                   f"${s['triage']['cost_usd']:.2f}\n")

@@ -21,7 +21,7 @@ import os
 import stat
 import time
 
-from . import budget, codes, fsafe, paths as pathsmod, schema, store
+from . import budget, codes, fsafe, localprovider, paths as pathsmod, schema, store
 
 FORMAT = 1
 KIND_ISSUE, KIND_TRIAGE, KIND_ROLLBACK = "issue", "triage", "rollback"
@@ -329,7 +329,16 @@ def issue_line(paths, state, *, incident=None, now=None, worktree_procedure=None
         **({"knowledge": knowledge} if knowledge is not None else {}),
         **_human_runs(log),
         **_overrides(state),
+        **_local(state),
     }
+
+
+def _local(state):
+    """1.5.11 R2: {"local": localprovider.seat_summary} — the local seat's answers, fallbacks (with their codes and the
+    Claude cost that took over) and skips of this Issue (features.local-test-cases); {} when no step was tried, so the
+    line of an Issue without it is the line of before."""
+    got = localprovider.seat_summary(state.get("steps"))
+    return {"local": got} if got is not None else {}
 
 
 def _overrides(state):
@@ -469,7 +478,8 @@ def summary(lines):
     counts the whole log); every stop line counts for the stop reasons. automated = done with a pull request and no
     human answer (the N10 rate's numerator; 1.5.8 D: human_answers_of — a leader's test-change allowance in a line of
     before is no human answer). human_runs (1.5.0): the person's evidence runs, apart from the human answers; a line
-    without the key has none."""
+    without the key has none. 1.5.11 R2: `local` (only when a line has it) — the local seat's counts summed over the
+    latest line of each Issue that has them, `issues` their number."""
     latest, reasons = {}, {}
     for l in lines:
         if l["kind"] != KIND_ISSUE:
@@ -480,6 +490,8 @@ def summary(lines):
             reasons[reason] = reasons.get(reason, 0) + 1
     by, automated, human_runs = {}, 0, 0
     cost = {"total": 0.0, "role": 0.0, "leader": 0.0}
+    local = localprovider.seat_summary([{"id": str(l["issue"]), "local": l["local"]} for l in latest.values()
+                                        if isinstance(l.get("local"), dict)])        # 1.5.11 R2: the latest line's
     for l in latest.values():
         by[l["outcome"]] = by.get(l["outcome"], 0) + 1
         for k in cost:
@@ -493,7 +505,8 @@ def summary(lines):
     top = sorted(([r, n] for r, n in reasons.items()), key=lambda x: (-x[1], x[0]))[:5]
     return {"issues": {"count": len(latest), "lines": sum(1 for l in lines if l["kind"] == KIND_ISSUE),
                        "by_outcome": by, "stop_reasons": top, "cost": {k: round(v, 2) for k, v in cost.items()},
-                       "automated": automated, "human_runs": human_runs},
+                       "automated": automated, "human_runs": human_runs,
+                       **({"local": dict(local, issues=len(local.pop("steps")))} if local else {})},
             "triage": {"meetings": len(tri), "held": sum(1 for l in tri if l["held"]),
                        "cost_usd": round(sum(_num(l["cost_usd"]) for l in tri), 2)},
             "rollback": {"rolled_back": sum(1 for l in rb if l["action"] == ROLLED_BACK),

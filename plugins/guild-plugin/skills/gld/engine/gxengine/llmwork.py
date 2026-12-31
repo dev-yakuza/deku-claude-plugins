@@ -3,7 +3,8 @@
 
 What runs where:
   - nothing here is imported by the driver or the sprint supervisor: an engine run never waits for, calls or reads
-    the local model (test_contracts keeps that);
+    this module's work (test_contracts keeps that) — 1.5.11 R2: its one local path is localseat (the test-cases
+    seat on the review model of llm.json, features.local-test-cases), which imports nothing of this module;
   - the inputs are the feed's (feed.story_source / failure_sources, read with feed.llm_reader — what a dashboard may
     show), the answers go to <home>/llm/cache/<task>/<owner>/<repo>/<key>.json (0600), one line per call to
     <home>/llm/calls.jsonl (numbers and codes, no text); the engine records are never written.
@@ -1094,7 +1095,9 @@ def run_cli(args, environ, out, plugin_root=None, client_factory=client_of, cloc
                          else "smoke: not run (--no-smoke) — the review model is ineligible until one passes\n"
                          if not sm else "")
                       + f"seats: {', '.join(r['steps'])}\n"
-                      + "stage A: only `engine.py replay run --variant provider:local` uses it\n")
+                      + "used by `engine.py replay run --variant provider:local`; an engine run gives it "
+                        f"{', '.join(defaults.LOCAL_RUN_STEPS)} first when features.local-test-cases is on and "
+                        "review.steps has it (1.5.11 R2)\n")
             return EXIT_OK
         if args.action == "setup":
             if args.steps is not None:

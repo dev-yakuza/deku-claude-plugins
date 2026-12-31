@@ -1991,28 +1991,15 @@ class Runner:
 
 
 NOTES_DROPPED_SHOWN = 5
-WRITER_CHECK_LINES = 5
-WRITER_CHECK_TIMEOUT_S = 60
+WRITER_CHECK_LINES = runnermod.CHECK_IN_TREE_LINES
+WRITER_CHECK_TIMEOUT_S = runnermod.CHECK_IN_TREE_TIMEOUT_S
 
 
 def worktree_check(wt, issue, check, plugin_root, environ):
-    """1.5.8 R3: {"check", "result": pass / fail / cannot-judge, "lines": its first WRITER_CHECK_LINES output lines} of
-    a writer seat's plugin check script (defaults.LOCAL_WRITER_CHECKS → runner.PLUGIN_SCRIPTS, `--issue N`, exit 0 / 1
-    / 2) run in the replayed session's worktree before it is removed — start_head (the Issue's analysis.md as the
-    session saw it) plus what the session wrote: what the engine's next step would have said of the answer. Not under
-    srt (the engine's run is): the plugin's own script, reading two spec files; -B writes no bytecode."""
-    script = runnermod.PLUGIN_SCRIPTS.get(check)
-    if script is None or not plugin_root:
-        return {"check": check, "result": "cannot-judge", "lines": [f"no plugin script for {check}"]}
-    path = os.path.join(plugin_root, runnermod.SCRIPTS_REL, script)
-    try:
-        p = subprocess.run([sys.executable, "-I", "-B", path, "--issue", str(issue)], cwd=os.path.realpath(wt),
-                           env=dict(environ), capture_output=True, timeout=WRITER_CHECK_TIMEOUT_S)
-        code, lines = p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace").splitlines()
-    except (OSError, subprocess.SubprocessError) as e:
-        code, lines = acparse.EXIT_CANNOT_JUDGE, [f"{type(e).__name__}: {e}"]
-    result = {acparse.EXIT_PASS: "pass", acparse.EXIT_FAIL: "fail"}.get(code, "cannot-judge")
-    return {"check": check, "result": result, "lines": [str(x)[:300] for x in lines[:WRITER_CHECK_LINES]]}
+    """1.5.8 R3: the writer seat's plugin check script run in the replayed session's worktree before it is removed —
+    start_head (the Issue's analysis.md as the session saw it) plus what the session wrote: what the engine's next step
+    would have said of the answer. 1.5.11 R2: runner.check_in_tree (the engine run's local seat asks the same one)."""
+    return runnermod.check_in_tree(wt, issue, check, plugin_root, environ)
 
 
 def worktree_notes(wt, result):

@@ -543,6 +543,20 @@
         "added_checks": {"type": "array", "items": {"$ref": "#/$defs/name"}, "uniqueItems": true, "description": "Check ids the mandatory rules added to this review step (§7)."},
         "returns": {"type": "integer", "minimum": 0, "description": "Stage 3 (E26): times this step was the TARGET of a return (codes.ReturnCause; ladder.count_return)."},
         "disclosure_returns": {"type": "integer", "minimum": 0, "description": "1.2.0 A2 (R): times this step was sent back to itself because its branch carried undeclared items of a switched kind (policy.disclosure.SWITCH_KINDS; statemachine.return_undeclared) — at most policy.disclosure.RETURNS_MAX; apart from on_fail_count and returns."},
+        "local": {
+          "type": "object",
+          "description": "1.5.11 R2 (features.local-test-cases): the local model's tries at this step (localseat.count) — tried (started), answered, fallbacks (started and Claude took over in the same attempt; fallback_codes by localseat.FALLBACK_CODES), skipped (never started; skip_codes), seconds (local session time), fallback_usd (the cost of the Claude sessions that took over). Absent = never tried.",
+          "additionalProperties": false,
+          "required": ["tried", "answered", "fallbacks", "skipped"],
+          "properties": {
+            "tried": {"type": "integer", "minimum": 0}, "answered": {"type": "integer", "minimum": 0},
+            "fallbacks": {"type": "integer", "minimum": 0}, "skipped": {"type": "integer", "minimum": 0},
+            "fallback_codes": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+            "skip_codes": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+            "seconds": {"type": "number", "minimum": 0},
+            "fallback_usd": {"type": "number", "minimum": 0}
+          }
+        },
         "return_sources": {
           "type": "array",
           "description": "Stage 3 (review-q0 D8): the attempts whose findings the next attempt's failure-summary.md carries (the last return).",

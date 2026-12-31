@@ -14,7 +14,8 @@ one (127.0.0.1, ::1, localhost) is refused before anything is sent; `GLD_LLM=off
 call `off` without a connection.
 
 It knows no prompt and no check of a task (llmtasks) and writes nothing (llmwork) but, 1.5.6 L2 A4, the CLI's own
-config folder of a local review session (ensure_config_dir — llmwork's smoke and replay's provider:local make it alike).
+config folder of a local review session (ensure_config_dir — llmwork's smoke, replay's provider:local and, 1.5.11 R2,
+an engine run's local seat (localseat.hold) make it alike).
 
 1.5.8 T: ThinkingRelay / session_local — the loopback relay of a thinking-off local session: the CLI talks to it, it
 sets `thinking` disabled on every /v1/messages body and passes everything else (and the answer stream) unchanged.
@@ -264,7 +265,8 @@ class ThinkingRelay:
     without it); every other request and every answer (the SSE stream, byte for byte) passes unchanged. On 127.0.0.1,
     a free port, for the `with` block only (a thread; nothing outlives it). `stats` {requests, disabled, errors} — the
     session's record keeps it: requests with disabled < requests of /v1/messages would show a body it could not read.
-    Not the run path's: replay's provider:local and llmwork's smoke start it around their session (session_local)."""
+    Replay's provider:local, llmwork's smoke and, 1.5.11 R2, an engine run's local seat (localseat.hold) start it
+    around their session (session_local)."""
 
     def __init__(self, upstream, timeout=defaults.LOCAL_REVIEW_NO_OUTPUT_S):
         self.upstream = check_base_url(upstream)

@@ -191,7 +191,7 @@ def estimate_input(instruction, system_prompt, in_dir, doc_bytes=0):
     """1.5.8 R1: {bytes, tokens, docs} of a local session before it starts — the bytes of its instruction, its system
     prompt, every file under `in_dir` and `doc_bytes` (its worktree inputs' sizes at the session's start: the caller
     reads them, this module opens no repository) through estimate_tokens. Every size check of a local session uses
-    this one (replay.Runner.local_fit — the run and the dry run)."""
+    this one (replay.Runner.local_fit — the run and the dry run; 1.5.11 R2: localseat.plan)."""
     if isinstance(doc_bytes, bool) or not isinstance(doc_bytes, int) or doc_bytes < 0:
         raise ValueError(f"bad document size {doc_bytes!r}")
     size = len((instruction or "").encode("utf-8")) + len((system_prompt or "").encode("utf-8")) + doc_bytes
@@ -392,7 +392,8 @@ counts {requests, disabled, errors} (thinking off only)."""
 
 
 def default_review():
-    """The `review` block when llm.json has none (= off): stage A writes it with `llm setup --review`."""
+    """The `review` block when llm.json has none (= off): `llm setup --review` writes it (replay's provider:local
+    and, 1.5.11 R2, an engine run's local seat read it)."""
     return dict({"enabled": False, "model": defaults.LOCAL_REVIEW_MODEL, "base_url": None, "num_ctx": None,
                  "model_digest": None, "steps": list(defaults.LOCAL_REVIEW_STEPS), "smoke": None, "set_at": None,
                  "thinking": defaults.LOCAL_REVIEW_THINKING, "size_ratio": defaults.LOCAL_REVIEW_SIZE_RATIO},
@@ -453,6 +454,46 @@ def review_of(cfg):
     except ValueError as e:
         return None, f"llm.json {e}"
     return r, None
+
+
+SEAT_COUNTS = ("tried", "answered", "fallbacks", "skipped")
+
+
+def seat_summary(steps):
+    """1.5.11 R2: an Issue's local seat counts over state.steps[].local (localseat.count) — {tried, answered, fallbacks,
+    skipped, fallback_codes, skip_codes, seconds, fallback_usd, steps: the step ids that have any}; None when no step
+    has any (the switch off: the status, the digest line and the metrics of before). `/gld status`, the digest's issue
+    line and `metrics` read it — one reading."""
+    out = {k: 0 for k in SEAT_COUNTS}
+    out.update(fallback_codes={}, skip_codes={}, seconds=0.0, fallback_usd=0.0, steps=[])
+    for s in steps or ():
+        lo = s.get("local") if isinstance(s, dict) else None
+        if not isinstance(lo, dict):
+            continue
+        out["steps"].append(s.get("id"))
+        for k in SEAT_COUNTS:
+            out[k] += _count(lo.get(k))
+        for k in ("fallback_codes", "skip_codes"):
+            for code, n in (lo.get(k) or {}).items() if isinstance(lo.get(k), dict) else ():
+                out[k][str(code)] = out[k].get(str(code), 0) + _count(n)
+        for k in ("seconds", "fallback_usd"):
+            v = lo.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+                out[k] = round(out[k] + float(v), 6)
+    return out if out["steps"] else None
+
+
+def seat_text(summary):
+    """1.5.11 R2: one line of seat_summary — `answered 1 · fell back 1 (check-failed 1; $0.80 on Claude) · skipped 0 ·
+    local 312 s`."""
+    def codes_of(d):
+        return ", ".join(f"{k} {v}" for k, v in sorted(d.items()))
+    s = summary
+    fb = f"fell back {s['fallbacks']}"
+    if s["fallbacks"]:
+        fb += f" ({codes_of(s['fallback_codes'])}; ${s['fallback_usd']:.2f} on Claude)"
+    sk = f"skipped {s['skipped']}" + (f" ({codes_of(s['skip_codes'])})" if s["skipped"] else "")
+    return f"answered {s['answered']} · {fb} · {sk} · local {int(round(s['seconds']))} s"
 
 
 def smoke_stale(review, cli_version, model_digest):

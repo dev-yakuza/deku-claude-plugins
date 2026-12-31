@@ -1221,6 +1221,9 @@ class LogEvent(_Str):
     KNOWLEDGE_USED = "knowledge-used"                 # know ②: a session named the knowledge items it used
     # 1.5.7
     HUMAN_DECISION_REUSED = "human-decision-reused"   # A P1: a plan gate called the leader on a person's earlier plan
+    # 1.5.11
+    LOCAL_SEAT = "local-seat"                         # R2: the local model answered a seat, or did not start (skipped)
+    LOCAL_FALLBACK = "local-fallback"                 # R2: it started, failed (code) — the Claude session took over
 
 
 class FileChange(_Str):

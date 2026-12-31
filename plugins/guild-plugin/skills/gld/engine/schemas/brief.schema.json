@@ -172,6 +172,7 @@
             "settings_sha256": {"type": "string", "description": "Hash of the rendered --settings file."},
             "canary_key": {"type": "string", "description": "I9 key the canary passed for."},
             "code_mode": {"const": true, "description": "1.2.0 R4b: the session ran in code mode (features.code-mode: its tools hold Bash for `gldq …` only, the code-mode judge template and its canary key). Absent = not."},
+            "provider": {"const": "local", "description": "1.5.11 R2: the session of this brief runs on the machine's local model (features.local-test-cases, localseat.brief_session: model = llm.json review.model, effort low, its own limits). Absent = the Claude CLI's own server. After a fallback the brief is the Claude session's again and the local one is runs/<step>/<n>/local/brief.json."},
             "escalation": {
               "anyOf": [
                 {"type": "null"},

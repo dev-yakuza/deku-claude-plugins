@@ -495,7 +495,8 @@ def read_config(home):
 
 def review_settings(home, environ):
     """1.5.6 L2 A3/A4: (review, why-not) — llm.json's `review` block when this machine may run a local review session
-    (stage A: `llm setup --review`'s smoke and the replay variant provider:local): GLD_LLM not off, the block there and
+    (`llm setup --review`'s smoke, the replay variant provider:local and, 1.5.11 R2, an engine run's local seat —
+    localseat.plan): GLD_LLM not off, the block there and
     valid, enabled — else (None, the reason). Reads the file only."""
     if localprovider.env_off(environ):
         return None, f"{localprovider.ENV_SWITCH}=off"

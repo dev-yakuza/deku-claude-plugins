@@ -119,6 +119,7 @@ from . import health as healthmod, healthscan                       # 1.4.0 H1: 
 from . import worktrees as worktreesmod                             # 1.5.9 W: dead runs' temporary trees
 from .policy import knowledge as policyknowledge
 from . import overrides as overridesmod                  # 1.4.0 P4: repository contract overrides
+from . import localseat                                  # 1.5.11 R2: the local model's seat (local-test-cases)
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -3890,14 +3891,15 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
     if work:   # P5 F2: the developer gets the repository's sandbox exceptions (allow_write {user_tmp})
         rpaths = _with_user_tmp(env, rpaths)
 
-    def role_input(resume_id):
-        return render.RenderInput(
-            kind="role", role=step.name, role_class=step.role_class, step=step.id, attempt=attempt,
-            issue=env.issue, outputs=list(step.outputs), paths=rpaths,
-            config=env.config.raw, model=model, effort=effort, tools=tools, max_budget_usd=max_usd,
-            json_schema=json_schema, instruction=instruction,
-            system_prompt=sysprompt, resume=resume_id,
-            bash_timeout_ms=defaults.RUN_TIMEOUT_MIN * 60 * 1000, **({"code_mode": True} if code_mode else {}))
+    def role_input(resume_id, **over):         # 1.5.11 R2 `over`: the local seat's model, provider, local, paths
+        f = dict(kind="role", role=step.name, role_class=step.role_class, step=step.id, attempt=attempt,
+                 issue=env.issue, outputs=list(step.outputs), paths=rpaths,
+                 config=env.config.raw, model=model, effort=effort, tools=tools, max_budget_usd=max_usd,
+                 json_schema=json_schema, instruction=instruction,
+                 system_prompt=sysprompt, resume=resume_id,
+                 bash_timeout_ms=defaults.RUN_TIMEOUT_MIN * 60 * 1000, **({"code_mode": True} if code_mode else {}))
+        f.update(over)
+        return render.RenderInput(**f)
 
     inp = role_input(resume)
     start = u.facts.start_facts(env.ctx, step.id, attempt, env.issue, ROLE)
@@ -3905,12 +3907,19 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
     if reentry is not None:
         start["reentry"] = reentry
 
-    def run(i):
-        return u.session.run_session(i, env.paths.attempt_dir(step.id, attempt), env.environ, limits=limits,
+    def run(i, lim=None):
+        return u.session.run_session(i, env.paths.attempt_dir(step.id, attempt), env.environ, limits=lim or limits,
                                      version=cli_version, **({"stage": env.stage} if env.stage >= 3 else {}),
                                      **({"budget": max_usd} if repo is not None else {}))
 
-    sres = run(inp)
+    sres, local_try = (None, None) if work else _local_seat(env, step, attempt, brief, rpaths, role_input, run, s,
+                                                             cli_version, fields, sysprompt)      # 1.5.11 R2
+    if local_try is not None and local_try["result"] == localseat.ANSWERED:      # facts: the model and effort it ran
+        start["requested"] = {"model": local_try["model"], "effort": defaults.LOCAL_REVIEW_EFFORT}
+    if sres is None:
+        sres = run(inp)
+        if local_try is not None and local_try["result"] == localseat.FALLBACK:
+            localseat.add_fallback_cost(s, (getattr(sres, "cost", None) or {}).get("cost_usd"))
     if work and resume and _resume_not_started(sres):
         # B1 (D2): the conversation is not there to resume ("No conversation found": its transcript was cleaned
         # up, or it lives under another config dir / worktree path). Not an infra stop: the same attempt starts a
@@ -3943,6 +3952,8 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
     facts = u.facts.finish_facts(env.ctx, start, env.proc, step, session=sres, **_facts_kw(env))
     if escalation is not None and isinstance(facts.get("session"), dict):
         facts["session"]["escalation"] = escalation
+    if local_try is not None:                    # 1.5.11 R2: what the local model did of this attempt
+        facts["local_try"] = local_try
     own = _owned_kw(env)
     u.results.add_boundary_facts(env.ctx, env.proc, env.state, step, facts, env.state["procedure"]["commit"],
                                  u.results.owner_facts(env.paths, env.state), **own)
@@ -3959,6 +3970,99 @@ def _run_role(env, step, attempt, head, prior_head, delta=None):
         if why:
             env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt, note=why)
     return outcome, facts
+
+
+def _local_seat(env, step, attempt, brief, rpaths, role_input, run, s, cli_version, fields, sysprompt):
+    """1.5.11 R2 (features.local-test-cases, localseat): the local model takes the session of a LOCAL_RUN_STEPS seat
+    first. → (the local session — its answer is the attempt's — or None: the Claude session runs, facts.local_try or
+    None). Off or not such a seat: (None, None), nothing read or written. Skipped before the start (localseat
+    SKIP_CODES): the record only. Started and not good (localseat.verdict): what it wrote goes back (revert), its
+    files go to runs/<step>/<n>/local/, the brief back to the Claude session's — the same attempt, no question."""
+    wt = env.ctx.work_tree
+    p = localseat.plan(env.config.raw, step.id, env.issue, env.environ, env.paths.engine_home, cli_version,
+                       brief["instruction"], sysprompt, fields["in_dir"], wt, fields["inputs"],
+                       env.state["steps"])
+    if p is None:
+        return None, None
+
+    def skipped(code, why):
+        rec = localseat.record(p, localseat.SKIPPED, code, why)
+        localseat.count(s, rec)
+        env.log(codes.LogEvent.LOCAL_SEAT.value, step=step.id, attempt=attempt, code=code,
+                data=localseat.log_data(rec))
+        return None, rec
+    if p.skip is not None:
+        return skipped(*p.skip)
+    doc = p.document()
+    adir = env.paths.attempt_dir(step.id, attempt)
+    claude_session = brief["session"]
+
+    def claude_brief():                 # the brief on disk back to the Claude session's (when the local one was put)
+        if brief["session"] is not claude_session:
+            brief["session"] = claude_session
+            store.write_brief(env.paths, step.id, attempt, brief)
+    try:
+        snap = localseat.snapshot(env.ctx, doc)
+    except (gitops.GitError, fsafe.UnsafePath, OSError) as e:      # nothing started, nothing to undo: Claude
+        return skipped(localseat.CODE_START, f"the worktree could not be read: {type(e).__name__}: {e}")
+    held = sres = None
+    started = False
+    try:
+        with localseat.hold(p, env.paths.engine_home, env.environ) as held:
+            brief["session"] = localseat.brief_session(p, claude_session)
+            store.write_brief(env.paths, step.id, attempt, brief)
+            try:
+                inp = role_input(None, model=p.model, effort=defaults.LOCAL_REVIEW_EFFORT, provider=localseat.PROVIDER,
+                                 local=held.local, paths=dict(rpaths, local_config_dir=held.config_dir))
+                started = True
+                sres = run(inp, p.limits())
+            except (render.RenderError, sessionmod.SessionError) as e:
+                code, why, check = localseat.CODE_REFUSED, f"{type(e).__name__}: {e}", None
+            else:
+                code, why, check = localseat.verdict(sres, wt, env.issue, step.id, rpaths["plugin_root"],
+                                                     env.environ)
+    except localseat.Skip as e:
+        claude_brief()
+        return skipped(e.code, e.why)
+    except (gitops.GitError, fsafe.UnsafePath, OSError) as e:
+        if not started:                 # the config folder, the relay, the brief: nothing spawned — Claude at once
+            claude_brief()
+            return skipped(localseat.CODE_START, f"{type(e).__name__}: {e}")
+        # the session started (its files may be in the attempt folder, its document in the worktree): a fallback
+        code, why, check = localseat.CODE_LOCAL_ERROR, f"{type(e).__name__}: {e}", None
+    except BaseException:               # an interrupt: the brief on disk is the Claude session's again, then up
+        try:
+            claude_brief()
+        except Exception:               # noqa: BLE001 — the interrupt is the news; the brief is best effort
+            pass
+        raise
+    if code is None:
+        rec = localseat.record(p, localseat.ANSWERED, sres=sres, held=held, check=check)
+        localseat.count(s, rec)
+        env.log(codes.LogEvent.LOCAL_SEAT.value, step=step.id, attempt=attempt, data=localseat.log_data(rec))
+        return sres, rec
+    try:
+        reverted, clean = localseat.revert(env.ctx, snap, doc)
+    except (gitops.GitError, fsafe.UnsafePath, OSError) as e:
+        reverted, clean = [f"failed: {type(e).__name__}: {e}"[:300]], False
+    local_brief = brief["session"]
+    brief["session"] = claude_session
+    try:
+        moved = localseat.set_aside(adir, dict(brief, session=local_brief), getattr(sres, "structured", None))
+    except (fsafe.UnsafePath, OSError) as e:      # the Claude session refuses a folder that still has them
+        moved, clean = False, False
+        reverted = list(reverted or []) + [f"set aside failed: {type(e).__name__}: {e}"[:300]]
+    store.write_brief(env.paths, step.id, attempt, brief)
+    rec = localseat.record(p, localseat.FALLBACK, code, why, sres=sres, held=held, check=check, reverted=reverted,
+                           set_aside_=defaults.LOCAL_RUN_DIR if moved else None)
+    localseat.count(s, rec)
+    env.log(codes.LogEvent.LOCAL_FALLBACK.value, step=step.id, attempt=attempt, code=code,
+            note=(why or "")[:1000], data=localseat.log_data(rec))
+    if not clean:
+        env.log(codes.LogEvent.WARNING.value, step=step.id, attempt=attempt,
+                note=("the local session's trace was not wholly undone before the Claude session: "
+                      + ", ".join(reverted))[:1000])
+    return None, rec
 
 
 def _discard_judge_drafts(env, step_id):

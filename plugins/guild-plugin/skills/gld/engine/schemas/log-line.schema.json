@@ -23,7 +23,8 @@
       "review-reused",
       "stale-shadow",
       "knowledge-used",
-      "human-decision-reused"
+      "human-decision-reused",
+      "local-seat", "local-fallback"
     ]},
     "step": {"type": ["string", "null"], "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
     "attempt": {"type": ["integer", "null"], "minimum": 1},

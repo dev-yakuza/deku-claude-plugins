@@ -23,7 +23,7 @@ from gxengine import paths as pathsmod
 WAIT_ENV = "GLD_HEAVY_JOB_WAIT"
 
 MODULES = ("tests.test_e2e", "tests.test_e2e_stage2", "tests.test_e2e_stage3", "tests.test_e2e_stage4",
-           "tests.test_e2e_disclosure_check")
+           "tests.test_e2e_disclosure_check", "tests.test_e2e_local")
 NOT_HEAVY = ("tests.test_e2e_where", "tests.test_e2e_targeted")
 
 

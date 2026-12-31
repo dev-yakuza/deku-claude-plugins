@@ -55,7 +55,7 @@ import statistics
 import time
 
 from . import codes, complexity as complexitymod, defaults, digest as digestmod, github, gitops as gitopsmod, \
-    health as healthmod, paths as pathsmod, runner as runnermod, schema as schemamod
+    health as healthmod, localprovider, paths as pathsmod, runner as runnermod, schema as schemamod
 from .policy import paths as policypaths
 
 FORMAT = 1
@@ -511,7 +511,15 @@ def issue_facts(issue_dir, repo, number, table):
         "turns": turns,
         "canary": {"runs": len(canary), "cost_usd": round(sum(_num(c.get("cost_usd")) or 0.0 for c in canary), 6)},
         "prs": engine_prs(log, state),
+        **_local_of(steps),
     }
+
+
+def _local_of(steps):
+    """1.5.11 R2: {"local": localprovider.seat_summary} of an Issue whose local seat tried or skipped; {} otherwise
+    (the facts of before)."""
+    got = localprovider.seat_summary(steps)
+    return {"local": got} if got is not None else {}
 
 
 # --- the records -----------------------------------------------------------------------------------------------------
@@ -585,6 +593,20 @@ def _add(d, k, n=1):
     d[k] = d.get(k, 0) + n
 
 
+LOCAL_FALLBACK_DEFINITION = (" · 1.5.11 R2 로컬 대체 = Σ state.steps[].local.fallbacks (같은 시도 안에서 Claude 가 다시 "
+                             "맡은 수, 코드별 · 그 Claude 비용 fallback_usd) / 로컬이 시도한 수 tried")
+"""Added to the reruns definition, and the column 로컬 대체(코드별) to its table, only when an Issue of the report has a
+local seat (features.local-test-cases) — the report of before otherwise."""
+
+
+def _local_fallback(lf):
+    """1.5.11 R2: `k/n (코드 a, …; $x)` — fallbacks of the local tries, their codes and the Claude cost; NONE when none
+    was tried."""
+    if not lf or not lf.get("tried"):
+        return NONE
+    return (f"{lf['count']}/{lf['tried']}" + (f" ({_counts(lf['codes'])}; ${lf['usd']:.2f})" if lf["count"] else ""))
+
+
 def metrics(issues):
     """Every metric of a group of Issue facts (one repository, one version range…)."""
     hq = {"stops": 0, "by_code": {}, "by_cause": {}, "human_answers": 0, "test_change_allowed": 0}
@@ -620,6 +642,15 @@ def metrics(issues):
             _add(rr["back_to_by_cause"], k, v)
         rr["reverify"] += i["reverify"]
         rr["on_fail_sum"] += i["on_fail_sum"]
+        lo = i.get("local")                             # 1.5.11 R2: the local seat's fallbacks (facts of before: none)
+        if lo:                                          # the key only when an Issue of the group has a local seat
+            lf = rr.setdefault("local_fallback", {"count": 0, "codes": {}, "usd": 0.0, "tried": 0, "answered": 0})
+            lf["count"] += lo["fallbacks"]
+            lf["tried"] += lo["tried"]
+            lf["answered"] += lo["answered"]
+            lf["usd"] = round(lf["usd"] + lo["fallback_usd"], 6)
+            for k, v in lo["fallback_codes"].items():
+                _add(lf["codes"], k, v)
         for k, v in i["done_gate_answers"].items():
             _add(rr["done_gate"]["answers"], k, v)
         waits += i["human_waits_s"]
@@ -878,12 +909,16 @@ def to_markdown(rep, classes=None):
                         str(m["cost"]["split_from_leader_calls"]),
                         f"{m['cost']['canary']['runs']}회 ${m['cost']['canary']['cost_usd']:.2f}"
                         if m["cost"]["canary"]["runs"] else NONE], rep)
+    local = any("local_fallback" in m["reruns"] for _, _, m in _rows(rep) if m["issues"])       # 1.5.11 R2
+    name, definition, source = DEFINITIONS["reruns"]
     _section(lines, "reruns", ["리더 rerun(상황별)", "back-to", "back-to 원인", "reverify", "Σ on_fail_count",
-                               "done-gate rerun"],
+                               "done-gate rerun"] + (["로컬 대체(코드별)"] if local else []),
              lambda m: [_counts(m["reruns"]["leader_rerun"]), str(m["reruns"]["back_to"]),
                         _counts(m["reruns"]["back_to_by_cause"]), str(m["reruns"]["reverify"]),
                         str(m["reruns"]["on_fail_sum"]),
-                        _ratio(m["reruns"]["done_gate"]["rerun"], m["reruns"]["done_gate"]["sessions"])], rep)
+                        _ratio(m["reruns"]["done_gate"]["rerun"], m["reruns"]["done_gate"]["sessions"])]
+             + ([_local_fallback(m["reruns"].get("local_fallback"))] if local else []), rep,
+             definition=(name, definition + LOCAL_FALLBACK_DEFINITION, source) if local else None)
     _section(lines, "time", ["이슈당 시도 시간 합", "사람 대기(회당)", "답 없는 대기", "경과(전체)", "경과(완료)"],
              lambda m: [_q(m["time"]["attempt_duration_s"], hours=True), _q(m["time"]["human_wait_s"], hours=True),
                         str(m["time"]["human_wait_open"]), _q(m["time"]["elapsed_s"], hours=True),

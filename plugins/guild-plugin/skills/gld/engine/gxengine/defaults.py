@@ -294,8 +294,9 @@ LOCAL_LLM_SEED = 1303                                  # temperature 0 and a fix
 LOCAL_LLM_MIN_OLLAMA = "0.9.0"                         # `think` and a JSON-schema `format`; older is `off`
 LOCAL_LLM_ENV = "GLD_LLM"                              # `GLD_LLM=off`: every command, the worker and the feed off
 # 1.5.6 L2 A (v153/l2-local-llm-stage2-design.md §3.1–§3.6): the local model as the SERVER of a review session — the
-# same `claude -p`, only ANTHROPIC_BASE_URL a loopback Ollama (localprovider). Measurement only in stage A: a replay
-# variant (`provider:local`) and `llm setup --review` use it; no engine run does (stage B, its switch). The machine's
+# same `claude -p`, only ANTHROPIC_BASE_URL a loopback Ollama (localprovider). A replay variant (`provider:local`) and
+# `llm setup --review` use it (stage A, the measurement); 1.5.11 R2: an engine run gives it the seats of
+# LOCAL_RUN_STEPS first with features.local-test-cases (localseat — the review seats stay on Claude). The machine's
 # <engine home>/llm.json `review` block may narrow the steps and change the numbers below — never widen the steps.
 LOCAL_REVIEW_PROVIDER = "local"                        # RenderInput.provider / facts.session.provider of such a session
 LOCAL_REVIEW_STEPS = ("review-tests", "review-design", "qa", "i18n-review", "ux-review", "data-review",
@@ -327,6 +328,29 @@ LOCAL_WRITER_OUTPUTS = {k: v["writes"] for k, v in _local_writers().items()}
 LOCAL_WRITER_CHECKS = {k: v["check"] for k, v in _local_writers().items()}
 LOCAL_WRITER_STEPS = tuple(LOCAL_WRITER_OUTPUTS)
 LOCAL_STEPS = LOCAL_REVIEW_STEPS + LOCAL_WRITER_STEPS  # every seat a local session may take (review.steps: some of)
+
+
+def _local_run_steps():
+    with open(LOCAL_SEATS_FILE, encoding="utf-8") as fh:
+        got = json.load(fh).get("engine_run", [])
+    if not isinstance(got, list) or len(set(got)) != len(got) or not set(got) <= set(LOCAL_WRITER_STEPS):
+        raise ValueError(f"{LOCAL_SEATS_FILE}: engine_run must be some of the writer seats {list(LOCAL_WRITER_STEPS)}")
+    return tuple(got)
+
+
+# 1.5.11 R2 (ops/v1511-r-report.md; the user's decision of 12-30): the seats an ENGINE RUN gives the local model first
+# — local-seats.json `engine_run`, some of the writer seats (today test-cases; the review seats failed their
+# measurement). With features.local-test-cases on and llm.json review fit for it (localseat.plan) the step's session
+# runs on the review model; any failure (localseat.verdict) → its trace undone and the Claude session of before, in the
+# same attempt. Off, or not fit: the run of before.
+LOCAL_RUN_STEPS = _local_run_steps()
+LOCAL_RUN_NUM_CTX_RANGE = (57344, 73728)               # the review model's num_ctx "64k" (56k–72k): measured at 65536
+                                                       # (v158r3 tc20: done 16/18, AC 94%, check 94%); 96k ran 55% in
+                                                       # 20 minutes on the machine (cmp-tc20-on96-1511) — not used
+LOCAL_RUN_WALL_CLOCK_S = 900                           # the local try's own cap (llm.json review.wall_clock_s may lower
+                                                       # it): tc20 minutes median 4.55 · p90 11.11 · longest done 12.2
+LOCAL_RUN_LOCK_WAIT_S = 0                              # the heavy-run lock is taken at once or Claude runs (never waited)
+LOCAL_RUN_DIR = "local"                                # runs/<step>/<n>/local/ — a fallen-back local session's files
 LOCAL_REVIEW_MODEL = "gld-review"                      # `ollama create gld-review -f Modelfile` (PARAMETER num_ctx)
 LOCAL_REVIEW_EFFORT = "low"                            # §3.1 thinking runaway: a local session's only effort
 LOCAL_REVIEW_NUM_CTX_MIN = 32768                       # /api/show num_ctx of the review model: below → refused …
@@ -336,7 +360,7 @@ LOCAL_REVIEW_CONFIG_DIR = ("llm", "claude-config")     # <engine home>/… — t
 LOCAL_REVIEW_WALL_CLOCK_S = 1200                       # §3.3: one local session at most
 LOCAL_REVIEW_NO_OUTPUT_S = 300                         # … without a stream event (prompt processing ≈ 110 s at 60k)
 LOCAL_REVIEW_LOCK_WAIT_S = 600                         # … waiting for the heavy-run lock at most
-LOCAL_REVIEW_ISSUE_MAX_S = 2700                        # … local seconds per Issue (stage B)
+LOCAL_REVIEW_ISSUE_MAX_S = 2700                        # … local seconds per Issue (an engine run: localseat)
 LOCAL_REVIEW_SIZE_RATIO = 0.6                          # §3.2 ineligible-size: estimated input > this × num_ctx
 LOCAL_REVIEW_SIZE_RATIO_RANGE = (0.5, 0.8)             # 1.5.8 R1: llm.json review.size_ratio may be set within this
 LOCAL_REVIEW_BYTES_PER_TOKEN = 3.2                     # … the estimate: input bytes / this …

@@ -1386,6 +1386,7 @@ LAYERS = {
     "triage": 4,                                                                # 1.2.0 TR2
     "rollback": 4,                                                              # 1.2.0 RB1
     "worktrees": 4,                                                             # 1.5.9 W: Issue worktrees removed
+    "localseat": 4,                                                             # 1.5.11 R2: the local model's seat of a run
     "memberrun": 4,                                                             # 1.1.0 E3
     "epic": 4,                                                                  # 1.1.0 E4
     "epicinteg": 4,                                                             # 1.1.0 E5
@@ -1561,6 +1562,8 @@ SAME_LAYER = {
     ("cli", "worktrees"),                                                       # 1.5.9 W: engine.py records worktrees
     ("evolvepr", "worktrees"),                                                  # 1.5.9 E: the next evolve run's start
                                                                                 # removes a merged run's worktree
+    ("driver", "localseat"),                                                    # 1.5.11 R2: a run's local seat (the
+                                                                                # one way the run reaches the model)
 }
 
 # 1.2.0 S1: the second table — the target layer of every module (design target-design §1.1). Report only: nothing
@@ -1603,6 +1606,7 @@ TARGET_LAYERS = {
     "cli": "apps", "sprint": "apps", "epic": "apps", "epicinteg": "apps", "memberrun": "apps", "triage": "apps",
     "initconfig": "apps", "initharness": "apps", "harnesswrite": "apps", "canaryrun": "apps", "rollback": "apps", "retention": "apps",
     "worktrees": "apps",                                         # 1.5.9 W: the engine's Issue worktrees removed (git, locks)
+    "localseat": "apps",                                         # 1.5.11 R2: the local model's seat of an engine run
     "channel": "apps", "basecheck": "apps", "digest": "apps", "incidents": "apps",
     "driver": "apps", "measure": "apps",                         # (S1) driver: apps until its loop moves to core
     "replay": "apps", "replay_variants": "apps",                 # 1.2.0 M2: the R0 tool and its variants
@@ -1730,7 +1734,10 @@ class ModuleBoundaries(unittest.TestCase):
     def test_an_engine_run_never_reaches_the_local_model(self):
         """1.3.0 L3 (v130/l1-local-llm-design.md §2.3 R8): the engine's run path imports no local model module — the
         driver, the sprint supervisor and the member engine never call, wait for or read it; the feed reads the
-        cache through llmtasks only (pure), the dashboard draws the feed."""
+        cache through llmtasks only (pure), the dashboard draws the feed. 1.5.11 R2: one door — the driver's local
+        seat (features.local-test-cases) is localseat, the one run-path module that imports localllm / llmtasks; it
+        never imports llmwork (the step-1 worker, the batch, the cache writer) and no run-path module imports it but
+        the driver."""
         llm = {"localllm", "llmwork"}
         for mod in ("driver", "sprint", "memberrun", "epic", "epicinteg", "lifecycle", "runner", "leader", "session",
                     "statemachine", "results", "facts", "basecheck"):
@@ -1741,12 +1748,18 @@ class ModuleBoundaries(unittest.TestCase):
             deps = set().union(*(internal_imports(f)[0] for f in package_files(mod)))
             with self.subTest(mod=mod):
                 self.assertFalse(llm & deps)
+        seat = set().union(*(internal_imports(f)[0] for f in package_files("localseat")))
+        self.assertNotIn("llmwork", seat)
+        self.assertNotIn("driver", seat)
+        users = {m for m in LAYERS if m != "localseat"
+                 and "localseat" in set().union(*(internal_imports(f)[0] for f in package_files(m)))}
+        self.assertEqual(users, {"driver"}, "the driver is the one module that reaches the local seat")
 
     def test_the_local_provider_sends_nothing(self):
-        """1.5.6 L2 A1 (v153/l2-local-llm-stage2-design.md §3.1, §3.4): localprovider is the one module the run path
-        (render, session) may reach of the local model, and only as values — it imports no network, process or
-        local-model module (the calls are localllm.Client's, outside the run path). The run path's own list above
-        (llmwork, localllm, llmtasks) is unchanged in stage A."""
+        """1.5.6 L2 A1 (v153/l2-local-llm-stage2-design.md §3.1, §3.4): localprovider is the one module render and
+        session reach of the local model, and only as values — it imports no network, process or local-model module
+        (the calls are localllm.Client's). 1.5.11 R2: the driver's calls (the server, the lock, the relay) are
+        localseat's (test above); render / session still reach it through this module alone."""
         deps, ext = internal_imports(os.path.join(PKG, "localprovider.py"))
         self.assertEqual(deps, {"defaults"})
         self.assertLessEqual(ext, {"json", "math", "os", "re", "urllib"}, "no http / socket / subprocess")

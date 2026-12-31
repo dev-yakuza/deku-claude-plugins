@@ -612,6 +612,19 @@ KNOWN = {
                 "engine running on the Issue, on the engine's own path and branch gld/<N>, with no commit GitHub does "
                 "not have (that one is kept and said); the branch always stays (1.5.9)",
     },
+    # 1.5.11 R2 (the user's decision of 12-30, ops/v1511-r-report.md): off by default — it needs this machine's local
+    # model (llm.json review, `engine.py llm setup --review`), and its answer is checked by the seat's script before the
+    # run keeps it. Without the model, or with the switch off, every session is the Claude session of before.
+    "local-test-cases": {
+        "default": False,
+        "built": True,           # 1.5.11 R2: driver._local_seat → localseat (plan, hold, verdict, revert, set_aside)
+        "what": "the local model writes test-cases first: in an engine run the test-cases session runs on this "
+                "machine's review model (Ollama, llm.json review: smoke passed, test-cases among its steps, num_ctx "
+                "about 64k) when its estimated input fits review.size_ratio × num_ctx and the heavy-run lock is free; "
+                "an overflow, a runaway, its own time limit (15 minutes), no output, no result, no document or a "
+                "failed ac-coverage check undo what it wrote and the Claude session runs in the same attempt "
+                "(no question, no extra attempt; status and the records count local answers and fallbacks) (1.5.11)",
+    },
 }
 
 

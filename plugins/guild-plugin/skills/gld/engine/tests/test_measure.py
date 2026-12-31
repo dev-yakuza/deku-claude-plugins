@@ -168,6 +168,28 @@ class Metrics(unittest.TestCase):
                                                    "digest_check": measure.digest_check([], ([], 0))}}})
         self.assertIn(f"| {REPO} | 전체 | 0 | 없음 | 없음 |", md)
 
+    def test_the_local_seat_s_fallbacks_are_reruns(self):
+        """1.5.11 R2: reruns.local_fallback — Σ the Issues' local seat fallbacks (by code, the Claude cost that took
+        over), the tries and the answers; records without a local seat keep the report of before (no key in the facts
+        or the metrics, no column, the definition of before)."""
+        import copy
+        scanned = measure.scan(RECORDS, repos=[REPO])
+        self.assertFalse([i for i in scanned[REPO]["issues"] if "local" in i])
+        self.assertNotIn("local_fallback", measure.metrics(scanned[REPO]["issues"])["reruns"])
+        md = measure.to_markdown(measure.report(copy.deepcopy(scanned), records=RECORDS, now=0))
+        self.assertNotIn("로컬 대체", md)
+        scanned[REPO]["issues"][0]["local"] = {
+            "tried": 2, "answered": 1, "fallbacks": 1, "skipped": 1, "fallback_codes": {"context-overflow": 1},
+            "skip_codes": {"lock-busy": 1}, "seconds": 300.0, "fallback_usd": 0.8, "steps": ["test-cases"]}
+        lf = measure.metrics(scanned[REPO]["issues"])["reruns"]["local_fallback"]
+        self.assertEqual(lf, {"count": 1, "codes": {"context-overflow": 1}, "usd": 0.8, "tried": 2, "answered": 1})
+        md = measure.to_markdown(measure.report(scanned, records=RECORDS, now=0))
+        self.assertIn("| done-gate rerun | 로컬 대체(코드별) |", md)
+        self.assertIn("1/2 (context-overflow 1; $0.80)", md)
+        self.assertIn(measure.LOCAL_FALLBACK_DEFINITION, md)
+        self.assertEqual(measure._local_fallback(lf), "1/2 (context-overflow 1; $0.80)")
+        self.assertEqual(measure._local_fallback({"count": 0, "tried": 0}), measure.NONE)
+
     def test_digest_is_only_compared(self):
         d = self.r["digest_check"]
         self.assertEqual((d["lines"], d["broken"], d["issues_with_lines"], d["issues_multi_line"]), (3, 1, 2, 1))

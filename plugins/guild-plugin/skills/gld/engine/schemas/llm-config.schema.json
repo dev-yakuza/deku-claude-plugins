@@ -24,7 +24,7 @@
     "review": {
       "type": "object",
       "additionalProperties": false,
-      "description": "1.5.6 L2 A3: the local model as the server of the low-risk review sessions (engine.py llm setup --review writes it; localprovider.check_review checks it). Absent = off. Stage A: only the replay variant provider:local reads it.",
+      "description": "1.5.6 L2 A3: the local model as the server of the low-risk review sessions (engine.py llm setup --review writes it; localprovider.check_review checks it). Absent = off. The replay variant provider:local reads it; 1.5.11 R2: an engine run's local seat (localseat, features.local-test-cases) too, for the seats of local-seats.json engine_run that review.steps names.",
       "required": ["enabled", "model", "base_url", "num_ctx", "model_digest", "steps", "smoke", "set_at", "wall_clock_s", "no_output_s", "lock_wait_s", "issue_local_max_s"],
       "properties": {
         "enabled": {"type": "boolean"},
