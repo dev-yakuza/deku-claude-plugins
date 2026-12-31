@@ -114,7 +114,18 @@ elif a[:2] == ["pr", "list"]:
     print(json.dumps(out))
 elif a[:2] == ["pr", "view"]:
     p = [p for p in st["prs"] if str(p["number"]) == a[2]][0]
-    print(json.dumps({"body": p.get("body", "")}))
+    fields = a[a.index("--json") + 1].split(",") if "--json" in a else ["body"]
+    if fields == ["body"]:
+        print(json.dumps({"body": p.get("body", "")}))
+    else:   # 1.5.11 S --issue: one pull request as gh gives it (an OPEN head read live from the remote)
+        if not set(fields) <= {"number", "state", "headRefName", "headRefOid", "baseRefName", "mergedAt", "isDraft",
+                               "mergeCommit"}:
+            sys.stderr.write("Unknown JSON field\n"); sys.exit(1)
+        p = dict(p)
+        if p["state"] == "OPEN":
+            p["headRefOid"] = p.pop("headOverride", None) or head(p["headRefName"])
+        p["mergedAt"] = p.get("mergedAt") or ("2026-10-10T00:00:00Z" if p["state"] == "MERGED" else None)
+        print(json.dumps({k: p.get(k) for k in fields}))
 elif a[:2] == ["pr", "edit"]:
     log()
     if os.environ.get("STUB_FAIL_EDIT"):
@@ -1048,11 +1059,148 @@ EPIC_OUT="$("$PY" -B -c "import sys; sys.path.insert(0, '$(dirname "$SYNC")'); i
 print(stack_sync.members_from_check({'children': [{'issue': 11, 'stacked_on': None}, {'issue': 12, 'stacked_on': 11}]}))")"
 eq "--epic: members are (child, the sibling it is stacked on)" "$EPIC_OUT" "[(11, None), (12, 11)]"
 "$PY" -B "$SYNC" --tracker 1 --epic 2 >/dev/null 2>"$WORK/epic.err"; RC=$?
-eq "--epic: with --tracker is a usage error" "$RC:$(cat "$WORK/epic.err")" "64:stack_sync: give exactly one of --tracker and --epic"
+eq "--epic: with --tracker is a usage error" "$RC:$(cat "$WORK/epic.err")" "64:stack_sync: give exactly one of --tracker, --epic and --issue"
 "$PY" -B "$SYNC" --epic x >/dev/null 2>"$WORK/epic.err"; RC=$?
 eq "--epic: digits only" "$RC" "64"
 "$PY" -B "$SYNC" --epic 5 --done-cards >/dev/null 2>"$WORK/epic.err"; RC=$?
 has "--epic: no --done-cards" "$RC:$(cat "$WORK/epic.err")" "64:stack_sync: --done-cards goes with --tracker only"
+
+echo "── --issue (1.5.11 S): a person's own stack (/gld dev <n> --base <PR>) ──"
+# issue_state <issue> <base pr> <cut sha> <base branch> — a finished engine run of <issue> started with --base
+issue_state() {
+  "$PY" - "$S/ehome/records/acme/app/$1" "$@" <<'PYE'
+import json, os, shutil, sys
+d, n, pr, cut, branch = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+shutil.rmtree(d, ignore_errors=True)
+os.makedirs(d)
+st = {"format": 1, "issue": n, "revision": 1, "last_head": "a" * 40, "repo": "acme/app", "mode": "attended",
+      "base_sha": cut, "base_branch": branch, "draft": True,
+      "base_pr": {"number": pr, "branch": branch, "sha": cut, "base": "main", "chain": [], "depth": 2,
+                  "default": "main", "merged_at": None},
+      "steps": [{"id": "analyze", "status": "done", "latest_attempt": 1},
+                {"id": "pr", "status": "done", "latest_attempt": 1}],
+      "github": {"summary_comment_id": None, "engine_comment_ids": [], "last_seen_comment_id": None,
+                 "pr_number": 900 + n, "pr_url": None},
+      "stop": None}
+with open(os.path.join(d, "state.json"), "w") as f:
+    json.dump(st, f)
+PYE
+}
+sync_issue() {   # sync_issue [args…] → stdout; rc in $RC
+  OUT="$(cd "$R" && STUB_STATE="$S/state.json" STUB_REMOTE="$O" STUB_CALLS="$S/calls.txt" GLD_ENGINE_HOME="$S/ehome" \
+         PATH="$WORK/bin:$PATH" "$PY" "$SYNC" --issue 12 "$@" 2>"$S/err")"; RC=$?
+}
+# issue_world <parent state> <child base> [parent extra json] — PR 90 (feature/parent) under #12's PR 912 (gld/12)
+issue_world() {
+  write_state "{\"issues\":{\"12\":{\"labels\":[]}},
+    \"prs\":[{\"number\":90,\"state\":\"$1\",\"headRefName\":\"feature/parent\",\"baseRefName\":\"main\",
+      \"mergeCommit\":null,\"isDraft\":false,\"closingIssuesReferences\":[]${3:-}},
+     {\"number\":912,\"state\":\"OPEN\",\"headRefName\":\"gld/12\",\"baseRefName\":\"$2\",
+      \"mergeCommit\":null,\"isDraft\":true,\"body\":\"$STACK_BODY\",\"closingIssuesReferences\":[{\"number\":12}]}]}"
+  issue_state 12 90 "$CUT" feature/parent
+}
+new_scenario i1
+commit_on feature/parent main p.txt v1
+commit_on gld/12 feature/parent c.txt child
+CUT="$(sha feature/parent)"
+commit_on feature/parent feature/parent p2.txt v2
+issue_world OPEN feature/parent
+BEFORE="$(sha gld/12)"
+sync_issue --check
+eq "--issue: the open parent moved on → needs-sync merge-parent" "$RC:$OUT" "0:12 needs-sync #90 merge-parent"
+eq "--issue: --check changes nothing" "$(sha gld/12):$(cat "$S/calls.txt")" "$BEFORE:"
+sync_issue
+eq "--issue: merged the parent's new commits in" "$RC:$OUT" "0:12 synced #90 merge-parent"
+AFTER="$(sha gld/12)"
+eq "--issue: a fast-forward of the child, not a rewrite" \
+  "$(git --git-dir "$O" merge-base --is-ancestor "$BEFORE" "$AFTER" && echo ff)" "ff"
+eq "--issue: the child holds the parent's head now" \
+  "$(git --git-dir "$O" merge-base --is-ancestor "$(sha feature/parent)" "$AFTER" && echo yes)" "yes"
+has "--issue: the merge names the parent pull request" "$(git --git-dir "$O" show -s --format=%B "$AFTER")" "Guild-Sync: #90"
+eq "--issue: no retarget, no ready while the parent is open" "$(cat "$S/calls.txt")" ""
+eq "--issue: the child's own diff on the parent stays its own" \
+  "$(git --git-dir "$O" diff --name-only feature/parent..."$AFTER")" "c.txt"
+sync_issue --check
+eq "--issue: level again → --check prints nothing" "$RC:$OUT" "0:"
+sync_issue
+eq "--issue: level again → clean" "$OUT" "12 clean #90 none"
+
+new_scenario i2
+commit_on feature/parent main p.txt v1
+commit_on gld/12 feature/parent c.txt child
+CUT="$(sha feature/parent)"
+commit_on feature/parent main p.txt rewritten
+issue_world OPEN feature/parent
+sync_issue
+eq "--issue: a force-pushed parent is the person's (never merged, never rebased)" "$OUT" "12 diverged #90 parent-rewritten"
+eq "--issue: nothing pushed for a rewritten parent" "$(sha gld/12)" "$(git -C "$T" rev-parse gld/12)"
+
+new_scenario i3
+commit_on feature/parent main p.txt v1
+commit_on gld/12 feature/parent c.txt child
+CUT="$(sha feature/parent)"
+issue_world CLOSED feature/parent
+sync_issue --check
+eq "--issue: a parent closed without a merge → parent-closed (also in --check)" "$RC:$OUT" "0:12 parent-closed #90"
+
+new_scenario i4
+commit_on feature/parent main p.txt v1
+commit_on gld/12 feature/parent c.txt child
+CUT="$(sha feature/parent)"
+HD="$(sha feature/parent)"
+SQ="$(squash_merge feature/parent)"
+issue_world MERGED feature/parent ",\"headRefOid\":\"$HD\",\"mergeCommit\":{\"oid\":\"$SQ\"}"
+"$PY" -c "import json,sys; p=sys.argv[1]; st=json.load(open(p)); st['prs'][0]['mergeCommit']={'oid': sys.argv[2]}; json.dump(st, open(p,'w'))" "$S/state.json" "$SQ"
+sync_issue
+eq "--issue: the parent squash-merged → the member path: merge, retarget, ready" "$OUT" "12 synced #90 merge+retarget+ready"
+has "--issue: retargeted to the default branch" "$(cat "$S/calls.txt")" "pr edit 912 --base main"
+eq "--issue: the PR diff on main is the child's own" "$(git --git-dir "$O" diff --name-only main..."$(sha gld/12)")" "c.txt"
+
+new_scenario i6
+commit_on feature/parent main p.txt v1
+commit_on gld/12 feature/parent c.txt child
+CUT="$(sha feature/parent)"
+commit_on feature/parent feature/parent p2.txt v2
+issue_world OPEN feature/parent
+sync_issue
+eq "--issue: (a rewrite after a sync) the parent's commit merged in first" "$OUT" "12 synced #90 merge-parent"
+git -C "$T" push -q -f origin "$CUT:refs/heads/feature/parent"
+BEFORE="$(sha gld/12)"
+sync_issue
+eq "--issue: the parent reset under an earlier sync is rewritten, not clean" "$OUT" "12 diverged #90 parent-rewritten"
+eq "--issue: nothing pushed for a parent reset" "$(sha gld/12)" "$BEFORE"
+commit_on feature/parent "$CUT" p2.txt amended
+sync_issue
+eq "--issue: the parent's synced commit amended → rewritten (never merged twice)" "$OUT" "12 diverged #90 parent-rewritten"
+
+new_scenario i7
+commit_on feature/parent main p.txt v1
+commit_on gld/12 feature/parent c.txt child
+CUT="$(sha feature/parent)"
+commit_on feature/parent feature/parent p2.txt fix
+HD="$(sha feature/parent)"
+SQ="$(squash_merge feature/parent)"
+pull_ref 90 "$HD"
+issue_world MERGED feature/parent ",\"headRefOid\":\"$HD\",\"mergeCommit\":{\"oid\":\"$SQ\"}"
+BEFORE="$(sha gld/12)"
+sync_issue --check
+eq "--issue: the parent got commits, then was squash-merged — --check: merge-parent first" "$RC:$OUT" "0:12 needs-sync #90 merge-parent"
+eq "--issue: --check changes nothing (merged parent)" "$(sha gld/12):$(cat "$S/calls.txt")" "$BEFORE:"
+sync_issue
+eq "--issue: the parent's last head, then the member path (not stale)" "$OUT" "12 synced #90 merge-parent+merge+retarget+ready"
+has "--issue: retargeted after the catch-up" "$(cat "$S/calls.txt")" "pr edit 912 --base main"
+eq "--issue: after the catch-up the PR diff on main is the child's own" \
+  "$(git --git-dir "$O" diff --name-only main..."$(sha gld/12)")" "c.txt"
+
+new_scenario i5
+commit_on gld/12 main c.txt child
+write_state "{\"issues\":{\"12\":{\"labels\":[\"guild:done\"]}},\"prs\":[]}"
+sync_issue
+has "--issue: an Issue without a base pull request is refused" "$RC:$(cat "$S/err")" "64:stack_sync: #12 has no base pull request"
+"$PY" -B "$SYNC" --issue x >/dev/null 2>"$WORK/issue.err"; RC=$?
+eq "--issue: digits only" "$RC" "64"
+"$PY" -B "$SYNC" --issue 5 --done-cards >/dev/null 2>"$WORK/issue.err"; RC=$?
+has "--issue: no --done-cards" "$RC:$(cat "$WORK/issue.err")" "64:stack_sync: --done-cards goes with --tracker only"
 
 # Only OUR module: other suites import their own, and a shared directory check would blame this one.
 PYC="$(find "$(dirname "$SYNC")/__pycache__" -name 'stack_sync.*' -newer "$START" 2>/dev/null)"
@@ -1062,7 +1210,7 @@ echo
 echo "stack_sync: $PASS passed, $FAIL failed"
 # ⚠ Keep equal to the measured PASS count; raise it only when checks are added on purpose. A
 #   quote that swallows the rest of the file runs fewer checks and still ends green otherwise.
-SYNC_MIN_CHECKS=171
+SYNC_MIN_CHECKS=199
 if [ "$((PASS + FAIL))" -lt "$SYNC_MIN_CHECKS" ]; then
   echo "FAIL  실행된 검사가 $((PASS + FAIL))건뿐입니다 (최소 ${SYNC_MIN_CHECKS}건)."
   exit 1

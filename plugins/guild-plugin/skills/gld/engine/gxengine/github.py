@@ -524,11 +524,13 @@ def prerequisite_state(gh, n):
     return P.DONE.value if reason in ("", "completed") else P.DROPPED.value
 
 
-def build_issue_md(gh, issue, engine_comment_ids, stage=1, stacked_on=None):
+def build_issue_md(gh, issue, engine_comment_ids, stage=1, stacked_on=None, stacked_pr=None):
     """issue.md text (§6.2): body + collaborator comments (engine comments excluded by id,
     non-collaborators excluded) + every `#N` referenced in the body with state, stateReason, labels.
     1.1.6 (F1): `stacked_on` = D when this Issue's branch is stacked on gld/<D> (a sprint / epic member): one line says
-    #D's change is in the base, so a dependency on #D is met although #D is still open."""
+    #D's change is in the base, so a dependency on #D is met although #D is still open. 1.5.11 S: `stacked_pr` =
+    {number, branch, closes} of a person's `--base` pull request — the same line for its work and the Issues it
+    closes."""
     n = issue["number"]
     out = [f"Issue {n}: {issue.get('title') or ''}".rstrip(), "=" * 8, ""]
     out.append(f"- state: {issue.get('state') or 'unknown'}")
@@ -536,6 +538,14 @@ def build_issue_md(gh, issue, engine_comment_ids, stage=1, stacked_on=None):
     if stacked_on is not None:
         out.append(f"- stacked on: #{int(stacked_on)} — this Issue's branch starts from gld/{int(stacked_on)}, so the "
                    f"change of #{int(stacked_on)} is in its base: a dependency on #{int(stacked_on)} is met")
+    if stacked_pr:
+        p, cl = int(stacked_pr["number"]), [int(c) for c in stacked_pr.get("closes") or ()]
+        out.append(f"- stacked on: pull request #{p} — this Issue's branch starts from its head "
+                   f"({str(stacked_pr.get('branch') or '?')}), so the change of pull request #{p}"
+                   + (f" (it closes {', '.join(f'#{c}' for c in cl)})" if cl else "")
+                   + " is in its base: a dependency on "
+                   + (", ".join(f"#{c}" for c in cl) + f" or pull request #{p}" if cl else f"pull request #{p}")
+                   + " is met")
     out += ["", "Body", "----", "", (issue.get("body") or "").rstrip() or "(empty)", ""]
     comments = collaborator_comments(issue, engine_comment_ids)
     out += ["Collaborator comments", "---------------------", ""]

@@ -23,7 +23,7 @@ as **that file's** `$1, $2, …` (shift by one).
 | `plan` | `commands/sprint/plan.md` — choose this sprint's issues, order them, create the tracking Issue, and commit + push the PO/tech-lead verdicts (`docs/specs/sprint-<tracker>/`) with `harness.json` |
 | `run` | `commands/sprint/run.md` — develop the members unattended to PRs (the engine's supervisor, `commands/engine/sprint.md`) |
 | `daily` | `commands/sprint/daily.md` — read-only status; merge order; what is stuck |
-| `sync` | `commands/sprint/sync.md` — after a merge: on a squash/rebase-only repo, bring the stacked PRs above it level with the default branch (`_sprint_dag.md` Section G); with a board, move the merged members' cards to `Done` (any merge strategy) |
+| `sync` | `commands/sprint/sync.md` — after a merge: on a squash/rebase-only repo, bring the stacked PRs above it level with the default branch (`_sprint_dag.md` Section G); with a board, move the merged members' cards to `Done` (any merge strategy); 1.5.11 `sync --issue <n>`: one Issue a person stacked with `/gld dev <n> --base <PR>` |
 | `retro` | `commands/sprint/retro.md` — metrics, capacity calibration, evolve, close the sprint, clean up its worktrees and branches |
 | `board` | `commands/sprint/board.md` — set up / inspect / reset the GitHub Projects kanban. **Optional infrastructure**: every other subcommand works without it (03-sprint-board.md D2). Written by `plan`, `sync` and — 1.5.7 `features.board-cards` — the engine's `sprint run` / `flow run` |
 | *(empty)* | route to **`daily`** — the most-used read-only action. A bare invocation must never start something destructive |

@@ -63,7 +63,7 @@ to the engine's human answers by `tests/test_docs_sync.py`.
 
 | Answer | At | What it does |
 |---|---|---|
-| `rerun` | most stops — `blocked`, `on-fail-exceeded`, `done-gate`, `plan-gate` (analyze again), a mechanical stop once its cause is fixed (`engine-error`, `infra-stop`, `secret-detected`, …), `issue-closed` once the Issue is open again | runs the stopped step again, or the earlier step `--step` names; a human's rerun is a new decision — the failure counts start again |
+| `rerun` | most stops — `blocked`, `on-fail-exceeded`, `done-gate`, `plan-gate` (analyze again), a mechanical stop once its cause is fixed (`engine-error`, `infra-stop`, `secret-detected`, …), `issue-closed` once the Issue is open again, `base-pr-closed` once the base pull request is open again | runs the stopped step again, or the earlier step `--step` names; a human's rerun is a new decision — the failure counts start again |
 | `replan` | `blocked`, `on-fail-exceeded`, `soft-budget`, `session-limit`, `output-format-twice`, `new-collaborator-comment` | back to the plan gate (only once the plan step is done) |
 | `plan` | `plan-gate` | goes on with the plan — the analysis type's template or `--template NAME`, `--add STEP` for a catalog step |
 | `approve` | `done-gate` | goes on to the pull request |

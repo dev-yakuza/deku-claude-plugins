@@ -8,8 +8,10 @@ configured, moves the merged members' cards to `Done` through `board_write.py` (
 second job is why a repo that merges with merge commits may run it too: there is nothing to
 sync, but nothing else moves those cards once the run has ended (`retro.md` Phase 6).
 
-`$1` = `--check` (classify only, change nothing) · empty = sync. **Anything else is refused**
-— `FAIL: unknown argument <$1> — valid: --check` — never fall through to the pushing mode.
+`$1` = `--check` (classify only, change nothing) · empty = sync · 1.5.11 `--issue <n>` (then `$3` may be `--check`):
+one Issue a person stacked with `/gld dev <n> --base <PR>` instead of a sprint (section "A person's stack" below).
+**Anything else is refused** — `FAIL: unknown argument <$1> — valid: --check | --issue <n> [--check]` — never fall
+through to the pushing mode.
 
 > **Bash**: `<<SKILL_DIR>>/commands/atoms/_bash_rules.md`. **Output language**: `config.language`;
 > statuses, `#N` and paths stay ASCII.
@@ -125,6 +127,36 @@ sync, but nothing else moves those cards once the run has ended (`retro.md` Phas
    still short → it says so with `window-incomplete` (step 4). Such a card stays where it is; move
    it in the UI.
 
+## A person's stack (1.5.11 — `--issue <n>`)
+
+For an Issue started with `/gld dev <n> --base <PR>` (`commands/engine/dev.md` §5). Step 1 (attended only) holds; skip
+step 2 (no sprint) and run instead, from the human's checkout (`run_in_background: true` without `--check`, as above):
+```bash
+python3 <<SKILL_DIR>>/commands/atoms/stack_sync.py --issue <n> --install-cmd <cmd>
+```
+(`--check` when given; no `--done-cards`.) It reads `<PR>` from the Issue's engine records on this machine and prints
+one line `<n> <status> #<PR> …`:
+- `<PR>` still open and it got new commits the Issue's branch does not hold → its head is merged into the Issue's
+  branch (a merge commit, verified, pushed — never a rebase or force): `needs-sync #<PR> merge-parent` (`--check`) /
+  `synced #<PR> merge-parent`. Then *"`/gld resume <n> --pr-review` 로 엔진 작업 트리를 맞추고 다시 검증"* — the
+  engine fast-forwards to the merge and verifies again. `clean #<PR> none` = already level.
+- `<PR>` merged → exactly the member path above (`#<dep>` is `<PR>`): the default branch merged in when `<PR>` was
+  squashed, the Issue's pull request retargeted to the default branch, a draft readied — and the same `stale` /
+  `diverged` / `conflict` / `skipped` lines. When `<PR>` got commits after the last sync and was merged before this
+  one, its last head (GitHub's `refs/pull/<PR>/head`) is merged in first: `synced #<PR> merge-parent+merge+retarget+…`
+  (`--check`: `needs-sync #<PR> merge-parent`). `<PR>` merged into another branch than the default one → the member
+  path's `ambiguous` — the human's.
+- `skipped #<PR> not-done` → the engine has not finished `<n>` on this machine, is waiting for a person, or has not
+  opened its pull request yet: nothing to sync until then.
+- `diverged #<PR> parent-rewritten` → *"#<PR>가 강제 푸시(재작성)되어 이 이슈가 가져온 커밋이 더는 그 안에 없습니다 — 사람이
+  정리"*; nothing pushed. It is said also when `<PR>` was reset or amended after an earlier sync (a commit an earlier
+  merge brought in is gone from it), and when a person merged another branch into the Issue's branch (the safe side).
+- `parent-closed #<PR>` → *"#<PR>가 머지 없이 닫혔습니다 — 엔진도 다음 단계에서 `base-pr-closed` 로 멈춥니다. 다시 열고
+  `/gld resume <n> --answer rerun`, 아니면 `/gld rollback <n>` 뒤 다른 base 로"*.
+- Exit `64` with *"has no base pull request"* → the Issue was not started with `--base` on this machine (a sprint's or
+  an epic's stack: `--tracker` / `--epic`).
+Return `OK: issue #<n> — <status>` (or `FAIL: <stderr line>`).
+
 ## Return
 
 `OK: sprint #<n> — synced <a> / attention <b>` (synced = `synced` lines whose actions are not
@@ -134,7 +166,9 @@ When step 5 wrote, append ` · board done <k − col_failed>`; when it listed (`
 
 ## Hard rules
 
-- **Never catch up a `stale` member**, never rebase, never force — the script refuses all three.
+- **Never catch up a `stale` member**, never rebase, never force — the script refuses all three. (1.5.11 `--issue`:
+  merging an OPEN base pull request's new commits is no catch-up of a squashed dependency — its own commits stay as
+  they are and become the Issue's base; a rewritten one is `diverged`, the human's.)
 - **No hand-made edits around the script**: no manual retarget or `gh pr ready` — except the
   human's own `gh pr ready` on a `draft-held` PR after `/gld dev <n>`.
 - **The board gets `Done` and nothing else** — only for the `done-cards` members, only the column

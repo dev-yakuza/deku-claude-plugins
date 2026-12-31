@@ -10,7 +10,8 @@
 
 **Drive the full spine on one GitHub Issue: `analyze → design → execute → test → qa → done`.** Main-session FSM. The main session **embodies the leader** — it loads `.claude/agents/leader.md` and uses that persona to assemble the team, run gates, arbitrate, and judge completion. Each stage is executed by reading its wrapper command inline; the wrapper spawns the role sub-agents for that stage.
 
-`$1` = Issue number.
+`$1` = Issue number. (The engine path, 1.5.11: `/gld dev <N> --base <PR>` stacks the Issue on an open pull request —
+`commands/engine/dev.md` §5; this 0.98.7 reference has no such argument.)
 
 > **Bash**: simple calls only (`<<SKILL_DIR>>/commands/atoms/_bash_rules.md`). State model + labels + handoff: `<<SKILL_DIR>>/commands/atoms/_handoff.md`.
 > **Output language**: all human-readable output (comments, discuss questions, narration, RESULT summaries) is in `config.language`; sub-agent prompts carry that instruction (`_handoff.md` Section K). Machine tokens stay ASCII.

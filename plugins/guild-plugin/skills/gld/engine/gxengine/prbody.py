@@ -1028,6 +1028,26 @@ def _stack_lines(stack):
     what `sprint sync` (stack_sync.py) looks for."""
     if stack is None:
         return []
+    if stack.get("pr"):                          # 1.5.11 S: a person's `dev --base PR` (basepr.stack_of)
+        branch = str(stack.get("branch") or "").replace("`", "'")
+        into = str(stack.get("merged_into") or "").replace("`", "'")
+        if into:                                 # P merged before this PR opened: the PR targets `into`
+            lines = [defaults.SPRINT_STACK_MARKER, "**스택 PR** (사람이 고른 base)", "",
+                     f"- 스택: 이 PR이 올라 있던 PR #{stack['pr']} (`{branch}`)은 `{into}`에 머지됐다 — 이 PR은 "
+                     f"`{into}`을 향한다"]
+            if stack.get("draft") and into == stack.get("default"):
+                lines.append(f"- draft — `/gld sprint sync --issue {stack.get('sync')}`가 `{into}`을 머지·검증하고 "
+                             f"ready로 바꿉니다 (그 전까지 diff에 PR #{stack['pr']}의 변경이 보일 수 있다)")
+            elif stack.get("draft"):
+                lines.append(f"- draft — PR #{stack['pr']}이 기본 브랜치가 아닌 곳에 머지됐다: 사람이 확인하고 ready로")
+            return lines + [defaults.SPRINT_STACK_MARKER_END, ""]
+        lines = [defaults.SPRINT_STACK_MARKER, "**스택 PR** (사람이 고른 base)", "",
+                 f"- 스택: 이 PR은 PR #{stack['pr']} 위에 있다 — 먼저 머지할 것",
+                 f"- 이 diff는 `{branch}` 위의 변경만 담습니다"]
+        if stack.get("draft"):
+            lines.append(f"- draft — PR #{stack['pr']}이 머지되면 `/gld sprint sync --issue {stack.get('sync')}`가 기본 "
+                         "브랜치를 머지·검증하고 base를 옮기고 ready로 바꿉니다")
+        return lines + [defaults.SPRINT_STACK_MARKER_END, ""]
     tracker = f" (스프린트 #{stack['tracker']})" if stack.get("tracker") else ""
     lines = [defaults.SPRINT_STACK_MARKER, f"**스택 PR{tracker}**", "",
              f"- 스택: 이 PR은 #{stack['issue']} 위에 있다 — 먼저 머지할 것",
@@ -1664,7 +1684,8 @@ def build(procedure, state, facts_by_step, results_by_step, config, qa_checklist
     stage4           stage 4 only (VB8), optional dict — None keeps the stage-3 body byte for byte; a dict (even {})
                      gives the stage-4 layout (summary · checklist · assumptions open, the rest folded):
                      "stack" = None or {"issue": D, "tracker": T or None, "draft": bool} (the stack block with
-                     defaults.SPRINT_STACK_MARKER … END), "allowed_test_changes" = [path] (H21: "allowed by a
+                     defaults.SPRINT_STACK_MARKER … END; 1.5.11 S, a person's `--base`: {"pr": P, "branch", "sync":
+                     the Issue, "draft", "issue": D or None} — basepr.stack_of), "allowed_test_changes" = [path] (H21: "allowed by a
                      human"), 1.1.3 "test_change_grants" = [{path, basis, ac, reason}] of the paths the LEADER allowed
                      (testchange.leader_grants; optional — such a path is shown with its basis), 1.5.8 A
                      "test_change_reused" = {path: {records, at}} (testchange.reused; optional — a person's allowance

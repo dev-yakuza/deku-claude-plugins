@@ -430,8 +430,9 @@
       }
     },
     "created_at": {"$ref": "#/$defs/ts"},
-    "base_branch": {"type": "string", "minLength": 1, "description": "Stage 4 (H6): the PR base this Issue was started for (a sprint's default branch, or gld/<D> of a stacked member). Absent = the repository's default branch, read from GitHub at every engine start (stages 1–3, a human's dev)."},
+    "base_branch": {"type": "string", "minLength": 1, "description": "Stage 4 (H6): the PR base this Issue was started for (a sprint's default branch, or gld/<D> of a stacked member; 1.5.11 S: the head branch of a person's `--base` pull request, the default branch once that merged before this Issue's pull request was made). Absent = the repository's default branch, read from GitHub at every engine start (stages 1–3, a human's dev)."},
     "draft": {"type": "boolean", "description": "Stage 4 (U1): open the PR as a draft (a stacked member of a squash / rebase-only repository)."},
+    "base_pr": {"type": "object", "additionalProperties": false, "required": ["number", "branch", "sha", "base", "chain", "depth", "default", "merged_at"], "description": "1.5.11 S (gxengine/basepr.py): a person's `dev --base P` — the open pull request of this repository the Issue was started on: its head branch (= base_branch at the start), the head commit fetched then (= base_sha), its own base, the open pull requests under it (nearest first), the stack's depth with this Issue's own, the default branch then; merged_at = when the engine saw P merged into the default branch or into its base (driver._base_pr_watch; null before). Absent: no person's stack.", "properties": {"number": {"type": "integer", "minimum": 1}, "branch": {"type": "string", "minLength": 1}, "sha": {"$ref": "#/$defs/sha"}, "base": {"type": "string", "minLength": 1}, "chain": {"type": "array", "items": {"type": "integer", "minimum": 1}}, "depth": {"type": "integer", "minimum": 2}, "default": {"type": "string", "minLength": 1}, "merged_at": {"type": ["string", "null"]}, "merged_into": {"type": ["string", "null"], "description": "the branch P was merged into — the default branch, or the branch P targeted at the start (base); null before"}, "closes": {"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "the Issues P's body closes (#N, GitHub's keywords) — the analysis counts them as met"}}},
     "sprint": {"type": "integer", "minimum": 1, "description": "Stage 4 (H6): the tracking Issue of the sprint that started this Issue."},
     "epic": {"type": "integer", "minimum": 1, "description": "1.1.0 E4: the parent Issue whose epic supervisor started this child (StartOptions)."},
     "prepared": {
@@ -516,7 +517,7 @@
       "unsafe-path", "secret-detected", "close-keyword", "remote-diverged", "absolute-limit", "infra-stop",
       "engine-error", "format-mismatch", "stable-label",
       "step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced", "issue-closed",
-      "limit-reached", "human-evidence", "prerequisite-wait",
+      "base-pr-closed", "limit-reached", "human-evidence", "prerequisite-wait",
       "unsupported-epic", "open-closing-pr", "done-unconfirmed",
       "epic-waiting", "epic-no-children", "epic-unreadable", "integration-gap"
     ]},

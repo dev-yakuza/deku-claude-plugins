@@ -173,5 +173,6 @@
   "exists": true,
   "features": null,
   "epic": null,
+  "base": null,
   "prerequisite_waits": []
 }

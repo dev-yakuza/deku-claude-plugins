@@ -82,6 +82,20 @@ def _without_prerequisite_wait(rows):
     return [r for r in rows if SR.PREREQUISITE_WAIT.value not in json.dumps(_norm(r[1]), default=repr)]
 
 
+AFTER_S = {
+    "human": (5912, "5b6c9717c0584ca3d6022f32876b6e9e96c19bb4db839c6ed892a48486a79f89"),
+    "stops": (302, "4bac601eaf8fab8e5ad4a59a7b57d7c175aadddb87760faa45a3ea64f240f14f"),
+}
+"""1.5.11 S: the human and stops matrices grew by the new stop reason base-pr-closed (a person's `dev --base` pull
+request closed without a merge — a human's row rerun / escalate, no leader seat). Without its rows
+(_without_base_pr_closed) they are AFTER_P5 — every answer of before stays."""
+
+
+def _without_base_pr_closed(rows):
+    """The rows of a matrix less those that name the stop reason base-pr-closed (1.5.11 S)."""
+    return [r for r in rows if SR.BASE_PR_CLOSED.value not in json.dumps(_norm(r[1]), default=repr)]
+
+
 AFTER_P1B = {
     "kinds": (84, "3f40643d0d20f71fa79305f1c9cec5c455a61e2d5a0cefd24e9cd49736c02ea4"),
 }
@@ -151,6 +165,9 @@ class CallPathAsBefore(unittest.TestCase):
         for name, fn in PJ.MATRICES.items():
             rows = fn()
             with self.subTest(matrix=name):
+                if name in AFTER_S:
+                    self.assertEqual((len(rows), digest(rows)), AFTER_S[name])
+                    rows = _without_base_pr_closed(rows)
                 if name in AFTER_P5:
                     self.assertEqual((len(rows), digest(rows)), AFTER_P5[name])
                     rows = _without_prerequisite_wait(rows)

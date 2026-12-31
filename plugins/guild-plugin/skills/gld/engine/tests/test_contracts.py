@@ -659,8 +659,8 @@ class Stage3Tables(unittest.TestCase):
         self.assertNotIn("close-as-decided", codes.STAGE2_ALLOWED_ANSWERS["blocked"])
         self.assertEqual(set(t) - set(codes.STAGE2_ALLOWED_ANSWERS),
                          {"step-add-limit", "step-removal-request", "pr-review", "irreversible-change", "not-reproduced",
-                          "issue-closed", "limit-reached", "human-evidence", "prerequisite-wait"})  # + 1.2.0 L2,
-        # 1.3.0 E2, 1.5.7 P5
+                          "issue-closed", "limit-reached", "human-evidence", "prerequisite-wait",
+                          "base-pr-closed"})  # + 1.2.0 L2, 1.3.0 E2, 1.5.7 P5, 1.5.11 S
         self.assertNotIn("replan", t["done-gate"])                                            # E34
         self.assertEqual([s for s, r in t.items() if "skip" in r], ["step-removal-request"])   # E13
         self.assertEqual([s for s, r in t.items() if "approve" in r], ["done-gate"], "§6.3")
@@ -906,10 +906,11 @@ class Stage4Tables(unittest.TestCase):
         self.assertIs(codes.leader_answer_schemas(4), codes.STAGE3_LEADER_ANSWER_SCHEMAS)
         self.assertIs(codes.result_schemas(4), codes.STAGE3_RESULT_SCHEMAS)
         self.assertEqual(codes.stage_ops(4), codes.STAGE3_OPS)
-        self.assertEqual(len(codes.StopReason.values()), 39,
+        self.assertEqual(len(codes.StopReason.values()), 40,
                          "no new stop reason but readiness E4's not-reproduced, readiness T1's three, 1.0.4's "
                          "issue-closed (D4), 1.1.0 E4's four epic stops, 1.2.0 L2's limit-reached and 1.3.0 E2's "
-                         "human-evidence, 1.5.7 P5's prerequisite-wait; init-mismatch removed (FC decision D)")
+                         "human-evidence, 1.5.7 P5's prerequisite-wait, 1.5.11 S's base-pr-closed; init-mismatch "
+                         "removed (FC decision D)")
         self.assertNotIn("init-mismatch", codes.StopReason.values())
         t1 = ("unsupported-epic", "open-closing-pr", "done-unconfirmed")
         for reason in t1:              # T1: start refusals of stage >= 4 — never a leader situation, never answered
@@ -1430,6 +1431,7 @@ LAYERS = {
     "comments": 1,                                                              # 1.3.0 C1: the comments of a diff (pure)
     "contracts": 2,             # 1.2.0 D3: the step contracts the engine reads (asks catalog's positions)
     "steps": 3,                 # 1.2.0 D3: the package gxengine/steps/ — checker modules, loaded by contracts only
+    "basepr": 3,                # 1.5.11 S: a person's stack — dev --base PR (GitHub reads; sprintdag's stack rule)
 }
 SAME_LAYER = {
     ("comments", "complexity"),                                                 # 1.3.0 C1: its patch parser, kind_of
@@ -1639,6 +1641,7 @@ TARGET_LAYERS = {
     "methodstats": "apps",                                       # 1.4.0 H1: template x step statistics (records)
     "maintenance": "apps",                                       # 1.5.0 item 2: the maintenance slot (pure, its rules)
     "maintscan": "apps",                                         # 1.5.0 item 2: engine.py maintenance (the collector)
+    "basepr": "apps",                                            # 1.5.11 S: a person's stack (dev --base PR)
 }
 
 

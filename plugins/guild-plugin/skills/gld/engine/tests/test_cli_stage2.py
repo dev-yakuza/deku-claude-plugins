@@ -141,7 +141,7 @@ class SkillDocsMatchTheCli(unittest.TestCase):
                     used |= set(re.findall(r"(--[a-z][a-z-]+)", line))
             if rel.startswith("commands/engine/"):
                 used |= set(re.findall(r"`(--[a-z][a-z-]+)", text))
-            used -= {"--wait", "--json", "--mode", "--checkout"}      # status / dev flags
+            used -= {"--wait", "--json", "--mode", "--checkout", "--base"}      # status / dev flags (1.5.11 S: dev --base)
             if rel.startswith("commands/engine/"):
                 self.assertTrue(used, rel)
             for flag in used:

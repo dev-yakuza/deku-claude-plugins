@@ -50,6 +50,7 @@ Develop (spine: analyze → design → execute → test → qa — the engine ru
   /gld dev <epic>         1.1.0, features.epics on: the epic engine runs its children in order (stacks, waits for merges), then an integration check closes the parent; `engine.py epic check` shows what it would start
   /gld plan <doc|issue>   Intake (upstream of the spine): decompose a design-doc FILE or an epic ISSUE into a dependency-ordered dev-unit backlog. Default dry-run; --create to make the issues (file → flat + area labels; issue → children under it for /gld dev orchestration)
   /gld dev <issue>        Run the full flow on a GitHub Issue (auto-selects execute variant; leader convenes specialists by risk)
+  /gld dev <issue> --base <PR>   1.5.11: your own stack — the Issue starts on the head branch of the open pull request <PR> and its pull request targets it (a draft in a squash-only repository); /gld sprint sync --issue <issue> follows <PR> (new commits, merged)
   /gld review <issue|pr>  Guided pair-programming walkthrough of the PR (pass the issue number — auto-resolves its PR — or a PR number directly) (+ adversarial pre-scan: fresh external auditor on Standards/Spec axes — the same auditor execute already ran, re-run here as the independent measure of whether dev is improving) — one change-unit at a time, explains why, pauses to discuss
   /gld resume <issue>     Auto-detect stage and continue
   /gld status <issue>     Show current progress

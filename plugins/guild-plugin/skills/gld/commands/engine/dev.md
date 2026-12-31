@@ -8,7 +8,10 @@ conversation only **starts the engine, waits, and relays stops to the human**. T
 no leader in stage 1: every place a leader would decide stops as `needs_human`, and the
 human answers through the resume flow below.
 
-`$1` = Issue number.
+`$1` = Issue number. `$2 $3` = `--base <PR>` (1.5.11, optional): a person's own stack — the Issue starts on the head
+branch of the open pull request `<PR>` of this repository and the engine's pull request targets that branch (§5).
+Anything else after `$1` → `FAIL: unknown argument — valid: --base <PR>`; a `<PR>` that is not a number (`123` or
+`#123`; a branch name is not taken — open a pull request for it first) → the same FAIL.
 
 > **Output language**: everything you say to the human — narration, the stop you relay, the question you ask, the
 > summary — is in `config.language` (`.claude/guild/harness.json` `language`, `_handoff.md` Section K), even though this
@@ -40,6 +43,7 @@ human answers through the resume flow below.
    ```bash
    python3 -I <<SKILL_DIR>>/engine/engine.py dev --repo OWNER/REPO --issue N --checkout REPO_ROOT
    ```
+   With `--base <PR>` given (§5), add it as the last two words: `… --checkout REPO_ROOT --base PR`.
    The command detaches the engine and returns at once with exit 0, printing the engine
    log path. Exit 3 = another engine holds this Issue (a sprint member included) — other
    Issues of the repository may run at the same time; report the `locked:` line and stop. Exit 2 = a usage error in the line above.
@@ -67,7 +71,7 @@ are the run's, never the meeting's — relay them as below and say nothing about
 | 0 | finished — the PR line shows the pull request | report the PR and stop |
 | 10 | stopped `needs_human` | run section 3 (1.5.7: an `infra-stop` whose note begins *GitHub did not answer*, *the sandbox (srt) did not start the command* or *the git remote did not answer* is an outside failure that may pass — say so and that `rerun` once it answers continues; it is no engine error) |
 | 11 | stopped `needs_leader` (stage 2 only): the leader could not be reached — a quota stop past the wait limit, an infra failure of its session, or a judgment fact the engine could not collect | do **not** ask the human for an answer; tell them the leader will be called again and run `resume` without `--answer` (section 3, "Stage 2") once the cause is gone (quota reset, network) |
-| 4 | the engine refused to start (self check, closed Issue, settings, a leftover worktree; stage 4 also a leftover `gld/N` branch or open PR on the remote without engine state here — removing it is the human's; and `unsupported-epic`: the Issue is an epic (`guild:children`) and the repository switch `features.epics` is off — say *"이 저장소는 에픽 기능이 꺼져 있음(`features.epics`) — 자식을 하나씩 `/gld dev <자식>`"* (or the epic has a single-Issue engine run of its own — the line says so); with the switch on a child whose sibling it depends on is not merged is refused without a code — relay the line (it names `/gld dev <parent>`, which stacks the children, or the sibling to merge first); `open-closing-pr`: an open pull request on any branch already closes the Issue and this machine has no engine record of it — name the pull request(s) from the line and say the human reviews and merges or closes them first, the engine does not start a second one; `done-unconfirmed`: the Issue carries `guild:done`, is open, and no open pull request closes it — ask the human to close it when it is done or to remove `guild:done` to develop it again; 1.4.0 G1, any stage, without a code: the Issue carries `guild:proposal` — work the engine proposed that no person adopted yet: say *"엔진 제안 이슈입니다 — 채택하려면 `guild:proposal` 라벨을 떼고 다시 `/gld dev N`"*) | show the `refused:` reason from `status --json` (`last_events`) and stop. A self-check failure means the engine ran inside the sandbox: register the pattern from step 1.3 or approve the unsandboxed call, then run `/gld dev N` again |
+| 4 | the engine refused to start (self check, closed Issue, settings, a leftover worktree; stage 4 also a leftover `gld/N` branch or open PR on the remote without engine state here — removing it is the human's; and `unsupported-epic`: the Issue is an epic (`guild:children`) and the repository switch `features.epics` is off — say *"이 저장소는 에픽 기능이 꺼져 있음(`features.epics`) — 자식을 하나씩 `/gld dev <자식>`"* (or the epic has a single-Issue engine run of its own — the line says so); with the switch on a child whose sibling it depends on is not merged is refused without a code — relay the line (it names `/gld dev <parent>`, which stacks the children, or the sibling to merge first; 1.5.11: or `/gld dev <child> --base <the sibling's PR>`, a person's stack — §5); `open-closing-pr`: an open pull request on any branch already closes the Issue and this machine has no engine record of it — name the pull request(s) from the line and say the human reviews and merges or closes them first, the engine does not start a second one; `done-unconfirmed`: the Issue carries `guild:done`, is open, and no open pull request closes it — ask the human to close it when it is done or to remove `guild:done` to develop it again; 1.4.0 G1, any stage, without a code: the Issue carries `guild:proposal` — work the engine proposed that no person adopted yet: say *"엔진 제안 이슈입니다 — 채택하려면 `guild:proposal` 라벨을 떼고 다시 `/gld dev N`"*) | show the `refused:` reason from `status --json` (`last_events`) and stop. A self-check failure means the engine ran inside the sandbox: register the pattern from step 1.3 or approve the unsandboxed call, then run `/gld dev N` again |
 
 ## 3. A stop: the resume flow (same conversation)
 
@@ -194,6 +198,12 @@ follow-ups and (public repository) the security findings - relay those lines wit
   step (nothing more is pushed or opened). Ask whether the Issue should still be developed: when the human
   reopens it, `rerun` (no `--step`: the stopped step runs again); otherwise `escalate` (the engine stops for good
   — the branch and any pull request stay for the human).
+- `base-pr-closed` (1.5.11, a person's own stack only — §5) - the pull request the human chose as the base was closed
+  without a merge, or merged into a branch that is neither the default branch nor the one it targeted at the start;
+  it stopped before the next step. The base is the human's choice, so it is never the leader's: closed → when the
+  human reopens `<PR>` (and this Issue's pull request, if GitHub closed it with the deleted branch), `rerun` (no
+  `--step`); merged elsewhere (a merged pull request does not reopen) or not reopened → `escalate` (then
+  `/gld rollback N` and start again as a plain `/gld dev N` or on another pull request).
 
 **Stage 4**: while an Issue waits for a human it carries the label `guild:needs-human` (the engine sets and
 removes it). One more human-only answer, never the leader's and never yours to suggest:
@@ -336,8 +346,39 @@ It never asks inside a run: a child that stops stays stopped, the siblings that 
   ```bash
   python3 -I <<SKILL_DIR>>/engine/engine.py resume --repo OWNER/REPO --issue N --answer ANSWER --note-file NOTE_FILE
   ```
-- `/gld dev <child>` by hand starts that child alone only when its dependencies leave it on the default branch.
+- `/gld dev <child>` by hand starts that child alone only when its dependencies leave it on the default branch — or,
+  1.5.11, with `--base <PR>` on the pull request the human names (§5: the epic's order is then not checked).
 - What a run would do now, read only (no write, no session):
   ```bash
   python3 -I <<SKILL_DIR>>/engine/engine.py epic check --repo OWNER/REPO --issue N
   ```
+
+## 5. A person's own stack (1.5.11 — `/gld dev N --base <PR>`)
+
+The human names an open pull request `<PR>` of this repository; the engine checks it before anything is made or paid
+and refuses (exit 4, the `refused:` line says why — relay it) when `<PR>` is no pull request here, is merged (its work
+is in its base: start without `--base`) or closed, comes from a fork, has the default branch or `gld/N` as its head,
+sits on a branch that is neither the default branch nor the head of an open pull request (a chain of pull requests is
+followed down to the default branch), would make a stack of more than 3 pull requests with this Issue's own, or GitHub
+does not say whether merge commits are allowed. Otherwise:
+- the Issue worktree is cut from `<PR>`'s head branch as origin has it now; every comparison (the review diff, scope,
+  the frozen tests) is against that commit, so the parent's work is never this Issue's change; the analysis reads
+  that the Issue is built on `<PR>` and the Issues `<PR>` closes (a dependency on them is met);
+- the engine's pull request targets that branch; in a repository that allows no merge commit it is a **draft** (as an
+  epic's stacked child) and its body carries the stack block naming `<PR>`;
+- an epic child's refusal "depends on #D …, which is not merged" does not apply: the human chose the base;
+- `/gld status N` shows `- base: pull request #<PR> …`; a resume keeps the recorded base (`/gld dev N --base <other>`
+  on a started Issue is refused — `/gld rollback N` first).
+
+When `<PR>` moves (each step looks at it before it runs):
+- **new commits on `<PR>`** - nothing stops; once the engine finished and opened its pull request, the human runs
+  `/gld sprint sync --issue N` (before that it answers `skipped … not-done`; it merges `<PR>`'s head into `gld/N`
+  with a merge commit, verified, never a rebase or a force push — a `<PR>` that was force-pushed, reset or amended
+  is `diverged`, the human's), then `/gld resume N --pr-review`;
+- **`<PR>` merged into the default branch, or into the branch it targeted at the start** (a chain merged top-down) -
+  before this Issue's pull request opens, the engine targets that branch (a `WARNING` line says so; the PR body says
+  `<PR>` merged); after it, `/gld sprint sync --issue N` retargets it to the default branch (squash-only: merges the
+  default branch in and marks it ready, as an epic's stacked child — `<PR>`'s commits pushed after the last sync are
+  merged in first); merged into another non-default branch, the sync says `ambiguous` — the human's;
+- **`<PR>` closed without a merge** (or merged elsewhere) - stop `base-pr-closed` (section 3).
+

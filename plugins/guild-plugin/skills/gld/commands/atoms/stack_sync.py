@@ -18,10 +18,21 @@ base).
 Usage:
   python3 stack_sync.py --tracker <n> [--check] [--install-cmd <cmd>]... [--done-cards]
   python3 stack_sync.py --epic <parent> [--check] [--install-cmd <cmd>]...
+  python3 stack_sync.py --issue <n> [--check] [--install-cmd <cmd>]...
 
 `--epic` (1.1.0 E7): the stacks of an epic's children instead of a sprint's members — the children and the sibling
 each is stacked on come from `engine.py epic check --json` (read only; the engine decides which children there are),
 everything after that is the same.
+
+`--issue` (1.5.11 S): a person's own stack — Issue <n> started with `/gld dev <n> --base <PR>`; the pull request <PR>
+and its branch come from `engine.py status --json` (`base`). <PR> merged → the same as a member above (`#<dep>` is
+<PR>), after its last head (refs/pull/<PR>/head) is merged in when the Issue's branch does not hold it yet (commits
+pushed to <PR> after the last sync: `merge-parent+…`, else the member path says `stale`). <PR> still open and moved on (new commits the Issue's branch does not hold) → its head is merged into the
+Issue's branch (a merge commit like the sync merge: verified in a throwaway worktree, pushed without force — never a
+rebase, INV3), only when the Issue's engine finished and its pull request is open, the same gates as a sync. <PR>'s
+head no longer holds the commit the Issue was cut from, or a commit an earlier merge on the Issue's branch brought in
+(force-pushed, rebased, reset, amended) → `diverged … parent-rewritten`.
+<PR> closed without a merge → `parent-closed` (the engine stops `base-pr-closed` at its next step too).
 
 Run from the human's checkout. Output, one line per stacked member whose dependency merged and
 whose own PR is open (`--check` omits lines with nothing to act on):
@@ -44,6 +55,10 @@ whose own PR is open (`--check` omits lines with nothing to act on):
   <issue> push-rejected #<dep> <log>      nothing changed on the remote
   <issue> error #<dep> <message>          anything else; the member is left as it was
   <issue> worktree-kept #<dep> <path>     extra line: the throwaway worktree was not clean
+  <issue> parent-closed #<pr>             --issue only: the base pull request was closed without a merge — human
+  (--issue, the base pull request open: `clean #<pr> none` = the branch holds its head; `needs-sync #<pr>
+  merge-parent` (--check) / `synced #<pr> merge-parent` = its new commits are merged in; `diverged #<pr>
+  parent-rewritten`, `conflict`, `verify-failed`, `push-rejected`, `skipped`, `error` as above)
 
 With --done-cards, one more line, always last (and printed even when no member is stacked):
 
@@ -588,8 +603,35 @@ def merge_verify_push(ctx, issue, dep, branch, m_head, h_d):
            "form in so the PR shows only #%d's own changes (gld sprint sync, %s).\n\n"
            "%s: #%d\n%s: %s\n" % (default, branch, dep, default, issue, ctx.get("what") or "tracker #" + ctx["tracker"],
                                    TRAILER, dep, BASE_TRAILER, cut))
-    p = subprocess.run(["git", "-C", top, "commit-tree", tree, "-p", m_head, "-p", ref_default],
-                       input=msg, capture_output=True, text=True)
+    return commit_verify_push(ctx, issue, dep, branch, tree, [m_head, ref_default], msg)
+
+
+def merge_parent_verify_push(ctx, issue, dep, branch, m_head, p_head, p_branch):
+    """1.5.11 S (--issue, the base pull request #<dep> open): merge its head `p_head` into the Issue's branch — git's
+    own merge of the two (the parent was not squashed: its commits are the Issue's base), committed, verified and
+    pushed exactly like the sync merge. -> (None, None) or (status, detail)."""
+    top = ctx["top"]
+    p = git(top, "merge-tree", "--write-tree", "--name-only", "--no-messages", m_head, p_head)
+    lines = p.stdout.split("\n")
+    if p.returncode == 1 and lines[0].strip():
+        conflicts = sorted(set(l for l in lines[1:] if l.strip()))
+        return "conflict", ",".join(conflicts[:5]) + (",…" if len(conflicts) > 5 else "")
+    if p.returncode != 0 or not lines[0].strip():
+        raise EnvError("git merge-tree failed (git >= 2.38 required): %s" % (p.stderr.strip() or p.stdout.strip())[:160])
+    msg = ("Merge %s into %s\n\nPull request #%d (the base of #%d) moved on; this brings its new commits in so #%d "
+           "is built on what #%d is now (gld sprint sync, %s).\n\n%s: #%d\n"
+           % (p_branch, branch, dep, issue, issue, dep, ctx.get("what") or "issue #%d" % issue, TRAILER, dep))
+    return commit_verify_push(ctx, issue, dep, branch, lines[0].strip(), [m_head, p_head], msg)
+
+
+def commit_verify_push(ctx, issue, dep, branch, tree, parents, msg):
+    """commit-tree `tree` with `parents` and `msg`, verify the commit in a throwaway detached worktree, push it to
+    `branch` (no force) and fast-forward the local branch when nobody holds it. -> (None, None) or (status, detail)."""
+    top = ctx["top"]
+    argv = ["git", "-C", top, "commit-tree", tree]
+    for parent in parents:
+        argv += ["-p", parent]
+    p = subprocess.run(argv, input=msg, capture_output=True, text=True)
     if p.returncode != 0:
         return "error", "commit-tree failed: %s" % p.stderr.strip()[:200]
     new = p.stdout.strip()
@@ -693,21 +735,25 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--tracker")
     ap.add_argument("--epic", help="1.1.0: an epic's children instead of a sprint's members")
+    ap.add_argument("--issue", help="1.5.11: one Issue a person stacked with /gld dev <n> --base <PR>")
     ap.add_argument("--check", action="store_true", help="classify only; change nothing")
     ap.add_argument("--install-cmd", action="append", default=[])
     ap.add_argument("--done-cards", action="store_true",
                     help="also print which members' board cards belong in Done")
     args = ap.parse_args(argv)
-    if (args.tracker is None) == (args.epic is None):
-        die("give exactly one of --tracker and --epic")
-    what = args.tracker if args.tracker is not None else args.epic
+    given = [k for k in ("tracker", "epic", "issue") if getattr(args, k) is not None]
+    if len(given) != 1:
+        die("give exactly one of --tracker, --epic and --issue")
+    what = getattr(args, given[0])
     if not re.match(r"\A[0-9]+\Z", what):
-        die("--%s must be digits only, got %r" % ("tracker" if args.tracker is not None else "epic", what))
-    if args.epic is not None and args.done_cards:
-        die("--done-cards goes with --tracker only (an epic has no board column of its own)")
+        die("--%s must be digits only, got %r" % (given[0], what))
+    if args.tracker is None and args.done_cards:
+        die("--done-cards goes with --tracker only (an epic or one Issue has no board column of its own)")
     if not args.check and os.environ.get("GLD_UNATTENDED") == "1":
         die("refusing to push unattended — sync runs after a human merge (sprint/sync.md)")
     check_simple(args.install_cmd, "--install-cmd")
+    if args.issue is not None:
+        return issue_main(args)
 
     try:
         top = git_out(os.getcwd(), "rev-parse", "--show-toplevel")
@@ -787,6 +833,173 @@ def main(argv=None):
     return report_done(ctx, members, prs) if args.done_cards else 0
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 1.5.11 S: --issue — a person's own stack (/gld dev <n> --base <PR>)
+# ─────────────────────────────────────────────────────────────────────────────
+
+PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,mergedAt,isDraft,mergeCommit"
+
+
+def pr_view(repo, number):
+    """`gh pr view` of one pull request, its state MERGED when it has a merge time (as prs_by_issue reads it)."""
+    pr = gh_json(["pr", "view", str(number), "-R", repo, "--json", PR_FIELDS])
+    if not isinstance(pr, dict) or pr.get("number") != number:
+        raise EnvError("gh pr view %d: no pull request in the answer" % number)
+    state = "MERGED" if pr.get("mergedAt") else str(pr.get("state", "")).upper()
+    return dict(pr, state=state)
+
+
+def issue_base(rep, issue):
+    """(the base pull request number, the commit the Issue was cut from) of `engine.py status --json`; die without a
+    person's stack."""
+    base = (rep or {}).get("base") or {}
+    if not isinstance(base.get("pr"), int):
+        die("#%d has no base pull request in its engine records on this machine — it was not started with "
+            "/gld dev %d --base <PR> here (a sprint's or an epic's stack: --tracker / --epic)" % (issue, issue))
+    return base["pr"], base.get("sha") or ""
+
+
+def issue_main(args):
+    issue = int(args.issue)
+    try:
+        top = git_out(os.getcwd(), "rev-parse", "--show-toplevel")
+        info = gh_json(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"])
+        repo, default = info["nameWithOwner"], info["defaultBranchRef"]["name"]
+        key = "issue-%d" % issue
+        ctx = {"top": top, "repo": repo, "default": default, "tracker": key, "what": "issue #%d" % issue,
+               "install": args.install_cmd, "notes": [],
+               "logdir": os.path.join(top, ".claude", "guild", ".sprint-logs", key)}
+        ctx["verify"], ctx["verify_err"] = load_verify_cmds(top)
+        rep = engine_status(ctx, issue)
+        dep, cut = issue_base(rep, issue)
+        mine = (rep.get("pr") or {}).get("number")
+        if not isinstance(mine, int):
+            print("%d skipped #%d not-done" % (issue, dep))       # no pull request of the Issue yet: nothing to sync
+            return 0
+        parent, m_pr = pr_view(repo, dep), pr_view(repo, mine)
+        if m_pr["state"] != "OPEN":
+            if not args.check:
+                print("%d clean #%d none" % (issue, dep))
+            return 0
+        if parent["state"] == "CLOSED":
+            print("%d parent-closed #%d" % (issue, dep))
+            return 0
+        refspecs = ["+refs/heads/{0}:refs/remotes/origin/{0}".format(b)
+                    for b in (default, m_pr["headRefName"]) + ((parent["headRefName"],) if parent["state"] == "OPEN"
+                                                               else ())]
+        p = git(top, "fetch", "--quiet", "origin", *refspecs)
+        if p.returncode != 0:
+            raise EnvError("fetch failed: %s" % p.stderr.strip()[:200])
+    except EnvError as exc:
+        die(str(exc), EXIT_ENV)
+    try:
+        if parent["state"] == "MERGED":
+            status, detail = merged_catch_up(ctx, args.check, issue, dep, m_pr, parent, cut)
+            if status is None or status == "synced":
+                caught = detail
+                status, detail = member_outcome(ctx, args.check, issue, dep, m_pr, [parent])
+                if caught and status in ("synced", "clean", "draft-held"):
+                    status = "synced" if status == "clean" else status
+                    detail = caught + ("+" + detail if detail and detail != "none" else "")
+        else:
+            status, detail = parent_outcome(ctx, args.check, issue, dep, m_pr, parent, cut)
+    except EnvError as exc:
+        status, detail = "error", str(exc)
+    if not (args.check and (status == "clean" and not detail or detail == "none")):
+        print("%d %s #%d%s" % (issue, status, dep, " " + detail if detail else ""))
+    for note in ctx["notes"]:
+        print(note)
+    return 0
+
+
+def sync_gates(ctx, issue, branch, m_head, m_pr, merge):
+    """The gates a sync passes before it changes anything (also in --check, so `daily` does not promise a sync that
+    will refuse): the engine finished here and the Issue waits for nobody, the branch is not checked out by someone
+    else, nobody pushed since the PR was read, and a merge has its verification commands. -> None or (status,
+    detail)."""
+    top = ctx["top"]
+    labels = gh_json(["issue", "view", str(issue), "-R", ctx["repo"], "--json", "labels"])
+    names = [l["name"] for l in (labels or {}).get("labels") or []]
+    rep = engine_status(ctx, issue)
+    if not engine_done(rep) or not rep.get("pr") or "guild:needs-human" in names:
+        return "skipped", "not-done"
+    holder = checked_out_branches(top).get(branch)
+    if holder and not own_worktree(rep, holder):
+        return "skipped", "branch-checked-out " + holder
+    if m_head != m_pr.get("headRefOid"):
+        return "skipped", "head-moved"
+    if merge and ctx["verify_err"]:
+        return "error", ctx["verify_err"]
+    return None
+
+
+def parent_rewritten(top, cut, m_head, p_head):
+    """The parent's line no longer holds what the Issue took from it: the commit it was cut from, or a parent of any
+    merge on the Issue branch's first-parent line since then (an earlier sync's parent head, the engine's rerun merge
+    of the base) — the parent was force-pushed, reset or rebased since. A merge would bring the old and the new form of
+    the same work (or keep work the parent dropped as the Issue's own diff) — a person sorts it out, never a rebase
+    here. A person's own merge of another branch into the Issue branch reads as rewritten too (the safe side)."""
+    if not cut:
+        return False
+    if not has_commit(top, cut) or not is_ancestor(top, cut, p_head):
+        return True
+    merges = git_out(top, "rev-list", "--first-parent", "--merges", "--parents", "%s..%s" % (cut, m_head))
+    return any(not is_ancestor(top, other, p_head)
+               for line in merges.splitlines() for other in line.split()[2:])
+
+
+def merged_catch_up(ctx, check, issue, dep, m_pr, parent, cut):
+    """--issue, the base pull request #<dep> merged with commits the Issue never took in (review fixes pushed after the
+    last sync): its last head is merged in first (merge-parent, the head read from refs/pull/<dep>/head), so the member
+    path finds the Issue on the head that was merged — else it says `stale`. -> (None, None) nothing to catch up,
+    ("synced", "merge-parent") caught up (m_pr's head is the pushed merge), or (status, detail) to stop on."""
+    top = ctx["top"]
+    h = parent.get("headRefOid")
+    if not h:
+        return None, None
+    branch = m_pr["headRefName"]
+    m_head = git_out(top, "rev-parse", "refs/remotes/origin/" + branch)
+    ensure_commit(top, h, dep)
+    if is_ancestor(top, h, m_head):
+        return None, None
+    if parent_rewritten(top, cut, m_head, h):
+        return "diverged", "parent-rewritten"
+    gate = sync_gates(ctx, issue, branch, m_head, m_pr, True)
+    if gate:
+        return gate
+    if check:
+        return "needs-sync", "merge-parent"
+    status, detail = merge_parent_verify_push(ctx, issue, dep, branch, m_head, h, parent["headRefName"])
+    if status:
+        return status, detail
+    p = git(top, "fetch", "--quiet", "origin", "+refs/heads/{0}:refs/remotes/origin/{0}".format(branch))
+    if p.returncode != 0:
+        raise EnvError("fetch failed: %s" % p.stderr.strip()[:200])
+    m_pr["headRefOid"] = git_out(top, "rev-parse", "refs/remotes/origin/" + branch)
+    return "synced", "merge-parent"
+
+
+def parent_outcome(ctx, check, issue, dep, m_pr, parent, cut):
+    """--issue, the base pull request #<dep> open: (status, detail)."""
+    top = ctx["top"]
+    branch = m_pr["headRefName"]
+    m_head = git_out(top, "rev-parse", "refs/remotes/origin/" + branch)
+    p_head = git_out(top, "rev-parse", "refs/remotes/origin/" + parent["headRefName"])
+    if parent_rewritten(top, cut, m_head, p_head):     # before "clean": a parent reset to an older head is contained
+        return "diverged", "parent-rewritten"
+    if is_ancestor(top, p_head, m_head):
+        return "clean", "none"
+    gate = sync_gates(ctx, issue, branch, m_head, m_pr, True)
+    if gate:
+        return gate
+    if check:
+        return "needs-sync", "merge-parent"
+    status, detail = merge_parent_verify_push(ctx, issue, dep, branch, m_head, p_head, parent["headRefName"])
+    if status:
+        return status, detail
+    return "synced", "merge-parent"
+
+
 def member_outcome(ctx, check, issue, dep, m_pr, merged):
     top = ctx["top"]
     branch = m_pr["headRefName"]
@@ -798,19 +1011,9 @@ def member_outcome(ctx, check, issue, dep, m_pr, merged):
     actions, held = plan_actions(ctx, status, dep, m_pr, m_head, dep_pr["headRefOid"])
     if actions:
         # Same gates in --check: `daily` must not send the human to a sync that will refuse.
-        labels = gh_json(["issue", "view", str(issue), "-R", ctx["repo"], "--json", "labels"])
-        names = [l["name"] for l in (labels or {}).get("labels") or []]
-        rep = engine_status(ctx, issue)
-        if not engine_done(rep) or not rep.get("pr") or "guild:needs-human" in names:
-            return "skipped", "not-done"
-        holder = checked_out_branches(top).get(branch)
-        if holder and not own_worktree(rep, holder):
-            return "skipped", "branch-checked-out " + holder
-        if m_head != m_pr.get("headRefOid"):
-            return "skipped", "head-moved"
-        if "merge" in actions and ctx["verify_err"]:
-            # Same in --check, so `daily` does not promise a sync that will refuse.
-            return "error", ctx["verify_err"]
+        gate = sync_gates(ctx, issue, branch, m_head, m_pr, "merge" in actions)
+        if gate:
+            return gate
         if check:
             # `held`: the sync will push but leave the draft to the human — say so now.
             return "needs-sync", ",".join(actions + (["held"] if held else []))

@@ -291,6 +291,7 @@
               "irreversible-change",
               "not-reproduced",
               "issue-closed",
+              "base-pr-closed",
               "limit-reached",
               "human-evidence",
               "prerequisite-wait",

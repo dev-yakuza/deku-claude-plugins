@@ -576,6 +576,7 @@
               "irreversible-change",
               "not-reproduced",
               "issue-closed",
+              "base-pr-closed",
               "human-evidence",
               "prerequisite-wait",
               "unsupported-epic",

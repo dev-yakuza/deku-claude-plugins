@@ -283,6 +283,8 @@ class StopReason(_Str):
     IRREVERSIBLE_CHANGE = "irreversible-change"   # stage 3 (E23): human only, the leader is never called
     NOT_REPRODUCED = "not-reproduced"             # readiness E4: repro-red not red after its retries — a human's
     ISSUE_CLOSED = "issue-closed"                 # 1.0.4 (D4): the Issue was closed on GitHub while the engine ran
+    BASE_PR_CLOSED = "base-pr-closed"             # 1.5.11 S: the pull request a person's `dev --base` stacked the Issue
+                                                  # on was closed without a merge (or merged into another branch)
     HUMAN_EVIDENCE = "human-evidence"             # 1.3.0 E2: a person runs the evidence helper outside the sandbox
     PREREQUISITE_WAIT = "prerequisite-wait"       # 1.5.7 P5 (features.prerequisite-wait): the plan gate waits for an open
                                                   # prerequisite to be merged — nobody is asked (WAITING_STOPS)
@@ -384,6 +386,9 @@ STAGE3_ALLOWED_ANSWERS = dict(STAGE2_ALLOWED_ANSWERS, **{
     StopReason.NOT_REPRODUCED.value: ("rerun", "close-as-decided", "escalate"),
     # 1.0.4 (D4): a human's row — rerun once the Issue is open again (the check runs again at the step), or escalate
     StopReason.ISSUE_CLOSED.value: ("rerun", "escalate"),
+    # 1.5.11 S: a human's row — rerun once the base pull request is open again (the check runs again at the step), or
+    # escalate (the person takes over: /gld rollback, then a start on another base)
+    StopReason.BASE_PR_CLOSED.value: ("rerun", "escalate"),
     # 1.2.0 L2: the leader's last judgment at a cap (features.leader-limits); a human gets the stop it came from
     StopReason.LIMIT_REACHED.value: ("once-more", "split", "escalate"),
     # 1.3.0 E2 (features.human-evidence): a person's run request, no leader seat — the run itself is attached with
@@ -1543,6 +1548,7 @@ STOP_CAUSE = {
     StopReason.STABLE_LABEL.value: StopCause.ISSUE.value,
     StopReason.PR_REVIEW.value: StopCause.ISSUE.value,
     StopReason.ISSUE_CLOSED.value: StopCause.ISSUE.value,          # 1.0.4 (D4)
+    StopReason.BASE_PR_CLOSED.value: StopCause.ISSUE.value,        # 1.5.11 S: the person's base pull request ended
     StopReason.HUMAN_EVIDENCE.value: StopCause.ISSUE.value,        # 1.3.0 E2: the Issue needs a person's run
     StopReason.PREREQUISITE_WAIT.value: StopCause.ISSUE.value,     # 1.5.7 P5: the Issue waits for its prerequisite
     # readiness T1: the Issue's own state on GitHub refuses the start (an epic, someone's open PR, a done label)

@@ -97,7 +97,7 @@ import threading
 import time
 import traceback
 
-from . import (acparse, artifacts, budget, canary, canaryrun, catalog as catalogmod, codequery, codes,
+from . import (acparse, artifacts, basepr, budget, canary, canaryrun, catalog as catalogmod, codequery, codes,
                comments as commentsmod, complexity as complexitymod, contracts, defaults,
                digest as digestmod, epic as epicmod, epicgraph, epicinteg as epicintegmod, facts as factsmod,
                features as featuresmod, fsafe, ghfacts,
@@ -332,6 +332,8 @@ class IssueEnv:
         self.plan_note = None
         self.roles = None
         self.start = None                # stage 4: StartOptions of a sprint member, or None
+        self.base_pr = None              # 1.5.11 S: the pull request a person's `dev --base` stacks a NEW Issue on
+        self.base_plan = None            # 1.5.11 S: basepr.plan of it (the start only)
         self.default_branch = None       # 1.0.4 P1: read once when the base branch is a stack (gld/<D>)
         self.canary_spent = 0.0          # K8-1: this engine's own canaries (never Issue cost)
         self.canary_note = None
@@ -1169,6 +1171,8 @@ def _start(env, checkout):
                     **({"is_private": _read_is_private(env)} if env.stage >= 3 else {})),
         **({"developer_started": False} if env.stage >= 3 else {}),
         **({"base_branch": base_branch, "draft": env.start.draft} if env.start else {}),
+        **({"base_branch": base_branch, "draft": env.base_plan["draft"],                 # 1.5.11 S: a person's stack
+            "base_pr": basepr.record(env.base_plan, base_sha, default)} if env.base_plan else {}),
         **({"sprint": env.start.sprint} if env.start and env.start.sprint is not None else {}),
         **({"epic": env.start.epic} if env.start and env.start.epic is not None else {}),
         **({"overrides": overrides} if overrides is not None else {}),
@@ -1179,7 +1183,9 @@ def _start(env, checkout):
     env.save()
     env.log(codes.LogEvent.ISSUE_START.value,
             data=dict({"base_sha": base_sha, "base_branch": base_branch, "branch": branch, "worktree": env.ctx.work_tree,
-                       "copied": copied}, **({"templates_unusable": unusable} if unusable else {})))
+                       "copied": copied}, **({"templates_unusable": unusable} if unusable else {}),
+                      **({"base_pr": env.base_plan["number"], "depth": env.base_plan["depth"],
+                          "draft": env.base_plan["draft"]} if env.base_plan else {})))
     if env.start is not None:
         env.log(codes.LogEvent.SPRINT_MEMBER.value, data=dict({"tracker": env.start.sprint, "base_sha": base_sha,
                                                                "base_branch": base_branch, "draft": env.start.draft},
@@ -1241,6 +1247,9 @@ def _epic_guard(env, data):
     Unattended: no word."""
     config = getattr(env, "config", None)
     if github.has_label(data, github.EPIC_LABEL):
+        if getattr(env, "base_pr", None) is not None:              # 1.5.11 S
+            raise Refused(f"--base {env.base_pr}: #{env.issue} is an epic ({github.EPIC_LABEL}) — a stack is made "
+                          "of single Issues; its children stack on one another under /gld dev <parent>")
         if not featuresmod.enabled(config, "epics"):
             raise Refused(f"the Issue is an epic ({github.EPIC_LABEL}) — {featuresmod.off_reason(config, 'epics')}: "
                           "develop its children one by one (/gld dev <child>)", SR.UNSUPPORTED_EPIC.value)
@@ -1252,7 +1261,8 @@ def _epic_guard(env, data):
     if not github.has_label(data, github.CHILD_LABEL):
         return
     parent = github.parent_issue(data.get("body"))
-    if featuresmod.enabled(config, "epics") and parent is not None and env.state is None and env.start is None:
+    if featuresmod.enabled(config, "epics") and parent is not None and env.state is None and env.start is None \
+            and env.base_pr is None:                    # 1.5.11 S: a person's --base stacks instead of the refusal
         text = _child_rule(env, data, parent)
         if env.mode == codes.RunMode.ATTENDED.value:
             env.say(f"notice: {text}")
@@ -1341,12 +1351,44 @@ def _restart_labels(env, proc):
         env.log(codes.LogEvent.LABEL.value, data={"name": name, "on": False, "restart": True})
 
 
+def _base_pr_problem(base_pr, start, epic_run, answer, stage):
+    """1.5.11 S: why `dev --base` cannot go with the rest of this run, or None."""
+    if stage < codes.STAGE4:
+        return "--base exists from stage 4"
+    if isinstance(base_pr, bool) or not isinstance(base_pr, int) or base_pr < 1:
+        return f"--base takes a pull request number, not {base_pr!r}"
+    if start is not None or epic_run is not None:
+        return "--base is a person's stack — a sprint's or an epic's member gets its base from its supervisor"
+    if answer is not None:
+        return "--base goes with dev only (a resume keeps the recorded base)"
+    return None
+
+
 def _start_base(env, checkout, default):
     """(base branch = the PR base, base sha). A human's dev (1.0.4): the default branch as the remote has it — fetched
     from the push URL of origin into refs/remotes/origin/<default> now (as the sprint supervisor does, H6), never
     the local branch (word_app #1965 started 30 s after #2048 merged, on a local main that had not pulled it); a
     failed fetch refuses the start (fail-closed). A sprint member (stage 4, H6): the start input — the default
-    branch or a member's branch, at a commit the supervisor has fetched."""
+    branch or a member's branch, at a commit the supervisor has fetched. 1.5.11 S, a person's `dev --base P`
+    (basepr.plan): the head branch of the open pull request P as origin has it — fetched now like the default branch —,
+    after every check of the plan (nothing is made before)."""
+    if env.base_pr is not None:
+        try:
+            env.base_plan = basepr.plan(env.gh, env.repo, env.issue, env.base_pr, default)
+        except basepr.Refusal as e:
+            raise Refused(f"--base {env.base_pr}: {e}"[:900]) from None
+        branch = env.base_plan["branch"]
+        try:
+            mctx = gitops.main_context(checkout, base_env=env.environ)
+            got = gitops.fetch_branches(mctx, [default, branch])
+        except gitops.GitError as e:
+            raise Refused(f"--base {env.base_pr}: cannot fetch {branch!r} (the head of pull request #{env.base_pr}) "
+                          f"from origin: {e}"[:900]) from None
+        sha = got[branch]
+        if env.base_plan["head_sha"] and env.base_plan["head_sha"] != sha:
+            env.say(f"--base {env.base_pr}: origin's {branch} is at {sha[:12]}, the pull request said "
+                    f"{env.base_plan['head_sha'][:12]} — starting on what origin has")
+        return branch, sha
     if env.start is None:
         try:
             mctx = gitops.main_context(checkout, base_env=env.environ)
@@ -1411,6 +1453,12 @@ def _issue_md_kw(env):
     base = getattr(env, "base_branch", None) or ""
     if env.stage >= codes.STAGE4 and base.startswith(BRANCH_PREFIX) and base[len(BRANCH_PREFIX):].isdigit():
         kw["stacked_on"] = int(base[len(BRANCH_PREFIX):])
+        return kw
+    # 1.5.11 S: a person's `--base P` — P's work (and the Issues it closes) is in this Issue's base, so a dependency on
+    # it is met although P is open; the start reads it from the plan, a later read from state.base_pr
+    bp = ((getattr(env, "state", None) or {}).get("base_pr") or getattr(env, "base_plan", None))
+    if env.stage >= codes.STAGE4 and isinstance(bp, dict) and bp.get("number") and not bp.get("merged_at"):
+        kw["stacked_pr"] = {"number": bp["number"], "branch": bp.get("branch"), "closes": list(bp.get("closes") or [])}
     return kw
 
 
@@ -1527,20 +1575,31 @@ def _reopen(env):
         env.save()
 
 
+def _stacked(env):
+    """1.5.11 S: the Issue is built on another branch than the default one — a sprint's or an epic's member on gld/<D>,
+    or a person's `--base` stack (state.base_pr, whatever its branch is called). The one test of "the base is not the
+    default branch" (_base_tips, _settings_after_base) — never the gld/ prefix alone."""
+    st = getattr(env, "state", None) or {}
+    return bool(st.get("base_pr")) or bool(env.base_branch and env.base_branch.startswith(BRANCH_PREFIX))
+
+
 def _base_tips(env):
     """1.0.4 P1: the refs whose commits are base, not this Issue's: the base branch (the PR base) — local and
-    remote-tracking — and, for a stacked member (base gld/<D>), the default branch too (`sprint sync` merges it
-    into the stacked PRs after the lower one was squashed)."""
+    remote-tracking — and, for a stacked Issue (_stacked: base gld/<D>, or 1.5.11 S a person's `--base` branch), the
+    default branch too (`sprint sync` merges it into the stacked PRs after the lower one was squashed)."""
     names = [env.base_branch] if env.base_branch else []
-    if env.base_branch and env.base_branch.startswith(BRANCH_PREFIX):
+    if env.base_branch and _stacked(env):
         if env.default_branch is None:
             try:
                 env.default_branch = _default_branch(env)
             except (Refused, github.GhError) as e:
                 env.default_branch = ""
                 env.log(codes.LogEvent.WARNING.value, note=f"default branch not read for the effective base: {e}"[:500])
-        if env.default_branch:
+        if env.default_branch and env.default_branch not in names:
             names.append(env.default_branch)
+    pr_branch = ((getattr(env, "state", None) or {}).get("base_pr") or {}).get("branch")
+    if pr_branch and pr_branch not in names:          # 1.5.11 S: P merged, base_branch moved to the default branch
+        names.append(pr_branch)
     out = []
     for b in names:
         out += [f"refs/heads/{b}", f"refs/remotes/origin/{b}"]
@@ -1738,8 +1797,7 @@ def _settings_after_base(env):
     ctx = getattr(env, "ctx", None)
     if ctx is None or getattr(env, "config", None) is None:
         return None
-    branch = env.default_branch or (env.base_branch if env.base_branch and not env.base_branch.startswith(BRANCH_PREFIX)
-                                    else None)
+    branch = env.default_branch or (env.base_branch if env.base_branch and not _stacked(env) else None)
     try:
         branch = branch or (_default_branch(env) if env.gh is not None else None)
     except (Refused, github.GhError):
@@ -1932,6 +1990,62 @@ def _pending_stop(env):
     return False
 
 
+BASE_PR_MERGED_NOTICE = "base-pr-merged"
+"""1.5.11 S: `data.kind` of the warning log line that says the base pull request of a person's stack merged."""
+
+
+def _base_pr_watch(env, step_id):
+    """1.5.11 S (basepr.look, stage 4, an Issue started with `dev --base P`, one GitHub read per step until P merged):
+    P open → nothing. P merged into the default branch, or into the branch it targeted at the start (the head of the
+    pull request under it, a chain merged top-down) → state.base_pr.merged_at / merged_into; when the Issue has no pull
+    request yet it will target that branch (state.base_branch — P's branch may be gone; the stack block stays and says
+    P merged, so `sprint sync --issue` still brings the default branch in and readies a draft); a pull request that
+    exists keeps its base — GitHub's retarget or `sprint sync --issue` moves it. P closed without a merge, or merged
+    into any other branch → the stop `base-pr-closed` for a person (level 3: the leader is never asked — the base of the work is the
+    person's decision). GitHub not answering → infra-stop, like the Issue's own read. True when the Issue stopped."""
+    bp = (env.state or {}).get("base_pr")
+    if env.stage < codes.STAGE4 or not isinstance(bp, dict) or bp.get("merged_at"):
+        return False
+    n = bp["number"]
+    default = bp.get("default") or env.default_branch or _default_branch(env)
+    try:
+        verdict, row = basepr.look(env.gh, n, default, bp.get("base"))
+    except github.GhError as e:
+        issue_stop(env, SR.INFRA_STOP.value, step_id, note=f"GitHub: the base pull request #{n}: {e}"[:500],
+                   detail=OP_FAILED, data=github.failure_data(e))
+        return True
+    if verdict == basepr.OPEN:
+        return False
+    if verdict == basepr.MERGED:
+        into = row["base"]
+        bp["merged_at"] = row["merged_at"] or store.now_ts()
+        bp["merged_into"] = into
+        if not env.gstate.get("pr_number"):
+            env.state["base_branch"] = env.base_branch = into
+        note = (f"the base pull request #{n} ({bp['branch']}) was merged into {into} — "
+                + (f"this Issue's pull request targets {into}" if not env.gstate.get("pr_number") else
+                   f"pull request #{env.gstate['pr_number']} keeps its base until GitHub or `/gld sprint sync --issue "
+                   f"{env.issue}` moves it"))
+        env.log(codes.LogEvent.WARNING.value, step=step_id, note=note[:1000],
+                data={"kind": BASE_PR_MERGED_NOTICE, "pr": n, "merge_sha": row["merge_sha"],
+                      "base_branch": env.state.get("base_branch")})
+        env.say(note)
+        env.save()
+        return False
+    if row["state"] == basepr.MERGED:
+        what = (f"merged into {row['base']}, neither {default} nor the branch it targeted at the start "
+                f"({bp.get('base')}) — a merged pull request does not reopen: escalate (then /gld rollback {env.issue} "
+                "and start it again on another base)")
+    else:
+        what = ("closed without a merge — this Issue is built on it: reopen it (and this Issue's pull request, if "
+                f"GitHub closed it with the branch) and rerun, or escalate (then /gld rollback {env.issue} and start "
+                "it again on another base)")
+    issue_stop(env, SR.BASE_PR_CLOSED.value, step_id,
+               note=f"the base pull request #{n} ({bp['branch']}) was {what}"[:1000],
+               data={"base_pr": n, "state": row["state"], "base": row["base"]})
+    return True
+
+
 def _pre_step(env, step_id):
     """§7.4 checks at a step transition. True when the Issue stopped."""
     try:
@@ -1951,6 +2065,9 @@ def _pre_step(env, step_id):
         issue_stop(env, SR.ISSUE_CLOSED.value, step_id,
                    note=f"the Issue was closed on GitHub ({data.get('stateReason') or 'no reason given'}) — reopen it "
                         "and rerun, or escalate"[:500])
+        return True
+    if _base_pr_watch(env, step_id):                       # 1.5.11 S: a person's stack — what its base did
+        env.issue_data = data
         return True
     g = env.gstate
     new = github.new_collaborator_comments(data, g.get("engine_comment_ids") or [], g.get("last_seen_comment_id"))
@@ -4890,7 +5007,10 @@ def _op_brief(env, step, attempt, head):
 
 def _stack(env):
     """Stage 4 (§2.4): {"issue": D, "tracker": T, "draft": bool} of a member stacked on gld/<D>, else None — from
-    state.json only."""
+    state.json only. 1.5.11 S: a person's `--base P` — basepr.stack_of (the pull request P and its branch; kept after
+    P merged, so `sprint sync --issue` still finds the stack mark of a draft to ready)."""
+    if env.state.get("base_pr"):
+        return basepr.stack_of(env.state, BRANCH_PREFIX)
     base = env.state.get("base_branch") or ""
     num = base[len(BRANCH_PREFIX):] if base.startswith(BRANCH_PREFIX) else ""
     if not num.isdigit():
@@ -8328,10 +8448,12 @@ def _clear_run_trees(env, when):
 
 
 def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None, stage=1, out=None,
-              answer=None, start=None, epic_run=None):
+              answer=None, start=None, epic_run=None, base_pr=None):
     """Run (or continue) one Issue until it finishes or stops. Returns the exit status code.
 
-    Stage 4: `start` = StartOptions of a sprint member (H6; None = today's start). `answer` may carry
+    Stage 4: `start` = StartOptions of a sprint member (H6; None = today's start). 1.5.11 S: `base_pr` = the pull
+    request a person's `dev --base` stacks the Issue on (basepr; a new Issue — a started one must have been started
+    on the same pull request, it keeps its recorded base). `answer` may carry
     "allow_test_change" (H21) or "sprint" (the tracking Issue: the sprint seat answers, H8).
 
     `answer` (resume) = {"answer", "step", "reason", "note"} applied under the lock before
@@ -8354,6 +8476,7 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
     methodsmod.set_repo_methods([])             # 1.4.0 P8: nor its methods
     env.start = start
     env.epic_run = epic_run
+    env.base_pr = base_pr
     rc = EXIT_NEEDS_HUMAN
     guard = _interruptible()
     try:
@@ -8365,6 +8488,8 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
         env.log(codes.LogEvent.ENGINE_START.value, data={"pid": os.getpid(), "mode": mode, "answer": answer,
                                                          "plugin_version": _plugin_version(plugin_root)})
         problem = start.problem(mode, stage) if start is not None else None
+        if problem is None and base_pr is not None:
+            problem = _base_pr_problem(base_pr, start, epic_run, answer, stage)
         if problem:
             raise Refused(problem)
         try:
@@ -8383,6 +8508,12 @@ def run_issue(repo, issue, mode, plugin_root, environ, checkout=None, units=None
                 return rc
         elif start is not None:
             raise Refused("a start input is for a new Issue — this one has engine state (continue it without one)")
+        elif base_pr is not None and (env.state.get("base_pr") or {}).get("number") != base_pr:
+            was = (env.state.get("base_pr") or {}).get("number")
+            raise Refused(f"--base {base_pr}: this Issue has engine state started on "
+                          + (f"pull request #{was}" if was else env.state.get("base_branch") or "the default branch")
+                          + " — its base does not change in a run: continue it without --base, or /gld rollback "
+                          f"{issue} and start it again")
         else:
             try:
                 _reopen(env)

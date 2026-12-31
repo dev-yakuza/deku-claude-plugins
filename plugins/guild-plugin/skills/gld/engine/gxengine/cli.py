@@ -1,6 +1,6 @@
 """Engine command line (design §7.3, U18) — U18.
 
-    python3 -I <plugin>/skills/gld/engine/engine.py dev    --repo owner/name --issue N [--mode attended|unattended] [--checkout DIR] [--foreground]
+    python3 -I <plugin>/skills/gld/engine/engine.py dev    --repo owner/name --issue N [--mode attended|unattended] [--checkout DIR] [--base PR] [--foreground]
     python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N [--answer <answer>] [--step S] [--reason R] [--note-file F] [--close-reason completed|not-planned] [--template NAME] [--add STEP ...] [--foreground]
     python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N --pr-review | --dismiss STEP --reason-file F [--foreground]
     python3 -I <plugin>/skills/gld/engine/engine.py resume --repo owner/name --issue N --evidence ENVELOPE [--foreground]   (1.3.0 E2)
@@ -20,6 +20,10 @@ format mismatch, a guard), 10 stopped needs_human, 11 stopped needs_leader.
 U18 choices (the P3-C report lists them):
   - `--checkout` (default: the current directory) names the main checkout; only `dev`
     on a new Issue uses it.
+  - `dev --base PR` (1.5.11 S, gxengine/basepr.py): a NEW Issue starts on the head branch of the open pull request PR
+    of this repository (`123` or `#123`; never a branch name) and its pull request targets that branch — a person's
+    stack. A started Issue keeps its recorded base: `--base` of another pull request is refused, of the same one it
+    continues. Not with a sprint's or an epic's start input.
   - `resume --answer` is required when the Issue is stopped and refused when it is not;
     a resume of an engine that died mid-step (state `running`, no live lock) needs no
     answer (S9). The answer is checked BEFORE detaching (exit 4 at once, nothing written);
@@ -340,8 +344,8 @@ import subprocess
 import sys
 import time
 
-from . import (aftermath as aftermathmod, basecheck, canary, canaryrun, channel as channelmod, codes, defaults,
-               digest as digestmod, driver,
+from . import (aftermath as aftermathmod, basecheck, basepr, canary, canaryrun, channel as channelmod, codes,
+               defaults, digest as digestmod, driver,
                dashboard as dashboardmod, epic as epicmod, epicgraph, feed as feedmod, knowingest,
                features as featuresmod, flow as flowmod, fsafe, github, gitops, goals as goalsmod, healthscan, methodstats, watch as watchmod, watchrun,
                maintscan,
@@ -392,6 +396,14 @@ def _worktree_pick(v):
     return _issue_number(v)
 
 
+def _pr_number(v):
+    """1.5.11 S: `dev --base` — a pull request number, `123` or `#123`."""
+    try:
+        return basepr.number(v)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
 def _sha(v):
     if not gitops._is_sha(v):
         raise argparse.ArgumentTypeError(f"not a full commit sha: {v!r}")
@@ -420,6 +432,9 @@ def build_parser():
     d.add_argument("--mode", choices=codes.RunMode.values(), default=codes.RunMode.ATTENDED.value)
     d.add_argument("--checkout", help="the main checkout (default: the current directory)")
     d.add_argument("--foreground", action="store_true", help="run here instead of detaching")
+    d.add_argument("--base", type=_pr_number, metavar="PR",
+                   help="1.5.11: stack a new Issue on the open pull request PR of this repository (its head branch is "
+                        "the base and the target of the engine's pull request)")
     # stage 4 (H6): the start input of a sprint member — the supervisor's only
     d.add_argument("--base-sha", type=_sha, help=argparse.SUPPRESS)
     d.add_argument("--base-branch", help=argparse.SUPPRESS)
@@ -726,7 +741,7 @@ def status_report(paths, stage=None):
            "requests": [], "irreversible": None, "raised": [], "included_fixes": [], "followups": [],
            "security_findings": None, "notices": _notices(log),
            "exists": state is not None,   # readiness T1 P5: this machine has engine records (a state.json) of the Issue
-           "features": None, "epic": None,
+           "features": None, "epic": None, "base": None,
            # 1.5.7 P5: every Issue of the repository here that waits for a prerequisite (local records only)
            "prerequisite_waits": driver.prerequisite_waits(paths.engine_home, paths.repo)}
     try:
@@ -742,6 +757,7 @@ def status_report(paths, stage=None):
     out["state"] = {"revision": state["revision"], "last_head": state["last_head"],
                     "branch": state.get("branch"), "worktree": (state.get("git") or {}).get("work_tree"),
                     "updated_at": state.get("updated_at")}
+    out["base"] = base_report(state)
     out["stop"] = state.get("stop")
     if not out["running"]:
         out["question"] = lifecycle.pending_question(state, stage, soft_answered=soft,
@@ -772,6 +788,35 @@ def status_report(paths, stage=None):
                              "attempts": len(attempts), "on_fail_count": s.get("on_fail_count", 0),
                              "reason": s.get("reason")})
     return out
+
+
+def base_report(state):
+    """1.5.11 S: what the Issue is built on — {branch, draft, pr, sha, depth, merged_at} of a person's `--base` stack,
+    {branch, draft, pr: None, …} of a sprint's or an epic's stacked member (gld/<D>), None on the default branch (no
+    recorded base). `sprint sync --issue` reads `pr` / `branch` / `sha` from `status --json`."""
+    bp = state.get("base_pr") if isinstance(state.get("base_pr"), dict) else None
+    branch = state.get("base_branch")
+    if bp is None and not branch:
+        return None
+    return {"branch": branch, "draft": bool(state.get("draft")), "pr": (bp or {}).get("number"),
+            "pr_branch": (bp or {}).get("branch"), "sha": (bp or {}).get("sha") or state.get("base_sha"),
+            "depth": (bp or {}).get("depth"), "merged_at": (bp or {}).get("merged_at"),
+            "default": (bp or {}).get("default")}
+
+
+def _base_line(base):
+    """The status line of base_report (None → no line)."""
+    if not base:
+        return None
+    if base.get("pr"):
+        text = f"- base: pull request #{base['pr']} `{base['pr_branch']}`@{(base.get('sha') or '?')[:12]}"
+        text += f" (a person's stack, pull request {base.get('depth') or '?'} of it"
+        text += (", draft" if base.get("draft") else "") + ")"
+        if base.get("merged_at"):
+            text += (f" — #{base['pr']} merged {base['merged_at']}; the base is {base.get('branch') or '?'} now"
+                     if base.get("branch") != base.get("pr_branch") else f" — #{base['pr']} merged {base['merged_at']}")
+        return text
+    return f"- base: {base['branch']}" + (" (stacked, draft)" if base.get("draft") else "")
 
 
 def _base_features(state):
@@ -891,6 +936,9 @@ def _format_status(rep):
             lines.append(f"- answers: {', '.join(q['allowed_answers'])}")
         elif q and q.get("crashed"):
             lines.append(f"- the engine died while `{q['step']}` was running — resume reruns it")
+        base = _base_line(rep.get("base"))
+        if base:
+            lines.append(base)
         if rep["pr"]:
             lines.append(f"- pull request {rep['pr']['number']} {rep['pr'].get('url') or ''}".rstrip())
         if rep.get("closed"):
@@ -1398,6 +1446,11 @@ def _dev(args, environ, out, units=None, stage=None):
     tail += ["--checkout", checkout]
     stage = defaults.ENGINE_STAGE if stage is None else stage
     start = _start_options(args)
+    if args.base is not None:                                         # 1.5.11 S: a person's stack
+        if start is not None or args.epic_run is not None or args.until is not None:
+            out.write("refused: --base is a person's stack — not with a sprint's or an epic's start input\n")
+            return EXIT_REFUSED
+        tail += ["--base", str(args.base)]
     epic_run = None
     if args.epic_run is not None or args.until is not None:
         if args.epic_run is None or start is not None or not args.foreground or \
@@ -1416,7 +1469,8 @@ def _dev(args, environ, out, units=None, stage=None):
     before = _made(paths)
     rc = driver.run_issue(args.repo, args.issue, args.mode, _plugin_root(), environ, checkout=checkout,
                           units=units, out=out, stage=stage, **({"start": start} if start is not None else {}),
-                          **({"epic_run": epic_run} if epic_run is not None else {}))
+                          **({"epic_run": epic_run} if epic_run is not None else {}),
+                          **({"base_pr": args.base} if args.base is not None else {}))
     _triage_run_end(args, environ, out, units, paths, before, member=start is not None or epic_run is not None)
     return rc
 
