@@ -74,7 +74,7 @@ claude /plugin install deku-claude-plugins@guild-plugin
 ## Upgrading from 1.1.x
 
 1. Update `guild-plugin` from its marketplace (`/plugin`).
-2. In each repository, run `/gld update`. It refreshes the harness (gate script, hooks, settings, the central part of the role personas) as working-tree changes; review them and merge them through a pull request. 1.1.x engine settings (`.claude/guild/config.json`), engine records (`~/.gld/records`) and a repository without role profiles are read as they are — nothing to migrate.
+2. In each repository, run `/gld update`. It refreshes the harness (gate script, hooks, settings, the central part of the role personas) as working-tree changes, and merges a new plugin edition of a procedure template into `.claude/guild/procedures/` — the repository's own steps and edits kept, a conflict left to a person with nothing written, and refreshes the plugin's region of a leader text copy (1.5.14); review them and merge them through a pull request. 1.1.x engine settings (`.claude/guild/config.json`), engine records (`~/.gld/records`) and a repository without role profiles are read as they are — nothing to migrate.
 3. Switches: every 1.2.0 switch is listed under [Feature switches](#feature-switches) with its default. A repository that already wrote `"features"` keeps what it wrote. To keep one off, write `false` for it in the engine settings (`.claude/guild/config.json`) and merge that through a pull request.
 4. An Issue stopped under 1.1.x is answered with `/gld resume <N>` as before; its stop keeps the answers it had. Every answer and where it is offered: [`commands/engine/resume.md`](skills/gld/commands/engine/resume.md#answers).
 
@@ -97,7 +97,9 @@ the agent a specific reason before it spends a turn.
 
 **Its honest limits**, because a gate described as more than it is hides a real gap:
 `git commit --no-verify` skips it, as it skips every git hook; `.git/hooks/` is untracked, so
-a fresh clone needs `/gld update` to reinstall it; it never fires if the repo sets
+a fresh clone needs `/gld update` to reinstall it (1.5.14: `/gld status` and the start of `/gld dev`, `/gld resume`
+and `/gld flow run` say so when it is missing, and say `/gld update` when the harness is older than the plugin —
+or that a newer plugin exists when it is newer; nothing is installed by itself); it never fires if the repo sets
 `core.hooksPath`; and it does not inspect history already written. Editing the gate's own
 off-switch or rule files prompts for human confirmation rather than being blocked outright —
 turning the gate off is a legitimate action, it just should not be a side effect. The gate

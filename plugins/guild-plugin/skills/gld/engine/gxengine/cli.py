@@ -8,6 +8,7 @@
     python3 -I <plugin>/skills/gld/engine/engine.py evidence run --repo owner/name --issue N   (1.3.0 E2: a person, in a terminal)
     python3 -I <plugin>/skills/gld/engine/engine.py owned  --repo owner/name --issue N [--json]     (readiness T1 P5)
     python3 -I <plugin>/skills/gld/engine/engine.py taken  --repo owner/name [--json]               (readiness T1 P7)
+    python3 -I <plugin>/skills/gld/engine/engine.py preflight [--repo owner/name] [--checkout DIR [--local]] [--json]   (1.5.14 N10: can gh read it? N11: the checkout's setup)
     python3 -I <plugin>/skills/gld/engine/engine.py rollback --repo owner/name --issue N [--apply] [--keep-remote] [--delete-remote] [--close-followups] [--json]   (1.2.0 RB1)
     python3 -I <plugin>/skills/gld/engine/engine.py rollback --repo owner/name --issue N --mark-reverted PR [--json]
     python3 -I <plugin>/skills/gld/engine/engine.py canary [--role-class work|judge] [--code-mode] [--srt-only|--no-srt] [--config FILE] [--model M] [--effort E] [--max-usd X] [--budget-probe] [--json]
@@ -320,7 +321,8 @@ commands/engine/eval.md):
     engine.py harness install --repo-dir DIR --mode init|update [--only PART …] [--overwrite-gate]
                               [--vrt CMD | --no-vrt] [--apply] [--json]
                                                           the central artifacts from this plugin's files: gate,
-                                                          skeleton, gitignore, settings, hook, harness-keys, personas
+                                                          skeleton, gitignore, settings, hook, harness-keys, personas,
+                                                          procedures, role-texts
     engine.py harness stage --repo-dir DIR [--json]       a fresh folder outside the repository for put
     engine.py harness put --repo-dir DIR --mode init|update --stage DIR [--apply] [--json]
                                                           the staged files → .claude/ (the closed list); one refused
@@ -350,7 +352,7 @@ from . import (aftermath as aftermathmod, basecheck, basepr, canary, canaryrun, 
                features as featuresmod, flow as flowmod, fsafe, github, gitops, goals as goalsmod, healthscan, methodstats, watch as watchmod, watchrun,
                maintscan, localprovider,
                evalcompare as evalcomparemod, evalrun as evalrunmod, evalset as evalsetmod, experiments as experimentsmod, evidencehelper, evolveissues, evolvepr, humanevidence, evolverules, evolvesig, harnesswrite, incidents, overrides as overridesmod, stagesim, initconfig, initharness, lifecycle, llmwork, measure as measuremod,
-               paths as pathsmod, repoconfig,
+               paths as pathsmod, preflight as preflightmod, repoconfig,
                replay as replaymod, retention,
                rollback as rollbackmod, sprint as sprintmod,
                sprintdag, sprintfacts as sprintfactsmod, sprinttracker, store, testchange, triage as triagemod,
@@ -502,6 +504,15 @@ def build_parser():
                     help="hold the meeting (PAID sessions) but write nothing to GitHub — the decisions are recorded")
     tr.add_argument("--json", action="store_true")
 
+    pf = sub.add_parser("preflight", allow_abbrev=False,
+                        help="1.5.14 N10: before a flow or a dev run — can this machine's gh read the repository? "
+                             "(gh auth status by its exit code, gh repo view; read only, exit 4 when it cannot)")
+    pf.add_argument("--repo", type=_repo, help="owner/name (default: the --checkout's origin on github.com)")
+    pf.add_argument("--checkout", metavar="DIR",
+                    help="1.5.14 N11: also this checkout's Guild setup — the commit gate's git hook and the harness settings' "
+                         "version against this plugin's (notices only, nothing installed)")
+    pf.add_argument("--local", action="store_true", help="only the --checkout notices: no gh call at all")
+    pf.add_argument("--json", action="store_true")
     o = sub.add_parser("owned", help="readiness T1 P5: is the Issue the engine's? (records here, gld/N on the remote, "
                                      "an engine summary comment) — read only; exit 0 no, 4 yes or unknown")
     common(o)
@@ -1133,6 +1144,34 @@ def _epic(args, environ, out, units=None):
         return EXIT_REFUSED
     out.write(json.dumps(rep, ensure_ascii=False, indent=2) + "\n" if args.json else epicmod.check_text(rep))
     return EXIT_OK
+
+
+def _preflight(args, environ, out, units=None):
+    """`engine.py preflight` (1.5.14 N10, gxengine/preflight.py): gh-auth and repo; 1.5.14 N11 `--checkout`: the
+    setup notices (harnesswrite.setup_checks — hook, harness-version), `--local`: those only. Exit 0, 4 when one
+    fails (a notice never does)."""
+    if not args.checkout and (args.local or not args.repo):
+        out.write("refused: " + ("--local reads only the --checkout notices" if args.local else
+                                 "without --repo the repository is the --checkout's origin") + " — name the checkout\n")
+        return EXIT_USAGE
+    repo, why = args.repo, ""
+    if not repo and not args.local:
+        repo, why = preflightmod.origin_repo(os.path.realpath(args.checkout), environ)
+    if args.local:
+        checks = []
+    elif repo is None:
+        fix = "run it with --repo OWNER/REPO (the GitHub repository this checkout works on)"
+        checks = [preflightmod.check("gh-auth", preflightmod.SKIP, why),
+                  preflightmod.check("repo", preflightmod.FAIL, why, fix)]
+    else:
+        checks = preflightmod.github_checks(
+            repo, environ, lambda: (units or driver.Units()).make_gh(repo, environ, _plugin_root()))
+    if args.checkout:
+        deps = harnesswrite.bind(initharness.harness_deps())
+        top = deps.top_of(os.path.realpath(args.checkout), environ)
+        checks += (harnesswrite.setup_checks(top, _plugin_root(), environ) if top else
+                   [preflightmod.check("harness", preflightmod.WARN, f"{args.checkout} is not a git checkout")])
+    return preflightmod.write(preflightmod.report(repo, checks), out, as_json=args.json)
 
 
 def _taken(args, environ, out, units=None):
@@ -2315,6 +2354,8 @@ def main(argv=None, environ=None, out=None, units=None, stage=None):
             return _taken(args, environ, out, units)
         if args.command == "epic":
             return _epic(args, environ, out, units)
+        if args.command == "preflight":                                  # 1.5.14 N10
+            return _preflight(args, environ, out, units)
         if args.command == "triage":
             return _triage(args, environ, out, units)
         if args.command == "dev":

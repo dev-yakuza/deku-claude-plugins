@@ -494,6 +494,35 @@ def load_default_template(name, stage=None):
     return _earlier_stage_view(_load_template_file(f"{DEFAULT_TEMPLATES_DIR}/{name}{DEFAULT_TEMPLATE_SUFFIX}"), stage)
 
 
+TEMPLATE_HISTORY_DIR = "data/template-history"
+TEMPLATE_HISTORY_INDEX = f"{TEMPLATE_HISTORY_DIR}/index.json"
+"""1.5.14 U (D2): every template edition and role text region the plugin shipped — `/gld update` merges a repository's
+copy from the edition it names (harnesswrite `procedures` / `role-texts`, procmerge)."""
+
+
+@functools.lru_cache(maxsize=None)
+def template_history():
+    """The index of data/template-history ({"templates": {name: {version: digest}}, "role_regions": {role: [digest]}})."""
+    return json.loads(_read_data(TEMPLATE_HISTORY_INDEX))
+
+
+def template_editions(name):
+    """(the current `version`, {version: template}) of plugin template `name` — the current file and every earlier
+    edition kept in data/template-history, as a stage-3 engine reads them (the view `init write` copies). KeyError
+    when the plugin has no such template."""
+    cur = load_default_template(name, stage=3)
+    out = {cur["version"]: cur}
+    for v in (template_history()["templates"].get(name) or {}):
+        if v != cur["version"]:
+            out[v] = _earlier_stage_view(_load_template_file(f"{TEMPLATE_HISTORY_DIR}/{name}@{v}.json"), 3)
+    return cur["version"], out
+
+
+def role_region_digests(role):
+    """The digests (procmerge.text_digest) of every persona-marker region the plugin's default text of `role` had."""
+    return tuple(template_history()["role_regions"].get(role) or ())
+
+
 def role_file_path(role):
     """The repository-relative path the engine reads a role file from (at the base SHA): its profile's
     `instructions` (1.2.0 R2), `.claude/agents/<role>.md` for a role without a profile."""

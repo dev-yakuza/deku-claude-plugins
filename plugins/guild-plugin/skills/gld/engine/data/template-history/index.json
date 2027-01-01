@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "about": "Every edition of the plugin's procedure templates and role text regions it has shipped (1.5.14 U, D2). `templates`: {name: {version: digest}} — the current file's digest under its `version`; an earlier edition's content is kept as <name>@<version>.json beside this file. Changing a template's content means: copy the old file here as <name>@<old version>.json, give the template a new `version`, add its digest. `role_regions`: {role: [digest]} — the persona-marker region of every shipped default text of a plugin role (data/roles/<role>.md); a changed region adds its digest, never removes one. tests/test_procmerge.py holds it.",
+  "templates": {
+    "bug": {
+      "exp-1": "f1f0c1e4dad62d42407efc0f7a72ecfbc87f7251bb43a79c7b1c8fa56b04778e"
+    },
+    "feature": {
+      "exp-1": "36cfa37cced3da38fe006bffced8ed510ebf5667a61009188bbab8f60f3f3f13"
+    },
+    "refactor": {
+      "exp-1": "10c976881345503b86e9bc99c7fa3382ae7d08b7ca1cfcd4c639a4b33ed2ba84"
+    },
+    "refactor-net": {
+      "exp-1": "368776fc0783bc96ebecfdbf06b88af1db3bb50f2b55208a459fb08d6e9c5155"
+    },
+    "safety-net": {
+      "exp-1": "f36484120a2a6a1efff5f3bb3f6da8f9cb8030e889658e3dfaa20bd344675f83"
+    }
+  },
+  "role_regions": {
+    "auditor": [
+      "4369890e6c84cfa4999e2309a4a403d33d80e84014f38bb6c81afa79a2f2b1a8"
+    ],
+    "leader": [
+      "2c40d317539f18cacb63f3cb57b07f8ec7603a7f47292cf393db6a36c3b4e13d"
+    ],
+    "requirements-engineer": [
+      "c48c6e4958a9000beec8e1f30bb63ccc8e7b791b547a5b1b466488be2458e8ea"
+    ]
+  }
+}

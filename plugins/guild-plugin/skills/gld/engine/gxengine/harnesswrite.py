@@ -14,7 +14,9 @@ note's "apply"): every writing action is a dry run unless `--apply`, and the dry
            (held when the repository's copy carries a local extension), the skeleton files, the folder's .gitignore,
            the settings.json merge, the pre-commit hook (D.plan_hook), harness.json's missing keys and the
            persona region + central frontmatter keys (checked with `persona_migrate.py --mode check` before and on
-           the written text — a file that fails is skipped, never written and rolled back).
+           the written text — a file that fails is skipped, never written and rolled back); 1.5.14 U (D2): the
+           procedure copies merged from the plugin edition their `version` names (procmerge — a conflict held, nothing
+           written) and a plugin role text copy's persona region when it is one the plugin shipped.
   stage    a fresh folder outside the repository (no `.claude` in its path) for `put`.
   put      what the model composed (role files, harness.json, the gate's rule texts, the ledger head, the knowledge
            seed, the readiness report): the stage's `<rel>` → `.claude/<rel>`. Every file must pass the closed list
@@ -31,7 +33,8 @@ import subprocess
 import sys
 import tempfile
 
-from . import defaults, fsafe, globs, jsontext, repoconfig, roles as rolesmod
+from . import codes, defaults, fsafe, globs, instructions, jsontext, procedure, procmerge, repoconfig
+from . import roles as rolesmod
 
 D = None
 """What this module takes from the edition (initharness.harness_deps(): the commit gate's hook plan, the checkout's
@@ -46,9 +49,10 @@ def bind(deps):
 
 ACTIONS = ("version", "install", "stage", "put")
 MODES = ("init", "update")
-PARTS = ("gate", "skeleton", "gitignore", "settings", "hook", "harness-keys", "personas")
+PARTS = ("gate", "skeleton", "gitignore", "settings", "hook", "harness-keys", "personas", "procedures", "role-texts")
 MODE_PARTS = {"init": ("gate", "skeleton", "gitignore", "settings", "hook"),
-              "update": ("gate", "gitignore", "settings", "hook", "harness-keys", "personas")}
+              "update": ("gate", "gitignore", "settings", "hook", "harness-keys", "personas", "procedures",
+                         "role-texts")}
 WRITES = ("write", "update", "merge", "add", "move")
 """Change actions that write; `keep` (as it is), `skip` (n/a — does not hold the version) and `held` (a person decides
 first — holds the version) write nothing."""
@@ -343,6 +347,7 @@ def _rel_or_abs(top, path):
 
 
 def _hook(plan, top, plugin_root, environ):
+    """The hook part's lines in `plan`; → channel.plan_hook's plan (setup_checks reads its kind and hook path)."""
     hook = D.plan_hook(top, plugin_root, D.self_name, environ)
     shown = _rel_or_abs(top, hook["hook"])
     for path, text, mode, root in hook["write"]:
@@ -377,6 +382,7 @@ def _hook(plan, top, plugin_root, environ):
                                      f"({hook['kind']})")
     except (OSError, subprocess.TimeoutExpired):
         pass
+    return hook
 
 
 def _harness_keys(plan, top, vrt):
@@ -580,6 +586,154 @@ def _personas(plan, top, plugin_root, environ):
         plan.add("personas", rel, "update", "; ".join(line), data)
 
 
+# --- procedures / role-texts (update step 2: Procedure copies — 1.5.14 U, D2) ----------------------------------------
+
+PROC_DIR = repoconfig.TEMPLATES_DIR
+PROC_STAGE = 3
+"""The view and the check `init write` uses for the copies (convert_config.stage3_templates, check_stage3_template)."""
+ENGINE_SETTINGS_REL = defaults.ENGINE_SETTINGS
+
+
+def _engine_settings(top):
+    """(RepoConfig, None) of the working tree's engine settings, or (None, why)."""
+    try:
+        raw = _read(top, ENGINE_SETTINGS_REL)
+    except fsafe.UnsafePath as e:
+        return None, f"{ENGINE_SETTINGS_REL} is not read ({e})"
+    if raw is None:
+        return None, f"no {ENGINE_SETTINGS_REL} — `init write` (init.md P2.9) writes the copies with it"
+    try:
+        return repoconfig.RepoConfig.from_text(raw.decode("utf-8")), None
+    except (UnicodeDecodeError, repoconfig.ConfigError) as e:
+        return None, f"{ENGINE_SETTINGS_REL} does not load ({str(e)[:200]})"
+
+
+def _template_problems(tpl, cfg):
+    names = sorted(cfg.command_names())
+    globs_ = {k: list(cfg.path_globs(k) or ()) for k in codes.TEMPLATE_PATH_KINDS}
+    return list(procedure.template_problems(instructions.load_start_procedure(stage=PROC_STAGE), tpl, 1, names, globs_,
+                                            stage=PROC_STAGE))
+
+
+def _procedures(plan, top):
+    """Each procedure copy: merged from the plugin edition its `version` names into the plugin's current one
+    (procmerge.merge) — `update` when the merge changes it, `keep` when there is nothing to bring, `held` on a conflict
+    or a merged copy the engine's check refuses (nothing written: a person merges by hand and sets `version`), `skip`
+    (reported only, never holds) when there is no base to merge from."""
+    part = "procedures"
+    folder = os.path.join(top, PROC_DIR)
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        plan.add(part, PROC_DIR, "skip", "no procedure copies (init.md P2.9 writes them)")
+        return
+    files = sorted(f for f in os.listdir(folder) if os.path.splitext(f)[1] in (".yaml", ".json"))
+    if not files:
+        plan.add(part, PROC_DIR, "skip", "no procedure copies (init.md P2.9 writes them)")
+        return
+    cfg, why = _engine_settings(top)
+    if cfg is None:
+        for f in files:
+            plan.add(part, f"{PROC_DIR}/{f}", "skip", f"{why} — not merged, reported only")
+        return
+    names = cfg.command_names()
+    for f in files:
+        rel = f"{PROC_DIR}/{f}"
+        stem, ext = os.path.splitext(f)
+        if ext == ".json" and f"{stem}.yaml" in files:
+            plan.add(part, rel, "skip", f"the engine reads {stem}.yaml, not this file — not merged, reported only")
+            continue
+        try:
+            raw = _read(top, rel)
+            if raw is None:
+                raise FileNotFoundError(rel)
+            mine = jsontext.loads(raw.decode("utf-8"))
+        except (OSError, fsafe.UnsafePath, UnicodeDecodeError, ValueError) as e:
+            plan.add(part, rel, "skip", f"not read as JSON ({e.__class__.__name__}) — reported only")
+            continue
+        try:
+            current, editions = instructions.template_editions(stem)
+        except KeyError:
+            plan.add(part, rel, "skip", "no plugin template of this name (the repository's own) — kept")
+            continue
+        have = mine.get(procmerge.VERSION) if isinstance(mine, dict) else None
+        if not isinstance(have, str) or have not in editions:
+            plan.add(part, rel, "skip", f"`version` {have!r} is no edition the plugin shipped ("
+                     + ", ".join(sorted(editions)) + ") — no base to merge from, reported only (`contracts check` "
+                     "lists how it differs)")
+            continue
+        base = procmerge.runnable(editions[have], names)
+        theirs = procmerge.runnable(editions[current], names)
+        if have == current:
+            plan.add(part, rel, "keep", f"template {stem} {have} — the plugin's current edition (the repository's own "
+                     "changes kept as they are)")
+            continue
+        own = _template_problems(mine, cfg)
+        if own:
+            plan.add(part, rel, "skip", "the copy already fails the engine's check (" + "; ".join(own)[:300]
+                     + ") — not merged, reported only")
+            continue
+        m = procmerge.merge(base, mine, theirs)
+        if m["conflicts"]:
+            plan.add(part, rel, "held", f"template {stem} {have} → {current}: {len(m['conflicts'])} conflict(s) — "
+                     + "; ".join(m["conflicts"])[:600] + " — nothing written: a person merges them by hand and sets "
+                     f"\"version\": \"{current}\"")
+            continue
+        bad = _template_problems(m["result"], cfg)
+        if bad:
+            plan.add(part, rel, "held", f"template {stem} {have} → {current}: the merged copy fails the engine's check ("
+                     + "; ".join(bad)[:400] + ") — nothing written: a person merges it by hand")
+            continue
+        data = (jsontext.dumps(m["result"], indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        plan.add(part, rel, "update", f"template {stem} {have} → {current}: " + "; ".join(m["changes"])[:600]
+                 + " — the copy's own changes kept", data)
+
+
+def _role_texts(plan, top):
+    """Each plugin role text copy (`.claude/guild/roles/<role>.md` of leader / auditor / requirements-engineer, the
+    text `init write` copies): its persona region refreshed to the plugin's — only when the region is one the plugin
+    shipped (instructions.role_region_digests); everything outside the markers (a profile head too) kept, the copy's
+    line ends kept. A changed region, no markers, or a profile naming another text file is `skip` (reported only)."""
+    part = "role-texts"
+    for role in instructions.PLUGIN_ROLES:
+        rel = rolesmod.plugin(role, defaults.ENGINE_STAGE).instructions
+        try:
+            raw = _read(top, rel)
+        except fsafe.UnsafePath as e:
+            plan.add(part, rel, "skip", f"not read ({e})")
+            continue
+        if raw is None:
+            continue                                              # the engine reads the plugin's own text
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            plan.add(part, rel, "skip", "not UTF-8 text — reported only")
+            continue
+        if text.startswith(rolesmod.HEAD):
+            try:
+                other = rolesmod.split(text, rel)[0].get("instructions")
+            except rolesmod.ProfileError as e:
+                plan.add(part, rel, "skip", f"a profile head that does not parse ({str(e)[:160]}) — reported only")
+                continue
+            if other not in (None, rel):
+                plan.add(part, rel, "skip", f"the profile names another text file ({str(other)[:120]}) — that text is "
+                         "the repository's, reported only")
+                continue
+        plugin_text = instructions.default_role_file(role)
+        mine, theirs = (procmerge.region(t, PERSONA_START, PERSONA_END) for t in (text, plugin_text))
+        if mine is None or theirs is None:
+            plan.add(part, rel, "skip", "no single persona marker pair — the repository's own text, reported only")
+            continue
+        if mine[1].replace("\r\n", "\n") == theirs[1].replace("\r\n", "\n"):
+            plan.add(part, rel, "keep", "the persona region is the plugin's (the text outside it is the repository's)")
+            continue
+        if procmerge.text_digest(mine[1]) not in instructions.role_region_digests(role):
+            plan.add(part, rel, "skip", "the persona region was changed here (it is no edition the plugin shipped) — "
+                     "kept, reported only: a person brings the plugin's region in by hand")
+            continue
+        new = procmerge.with_region(text, plugin_text, PERSONA_START, PERSONA_END)
+        plan.add(part, rel, "update", "persona region refreshed to the plugin's (the text outside it kept)",
+                 new.encode("utf-8"))
+
+
 # --- the actions -------------------------------------------------------------------------------------------------------
 
 def plan_install(top, plugin_root, environ, mode, only=None, overwrite_gate=False, vrt=None):
@@ -607,6 +761,10 @@ def plan_install(top, plugin_root, environ, mode, only=None, overwrite_gate=Fals
             _harness_keys(plan, top, vrt)
         elif part == "personas":
             _personas(plan, top, plugin_root, environ)
+        elif part == "procedures":
+            _procedures(plan, top)
+        elif part == "role-texts":
+            _role_texts(plan, top)
     return plan
 
 
@@ -639,6 +797,101 @@ def plan_version(top, plugin_root, environ):
         new = _dump(dict(obj, version=want))
     plan.add("version", HARNESS_REL, "update", f"version {cur} → {want}", new)
     return plan
+
+
+def _notice(cid, status, detail="", fix=""):
+    return {"id": cid, "status": status, "detail": detail, "fix": fix}
+
+
+MANAGER_INSTALL = {"lefthook": "lefthook install", "pre-commit": "pre-commit install",
+                   "husky": "npm install (husky's prepare script installs the hook)"}
+"""1.5.14 N11: the command that puts a hook manager's own hook in a clone (`setup_checks`; others: `<name> install`)."""
+
+_HOOK_SAID = {"write": "missing", "update": "outdated (not this plugin's shim, or not executable)",
+              "move": "a hand-written hook, not the gate (`/gld update` moves it to pre-commit.local, where it still "
+                      "runs first)"}
+
+
+def setup_checks(top, plugin_root, environ):
+    """1.5.14 N11: what this checkout's Guild setup lacks, said — never installed (`engine.py preflight --checkout`,
+    read at `/gld status` and before a dev / flow / resume). In preflight's check shape; a notice is `warn`, never a
+    fail (nothing here stops a run: the engine commits with its own hooksPath, the gate is the person's commits'):
+      hook             the commit gate as `harness install --mode update --only hook` would leave it (the same plan,
+                       not applied): held → a hook manager without the gate's command (a person registers it, init
+                       step 2b); a manager that registers the gate but has no hook in this clone (its install never
+                       ran — a fresh clone) → that manager's install command (MANAGER_INSTALL; `/gld update` leaves a
+                       manager's hook to it); anything to write → missing (a fresh clone has no `.git/hooks/`, which
+                       is untracked), outdated, or a hand-written hook in its place → `/gld update`, the path that
+                       reinstalls it (update.md step 1 · harness install --only hook).
+      harness-version  harness.json `version` against this plugin's (vkey): below → `/gld update` adopts the rest;
+                       above → this machine's plugin is older than the one that last updated the repository, so a newer
+                       one exists — update the plugin (Claude Code `/plugin` → marketplace update). No network call:
+                       only what the checkout and the installed plugin say.
+    No harness.json → one `harness` notice (`/gld init`), nothing else asked. Anything unreadable is a notice too —
+    never a traceback (a harness.json that is a link or not a file, git that times out)."""
+    try:
+        raw, obj, problem = read_harness(top)
+    except (fsafe.UnsafePath, OSError, ValueError) as e:
+        return [_notice("harness", "warn", f"{HARNESS_REL} cannot be read: {e}"[:300],
+                        f"put a regular {HARNESS_REL} back (git checkout), then /{D.self_name} update --check")]
+    if raw is None:
+        return [_notice("harness", "warn", f"{HARNESS_REL} is missing — Guild is not set up in this checkout",
+                        f"/{D.self_name} init")]
+    update = f"/{D.self_name} update"
+    out = []
+    try:
+        plan = Plan("install", "update", top)
+        hook = _hook(plan, top, plugin_root, environ)
+        changes = plan.rep["changes"]
+        held = [c for c in changes if c["action"] == "held"]
+        writes = [c for c in changes if c["action"] in WRITES]
+        redirected = any(n.startswith("core.hooksPath is") for n in plan.rep["notes"])
+        kind = hook["kind"]
+        if held:
+            out.append(_notice("hook", "warn", f"the commit gate is not wired: {held[0]['line']}",
+                               f"{update} (the hook manager's registration needs a person — init step 2b)"))
+        elif kind not in ("absent", "guild", "none") and not os.path.lexists(hook["hook"]):
+            out.append(_notice("hook", "warn", f"{kind} registers the commit gate but is not installed in this clone "
+                                               f"(no {_rel_or_abs(top, hook['hook'])}) — nothing runs at commit",
+                               f"{MANAGER_INSTALL.get(kind, kind + ' install')} — the hook manager's own install "
+                               f"(`{update}` leaves its hook to it)"))
+        elif writes:
+            said = "; ".join(f"{c['path']}: {_HOOK_SAID.get(c['action'], 'names an old gate path')}"
+                             if c["path"] == _rel_or_abs(top, hook["hook"]) or c["action"] == "move"
+                             else f"{c['path']}: the registered gate command names an old gate path"
+                             for c in writes)
+            why = (" — core.hooksPath sends git to that folder" if redirected else
+                   " — `.git/hooks/` is not tracked, so a fresh clone has none" if any(
+                       c["action"] == "write" for c in writes) else "")
+            out.append(_notice("hook", "warn", f"the commit gate's git hook is not in place here ({said}){why}; only "
+                                               f"the early-warning layer runs",
+                               f"{update} — it reinstalls the hook (engine.py harness install --mode update --only hook "
+                               f"--apply); nothing is installed by itself"))
+        else:
+            out.append(_notice("hook", "ok"))
+    except (Refused, D.ChannelError, fsafe.UnsafePath, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        out.append(_notice("hook", "warn", f"cannot tell whether the commit gate is wired: {e}"[:300],
+                           f"{update} --check"))
+    if problem:
+        out.append(_notice("harness-version", "warn", problem[:300], update))
+        return out
+    try:
+        cur, want = obj.get("version"), D.plugin_version(plugin_root)
+        have, plug = vkey(cur), vkey(want)
+    except (Refused, OSError, ValueError, KeyError) as e:
+        out.append(_notice("harness-version", "warn", f"the versions cannot be compared: {e}"[:300], f"{update} --check"))
+        return out
+    if have < plug:
+        out.append(_notice("harness-version", "warn", f"this checkout's harness is {cur}, the installed plugin {want}",
+                           f"{update} (`{update} --check` shows what it brings)"))
+    elif have > plug:
+        out.append(_notice("harness-version", "warn", f"this checkout's harness is {cur}, newer than the installed "
+                                                      f"plugin {want} — a newer plugin updated this repository",
+                           "update the plugin: Claude Code `/plugin` → marketplace update, then start the session "
+                           "again"))
+    else:
+        out.append(_notice("harness-version", "ok", f"{cur}"))
+    return out
 
 
 def make_stage(top):

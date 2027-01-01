@@ -235,7 +235,9 @@ class Settings(unittest.TestCase):
         # 1.4.2 hwrite (v142/harness-write-design.md §1): `engine.py harness` is init / update's writer — version reads
         # the current version (never downward), settings the commands' binaries, personas the roles and language. H13's
         # reason (stage4/scope.md: an LLM-settings edit must not change the engine settings' hash, the base check or a
-        # run) holds while no run reaches it: one reader function, and only cli imports the module.
+        # run) holds while no run reaches it: one reader function, and only cli imports the module. 1.5.14 N11:
+        # harnesswrite.setup_checks (`engine.py preflight --checkout`) reads `version` through that one reader to SAY
+        # a gap — a notice for a person, never a run's input.
         # 1.5.7 B (the user's decision of 12-24, features.board-cards): boardcards.board_config reads ONE key of it —
         # `sprint.board`, where `/gld sprint board --setup` put the board — once per run, to know where to move cards.
         # H13's reason still holds: the read feeds neither the engine settings' hash, nor the base check, nor a

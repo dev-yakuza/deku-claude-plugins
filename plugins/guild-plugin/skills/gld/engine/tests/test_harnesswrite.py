@@ -22,6 +22,7 @@ VERSION = initharness.plugin_version(PLUGIN_ROOT)
 GATE = os.path.join(PLUGIN_ROOT, "skills", "gld", "gates", "gate_precommit.py")
 hw.bind(initharness.harness_deps())
 SHIM = os.path.join(PLUGIN_ROOT, "skills", "gld", "gates", "pre-commit.sh")
+TEMPLATE_EDITIONS = hw.instructions.template_editions                  # the real one (Procedures patches it)
 
 
 def harness(version=VERSION, language="ko", roles=("tester",), **extra):
@@ -374,6 +375,222 @@ class InstallUpdate(Base):
         os.unlink(os.path.join(self.top, hw.HARNESS_REL))
         with self.assertRaises(hw.Refused):
             self.install("update")
+
+
+# --- procedures / role-texts (1.5.14 U, D2) -------------------------------------------------------------------------------
+
+class Procedures(Base):
+    """`/gld update` brings the plugin's new procedure template into a repository's copy: an unchanged copy becomes the
+    new edition, a copy the repository changed keeps every change beside the plugin's, a conflict is held with nothing
+    written, a copy without a known base is reported only (ops/v1514-u-report.md §1)."""
+
+    REL = f"{hw.PROC_DIR}/feature.yaml"
+
+    def setUp(self):
+        super().setUp()
+        from tests import s3_world as S
+        self.initialized()
+        self.old = json.loads(S.tpl("feature", S.feature_steps()))
+        self.old["version"] = "ed-1"
+        self.new = json.loads(json.dumps(self.old))
+        self.new["version"] = "ed-2"
+        self.new["steps"][0]["inputs"].append("docs/specs/{issue}/context.md")          # design: the plugin's change
+        self.new["steps"].insert(2, {"id": "lint", "run": "lint", "on_fail": {"back_to": "implement", "max": 2}})
+        self.put_file(hw.ENGINE_SETTINGS_REL, json.dumps(S.config(), indent=2) + "\n")   # no `lint` command
+        self.editions = {"ed-1": self.old, "ed-2": self.new}
+        patch = mock.patch.object(hw.instructions, "template_editions", self.fake_editions)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fake_editions(self, name):
+        if name != "feature":
+            raise KeyError(name)
+        return "ed-2", self.editions
+
+    def copy(self, doc):
+        self.put_file(self.REL, json.dumps(doc, indent=2) + "\n")
+        self.commit("copy")
+
+    def line(self, rep, path=None):
+        return [c for c in rep["changes"] if c["path"] == (path or self.REL)][0]
+
+    def test_an_unchanged_copy_becomes_the_new_edition_without_the_steps_the_settings_lack(self):
+        self.copy(self.old)
+        rep = self.install("update", only=["procedures"], apply=False)
+        self.assertEqual(self.line(rep)["action"], "update")
+        self.assertIn("feature ed-1 → ed-2", self.line(rep)["line"])
+        self.assertEqual(json.loads(self.read(self.REL)), self.old)                     # a dry run writes nothing
+        self.install("update", only=["procedures"])
+        got = json.loads(self.read(self.REL))
+        self.assertEqual(got["version"], "ed-2")
+        self.assertIn("docs/specs/{issue}/context.md", got["steps"][0]["inputs"])
+        self.assertNotIn("lint", [s["id"] for s in got["steps"]])                       # init's removal rule
+        self.assertEqual(self.line(self.install("update", only=["procedures"]))["action"], "keep")
+
+    def test_the_repositorys_own_steps_and_changes_survive_beside_the_plugins_change(self):
+        mine = json.loads(json.dumps(self.old))
+        mine["steps"].insert(3, {"id": "wiring", "run": "test", "on_fail": {"back_to": "implement", "max": 2}})
+        mine["steps"][4]["inputs"].append("docs/specs/{issue}/test-cases.md")           # review: the repository's
+        self.copy(mine)
+        self.put_file(hw.ENGINE_SETTINGS_REL, self.read(hw.ENGINE_SETTINGS_REL).replace(
+            '"test": {', '"lint": {"cmd": "true"}, "test": {'))                          # now the settings have lint
+        self.install("update", only=["procedures"])
+        got = json.loads(self.read(self.REL))
+        ids = [s["id"] for s in got["steps"]]
+        self.assertEqual(ids[:5], ["design", "implement", "lint", "test", "wiring"])
+        self.assertIn("docs/specs/{issue}/test-cases.md", got["steps"][ids.index("review")]["inputs"])
+        self.assertIn("docs/specs/{issue}/context.md", got["steps"][0]["inputs"])
+        self.assertEqual(got["version"], "ed-2")
+
+    def test_a_conflict_is_held_and_nothing_is_written(self):
+        mine = json.loads(json.dumps(self.old))
+        mine["steps"][0]["inputs"].append("docs/specs/{issue}/mine.md")                 # design changed here too
+        self.copy(mine)
+        before = read_bytes(os.path.join(self.top, self.REL))
+        rep = self.install("update", only=["procedures"])
+        self.assertEqual(self.line(rep)["action"], "held")
+        self.assertIn("step design: changed in the copy and in the plugin", self.line(rep)["line"])
+        self.assertIn('"version": "ed-2"', self.line(rep)["line"])
+        self.assertEqual(read_bytes(os.path.join(self.top, self.REL)), before)
+        self.assertTrue(rep["held"])
+
+    def test_a_held_copy_keeps_the_harness_version(self):
+        mine = json.loads(json.dumps(self.old))
+        mine["steps"][0]["inputs"].append("docs/specs/{issue}/mine.md")
+        self.copy(mine)
+        self.put_file(hw.HARNESS_REL, self.read(hw.HARNESS_REL).replace(f'"version": "{VERSION}"', '"version": "1.0.0"'))
+        self.commit("old")
+        with self.assertRaises(hw.Refused) as c:
+            hw.plan_version(self.top, PLUGIN_ROOT, self.environ)
+        self.assertIn(f"held {self.REL}", str(c.exception))
+
+    def test_a_merged_copy_the_engine_refuses_is_held(self):
+        mine = json.loads(json.dumps(self.old))
+        mine["steps"].insert(2, {"id": "mine", "run": "test", "on_fail": {"back_to": "nowhere", "max": 2}})
+        self.copy(mine)                          # the copy already fails → reported, not merged
+        line = self.line(self.install("update", only=["procedures"]))
+        self.assertEqual(line["action"], "skip")
+        self.assertIn("already fails the engine's check", line["line"])
+        self.new["steps"] = [s for s in self.new["steps"] if s["id"] != "implement"]   # the plugin drops implement
+        self.copy(self.old)
+        line = self.line(self.install("update", only=["procedures"]))
+        self.assertEqual(line["action"], "held")
+        self.assertIn("fails the engine's check", line["line"])
+
+    def test_no_known_base_is_reported_only(self):
+        for doc, why in ((dict(self.old, version="exp-9"), "no edition the plugin shipped"),):
+            self.copy(doc)
+            line = self.line(self.install("update", only=["procedures"]))
+            self.assertEqual((line["action"], why in line["line"]), ("skip", True))
+        self.put_file(f"{hw.PROC_DIR}/mine.yaml", json.dumps(dict(self.old, template="mine")))
+        self.put_file(f"{hw.PROC_DIR}/broken.yaml", "{")
+        rep = self.install("update", only=["procedures"])
+        self.assertIn("the repository's own", self.line(rep, f"{hw.PROC_DIR}/mine.yaml")["line"])
+        self.assertIn("not read as JSON", self.line(rep, f"{hw.PROC_DIR}/broken.yaml")["line"])
+        self.assertEqual(rep["held"], [])
+        os.unlink(os.path.join(self.top, hw.ENGINE_SETTINGS_REL))
+        self.assertIn("no .claude/guild/config.json", self.line(self.install("update", only=["procedures"]))["line"])
+
+    def test_a_run_step_init_left_out_stays_out_when_the_settings_gained_the_command_later(self):
+        """Review of 1.5.14 U: the base is built from today's settings, so a run step init left out (no command then)
+        is in the base; the plugin changing it must not hold the version as a conflict — it stays out, named."""
+        self.old["steps"].insert(2, {"id": "lint", "run": "lint", "on_fail": {"back_to": "implement", "max": 2}})
+        self.new["steps"][2]["on_fail"]["max"] = 3
+        copy_ = json.loads(json.dumps(self.old))
+        copy_["steps"].pop(2)                                          # init had no lint command then
+        self.copy(copy_)
+        self.put_file(hw.ENGINE_SETTINGS_REL, self.read(hw.ENGINE_SETTINGS_REL).replace(
+            '"test": {', '"lint": {"cmd": "true"}, "test": {'))
+        line = self.line(self.install("update", only=["procedures"]))
+        self.assertEqual(line["action"], "update")
+        self.assertIn("step lint: not in the copy, changed by the plugin", line["line"])
+        self.assertNotIn("lint", [s["id"] for s in json.loads(self.read(self.REL))["steps"]])
+
+    def test_only_the_file_the_engine_reads_is_merged(self):
+        """Review of 1.5.14 U: with feature.yaml and feature.json both there the engine reads the .yaml only
+        (driver._load_template) — the .json is reported, not merged."""
+        self.copy(self.old)
+        self.put_file(f"{hw.PROC_DIR}/feature.json", json.dumps(self.old))
+        plan = hw.plan_install(self.top, PLUGIN_ROOT, self.environ, "update", only=["procedures"])
+        self.assertIn("the engine reads feature.yaml", self.line(plan.rep, f"{hw.PROC_DIR}/feature.json")["line"])
+        self.assertEqual(self.line(plan.rep)["action"], "update")
+        self.assertEqual([w[0] for w in plan.writes], [os.path.join(self.top, self.REL)])
+
+    def test_the_real_plugin_templates_keep_a_copy_of_the_current_edition(self):
+        """What every repository has today: copies of `exp-1`, the plugin's current edition — nothing to bring."""
+        from gxengine import instructions, procmerge
+        cfg = hw._engine_settings(self.top)[0]
+        for name in instructions.default_template_names(3):
+            cur = instructions.load_default_template(name, stage=3)
+            self.put_file(f"{hw.PROC_DIR}/{name}.yaml", json.dumps(procmerge.runnable(cur, cfg.command_names())))
+        with mock.patch.object(hw.instructions, "template_editions", TEMPLATE_EDITIONS):
+            rep = self.install("update", only=["procedures"])
+        self.assertEqual({c["action"] for c in rep["changes"]}, {"keep"})
+
+
+class RoleTexts(Base):
+    REL = ".claude/guild/roles/leader.md"
+
+    def setUp(self):
+        super().setUp()
+        from gxengine import instructions
+        self.initialized()
+        self.plugin = instructions.default_role_file("leader")
+        self.s, self.e = initharness.PERSONA_START, initharness.PERSONA_END
+
+    def test_a_region_the_plugin_shipped_is_refreshed_and_the_rest_kept(self):
+        old_region = f"{self.s}\nthe old leader region\n{self.e}\n"
+        text = self.plugin.replace(self.plugin[self.plugin.index(self.s):self.plugin.index(self.e) + len(self.e) + 1],
+                                   old_region) + "\n## 프로젝트 특화\n- ours\n"
+        self.put_file(self.REL, text)
+        self.commit("leader")
+        from gxengine import procmerge
+        with mock.patch.object(hw.instructions, "role_region_digests",
+                               lambda r: (procmerge.text_digest(old_region),) if r == "leader" else ()):
+            rep = self.install("update", only=["role-texts"])
+        self.assertEqual(self.actions(rep)[self.REL], "update")
+        got = self.read(self.REL)
+        self.assertNotIn("the old leader region", got)
+        self.assertTrue(got.endswith("\n## 프로젝트 특화\n- ours\n"))
+        self.assertEqual(procmerge.region(got, self.s, self.e)[1], procmerge.region(self.plugin, self.s, self.e)[1])
+
+    def test_a_crlf_copy_of_the_plugins_region_is_kept_and_a_refresh_keeps_crlf(self):
+        """Review of 1.5.14 U: a CRLF checkout of the current leader text was an `update` (bytes differ, digest same)."""
+        from gxengine import procmerge
+        crlf = (self.plugin + "\n## 프로젝트 특화\n- ours\n").replace("\n", "\r\n")
+        self.put_file(self.REL, crlf)
+        self.assertEqual(self.actions(self.install("update", only=["role-texts"]))[self.REL], "keep")
+        old_region = f"{self.s}\r\nold\r\n{self.e}\r\n"
+        i, j = crlf.index(self.s), crlf.index(self.e) + len(self.e) + 2
+        self.put_file(self.REL, crlf[:i] + old_region + crlf[j:])
+        with mock.patch.object(hw.instructions, "role_region_digests", lambda r: (procmerge.text_digest(old_region),)):
+            self.install("update", only=["role-texts"])
+        with open(os.path.join(self.top, self.REL), "rb") as f:
+            got = f.read().decode("utf-8")
+        self.assertNotIn("\n", got.replace("\r\n", ""))                     # no bare line end
+        self.assertEqual(got, crlf)
+
+    def test_a_profile_head_in_the_file_is_kept_and_one_naming_another_text_is_reported(self):
+        head = '---json\n{"format": 1, "role": "leader", "model": {"default": ["opus", "high"]}}\n---\n'
+        self.put_file(self.REL, head + self.plugin)
+        self.assertEqual(self.actions(self.install("update", only=["role-texts"]))[self.REL], "keep")
+        other = '---json\n{"format": 1, "role": "leader", "instructions": "docs/leader.md"}\n---\n'
+        self.put_file(self.REL, other)
+        line = self.install("update", only=["role-texts"])["changes"][0]
+        self.assertEqual(line["action"], "skip")
+        self.assertIn("names another text file", line["line"])
+
+    def test_a_region_changed_here_or_no_markers_is_reported_only(self):
+        text = self.plugin.replace(self.e, "- our own line in the region\n" + self.e) + "\n## 프로젝트 특화\n"
+        self.put_file(self.REL, text)
+        self.commit("leader")
+        rep = self.install("update", only=["role-texts"])
+        self.assertEqual(self.actions(rep)[self.REL], "skip")
+        self.assertEqual(self.read(self.REL), text)
+        self.put_file(self.REL, "# our leader\n")
+        self.assertIn("no single persona marker pair", self.install("update", only=["role-texts"])["changes"][0]["line"])
+        self.put_file(self.REL, self.plugin + "\n## 프로젝트 특화\n- ours\n")
+        self.assertEqual(self.actions(self.install("update", only=["role-texts"]))[self.REL], "keep")
 
 
 # --- version --------------------------------------------------------------------------------------------------------------

@@ -130,7 +130,7 @@ Compare the two versions **semver-numerically** (major.minor.patch, each compone
     specialization heading. **pre-run dirty** → commit or stash those files and re-run.
     **broken fence (pre-existing)** → a human repairs the YAML frontmatter. **non-`ko`** and
     **`local-only`** need no action — they are steady states, not backlog.
-- `harness.json` `version` < plugin → show the gap and what an update brings (new/changed **commands** are already available plugin-side; the **repo-side** update refreshes gate scripts, the git pre-commit hook, settings hooks, the CLAUDE.md guild block, the label set, the config schema, and **role persona frontmatter + the persona marker region**). `--check` → stop here (nudge only). **`--check` reports the missing hook the parity branch above acts on, and stops** — `--check` changes nothing by definition, so it names the gap instead of closing it.
+- `harness.json` `version` < plugin → show the gap and what an update brings (new/changed **commands** are already available plugin-side; the **repo-side** update refreshes gate scripts, the git pre-commit hook, settings hooks, the CLAUDE.md guild block, the label set, the config schema, **role persona frontmatter + the persona marker region**, the plugin's new procedure template editions merged into the procedure copies, and the persona region of a plugin role text copy such as `.claude/guild/roles/leader.md`). `--check` → stop here (nudge only). **`--check` reports the missing hook the parity branch above acts on, and stops** — `--check` changes nothing by definition, so it names the gap instead of closing it.
 
 **2. Adopt central-owned repo artifacts (each shown + confirmed — INV1)**
 **The engine writes every `.claude/` and git-hook change of this step** (`commands/engine/harness.md` — Claude Code
@@ -142,7 +142,8 @@ python3 -I <<SKILL_DIR>>/engine/engine.py harness install --repo-dir <repo-root>
 ```
 Then the same with `--apply` (plus `--vrt`/`--no-vrt` — the `Config` bullet), limited with `--only <the parts the human
 confirmed>` when a part was declined. Each line: `write`/`update`/`merge`/`add`/`move` (written), `keep` (current),
-`skip` (n/a — a persona counter, never holds the version), `held` (a person decides first — holds the version). The
+`skip` (n/a — a persona counter or a copy reported only, never holds the version), `held` (a person decides first —
+holds the version). The
 bullets below say what each part decides and what you still do yourself (the `CLAUDE.md` block, the labels, a text you
 compose for `harness put`); never copy, merge or edit a `.claude/` file with your own tools.
 Before touching any persona, snapshot the pre-run dirty set once — its own Bash call:
@@ -196,10 +197,36 @@ Preserving local content throughout:
   override entry's verdict (`stale` — the plugin's contract of its target changed since it was written, still applied;
   `redundant` — the plugin is as strict now, not applied; `unknown-target` — the new plugin has no such target, not
   applied; `invalid` — the engine refuses to start an Issue with the switch on), and the procedure / role profile
-  copies that differ from the plugin (`.claude/guild/procedures/*`, `.claude/guild/roles/*` — reported only: converting
-  a copy into overrides changes the repository's runs, a person decides). Exit 1 (an invalid entry) is part of the
+  copies that differ from the plugin (`.claude/guild/procedures/*`, `.claude/guild/roles/*` — reported only here:
+  converting a copy into overrides changes the repository's runs, a person decides; the plugin's *new edition* of a
+  procedure is brought in by the `procedures` part below). Exit 1 (an invalid entry) is part of the
   report, not a failed update; exit 4 → say the check could not run. Nothing is fixed here — the next `/gld evolve`
   proposes the cleanup (its `contracts` signals) as a pull request.
+- **Procedure copies** (`procedures` part, 1.5.14 U — `.claude/guild/procedures/*.yaml`, the engine's templates
+  `init write` copied) → **the engine merges; you show its lines and confirm (INV1).** Each copy keeps the `version` of
+  the plugin template it was made from; the engine merges the plugin's changes since that edition into the copy by step
+  id and never drops a line the repository changed:
+  - `update` — the plugin's changed / new / removed steps applied where the copy still had that edition's step as it
+    was; the repository's own steps and edits kept; a step the copy does not have stays out (the line names it when
+    the plugin changed it — say so: a person adds it by hand if wanted); `version` → the plugin's current edition.
+    Show the line (the steps it names) and confirm — a procedure decides what runs, and the engine reads it only once
+    committed. Only the file the engine reads is merged (`<name>.yaml`; `<name>.json` when there is no `.yaml`).
+  - `keep` — the copy is of the plugin's current edition: nothing to bring (its own changes stay as they are).
+  - `held` — a **conflict** (a step the repository and the plugin both changed, a step the plugin removed that the
+    repository changed, a plugin reorder the copy does not share, a new step with no place or running a command the
+    copy already runs in a step of its own) or a merged copy the engine's check refuses. **Nothing is written
+    and no side is picked**: put the line in the report — a person merges that file by hand (the plugin's template is
+    `<<SKILL_DIR>>/engine/data/templates/<name>.json`) and sets its `"version"` to the one the line names. It holds the
+    `version` bump (a partial update) until then; never edit the copy yourself.
+  - `skip` — reported only, never holds the bump: no engine settings, not JSON, no plugin template of that name (the
+    repository's own), a `version` the plugin never shipped (no base to merge from — `contracts check` lists how it
+    differs), or a copy that already fails the engine's check.
+- **Plugin role texts** (`role-texts` part, 1.5.14 U — `.claude/guild/roles/leader.md` and an `auditor.md` /
+  `requirements-engineer.md` copy) → the engine refreshes the region between `persona:start` and `persona:end` to the
+  plugin's **only when the copy's region is one the plugin shipped**; everything outside it (the repository's
+  `## 프로젝트 특화`, a profile head) is kept. Show and confirm. `skip` (the region was changed here, no single marker
+  pair, a profile naming another text file) is reported only — a person brings the plugin's region in by hand if they
+  want it.
 - **Role persona frontmatter** (`.claude/agents/*.md`) → refresh the central keys
   `name` and `description` from the role's template; leave `model` and any other key
   untouched (they are LOCAL). Everything below the frontmatter is untouched here.
@@ -374,7 +401,7 @@ Preserving local content throughout:
   ```bash
   python3 -I <<SKILL_DIR>>/engine/engine.py harness version --repo-dir <repo-root> --apply
   ```
-  It refuses while `harness install --mode update` would still write something or holds something (the gate behind a local extension, an unregistered hook manager, `commands.vrt` undecided, a settings file that is no JSON) and never goes downward; the labels and the `CLAUDE.md` block are yours to judge before you call it — an artifact that is `n/a` for this repo (the label set when step 0a found no GitHub repository; the persona skips below) is not one that was left behind, and does not hold the bump.
+  It refuses while `harness install --mode update` would still write something or holds something (the gate behind a local extension, an unregistered hook manager, `commands.vrt` undecided, a settings file that is no JSON, a procedure copy with a conflict) and never goes downward; the labels and the `CLAUDE.md` block are yours to judge before you call it — an artifact that is `n/a` for this repo (the label set when step 0a found no GitHub repository; the persona skips below) is not one that was left behind, and does not hold the bump.
   - **`commands.vrt` absent (repo initialized before 0.88.0)** — detect instead of defaulting: run `atoms/scan_repo.md` **Section 2 step 3b only** (visual regression detection — not the whole scan), show the human the detected command, and write `commands.vrt` **on confirm** — `harness install … --vrt '<the command>'`. Declined, or nothing detected → `--no-vrt` (`"vrt": null`) so the key exists and the next update does not ask again. A key that is already present — even `null` — is a local value: never re-detect over it. On a confirmed command, also **offer** (one confirm, additive — INV4) to append the one-line visual setup to `.claude/agents/tester.md` and `designer.md` "프로젝트 특화" (`{{VISUAL_TEST_SETUP}}`'s content) and the visual row to `docs/standards/verification.md`: those regions are local, so an update never writes them on its own. On confirm, the two role files go through the engine: copy each file into the stage (`<stage>/agents/tester.md`, `designer.md`) with the line added below `persona:end`, then `harness put --repo-dir <repo-root> --mode update --stage <stage>` (it refuses a change above `persona:end`).
   - ⚠ **Write no `visual` block anywhere.** guild-plugin has none (`init.md` P1, D7): not in `harness.json`, and the engine's settings refuse the key. Step 3b's other findings (baselines, visual tests, matchers, comparison files) are shown to the human only — the engine already knows golden images and comparison files from its own path rules (`init.md` P2.9), and the PR body lists every rewritten image (시각 변경). A rule missing there is added by a human through `init propose --compare`.
   ⚠ **Persona skips are a separate counter, not a partial update.** Whatever the reason — non-`ko`

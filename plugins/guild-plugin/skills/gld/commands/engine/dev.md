@@ -31,10 +31,30 @@ Anything else after `$1` → `FAIL: unknown argument — valid: --base <PR>`; a 
    ```bash
    gh repo view --json nameWithOwner -q .nameWithOwner
    ```
+   It fails (gh not logged in, an expired login, an account that cannot see the repository) → do not guess and do
+   not look at the credential: run step 2's preflight without `--repo` — it takes the repository from the checkout's
+   `origin` — relay its failed check and `fix:` line, and stop:
+   ```bash
+   python3 -I <<SKILL_DIR>>/engine/engine.py preflight --checkout .
+   ```
 2. Resolve the repository root (the main checkout) the same way and hold it:
    ```bash
    git rev-parse --show-toplevel
    ```
+   Then, before anything starts, whether this machine's gh can read the repository (1.5.14 N10) and what this
+   checkout's Guild setup lacks (1.5.14 N11) — its own Bash call; inside the sandbox is fine, it only reads:
+   ```bash
+   python3 -I <<SKILL_DIR>>/engine/engine.py preflight --repo OWNER/REPO --checkout REPO_ROOT
+   ```
+   Exit 0 → go on; each `warn` line is told in one line with its `fix:` (it blocks nothing): `hook` — the commit
+   gate's git hook is not in place (a fresh clone: `.git/hooks/` is not tracked) → `/gld update` reinstalls it, or a
+   hook manager's own install (`lefthook install`, …) when the line names one; `harness-version` — the harness is
+   older than the plugin → `/gld update`, or newer → a newer plugin exists, update it (`/plugin` → marketplace
+   update). Never run the fix yourself — installing is the human's. Exit 4 → tell the human the failed check and its
+   `fix:` line in one line (which account to log in with, one with write access, a `GH_TOKEN` to renew, the network)
+   and stop — the engine would fail at its first GitHub read or write. Any other exit → relay its last line and stop.
+   ⚠ Never look at the credential yourself: no flag on `gh auth status` and no other command that reads or prints a
+   token (`_bash_rules.md`).
 3. Start the engine **outside the conversation's sandbox** (F4 — inside it the engine's own
    srt self check fails with `listen EPERM … srt-mux`). If the user settings list the
    pattern `python3 -I <<SKILL_DIR>>/engine/engine.py:*` under `sandbox.excludedCommands`,

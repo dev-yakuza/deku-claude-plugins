@@ -20,6 +20,15 @@ Resume works on the same machine only (the engine state lives in `~/.gld/`).
    ```bash
    gh repo view --json nameWithOwner -q .nameWithOwner
    ```
+   Then, before the human is asked anything, the preflight of `commands/engine/dev.md` step 1.2 (1.5.14 N10 · N11,
+   its own Bash call, the same handling: exit 4 → the failed check and its `fix:` line, stop; `warn` lines — `hook`,
+   `harness-version` — told, blocking nothing) — a stop answered days later meets an expired login at the engine's
+   first GitHub read otherwise, and the answer would be asked again:
+   ```bash
+   python3 -I <<SKILL_DIR>>/engine/engine.py preflight --repo OWNER/REPO --checkout .
+   ```
+   When the `gh repo view` above failed, run it without `--repo` (`… preflight --checkout .` — the repository from
+   the checkout's `origin`), relay its `fix:` line and stop.
 2. Read what waits (read-only, inside the sandbox is fine):
    ```bash
    python3 -I <<SKILL_DIR>>/engine/engine.py status --repo OWNER/REPO --issue N

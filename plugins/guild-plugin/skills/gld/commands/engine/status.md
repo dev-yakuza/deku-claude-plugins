@@ -4,7 +4,7 @@
 records of the Issue — `state.json` (step states, stop, totals), `log.jsonl` (the last events) and the attempt
 folders — and shows whether an engine is running. It never posts or labels.
 
-`$1` = Issue number · empty → steps 3 and 4 only.
+`$1` = Issue number · empty → steps 1, 3 and 4 only.
 
 > **Output language**: everything you say to the human — narration, the stop you relay, the question you ask, the
 > summary — is in `config.language` (`.claude/guild/harness.json` `language`, `_handoff.md` Section K), even though this
@@ -17,6 +17,16 @@ folders — and shows whether an engine is running. It never posts or labels.
    ```bash
    gh repo view --json nameWithOwner -q .nameWithOwner
    ```
+   Then — whether or not that call succeeded — what this checkout's Guild setup lacks (1.5.14 N11 — its own Bash
+   call, read only, no GitHub call; inside the sandbox is fine):
+   ```bash
+   python3 -I <<SKILL_DIR>>/engine/engine.py preflight --checkout . --local
+   ```
+   Only `ok` lines → say nothing. Each `warn` line → one line before the rest, with its `fix:` (`hook`: the commit
+   gate's git hook is not in place — a fresh clone has none, `.git/hooks/` is not tracked — `/gld update` reinstalls
+   it, or the hook manager's own install the line names;
+   `harness-version`: older than the plugin → `/gld update`, newer → a newer plugin exists, update it; `harness`: not
+   set up → `/gld init`). Never run the fix yourself — nothing is installed from here.
 2. Show the status (inside the sandbox is fine — it only reads `~/.gld/`):
    ```bash
    python3 -I <<SKILL_DIR>>/engine/engine.py status --repo OWNER/REPO --issue N

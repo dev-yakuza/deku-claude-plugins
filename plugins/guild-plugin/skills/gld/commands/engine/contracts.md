@@ -85,8 +85,10 @@ Reads one commit of the checkout (`--rev`; default the first of `origin/HEAD`, `
 - one row per override entry: id, target, op, verdict, problems;
 - the procedure copies (`.claude/guild/procedures/<name>.yaml|json`) that differ from the plugin's template — the
   plugin's steps a copy lacks, its own steps, the common steps that changed. The engine reads such a copy whole
-  instead of the plugin's template, so the plugin's improvements do not reach it; 1.4.0 reports this only
-  (converting a copy into overrides changes the repository's runs — a person decides);
+  instead of the plugin's template; 1.4.0 reports this only (converting a copy into overrides changes the
+  repository's runs — a person decides). 1.5.14 U: a *new plugin edition* of a template reaches the copy through
+  `/gld update` (`harness install` part `procedures` — merged from the edition the copy's `version` names,
+  `commands/engine/harness.md`); what this table shows is the difference that stays — the repository's own;
 - the role profile copies (`.claude/guild/roles/<role>.md` with a JSON head) whose fields are not the plugin
   profile's.
 

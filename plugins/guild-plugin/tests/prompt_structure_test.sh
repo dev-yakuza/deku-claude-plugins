@@ -4363,6 +4363,23 @@ hasfx "board-cards(1.5.7): engine/flow.md 에 카드 문단" "$B157_ENG_FLOW" "*
 lacksfx "board-cards(1.5.7): config.md 가 카드 시각을 run 마커에서만 찾지 않는다" "$CONFMD" "카드가 마지막으로 움직인 시각은 run 마커의 \`board_last_write\` 이고"
 hasfx "board-cards(1.5.7): config.md 가 엔진의 board.last_write 를 가리킨다" "$CONFMD" "\`sprint status --json\` → \`board.last_write\`"
 
+# ── 1.5.14 U (D2): update 가 procedures 사본에 플러그인 새 판을 병합한다 — 충돌은 사람에게, 저장소 줄은 잃지 않는다 ──
+# 이전: update.md 는 procedures 를 「reported only」 로만 다뤄 플러그인의 절차 변경이 저장소에 들어가지 않았다.
+UPDMD="$GLD/commands/update.md"
+HARNMD="$GLD/commands/engine/harness.md"
+hasfx "update(U): procedures 부분 지시가 있다" "$UPDMD" '- **Procedure copies** (`procedures` part, 1.5.14 U'
+hasfx "update(U): 충돌은 한쪽을 고르지 않는다" "$UPDMD" 'and no side is picked**: put the line in the report'
+hasfx "update(U): 충돌 해소는 사람이 손으로, version 을 적는다" "$UPDMD" 'a person merges that file by hand'
+hasfx "update(U): 사본을 직접 고치지 않는다" "$UPDMD" 'never edit the copy yourself.'
+hasfx "update(U): 기준 판이 없으면 보고만" "$UPDMD" 'a `version` the plugin never shipped (no base to merge from'
+hasfx "update(U): role-texts 부분 지시가 있다" "$UPDMD" '- **Plugin role texts** (`role-texts` part, 1.5.14 U'
+hasfx "update(U): 판 올림 거부 목록에 procedures 충돌" "$UPDMD" 'a procedure copy with a conflict)'
+hasfx "update(U): 계약 점검 줄이 procedures 새 판을 가리킨다" "$UPDMD" 'procedure is brought in by the `procedures` part below)'
+hasfx "harness.md(U): install 부분 표에 procedures" "$HARNMD" '| `procedures` | 1.5.14 U (D2):'
+hasfx "harness.md(U): install 부분 표에 role-texts" "$HARNMD" '| `role-texts` | 1.5.14 U:'
+hasfx "harness.md(U): update 부분 목록" "$HARNMD" 'gitignore · settings · hook · harness-keys · personas · procedures · role-texts):'
+lacksfx "harness.md(U): procedures 를 아무도 안 쓴다고 하지 않는다" "$HARNMD" 'Never written by any of these: `procedures/` (the engine settings — `init write`, `init profiles`)'
+
 echo "결과: PASS=$PASS FAIL=$FAIL"
 
 # ⚠ A FLOOR ON THE CHECK COUNT. This file is a long list of `hasfx`/`lacksfx` calls, and an
@@ -4370,7 +4387,7 @@ echo "결과: PASS=$PASS FAIL=$FAIL"
 # then reports FAIL=0 over silently skipped checks. That happened: PASS fell from 62 to 38 with
 # zero failures, which is the exact "green over a hole" shape these tests exist to prevent.
 # Raise the floor whenever checks are added on purpose.
-BOARD_MIN_CHECKS=1961  # 1.5.7 B: +14 board-cards checks (1972 → 1986 measured). 1.2.0 K2: 8 stage-command files removed (2111 → 1947: 2153 − 206 checks removed − 0 net new) # ⚠ 실측 PASS 와 같게 유지한다 (04-sprint-window-tests.md T9)
+BOARD_MIN_CHECKS=1973  # 1.5.14 U: +12 procedures / role-texts checks. 1.5.7 B: +14 board-cards checks (1972 → 1986 measured). 1.2.0 K2: 8 stage-command files removed (2111 → 1947: 2153 − 206 checks removed − 0 net new) # ⚠ 실측 PASS 와 같게 유지한다 (04-sprint-window-tests.md T9)
 if [ "$((PASS + FAIL))" -lt "$BOARD_MIN_CHECKS" ]; then
   echo "FAIL  실행된 검사가 $((PASS + FAIL))건뿐입니다 (최소 ${BOARD_MIN_CHECKS}건) —"
   echo "      어딘가에서 인용이 닫히지 않아 이후 검사가 문자열로 삼켜졌을 가능성이 큽니다."

@@ -20,6 +20,12 @@ THIS run — never suggest or add it.
 1. `printenv GLD_UNATTENDED` → `1` → stop with `OK: unattended — starting a flow requires a human` (a flow is only
    ever started by a person).
 2. Resolve `OWNER/REPO`: `gh repo view --json nameWithOwner -q .nameWithOwner`.
+   Then, its own call, whether gh can read it and what the checkout's setup lacks (1.5.14 N10 · N11, read only):
+   `python3 -I <<SKILL_DIR>>/engine/engine.py preflight --repo OWNER/REPO --checkout .` — exit 4 → tell the human
+   the failed check and its `fix:` line in one line and stop (every item would stop at its first GitHub read); each
+   `warn` line (`hook`, `harness-version`, …) goes into the confirmation below in one line with its `fix:` — never
+   run the fix yourself (`commands/engine/dev.md` step 1.2). When the `gh repo view` above failed, run it without
+   `--repo` (`… preflight --checkout .` — the repository from the checkout's `origin`), relay its `fix:` line and stop.
 3. The switch, read only: `python3 -I <<SKILL_DIR>>/engine/engine.py taken --repo OWNER/REPO --json` —
    `features.known.flow.enabled` false (or `features` null) → stop: the repository turns it on with a settings PR
    (`"features": {"flow": true}` in the engine settings `.claude/guild/config.json`, merged — a person's decision, `/gld config`).

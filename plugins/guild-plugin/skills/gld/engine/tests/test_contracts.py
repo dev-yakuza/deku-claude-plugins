@@ -1429,10 +1429,12 @@ LAYERS = {
     "roles": 1,                                                                 # 1.2.0 R1: the role profiles
     "policy": 1,                # 1.2.0 S5: the package gxengine/policy/ (codes, defaults, globs only — PolicyLayer)
     "complexity": 1,                                                            # 1.2.0 M6: the numbers of a diff (pure)
+    "procmerge": 1,                                                             # 1.5.14 U: a procedure copy's merge (pure)
     "comments": 1,                                                              # 1.3.0 C1: the comments of a diff (pure)
     "contracts": 2,             # 1.2.0 D3: the step contracts the engine reads (asks catalog's positions)
     "steps": 3,                 # 1.2.0 D3: the package gxengine/steps/ — checker modules, loaded by contracts only
     "basepr": 3,                # 1.5.11 S: a person's stack — dev --base PR (GitHub reads; sprintdag's stack rule)
+    "preflight": 3,             # 1.5.14 N10: engine.py preflight — can gh read the repository (two gh reads)
 }
 SAME_LAYER = {
     ("comments", "complexity"),                                                 # 1.3.0 C1: its patch parser, kind_of
@@ -1591,6 +1593,7 @@ TARGET_LAYERS = {
     "facts": "core",                                                                                       # (S1)
     "artifacts": "core",                                         # 1.2.0 S3: the artifact registry (target-design §1)
     "contracts": "core",                                         # 1.2.0 D3: core/contracts.py of target-design §1
+    "procmerge": "core",                                         # 1.5.14 U: beside procedure (templates, pure)
     # policy
     "testchange": "policy", "rules": "policy",
     "policy": "policy",                                          # 1.2.0 S5: the package gxengine/policy/
@@ -1606,6 +1609,7 @@ TARGET_LAYERS = {
     "cli": "apps", "sprint": "apps", "epic": "apps", "epicinteg": "apps", "memberrun": "apps", "triage": "apps",
     "initconfig": "apps", "initharness": "apps", "harnesswrite": "apps", "canaryrun": "apps", "rollback": "apps", "retention": "apps",
     "worktrees": "apps",                                         # 1.5.9 W: the engine's Issue worktrees removed (git, locks)
+    "preflight": "apps",                                         # 1.5.14 N10: engine.py preflight (gh reads)
     "localseat": "apps",                                         # 1.5.11 R2: the local model's seat of an engine run
     "channel": "apps", "basecheck": "apps", "digest": "apps", "incidents": "apps",
     "driver": "apps", "measure": "apps",                         # (S1) driver: apps until its loop moves to core
