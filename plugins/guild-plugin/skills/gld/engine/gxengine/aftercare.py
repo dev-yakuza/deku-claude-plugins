@@ -12,7 +12,10 @@ exactly three kinds of writes:
   ② the merged pull request's Issue closed (by the flow, GitHub or a person; never a reopened one): guild:ready,
      guild:needs-human and the Issue's step labels (its state.json steps) are taken off — no other label (§4);
   ③ notifications (codes.AftercareKind, §5): one flow tracker comment per tick with every new one and one desktop
-     notification (macOS osascript, local; its failure changes nothing).
+     notification (macOS osascript, local; its failure changes nothing). 1.5.13 D (user decision 01-01, X7): one of
+     the flow's items parked prerequisite-wait longer than PREREQUISITE_WAIT_NOTICE_S (7 days, from its stop's `at` —
+     a look again keeps it) is said once (`long-prerequisite-wait`, key = the Issue and that `at`); nothing expires it
+     and the engine lifts nothing: a person answers the plan gate, or waits on.
 
 1.5.9 W (features.worktree-cleanup, worktrees.py): with that switch on too, a pull request seen merged or closed without
 a merge has its Issue's worktree `.gld-<repo>-<N>` removed (local only — worktrees.remove's safeguards: no change git
@@ -414,6 +417,15 @@ class _Tick:
             if row["why"] == WW.UNPUSHED.value:
                 self.add(note(K.WORKTREE_KEPT, issue=issue, pr=pr, key=f"worktree:{pr}", code=row["why"]))
 
+    def long_wait(self, issue, r, stop):
+        """1.5.13 D (X7): a prerequisite-wait that began PREREQUISITE_WAIT_NOTICE_S ago or more — said once a wait."""
+        at = _epoch(stop.get("at"))
+        if at is None or self.now - at < defaults.PREREQUISITE_WAIT_NOTICE_S:
+            return
+        self.add(note(K.LONG_PREREQUISITE_WAIT, issue=issue, key=f"{LONG_WAIT_KEY}{issue}:{stop.get('at')}",
+                      pr=r.get("pr") if isinstance(r.get("pr"), int) and not isinstance(r.get("pr"), bool) else None,
+                      n=int((self.now - at) // 86400), stop=codes.StopReason.PREREQUISITE_WAIT.value))
+
     # -- the flow's stops waiting for a person (local records only) --
     def human(self):
         last = {}
@@ -428,6 +440,8 @@ class _Tick:
             except (store.CorruptFile, store.FormatMismatch, ValueError, OSError, fsafe.UnsafePath):
                 continue
             stop = (st or {}).get("stop") or {}
+            if stop.get("reason") == codes.StopReason.PREREQUISITE_WAIT.value:
+                self.long_wait(issue, r, stop)       # 1.5.13 D (X7)
             if not codes.waits_for_person(stop):      # 1.5.7 P5: a prerequisite-wait asks nobody
                 continue
             self.add(note(K.HUMAN_WAIT, issue=issue, pr=r.get("pr") if isinstance(r.get("pr"), int) else None,
@@ -452,6 +466,9 @@ def line(n):
     pr, issue = n["pr"], n["issue"]
     if n["kind"] == K.HUMAN_WAIT.value:
         return f"- waiting for a person: #{issue}" + (f" (`{n['stop']}`)" if n["stop"] else "") + f" — `/gld resume {issue}`"
+    if n["kind"] == K.LONG_PREREQUISITE_WAIT.value:
+        return (f"- waiting {n['n']} days for its prerequisites: #{issue} (`prerequisite-wait`) — nothing expires it; "
+                f"`/gld status {issue}` names them, or answer its plan gate: `/gld resume {issue} --answer …`")
     at = f"PR #{pr} (#{issue})" if pr else f"#{issue}"
     resume = f" — `/gld resume {issue} --pr-review`"
     if n["kind"] == K.MERGED.value:
@@ -470,7 +487,7 @@ def line(n):
 
 SHORT = {K.MERGED.value: "merged", K.CHANGES_REQUESTED.value: "changes requested", K.REVIEW_COMMENT.value: "review",
          K.CI_FAILED.value: "CI failed", K.HUMAN_WAIT.value: "waiting", K.WRITE_FAILED.value: "could not",
-         K.WORKTREE_KEPT.value: "worktree kept"}
+         K.WORKTREE_KEPT.value: "worktree kept", K.LONG_PREREQUISITE_WAIT.value: "prerequisite 7d+"}
 
 
 def comment_text(notes, at):
@@ -513,6 +530,20 @@ def desktop_notify(title, message, environ=None):
     return p.returncode == 0
 
 
+LONG_WAIT_KEY = "prerequisite:"
+"""1.5.13 D (X7): the key prefix of a long-prerequisite-wait note (`prerequisite:<issue>:<the stop's at>`)."""
+
+
+def keep_keys(keys):
+    """The notified keys the ledger keeps: the newest AFTERCARE_NOTIFIED_MAX. 1.5.13 D (X7): the newest
+    AFTERCARE_LONG_WAIT_KEYS_MAX long-prerequisite-wait keys are kept whatever came after them — such a wait lasts
+    weeks, and its one notice must not come back because 200 other notes came in the meantime."""
+    long_ = [k for k in keys if k.startswith(LONG_WAIT_KEY)][-defaults.AFTERCARE_LONG_WAIT_KEYS_MAX:]
+    rest = [k for k in keys if not k.startswith(LONG_WAIT_KEY)]
+    room = defaults.AFTERCARE_NOTIFIED_MAX - len(long_)
+    return (rest[-room:] if room > 0 else []) + long_
+
+
 def _deliver(t, gh, tracker, now, notify, environ):
     """Post the pending and the new notifications in one tracker comment; on success they are notified (keys kept,
     counts, recent), else each pending one's tries go up and one past AFTERCARE_WRITE_TRIES is dropped (its key kept so
@@ -544,7 +575,7 @@ def _deliver(t, gh, tracker, now, notify, environ):
             else:
                 keep.append(n)
         led["pending"] = keep
-    led["notified"] = led["notified"][-defaults.AFTERCARE_NOTIFIED_MAX:]
+    led["notified"] = keep_keys(led["notified"])
     led["recent"] = led["recent"][-10:]
     if t.notes and notify is not None:
         try:

@@ -13,7 +13,7 @@ Usage: bash tests/affected.sh <base-ref> [--list] [run_all options…]
                               the engine (names engine.py / gxengine)
   Fail-safe — everything runs (run_all.sh) when: the base is unknown, a changed file reaches no test by either rule,
   a changed engine module does not parse, or the test tools themselves change (unit_shards.py, run_all.*,
-  affected.*, engine_test.sh, test_times.json).
+  affected.*, engine_test.*, test_times.json).
   --list prints the choice (and why) without running it. Other options go to run_all.py (-j, --keep …).
 """
 import ast
@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)                                              # plugins/guild-plugin
 ENGINE = os.path.join(ROOT, "skills", "gld", "engine")
 TOOLS = {"tests/unit_shards.py", "tests/run_all.py", "tests/run_all.sh", "tests/affected.py", "tests/affected.sh",
-         "tests/engine_test.sh"}
+         "tests/engine_test.sh", "tests/engine_test.py"}
 IGNORED = {"tests/test_times.json"}                                       # measured seconds: no test reads them
 RUNS_ENGINE = ("engine.py", "gxengine")
 

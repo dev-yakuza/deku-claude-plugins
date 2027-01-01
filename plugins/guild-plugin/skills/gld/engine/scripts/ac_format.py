@@ -1,9 +1,9 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """Plugin check script `ac-format` (design §3.1 start procedure, I6) — U15.
 
 Contract of every plugin check script (codes.PluginCommand):
   run by the engine under srt with the developer boundary, cwd = the Issue worktree,
-  `python3 -I <plugin root>/skills/gld/engine/scripts/<script>.py --issue <N>`
+  `python3 -I -B <plugin root>/skills/gld/engine/scripts/<script>.py --issue <N>`
   (ac-format also takes `--stage <n>` — the engine stage, 2 when absent — and, from stage 3,
   `--deferred R3,R5` — the requirement rows a replan deferred, E30; 1.2.0 L5: `--fields stage-select` — the
   analysis may also say docs-only / config-only and `surfaces`, acparse.STAGE_SELECT_*; 1.2.0 R8b: `--fields methods`

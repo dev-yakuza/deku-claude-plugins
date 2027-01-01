@@ -2,7 +2,7 @@
 
 A command text is taken from a file of the repository or written by a human (codes.CommandSource) — never
 made up by the engine or an LLM (§7.10). The drafts are made by tools/convert_config.py (`--init`), run as a
-`python3 -I` child and read as JSON (a tool is outside the package). Everything before `write` lives under
+`python3 -I -B` child and read as JSON (a tool is outside the package). Everything before `write` lives under
 paths.init_dir — `write` is the only action that touches the checkout, and it never overwrites.
 
   doctor   the pre-checks                                   propose  draft.json + report.md + the questions

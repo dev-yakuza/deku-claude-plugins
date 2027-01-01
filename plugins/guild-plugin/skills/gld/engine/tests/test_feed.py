@@ -118,7 +118,7 @@ class Golden(unittest.TestCase):
         self.assertEqual(doc["data"]["since"], "2026-12-08")
         self.assertTrue(all(i["title"] is None for i in doc["data"]["issues"]))
         self.assertEqual(len(doc["data"]["issues"]), 6)
-        old = self.feed("snapshot", "--since", "2027-01-01")["data"]["issues"]
+        old = self.feed("snapshot", "--since", "2099-01-01")["data"]["issues"]
         self.assertEqual([i["issue"] for i in old], [1])                 # a running Issue always
 
     def test_changed_since(self):

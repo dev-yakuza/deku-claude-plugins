@@ -330,6 +330,60 @@ class Humans(World):
         self.tick([item(103, None, outcome="stopped")], NOW + 1400)
         self.assertEqual(len(self.bodies(f"issues/{TRACKER}/comments")), 1, "a new stop is a new key")
 
+    def test_a_prerequisite_wait_of_seven_days_is_said_once(self):
+        """1.5.13 D (user decision 01-01, X7): a flow item parked prerequisite-wait asks nobody (no human-wait) — once
+        it began PREREQUISITE_WAIT_NOTICE_S ago (its stop's `at`; a look again keeps it) it is said once on the flow
+        tracker (long-prerequisite-wait, the ledger's key), never again for the same wait; nothing is expired or
+        lifted (the state is untouched, no Issue write); a new wait is a new key."""
+        began = NOW - defaults.PREREQUISITE_WAIT_NOTICE_S + 3600
+        wait = {"reason": "prerequisite-wait", "at": ts(began), "prerequisites": [90], "checked_at": ts(NOW - 60)}
+        self.state(105, stop=wait)
+        stopped = [item(105, None, outcome="stopped")]
+        self.set_rules([TRACKER_POST])
+        self.tick(stopped)
+        self.assertEqual(self.calls(), [], "under 7 days: nothing (and never a human-wait)")
+        self.tick(stopped, NOW + 3600)
+        body = self.bodies(f"issues/{TRACKER}/comments")
+        self.assertEqual(len(body), 1)
+        self.assertIn("- waiting 7 days for its prerequisites: ＃105 (`prerequisite-wait`) — nothing expires it; "
+                      "`/gld status 105` names them, or answer its plan gate: `/gld resume 105 --answer …`", body[0])
+        self.assertNotIn("waiting for a person", body[0])
+        self.assertEqual([m for _, m in self.shown], ["prerequisite 7d+ #105"])
+        led = self.ledger()
+        self.assertIn(f"prerequisite:105:{ts(began)}", led["notified"])
+        self.assertEqual((led["counts"]["long-prerequisite-wait"], led["counts"]["human-wait"]), (1, 0))
+        self.assertEqual(led["recent"][-1]["kind"], "long-prerequisite-wait")
+        # (aftercare.load read it through the flow-aftercare schema: the new kind and its count are in it)
+        self.assertEqual(self.calls(), [("GET", f"issues/{TRACKER}/comments"), ("POST", f"issues/{TRACKER}/comments")],
+                         "no write to the Issue: nothing expired or lifted")
+        self.assertEqual(store.load_state(pathsmod.EnginePaths(self.home, REPO, 105))["stop"]["reason"],
+                         "prerequisite-wait")
+        self.state(105, stop=dict(wait, checked_at=ts(NOW + 7000)))       # looked at again: the same wait
+        self.set_rules([TRACKER_POST])
+        self.tick(stopped, NOW + 7200)
+        self.tick(stopped, NOW + 30 * 86400)
+        self.assertEqual(self.calls(), [], "said once a wait")
+        self.state(105, stop=dict(wait, at=ts(NOW - 8 * 86400)))          # another wait (a new stop)
+        self.tick(stopped, NOW + 30 * 86400 + 700)
+        self.assertIn("- waiting 38 days for its prerequisites: ＃105", self.bodies(f"issues/{TRACKER}/comments")[0])
+
+
+class LongWaitKeys(unittest.TestCase):
+    def test_a_long_wait_key_outlives_the_trim(self):
+        """1.5.13 D (review of X7): the ledger keeps the newest AFTERCARE_NOTIFIED_MAX keys, but the newest
+        AFTERCARE_LONG_WAIT_KEYS_MAX long-prerequisite-wait keys whatever came after — said once a wait."""
+        keys = ["prerequisite:5:2026-12-01T00:00:00Z"] + [f"human:{n}:x" for n in range(300)]
+        kept = aftercare.keep_keys(keys)
+        self.assertEqual(len(kept), defaults.AFTERCARE_NOTIFIED_MAX)
+        self.assertIn("prerequisite:5:2026-12-01T00:00:00Z", kept)
+        self.assertEqual(kept[-2], "human:299:x")
+        many = [f"prerequisite:{n}:x" for n in range(80)] + ["human:1:x"]
+        kept = aftercare.keep_keys(many)
+        self.assertEqual([k for k in kept if k.startswith("prerequisite:")],
+                         many[80 - defaults.AFTERCARE_LONG_WAIT_KEYS_MAX:80])
+        self.assertIn("human:1:x", kept)
+        self.assertEqual(aftercare.keep_keys(["human:1:x"]), ["human:1:x"])
+
 
 class Failures(World):
     def test_a_tracker_comment_that_did_not_land_is_posted_at_the_next_tick(self):

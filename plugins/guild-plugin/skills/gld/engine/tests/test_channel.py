@@ -162,12 +162,21 @@ class CommitGate(Base):
         self.assertEqual((p["write"], p["manual"]), ([], False))
         self.assertIn("lefthook.yml: already runs the gate", p["notes"])
 
+    def test_a_longer_name_is_not_the_gate(self):
+        """1.5.13 W2: `….py.disabled` is not the gate's path — nothing runs the gate, the human registers it."""
+        p = self.lefthook(f"pre-commit:\n  commands:\n    x:\n      run: python3 {channel.gate_path()}.disabled\n")
+        self.assertEqual((p["write"], p["manual"]), ([], True))
+        self.assertNotIn("lefthook.yml: already runs the gate", p["notes"])
+
     def test_lefthook_that_runs_the_old_development_gate_is_pointed_here(self):
         yml = f"pre-commit:\n  commands:\n    guild-gate:\n      run: python3 {channel.OLD_GATE} --git-hook\n"
         p = self.lefthook(yml)
         [(path, text, _mode, _root)] = p["write"]
         self.assertEqual(path, os.path.join(self.top, "lefthook.yml"))
         self.assertEqual(text, yml.replace(channel.OLD_GATE, channel.gate_path()))
+        both = yml + f"    off:\n      run: python3 {channel.OLD_GATE}.disabled\n"      # 1.5.13 W2 review
+        [(_p, text, _m, _r)] = self.lefthook(both)["write"]
+        self.assertIn(f"{channel.OLD_GATE}.disabled", text, "a longer name is not rewritten")
 
     def test_a_manager_without_a_registration_is_left_to_the_human(self):
         os.makedirs(os.path.dirname(self.hook()), exist_ok=True)

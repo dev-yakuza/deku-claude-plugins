@@ -211,5 +211,65 @@ class Covers(unittest.TestCase):
         self.assertGreater(proved, 400)
 
 
+NAMES = [  # (text, needle, dirs, prefix, named) — 1.5.13 W2 globs.names_path
+    ("see img/a.png", "img/a.png", False, False, True),
+    ("`img/a.png:3`", "img/a.png", False, False, True),
+    ("(img/a.png)", "img/a.png", False, False, True),
+    ("img/a.png.", "img/a.png", False, False, True),
+    ("./img/a.png", "img/a.png", False, False, True),
+    ("img/a.png, img/b.png", "img/b.png", False, False, True),
+    ("oldimg/a.png", "img/a.png", False, False, False),
+    ("x/img/a.png", "img/a.png", False, False, False),
+    ("x/./img/a.png", "img/a.png", False, False, False),
+    ("img/a.png.bak", "img/a.png", False, False, False),
+    ("img/a.png2", "img/a.png", False, False, False),
+    ("img/a.png/x", "img/a.png", False, False, False),
+    ("img/a.png~", "img/a.png", False, False, False),
+    ("img/a.png_old", "img/a.png", False, False, False),
+    ("img/a.png.bak then img/a.png", "img/a.png", False, False, True),
+    ("/tmp/wt/tests/test_a.py:12: AssertionError", "tests/test_a.py", True, False, True),
+    ("FAILED tests/test_a.py::test_x", "test_a.py", True, False, True),
+    ("xtest_a.py failed", "test_a.py", True, False, False),
+    ("test_a.py.orig", "test_a.py", True, False, False),
+    ("'goldens/stats_times_${mode}.png'", "stats_times_", True, True, True),
+    ("'xstats_times_dark.png'", "stats_times_", True, True, False),
+    ("'stats_times_dark.png'", "stats_times_", True, False, False),
+    ("명세 이미지/가.png 참고", "이미지/가.png", False, False, True),
+    ("명세이미지/가.png", "이미지/가.png", False, False, True),        # a non-ASCII neighbour is a boundary
+    ("img/a.png를 열어 확인", "img/a.png", False, False, True),
+    ("이미지a.png를 비교", "a.png", True, False, True),
+    ("", "a.png", False, False, False),
+    ("a.png", "", False, False, False),
+    (None, "a.png", False, False, False),
+]
+
+
+class NamesPath(unittest.TestCase):
+    def test_a_whole_name_only(self):
+        for text, needle, dirs, prefix, want in NAMES:
+            with self.subTest(text=text, needle=needle, dirs=dirs, prefix=prefix):
+                self.assertIs(G.names_path(text, needle, dirs=dirs, prefix=prefix), want)
+
+    def test_replace_path(self):
+        self.assertEqual(G.replace_path("run a/g.py; a/g.py.disabled; xa/g.py", "a/g.py", "b/g.py", dirs=True),
+                         "run b/g.py; a/g.py.disabled; xa/g.py")
+        self.assertEqual(G.replace_path("none here", "a/g.py", "b/g.py"), "none here")
+
+    def test_the_runner_s_red_log(self):
+        """runner._log_names / _issue_tests_named: the repro file by path or file name, as a whole name."""
+        import os
+        import tempfile
+        from gxengine import runner
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "log")
+            for text, want in (("FAILED /w/tests/test_a.py::t", True), ("test_a.py:3: assert", True),
+                               ("\x1b[2mtests/\x1b[22m\x1b[1mtest_a.py\x1b[22m", True),
+                               ("FAILED tests/xtest_a.py::t", False), ("tests/test_a.py.orig", False)):
+                with open(log, "w") as f:
+                    f.write(text)
+                with self.subTest(text=text):
+                    self.assertIs(runner._log_names(log, ["tests/test_a.py"]), want)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import defaults, fsafe, jsontext, repoconfig, roles as rolesmod
+from . import defaults, fsafe, globs, jsontext, repoconfig, roles as rolesmod
 
 D = None
 """What this module takes from the edition (initharness.harness_deps(): the commit gate's hook plan, the checkout's
@@ -211,7 +211,8 @@ def local_extension(top, have, want):
     if os.path.isdir(rules_dir) and not os.path.islink(rules_dir):
         for name in sorted(os.listdir(rules_dir)):
             stem = name[:-3]
-            if name.endswith(".md") and name not in CENTRAL_RULES and not any(stem in m for m in modules):
+            if name.endswith(".md") and name not in CENTRAL_RULES and not any(   # 1.5.13 W2: `api` is not `rapid`
+                    globs.names_path(m, stem, dirs=True) or globs.names_path(m, name, dirs=True) for m in modules):
                 out.append(f"rules/{name} has no reader in gates/scripts/local/")
     return out
 

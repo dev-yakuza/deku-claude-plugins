@@ -1,11 +1,11 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """Plugin check script `verify-gate` (design §2.1, §7.11, F5) — U15 (script) / U9 (engine side).
 
 Runs the 0.98.7 commit gate over the recorded base range without changing the gate:
 the engine (outside srt) builds the temp tree — `worktree add --detach <tmp> <base SHA>`
 + `read-tree -m -u <base SHA> <HEAD SHA>` (gitops.temp_tree_for_gate) — then runs this
 script under srt with writes allowed only in the temp tree, cwd = the temp tree:
-  `python3 -I <plugin root>/skills/gld/engine/scripts/verify_gate.py --issue <N>`
+  `python3 -I -B <plugin root>/skills/gld/engine/scripts/verify_gate.py --issue <N>`
 which runs the plugin-install-path `skills/gld/gates/gate_precommit.py --git-hook`
 and returns its verdict (0 pass / 1 blocked). The engine throws the temp tree away.
 Only after the step's control-file check passed (the gate imports HEAD-side local scripts).
@@ -47,7 +47,7 @@ def _lines(text):
 def run_gate(gate, cwd):
     """(returncode, stdout, stderr) of `gate --git-hook` in `cwd`; returncode None on a timeout."""
     try:
-        p = subprocess.run([sys.executable, "-I", gate, "--git-hook"], cwd=cwd, stdin=subprocess.DEVNULL,
+        p = subprocess.run([sys.executable, "-I", "-B", gate, "--git-hook"], cwd=cwd, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return None, "", ""

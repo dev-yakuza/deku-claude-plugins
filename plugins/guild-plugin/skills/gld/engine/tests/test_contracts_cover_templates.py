@@ -164,7 +164,7 @@ class GeneratedFilesAreFresh(unittest.TestCase):
     def test_committed_equals_a_new_generation(self):
         diff = G.differences()
         self.assertEqual(diff, [], "data/steps is not what the sources give — run "
-                                   "`python3 -I tools/gen_contracts.py` in the engine folder and commit data/steps")
+                                   "`python3 -I -B tools/gen_contracts.py` in the engine folder and commit data/steps")
 
     def test_differences_name_missing_stale_and_extra_files(self):
         import shutil

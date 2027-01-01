@@ -874,7 +874,8 @@ def plugin_args_for(name, stage, args=()):
 
 
 def plugin_command_line(name, plugin_root, issue, args=()):
-    """`python3 -I <plugin root>/skills/gld/engine/scripts/<script> --issue <N> [args]` (interfaces §2.7)."""
+    """`python3 -I -B <plugin root>/skills/gld/engine/scripts/<script> --issue <N> [args]` (interfaces §2.7; -B: the
+    ac scripts import gxengine and -I ignores PYTHONDONTWRITEBYTECODE — 1.5.13 P E3b)."""
     if name not in PLUGIN_SCRIPTS:
         raise RunnerError(f"{name!r} is not a plugin check command ({sorted(PLUGIN_SCRIPTS)})")
     if not isinstance(plugin_root, str) or not os.path.isabs(plugin_root):
@@ -884,7 +885,7 @@ def plugin_command_line(name, plugin_root, issue, args=()):
         raise RunnerError(f"plugin check script missing: {script}")
     if isinstance(issue, bool) or not isinstance(issue, int) or issue < 1:
         raise RunnerError(f"bad issue number {issue!r}")
-    return " ".join([f"python3 -I {shlex.quote(script)} --issue {issue}"] + [shlex.quote(a) for a in args])
+    return " ".join([f"python3 -I -B {shlex.quote(script)} --issue {issue}"] + [shlex.quote(a) for a in args])
 
 
 def run_plugin_command(name, inp, attempt_dir, base_env, srt_bin, timeout_s, plugin_root, args=(), **kw):
@@ -1461,10 +1462,11 @@ def _issue_tests_named(ctx, cfg, head_sha, log_file):
         with open(log_file, "rb") as f:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - LOG_SCAN_BYTES))
-            text = f.read().decode("utf-8", "replace")
+            text = _ANSI.sub("", f.read().decode("utf-8", "replace"))
     except OSError:
         return None, None
-    return tests, [p for p in tests if p in text or os.path.basename(p) in text]
+    return tests, [p for p in tests if globs.names_path(text, p, dirs=True)              # 1.5.13 W2: whole names
+                   or globs.names_path(text, os.path.basename(p), dirs=True)]
 
 
 def _repro_check(raw, st, attempt, issue, paths, attempt_dir, base_env, srt_bin, timeout_s, heavy, spec, notes):
@@ -1983,7 +1985,8 @@ NAMED_LOG_MAX_BYTES = 64 * 1024 * 1024
 def _log_names(path, files):
     """1.0.4 (K8-2, whole-command mode): True when the run's output names one of `files` — the path as written,
     or its file name (a runner may print an absolute path, or the file name alone). The log is read as bytes up
-    to NAMED_LOG_MAX_BYTES (its end, where the failure summary is)."""
+    to NAMED_LOG_MAX_BYTES (its end, where the failure summary is). 1.5.13 W2: named as a whole name
+    (globs.names_path, any folder before it) — `xtest_a.py`, `test_a.py.orig` do not name `test_a.py`."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -1991,11 +1994,9 @@ def _log_names(path, files):
             data = f.read()
     except OSError:
         return False
-    for rel in files:
-        for needle in {rel, os.path.basename(rel)}:
-            if needle and needle.encode("utf-8", "surrogateescape") in data:
-                return True
-    return False
+    text = _ANSI.sub("", data.decode("utf-8", "surrogateescape"))      # a colored runner: `\x1b[1ma.test.ts`
+    return any(globs.names_path(text, needle, dirs=True)                 # 1.5.13 W2: as a whole name
+               for rel in files for needle in {rel, os.path.basename(rel)})
 
 
 def _log_tail(path):

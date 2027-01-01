@@ -1,8 +1,8 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """Step contracts from the templates — 1.2.0 S2 (target-design §2, migration-plan ①).
 
-    python3 -I tools/gen_contracts.py           write data/steps/<id>.json
-    python3 -I tools/gen_contracts.py --check   exit 1 when the committed files differ from a new generation
+    python3 -I -B tools/gen_contracts.py           write data/steps/<id>.json
+    python3 -I -B tools/gen_contracts.py --check   exit 1 when the committed files differ from a new generation
 
 Reads data/start.json, data/templates/*.json and data/catalog.json — the files the engine still reads — and
 writes one contract per step id (schemas/step-contract). 1.2.0 L7: data/switches/<switch>.json says what a feature
@@ -444,7 +444,7 @@ def main(argv=None):
             for f, what in diff:
                 print(f"{what}: data/steps/{f}")
             if diff:
-                print("run python3 -I tools/gen_contracts.py")
+                print("run python3 -I -B tools/gen_contracts.py")
             return 1 if diff else 0
         names = write()
     except GenError as e:

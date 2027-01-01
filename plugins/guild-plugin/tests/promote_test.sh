@@ -309,15 +309,71 @@ EMPTY="$(g "$E" commit-tree "$(g "$E" mktree < /dev/null)" -m "a commit without 
 TMPDIR="$TD" tool ship --src "$P" --public "$U12" --out "$T/ship14" --green-dir "$GD" --rev "$EMPTY" > "$T/s14.out" 2>&1; rc=$?
 same "ship --rev of a commit without the plugin is refused, nothing left" \
   "$rc $(grep -c "has no plugins/guild-plugin/.claude-plugin/plugin.json" "$T/s14.out") $(ls -A "$TD" | wc -l | tr -d ' ') $(g "$U12" rev-parse HEAD)" "2 1 0 $PUB0"
+
+echo "== build --rev (1.5.13 T)"                  # the working tree still: a later commit, an untracked file, a lost x bit
+TMPDIR="$TD" tool build --src "$P" --out "$T/brev" --rev "${DEV_SHA:0:10}" --json > "$T/br1.json" 2>"$T/br1.err"; rc=$?
+BR="$T/brev/guild-plugin"
+same "build --rev: the commit's tree, not the working tree (a later commit, an untracked file, a lost x bit)" \
+  "$rc $(jq_ "$BR/.claude-plugin/plugin.json" 'd["version"]')|$(cat "$BR/skills/gld/a.md")|$([ -e "$BR/skills/gld/wip.md" ] && echo wip || echo no-wip)|$([ -x "$BR/skills/gld/run.sh" ] && echo x || echo no-x)" \
+  "0 1.2.0|run /gld dev 42 — labels guild:analyze, branch gld/42|no-wip|x"
+grep -q "at commit \`$DEV_SHA\`" "$BR/PROMOTED.md" && ! grep -q "uncommitted" "$BR/PROMOTED.md" \
+  && ok "build --rev: PROMOTED.md names the full commit, clean" || bad "build --rev PROMOTED.md" "$(cat "$BR/PROMOTED.md" "$T/br1.err")"
+same "build --rev: the report names the commit and --src (not the temporary folder)" \
+  "$(jq_ "$T/br1.json" 'd["from"]["commit"], d["from"]["path"], d["from"]["dirty"]')" "('$DEV_SHA', '$P', False)"
+same "build --rev: the copy = the rc of that commit" "$(tool compare "$BR" --rc "$RCS/1.2.0-rc.1" | tail -n 1)" "compare --rc: OK (0 difference(s))"
+same "build --rev leaves nothing: no worktree, no ref, the working tree as it was, the temporary folder empty" \
+  "$(n_wt) $(n_refs) $([ "$(g "$E" status --porcelain)" = "$ST0" ] && echo same || echo changed) $(ls -A "$TD" | wc -l | tr -d ' ')" "$WT0 $REFS0 same 0"
+RCR="$T/rcr"
+TMPDIR="$TD" tool build --src "$P" --out "$RCR" --rc --rev "$DEV_SHA" > "$T/br2.out" 2>&1 \
+  && grep -q "^  commit $DEV_SHA — the working tree of $P not used" "$T/br2.out" \
+  && grep -q "at commit \`$DEV_SHA\`" "$RCR/1.2.0-rc.1/guild-plugin/PROMOTED.md" \
+  && ok "build --rc --rev: the rc of that commit, the text output names it" || bad "build --rc --rev" "$(cat "$T/br2.out")"
+TMPDIR="$TD" tool build --src "$P" --out "$RCR" --rc --rev "$DEV_SHA" > "$T/br3.out" 2>&1; rc=$?
+same "build --rc --rev of the commit of the last rc is refused (use it)" \
+  "$rc $(grep -c '1.2.0-rc.1 is commit' "$T/br3.out") $([ -e "$RCR/1.2.0-rc.2" ] && echo made || echo none)" "2 1 none"
+TMPDIR="$TD" tool build --src "$P" --out "$RCR" --rc --rev HEAD >/dev/null 2>&1 \
+  && same "build --rc --rev of another commit: the next rc, that commit's content" \
+       "$(grep -c "at commit \`$LATER2\`" "$RCR/1.2.0-rc.2/guild-plugin/PROMOTED.md") $(tail -n 1 "$RCR/1.2.0-rc.2/guild-plugin/skills/gld/a.md")" \
+       "1 a later change, not released" || bad "build --rc --rev HEAD" "$(ls "$RCR")"
+tool build --src "$P" --out "$T/brev2" --rev no-such-rev > "$T/br4.out" 2>&1; rc=$?
+same "build --rev of no commit is refused, nothing built" "$rc $(grep -c 'no-such-rev is no commit' "$T/br4.out") $([ -e "$T/brev2" ] && echo built || echo none)" "2 1 none"
+tool build --src "$P" --out "$T/brev2" --rev "$DEV_SHA" --allow-dirty >/dev/null 2>&1; rc=$?
+same "build --rev with --allow-dirty is refused (a commit is clean)" "$rc $([ -e "$T/brev2" ] && echo built || echo none)" "2 none"
+mkdir -p "$E/__pycache__/tmp"                                        # an ignored folder inside the repository
+TMPDIR="$E/__pycache__/tmp" tool build --src "$P" --out "$T/brev3" --rev "$DEV_SHA" > "$T/br5.out" 2>&1; rc=$?
+same "build --rev with TMPDIR inside a checkout is refused (git would read an ignored folder as empty), nothing built or left" \
+  "$rc $(grep -c 'is inside the git checkout' "$T/br5.out") $([ -e "$T/brev3" ] && echo built || echo none) $(ls -A "$E/__pycache__/tmp" | wc -l | tr -d ' ')" "2 1 none 0"
+rm -rf "$E/__pycache__"
+same "build --rev: still nothing left behind" "$(ls -A "$TD" | wc -l | tr -d ' ') $([ "$(g "$E" status --porcelain)" = "$ST0" ] && echo same || echo changed)" "0 same"
 rm -f "$P/skills/gld/wip.md"; g "$E" reset -q --hard "$DEV_SHA"
 
 echo "== next-dev --worktree (1.5.7 R)"
 tool next-dev "$P" --worktree "$T/nd0" --patch > "$T/nd0.out" 2>&1; rc=$?
 same "a version not released (no tag) is refused, nothing made" "$rc $([ -e "$T/nd0" ] && echo made || echo none)" "2 none"
+tool check-version "$P" > "$T/cv0.out" 2>&1; rc=$?
+same "check-version of a development tree whose version has no tag: no warning" "$rc $(grep -c '^warning:' "$T/cv0.out")" "0 0"
 g "$E" fetch -q "$U" "refs/tags/guild-plugin--v1.2.0:refs/tags/guild-plugin--v1.2.0"   # the tag of the release above
 TAGC="$(g "$E" rev-parse 'guild-plugin--v1.2.0^{commit}')"
 tool build --src "$P" --out "$RCS" --rc > "$T/rc5.out" 2>&1; rc=$?
 same "build --rc of a released version (its tag exists) is refused" "$rc $(grep -c '1.2.0 is released' "$T/rc5.out")" "2 1"
+echo "== a released version's tag seen on every path (1.5.13 T)"
+tool check-version "$P" > "$T/cv1.out" 2>&1; rc=$?
+same "check-version: a development tree at a released version warns (exit 0), naming the tag, the repository and next-dev" \
+  "$rc $(grep -c "^warning: the tag guild-plugin--v1.2.0 exists in $E — 1.2.0 is released; open the next development version (\`promote.py next-dev --worktree" "$T/cv1.out") $(tail -n 1 "$T/cv1.out")" \
+  "0 1 check-version: development 1.2.0-dev.3 OK (1 warning(s))"
+tool build --src "$P" --out "$T/bw" > "$T/bw.out" 2>&1; rc=$?
+same "build (no --rc) of a released version: made, with a warning it is no new release" \
+  "$rc $(grep -c '^warning: the tag guild-plugin--v1.2.0 exists in .* this build is not a new release' "$T/bw.out") $([ -d "$T/bw/guild-plugin" ] && echo built || echo none)" "0 1 built"
+TMPDIR="$TD" tool build --src "$P" --out "$T/bw2" --rev "$DEV_SHA" --json > "$T/bw2.json" 2>/dev/null
+same "build --rev --json of a released version: the warning in the report" "$(jq_ "$T/bw2.json" 'len(d["warnings"])')" 1
+U14="$T/public14"; cp -R "$T/public-pristine" "$U14"                 # a public checkout that never saw the tag
+tool release --src "$P" --public "$U14" > "$T/r14.out" 2>&1; rc=$?
+same "release: the tag in the development repository refuses it too, nothing written" \
+  "$rc $(grep -c "the tag guild-plugin--v1.2.0 exists in $E" "$T/r14.out") $(g "$U14" rev-parse HEAD) $(g "$U14" status --porcelain | wc -l | tr -d ' ')" "2 1 $PUB0 0"
+C15="$T/clone15"; git clone -q "$T/public-pristine" "$C15"                 # --repo: a public clone without the tag
+tool public-worktree --src "$P" --repo "$C15" --path "$T/pw15" --no-fetch > "$T/pw15.out" 2>&1; rc=$?
+same "public-worktree --repo <a clone without the tag>: the development repository's tag refuses it, nothing made" \
+  "$rc $(grep -c "the tag guild-plugin--v1.2.0 exists in $E" "$T/pw15.out") $([ -e "$T/pw15" ] && echo made || echo none) $(g "$C15" branch --list 'release/*' | wc -l | tr -d ' ')" "2 1 none 0"
 tool next-dev "$P" --worktree "$T/nd1" >/dev/null 2>&1; same "--worktree without --minor / --patch is refused" "$?" 2
 tool next-dev "$P" --worktree "$T/nd1" --n >/dev/null 2>&1; same "--worktree with --n is refused" "$?" 2
 tool next-dev "$P" --worktree "$T/nd1" --patch > "$T/nd1.out" 2>&1 && ok "next-dev --worktree --patch" || bad "next-dev --worktree" "$(cat "$T/nd1.out")"
@@ -330,6 +386,8 @@ same "the commit: those two files, the standard message" \
   "$(g "$T/nd1" show --name-only --format=%s HEAD | tr '\n' '|')" \
   "chore(gld): open 1.2.1-dev.1 after the 1.2.0 release (guild-plugin--v1.2.0, public ${TAGC:0:8})||.claude-plugin/marketplace.json|plugins/guild-plugin/.claude-plugin/plugin.json|"
 same "the checkout it ran from is untouched" "$(g "$E" rev-parse --abbrev-ref HEAD) $(g "$E" rev-parse HEAD) $(g "$E" status --porcelain | wc -l | tr -d ' ')" "main $DEV_SHA 0"
+tool check-version "$T/nd1/plugins/guild-plugin" --marketplace "$T/nd1/.claude-plugin/marketplace.json" > "$T/cv2.out" 2>&1; rc=$?
+same "after next-dev check-version of the new line warns no more (1.5.13 T)" "$rc $(grep -c '^warning:' "$T/cv2.out")" "0 0"
 tool next-dev "$P" --worktree "$T/nd1b" --patch >/dev/null 2>&1; rc=$?
 same "the branch exists: refused, nothing made" "$rc $([ -e "$T/nd1b" ] && echo made || echo none)" "2 none"
 ORPH="$(g "$E" commit-tree "$DEV_SHA^{tree}" -m "a commit without the released one")"

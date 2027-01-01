@@ -105,6 +105,31 @@ class Facts(World):
         self.assertEqual(got["head_refs"], ["docs/specs/1623/execute-evidence.md", "docs/specs/42/analysis.md"])
         self.assertEqual(runner.SPECS_ROOT, "docs/specs/")
 
+    def test_a_longer_name_is_no_reference(self):
+        """1.5.13 W2: a file name counts as a whole name — `old_unused.png` (no test names it: an old orphan) is not
+        named by a deleted test's `xold_unused.png` / `old_unused.png.bak`; the stem is matched on its left only."""
+        base = self.change({"test/other_test.dart": "// 'xold_unused.png' 'old_unused.png.bak' 'old_unused.pngx'\n"})
+        head = self.change(delete=["test/other_test.dart", GOLDENS + "old_unused.png"])
+        got = gitops.orphan_facts(self.ctx, base, head, GOLDENS + "old_unused.png", skip=(runner.SPECS_ROOT,))
+        self.assertEqual((got["base_refs"], got["head_refs"]), ([], []))
+        self.assertFalse(allowance.orphaned(got, lambda p: True), "an old orphan, not this Issue's")
+        self.assertEqual(gitops.files_naming(self.ctx, base, "old_unused.png"), [])
+        self.assertEqual(gitops.files_naming(self.ctx, base, "d_unused", prefix=True), [])
+        self.assertEqual(gitops.files_naming(self.ctx, base, "old_unused", prefix=True), ["test/other_test.dart"])
+        self.assertEqual(gitops.files_naming(self.ctx, self.base, "stats_mixed.png"),
+                         ["docs/specs/1623/execute-evidence.md", HARNESS])
+        self.assertEqual(gitops.files_naming(self.ctx, base, "old_unused.png", whole=False), ["test/other_test.dart"])
+
+    def test_a_reference_left_at_head_is_any_holding_of_the_name(self):
+        """Review: HEAD's side stays as wide as before (fail-closed) — `xold_unused.png` at HEAD keeps the golden."""
+        base = self.change({"test/a_test.dart": "// 'goldens/old_unused.png'\n", "lib/x.dart": "// none\n"})
+        head = self.change({"lib/x.dart": "// 'xold_unused.png'\n"}, delete=["test/a_test.dart",
+                                                                           GOLDENS + "old_unused.png"])
+        got = gitops.orphan_facts(self.ctx, base, head, GOLDENS + "old_unused.png", skip=(runner.SPECS_ROOT,))
+        self.assertEqual((got["base_refs"], got["head_refs"]),
+                         ([{"path": "test/a_test.dart", "change": "deleted"}], ["lib/x.dart"]))
+        self.assertFalse(allowance.orphaned(got, lambda p: p.startswith("test/")))
+
     def test_the_judgment(self):
         T = lambda p: p.startswith("test/")                                                     # noqa: E731
         ok = {"head_refs": [], "base_refs": [{"path": "test/a_test.dart", "change": "deleted"},

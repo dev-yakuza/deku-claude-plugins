@@ -195,15 +195,23 @@ class MemberRunner:
     def state(self, issue):
         return store.load_state(self.paths(issue))
 
-    def end(self, row, outcome, block=None, cause=None, stop_reason=None, stop_detail=None, stop_status=None):
+    def end(self, row, outcome, block=None, cause=None, stop_reason=None, stop_detail=None, stop_status=None,
+            stop_escalated=False):
         row.update(outcome=outcome.value, block=block, cause=cause, stop_reason=stop_reason, stop_detail=stop_detail)
-        self.set_stop_status(row, stop_status)
+        self.set_stop_status(row, stop_status, stop_escalated)
         return True
 
-    def set_stop_status(self, row, status):
+    def set_stop_status(self, row, status, escalated=False):
         """1.5.10 M: what stop_status(row) answers until the row's next end (an outcome set without end() — the
-        epic's dropped child — sets None)."""
+        epic's dropped child — sets None). 1.5.13 D: and stop_escalated(row)."""
         self.__dict__.setdefault("_stop_status", {})[row["issue"]] = status
+        self.__dict__.setdefault("_stop_escalated", {})[row["issue"]] = escalated is True
+
+    def stop_escalated(self, row):
+        """1.5.13 D: the stop the row's last end() named is an epic's stop a person escalated (epic.json
+        stop.escalated) — member-end data `stop_escalated: true` (only then): it waits for a person even when its
+        reason is epic-waiting (codes.ended_waiting_for_person)."""
+        return self.__dict__.get("_stop_escalated", {}).get(row["issue"], False)
 
     def stop_status(self, row):
         """1.5.10 M (D §6-3): the status of the stop (needs_human / needs_leader) the row's last end() named — the
@@ -424,7 +432,8 @@ class MemberRunner:
             code = _refused_code(list(store.read_log(paths))[seen:])
         if block == B.QUOTA.value:
             self.note_quota(stop)
-        return self.end(row, O(outcome), block, stop_reason=code, stop_detail=detail, stop_status=status)
+        return self.end(row, O(outcome), block, stop_reason=code, stop_detail=detail, stop_status=status,
+                        stop_escalated=judged.get("escalated") is True)
 
     def judge_member(self, rc, state, issue):
         """(MemberOutcome value, MemberBlock value or None) of a member that ran — judge() unless the supervisor
@@ -621,7 +630,8 @@ class Supervisor(MemberRunner):
         write). Never raises — the board is a view (an unexpected error turns the cards off for the run)."""
         try:
             c = self.cards()
-            got = (column, None) if column is not None else boardcards.column_of(row, self.stop_status(row))
+            got = (column, None) if column is not None else boardcards.column_of(row, self.stop_status(row),
+                                                                                           self.stop_escalated(row))
             if c is not None and got is not None:
                 c.want(row["issue"], got[0], got[1], pr=row.get("pr"))
         except Exception as e:  # noqa: BLE001

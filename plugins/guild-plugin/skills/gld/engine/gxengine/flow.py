@@ -201,8 +201,25 @@ def _epoch(ts):
         return None
 
 
+def _epic_waiting_until(paths):
+    """The time an epic's `epic-waiting` stop is looked at again (its `at` + FLOW_RECHECK_S), else None."""
+    try:
+        epic = store.load_epic(paths)
+    except UNREADABLE:
+        epic = None
+    stop = (epic or {}).get("stop") or {}
+    if stop.get("reason") == codes.StopReason.EPIC_WAITING.value and stop.get("escalated") is not True:
+        at = _epoch(stop.get("at"))
+        return None if at is None else at + defaults.FLOW_RECHECK_S
+    return None
+
+
 def local_of(home, repo, n):
-    """flowqueue's `local` entry of Issue n on this machine, or None (no engine state here)."""
+    """flowqueue's `local` entry of Issue n on this machine, or None (no engine state here). 1.5.13 D (X2): an epic's
+    parent has no state.json (epic.py) — with its epic.json stopped epic-waiting (not escalated) it still has an entry
+    (no record: the flow starts it with `dev` as before), so a flow run looks at the wait again only after
+    FLOW_RECHECK_S (flowqueue retry-after) now that the parent carries no guild:needs-human for it. The run it stopped
+    in does not (the item is passed, as a prerequisite-wait's): a later flow run does."""
     paths = pathsmod.EnginePaths(home, repo, n)
     try:
         state = store.load_state(paths)
@@ -210,20 +227,16 @@ def local_of(home, repo, n):
         return {"record": True, "mode": None, "stop": None, "finished": False, "running": False,
                 "epic_waiting_until": None, "unreadable": True}
     if state is None:
-        return None
+        until = _epic_waiting_until(paths)
+        return None if until is None else {"record": False, "mode": None, "stop": None, "finished": False,
+                                           "running": False, "epic_waiting_until": until}
     stop = state.get("stop")
     out = {"record": True, "mode": state.get("mode"), "finished": memberrun.finished(state),
            "running": lifecycle.lock_holder(paths) is not None, "epic_waiting_until": None,
            "stop": None if not stop else {k: stop.get(k) for k in ("status", "reason", "detail", "reset_at")}}
     if stop and stop.get("reason") in codes.WAITING_STOPS:       # 1.5.7 P5: what the prerequisite-wait waits for
         out["prerequisites"] = [n for n in stop.get("prerequisites") or () if isinstance(n, int)]
-    try:
-        epic = store.load_epic(paths)
-    except UNREADABLE:
-        epic = None
-    if epic and (epic.get("stop") or {}).get("reason") == codes.StopReason.EPIC_WAITING.value:
-        at = _epoch((epic.get("stop") or {}).get("at"))
-        out["epic_waiting_until"] = None if at is None else at + defaults.FLOW_RECHECK_S
+    out["epic_waiting_until"] = _epic_waiting_until(paths)
     return out
 
 
@@ -1097,7 +1110,9 @@ class _Run(memberrun.Supervisor):
         self.log(EV.QUEUE, data={"items": [q["issue"] for q in got["queue"]][:defaults.FLOW_QUEUE_SHOWN],
                                  "skipped": {s["issue"]: s["reason"] for s in got["skipped"]},
                                  "counts": flowqueue.counts(got), "reads": extra.get("reads")})
-        self.passing = flowqueue.passing(got)
+        # 1.5.13 D: an item this run passed (stopped / refused / blocked) is not picked again in it — its skip that
+        # passes on its own (an epic-waiting's retry-after) holds nothing; the next flow run looks at it again
+        self.passing = [s for s in flowqueue.passing(got) if s["issue"] not in self.passed]
         self.epics_on = bool(facts.get("epics_on"))
         self.epic_numbers = {x["number"] for x in facts["issues"] if flowqueue.EPIC_LABEL in flowqueue._labels(x)}
         return next((q for q in got["queue"] if q["issue"] not in self.passed or q["action"] == codes.FlowAction.ANSWER.value), None)
@@ -1117,8 +1132,11 @@ class _Run(memberrun.Supervisor):
             self.wait_window()
             self.s["waits"]["window"] = round(self.s["waits"]["window"] + (self.u.now() - t0), 3)
         if self.quota_waits():
+            # 1.5.13 D (N2b, user decision 01-01): a reset the engine read off the session's rate_limit_event (resetsAt,
+            # memberrun.note_quota — never a guess) within FLOW_QUOTA_WAIT_MAX_S is waited for (waiting-for-quota, the
+            # time in flow.json quota_reset_at and the wait line), then the flow goes on; unknown or further → halted
             reset = self.s["quota_reset_at"]
-            if self.quota_unknown or reset is None or reset - self.u.now() > defaults.INFRA_WAIT_MAX_S:
+            if self.quota_unknown or reset is None or reset - self.u.now() > defaults.FLOW_QUOTA_WAIT_MAX_S:
                 raise Halt(HL.QUOTA, "the quota resets " + ("at an unknown time" if reset is None or self.quota_unknown
                                                             else "at " + store.now_ts(reset)) + " — run flow run again then")
             self.hold("quota", f"the quota resets at {store.now_ts(reset)}", until=reset)
@@ -1273,6 +1291,8 @@ class _Run(memberrun.Supervisor):
         data = {"rc": row["rc"], "cost_usd": cost, "pr": row["pr"], "stop_reason": row["stop_reason"],
                 "stop_detail": row["stop_detail"], "stop_status": self.stop_status(row),
                 "log_code": row["stop_reason"] if row["outcome"] == O.REFUSED.value else None}
+        if self.stop_escalated(row):
+            data["stop_escalated"] = True                 # 1.5.13 D: an escalated epic stop waits for a person
         if row["outcome"] == O.BLOCKED.value:
             self.log(EV.MEMBER_BLOCKED, issue=row["issue"], outcome=row["outcome"], block=row["block"],
                      cause=row["cause"], data=data)
@@ -1766,6 +1786,8 @@ def status_text(rep):
         return "\n".join(lines) + "\n"
     head = f"- run {f['run']}: {f['state']}" + (f" ({f['halt']})" if f["halt"] else "") + (
         f" ({f['finish']})" if f["finish"] else "")
+    if f["state"] == ST.WAITING_FOR_QUOTA.value and isinstance(f.get("quota_reset_at"), (int, float)):
+        head += f" until {store.now_ts(f['quota_reset_at'])} (the quota's reset)"       # 1.5.13 D (N2b)
     if rep["running"]:
         head += f" — supervisor running (pid {rep['pid']})"
     elif f["state"] not in codes.FLOW_ENDED:
@@ -1839,8 +1861,8 @@ FACTS_DEFINITIONS = {
     "cycle_s": "항목 시작(흐름 log 의 그 이슈 첫 member-start, 없으면 장부 row.started) → gld/<N> PR 의 가장 이른 merged_at(초)",
     "review_wait_s": sprintfacts.DEFINITIONS["review_wait_s"],
     "human_wait_s": "흐름 log 의 member-end(outcome stopped) → 같은 이슈의 다음 member-start 구간 합(초). 마지막 구간이 "
-                    "열려 있으면 지금까지(human_ongoing). data.stop_reason 이 codes.WAITING_STOPS(prerequisite-wait)인 "
-                    "정지는 아무에게도 묻지 않으므로 빼고(1.5.8 D — human_queue 의 codes.waits_for_person 과 같은 기준), "
+                    "열려 있으면 지금까지(human_ongoing). data.stop_reason 이 codes.WAITING_STOPS(prerequisite-wait, 1.5.13 D: "
+                    "epic-waiting 도)인 정지는 아무에게도 묻지 않으므로 빼고(1.5.8 D — human_queue 의 codes.waits_for_person 과 같은 기준), "
                     "data.stop_status 가 needs_human 이 아닌 정지(needs_leader — 리더를 다시 부름)도 뺌(1.5.10 M, "
                     "codes.ended_waiting_for_person; 그 필드가 없는 1.5.10 전 줄은 stop_reason 만으로)",
     "waits": "flow.json waits — 이 실행이 사유별로 기다린 초(window·quota·base·merge·human·idle)",
@@ -1899,7 +1921,7 @@ def report(fp, out, segment=None):
 
 def _human_wait(lines, issue, now):
     """(seconds or None, ongoing) of member-end stopped → the issue's next member-start (FACTS_DEFINITIONS). 1.5.8 D: a
-    stop of WAITING_STOPS (a prerequisite-wait: nobody is asked) opens no human wait — human_queue's rule
+    stop of WAITING_STOPS (a prerequisite-wait, 1.5.13 D an epic member's epic-waiting: nobody is asked) opens no human wait — human_queue's rule
     (codes.waits_for_person), so tune's answer wait (answer_wait_h) is a person's wait only. 1.5.10 M: nor a member that
     ended needs_leader (data.stop_status — codes.ended_waiting_for_person; a line without it: stop_reason alone)."""
     total, opened, seen = 0.0, None, False

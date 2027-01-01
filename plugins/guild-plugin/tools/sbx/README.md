@@ -1,16 +1,20 @@
 # Guild sandbox scenarios (`tools/sbx`)
 
+> **Shipped in the public release** (H10, kept 12-22): `promote.py build` does not leave `tools/sbx/` out, so every
+> release carries it — a maintainer tool that calls the real `claude` (paid), run by hand before a release; nothing in
+> the plugin (skills, commands, engine) runs it, and it holds no private data (synthetic scenarios only).
+
 Runs `/gld init` and `/gld update` end to end in a throwaway repository against a **release build** of this plugin,
 then checks invariants. It exists because a headless `/gld update` after the 1.3.0 release was refused the edit of
 `.claude/guild/harness.json` in two repositories — nothing ran init / update on a release build before a release.
 
 ```bash
 P=plugins/guild-plugin
-python3 -I $P/tools/sbx/sbx.py list                     # the scenarios
-python3 -I $P/tools/sbx/sbx.py check                    # their files are well formed (free)
-python3 -I $P/tools/sbx/sbx.py run --dry-run            # repositories + builds, the claude commands printed (free)
-python3 -I $P/tools/sbx/sbx.py run [NAME …]             # the real run: `claude -p` per step (paid)
-python3 -I $P/tools/sbx/sbx.py run --from-tag guild-plugin--v1.5.5 --max-budget-usd 5   # 1.5.6: from the last release
+python3 -I -B $P/tools/sbx/sbx.py list                     # the scenarios
+python3 -I -B $P/tools/sbx/sbx.py check                    # their files are well formed (free)
+python3 -I -B $P/tools/sbx/sbx.py run --dry-run            # repositories + builds, the claude commands printed (free)
+python3 -I -B $P/tools/sbx/sbx.py run [NAME …]             # the real run: `claude -p` per step (paid)
+python3 -I -B $P/tools/sbx/sbx.py run --from-tag guild-plugin--v1.5.5 --max-budget-usd 5   # 1.5.6: from the last release
 ```
 
 - **When**: after the rc build of a release, before `promote.py release` (the release procedure's checklist).
@@ -22,6 +26,8 @@ python3 -I $P/tools/sbx/sbx.py run --from-tag guild-plugin--v1.5.5 --max-budget-
   read with `git archive` from the development repository's fetched tags; a version X.Y.Z) and `bumped` = this tree's
   release build — init with the last release, then update to the new one: the path a user takes. Refused when the
   tag is not there (`git fetch --tags`), holds no release, or this tree's release is not newer.
+  1.5.13, both ways: when this tree's version is released already (its tag is in the repository — `next-dev` forgotten) the
+  builds are made but `sbx: warning: …` goes to stderr before any claude call and into the report's `warnings`.
 - **Cost cap** (1.5.6): `--max-budget-usd USD` is given to every claude call (`claude --max-budget-usd`; the runner
   owns the flag — a scenario's `claude.args` may not set it). A step the cap stopped (`error_max_budget_usd`) is
   INCONCLUSIVE — the plugin was not observed to the step's end — and the scenario's later steps are not run.

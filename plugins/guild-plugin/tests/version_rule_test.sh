@@ -66,5 +66,21 @@ same_rc "release: an entry at another tag fails" "$(check "$T/st" --marketplace 
 tree "$T/bad" guild-plugin 1.2
 same_rc "a version that is neither form fails" "$(check "$T/bad")" 1
 
+# --- 1.5.13 T: a development tree at a released version (its repository holds the tag) — a warning, not a failure --
+export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
+printf '[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\thooksPath = /dev/null\n' > "$GIT_CONFIG_GLOBAL"
+G="$T/repo"; tree "$G/plugins/guild-plugin" guild-plugin 1.2.0-dev.2
+git -C "$G" init -q && git -C "$G" add -A && git -C "$G" commit -q -m dev && git -C "$G" tag guild-plugin--v1.1.0
+same_rc "development, the tag of another version only: passes" "$(check "$G/plugins/guild-plugin")" 0
+grep -q "^warning:" "$T/out" && bad "… with no warning" "$(cat "$T/out")" || ok "… with no warning"
+git -C "$G" tag -a guild-plugin--v1.2.0 -m released
+same_rc "development at a released version (the tag of X.Y.Z exists): still passes" "$(check "$G/plugins/guild-plugin")" 0
+grep -q "^warning: the tag guild-plugin--v1.2.0 exists in $(cd "$G" && pwd -P) — 1.2.0 is released; open the next development version" "$T/out" \
+  && [ "$(tail -n 1 "$T/out")" = "check-version: development 1.2.0-dev.2 OK (1 warning(s))" ] \
+  && ok "… warns: the tag, the repository, next-dev; the last line counts it" || bad "no warning for a released version" "$(cat "$T/out")"
+tree "$G/plugins/guild-plugin" guild-plugin 1.2.0 1.2.0-dev.2
+same_rc "a released tree beside its own tag: passes, no warning (the public CI)" "$(check "$G/plugins/guild-plugin")" 0
+grep -q "^warning:" "$T/out" && bad "… a released tree warned" "$(cat "$T/out")" || ok "… no warning for a released tree"
+
 echo; echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ]

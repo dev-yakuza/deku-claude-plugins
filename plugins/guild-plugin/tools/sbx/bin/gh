@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """Fake `gh` of the Guild sandbox (tools/sbx/sbx.py puts this folder first on PATH).
 
 Answers reads from the scenario's GitHub state, records every call, and refuses every write — a sandbox run must

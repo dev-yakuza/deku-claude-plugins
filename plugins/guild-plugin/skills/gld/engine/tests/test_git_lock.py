@@ -75,7 +75,7 @@ class Base(unittest.TestCase):
 
     def hold(self):
         """Another process takes the shared git lock; returns a function that releases it."""
-        p = subprocess.Popen([sys.executable, "-I", "-c", HOLDER, self.lock], stdin=subprocess.PIPE,
+        p = subprocess.Popen([sys.executable, "-I", "-B", "-c", HOLDER, self.lock], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, text=True)
         self.procs.append(p)
         self.assertEqual(p.stdout.readline().strip(), "held")

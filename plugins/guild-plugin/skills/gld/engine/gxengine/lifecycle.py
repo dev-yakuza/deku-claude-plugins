@@ -367,7 +367,7 @@ def _supervise(argv, log_file, rc_file, env, cwd):
 def line_buffered_output():
     """1.5.1 M3-D2 (`evalset run --detach`: runner.log showed its lines only at the end): stdout / stderr that are not
     a terminal — a detached engine's log file (spawn_detached), a sprint member's or an evaluation run's log (a Popen to
-    a file) — go line by line. They are block-buffered there, and `python3 -I` ignores PYTHONUNBUFFERED. engine.py
+    a file) — go line by line. They are block-buffered there, and python's `-I` ignores PYTHONUNBUFFERED. engine.py
     calls it first; a stream without `reconfigure` (a test's StringIO) or a terminal is left alone."""
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -446,9 +446,10 @@ def engine_command_pattern(plugin_root):
 
 
 def engine_argv(plugin_root, args):
-    """[python3, -I, <plugin>/skills/gld/engine/engine.py, *args] for the detached engine."""
+    """[python3, -I, -B, <plugin>/skills/gld/engine/engine.py, *args] for the detached engine (-B: -I ignores
+    PYTHONDONTWRITEBYTECODE, and the engine imports gxengine — no __pycache__ in the plugin, 1.5.13 P E3b)."""
     script = os.path.join(plugin_root, "skills", "gld", "engine", "engine.py")
-    return [sys.executable, "-I", script, *args]
+    return [sys.executable, "-I", "-B", script, *args]
 
 
 # --- resume ------------------------------------------------------------------------------
@@ -574,7 +575,7 @@ def stop_comment(issue, stop, q, request=None, settings=None):
     Issue's base: a `settings:` line says this Issue reads its base's and what works (features.after_base_note)."""
     if request is not None and stop.get("reason") == R.HUMAN_EVIDENCE.value:
         return human_evidence_comment(issue, request, q)
-    if stop.get("reason") in codes.WAITING_STOPS:
+    if stop.get("reason") == R.PREREQUISITE_WAIT.value:      # its own comment (1.5.13 D: not every WAITING_STOPS')
         return prerequisite_wait_comment(issue, stop, q)
     rec = stop.get("recommendation")
     failed = stop.get("leader_failed")

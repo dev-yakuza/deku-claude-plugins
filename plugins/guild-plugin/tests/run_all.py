@@ -19,8 +19,8 @@ PATH gets WORK/bin (only `python3`) and WORK/gitprefix/bin (only `git`) first �
 to anyway (fast_bin).
 Exit 0 only when every job passed and the engine shards ran exactly the tests the serial discover finds.
 
-1.5.6 G1 N6: one heavy job of the machine at a time (paths.heavy_job_lock: run_all, an end-to-end test module, evalset
-run). run_all holds <engine home>/heavy-job.lock of the engine home this run was started with (GLD_ENGINE_HOME or
+1.5.6 G1 N6: one heavy job of the machine at a time (paths.heavy_job_lock: run_all, 1.5.13 P X11 engine_test.sh, an
+end-to-end test module, evalset run). run_all holds <engine home>/heavy-job.lock of the engine home this run was started with (GLD_ENGINE_HOME or
 ~/.gld — the machine's, not the homes it gives its jobs) from before its first job to its end, and gives every job
 GLD_HEAVY_JOB (the end-to-end modules in its shards do not take it again). Held by another job → not started, exit 3,
 the holder named (--wait-lock: wait for it). Started under GLD_HEAVY_JOB (a job of another heavy job) → that job holds
@@ -85,26 +85,27 @@ def shell_tests():
     return sorted(f for f in os.listdir(HERE) if f.endswith("_test.sh") and f != "engine_test.sh")
 
 
-def machine_lock(environ, wait, out=sys.stdout, lock_path=None):
+def machine_lock(environ, wait, out=sys.stdout, lock_path=None, name="run_all"):
     """1.5.6 G1 N6: (fd or None, lock path, refusal text or None). The lock of the engine home `environ` names
     (`lock_path` instead: the tests' fake one); under HEAVY_JOB_ENV no lock is taken (the job that started this one has
-    it). `wait` → a line on `out` when another holder has it, then wait."""
+    it). `wait` → a line on `out` when another holder has it, then wait. `name`: the heavy job that asks — run_all, or
+    1.5.13 P X11 engine_test (tests/engine_test.py) — in the holder record and every line."""
     held = environ.get(pathsmod.HEAVY_JOB_ENV)
     if held:
-        print(f"run_all: the heavy-job lock {held} is held by the job that started this run", file=out, flush=True)
+        print(f"{name}: the heavy-job lock {held} is held by the job that started this run", file=out, flush=True)
         return None, held, None
     try:
         path = lock_path or pathsmod.heavy_job_lock(pathsmod.engine_home(environ))
     except ValueError as e:
-        return None, None, f"run_all: no engine home for the heavy-job lock ({e}) — set GLD_ENGINE_HOME or HOME"
+        return None, None, f"{name}: no engine home for the heavy-job lock ({e}) — set GLD_ENGINE_HOME or HOME"
     try:
-        fd = pathsmod.take_heavy_job(path, f"run_all ({ROOT})", wait=wait,
-                                     say=lambda t: print(f"run_all: waiting — {t}", file=out, flush=True))
+        fd = pathsmod.take_heavy_job(path, f"{name} ({ROOT})", wait=wait,
+                                     say=lambda t: print(f"{name}: waiting — {t}", file=out, flush=True))
     except pathsmod.HeavyJobBusy as e:
-        return None, path, (f"run_all: not started — {e}. Run it again when that one has ended, or with --wait-lock "
+        return None, path, (f"{name}: not started — {e}. Run it again when that one has ended, or with --wait-lock "
                             "to wait for it")
     except OSError as e:
-        return None, path, f"run_all: the heavy-job lock {path} could not be taken ({e})"
+        return None, path, f"{name}: the heavy-job lock {path} could not be taken ({e})"
     return fd, path, None
 
 

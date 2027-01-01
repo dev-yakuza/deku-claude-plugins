@@ -437,7 +437,7 @@ class Worker(World):
         spawned = []
 
         def spawn(argv, log, rc, env=None, cwd=None):
-            spawned.append((argv[3:], os.path.relpath(log, self.home), os.path.relpath(rc, self.home), cwd))
+            spawned.append((argv[4:], os.path.relpath(log, self.home), os.path.relpath(rc, self.home), cwd))
             return 777
         self.assertEqual(LW.ensure_worker(self.home, self.env, "/plug", spawn=spawn), (777, True))
         self.assertEqual(spawned, [(["llm", "worker", "--interval", "120", "--idle-exit", "30", "--home", self.home],
@@ -456,7 +456,7 @@ class Worker(World):
 
         def watch(switch):
             b = D.Builder(self.home, D.default_out(self.home), self.env, None, "/plug", offset=0)
-            b.spawn = lambda argv, log, rc, env=None, cwd=None: spawned.append(argv[3:5]) or 99
+            b.spawn = lambda argv, log, rc, env=None, cwd=None: spawned.append(argv[4:6]) or 99
             with mock.patch.object(feed, "llm_switch", lambda feats: switch):
                 D.watch(b, idle_exit_s=0, sleep=lambda s: None, clock=lambda: W.NOW_EPOCH, max_ticks=1, out=io.StringIO())
         watch(False)

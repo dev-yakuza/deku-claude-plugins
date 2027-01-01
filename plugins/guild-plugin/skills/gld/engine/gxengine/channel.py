@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 
-from . import fsafe
+from . import fsafe, globs
 
 CHANNEL_FILE = ".claude/guild-channel"
 """The two-channel era's file (committed in the repositories switched at the first promotion, value `gld`)."""
@@ -120,7 +120,7 @@ def detect_manager(plugin_root, hook, top=None):
     """init step 2's detector, run as init runs it: one word (absent · guild · none · a manager name). With no hook
     file, `top`'s committed manager config names the manager (FC M3 — a clone where `lefthook install` never ran)."""
     try:
-        p = subprocess.run([sys.executable, "-I", os.path.join(plugin_root, DETECTOR), "--detect-hook-manager", hook,
+        p = subprocess.run([sys.executable, "-I", "-B", os.path.join(plugin_root, DETECTOR), "--detect-hook-manager", hook,
                             *(["--checkout", top] if top else [])],
                            capture_output=True, text=True, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -165,12 +165,13 @@ def plan_hook(top, plugin_root, target=SELF, env=None):
             continue
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        if gate_path(target) in text and OLD_GATE not in text:
+        new, old = globs.names_path(text, gate_path(target), dirs=True), globs.names_path(text, OLD_GATE, dirs=True)
+        if new and not old:                      # 1.5.13 W2: the path as a whole, not `….py.disabled`
             found = True
             plan["notes"].append(f"{rel}: already runs the gate")
-        elif OLD_GATE in text:
+        elif old:
             found = True
-            plan["write"].append((path, text.replace(OLD_GATE, gate_path(target)), None, top))
+            plan["write"].append((path, globs.replace_path(text, OLD_GATE, gate_path(target), dirs=True), None, top))
             plan["notes"].append(f"{rel}: the registered gate command now runs {gate_path(target)} (commit it)")
     if not found:
         plan["manual"] = True

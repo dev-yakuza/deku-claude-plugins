@@ -941,21 +941,30 @@ ORPHAN_PREFIX_MIN = 6
 """1.5.0 features.delete-orphan-goldens: the shortest stem prefix orphan_facts looks a computed name up by (`stats_`)."""
 
 
-def files_naming(ctx, rev, needle, skip=()):
-    """1.5.0 (features.delete-orphan-goldens): the tracked text files at `rev` whose content holds `needle` (a fixed
-    string, case kept; `git grep -l -I -F`, binary files skipped), sorted — the paths under a `skip` prefix left out
-    (the engine's own working documents). GitError when git fails (rc other than 0 / 1 — 1 is "none")."""
+def files_naming(ctx, rev, needle, skip=(), prefix=False, whole=True):
+    """1.5.0 (features.delete-orphan-goldens): the tracked text files at `rev` whose content names `needle` (case
+    kept; binary files skipped), sorted — the paths under a `skip` prefix left out (the engine's own working
+    documents). 1.5.13 W2: named as a whole name (globs.names_path, any folder before it; `prefix`: a stem, anything
+    after it) — `data.png` does not name `a.png`: `git grep -I -F` finds the lines holding the string, each line is
+    then judged. `whole` False: any line holding the string (the fail-closed side — a reference at HEAD keeps the
+    golden). GitError when git fails (rc other than 0 / 1 — 1 is "none") or prints a row it cannot read."""
     _need_sha(rev, "rev")
-    p = _run(ctx, ("grep", "-l", "-z", "-I", "-F", "--no-textconv", "--no-color", "-e", needle, rev), check=False)
+    p = _run(ctx, ("grep", "-z", "-I", "-F", "--no-textconv", "--no-color", "-e", needle, rev), check=False)
     if p.returncode == 1:
         return []
     if p.returncode != 0:
         err = _decode(p.stderr).strip()
         raise GitError(f"git grep {rev[:12]}: rc={p.returncode}: {err[:500]}", ("grep",), p.returncode, err)
-    out = set()
-    for row in _decode(p.stdout).split("\0"):
-        path = row[len(rev) + 1:] if row.startswith(rev + ":") else row
-        if path and not any(path.startswith(x) for x in skip):
+    out, text, pos = set(), _decode(p.stdout), 0
+    while pos < len(text):                       # rows `<rev>:<path>\0<line>\n`; a path may hold a newline
+        nul = text.find("\0", pos)
+        if nul == -1 or not text.startswith(rev + ":", pos):
+            raise GitError(f"git grep {rev[:12]}: a row it cannot read: {text[pos:pos + 200]!r}", ("grep",), 0, "")
+        end = text.find("\n", nul + 1)
+        end = len(text) if end == -1 else end
+        path, line, pos = text[pos + len(rev) + 1:nul], text[nul + 1:end], end + 1
+        if path and not any(path.startswith(x) for x in skip) and (
+                not whole or globs.names_path(line, needle, dirs=True, prefix=prefix)):
             out.add(path)
     return sorted(out)
 
@@ -983,8 +992,10 @@ def orphan_facts(ctx, base_sha, head_sha, path, skip=()):
     (`'stats_times_${mode}.png'`). `head_refs`: the files at `head_sha` that hold any of the names; `base_refs`:
     [{path, change}] the files at the base that held them, `change` what `head_sha` did to that file (deleted /
     modified / unchanged). The path itself and the paths under a `skip` prefix (the engine's working documents
-    docs/specs/: an Issue's analysis names the files it deletes) are no reference. GitError propagates (the caller
-    fails closed)."""
+    docs/specs/: an Issue's analysis names the files it deletes) are no reference. 1.5.13 W2: a name counts as a whole
+    name at the base (files_naming — `data.png` does not name `a.png`; the stem only on its left), any holding of
+    the string at HEAD (a reference left there refuses: the fail-closed side stays as wide as before). GitError
+    propagates (the caller fails closed)."""
     name = path.rsplit("/", 1)[-1]
     names = [name]
     base = [p for p in files_naming(ctx, base_sha, name, skip) if p != path]
@@ -993,8 +1004,8 @@ def orphan_facts(ctx, base_sha, head_sha, path, skip=()):
         cut = max(stem.rfind("_"), stem.rfind("-"))
         if cut > 0 and cut + 1 >= ORPHAN_PREFIX_MIN:
             names.append(stem[:cut + 1])
-            base = [p for p in files_naming(ctx, base_sha, names[1], skip) if p != path]
-    head = sorted({p for n in names for p in files_naming(ctx, head_sha, n, skip) if p != path})
+            base = [p for p in files_naming(ctx, base_sha, names[1], skip, prefix=True) if p != path]
+    head = sorted({p for n in names for p in files_naming(ctx, head_sha, n, skip, whole=False) if p != path})
     at_base, at_head = _tree_entries(ctx, base_sha, base), _tree_entries(ctx, head_sha, base)
     refs = [{"path": p, "change": "deleted" if p not in at_head else
              ("unchanged" if at_head[p] == at_base.get(p) else "modified")} for p in base]

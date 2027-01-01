@@ -17,6 +17,7 @@ Layer: L3 (codes, defaults, gitops, store). Never raises into the Issue: a note 
 cannot be read or checked is dropped or left out with why.
 """
 
+import os
 import re
 
 from . import codes, defaults, gitops, store
@@ -24,6 +25,7 @@ from . import codes, defaults, gitops, store
 SWITCH = "work-notes"
 PROPERTY = "notes"
 IN_FILE = codes.InFile.NOTES.value
+REVIEW_DIFF = codes.InFile.REVIEW_DIFF.value
 NOTES_MAX = 20
 """Notes read from one result (the instruction says so; the rest are ignored)."""
 TEXT_MAX = 500
@@ -31,6 +33,9 @@ EVIDENCE_MAX = 300
 MD_NOTES_MAX = 60
 """Kept notes in one in/notes.md — the newest ones (the file says how many older ones it left out)."""
 _EVIDENCE = re.compile(r"\A(?P<path>.+):(?P<start>[1-9][0-9]{0,8})(?:-(?P<end>[1-9][0-9]{0,8}))?\Z")
+_HUNK = re.compile(r"\A@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
+REMAPPED = "remapped-from-review-diff"
+"""1.5.13 W1: the mark of a kept note whose evidence the engine read as review.diff line numbers (check)."""
 
 
 def _text(v, limit=TEXT_MAX):
@@ -76,10 +81,91 @@ def _lines(data):
     return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
 
 
-def check(notes, read):
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _unquote(name):
+    """A `+++` name as git wrote it → the name: git's C-style quoting (`"b/\\354\\235\\264.md"` — core.quotePath,
+    a non-ASCII or unusual name) undone; None when the quoting cannot be read."""
+    if not (name.startswith('"') and name.endswith('"') and len(name) >= 2):
+        return name
+    body, out, i = name[1:-1], bytearray(), 0
+    while i < len(body):
+        c = body[i]
+        if c != "\\":
+            out += c.encode("utf-8", "surrogateescape")
+            i += 1
+        elif len(body[i + 1:i + 4]) == 3 and all(d in "01234567" for d in body[i + 1:i + 4]):
+            out.append(int(body[i + 1:i + 4], 8) & 0xFF)
+            i += 4
+        elif body[i + 1:i + 2] in _C_ESCAPES:
+            out.append(_C_ESCAPES[body[i + 1]])
+            i += 2
+        else:
+            return None
+    return out.decode("utf-8", "surrogateescape")
+
+
+def diff_lines(diff, path):
+    """1.5.13 W1 (v130-k §7 ②): {line number in the review diff text `diff`: (line number in `path`, the line's text)}
+    of every `+` and ` ` line of `path`'s section — the file's side of the diff, numbered from the hunk headers
+    (`@@ -a,b +c,d @@`). {} when the diff has no such section. A section is found by its `+++ b/<path>` line (git's
+    C-style quoting of a non-ASCII or unusual name undone). Hunk bodies are read by their counts, so a body line that
+    looks like a header is never taken for one."""
+    out, cur, old_left, new_left, new = {}, None, 0, 0, 0
+    for i, line in enumerate((diff or "").split("\n"), 1):
+        if old_left > 0 or new_left > 0:
+            tag = line[:1]
+            if tag in (" ", "+") and new_left > 0 and (tag == "+" or old_left > 0):
+                if cur:
+                    out[i] = (new, line[1:])
+                new += 1
+                new_left -= 1
+                old_left -= tag == " "
+                continue
+            if tag == "-" and old_left > 0:
+                old_left -= 1
+                continue
+            if tag == "\\":                          # "\ No newline at end of file"
+                continue
+            old_left = new_left = 0                  # a broken hunk: read on as headers
+        if line.startswith("diff --git "):
+            cur = None
+        elif line.startswith("+++ "):
+            name = _unquote(line[4:].rstrip("\t"))
+            cur = name is not None and name.startswith("b/") and name[2:] == path
+        else:
+            m = _HUNK.match(line)
+            if m:
+                old_left = int(m.group(1)) if m.group(1) is not None else 1
+                new = int(m.group(2))
+                new_left = int(m.group(3)) if m.group(3) is not None else 1
+    return out
+
+
+def remap(diff, path, start, end, data):
+    """1.5.13 W1: the range `start`-`end` read as line numbers of the review diff `diff` → (start, end) in `path`, or
+    None. Both ends must be `+` / ` ` lines of the path's section (diff_lines), every such line of the range must read
+    the same in `data` (the file's bytes at HEAD) at its place — so a file that changed after the diff (lines moved)
+    is never remapped by guess —, and they must be the file's lines first..last with none left out (one hunk: a
+    range across two hunks would claim the lines between them, which the diff never showed)."""
+    got = diff_lines(diff, path)
+    if start not in got or end not in got:
+        return None
+    lines = data.decode("utf-8", "surrogateescape").split("\n")
+    seen = [got[k] for k in range(start, end + 1) if k in got]
+    if any(at > len(lines) or lines[at - 1] != text for at, text in seen):
+        return None
+    first, last = got[start][0], got[end][0]
+    return (first, last) if last - first == len(seen) - 1 and last <= _lines(data) else None
+
+
+def check(notes, read, diff=None):
     """{"kept": [...], "dropped": [...]} of `notes` (parse): `read(path)` → (blob id, bytes) of a regular file at the
     branch's HEAD, or None. Kept = the evidence names such a file and its lines exist (+ path, start, end, blob);
-    dropped = anything else (+ why)."""
+    dropped = anything else (+ why). 1.5.13 W1: `diff` = the text of the attempt's in/review.diff (None: none) — an
+    evidence past the end of its file whose range `remap`s through it (the session counted the diff's lines, not the
+    file's: v130-k §7, 5/5 of the dropped notes of wn-v) is kept at the file's lines with `remapped` = REMAPPED."""
     kept, dropped, cache = [], [], {}
     for n in notes:
         got = evidence(n["evidence"])
@@ -97,6 +183,10 @@ def check(notes, read):
             dropped.append(dict(n, why=f"{path} is not a regular file at HEAD"))
             continue
         count = _lines(blob[1])
+        moved = remap(diff, path, start, end, blob[1]) if end > count and diff else None
+        if moved is not None:
+            kept.append(dict(n, path=path, start=moved[0], end=moved[1], blob=blob[0], remapped=REMAPPED))
+            continue
         if end > count:
             dropped.append(dict(n, why=f"line {end} is past the end of {path} ({count} lines)"))
             continue
@@ -117,16 +207,27 @@ def blob_reader(ctx, rev):
     return read
 
 
+def review_diff(in_dir):
+    """1.5.13 W1: the text of `in_dir`/review.diff — the review diff the session was given — or None (no such input,
+    or unreadable: nothing is remapped)."""
+    try:
+        with open(os.path.join(in_dir, REVIEW_DIFF), "rb") as f:
+            return f.read().decode("utf-8", "surrogateescape")
+    except (OSError, TypeError):
+        return None
+
+
 def record(ctx, paths, step, attempt, result):
     """After a role session with the switch on: check its notes at the branch's HEAD now and write
     runs/<step>/<attempt>/notes.json. → (the record or None when the result has no note, None) or (None, why) when it
-    could not be checked or written — never raises."""
+    could not be checked or written — never raises. The attempt's in/review.diff, when it had one, remaps an
+    evidence counted in it (check)."""
     notes = parse(result)
     if not notes:
         return None, None
     try:
         head = gitops.head(ctx)
-        got = check(notes, blob_reader(ctx, head))
+        got = check(notes, blob_reader(ctx, head), review_diff(paths.in_dir(step, attempt)))
         obj = {"format": defaults.FORMAT, "issue": paths.issue, "step": step, "attempt": attempt, "head": head,
                "created_at": store.now_ts(), "kept": got["kept"], "dropped": got["dropped"]}
         store.write_work_notes(paths, step, attempt, obj)
@@ -181,6 +282,10 @@ def notes_md(paths, step_ids, read, head):
         now = cache[p]
         mark = ("the file is gone at this HEAD" if now is None else
                 "same file" if now[0] == note["blob"] else "the file changed since — the lines may have moved")
+        was = evidence(note["evidence"]) if note.get("remapped") else None
+        if isinstance(was, tuple):               # 1.5.13 W1
+            mark += (f" ({REMAPPED}: the session wrote line{'s' if was[2] != was[1] else ''} "
+                     f"{was[1]}{f'-{was[2]}' if was[2] != was[1] else ''} of review.diff)")
         first, last = note["start"], note["end"]
         where = f"{p}:{first}" + (f"-{last}" if last != first else "")
         lines += [f"- `{sid}` attempt {n}: {note['fact']}", f"  - when: {note['cue']}", f"  - see: `{where}` — {mark}"]

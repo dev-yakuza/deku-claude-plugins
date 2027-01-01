@@ -295,6 +295,7 @@ class StopReason(_Str):
     # 1.1.0 E4 (readiness/v110/epic.md §4.9): the epic supervisor's stops — epic.json's `stop`, never a state.stop;
     # answered with EPIC_ALLOWED_ANSWERS (no leader seat)
     EPIC_WAITING = "epic-waiting"             # children wait for a merge, an answer, an outside Issue, quota, the window
+                                              # — nobody is asked (WAITING_STOPS, 1.5.13 D)
     EPIC_NO_CHILDREN = "epic-no-children"     # the parent has no child (guild:child + Parent Issue: #P)
     EPIC_UNREADABLE = "epic-unreadable"       # the children's dependencies have a cycle, or the list was not read
     INTEGRATION_GAP = "integration-gap"       # the integration check found gaps (after the supplement children, Q2)
@@ -1362,15 +1363,19 @@ of these halts the sprint as `boundary`: the next member would stop at the same 
 STOP_DETAILS = frozenset(InfraReason.values())
 """`state.stop.detail` (H8) — InfraReason values, no enum of its own."""
 
-WAITING_STOPS = frozenset({StopReason.PREREQUISITE_WAIT.value})
-"""1.5.7 P5: needs_human stops (the step-state convention of a stop the engine does not run past, as epic-waiting) that
-wait for something outside — not for a person: no guild:needs-human label, no incident, not a flow's human wait, not
-the review inbox's needs-human. An answer still settles one (the stop's own row)."""
+WAITING_STOPS = frozenset({StopReason.PREREQUISITE_WAIT.value, StopReason.EPIC_WAITING.value})
+"""1.5.7 P5: needs_human stops (the step-state convention of a stop the engine does not run past) that wait for
+something outside — not for a person: no guild:needs-human label, no incident, not a flow's human wait, not the review
+inbox's needs-human. An answer still settles one (the stop's own row). 1.5.13 D (user decision 01-01, X2): and an
+epic's `epic-waiting` (epic.json's stop — its children wait for a merge, an outside Issue, the quota, the window; a
+child that waits for a person's answer is that child's own stop, asked and counted there): the epic looks again."""
 
 
 def waits_for_person(stop):
-    """A state.stop that waits for a person: needs_human and not one of WAITING_STOPS."""
-    return bool(stop) and stop.get("status") == StepStatus.NEEDS_HUMAN.value and stop.get("reason") not in WAITING_STOPS
+    """A state.stop that waits for a person: needs_human and not one of WAITING_STOPS. 1.5.13 D: an epic's stop a person
+    escalated (epic.json stop.escalated — it stays until a person answers) waits for a person whatever its reason."""
+    return bool(stop) and stop.get("status") == StepStatus.NEEDS_HUMAN.value and (
+        stop.get("reason") not in WAITING_STOPS or stop.get("escalated") is True)
 
 
 SUPERVISOR_SEATS = frozenset({Actor.SPRINT.value})
@@ -1410,6 +1415,8 @@ def ended_waiting_for_person(member_data):
     is called again). A line without `stop_status` (before 1.5.10, or null) by its stop_reason alone: not of
     WAITING_STOPS (1.5.8 D). `flow facts` human_wait_s asks this."""
     d = member_data if isinstance(member_data, dict) else {}
+    if d.get("stop_escalated") is True:        # 1.5.13 D: an epic member whose stop a person escalated (waits_for_person)
+        return True
     if d.get("stop_status") is None:
         return d.get("stop_reason") not in WAITING_STOPS
     return waits_for_person({"status": d["stop_status"], "reason": d.get("stop_reason")})
@@ -1681,7 +1688,8 @@ class FlowHalt(_Str):
     """Why a flow ended before its queue did (§2.1, §2.2, §4.3)."""
     SIGNAL = "signal"                    # flow stop, TERM / HUP — after the running item
     ENGINE_ERROR = "engine-error"        # R8 (the engine's files changed) or an uncaught exception
-    QUOTA = "quota"                      # the reset is more than INFRA_WAIT_MAX_S away (its time is recorded)
+    QUOTA = "quota"                      # the reset is unknown or more than FLOW_QUOTA_WAIT_MAX_S away (1.5.13 D; its
+                                         # time is recorded)
     BASE_RED = "base-red"                # red for FLOW_WAIT_MAX_S, or not readable
     BACKPRESSURE = "backpressure"        # open engine pull requests at the cap for FLOW_WAIT_MAX_S
     HUMAN_QUEUE = "human-queue"          # unanswered stops at the cap for FLOW_WAIT_MAX_S
@@ -1825,6 +1833,8 @@ class AftercareKind(_Str):
     WRITE_FAILED = "write-failed"        # closing the Issue or cleaning its labels failed AFTERCARE_WRITE_TRIES times
     WORKTREE_KEPT = "worktree-kept"      # 1.5.9 W (features.worktree-cleanup): the ended PR's Issue worktree has commits
                                          # GitHub does not have — kept, a person looks (worktrees.UNPUSHED)
+    LONG_PREREQUISITE_WAIT = "long-prerequisite-wait"   # 1.5.13 D (X7): one of the flow's items parked prerequisite-wait
+                                         # for PREREQUISITE_WAIT_NOTICE_S or more — once a wait, nothing expired
 
 
 class AftercareAction(_Str):

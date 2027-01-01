@@ -34,7 +34,8 @@ Layout (P2-0 contract — see interfaces.md "해석한 곳" for the M6 choice):
       incidents/<slug>/                     readiness R1: incident.json + evidence/ (incidents.py)
       heavy-run.lock                        stage 4 (H22): one repository command at a time (flock)
       heavy-job.lock                        1.5.6 G1 N6: one heavy job of the machine at a time — tests/run_all,
-                                             an end-to-end test module, evalset run (flock, held for the whole job)
+                                             tests/engine_test.sh (1.5.13 P X11), an end-to-end test module, evalset
+                                             run (flock, held for the whole job)
       run-all/green-<commit>.json            1.5.6 G1 N5: a whole green tests/run_all of a clean plugin tree at that
                                              commit (promote.py ship reads it — the same rule, standard library)
       srt/                                  plugin-managed `npm install --prefix` of srt (§7.6)
@@ -478,7 +479,7 @@ HEAVY_JOB_ENV = "GLD_HEAVY_JOB"
 started under it (run_all's shards running an end-to-end module, a nested run_all) does not take the lock again — its
 parent has it, and taking it would wait for itself."""
 
-HEAVY_JOB_KINDS = "tests/run_all, an end-to-end test module, evalset run"
+HEAVY_JOB_KINDS = "tests/run_all, tests/engine_test.sh, an end-to-end test module, evalset run"
 
 
 class HeavyJobBusy(RuntimeError):

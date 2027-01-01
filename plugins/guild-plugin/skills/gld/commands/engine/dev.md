@@ -334,7 +334,10 @@ It never asks inside a run: a child that stops stays stopped, the siblings that 
     repository then `/gld sprint sync` with `--epic <parent>`), `answer` (a stopped child: run `/gld resume <child>`
     for that child first), `outside` (an Issue outside the epic, another epic's child too, to be closed), `quota`,
     `window` or `halt` (a stop signal, a changed engine). Once something moved, `/gld resume <parent>` WITHOUT an answer
-    looks at the children again — a look where nothing moved starts nothing and costs nothing.
+    looks at the children again — a look where nothing moved starts nothing and costs nothing. (1.5.13) It asks
+    nobody: the parent gets no `guild:needs-human` for it and it counts in no person's wait (a child waiting for an
+    answer carries its own); a later `flow run` looks at it again by itself (not the run it stopped in), and an
+    `escalate` puts the label back — then it waits for a person.
   - `epic-no-children` - no child names the parent: split it first (`/gld plan <parent> --create`); only `escalate`.
   - `epic-unreadable` - the children's dependencies have a cycle (the note names them) or the child list was not read:
     after the bodies are fixed, `/gld resume <parent>` without an answer.

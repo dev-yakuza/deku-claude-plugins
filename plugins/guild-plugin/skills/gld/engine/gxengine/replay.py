@@ -1966,7 +1966,7 @@ class Runner:
                             self.say(f"⚠ thinking off but session {row.get('n')} thought: {seen['blocks']} blocks · "
                                      f"{seen['chars']} chars (relay {relay.stats})")
             if self.variant in replay_variants.NEEDS_NOTES and sres.structured is not None:      # 1.2.0 R5
-                row["notes"] = worktree_notes(wt, sres.structured)
+                row["notes"] = worktree_notes(wt, sres.structured, in_dir)
             check = defaults.LOCAL_WRITER_CHECKS.get(brief.get("step"))           # 1.5.8 R3: a writer seat's
             if check is not None:
                 row["writer_check"] = worktree_check(wt, item["issue"], check, self.plugin_root, self.environ)
@@ -2002,10 +2002,12 @@ def worktree_check(wt, issue, check, plugin_root, environ):
     return runnermod.check_in_tree(wt, issue, check, plugin_root, environ)
 
 
-def worktree_notes(wt, result):
+def worktree_notes(wt, result, in_dir=None):
     """1.2.0 R5: {"given", "kept", "dropped": [why, …]} of the `notes` a replayed session returned, checked as
     worknotes.check checks them at HEAD — here on the files of its worktree (start_head and what the session wrote;
-    the engine commits a judge's outputs before it checks). A link or a non-file is not read."""
+    the engine commits a judge's outputs before it checks). A link or a non-file is not read. 1.5.13 W1: the
+    session's in/review.diff (`in_dir`) remaps as the engine's record does; "remapped" counts the kept ones it
+    remapped."""
     root = os.path.realpath(wt)
 
     def read(path):
@@ -2016,9 +2018,13 @@ def worktree_notes(wt, result):
             data = f.read()
         return hashlib.sha1(data).hexdigest(), data                # an id for the check only: nothing compares it
     notes = worknotes.parse(result)
-    got = worknotes.check(notes, read)
-    return {"given": len(notes), "kept": len(got["kept"]),
-            "dropped": [d["why"] for d in got["dropped"]][:NOTES_DROPPED_SHOWN]}
+    got = worknotes.check(notes, read, worknotes.review_diff(in_dir) if in_dir else None)
+    out = {"given": len(notes), "kept": len(got["kept"]),
+           "dropped": [d["why"] for d in got["dropped"]][:NOTES_DROPPED_SHOWN]}
+    moved = sum(1 for k in got["kept"] if k.get("remapped"))
+    if moved:
+        out["remapped"] = moved
+    return out
 
 
 def _resumable(row):

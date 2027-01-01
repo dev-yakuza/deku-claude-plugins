@@ -194,7 +194,7 @@ class Case(unittest.TestCase):
 
     # a member engine: script[issue] = list of (rc, state or None or callable) per start, the last repeats
     def spawn(self, argv, *, log_file, rc_file, env, cwd, on_tick):
-        tail = argv[argv.index("-I") + 2:]
+        tail = argv[argv.index("-B") + 2:]
         issue = int(tail[tail.index("--issue") + 1])
         n = sum(1 for i, _ in self.spawned if i == issue)
         self.spawned.append((issue, tail))
@@ -1325,7 +1325,7 @@ class Small(unittest.TestCase):
                 with open(path, "w") as f:
                     f.write(text)
             code = f"import os, sys; print(os.getsid(0) == os.getpid(), os.path.exists({rc!r}), os.environ['X']); sys.exit(10)"
-            got = sprint.spawn_member([sys.executable, "-I", "-c", code], log_file=log, rc_file=rc, env={"X": "y"}, cwd=tmp,
+            got = sprint.spawn_member([sys.executable, "-I", "-B", "-c", code], log_file=log, rc_file=rc, env={"X": "y"}, cwd=tmp,
                                       on_tick=lambda: None)
             self.assertEqual(got, 10)
             with open(log) as f:

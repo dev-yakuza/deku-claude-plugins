@@ -28,6 +28,8 @@ UPPER_BOUND = re.compile(r"\bassert(?:Less|LessEqual)\(\s*(?:time\.(?:monotonic|
                          r"|\bassert(?:Greater|GreaterEqual)\(\s*[0-9.]+\s*,\s*(?:time\.(?:monotonic|time)\(\)\s*-|elapsed\b)")
 
 BOUNDS = {
+    ("test_heavy_job.py", "self.assertLess(time.monotonic() - t0, 30)"):
+        "30 s against a suite that ignores SIGTERM with grace 0.5; the 128+15 exit and the one 'did not stop within' line are facts (1.5.13 P X11)",
     ("test_replay_resume.py", '"the hanging claude did not hold the stop"'):
         "60 s against a 120 s hang; the exit code and the interrupted line are asserted too (1.5.6 B kept it)",
     ("test_fakes.py", "self.assertLess(time.time() - t0, 10)"):

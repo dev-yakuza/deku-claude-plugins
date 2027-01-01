@@ -142,7 +142,7 @@ def read_digest(args):
     if args.digest_json:
         with open(args.digest_json, encoding="utf-8") as f:
             return json.load(f)
-    cmd = [sys.executable, "-I", ENGINE, "records", "digest", "--repo", args.repo, "--json"]
+    cmd = [sys.executable, "-I", "-B", ENGINE, "records", "digest", "--repo", args.repo, "--json"]
     if args.since:
         cmd += ["--since", args.since]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)

@@ -1218,7 +1218,9 @@ def notes_section():
         "session that a later session of this Issue — a retry of this step, the next step, a review — would otherwise "
         "have to find again by reading: `fact` (one sentence: what you saw), `cue` (when it matters: the question it "
         "answers, the step or the acceptance criterion that needs it) and `evidence` (one `path:line` or "
-        "`path:start-end` of a file in this branch, repository-relative — not an engine input file). The engine checks "
+        "`path:start-end` of a file in this branch, repository-relative — not an engine input file; the line numbers "
+        "are the file's own, not those of `review.diff`: count from the hunk's `+` start or open the file). The "
+        "engine checks "
         "every evidence at the branch's HEAD when your session ends, keeps the notes whose lines are there and gives "
         "them to the later sessions (`notes.md`). A note is a fact you saw, not a plan, an opinion, a finding or an "
         "exception — those have their own fields. At most 20; none → an empty list."])

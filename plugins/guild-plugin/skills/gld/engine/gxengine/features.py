@@ -473,7 +473,7 @@ KNOWN = {
         "what": "the flow's work after its pull requests: while the flow runs it reads them every 10 minutes — a merged "
                 "one's Issue is closed when GitHub left it open (never one a person reopened) and its guild:ready, "
                 "guild:needs-human and step labels are taken off; a merge, a review asking for changes, new review "
-                "comments, a failed CI run and a stop waiting for a person are said in one flow tracker comment and "
+                "comments, a failed CI run, a stop waiting for a person and (1.5.13) an item waiting 7 days or more for its prerequisites (never expired, never lifted) are said in one flow tracker comment and "
                 "one macOS notification (1.5.6). No push, merge, retarget or branch deletion",
     },
     # 1.5.7 B (the user's decision of 12-24, ops/v157-b-report.md): on by default — its on is "a board is set up": a

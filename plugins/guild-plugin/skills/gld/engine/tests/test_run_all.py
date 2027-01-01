@@ -226,7 +226,7 @@ class StopJobs(unittest.TestCase):
     whose test runs the engine in-process goes on after SIGTERM: 1.5.6 G1's F)."""
 
     def start(self, name, code, ready):
-        p = subprocess.Popen([sys.executable, "-I", "-c", code, ready], start_new_session=True,
+        p = subprocess.Popen([sys.executable, "-I", "-B", "-c", code, ready], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: p.poll() is None and (os.killpg(p.pid, 9), p.wait()))
         deadline = time.monotonic() + 120                   # a bound, not a timing: the marker is the fact

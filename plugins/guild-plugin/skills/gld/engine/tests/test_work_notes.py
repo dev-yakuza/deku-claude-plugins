@@ -67,6 +67,84 @@ class Check(unittest.TestCase):
         self.assertEqual(len(worknotes.check([NOTE], boom)["dropped"]), 1)
 
 
+DIFF = "\n".join([                                                     # line numbers of this text: 1 …
+    "diff --git a/other.py b/other.py",                                # 1
+    "--- a/other.py",                                                   # 2
+    "+++ b/other.py",                                                   # 3
+    "@@ -1 +1 @@",                                                      # 4
+    "-x",                                                               # 5
+    "+y",                                                               # 6
+    "diff --git a/src/app.py b/src/app.py",                            # 7
+    "--- a/src/app.py",                                                 # 8
+    "+++ b/src/app.py",                                                 # 9
+    "@@ -2,3 +2,4 @@ def f():",                                         # 10
+    " b",                                                               # 11 → 2
+    "-c",                                                               # 12
+    "+C",                                                               # 13 → 3
+    "++++ b/other.py",                                                  # 14 → 4 (a body line that looks like one)
+    " d",                                                               # 15 → 5
+    "@@ -9,0 +10,2 @@",                                                 # 16
+    "+@@ -1 +1 @@",                                                     # 17 → 10
+    "+k",                                                               # 18 → 11
+    "\\ No newline at end of file",                                     # 19
+    "diff --git a/\"q\\tz.py\" b/\"q\\tz.py\"",                        # 20
+    "--- a/\"q\\tz.py\"",                                               # 21
+    "+++ \"b/q\\tz.py\"",                                               # 22
+    "@@ -0,0 +1 @@",                                                    # 23
+    "+z",                                                               # 24
+    ""])
+APP = "a\nb\nC\n+++ b/other.py\nd\n6\n7\n8\n9\n@@ -1 +1 @@\nk"               # src/app.py at HEAD: 11 lines
+
+
+class Remap(unittest.TestCase):
+    """1.5.13 W1 (v130-k §7 ②, NEXT 12-08): an evidence the session counted in review.diff, not in its file."""
+
+    def test_the_file_side_of_one_section(self):
+        self.assertEqual(worknotes.diff_lines(DIFF, "src/app.py"),
+                         {11: (2, "b"), 13: (3, "C"), 14: (4, "+++ b/other.py"), 15: (5, "d"), 17: (10, "@@ -1 +1 @@"),
+                          18: (11, "k")})
+        self.assertEqual(worknotes.diff_lines(DIFF, "other.py"), {6: (1, "y")})
+        self.assertEqual(worknotes.diff_lines(DIFF, "q\tz.py"), {24: (1, "z")}, "a quoted name, unquoted")
+        self.assertEqual(worknotes.diff_lines(DIFF, "nope.py"), {})
+        self.assertEqual(worknotes.diff_lines(None, "src/app.py"), {})
+
+    def test_remap(self):
+        data = APP.encode()
+        for (s, e), want in {(11, 15): (2, 5), (17, 18): (10, 11), (17, 17): (10, 10), (11, 11): (2, 2)}.items():
+            self.assertEqual(worknotes.remap(DIFF, "src/app.py", s, e, data), want, (s, e))
+        for s, e in ((12, 15), (11, 12), (10, 15), (11, 19), (6, 11), (3, 11), (11, 30)):
+            self.assertIsNone(worknotes.remap(DIFF, "src/app.py", s, e, data), (s, e))
+        moved = ("a\nINSERTED\n" + APP[2:]).encode()                     # the file changed after the diff
+        self.assertIsNone(worknotes.remap(DIFF, "src/app.py", 11, 15, moved))
+        self.assertEqual(worknotes.remap(DIFF, "src/app.py", 17, 18, moved), None)
+        self.assertIsNone(worknotes.remap(DIFF, "src/app.py", 11, 15, b"a\nb\nC\n"), "past the end after remapping")
+
+    def test_never_across_two_hunks(self):
+        """Review: both ends in the section is not enough — lines 15-17 span two hunks (file lines 5 and 10, the four
+        between never shown), so no remap."""
+        self.assertIsNone(worknotes.remap(DIFF, "src/app.py", 15, 17, APP.encode()))
+        self.assertEqual(worknotes.remap(DIFF, "src/app.py", 17, 18, APP.encode()), (10, 11))
+
+    def test_a_quoted_name(self):
+        quoted = DIFF.replace('+++ "b/q\\tz.py"', '+++ "b/\\354\\235\\264.md"')
+        self.assertEqual(worknotes.diff_lines(quoted, "\uc774.md"), {24: (1, "z")}, "git's C quoting undone")
+        self.assertIsNone(worknotes._unquote('"b/\\9x"'))
+
+    def test_check_keeps_it_remapped_only_when_past_the_end(self):
+        read = {"src/app.py": ("b1", APP.encode()), "other.py": ("b2", b"y\n")}.get
+        notes = [dict(NOTE, evidence="src/app.py:13-15"), dict(NOTE, evidence="src/app.py:10-11"),
+                 dict(NOTE, evidence="src/app.py:12-13"), dict(NOTE, evidence="other.py:6")]
+        got = worknotes.check(notes, read, DIFF)
+        self.assertEqual([(k["evidence"], k["start"], k["end"], k.get("remapped")) for k in got["kept"]],
+                         [("src/app.py:13-15", 3, 5, worknotes.REMAPPED),
+                          ("src/app.py:10-11", 10, 11, None),                     # inside the file: its own lines
+                          ("other.py:6", 1, 1, worknotes.REMAPPED)])
+        self.assertEqual([d["why"] for d in got["dropped"]], ["line 13 is past the end of src/app.py (11 lines)"])
+        self.assertEqual(worknotes.check(notes, read), worknotes.check(notes, read, None))
+        self.assertEqual(len(worknotes.check(notes, read)["dropped"]), 3, "no diff: as before")
+        self.assertEqual(worknotes.REMAPPED, "remapped-from-review-diff")
+
+
 class Repo(unittest.TestCase):
     """record and notes_md on a real repository: checked at HEAD, marked at a later HEAD."""
 
@@ -131,6 +209,29 @@ class Repo(unittest.TestCase):
         self.assertIn("(1 notes record(s) could not be read and are left out.)", md)
         self.assertIn(NOTE["fact"], md)
 
+    def test_record_remaps_through_the_attempt_s_review_diff(self):
+        """1.5.13 W1: the shape of wn-v's 5 dropped notes — the session read in/review.diff and wrote its line
+        numbers; record keeps the note at the file's lines, marked, and notes_md says so."""
+        base = self.repo.head()
+        self.repo.write("src/app.py", "".join(f"v{i} = {i}\n" for i in range(1, 9)))
+        self.repo.commit("grow")
+        diff = self.repo.git("diff", base, "HEAD")
+        self.assertTrue(diff.startswith("diff --git a/src/app.py"))
+        store.write_in_file(self.paths, "review", 1, codes.InFile.REVIEW_DIFF.value, diff)
+        at = diff.split("\n").index("+v3 = 3") + 1                    # its line in review.diff
+        self.assertGreater(at + 2, 8)
+        res = result(notes=[dict(NOTE, fact="v3 to v5", evidence=f"src/app.py:{at}-{at + 2}")])
+        rec, why = worknotes.record(self.ctx, self.paths, "review", 1, res)
+        self.assertIsNone(why)
+        self.assertEqual([(k["start"], k["end"], k["remapped"]) for k in rec["kept"]], [(3, 5, worknotes.REMAPPED)])
+        self.assertEqual(rec, store.read_work_notes(self.paths, "review", 1), "the schema takes the mark")
+        head = self.repo.head()
+        md = worknotes.notes_md(self.paths, ["review"], worknotes.blob_reader(self.ctx, head), head)
+        self.assertIn(f"  - see: `src/app.py:3-5` — same file ({worknotes.REMAPPED}: the session wrote lines "
+                      f"{at}-{at + 2} of review.diff)\n", md)
+        rec2, _ = worknotes.record(self.ctx, self.paths, "review", 2, res)
+        self.assertEqual(rec2["kept"], [], "an attempt without in/review.diff: as before")
+
     def test_record_never_raises(self):
         with mock.patch.object(gitops, "head", side_effect=gitops.GitError("no")):
             rec, why = worknotes.record(self.ctx, self.paths, "design", 1, result(notes=[NOTE]))
@@ -186,6 +287,7 @@ class Instruction(unittest.TestCase):
         self.assertEqual(on.count(instructions.NOTES_HEADING), 1)
         self.assertIn("- `notes.md` — " + instructions.IN_FILE_NOTES["notes.md"], off)
         self.assertIn(f"At most {worknotes.NOTES_MAX};", instructions.notes_section())
+        self.assertIn("the line numbers are the file's own, not those of `review.diff`", instructions.notes_section())
 
     def test_from_stage_3(self):
         with self.assertRaises(ValueError):
@@ -338,6 +440,19 @@ class Variant(unittest.TestCase):
         self.assertEqual(got["dropped"], ["line 3 is past the end of src/app.py (2 lines)",
                                           "link.py is not a regular file at HEAD",
                                           "'../x.py' is not a repository-relative path"])
+
+    def test_a_replayed_session_s_review_diff_remaps_too(self):
+        from gxengine import replay
+        with tempfile.TemporaryDirectory() as wt, tempfile.TemporaryDirectory() as in_dir:
+            os.makedirs(os.path.join(wt, "src"))
+            with open(os.path.join(wt, "src", "app.py"), "w") as f:
+                f.write(APP)
+            note = dict(NOTE, evidence="src/app.py:13-15")
+            self.assertEqual(replay.worktree_notes(wt, result(notes=[note]), in_dir)["kept"], 0, "no review.diff")
+            with open(os.path.join(in_dir, "review.diff"), "w") as f:
+                f.write(DIFF)
+            got = replay.worktree_notes(wt, result(notes=[note]), in_dir)
+        self.assertEqual(got, {"given": 1, "kept": 1, "dropped": [], "remapped": 1})
 
     def test_compare_counts_them(self):
         from gxengine import replay

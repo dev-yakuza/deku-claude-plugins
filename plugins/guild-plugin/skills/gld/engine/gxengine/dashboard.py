@@ -576,7 +576,8 @@ def _maintenance(f):
 
 
 AFTERCARE_WORDS = {"merged": "머지됨", "changes-requested": "변경 요청", "review-comment": "리뷰 댓글",
-                   "ci-failed": "CI 실패", "human-wait": "사람 대기", "write-failed": "쓰기 실패"}
+                   "ci-failed": "CI 실패", "human-wait": "사람 대기", "write-failed": "쓰기 실패",
+                   "long-prerequisite-wait": "선행 대기 7일+"}
 
 
 def _aftercare(repo, a, offset):

@@ -1287,7 +1287,7 @@ def check_verification(root, dismiss, scope):
 
     # (B1) deleted test files — the base's own; a file this Issue added is its own to delete
     for n in deleted:
-        if (is_test_path(n, vtests) or baseline_matches(n, goldens)) and not dismiss_matches(n, dismiss):
+        if (is_test_path(n, vtests) or golden_matches(n, goldens)) and not dismiss_matches(n, dismiss):
             base = get_base()
             if base is not None and base.is_new(n):
                 _BASE_INFO.append(finding(
@@ -1543,8 +1543,9 @@ def golden_globs(root):
     no longer lets such a deletion through as "not a test" while the engine's verification-frozen refuses it. Only
     B1: B2/B3 count assertion lines, which an image or snapshot does not have. No rule → [] — the gate is what it was
     (no built-in default: where goldens live differs per stack, and a guessed glob would block an ordinary asset's
-    deletion). An engine glob's trailing `/` (everything inside) is `/**` here. Any error → [] (fail-open like
-    the other visual settings: this widens a block, it must never take the gate down)."""
+    deletion). The globs come back as the engine wrote them: B1 matches them with the engine's meaning
+    (golden_matches — 1.5.13 W3), not with this file's git dialect. Any error → [] (fail-open like the other visual
+    settings: this widens a block, it must never take the gate down)."""
     try:
         with open(os.path.join(root, ".claude", "guild", "config.json"), encoding="utf-8") as fh:
             cfg = json.load(fh)
@@ -1552,7 +1553,7 @@ def golden_globs(root):
         out = []
         for r in rules if isinstance(rules, list) else ():
             if isinstance(r, dict) and r.get("kind") == "verification" and r.get("category") == "golden":
-                out += [g + "**" if g.endswith("/") else g for g in _str_list(r.get("globs"))]
+                out += _str_list(r.get("globs"))
         return out
     except Exception:
         return []
@@ -1647,8 +1648,56 @@ def _compile_glob(g):
     return ("segs", tuple("**" if sg == "**" else _seg_tokens(sg) for sg in segs), below)
 
 
+def _engine_seg_tokens(seg):
+    """One segment of an engine glob (the engine's globs.py, U3) in _seg_tokens' form with the engine's meaning: a run of
+    `*` (a `**` inside a longer segment too) is one `*`, `?` one character, and every other character — `[`, `]`, `\\`
+    included — is itself (the engine has no character class and no escape)."""
+    toks, i = [], 0
+    while i < len(seg):
+        if seg[i] == "*":
+            while i < len(seg) and seg[i] == "*":
+                i += 1
+            toks.append(("*",))
+            continue
+        toks.append(("?",) if seg[i] == "?" else ("lit", seg[i]))
+        i += 1
+    return tuple(toks)
+
+
+@functools.lru_cache(maxsize=256)
+def _compile_engine_glob(g):
+    """1.5.13 W3 (v157-d §6 d): an engine glob (`path_rules` in config.json — the engine's globs.py, U3) → the form
+    _kind_matches reads, meaning what the engine means: no character class (`[a]` is those three characters), a
+    wildcard-less glob is that one path (not a directory prefix), a trailing `/` is `/**`, `**/**` is one `**`, a
+    `**` inside a segment a plain `*`. A glob the engine refuses (leading `/`, an empty / `.` / `..` segment, NUL,
+    `{issue}`) matches nothing — the engine will not run with such a config (RepoConfig) and the gate stays open."""
+    if not isinstance(g, str) or not g or g.startswith("/") or "\0" in g or "{issue}" in g:
+        return ("none",)
+    if g.endswith("/"):
+        g += "**"
+    segs = []
+    for sg in g.split("/"):
+        if sg in ("", ".", ".."):
+            return ("none",)
+        if not (sg == "**" and segs and segs[-1] == "**"):
+            segs.append(sg)
+    below = len(segs) > 1 and segs[-1] == "**"
+    if below:
+        segs = segs[:-1]
+    return ("segs", tuple("**" if sg == "**" else _engine_seg_tokens(sg) for sg in segs), below)
+
+
+def golden_matches(path, globs):
+    """1.5.13 W3: True when `path` matches one of the engine globs `globs` (golden_globs) as the engine's globs.match
+    would (case-sensitive, as RepoConfig.rules_for matches path_rules)."""
+    return any(_kind_matches(_compile_engine_glob(g), path) for g in globs)
+
+
 def glob_matches(g, path):
-    kind = _compile_glob(g)
+    return _kind_matches(_compile_glob(g), path)
+
+
+def _kind_matches(kind, path):
     if kind[0] == "none":
         return False
     if kind[0] == "prefix":
@@ -2941,6 +2990,31 @@ def _manager_of_config(top):
     return None
 
 
+def _names_path(text, needle, dirs=False):
+    """1.5.13 W2: the engine's globs.names_path (prefix off) — this file runs without the engine, so it keeps its own
+    copy; test_gate_base NamesPathCopy holds the two to the same answers. True when `text` names `needle` as a whole
+    (`legacy_gate_precommit.py` and `gate_precommit.py.bak` do not name `gate_precommit.py`)."""
+    def name_char(c):
+        return c.isascii() and c.isalnum() or c in "_-~@"
+    if not (isinstance(text, str) and isinstance(needle, str) and needle):
+        return False
+    i = text.find(needle)
+    while i != -1:
+        j = i + len(needle)
+        before = text[i - 1] if i else ""
+        left = (not before or not (name_char(before) or before in "./")
+                or dirs and before == "/"
+                or not dirs and text[max(0, i - 2):i] == "./" and (i == 2 or not (name_char(text[i - 3])
+                                                                              or text[i - 3] in "./")))
+        after = text[j] if j < len(text) else ""
+        right = (not after or not (name_char(after) or after in "./")
+                 or after == "." and not (j + 1 < len(text) and name_char(text[j + 1])))
+        if left and right:
+            return True
+        i = text.find(needle, i + 1)
+    return False
+
+
 def main_detect_manager(args):
     path = _arg_after(args, "--detect-hook-manager")
     if not path:
@@ -2959,7 +3033,7 @@ def main_detect_manager(args):
     except Exception as e:
         sys.stderr.write(f"guild gate: --detect-hook-manager: cannot read {path} ({e})\n")
         return EXIT_NOT_JUDGED
-    if "gate_precommit.py" in text:
+    if _names_path(text, "gate_precommit.py", dirs=True):     # 1.5.13 W2: not `legacy_gate_precommit.py`
         print("guild")          # already ours — safe to overwrite in place
         return 0
     for name, rx in HOOK_MANAGERS:

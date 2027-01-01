@@ -16,7 +16,7 @@ no more widely:
            compound or redirected Bash command, a glob, any other tool. The refusal is a permission denial in the
            stream, so the scenario's `no_denials` invariant fails as before.
 
-Every prompt is one line of --log (JSONL): {tool, what, decision, reason}. Standard library only; `python3 -I`.
+Every prompt is one line of --log (JSONL): {tool, what, decision, reason}. Standard library only; `python3 -I -B`.
 Usage: human.py --repo DIR [--read DIR …] --log FILE
 """
 import argparse

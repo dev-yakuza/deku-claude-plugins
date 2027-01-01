@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "gld/work-notes",
   "title": "Work notes — runs/<step>/<attempt>/notes.json (1.2.0 R5, gxengine/worknotes.py)",
-  "description": "The notes a role attempt returned in its result's `notes` (features.work-notes), checked by the engine when the session ended: an evidence `path:line` / `path:start-end` whose file is a regular blob at `head` with those lines is kept (with the blob id), any other is dropped with why. worknotes.notes_md gives the kept notes of the earlier attempts to a later role session as in/notes.md. Record only: nothing else decides with it.",
+  "description": "The notes a role attempt returned in its result's `notes` (features.work-notes), checked by the engine when the session ended: an evidence `path:line` / `path:start-end` whose file is a regular blob at `head` with those lines is kept (with the blob id) — 1.5.13 W1: or, past the end of its file, kept at the lines the attempt's in/review.diff gives it (`remapped`) —, any other is dropped with why. worknotes.notes_md gives the kept notes of the earlier attempts to a later role session as in/notes.md. Record only: nothing else decides with it.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -80,6 +80,10 @@
             "type": "string",
             "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
             "description": "The file's blob id at `head`."
+          },
+          "remapped": {
+            "const": "remapped-from-review-diff",
+            "description": "1.5.13 W1: the evidence was past the end of its file and read as line numbers of the attempt's in/review.diff — `start`-`end` are the file's lines its hunk headers give (both ends `+`/` ` lines of that file's section, every such line the same at `head`); `evidence` keeps what the session wrote. Absent: the evidence's own lines."
           }
         }
       }

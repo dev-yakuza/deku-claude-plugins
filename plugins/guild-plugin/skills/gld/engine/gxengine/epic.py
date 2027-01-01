@@ -14,7 +14,9 @@ One run looks at every child once, in order (a later child sees what an earlier 
   - else the child is continued (an engine record) or started on the base the decision names.
 After the last child: every child closed / dropped → the integration check (E5) and the parent's close (Q1);
 otherwise the run stops `epic-waiting` (needs_human, LLM cost 0) with what it waits for (merge, answer, outside,
-quota, window, halt) and the parent's summary comment shows the children. A run without progress ends at the same
+quota, window, halt) and the parent's summary comment shows the children. 1.5.13 D (X2): epic-waiting is one of
+codes.WAITING_STOPS — it asks nobody, so the parent gets no guild:needs-human (a child waiting for an answer carries
+its own); every other stop of the epic does, and so does an epic-waiting a person escalated (codes.waits_for_person). A run without progress ends at the same
 stop at once — 0.98.7's empty sessions cannot happen.
 """
 
@@ -364,7 +366,7 @@ class _Run(memberrun.MemberRunner):
         self.log(codes.EpicEvent.EPIC_END, note=f"{reason}: {note}"[:1000],
                  data={"state": self.s["state"], "reason": reason, "detail": self.s["stop"]["detail"]})
         self.say(f"stopped: {reason}" + (f" ({', '.join(self.s['stop']['detail'])})" if detail else "") + f" — {note}")
-        self.publish(needs_human=True)
+        self.publish(needs_human=codes.waits_for_person(self.s["stop"]))    # 1.5.13 D: epic-waiting asks nobody
         return EXIT_NEEDS_HUMAN
 
     # -- GitHub: the parent's summary comment and labels --
@@ -426,6 +428,7 @@ class _Run(memberrun.MemberRunner):
             self.s["state"] = ES.STOPPED.value
             self.save()
             self.log(codes.EpicEvent.ANSWER, data={"answer": ans, "reason": prev["stop"]["reason"]})
+            self.publish(needs_human=True)   # 1.5.13 D: escalated, even an epic-waiting waits for a person (the label)
             self.o.out.write(f"escalated: epic #{self.o.parent} stays stopped ({prev['stop']['reason']})\n")
             return EXIT_NEEDS_HUMAN
         try:

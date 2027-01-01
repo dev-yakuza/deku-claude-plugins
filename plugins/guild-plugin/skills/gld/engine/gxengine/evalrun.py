@@ -2292,7 +2292,7 @@ def detach(args, runner, environ, out, spawn=None):
         if os.path.lexists(os.path.join(runner.run_dir, f)):
             os.unlink(os.path.join(runner.run_dir, f))
     log, rc = os.path.join(runner.run_dir, RUNNER_LOG), os.path.join(runner.run_dir, RUNNER_RC)
-    argv = [sys.executable, "-I", os.path.join(THIS_ENGINE, "engine.py"), *run_argv(args, runner.run_id)]
+    argv = [sys.executable, "-I", "-B", os.path.join(THIS_ENGINE, "engine.py"), *run_argv(args, runner.run_id)]
     sup = (spawn or lifecycle.spawn_detached)(argv, log, rc, env=dict(environ), cwd=os.getcwd())
     write_runner_pid(runner.run_dir, supervisor=sup, supervisor_started=lifecycle.process_start(sup),
                      detached_at=_now())

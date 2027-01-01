@@ -261,6 +261,18 @@ class InstallUpdate(Base):
         self.assertEqual(self.actions(rep)[hw.GATE_REL], "update")
         self.assertEqual(read_bytes(os.path.join(self.top, hw.GATE_REL)), read_bytes(GATE))
 
+    def test_a_rule_s_reader_names_it_as_a_whole(self):
+        """1.5.13 W2: local_extension's rule reader — `rapid` does not read rules/api.md; `'api'` or `rules/api.md`
+        does."""
+        self.put_file(f"{hw.RULES_DIR}/api.md", "status: confirmed\n")
+        gate = read_bytes(GATE)
+        for text, reads in (("x = 'rapid'\n", False), ("RULE = 'api'\n", True), ("P = 'rules/api.md'\n", True),
+                            ("capi = 1\n", False)):
+            self.put_file(f"{hw.LOCAL_DIR}/mod.py", text)
+            with self.subTest(text=text):
+                self.assertEqual(hw.local_extension(self.top, gate, gate),
+                                 [] if reads else ["rules/api.md has no reader in gates/scripts/local/"])
+
     def test_a_migrated_extension_is_no_extension(self):
         self.put_file(hw.GATE_REL, read_bytes(GATE).decode() + "\n# older\n")
         self.put_file(f"{hw.RULES_DIR}/test-naming.md", "status: confirmed\n")

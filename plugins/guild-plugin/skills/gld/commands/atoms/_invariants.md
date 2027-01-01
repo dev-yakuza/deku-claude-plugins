@@ -32,7 +32,8 @@ step 3 hard-block and the adversarial panel's degradation-lens veto are both abs
 *Mechanically*: `gate_precommit.py` gate B (git hook + PreToolUse); evolve P4 veto + P6 block.
 *Which files are tests* (1.5.7 D, H13): the test-path names (`test/`, `*_test.*`, `*.spec.*` …), and for a
 whole deleted file (B1) also the golden paths the engine settings name — `path_rules` entries of kind `verification`,
-category `golden` — so a golden kept outside a test folder is protected exactly where the settings say goldens are.
+category `golden` — so a golden kept outside a test folder is protected exactly where the settings say goldens are
+(1.5.13 W3: the gate reads those globs as the engine does — no character class, a wildcard-less glob is one path).
 No such rule → no golden path (no built-in default: a guessed glob would block an ordinary image's deletion); a
 repository without one commits as before.
 *What it protects* (1.0.2): the verification the change starts from. In a gld engine Issue the

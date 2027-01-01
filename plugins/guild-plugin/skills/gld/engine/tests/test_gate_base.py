@@ -333,6 +333,88 @@ def load_gate(name="gx_gate_for_gate_base_test"):
     return mod
 
 
+class GoldenGlobDialect(unittest.TestCase):
+    """1.5.13 W3 (v157-d §6 d): B1's golden globs are the engine's `path_rules` globs, matched in the gate as the
+    engine matches them (gxengine/globs.py U3) — a table of globs × paths on which both answers must be the same.
+    The rows marked in BEFORE are the ones the earlier translation (a trailing `/` → `/**`, then the gate's git
+    dialect) answered differently: a character class and a wildcard-less directory."""
+
+    GLOBS = ["goldens/**", "goldens/", "goldens", "goldens/home.png", "**/*.png", "test/**/goldens/**", "**",
+             "**/**", "goldens/**/**", "a**b/*.png", "**.png", "shots/[ab].png", "shots/[!a].png", "shots/a]b.png",
+             "snap\\x.png", "shots/?.png", "*/golden/*", "goldens/**/", "/abs/x", "a//b", "./x", "x/{issue}/y"]
+    PATHS = ["goldens/home.png", "goldens/sub/x.png", "goldens", "goldens2/x.png", "x/goldens/y.png", "home.png",
+             "a/b/c.png", "test/goldens/a.png", "test/x/y/goldens/a.png", "axxb/p.png", "ab/p.png", "a/b/p.png",
+             "shots/a.png", "shots/b.png", "shots/c.png", "shots/[ab].png", "shots/[!a].png", "shots/a]b.png",
+             "snap\\x.png", "shots/ab.png", "q/golden/r", "q/golden/r/s", "x.png"]
+    BEFORE = {("goldens", "goldens/home.png"), ("goldens", "goldens/sub/x.png"),
+              ("goldens/home.png", "goldens/home.png/x"),
+              ("shots/[ab].png", "shots/a.png"), ("shots/[ab].png", "shots/b.png"),
+              ("shots/[ab].png", "shots/[ab].png"), ("shots/[!a].png", "shots/b.png"),
+              ("shots/[!a].png", "shots/c.png"), ("shots/[!a].png", "shots/[!a].png")}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.gate = load_gate("gx_gate_for_golden_dialect_test")
+
+    def engine(self, g, path):
+        from gxengine import globs
+        try:
+            return globs.match(g, path)
+        except ValueError:
+            return False                         # the engine refuses such a config: nothing is a golden
+
+    def test_the_gate_answers_as_the_engine(self):
+        rows = 0
+        for g in self.GLOBS:
+            for path in self.PATHS + ["goldens/home.png/x"]:
+                with self.subTest(glob=g, path=path):
+                    self.assertEqual(self.gate.golden_matches(path, [g]), self.engine(g, path))
+                    rows += 1
+        self.assertGreater(rows, 400)
+
+    def test_the_rows_the_earlier_translation_got_wrong(self):
+        old = lambda g, p: self.gate.glob_matches(g + "**" if g.endswith("/") else g, p)      # noqa: E731
+        for g, path in self.BEFORE:
+            with self.subTest(glob=g, path=path):
+                self.assertNotEqual(old(g, path), self.engine(g, path))
+                self.assertEqual(self.gate.golden_matches(path, [g]), self.engine(g, path))
+        self.assertTrue(self.engine("shots/[ab].png", "shots/[ab].png"), "the engine has no character class")
+        self.assertFalse(self.engine("goldens", "goldens/home.png"), "nor a directory prefix")
+
+
+class NamesPathCopy(unittest.TestCase):
+    """1.5.13 W2: the gate's own copy of globs.names_path (it runs without the engine) answers the same, and the hook
+    check uses it — a hand-written hook that runs `legacy_gate_precommit.py` is not ours (it moves to .local)."""
+
+    def test_the_same_answers(self):
+        from gxengine import globs
+        from tests.test_globs import NAMES
+        gate = load_gate("gx_gate_for_names_path_test")
+        for text, needle, dirs, prefix, _want in NAMES:
+            if prefix:
+                continue
+            for d in (False, True):
+                with self.subTest(text=text, needle=needle, dirs=d):
+                    self.assertIs(gate._names_path(text, needle, dirs=d), globs.names_path(text, needle, dirs=d))
+
+    def test_the_hook_check(self):
+        import contextlib
+        import io
+        gate = load_gate("gx_gate_for_detect_test")
+        with tempfile.TemporaryDirectory() as d:
+            hook = os.path.join(d, "pre-commit")
+            for text, want in (('#!/bin/sh\npython3 "$ROOT/.claude/guild/gates/scripts/gate_precommit.py" --git-hook\n',
+                                "guild"),
+                               ("#!/bin/sh\npython3 tools/legacy_gate_precommit.py\n", "none"),
+                               ("#!/bin/sh\npython3 gate_precommit.py.bak\n", "none")):
+                with open(hook, "w") as f:
+                    f.write(text)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(gate.main_detect_manager(["--detect-hook-manager", hook]), 0)
+                self.assertEqual(out.getvalue().strip(), want, text)
+
+
 class SkipFocusSplit(unittest.TestCase):
     """1.2.0 A3: SKIP_RE (B3) is SKIP_ONLY_PATTERN | FOCUS_PATTERN — the pattern of before, character for character —
     and the two parts tell a skip from a focus directive (the engine's test-change disclosure records a skip and still
@@ -492,6 +574,12 @@ class GoldenPaths(_GateRepo):
         self.settings(["goldens/**"])
         self.commit_on_branch({"goldens/new.png": "PNG-new\n"}, "new golden")
         self.repo.git("rm", "-q", "goldens/new.png")
+        self.assert_allowed(self.hook())
+
+    def test_a_wildcard_less_golden_is_that_path_only(self):
+        """1.5.13 W3: `goldens` in path_rules is the one path `goldens` to the engine — not the folder."""
+        self.settings(["goldens"])
+        self.repo.git("rm", "-q", "goldens/home.png")
         self.assert_allowed(self.hook())
 
     def test_unreadable_settings_change_nothing(self):

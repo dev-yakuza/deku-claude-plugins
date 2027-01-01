@@ -1,7 +1,7 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """Base-green check of a settings proposal (design §7.10, §7.12 S8) — a thin shell around gxengine.basecheck (stage 4 VB1).
 
-    python3 -I base_check.py --repo-root <checkout> --rev <base> --config <config.json>
+    python3 -I -B base_check.py --repo-root <checkout> --rev <base> --config <config.json>
                              --srt <path to srt> --work <folder> --out <report folder>
                              [--prepare-from <main checkout>] [--name NAME] [--keep-cache]
                              [--override NAME=command …] [--exception local-binding|weaker-network|user-tmp|host:<name> …]

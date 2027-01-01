@@ -587,7 +587,7 @@ def applied(props, changes):
 
 def ledger_has(wt, n):
     """ledger.py where <n> in the worktree: 0 = the run entry is there in the run shape."""
-    p = subprocess.run([sys.executable, "-I", LEDGER_PY, "--root", wt, "where", str(int(n))],
+    p = subprocess.run([sys.executable, "-I", "-B", LEDGER_PY, "--root", wt, "where", str(int(n))],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     return p.returncode, p.stdout.decode("utf-8", "replace").strip()
 

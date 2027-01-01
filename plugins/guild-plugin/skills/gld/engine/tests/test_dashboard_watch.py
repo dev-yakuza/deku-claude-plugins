@@ -132,7 +132,7 @@ class Watch(unittest.TestCase):
         folder = D.default_out(self.home)
         self.assertEqual(D.ensure_watcher(self.home, folder, W.env(self.home), "/plugin", spawn=spawn), (4321, True))
         argv, log, rc, env = calls[0]
-        self.assertEqual(argv[1:], ["-I", "/plugin/skills/gld/engine/engine.py", "dashboard", "watch", "--interval", "5",
+        self.assertEqual(argv[1:], ["-I", "-B", "/plugin/skills/gld/engine/engine.py", "dashboard", "watch", "--interval", "5",
                                     "--idle-exit", "30", "--home", self.home, "--out", folder])
         self.assertEqual((log, rc, env["GLD_ENGINE_HOME"]), (os.path.join(folder, "watch.log"),
                                                              os.path.join(folder, "watch.rc"), self.home))
@@ -233,7 +233,7 @@ class AfterStart(unittest.TestCase):
         rc, out = self.dev()
         folder = D.default_out(self.home)
         self.assertEqual(rc, 0)
-        self.assertEqual([a[3:5] for a in self.spawned], [["dev", "--repo"], ["dashboard", "watch"]])
+        self.assertEqual([a[4:6] for a in self.spawned], [["dev", "--repo"], ["dashboard", "watch"]])
         self.assertEqual(out.splitlines()[3], f"dashboard: {folder}/index.html (watcher started, pid 4321)")
 
     def test_on_with_a_live_watcher_starts_nothing_more(self):

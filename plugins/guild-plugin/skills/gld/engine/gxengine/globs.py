@@ -129,6 +129,59 @@ def is_secret_path(path, patterns):
     return match_any(patterns, path, fold=True) is not None
 
 
+NAME_PUNCT = "_-~@"
+"""1.5.13 W2: the characters besides ASCII letters and digits that continue a file or folder name (names_path)."""
+
+
+def _name_char(c):
+    # ASCII only: Korean prose writes a particle right after a name (`a.png를`) — a boundary, not more of the name
+    return c.isascii() and c.isalnum() or c in NAME_PUNCT
+
+
+def name_spans(text, needle, dirs=False, prefix=False):
+    """1.5.13 W2: the start offsets in `text` where it names `needle` as a whole (names_path), in order."""
+    if not (isinstance(text, str) and isinstance(needle, str) and needle):
+        return
+    i = text.find(needle)
+    while i != -1:
+        j = i + len(needle)
+        before = text[i - 1] if i else ""
+        left = (not before or not (_name_char(before) or before in "./")
+                or dirs and before == "/"
+                or not dirs and text[max(0, i - 2):i] == "./" and (i == 2 or not (_name_char(text[i - 3])
+                                                                              or text[i - 3] in "./")))
+        after = text[j] if j < len(text) else ""
+        right = (prefix or not after or not (_name_char(after) or after in "./")
+                 or after == "." and not (j + 1 < len(text) and _name_char(text[j + 1])))
+        if left and right:
+            yield i
+        i = text.find(needle, i + 1)
+
+
+def names_path(text, needle, dirs=False, prefix=False):
+    """1.5.13 W2 (v157-d §6 c): True when free `text` (an evidence, a log, a file's content) names the path or file
+    name `needle` as a whole — not as a piece of a longer name: `img/a.png` is not named by `oldimg/a.png`,
+    `img/a.png.bak`, `img/a.png2` or `img/a.png/x`; it is by `img/a.png`, `` `img/a.png:3` ``, `(img/a.png)`,
+    `./img/a.png`, `img/a.png를` and `img/a.png.` at a sentence's end. Left of it: the start, or a character that is
+    neither a name character (ASCII letters and digits, NAME_PUNCT) nor `.` nor `/` — with `dirs` a `/` too (a runner
+    prints an absolute path; a file name stands under any folder), without it a `./` the same way. Right of it: the
+    end, or a character that is neither a name character nor `/`, a `.` only when no name character follows it.
+    `prefix`: nothing is asked of the right (a stem a test completes: `stats_times_` of `'stats_times_${mode}.png'`).
+    Case kept. Known gap: `+ % , = # ! $ '` end a name here though a file name may hold them (`img/a.png+old`)."""
+    return next(name_spans(text, needle, dirs, prefix), None) is not None
+
+
+def replace_path(text, needle, new, dirs=False):
+    """1.5.13 W2: `text` with every whole-name occurrence of `needle` (name_spans) replaced by `new` — a longer name
+    that holds it (`….py.disabled`) is left as it is."""
+    out, last = [], 0
+    for i in name_spans(text, needle, dirs):
+        if i >= last:
+            out += [text[last:i], new]
+            last = i + len(needle)
+    return "".join(out) + text[last:]
+
+
 def is_glob(pattern):
     """True when `pattern` has a wildcard (otherwise it names one path)."""
     return any(c in GLOB_CHARS for c in pattern) or pattern.endswith("/")

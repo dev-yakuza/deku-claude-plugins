@@ -14,7 +14,7 @@ refuses the rest, so a refusal still fails `no_denials`. Each approval is record
 Why: after the 1.3.0 release a headless `/gld update` was refused the edit of `.claude/guild/harness.json` in two
 repositories and the version was fixed by hand. Nothing ran init / update against a release build before a release.
 
-Usage (standard library only; `python3 -I`; run it from the development tree — build takes X.Y.Z-dev.N only):
+Usage (standard library only; `python3 -I -B`; run it from the development tree — build takes X.Y.Z-dev.N only):
   sbx.py list                                   the scenarios and their steps
   sbx.py check [FILE …]                         scenario files well formed (default: every shipped one)
   sbx.py run [NAME …] [--scenario FILE …] [--src PLUGIN_DIR] [--work DIR] [--claude BIN] [--model M]
@@ -352,7 +352,8 @@ def make_builds(src, work, allow_dirty=False, from_tag=None):
         if _version_key(rep["to"]["version"]) <= _version_key(base["version"]):
             raise Refused(f"--from-tag {from_tag}: this tree's release {rep['to']['version']} is not newer than "
                           f"{base['version']} — nothing to update to")
-        return {"base": base, "bumped": {"dir": bumped_dir, "version": rep["to"]["version"]}, "from": rep["from"]}
+        return {"base": base, "bumped": {"dir": bumped_dir, "version": rep["to"]["version"]}, "from": rep["from"],
+                "warnings": rep.get("warnings", [])}
     base_dir, rep = promote.build(src, os.path.join(work, "builds", "base"), replace=True, allow_dirty=allow_dirty)
     copy = os.path.join(work, "builds", "bumped-src")
     for rel in promote.tree_files(src):
@@ -370,7 +371,7 @@ def make_builds(src, work, allow_dirty=False, from_tag=None):
     bumped_dir, rep2 = promote.build(copy, os.path.join(work, "builds", "bumped"), replace=True, allow_dirty=True)
     return {"base": {"dir": base_dir, "version": rep["to"]["version"]},
             "bumped": {"dir": bumped_dir, "version": rep2["to"]["version"]},
-            "from": rep["from"]}
+            "from": rep["from"], "warnings": rep.get("warnings", [])}
 
 
 # --- the invariants -------------------------------------------------------------------------------------------------
@@ -544,7 +545,7 @@ def human_config(out_dir, repo, build_dir):
     path = os.path.join(out_dir, "human-mcp.json")
     _write_json(path, {"mcpServers": {human.SERVER: {
         "command": sys.executable,
-        "args": ["-I", HUMAN, "--repo", repo, "--read", build_dir, "--log", os.path.join(out_dir, "prompts.jsonl")]}}})
+        "args": ["-I", "-B", HUMAN, "--repo", repo, "--read", build_dir, "--log", os.path.join(out_dir, "prompts.jsonl")]}}})
     return path
 
 
@@ -721,10 +722,12 @@ def run(names=(), scenario_paths=(), src=PLUGIN_ROOT, work=None, claude="claude"
     if promote._git_top(work):
         raise Refused(f"{work} is inside a git checkout — the sandbox needs a folder of its own")
     builds = make_builds(src, work, allow_dirty, from_tag)
+    for w in builds["warnings"]:                      # 1.5.13 T: said before any claude call, not after the spend
+        print(f"sbx: warning: {w}", file=sys.stderr)
     entries = [run_scenario(s, builds, work, claude, model, timeout, dry_run, keep, base_env, max_budget_usd)
                for s in scns]
     report = {"schema": REPORT_SCHEMA, "verdict": overall(entries), "work": work,
-              "builds": {k: builds[k] for k in BUILDS}, "from": builds["from"],
+              "builds": {k: builds[k] for k in BUILDS}, "from": builds["from"], "warnings": builds["warnings"],
               "max_budget_usd": max_budget_usd,
               "cost_usd": round(sum(e["cost_usd"] for e in entries), 4), "scenarios": entries}
     _write_json(os.path.join(work, "report.json"), report)

@@ -8,7 +8,8 @@
 #   D  every <<SKILL_DIR>>/ path, commands/ path, `_atom.md` and .claude/agents/<role>.md a command or atom names is
 #      there: the role has its template (installed by init/update) and its 1.2.0 profile (data/roles/profiles)
 #   G  (1.5.6 G5) init.md creates guild:ready; the stage derivation (_handoff.md Section A and its live copies in
-#      monitoring.md, rollback.md) subtracts every non-stage guild: label the plugin defines
+#      monitoring.md, rollback.md — 1.5.13 P X12: and the 0.98.7 bodies of status.md, resume.md) subtracts every
+#      non-stage guild: label the plugin defines
 # Atoms (commands/atoms/) still cite the removed files as the 0.98.7 rule a sentence came from (SKILL.md says so);
 # those citations are not checked by C.
 set -uo pipefail
@@ -177,16 +178,18 @@ check("plan.md: an epic parent gets guild:ready with guild:children",
 names = re.findall(r'^[A-Z_]+_LABEL_NAME = "([a-z-]+)"', read("engine/gxengine/defaults.py"), re.M)
 want = {"guild:" + n for n in names} - {"guild:children", "guild:done"} | {"guild:harness", "guild:sprint"}
 arr = re.compile(r'map\(select\(startswith\("guild:"\)\)\) - (\[[^\]]*\])')
+# 1.5.13 P X12: the 0.98.7 bodies of status.md (the Issue and its children) and resume.md carry it too.
+DERIVERS = ("commands/atoms/_handoff.md", "commands/monitoring.md", "commands/rollback.md", "commands/status.md",
+            "commands/resume.md")
 copies = []
-for rel in ("commands/atoms/_handoff.md", "commands/monitoring.md", "commands/rollback.md"):
+for rel in DERIVERS:
     copies += [(rel, set(re.findall(r'"(guild:[a-z-]+)"', m))) for m in arr.findall(read(rel))]
 check("stage derivation: every copy subtracts the plugin's non-stage labels",
-      len(copies) == 4 and all(c == want for _, c in copies),
+      len(copies) == 7 and all(c == want for _, c in copies),
       f"{[(r, sorted(c ^ want)) for r, c in copies]} of {len(copies)}")
 old = 'map(select(startswith("guild:") and . != "guild:child"'
-check("stage derivation: no live command keeps the four-label form",
-      not [rel for rel in ("commands/atoms/_handoff.md", "commands/monitoring.md", "commands/rollback.md")
-           if old in read(rel)])
+check("stage derivation: no command keeps the four-label form (the 0.98.7 bodies included)",
+      not [rel for rel in cmd_docs if old in read(rel)])
 init = read("commands/init.md")
 check("init.md P2 §7 creates guild:ready", 'gh label create "guild:ready"' in init and "the ten `guild:*` labels" in init)
 

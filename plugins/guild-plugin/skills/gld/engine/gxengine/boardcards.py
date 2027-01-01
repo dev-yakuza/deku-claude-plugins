@@ -22,7 +22,8 @@ The columns the engine knows (03-sprint-board.md §4.4 / §5.2 P1–P6, as the s
   closed (completed)                                        done          cleared
   its pull request merged (sweep — In review cards)         done          cleared
 
-A dependency wait (1.5.7 P5: a stop `prerequisite-wait` too — codes.WAITING_STOPS), the quota, another engine on the
+A dependency wait (1.5.7 P5: a stop `prerequisite-wait` too — codes.WAITING_STOPS; 1.5.13 D: an epic member that
+ended `epic-waiting` too), the quota, another engine on the
 Issue, an unresolved base: no write — the card stays where it is (§4.4: Blocked holds only what never moves without a
 person). 1.5.10 M: a member that ended needs_leader too (the leader is called again) — its card stays In progress,
 where its start put it, as a prerequisite-wait's does.
@@ -100,7 +101,7 @@ def _code(text):
     return out.strip("-")[:40] or "engine"
 
 
-def column_of(row, stop_status=None):
+def column_of(row, stop_status=None, stop_escalated=False):
     """(column token, Needs human token or None) of a member / item row at its end, or None (no write). 1.5.10 M:
     `stop_status` = the status of the stop the member ended on (MemberRunner.stop_status — member-end
     data.stop_status): a stop that waits for no person (needs_leader, or of WAITING_STOPS) is no write
@@ -114,7 +115,8 @@ def column_of(row, stop_status=None):
     if out == O.CLOSED.value:
         return DONE, None
     if out == O.STOPPED.value:
-        if not codes.ended_waiting_for_person({"stop_reason": row.get("stop_reason"), "stop_status": stop_status}):
+        if not codes.ended_waiting_for_person({"stop_reason": row.get("stop_reason"), "stop_status": stop_status,
+                                               "stop_escalated": stop_escalated}):
             return None                         # 1.5.7 P5: a prerequisite wait asks nobody; 1.5.10 M: nor needs_leader
         return BLOCKED, "needs-human"
     if out == O.FAILED.value:

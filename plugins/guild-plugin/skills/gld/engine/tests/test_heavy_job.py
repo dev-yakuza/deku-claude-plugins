@@ -5,6 +5,7 @@ nothing reads or writes the real engine home."""
 import glob
 import io
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -45,6 +46,19 @@ def _close(fd):
         pass
 
 
+def _free(path):
+    """True when nobody holds the flock at `path` now (a probe: taken and released at once)."""
+    import fcntl
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 class TakeHeavyJob(Base):
     def test_the_lock_is_its_own_file_beside_the_heavy_run_lock(self):
         self.assertEqual(self.lock, os.path.join(self.home, "heavy-job.lock"))
@@ -58,8 +72,8 @@ class TakeHeavyJob(Base):
         self.assertIn(f"the heavy-job lock {self.lock} is held by run_all (/somewhere/plugins/guild-plugin)", text)
         self.assertIn(f"(pid {os.getpid()}, since ", text)
         self.assertIn(f", in {os.getcwd()})", text)
-        self.assertIn("one heavy job at a time on this machine (tests/run_all, an end-to-end test module, "
-                      "evalset run)", text)
+        self.assertIn("one heavy job at a time on this machine (tests/run_all, tests/engine_test.sh, an end-to-end test "
+                      "module, evalset run)", text)
 
     def test_released_when_closed_and_not_inherited(self):
         fd = pathsmod.take_heavy_job(self.lock, "a")
@@ -148,6 +162,159 @@ class RunAll(Base):
         self.addCleanup(lambda: _close(fd))
         note = ra.heavy_run_note({}, lock_path=hr)
         self.assertIn(f"the engine's heavy-run lock {hr} is held now", note)
+
+
+def engine_test_module():
+    if PLUGIN_TESTS not in sys.path:
+        sys.path.insert(0, PLUGIN_TESTS)
+    import engine_test
+    return engine_test
+
+
+class EngineTest(Base):
+    """1.5.13 P X11: tests/engine_test.sh (tests/engine_test.py) is a heavy job like run_all — nothing runs here: the
+    unittest child is a fake."""
+
+    def fake_run(self, rc=0):
+        seen = []
+
+        def run(argv, cwd, env):
+            seen.append({"argv": argv, "cwd": cwd, "env": env, "who": pathsmod.heavy_job_holder(self.lock).get("who"),
+                         "free": _free(self.lock)})
+            return rc
+        return seen, run
+
+    def test_free_held_for_the_run_and_given_to_the_suite(self):
+        et = engine_test_module()
+        seen, run = self.fake_run()
+        out, err = io.StringIO(), io.StringIO()
+        rc = et.main(["-v", "-k", "heavy"], environ={"GLD_ENGINE_HOME": self.home}, out=out, err=err,
+                     lock_path=self.lock, run=run)
+        self.assertEqual(rc, 0, err.getvalue())
+        (call,) = seen
+        self.assertTrue(call["who"].startswith("engine_test ("), call["who"])
+        self.assertFalse(call["free"], "the lock is held while the suite runs")
+        self.assertEqual(call["env"][pathsmod.HEAVY_JOB_ENV], self.lock)
+        self.assertEqual(call["cwd"], et.run_all.ENGINE)
+        self.assertEqual(call["argv"][:3], [sys.executable, "-I", "-B"])
+        self.assertEqual(call["argv"][3:], ["-m", "unittest", "discover", "-s", "tests", "-t", ".", "-p", "test_*.py",
+                                            "-v", "-k", "heavy"])
+        self.assertTrue(_free(self.lock), "released when the suite ended")
+        self.assertIn("engine: PASS", out.getvalue())
+
+    def test_held_by_another_not_started_with_the_holder_and_how_to_wait(self):
+        et = engine_test_module()
+        self.hold("run_all (/somewhere/plugins/guild-plugin)")
+        seen, run = self.fake_run()
+        err = io.StringIO()
+        rc = et.main([], environ={}, out=io.StringIO(), err=err, lock_path=self.lock, run=run)
+        self.assertEqual((rc, seen), (3, []))
+        self.assertIn("engine_test: not started — the heavy-job lock", err.getvalue())
+        self.assertIn("held by run_all (/somewhere/plugins/guild-plugin)", err.getvalue())
+        self.assertIn("or with --wait-lock to wait for it", err.getvalue())
+
+    def test_wait_lock_waits_and_is_not_given_to_unittest(self):
+        et = engine_test_module()
+        fd0 = self.hold("evalset run r1")
+        threading.Timer(0.3, lambda: os.close(fd0)).start()
+        real = pathsmod.take_heavy_job
+        pathsmod.take_heavy_job = lambda *a, **k: real(*a, **dict(k, poll_s=0.05))
+        self.addCleanup(setattr, pathsmod, "take_heavy_job", real)
+        seen, run = self.fake_run()
+        out = io.StringIO()
+        rc = et.main(["--wait-lock", "-v"], environ={}, out=out, err=io.StringIO(), lock_path=self.lock, run=run)
+        self.assertEqual(rc, 0)
+        self.assertIn("engine_test: waiting — the heavy-job lock", out.getvalue())
+        self.assertNotIn("--wait-lock", seen[0]["argv"])
+
+    def test_under_a_heavy_job_nothing_taken(self):
+        et = engine_test_module()
+        other = os.path.join(self.home, "other.lock")
+        seen, run = self.fake_run()
+        rc = et.main([], environ={pathsmod.HEAVY_JOB_ENV: self.lock}, out=io.StringIO(), err=io.StringIO(),
+                     lock_path=other, run=run)
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(other))
+        self.assertEqual(seen[0]["env"][pathsmod.HEAVY_JOB_ENV], self.lock)
+
+    def test_the_suite_exit_code(self):
+        et = engine_test_module()
+        for rc, line in ((1, "engine: FAIL (rc=1)"), (130, "engine: FAIL (rc=130)")):
+            _, run = self.fake_run(rc)
+            out = io.StringIO()
+            self.assertEqual(et.main([], environ={}, out=out, err=io.StringIO(), lock_path=self.lock, run=run), rc)
+            self.assertIn(line, out.getvalue())
+
+    def test_wait_lock_is_the_launchers_unless_a_unittest_value(self):
+        et = engine_test_module()
+        self.assertEqual(et.split_wait(["--wait-lock", "-v"]), (True, ["-v"]))
+        self.assertEqual(et.split_wait(["-k", "--wait-lock", "-v"]), (False, ["-k", "--wait-lock", "-v"]))
+        self.assertEqual(et.split_wait(["-v"]), (False, ["-v"]))
+
+    def suite_child(self, on_term):
+        """A stand-in for the unittest process: writes `ready` once its handlers are in, then waits; on SIGTERM /
+        SIGINT it does `on_term` (python source with `m`, the marker path, and `signum`)."""
+        d = self.home
+        ready, marker = os.path.join(d, "ready"), os.path.join(d, "marker")
+        code = ("import os, signal, sys, time\n"
+                f"m = {marker!r}\n"
+                "def h(signum, frame):\n"
+                f"    {on_term}\n"
+                "signal.signal(signal.SIGTERM, h)\nsignal.signal(signal.SIGINT, h)\n"
+                f"open({ready!r}, 'w').close()\n"
+                "time.sleep(60)\n")
+        return [sys.executable, "-I", "-B", "-c", code], ready, marker
+
+    def signal_self_when(self, path, sig):
+        def go():
+            deadline = time.monotonic() + 60
+            while not os.path.exists(path) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            os.kill(os.getpid(), sig)
+        t = threading.Thread(target=go)
+        t.start()
+        self.addCleanup(t.join)
+
+    def test_a_stop_signal_goes_to_the_suite_and_returns_after_it_ended(self):
+        """1.5.13 P review: ^C / SIGTERM to the launcher — the suite's group gets it, the launcher returns (and main
+        releases the lock) only once the suite has ended; SIGINT stays SIGINT, SIGTERM / SIGHUP go on as SIGTERM."""
+        et = engine_test_module()
+        for sig, seen in ((signal.SIGTERM, "15"), (signal.SIGINT, "2"), (signal.SIGHUP, "15")):
+            with self.subTest(sig=sig):
+                argv, ready, marker = self.suite_child("open(m, 'w').write(str(signum)); time.sleep(0.3); sys.exit(7)")
+                for f in (ready, marker):
+                    if os.path.exists(f):
+                        os.unlink(f)
+                before = signal.getsignal(sig)
+                self.signal_self_when(ready, sig)
+                rc = et.run_suite(argv, self.home, dict(os.environ), grace=30)
+                self.assertEqual(rc, 128 + sig)
+                with open(marker) as f:
+                    self.assertEqual(f.read(), seen)
+                self.assertIs(signal.getsignal(sig), before, "the launcher's handler is taken off again")
+
+    def test_a_suite_that_does_not_stop_is_killed_after_the_grace(self):
+        et = engine_test_module()
+        argv, ready, _ = self.suite_child("pass")                  # ignores SIGTERM
+        said = []
+        self.signal_self_when(ready, signal.SIGTERM)
+        t0 = time.monotonic()
+        self.assertEqual(et.run_suite(argv, self.home, dict(os.environ), grace=0.5, say=said.append), 128 + 15)
+        self.assertLess(time.monotonic() - t0, 30)
+        self.assertEqual(len(said), 1)
+        self.assertIn("did not stop within", said[0])
+
+    def test_a_normal_end_is_the_suite_exit_code(self):
+        et = engine_test_module()
+        self.assertEqual(et.run_suite([sys.executable, "-I", "-B", "-c", "import sys; sys.exit(4)"], self.home,
+                                      dict(os.environ)), 4)
+
+    def test_the_shell_entry_runs_the_launcher(self):
+        with open(os.path.join(PLUGIN_TESTS, "engine_test.sh"), encoding="utf-8") as f:
+            sh = f.read()
+        self.assertIn('exec python3 -I -B "$HERE/engine_test.py" "$@"', sh)
+        self.assertNotIn("unittest discover", sh.split("set -uo pipefail", 1)[1])
+        self.assertIn("tests/engine_test.sh", pathsmod.HEAVY_JOB_KINDS)
 
 
 class EndToEndModules(Base):

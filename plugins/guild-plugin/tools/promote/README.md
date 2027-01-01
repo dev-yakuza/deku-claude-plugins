@@ -3,7 +3,7 @@
 `promote.py` makes a release of guild-plugin from the development tree (version `X.Y.Z-dev.N`) into the public
 marketplace repository (version `X.Y.Z`, tag `guild-plugin--vX.Y.Z`). **It never pushes and never calls GitHub**: every
 step that publishes is a command it prints for a person. The command reference is the docstring at the top of
-`promote.py` (`python3 -I promote.py --help`, `promote.py <command> --help`).
+`promote.py` (`python3 -I -B promote.py --help`, `promote.py <command> --help`).
 
 The development line (`feat/gld-X.Y.Z`) and the public `main` live in one git repository; a release is made in a
 **separate worktree** of it, so nobody's own checkout changes branch.
@@ -12,13 +12,13 @@ The development line (`feat/gld-X.Y.Z`) and the public `main` live in one git re
 
 ```bash
 P=<development worktree>/plugins/guild-plugin          # the commit to release, clean
-T="python3 -I $P/tools/promote/promote.py"
+T="python3 -I -B $P/tools/promote/promote.py"
 ```
 
 | # | Step | Command | Who |
 |---|------|---------|-----|
 | 1 | The whole suite green on the commit (writes `<engine home>/run-all/green-<commit>.json`) | `bash $P/tests/run_all.sh` | by hand (long; one heavy job on the machine at a time) |
-| 2 | rc build + its checks | `$T build --rc --out ~/projects/.gx-promoted` (→ `X.Y.Z-rc.N/guild-plugin`, N the next free) then `$T compare <rc>/guild-plugin`, `check-names`, `check-excluded` | tool numbers the rc; the checks by hand (or `ship` runs them at step 5) |
+| 2 | rc build + its checks | `$T build --rc --out ~/projects/.gx-promoted [--rev <commit>]` (→ `X.Y.Z-rc.N/guild-plugin`, N the next free) then `$T compare <rc>/guild-plugin`, `check-names`, `check-excluded` | tool numbers the rc; the checks by hand (or `ship` runs them at step 5) |
 | 3 | Real runs on the rc (paid) | `tools/sbx` (`sbx.py run --from-tag guild-plugin--v<last>`), the K6 chains | by hand, a person decides |
 | 4 | A public worktree at the remote's main | `$T public-worktree --path <DIR>` | tool (fetches `origin main`; makes `release/guild-X.Y.Z` at `origin/main`) |
 | 5 | Release: no tag of the version yet → green record → build → compare → (`--rc`) the build = the rc → check-names → check-excluded → check-version → one commit + tag → check-version | `$T ship --public <DIR> --out ~/projects/.gx-promoted/X.Y.Z --rc ~/projects/.gx-promoted/X.Y.Z-rc.N [--rev <commit>]` | tool (local only) |
@@ -34,6 +34,12 @@ T="python3 -I $P/tools/promote/promote.py"
   highest `X.Y.Z-rc.*` there (other versions' folders do not count). The sbx / K6 chains take that folder name.
 - Refused when the version is released already (its tag exists — the line needs `next-dev` first), when the last rc
   is the same clean commit (use it), and together with `--replace`.
+- `--rev <commit>` (1.5.13; also without `--rc`) builds that commit of the repository holding `--src`, not its working
+  tree — read the way `ship --rev` reads it (`git ls-tree` + `git cat-file` into a temporary folder removed at the
+  end: no checkout, no worktree entry; the working tree, the index and the refs untouched). `PROMOTED.md` names the
+  full commit, clean; the report's `from` names the commit and `--src`. Use it when the green commit is not the
+  development line's `HEAD` — the rc then is the commit `ship --rev` releases. `--allow-dirty` does not go with it; a
+  `TMPDIR` inside a git checkout is refused (git would read an ignored folder there as empty — `ship --rev` too).
 
 ### Step 4 — `public-worktree`
 
@@ -69,7 +75,8 @@ T="python3 -I $P/tools/promote/promote.py"
   another name or another version is refused);
 - **HEAD is `origin/main`** when the checkout knows that ref: behind it, the push would be refused; ahead of it, the
   push would publish commits nobody released. `--any-base` releases on another base anyway;
-- the tag does not exist (a released version is never made again).
+- the tag does not exist — in the checkout nor (1.5.13) in the development repository holding `--src` (a released
+  version is never made again).
 
 `ship` stops at its first step, before any build, when the version's tag exists in the development repository or
 the public checkout — the line went on after a release without `next-dev` (1.5.6 → 27 commits at 1.5.6-dev.1).
@@ -92,3 +99,21 @@ the remote.
   checkout's `origin/main` does not hold the tag yet it says so (the push is still to come).
 - Without `--worktree`, `next-dev` changes the two files of the given tree in place and commits nothing (`--n` gives
   `X.Y.Z-dev.(N+1)` during development).
+
+### A released version's tag — every path
+
+A development tree `X.Y.Z-dev.N` whose repository holds `guild-plugin--vX.Y.Z` is a line that went on after the
+release without step 9. Each path that could make X.Y.Z again looks for the tag:
+
+| Path | When the tag exists |
+|------|---------------------|
+| `build --rc` | refused (an rc is of the next version) |
+| `build` (no `--rc`; also `--rev`) | made — a trial or sbx build — with `warning: … this build is not a new release` (text) / `warnings` (`--json`) (1.5.13) |
+| `check-version` of a development tree | passes (exit 0) with `warning: the tag … exists in <repository> …` and `(1 warning(s))` on the last line — the commit that was released warns the same (1.5.13) |
+| `public-worktree` | refused — `--repo`'s tags and (1.5.13) the development repository's |
+| `release` | refused — the public checkout's tags and (1.5.13) the development repository's |
+| `ship` | stops at its first step, `version unreleased`, before any build |
+| `tools/sbx` run | its builds warn as `build` does — on stderr before any claude call, and in the report's `warnings` (1.5.13) |
+
+A tree whose repository has not fetched the tag (`git fetch --tags`) cannot see it; a released tree (`X.Y.Z`) is not
+looked at (it sits beside its own tag).

@@ -563,6 +563,12 @@ class AnswerRules(unittest.TestCase):
                          [F.MANUAL_NOT_IN_CHECKLIST.value])                    # no binary list: the checklist alone
         self.assertEqual(self.chk(SR.DONE_GATE.value, dg(ac_verdicts=open_it), checklist_acs={1},
                                   inp={"done_gate": {"binary_unreviewed": []}}), [F.MANUAL_NOT_IN_CHECKLIST.value])
+        for ev, ok in (("open `assets/hero.avif:1`", True), ("./assets/hero.avif.", True),     # 1.5.13 W2
+                       ("open assets/hero.avif.bak", False), ("open oldassets/hero.avif", False),
+                       ("open assets/hero.avif2", False), ("open x/assets/hero.avif", False)):
+            got = self.chk(SR.DONE_GATE.value, dg(ac_verdicts=[open_it[0], dict(open_it[1], evidence=ev)]),
+                           checklist_acs={1}, inp=inp)
+            self.assertEqual(got, [] if ok else [F.MANUAL_NOT_IN_CHECKLIST.value], ev)
 
     def test_new_comment_rules(self):                                            # L11, D16
         self.assertEqual(self.chk(SR.NEW_COMMENT.value, nc(comments=[{"id": 9101, "effect": "none"}])),

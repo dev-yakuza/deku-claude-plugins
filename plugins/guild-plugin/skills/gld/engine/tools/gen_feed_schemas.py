@@ -1,8 +1,8 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """Feed v1 schemas from the field list — 1.3.0 D1 (v130/d1-dashboard-design.md §1.5).
 
-    python3 -I tools/gen_feed_schemas.py           write schemas/feed-v1-<file>.schema.json
-    python3 -I tools/gen_feed_schemas.py --check   exit 1 when the committed files differ from a new generation
+    python3 -I -B tools/gen_feed_schemas.py           write schemas/feed-v1-<file>.schema.json
+    python3 -I -B tools/gen_feed_schemas.py --check   exit 1 when the committed files differ from a new generation
 
 data/feed/v1-fields.json is the one source: its `files` name the schema files and the kinds each one takes, its
 `types` the objects (every field required, no field outside the list), its `closed` the value lists a consumer may

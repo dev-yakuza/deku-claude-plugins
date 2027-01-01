@@ -104,7 +104,7 @@ class Case(unittest.TestCase):
                     f.write(self.evolve_output)
             self.t += 600
             return self.evolve_rc
-        tail = argv[argv.index("-I") + 2:]
+        tail = argv[argv.index("-B") + 2:]
         issue = int(tail[tail.index("--issue") + 1])
         n = sum(1 for i, _ in self.spawned if i == issue)
         self.spawned.append((issue, tail))
@@ -336,8 +336,12 @@ class Waits(Case):
         self.run_flow()
         self.ended("halted", "base-red")
 
-    def test_quota_waits_up_to_four_hours_else_halts(self):
-        """§2.1-4: a quota stop → the next boundary waits for its reset (≤ 4 h) and reruns it; further → halted quota."""
+    def test_quota_waits_up_to_a_day_else_halts(self):
+        """§2.1-4: a quota stop → the next boundary waits for its reset and reruns it. 1.5.13 D (N2b, user decision
+        01-01): a reset the engine read (the stop's reset_at — the session's rate_limit_event resetsAt) within
+        FLOW_QUOTA_WAIT_MAX_S (24 h, was INFRA_WAIT_MAX_S 4 h) is waited for — waiting-for-quota, the time in status —
+        then the flow goes on; further, or a reset not known, → halted quota."""
+        self.assertEqual(defaults.FLOW_QUOTA_WAIT_MAX_S, 24 * 3600)
         reset = NOON + 2 * 3600
         stop = {"reason": "infra-stop", "detail": "quota", "step": "pr", "reset_at": reset}
         self.issues = [ready(101)]
@@ -349,13 +353,38 @@ class Waits(Case):
                                                    "--answer", "rerun"])
         self.assertEqual(self.spawned[1][1][-2:], ["--sprint", str(T)], "the sprint seat: a quota rerun only")
         self.assertGreater(self.s["waits"]["quota"], 0)
-        self.spawned.clear()
-        os.unlink(self.fp.state)
-        stop["reset_at"] = self.t + 5 * 3600
-        self.script[101] = [(10, TS.state(101, done=False, stop=stop))]
-        store.save_state(pathsmod.EnginePaths(self.home, REPO, 101), TS.state(101, done=False, running=True))
+        for hours, end in ((5, ("finished", "drained")), (23.5, ("finished", "drained")), (25, ("halted", "quota")),
+                           (None, ("halted", "quota"))):
+            self.spawned.clear()
+            os.unlink(self.fp.state)
+            stop = {"reason": "infra-stop", "detail": "quota", "step": "pr"}
+            if hours is not None:
+                stop["reset_at"] = self.t + hours * 3600
+            self.script[101] = [(10, TS.state(101, done=False, stop=stop)), (0, TS.state(101, pr=1001))]
+            store.save_state(pathsmod.EnginePaths(self.home, REPO, 101), TS.state(101, done=False, running=True))
+            t0, n0 = self.t, len(self.log("wait"))
+            self.run_flow()
+            self.ended(*end)
+            waited = [x for x in self.log("wait")[n0:] if x["data"]["for"] == "quota"]
+            if end[0] == "finished":
+                self.assertEqual(self.outcomes()[-2:], [(101, "quota"), (101, "done")], hours)
+                self.assertGreaterEqual(self.t, stop["reset_at"], "the rerun comes after the reset")
+                self.assertEqual(waited[-1]["data"]["until"], store.now_ts(stop["reset_at"]))
+                self.assertGreaterEqual(self.s["waits"]["quota"], stop["reset_at"] - t0 - 3600)
+            else:
+                self.assertEqual(len(self.spawned), 1, f"{hours}: nothing reran")
+                self.assertEqual(waited, [], f"{hours}: no wait")
+
+    def test_the_quota_wait_shows_its_reset(self):
+        """1.5.13 D (N2b): `flow status` of a flow waiting for its quota says until when (flow.json quota_reset_at)."""
+        self.issues = [ready(101)]
+        self.script[101] = [(0, TS.state(101, pr=1001))]
         self.run_flow()
-        self.ended("halted", "quota")
+        rep = flow.status_report(self.fp)
+        self.assertNotIn("(the quota's reset)", flow.status_text(rep))
+        rep["flow"].update(state="waiting-for-quota", finish=None, quota_reset_at=NOON + 20 * 3600)
+        self.assertIn(f"- run 1: waiting-for-quota until {store.now_ts(NOON + 20 * 3600)} (the quota's reset)",
+                      flow.status_text(rep))
 
 
 class Halts(Case):
@@ -416,6 +445,26 @@ class Halts(Case):
         self.ended("finished", "drained")
         self.assertEqual(self.started(), [101])
         self.assertEqual(self.log("queue")[0]["data"]["skipped"], {"101": "engine-busy"})
+
+    def test_a_passed_item_s_retry_after_holds_nothing(self):
+        """1.5.13 D (review of X2): an item this run passed (it stopped) is not picked again in the run — a skip of it
+        that passes on its own (an epic-waiting's retry-after) does not hold the flow: the queue drains."""
+        self.issues = [ready(101)]
+        self.script[101] = [(10, TS.state(101, done=False, stop={"reason": "plan-gate"}))]
+
+        def facts(gh, home, repo, *, own, answered, now):
+            got, extra = Case.facts(self, gh, home, repo, own=own, answered=answered, now=now)
+            if self.started():
+                got["epics_on"] = True
+                got["issues"] = [dict(x, labels=list(x.get("labels") or ()) + ["guild:children"]) for x in got["issues"]]
+                got["local"][101] = dict(got["local"].get(101) or {}, epic_waiting_until=now + 600)
+            return got, extra
+        self.run_flow(units=self.units(facts=facts), idle_exit_s=1200.0)
+        self.ended("finished", "drained")
+        self.assertEqual(self.started(), [101])
+        self.assertTrue(any(s["reason"] == "retry-after" for q in self.log("queue")[1:2]
+                            for s in [{"reason": r} for r in q["data"]["skipped"].values()]))
+        self.assertFalse([w for w in self.log("wait") if "nothing to start now" in (w.get("note") or "")])
 
     def busy_until(self, seconds):
         def facts(gh, home, repo, *, own, answered, now):
@@ -1167,6 +1216,24 @@ class HumanWaitFacts(unittest.TestCase):
         self.assertFalse(codes.ended_waiting_for_person({"stop_reason": "prerequisite-wait"}))
         self.assertFalse(codes.ended_waiting_for_person({"stop_reason": "blocked", "stop_status": "needs_leader"}))
         self.assertTrue(codes.ended_waiting_for_person({"stop_reason": "blocked", "stop_status": "needs_human"}))
+
+    def test_an_epic_waiting_is_no_human_wait(self):
+        """1.5.13 D (user decision 01-01, X2): an epic member that ended epic-waiting (its epic record's stop, status
+        needs_human) waits for its children — codes.WAITING_STOPS, the rule of a prerequisite-wait (4de6c7c1)."""
+        def end(ts, reason):
+            return dict(self.end(ts, reason), data={"stop_reason": reason, "stop_status": "needs_human"})
+        lines = [end("2026-12-09T00:00:00Z", "epic-waiting"), self.start("2026-12-09T05:00:00Z"),
+                 end("2026-12-09T06:00:00Z", "epic-unreadable"), self.start("2026-12-09T07:00:00Z"),
+                 end("2026-12-09T08:00:00Z", "epic-waiting")]
+        self.assertEqual(flow._human_wait(lines, 7, "2026-12-09T10:00:00Z"), (3600.0, False))
+        self.assertEqual(flow._human_wait(lines[:2], 7, "2026-12-09T10:00:00Z"), (None, False))
+        self.assertFalse(codes.ended_waiting_for_person({"stop_reason": "epic-waiting", "stop_status": "needs_human"}))
+        self.assertFalse(codes.ended_waiting_for_person({"stop_reason": "epic-waiting"}))     # a line before 1.5.10
+        # review of X2: a person escalated it (epic.json stop.escalated → member-end data.stop_escalated) — a person's
+        esc = dict(end("2026-12-09T08:00:00Z", "epic-waiting"))
+        esc["data"] = dict(esc["data"], stop_escalated=True)
+        self.assertEqual(flow._human_wait(lines[:4] + [esc], 7, "2026-12-09T10:00:00Z"), (3600.0 + 7200.0, True))
+        self.assertTrue(codes.waits_for_person({"status": "needs_human", "reason": "epic-waiting", "escalated": True}))
 
 
 class MemberEndStopStatus(Case):

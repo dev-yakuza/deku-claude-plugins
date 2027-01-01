@@ -90,7 +90,7 @@ def scan_text(text, plugin_root):
         return []
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}   # the scanner needs no credentials
     try:
-        p = subprocess.run([sys.executable, "-I", script, "--scan-text", "--stdin"], input=data,
+        p = subprocess.run([sys.executable, "-I", "-B", script, "--scan-text", "--stdin"], input=data,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                            cwd=plugin_root, timeout=SCAN_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as e:

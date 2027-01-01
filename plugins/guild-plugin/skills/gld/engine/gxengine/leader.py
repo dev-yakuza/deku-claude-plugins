@@ -1075,9 +1075,11 @@ def _names_binary(evidence, binary):
     """1.5.7 D (H7, decided 12-23): a done-gate `manual` verdict the checklist does not reference is allowed only when
     its `evidence` names a changed binary file no review opened (done_gate.binary_unreviewed, stage 3+) — the one
     thing no role in the sandbox could judge; the pull request lists the file for a person to open. Any other
-    `manual` still needs the checklist (or a registered outside check, manual_refs)."""
+    `manual` still needs the checklist (or a registered outside check, manual_refs). 1.5.13 W2: named as a whole path
+    (globs.names_path — `img/a.png.bak` or `oldimg/a.png` does not name `img/a.png`), as the instruction asks
+    ("its path as listed")."""
     text = evidence if isinstance(evidence, str) else ""
-    return any(isinstance(p, str) and p and p in text for p in binary)
+    return any(isinstance(p, str) and globs.names_path(text, p) for p in binary)
 
 
 def manual_reason_problems(verdicts):

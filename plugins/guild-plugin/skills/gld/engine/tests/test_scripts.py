@@ -1,6 +1,6 @@
 """Plugin check scripts (U15): ac-format, ac-coverage, verify-gate — the §2.7 contract.
 
-Real subprocesses (`python3 -I script --issue N`, cwd = a temp tree) and real git; the gate
+Real subprocesses (`python3 -I -B script --issue N`, cwd = a temp tree) and real git; the gate
 is the plugin's own gate_precommit.py. Never a paid call, never the user's git config."""
 
 import importlib.util

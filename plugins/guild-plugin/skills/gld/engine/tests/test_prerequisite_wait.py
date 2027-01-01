@@ -108,7 +108,7 @@ class Units(unittest.TestCase):
             github.prerequisite_state(FakeGh({f"repos/{REPO}/issues/{DEP}": dep_row(n=8)}), DEP)
 
     def test_the_stop_codes(self):
-        self.assertEqual(codes.WAITING_STOPS, {SR.PREREQUISITE_WAIT.value})
+        self.assertEqual(codes.WAITING_STOPS, {SR.PREREQUISITE_WAIT.value, SR.EPIC_WAITING.value})   # 1.5.13 D X2
         self.assertNotIn(SR.PREREQUISITE_WAIT.value, codes.leader_situations(4))
         self.assertEqual(codes.stop_cause(SR.PREREQUISITE_WAIT.value), codes.StopCause.ISSUE.value)
         # a person who does not want to wait answers the plan gate itself

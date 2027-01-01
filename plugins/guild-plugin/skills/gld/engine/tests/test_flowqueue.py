@@ -458,6 +458,29 @@ class Gather(unittest.TestCase):
         self.assertEqual((got["record"], got["finished"], got["stop"]["status"]), (True, False, "needs_human"))
         self.assertIsNone(flow.local_of(self.home, "acme/app", 15))
 
+    def test_an_epic_parent_waiting_is_looked_at_again_later(self):
+        """1.5.13 D (X2): an epic's parent has no state.json — its epic.json stopped epic-waiting still gives an entry
+        (no record: `dev` starts it as before) whose epic_waiting_until makes it retry-after, not needs-human (the
+        parent carries no guild:needs-human for the wait any more); another epic stop gives none."""
+        from tests import test_epic as TE
+        paths = pathsmod.EnginePaths(self.home, "acme/app", 14)
+        store.save_epic(paths, dict(TE.epic_record(14, "waiting", TE.WAITING), repo="acme/app"))
+        got = flow.local_of(self.home, "acme/app", 14)
+        at = flow._epoch(TE.WAITING["at"])
+        self.assertEqual(got, {"record": False, "mode": None, "stop": None, "finished": False, "running": False,
+                               "epic_waiting_until": at + flow.defaults.FLOW_RECHECK_S})
+        facts = {"issues": [row(14, "guild:ready", "guild:children")], "epics_on": True, "local": {14: got}}
+        self.assertEqual(Q.skip_reason(facts["issues"][0], dict(facts, now=at + 60)),
+                         (codes.FlowSkip.RETRY_AFTER.value, at + flow.defaults.FLOW_RECHECK_S))
+        self.assertEqual(Q.skip_reason(facts["issues"][0], dict(facts, now=at + flow.defaults.FLOW_RECHECK_S + 1)),
+                         (None, None))
+        self.assertEqual(Q.rank(facts["issues"][0], facts)[1], codes.FlowAction.DEV.value)
+        store.save_epic(paths, dict(TE.epic_record(14, "stopped", dict(TE.WAITING, reason="epic-unreadable")),
+                                    repo="acme/app"))
+        self.assertIsNone(flow.local_of(self.home, "acme/app", 14))
+        store.save_epic(paths, dict(TE.epic_record(14, "stopped", dict(TE.WAITING, escalated=True)), repo="acme/app"))
+        self.assertIsNone(flow.local_of(self.home, "acme/app", 14), "escalated: a person's (the label), no retry")
+
 
 if __name__ == "__main__":
     unittest.main()

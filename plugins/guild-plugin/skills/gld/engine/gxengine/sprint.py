@@ -214,6 +214,8 @@ class _Run(memberrun.Supervisor):
         data = {"rc": row["rc"], "cost_usd": self.spent.get(row["issue"]), "pr": row["pr"], "stop_reason": row["stop_reason"],
                 "stop_detail": row["stop_detail"], "stop_status": self.stop_status(row),          # 1.5.10 M
                 "log_code": row["stop_reason"] if row["outcome"] == O.REFUSED.value else None}
+        if self.stop_escalated(row):
+            data["stop_escalated"] = True                 # 1.5.13 D: an escalated epic stop waits for a person
         if row["outcome"] == O.BLOCKED.value:
             self.log(EV.MEMBER_BLOCKED, issue=row["issue"], outcome=row["outcome"], block=row["block"], cause=row["cause"],
                      data=data)

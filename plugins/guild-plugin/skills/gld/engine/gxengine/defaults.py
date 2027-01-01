@@ -641,6 +641,8 @@ FLOW_ITEM_MAX_USD = ABSOLUTE_BUDGET_USD[codes.RunMode.UNATTENDED.value]   # what
 FLOW_EVERY = 5                              # done + closed items per checkpoint segment
 FLOW_FAILURE_STREAK = 2                     # engine-caused stops / failures in a row → halted failure-streak
 FLOW_WAIT_MAX_S = 24 * 3600                 # a base / merge / human wait longer than this halts
+FLOW_QUOTA_WAIT_MAX_S = 24 * 3600           # 1.5.13 D (N2b, user decision 01-01): a quota reset the engine read
+#                                             (rate_limit_event resetsAt) at most this far away → the flow waits for it
 FLOW_RECHECK_S = 600                        # back-pressure, human, base and empty-queue waits look again this often
 FLOW_IDLE_EXIT_S = 3600                     # an empty queue this long → finished:drained
 FLOW_GH_READS = 40                          # GitHub reads per item boundary (the queue)
@@ -677,9 +679,12 @@ AFTERCARE_MAX_AGE_DAYS = 30                 # an item with a pull request that e
 AFTERCARE_CLOSE_GRACE_S = 300               # after a merge, GitHub's own close is waited for this long
 AFTERCARE_WRITE_TRIES = 3                   # a close / label clean-up / tracker comment given up after this many ticks
 AFTERCARE_NOTIFIED_MAX = 200                # the ledger keeps this many notification keys (newest)
+AFTERCARE_LONG_WAIT_KEYS_MAX = 50           # 1.5.13 D (X7): of them, long-prerequisite-wait keys kept whatever came after
 AFTERCARE_LINES_MAX = 30                    # notification lines in one tracker comment (the rest: a count)
 AFTERCARE_MARKER_NAME = "flow-aftercare"    # github.post_comment's marker: <!-- guild:flow-aftercare -->
 AFTERCARE_DESKTOP_TIMEOUT_S = 10            # the macOS notification (osascript) at most
+PREREQUISITE_WAIT_NOTICE_S = 7 * 86400     # 1.5.13 D (X7): a prerequisite-wait this long is said once on the flow
+#                                             tracker (aftercare) — never expired, never lifted by the engine
 AFTERCARE_WORKTREES_MAX = 5                 # 1.5.9 W: ended PRs whose Issue worktree one tick looks at (local git)
 # 1.5.7 B (user decision 12-24; features.board-cards): the sprint run and the flow move the sprint board's cards
 BOARD_WRITE_TRIES = 3                       # a card whose write failed this many chances is given up (counted)

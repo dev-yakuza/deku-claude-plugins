@@ -45,8 +45,8 @@ class Commands(Case):
         rc, out, got = self.detach("--allow-red-base", "--take-over")
         self.assertEqual(rc, 0, out)
         argv, log_file, rc_file, cwd = got
-        self.assertEqual(argv[:2], [sys.executable, "-I"])
-        self.assertEqual(argv[3:], ["sprint", "run", *BASE, "--checkout", self.tmp, "--allow-red-base", "--take-over", "--foreground"])
+        self.assertEqual(argv[:3], [sys.executable, "-I", "-B"])
+        self.assertEqual(argv[4:], ["sprint", "run", *BASE, "--checkout", self.tmp, "--allow-red-base", "--take-over", "--foreground"])
         self.assertEqual((log_file, rc_file, cwd), (self.sp.supervisor_log, self.sp.supervisor_rc, self.tmp))
         self.assertTrue(os.path.isdir(self.sp.dir))
         self.assertIn("pid 4711", out)
@@ -167,7 +167,7 @@ class RealMember(Member):
 
     def spawn(self, argv, *, log_file, rc_file, env, cwd, on_tick):
         """The engine's own command line, at stage 4, with the faked role machinery."""
-        tail = argv[argv.index("-I") + 2:]
+        tail = argv[argv.index("-B") + 2:]
         self.argv.append(tail)
         u = self.units(self.ld, **({"results": self.res} if self.res is not None else {}))
         return cli.main(tail, environ=env, out=self.w.out, units=u, stage=4)

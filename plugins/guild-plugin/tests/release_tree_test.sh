@@ -30,6 +30,8 @@ case "$VER" in
     out="$("$PY" -I -B "$B/tools/promote/promote.py" check-version "$B" --marketplace "$T/m.json" 2>&1)" \
       && ok "the copy's own tool: $(echo "$out" | tail -n 1)" || bad "check-version of the copy" "$out"
     [ ! -e "$B/skills/gld/engine/tools/out" ] && ok "the development records are not released" || bad "tools/out released"
+    [ -f "$B/tools/sbx/sbx.py" ] && grep -q "Shipped in the public release" "$B/tools/sbx/README.md" \
+      && ok "tools/sbx is released and its README says so (H10)" || bad "tools/sbx left out, or its README does not say it ships"
     ;;
   *) ok "a released tree ($VER): no build from it" ;;
 esac

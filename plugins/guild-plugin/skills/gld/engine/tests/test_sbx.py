@@ -166,7 +166,7 @@ class Runner(unittest.TestCase):
                 servers = json.load(f)["mcpServers"]
             self.assertEqual(list(servers), ["sbx_human"])
             hargs = servers["sbx_human"]["args"]
-            self.assertEqual(hargs[:2], ["-I", SBX_HUMAN])
+            self.assertEqual(hargs[:3], ["-I", "-B", SBX_HUMAN])
             self.assertEqual(os.path.realpath(hargs[hargs.index("--repo") + 1]), repo)
             self.assertEqual(hargs[hargs.index("--read") + 1], rep["builds"][build]["dir"])
             self.assertEqual(os.path.basename(hargs[hargs.index("--log") + 1]), "prompts.jsonl")
@@ -372,6 +372,27 @@ class FromTagAndBudget(Runner):
             self.assertIn(os.path.join(self.work, "builds", build, "guild-plugin"), argv)
             self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.5")
         self.assertFalse(os.path.exists(os.path.join(self.work, "builds", "base", "tag-src")))
+        self.assertEqual((rep["warnings"], "warning" in p.stderr), ([], False))   # 9.8.7 has no tag yet
+
+    def test_a_released_version_is_warned(self):
+        """1.5.13 T: this tree's version has its tag (the line went on without next-dev) — the builds are made, the
+        warning goes to stderr (printed before the scenarios run — a dry run here) and into the report."""
+        plug = self.tagged(released="9.8.7", dev="9.8.7-dev.2")
+        p = self.dry(src=plug)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rep = json.loads(p.stdout)
+        self.assertEqual(len(rep["warnings"]), 1, rep["warnings"])
+        self.assertIn("sbx: warning: the tag guild-plugin--v9.8.7 exists in ", p.stderr)
+        self.assertIn("this build is not a new release", rep["warnings"][0])
+
+    def test_a_released_version_is_warned_with_from_tag_too(self):
+        """1.5.13 T review: --from-tag builds this tree as `bumped` — its warning reaches the report the same way."""
+        plug = self.tagged(released="9.8.6", dev="9.8.7-dev.1")
+        subprocess.run(["git", "-C", plug, "tag", "guild-plugin--v9.8.7"], check=True, capture_output=True)
+        p = self.dry("--from-tag", "guild-plugin--v9.8.6", src=plug)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(json.loads(p.stdout)["warnings"]), 1)
+        self.assertIn("sbx: warning: the tag guild-plugin--v9.8.7 exists in ", p.stderr)
 
     def test_refused(self):
         plug = self.tagged()

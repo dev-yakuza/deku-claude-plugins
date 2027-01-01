@@ -6,11 +6,14 @@ A release copies it — no rename, the names are the same — into the public re
 version X.Y.Z, points the public marketplace entry at the release tag, and makes one commit and an annotated tag
 there. Nothing is pushed: the tool prints the push command for a human to run after the checks.
 
-Usage (standard library only; `python3 -I`):
-  promote.py build --out DIR [--src PLUGIN_DIR] [--replace] [--allow-dirty] [--rc] [--json]
+Usage (standard library only; `python3 -I -B`):
+  promote.py build --out DIR [--src PLUGIN_DIR] [--replace] [--allow-dirty] [--rc] [--rev REV] [--json]
       the release copy DIR/guild-plugin/ (version X.Y.Z, PROMOTED.md) — DIR must be outside the source repository.
       1.5.7 R --rc: DIR/X.Y.Z-rc.N/guild-plugin, N the next free; refused when X.Y.Z is released (its tag exists) or
-      the last rc is the same clean commit
+      the last rc is the same clean commit.
+      1.5.13 T --rev REV: build commit REV, not --src's working tree (read as ship --rev reads it; the working tree,
+      the index and the refs untouched) — with --rc, the rc of that commit.
+      1.5.13 T: a build (no --rc) of a released version is made with a warning (text `warning:`, --json `warnings`)
   promote.py public-worktree --path DIR [--src PLUGIN_DIR] [--repo CHECKOUT] [--no-fetch] [--json]
       1.5.7 R: a new worktree DIR of the public repository on release/guild-X.Y.Z at origin/main (fetched first) —
       the CHECKOUT release and ship take; the user's own checkout stays as it is
@@ -23,6 +26,8 @@ Usage (standard library only; `python3 -I`):
   promote.py compare RELEASED --rc DIR                1.5.8 R: a release (a build, the public tree) = the rc build DIR
                                                       (X.Y.Z-rc.N) — the same version, every file but PROMOTED.md
   promote.py check-version [PLUGIN_DIR] [--marketplace FILE]   the version rule of a development or a released tree
+      (1.5.13 T: a development tree whose repository holds the tag of its X.Y.Z passes with a warning — next-dev
+      forgotten)
   promote.py check-names [PLUGIN_DIR]                 no name of the retired development channel outside an
                                                       `old-channel:` line
   promote.py check-excluded [PLUGIN_DIR]              no shipped script leans on a folder build leaves out (outside a
@@ -194,6 +199,10 @@ class CommitTree:
     def __enter__(self):
         self.tmp = tempfile.mkdtemp(prefix="gld-rev-")
         try:
+            top = _git_top(self.tmp)
+            if top:          # 1.5.13 T review: tree_files would ask that checkout's git — an ignored folder reads empty
+                raise Refused(f"the temporary folder {self.tmp} is inside the git checkout {top} — set TMPDIR to a "
+                              "folder outside any checkout")
             self.tree = os.path.join(self.tmp, os.path.basename(self.src))
             self._write()
         except BaseException:
@@ -248,8 +257,9 @@ class CommitTree:
             os.chmod(target, 0o755 if mode == "100755" else 0o644)
 
     def origin(self):
-        """What build / release / green_of take instead of the source folder's git state."""
-        return {"commit": self.commit, "dirty": False, "repo": self.repo}
+        """What build / release / green_of take instead of the source folder's git state (`path`: the folder the
+        commit's tree stands for — a report names it, not the temporary folder removed at the end)."""
+        return {"commit": self.commit, "dirty": False, "repo": self.repo, "path": self.src}
 
 
 def _set_version_text(text, version):
@@ -277,9 +287,8 @@ RC_DIR = re.compile(r"^(\d+\.\d+\.\d+)-rc\.(\d+)$")
 def rc_out(top, parent, version, rev, dirty):
     """1.5.7 R: the next rc folder parent/X.Y.Z-rc.N (N = 1 + the highest there) — refused when the version is released
     (its tag exists in the source repository `top`) or the last rc is this very commit (clean) already."""
-    if top and _ref_sha(top, f"refs/tags/{TAG_PREFIX}{version}"):
-        raise Refused(f"the tag {TAG_PREFIX}{version} exists — {version} is released; an rc is of the next version "
-                      "(`promote.py next-dev --worktree <DIR> --patch|--minor`)")
+    if tag_in([top], version):
+        raise Refused(released_note(version, top) + " — an rc is of the next version")
     names = os.listdir(parent) if os.path.isdir(parent) else []
     ns = sorted(int(m.group(2)) for m in map(RC_DIR.match, names) if m and m.group(1) == version)
     if ns and rev and not dirty:
@@ -291,11 +300,20 @@ def rc_out(top, parent, version, rev, dirty):
     return os.path.join(parent, f"{version}-rc.{(ns[-1] if ns else 0) + 1}")
 
 
-def build(src, out, replace=False, allow_dirty=False, rc=False, origin=None):
+def build(src, out, replace=False, allow_dirty=False, rc=False, origin=None, rev=None):
     """The development tree `src` → out/guild-plugin (version X.Y.Z, PROMOTED.md); with rc, `out` is the folder of the
     rc builds and the copy goes to out/X.Y.Z-rc.N/guild-plugin (`rc_out`). `origin` (1.5.8 R, `CommitTree.origin`):
     `src` is a commit's tree outside the repository — its commit, clean, and the repository out must stay outside of.
-    Returns (dst, report)."""
+    1.5.13 T `rev`: build that commit of the repository holding `src`, not its working tree — the commit's plugin
+    tree goes to a temporary folder (`CommitTree`, removed at the end; the working tree, the index and the refs are
+    not touched). Returns (dst, report)."""
+    if rev is not None:
+        if origin:
+            raise Refused("build takes a commit (rev) or a commit's tree (origin), not both")
+        if allow_dirty:
+            raise Refused("--allow-dirty does not go with --rev — a commit has no uncommitted changes")
+        with CommitTree(src, rev) as ct:
+            return build(ct.tree, out, replace, False, rc, origin=ct.origin())
     src = os.path.realpath(src)
     data = plugin_json(src)
     dev_version = data.get("version")
@@ -321,9 +339,14 @@ def build(src, out, replace=False, allow_dirty=False, rc=False, origin=None):
             raise Refused(f"{dst} exists and is not a plugin folder — not replaced")
         shutil.rmtree(dst)
     os.makedirs(dst)
-    report = {"from": {"version": dev_version, "path": src, "commit": rev, "dirty": dirty},
+    report = {"from": {"version": dev_version, "path": origin.get("path", src) if origin else src, "commit": rev,
+                       "dirty": dirty},
               "to": {"version": version, "path": dst}, "files": 0, "skipped": [],
-              "rc": os.path.basename(out) if rc else None}
+              "rc": os.path.basename(out) if rc else None,
+              # 1.5.13 T: a build of a released version is no new release (rc_out refuses one; a plain build — a
+              # trial, sbx's — is made, with this said)
+              "warnings": [released_note(version, top) + " — this build is not a new release"]
+              if tag_in([top], version) else []}
     for rel in tree_files(src):
         if _excluded(rel):
             report["skipped"].append(rel)
@@ -451,6 +474,21 @@ def _ref_sha(cwd, ref):
     return _git(cwd, "rev-parse", "-q", "--verify", ref + "^{commit}", check=False) or None
 
 
+def tag_in(tops, version):
+    """1.5.13 T: the first of the repositories `tops` (None entries skipped) holding the release tag of `version`
+    (guild-plugin--vX.Y.Z), or None — the one question every path asks before it makes X.Y.Z again."""
+    for top in dict.fromkeys(t for t in tops if t):
+        if _ref_sha(top, f"refs/tags/{TAG_PREFIX}{version}"):
+            return top
+    return None
+
+
+def released_note(version, top):
+    """What a path that may not make a released version again says (refusal or warning)."""
+    return (f"the tag {TAG_PREFIX}{version} exists in {top} — {version} is released; open the next development "
+            "version (`promote.py next-dev --worktree <DIR> --patch|--minor`)")
+
+
 def _release_head(public, version, branch=None, any_base=False):
     """The branch the release commit goes on → its name. The checkout's own branch when `branch` is not given — it
     must be the public main or release/guild-<version>; a given `branch` must be the checkout's. When the checkout
@@ -493,8 +531,9 @@ def release(src, public, branch=None, source_mode="tag", allow_dirty=False, any_
     version = stable_of(plugin_json(src).get("version"))
     branch = _release_head(public, version, branch, any_base)
     tag = TAG_PREFIX + version
-    if _git(public, "rev-parse", "-q", "--verify", f"refs/tags/{tag}", check=False):
-        raise Refused(f"the tag {tag} exists already in {public} — a released version is never made again")
+    where = tag_in([public, src_top], version)                 # 1.5.13 T: the development repository's tags too
+    if where:
+        raise Refused(released_note(version, where) + " — a released version is never made again")
     with open(mk, encoding="utf-8") as f:
         mk_text = f.read()
     new_mk, old = marketplace_text(mk_text, version, source_mode)     # refuse before anything is written
@@ -551,10 +590,10 @@ def public_worktree(src, path, repo=None, fetch=True):
     if os.path.lexists(path):
         raise Refused(f"{path} exists — a public worktree is made new (remove the old one with "
                       f"`git -C {repo} worktree remove {path}`)")
-    tag = TAG_PREFIX + version
-    if _ref_sha(repo, f"refs/tags/{tag}"):
-        raise Refused(f"the tag {tag} exists already — {version} is released; open the next development version "
-                      "(`promote.py next-dev --worktree`)")
+    tops = [repo, _git_top(src)]                          # 1.5.13 T: --repo's tags and the development repository's
+    where = tag_in(tops, version)
+    if where:
+        raise Refused(released_note(version, where))
     branch = release_branch(version)
     if _ref_sha(repo, f"refs/heads/{branch}"):
         raise Refused(f"the branch {branch} exists already — remove its worktree and the branch "
@@ -569,7 +608,7 @@ def public_worktree(src, path, repo=None, fetch=True):
     _git(repo, "worktree", "add", "--quiet", "--no-track", "-b", branch, path, base)
     tool = os.path.join(src, "tools", "promote", "promote.py")
     return {"path": path, "branch": branch, "base": base, "version": version, "fetched": fetch,
-            "release": f"python3 -I {tool} ship --src {src} --public {path} --out <DIR>",
+            "release": f"python3 -I -B {tool} ship --src {src} --public {path} --out <DIR>",
             "remove": [f"git -C {repo} worktree remove {path}", f"git -C {repo} branch -D {branch}"]}
 
 
@@ -699,7 +738,7 @@ def _ship(tree, src, ct, public, out, branch, source_mode, replace, gdir, say, a
            rel["confirm"] + f"   # after the push: both lines {rel['commit'][:12]}",
            f"update the installed plugin from the marketplace (Claude Code: /plugin → marketplace update) — "
            f"{PLUGIN} {rel['version']} at the tag {rel['tag']}",
-           f"python3 -I {os.path.join(src, 'tools', 'promote', 'promote.py')} next-dev {src} --worktree <DIR> "
+           f"python3 -I -B {os.path.join(src, 'tools', 'promote', 'promote.py')} next-dev {src} --worktree <DIR> "
            "--patch   # or --minor — after the push: branch feat/gld-<next>, the version bumped, one commit"]
     return done(True, built=built, release=rel, undo=undo, next=nxt, push=rel["push"])
 
@@ -713,18 +752,16 @@ def released_already(src, public, repo=None):
         version = stable_of(plugin_json(src).get("version"))
     except (Refused, OSError, ValueError) as e:
         return None, str(e)
-    tag = TAG_PREFIX + version
-    tops = (repo or _git_top(src), _git_top(public) if os.path.isdir(public) else None)
-    for top in dict.fromkeys(r for r in tops if r):
-        if _ref_sha(top, f"refs/tags/{tag}"):
-            return version, (f"the tag {tag} exists in {top} — {version} is released; open the next development "
-                             "version (`promote.py next-dev --worktree <DIR> --patch|--minor`) and release that")
-    return version, None
+    top = tag_in([repo or _git_top(src), _git_top(public) if os.path.isdir(public) else None], version)
+    return version, (released_note(version, top) + " and release that" if top else None)
 
 
 def check_version(root, marketplace=None):
+    """The version rule of a development or a released tree → {kind, version, problems, warnings}. 1.5.13 T
+    `warnings` (exit 0 still): a development tree X.Y.Z-dev.N whose repository holds the tag of X.Y.Z — the line went
+    on after the release without next-dev (1.5.6: 27 commits); the commit that was released warns the same."""
     root = os.path.realpath(root)
-    problems = []
+    problems, warnings = [], []
     version = plugin_json(root).get("version") or ""
     entries = []
     if marketplace:
@@ -735,6 +772,9 @@ def check_version(root, marketplace=None):
         for e in entries:
             if e.get("version") != version:
                 problems.append(f"{marketplace}: {PLUGIN} {e.get('version')} ≠ {PLUGIN_JSON} {version} — update both")
+        top = tag_in([_git_top(root)], stable_of(version))
+        if top:
+            warnings.append(released_note(stable_of(version), top) + f" — this tree is still at {version}")
     elif re.match(STABLE_RULE, version):
         kind = "release"
         if marketplace and len(entries) != 1:
@@ -757,7 +797,7 @@ def check_version(root, marketplace=None):
     else:
         kind = "unknown"
         problems.append(f"{PLUGIN_JSON}: version {version} is neither X.Y.Z-dev.N (development) nor X.Y.Z (release)")
-    return {"kind": kind, "version": version, "problems": problems}
+    return {"kind": kind, "version": version, "problems": problems, "warnings": warnings}
 
 
 def check_names(root):
@@ -959,6 +999,8 @@ def main(argv=None):
     b.add_argument("--allow-dirty", action="store_true")
     b.add_argument("--rc", action="store_true", help="1.5.7 R: --out is the folder of the rc builds; the copy goes to "
                    "OUT/X.Y.Z-rc.N/guild-plugin, N the next free")
+    b.add_argument("--rev", help="1.5.13 T: build this commit of the repository holding --src, not its working tree "
+                   "— its plugin tree is read into a temporary folder, removed at the end")
     b.add_argument("--json", action="store_true")
     r = sub.add_parser("release")
     r.add_argument("--public", required=True)
@@ -1016,13 +1058,18 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "build":
-            dst, rep = build(a.src, a.out, a.replace, a.allow_dirty, a.rc)
+            dst, rep = build(a.src, a.out, a.replace, a.allow_dirty, a.rc, rev=a.rev)
             if a.json:
                 print(json.dumps(rep, ensure_ascii=False))
             else:
                 print(f"built {PLUGIN} {rep['to']['version']} from {rep['from']['version']}"
                       + (f" as {rep['rc']}" if rep["rc"] else "") + f": {dst}")
+                if a.rev:
+                    named = "" if a.rev == rep["from"]["commit"] else f" ({a.rev})"
+                    print(f"  commit {rep['from']['commit']}{named} — the working tree of {rep['from']['path']} not used")
                 print(f"  {rep['files']} files, {len(rep['skipped'])} left out")
+                for w in rep["warnings"]:
+                    print(f"warning: {w}")
             return 0
         if a.cmd == "release":
             rep = release(a.src, a.public, a.branch, a.source, a.allow_dirty, a.any_base)
@@ -1048,7 +1095,10 @@ def main(argv=None):
             res = check_version(a.root, a.marketplace)
             for p in res["problems"]:
                 print(p)
-            print(f"check-version: {res['kind']} {res['version']} {'OK' if not res['problems'] else 'FAIL'}")
+            for w in res["warnings"]:
+                print(f"warning: {w}")
+            print(f"check-version: {res['kind']} {res['version']} {'OK' if not res['problems'] else 'FAIL'}"
+                  + (f" ({len(res['warnings'])} warning(s))" if res["warnings"] else ""))
             return 1 if res["problems"] else 0
         if a.cmd == "check-names":
             bad = check_names(a.root)

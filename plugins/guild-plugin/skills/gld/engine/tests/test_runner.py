@@ -844,7 +844,7 @@ class OutputPipeHeldOutsideTheGroup(unittest.TestCase):
         self.addCleanup(lambda: open(self.stop, "w").close())   # lets the escaped child end
 
     def spawn(self, mode, timeout_s=30):
-        argv = [sys.executable, "-I", "-c", _ESCAPE, self.stop, self.pid_file, mode]
+        argv = [sys.executable, "-I", "-B", "-c", _ESCAPE, self.stop, self.pid_file, mode]
         log = os.path.join(self.dir, "run.log")
         with mock.patch.object(runner, "DRAIN_S", 0.5):
             t = time.monotonic()
@@ -984,7 +984,7 @@ class HeavyRuns(Base):
 
     def hold(self):
         """Another engine's process that holds the lock until its stdin closes."""
-        p = subprocess.Popen([sys.executable, "-I", "-c", HOLDER, self.lock], stdin=subprocess.PIPE,
+        p = subprocess.Popen([sys.executable, "-I", "-B", "-c", HOLDER, self.lock], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, text=True)
         self.addCleanup(self.end, p)
         self.assertEqual(p.stdout.readline(), "held\n")

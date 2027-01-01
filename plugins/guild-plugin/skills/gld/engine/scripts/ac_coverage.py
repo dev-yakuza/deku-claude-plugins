@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """Plugin check script `ac-coverage` (design §7.1 AC check, I6) — U15.
 
 Same contract as ac_format.py. Passes when every AC of analysis.md is referenced by

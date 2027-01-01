@@ -143,7 +143,7 @@ def test_removals(ctx, plugin_root):
     if not plugin_root or not os.path.isabs(plugin_root) or not os.path.isfile(script):
         raise Refused(f"the commit gate is not at {script} — a move cannot be verified")
     try:
-        p = subprocess.run([sys.executable, "-I", script, "--test-removals", "--base", ctx.base_sha],
+        p = subprocess.run([sys.executable, "-I", "-B", script, "--test-removals", "--base", ctx.base_sha],
                            cwd=ctx.work_tree, env=ctx.env(), stdin=subprocess.DEVNULL, capture_output=True,
                            timeout=GATE_TIMEOUT_S)
         got = json.loads(p.stdout.decode("utf-8", "surrogateescape")) if p.returncode == 0 else None

@@ -309,7 +309,7 @@ def gate_signals(repo_dir, repo, since=None, run=subprocess.run):
     try:
         out = os.path.join(tmp, "rows.jsonl")
         try:
-            p = run([sys.executable, "-I", GATE, "--firing-log", "--out", out], cwd=repo_dir, capture_output=True,
+            p = run([sys.executable, "-I", "-B", GATE, "--firing-log", "--out", out], cwd=repo_dir, capture_output=True,
                     text=True, timeout=GATE_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError) as e:
             return [], {"status": FAILED, "why": f"gate reader: {str(e)[:200]}"}

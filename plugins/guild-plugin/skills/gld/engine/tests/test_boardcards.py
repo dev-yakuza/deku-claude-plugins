@@ -294,6 +294,12 @@ class ColumnOf(unittest.TestCase):
         self.assertIsNone(boardcards.column_of(row(O.STOPPED.value, block=B.QUOTA.value)), "the quota is a wait")
         self.assertIsNone(boardcards.column_of(row(O.STOPPED.value, stop_reason="prerequisite-wait")),
                           "1.5.7 P5: a prerequisite wait asks nobody")
+        self.assertIsNone(boardcards.column_of(row(O.STOPPED.value, stop_reason="epic-waiting"), "needs_human"),
+                          "1.5.13 D (X2): an epic member waiting for its children asks nobody")
+        self.assertEqual(boardcards.column_of(row(O.STOPPED.value, stop_reason="epic-unreadable"), "needs_human"),
+                         ("blocked", "needs-human"))
+        self.assertEqual(boardcards.column_of(row(O.STOPPED.value, stop_reason="epic-waiting"), "needs_human", True),
+                         ("blocked", "needs-human"), "escalated by a person: it waits for one")
         # 1.5.10 M (D §6-3): the member's stop status (member-end data.stop_status) — needs_leader asks nobody
         self.assertIsNone(boardcards.column_of(row(O.STOPPED.value, stop_reason="blocked"), "needs_leader"),
                           "the leader is called again: no Needs human card")

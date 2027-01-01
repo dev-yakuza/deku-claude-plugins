@@ -2,8 +2,9 @@
 
 > **Stage-1 engine (guild-plugin redesign) — this is the path that runs.** `/gld resume` now drives the
 > gld engine: read `<<SKILL_DIR>>/commands/engine/resume.md` and follow it instead of the sections
-> below. The sections below are the 0.98.7 conversation-driven flow, kept unchanged as the
-> reference the stage-1 templates and role files were derived from — do not execute them.
+> below. The sections below are the 0.98.7 conversation-driven flow, kept as the reference the
+> stage-1 templates and role files were derived from (1.5.13: its stage derivation is `_handoff.md`
+> Section A's current one, every non-stage `guild:*` label subtracted) — do not execute them.
 
 Continue an in-progress Issue from where it left off. Guild's state lives in GitHub labels (`_handoff.md` Section A), so resume is stateless recovery: read the label, continue the spine from that stage.
 
@@ -23,9 +24,9 @@ Continue an in-progress Issue from where it left off. Guild's state lives in Git
    ls .claude/guild/harness.json
    ```
    Absent → "Guild not initialized (run `/gld init`)." Stop.
-3. Read the current stage — `_handoff.md` **Section A — canonical stage derivation**, which returns `stage` (the one current stage label, or `"none"`) plus `harness` (`guild:harness` present) and `child` (`guild:child` present); `guild:needs-human` and `guild:harness` are excluded from `stage` because neither is one, and resume leaves every non-stage label untouched:
+3. Read the current stage — `_handoff.md` **Section A — canonical stage derivation**, which returns `stage` (the one current stage label, or `"none"`) plus `harness` (`guild:harness` present) and `child` (`guild:child` present); every non-stage `guild:*` label (`guild:needs-human`, `guild:harness`, `guild:ready`, the engine's markers — Section A's list) is subtracted from `stage` because none is one, and resume leaves every non-stage label untouched:
    ```bash
-   gh issue view $1 --json labels --jq '{stage: ([.labels[].name] | map(select(startswith("guild:") and . != "guild:child" and . != "guild:needs-human" and . != "guild:harness" and . != "guild:sprint")) | .[0] // "none"), harness: ([.labels[].name] | any(. == "guild:harness")), child: ([.labels[].name] | any(. == "guild:child")), sprint: ([.labels[].name] | any(. == "guild:sprint"))}'
+   gh issue view $1 --json labels --jq '{stage: ([.labels[].name] | map(select(startswith("guild:"))) - ["guild:child", "guild:needs-human", "guild:harness", "guild:sprint", "guild:ready", "guild:next-sprint", "guild:backlog", "guild:flow", "guild:maintenance", "guild:proposal", "guild:followup", "guild:triage", "guild:security", "guild:irreversible", "guild:watch", "guild:health"] | .[0] // "none"), harness: ([.labels[].name] | any(. == "guild:harness")), child: ([.labels[].name] | any(. == "guild:child")), sprint: ([.labels[].name] | any(. == "guild:sprint"))}'
    ```
 4. Decide on `stage`:
    - `guild:done` → report "Issue #$1 is already done." Stop.

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """gldq — read-only code queries for a judge or writer session (1.2.0 R4a). The rules: gxengine/codequery.py.
 
     gldq grep|files|log|show|blame|defs …    (≤ 40 lines; exit 0 answer, 1 git failed, 2 refused)

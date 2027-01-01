@@ -137,7 +137,7 @@ class Detach(unittest.TestCase):
         self.assertIn("evalset run r1: detached (supervisor pid", out)
         self.assertIn(f"log: {os.path.join(self.run_dir, 'runner.log')}", out)
         argv, log, rcf = spawned[0]
-        self.assertEqual(argv[:3], [sys.executable, "-I", os.path.join(evalrun.THIS_ENGINE, "engine.py")])
+        self.assertEqual(argv[:4], [sys.executable, "-I", "-B", os.path.join(evalrun.THIS_ENGINE, "engine.py")])
         self.assertNotIn("--detach", argv)
         for want in (["--run-id", "r1"], ["--max-total-usd", "50"], ["--case-wall-min", "30"], ["--engine", self.eng],
                      ["--cases", self.cases]):

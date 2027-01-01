@@ -1,7 +1,7 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -B
 """Conversion script: 0.98.7 settings → `.claude/guild/` (design §9.2 stage 0, §7.10, §7.2-2, I11) — U16.
 
-    python3 -I convert_config.py --repo-root <main checkout> [--rev <ref>] [--out <dir>] [--dry-run]
+    python3 -I -B convert_config.py --repo-root <main checkout> [--rev <ref>] [--out <dir>] [--dry-run]
                                  [--template <feature.json>] [--host-os darwin|linux]
                                  [--not-checked-locally NAME=note …] [--candidate-exception KEY …]
                                  [--decisions tools/decisions/<repo>.json]

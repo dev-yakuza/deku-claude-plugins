@@ -115,7 +115,14 @@ class Chain(Case):
         number, marker, body = self.hub.comments[s["summary_comment_id"]]
         self.assertEqual(number, P)
         self.assertIn("#12", body)
-        self.assertIn(("+", P, github.NEEDS_HUMAN_LABEL), self.hub.labels)
+        # 1.5.13 D (X2): epic-waiting is one of codes.WAITING_STOPS — it asks nobody, the parent gets no needs-human
+        self.assertNotIn(("+", P, github.NEEDS_HUMAN_LABEL), self.hub.labels)
+        self.assertIn(("-", P, github.NEEDS_HUMAN_LABEL), self.hub.labels)
+        self.assertFalse(codes.waits_for_person(s["stop"]))
+        self.hub.labels.clear()
+        self.assertEqual(self.go(answer={"answer": "escalate"}), epic.EXIT_NEEDS_HUMAN)   # review of X2
+        self.assertEqual(self.hub.labels, [("+", P, github.NEEDS_HUMAN_LABEL)], "escalated: a person's wait")
+        self.assertTrue(codes.waits_for_person(self.rec()["stop"]))
 
     def test_a_rerun_without_progress_starts_nothing(self):
         self.go()
@@ -157,9 +164,11 @@ class Chain(Case):
         self.assertEqual(s["stop"]["reason"], "epic-waiting")
         self.close(600)
         self.verdicts = [dict(gap)]
+        self.hub.labels.clear()
         self.assertEqual(self.go(), epic.EXIT_NEEDS_HUMAN)
         self.assertEqual(len(self.hub.made), 1)                    # the second gap is a human's (Q2)
         self.assertEqual(self.rec()["stop"]["reason"], "integration-gap")
+        self.assertIn(("+", P, github.NEEDS_HUMAN_LABEL), self.hub.labels)   # 1.5.13 D: every other stop asks a person
         self.assertEqual(self.go(), epic.EXIT_NEEDS_HUMAN)          # no answer: it stays
         self.assertEqual(self.go(answer={"answer": "close-as-decided", "note": "accepted"}), epic.EXIT_OK)
         self.assertEqual((self.rec()["state"], self.rec()["integration"]["status"]), ("done", "decided"))
@@ -390,6 +399,16 @@ class SprintMember(TS.Case):
         self.assertEqual(row["stop_reason"], "epic-waiting")
         end = next(l for l in self.log("member-end") if l["issue"] == 101)
         self.assertEqual(end["data"]["stop_status"], "needs_human", "1.5.10 M: the epic record's stop status")
+        self.assertNotIn("stop_escalated", end["data"])
+        self.assertFalse(codes.ended_waiting_for_person(end["data"]), "1.5.13 D: epic-waiting asks nobody")
+
+    def test_an_escalated_wait_is_a_person_s(self):
+        """1.5.13 D (review of X2): an epic-waiting a person escalated — member-end data.stop_escalated, a human wait."""
+        self.script[101] = [self.epic(10, "stopped", dict(WAITING, escalated=True))]
+        self.run_sprint()
+        end = next(l for l in self.log("member-end") if l["issue"] == 101)
+        self.assertEqual((end["data"]["stop_reason"], end["data"]["stop_escalated"]), ("epic-waiting", True))
+        self.assertTrue(codes.ended_waiting_for_person(end["data"]))
 
     def test_a_closed_epic_lets_its_dependants_start_on_the_default_branch(self):
         self.script[101] = [self.epic(0, "done", close=True)]

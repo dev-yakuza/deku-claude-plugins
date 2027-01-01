@@ -259,7 +259,7 @@ class Detached(unittest.TestCase):
                         + "print('started'); print('to stderr', file=sys.stderr)\n"
                         + f"deadline = time.time() + 600\nwhile not os.path.exists({go!r}) and time.time() < deadline:\n"
                         + "    time.sleep(0.05)\n")
-                lifecycle.spawn_detached([sys.executable, "-I", "-c", code], log, rc)
+                lifecycle.spawn_detached([sys.executable, "-I", "-B", "-c", code], log, rc)
                 # 1.5.6 B: the stderr line (line-buffered either way, written after 'started') says the child has
                 # printed 'started' — then the log shows whether that line went out. It was a 3 s window for the
                 # supervisor and the child to start, and a 10 s child that could end (and flush) before it was read.

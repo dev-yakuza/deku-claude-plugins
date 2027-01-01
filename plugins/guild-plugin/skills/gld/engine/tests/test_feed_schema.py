@@ -62,7 +62,7 @@ class Generated(unittest.TestCase):
         for name, sch in G.generate(G.load()).items():
             with self.subTest(name=name):
                 with open(os.path.join(ENGINE, "schemas", f"{name}.schema.json"), encoding="utf-8") as f:
-                    self.assertEqual(f.read(), G.text(sch), "run `python3 -I tools/gen_feed_schemas.py` in the engine "
+                    self.assertEqual(f.read(), G.text(sch), "run `python3 -I -B tools/gen_feed_schemas.py` in the engine "
                                                             "folder and commit schemas/feed-v1-*")
                 S.check_schema(sch)
 
