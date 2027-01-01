@@ -133,7 +133,7 @@ are collected between the illustrator and the gate in the order of `atoms/_image
   illustrator with the listed `ids`, as § verify "Alt-only gap" says; snapshot gone → the next `stage
   pass --stage draft` closes it and this section runs as usual.
 - **Read list**: `<w>brief.md`, `<w>research.md`, the category guide, `style-guide.md`,
-  `promotion.md`, that category's exemplars (paths from `exemplars.md`). A refresh topic
+  the voice guide (`.claude/herald/scripts/voice/<lang>.md`, `<lang>` the language code; `voice/en.md` when there is none — 0.25.0), `promotion.md`, that category's exemplars (paths from `exemplars.md`). A refresh topic
   (`refresh_of`): the draft starts from the article's current body, and the topic's
   `direction` file (a human's change) is applied.
 - **Output**: the article at `config.paths.body_pattern` for the slug, images under
@@ -147,7 +147,10 @@ are collected between the illustrator and the gate in the order of `atoms/_image
 - **Gate**: `HRD stage pass --stage draft` runs it in code (`config.commands.validate` if set,
   else the built-in `validate_content.py`) and refuses on errors (it records `gate-failure`
   itself) → `HRD loopback --topic <id> --cause gate`, back to the writer with the errors.
-  Its `prose` hints (long, crowded or number-packed sentences, repeated asides, stock phrases;
+  Its `prose` hints (long, crowded or number-packed sentences, repeated asides, stock phrases,
+  and since 0.25.0 the voice guide's generated-text patterns — the same ending run after run,
+  connective openers, even sentence lengths, stacked hedges, "not X but Y", translationese,
+  repeated fillers, bold "label:" lists, emoji, all-question headings, em dashes;
   `gate-rules.json` `prose` tunes them) never fail it. The writer runs `HRD gate --topic <id>`
   before returning (errors and hints, also with a custom validator) and fixes what is real
   (writer persona § Readable prose). Both `HRD gate` and `HRD stage pass --stage draft` write
@@ -159,7 +162,8 @@ are collected between the illustrator and the gate in the order of `atoms/_image
 1. Conditional reviewers first. subject-expert: article + category guide + its domain checklist
    (its persona's Project specifics) → `<w>review-subject-expert.md`. search-discovery:
    article + `search-checklist.md` → `<w>review-search-discovery.md`.
-2. **editor** — read list: the article, category guide, `style-guide.md`, exemplars, the
+2. **editor** — read list: the article, category guide, `style-guide.md`, the voice guide for the
+   article's language, exemplars, the
    screenshots if any (`<w>screenshots.json` and its files — `atoms/_screenshots.md` §3; a
    retake goes through `HRD loopback … --retake`), `<w>images.json`, its files and the OG file
    if any (`atoms/_images.md` §3), the brief's `## Images` section (`<w>brief.md` — its `guide:`
@@ -319,7 +323,8 @@ the topic to verify and this stage does not run. `translation.pending` are the l
 - `HRD stage check --topic <id> --stage translation`, then spawn **one translator per pending
   language** (they may run in parallel; each writes only its own files).
 - **Read list** (per language): the critique-passed source article, `<w>claims-map.json`,
-  `docs/editorial/style-guide.md`, the glossary (`translations.glossary`) if set, and — on a
+  `docs/editorial/style-guide.md`, the voice guide for that language, the glossary
+  (`translations.glossary`) if set, and — on a
   refresh or a redo — that language's current translation (terminology and starting point).
   Never `research.md` or web pages.
 - **Output**: the translation at `HRD`'s path for that language (`config.translations.targets[].

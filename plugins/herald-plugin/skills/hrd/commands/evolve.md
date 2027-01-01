@@ -76,7 +76,12 @@ round PASS + no undismissed findings + human-reviewed with almost no edits), rol
 tiers (never the editor-in-chief), role split proposals (e.g. GEO out of search-discovery),
 and `refresh-policy.md` from `refresh-override` signals (a human overturned the strategist's
 refresh recommendation — data: recommendation, decision, rule applied, reason; counted per
-article, `topic_id` `slug:<slug>`).
+article, `topic_id` `slug:<slug>`). **Generated-sounding prose** (0.25.0): human edits, review
+findings and reader-pass notes that remove the same kind of phrase or habit (a connective the
+house never opens with, an ending, a filler word, a translationese structure — the voice guide
+`.claude/herald/scripts/voice/<lang>.md` names the kinds) → a line in the style guide's "Not AI
+prose" section and, for a phrase, a `gate-rules.json` `prose.stock_phrases` entry (hints only,
+additions only — the voice guide itself is central and never edited here).
 
 **Social posts**: `social-edit-request` (the human asked for a
 change), `social-final` (the uploaded text differed from the approved draft), `social-reject`

@@ -66,7 +66,8 @@ base URL · per-article budget (USD) · social posts too? (yes → the summary p
 ## P2 — Generate (additive)
 
 1. **Scripts**: copy `<<SKILL_DIR>>/scripts/` (hrd.py, guard.py, integrity.py,
-   validate_content.py, measure.py, batch_runner.py, gsc.py, hrdlib/) to `.claude/herald/scripts/`.
+   validate_content.py, measure.py, batch_runner.py, gsc.py, hrdlib/, and the voice guides
+   voice/ — 0.25.0) to `.claude/herald/scripts/`.
 2. `.claude/herald/config.json` from `templates/config.json.tmpl` with the detected/confirmed
    values (`roles.conditional` = enabled conditional roles). Translations confirmed in the
    interview → add the `translations` block (`config.md` § Translations: rules, validation,
@@ -85,7 +86,8 @@ base URL · per-article budget (USD) · social posts too? (yes → the summary p
    in short).
 3. `docs/editorial/` from `templates/editorial/*.tmpl`: charter (purpose from the interview,
    floor and priority lines verbatim), style guide (its "Not AI prose" tells: phrases in
-   `config.language` that read as generated, plus any the existing articles avoid), one
+   `config.language` that read as generated — from the voice guide `scripts/voice/<lang>.md` §2
+   when there is one for the language —, plus any the existing articles avoid), one
    `categories/<cat>.md` per category (its `{{IMAGE_REQUIREMENTS}}`: what this category usually
    gets, each count next to its kind — "도해 1~2장" —, plus the fixed clause, in `config.language`,
    "other kinds (photos, scenes) within Herald `images` limits"; never an exclusive list unless the

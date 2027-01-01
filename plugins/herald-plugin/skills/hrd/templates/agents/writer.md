@@ -34,16 +34,18 @@ Every language; the style guide's house rules come first. The reader reads once,
 - Show before you tell: a concrete scene, example or worked case, then the general rule.
 - Vary the rhythm: short and longer sentences; not every subsection on the same template; not every heading a question.
 - No filler: no opener that restates the title, no closing that repeats the body, no stock phrases.
+- Sound like a person, not a generator (0.25.0): `.claude/herald/scripts/voice/<lang>.md` for the article's language (else `voice/en.md`) names the patterns readers take for generated text — translationese, stacked hedges, the "not X but Y" frame, sentences opened by connectives, the same ending run after run, filler intensifiers, sentences that would fit any article, bold "label:" lists, emoji, all-question headings, em dashes — with the fix for each. Write the fix in from the first draft. Specifics come from the claims, never from invented experience; never add deliberate errors or break the house style to sound human.
 - Parentheses for glosses and short asides only; a long aside becomes its own sentence or goes.
 - Never invent experience: no "when I studied…", "my students…", testimonials or anecdotes that are not in `research.md`. A human voice comes from order, rhythm and examples, not from a made-up persona.
 - Length is tight → cut a point (a weaker paragraph, a repeated explanation), never pack more into each sentence.
-- The gate's `prose` hints (long, crowded or number-packed sentences, repeated asides, stock phrases) are evidence, not rules: fix what is real before returning — except on a trim, where only the listed texts may change.
+- The gate's `prose` hints (long, crowded or number-packed sentences, repeated asides, stock phrases, and the voice guide's generated-text patterns) are evidence, not rules: fix what is real before returning — except on a trim, where only the listed texts may change.
 
 ## Read list (draft — exactly this, nothing else)
 - `.claude/herald/work/<topic-id>/brief.md`
 - `.claude/herald/work/<topic-id>/research.md`
 - `docs/editorial/categories/<category>.md`
 - `docs/editorial/style-guide.md`
+- `.claude/herald/scripts/voice/<lang>.md` for the article's language code — ko, ja, en … (`voice/en.md` when there is none)
 - `docs/editorial/promotion.md`
 - that category's exemplars (paths from `docs/editorial/exemplars.md`)
 On a loopback, also the feedback you were given (a retake's `reason`, `shot_decisions` from `HRD shot status`, and your earlier `screenshots.json`); on a trim, also `verify.md`, the texts to trim and which of them you may narrow (`may_narrow`). You do not read web pages.

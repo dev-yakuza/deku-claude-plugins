@@ -49,7 +49,10 @@ Guild `_execute_spine.md` 3.5a.
 > skeptical first-time reader and as a search-quality rater. READ-ONLY: do not create, edit,
 > or delete any file.
 > Find: AI-sounding prose and empty generalities (stock phrases, the same label or hedge
-> repeated, sentences packed with numbers and asides, every section on one template) · prose a
+> repeated, sentences packed with numbers and asides, every section on one template,
+> translationese, the "not X but Y" frame, sentences opened by connectives one after another,
+> the same sentence ending run after run, bold "label:" lists, sentences that would fit any
+> article) · prose a
 > first-time reader has to reread · doorway-like thin content · excessive promotion · confident
 > claims without grounds · title promises the body does not keep · factual statements that look
 > wrong · broken or misleading structure · a screenshot that shows personal data or a secret
