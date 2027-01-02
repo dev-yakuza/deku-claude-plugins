@@ -75,7 +75,10 @@ report a mismatch.
      a diagram is never rendered on base — its published PNG passes by its render record, and
      `image_warnings` from `stage pass --stage verify --amend` ("the SVG source differs from the
      published picture") go into the step 10 report without stopping the ship),
-     the delta artifacts are committed now.
+     the delta artifacts are committed now. As in §5 (0.25.1): `HRD reverify edited --topic <ref>`
+     before verify, and a pass whose `edited` has a non-empty `removed` or `not_factual` →
+     attended: show both lists and ask "publish with these?" — no → this article fails (step 4);
+     `--auto` never re-verifies.
    - `flags` (withdrawn/moved slug reappeared) — attended: explain exits (`--release-slug`,
      `--unwithdraw`, remove the files); `--auto`: stop.
    `--auto`: any non-`ok` row → no merge and no deploy this round; write that to the result
@@ -196,11 +199,21 @@ switch and §7.1 need a clean tree.
    - otherwise as below.
 2. `git switch -C <branch> --no-track refs/remotes/origin/pr-<n>` (the local branch follows the human's
    pushed head; no version re-check: the PR head is re-verified with its own scripts and never
-   merged into); run the gate (`HRD gate --topic <id>`) and verify (`atoms/_stages.md` § verify). If
-   unsupported sentences remain, **delta research**: the researcher sources only those
-   sentences and appends `C#` to `research.md`; the fact-checker adds the mappings to
-   `claims-map.json`; a PR comment `herald-source: <sentence> <URL>` from a human counts as a
-   source. Image-only changes still run the gate and verify (the hash covers images). First,
+   merged into). With PR head scripts 0.25.1 or later, before the gate: `HRD reverify edited
+   --topic <id>` previews the sentences, cells and headings the human changed since the last verified commit (the ledger's,
+   or — on a machine without the ledger line — the newest commit whose committed `state.json`
+   matches its own body; `base: null` → nothing to list: say so in the report and verify as before)
+   for the fact-checker's read list. `stage pass --amend` compares the bodies itself, unit by unit
+   in order, and refuses a verify that leaves any changed unit not wholly judged, so one verify
+   judges **every** edit and a refusal names them all. Then `HRD reverify prior --topic <id> --pr <n>`: a `dir` is this PR's last
+   failed re-verify — the delta research starts from it (below). Then run the gate (`HRD gate
+   --topic <id>`) and verify (`atoms/_stages.md` § verify). If unsupported sentences remain,
+   **delta research**: the researcher sources only those sentences and appends `C#` to
+   `research.md` — with a `prior` dir it first reuses that dir's claims for sentences still
+   unsupported, each only after opening its source again (never one in `research_suspects`) — and
+   searches only for the rest; the fact-checker adds the mappings to `claims-map.json` and reads the
+   prior `verify.md` as a pointer only (no verdict is carried); a PR comment `herald-source:
+   <sentence> <URL>` from a human counts as a source. Image-only changes still run the gate and verify (the hash covers images). First,
    only when the PR head's scripts are 0.15.0 or later (`HRD version` on the head; an older head
    has no `shot` command — a screenshot recorded by any topic of this slug needs 0.15.0, so an
    older head carries none): `HRD shot scan --slug <slug>` (every topic of the slug, refresh
@@ -233,15 +246,27 @@ switch and §7.1 need a clean tree.
    checks that coverage; an older head is re-verified as before (no trim here either way).
    `research_suspects` (a claim in `research.md` found wrong) fail this re-verify — no research
    fix here: the fail path below holds `verify-after-human-edit`; the human resolves it.
-3. Pass → `HRD stage pass --topic <id> --stage verify --amend`, commit the artifacts (and any image
+3. Pass → `HRD stage pass --topic <id> --stage verify --amend`; when its output's `edited` has a
+   non-empty `removed` (claims-map sentences the human's push took out of the body) or
+   `not_factual` (changed texts the fact-checker judged to state no fact, each with its `why`):
+   attended → show both lists and ask "publish with these?" — no → the fail path below with the
+   note `human: edit review`; `--session-auto` → the fail path likewise (no human read them).
+   Then commit the artifacts (and any image
    `shot strip` rewrote), `git push origin <branch>`,
    `git rev-parse HEAD` as its own call, then `integrity.py --record --topic <id> --kind push --sha
    <that literal SHA>` (the PR head may carry older scripts that need `--sha`; newer ones check it
-   is the pushed HEAD). Fail (or the push is refused: the head moved) → discard this run's
+   is the pushed HEAD) — that push record also clears the topic's kept delta. Fail (or the push
+   is refused: the head moved) → with PR head scripts 0.25.1 or later first `HRD reverify keep
+   --topic <id> --pr <n>` (the delta research, claims map and verify record, kept outside the work
+   dir for the next ship — its `unsupported` and `contradicted` are the full list, each with its
+   `why`), then discard this run's
    changes on the PR branch — of `<w>`, the body path, the image dir and the translation paths, `git checkout HEAD -- <those tracked
    in HEAD>` and `git clean -fd -- <those that exist>` (as in `atoms/_stages.md` § Holds; a local commit left by a refused push is dropped by the next `switch -C`) —
    `git switch <base>`, then `HRD
-   state --topic <id> --state held --reason verify-after-human-edit` and `HRD commit --cmd ship
+   state --topic <id> --state held --reason verify-after-human-edit` (with `keep`'s list: `--note
+   "<n> unsupported: <first sentences…>"`; attended, also one PR comment with the marker
+   `<!-- herald:reverify -->` listing **every** text `keep` returned with its `why`, so the human
+   fixes them in one push — `gh pr comment <n> --body-file <tmp>`) and `HRD commit --cmd ship
    --kind ship -m "chore(herald): hold <id>" .claude/herald/topics.json` (not pushed yet — §7.1
    needs a clean tree); the PR stays open; next PR.
 4. Note the verified head SHA. `git switch <base>`.

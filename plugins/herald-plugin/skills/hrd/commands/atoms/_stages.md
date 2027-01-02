@@ -357,7 +357,8 @@ the topic to verify and this stage does not run. `translation.pending` are the l
 - **Read list**: the article, `<w>claims-map.json`, `<w>research.md`,
   `docs/editorial/promotion.md` (only to check `owner` claims), any pointers from deferred
   or out-of-scope auditor findings about facts (§ critique 3), and after a trim its before/after
-  pairs (`state.json` `trims[-1]`: `removed`, `narrowed` before → after). With `<w>images.json`: `HRD image texts --topic
+  pairs (`state.json` `trims[-1]`: `removed`, `narrowed` before → after); in a re-verify (`--amend`)
+  `.claude/herald/memory/reverify/<id>/edited.json` when present (the sentences, cells and headings the human changed since the last verified commit — `stage pass --amend` refuses a changed one with any character no judged text covers; a changed one that states no fact may be listed `not-factual` outside the map, and a human confirms those before the merge, 0.25.1). With `<w>images.json`: `HRD image texts --topic
   <id>` (the text each diagram **draws** — an `errors` entry means a diagram was never rendered:
   do not start verify) and the `texts[].claims` of `<w>images.json`, and `HRD image status
   --topic <id>` `snippets` (each external and scene alt, judged under `images` only — 0.24.1)

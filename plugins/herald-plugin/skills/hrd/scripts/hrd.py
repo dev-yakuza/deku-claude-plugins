@@ -23,7 +23,7 @@ from hrdlib.hashing import bundle_hash, lang_hash, tree_hash, worktree_hash  # n
 from hrdlib.util import HeraldError, emit, git, git_ok, now_iso, read_json, repo_root, write_json  # noqa: E402
 
 
-SCRIPTS_VERSION = "0.25.0"  # == plugin.json version (structure test); SKILL.md compares repo vs plugin
+SCRIPTS_VERSION = "0.25.1"  # == plugin.json version (structure test); SKILL.md compares repo vs plugin
 store.PLUGIN_VERSION = SCRIPTS_VERSION  # new signal records carry it (`v`, 13 §3.4)
 
 
@@ -481,6 +481,8 @@ def cmd_stage(a):
             out["unplaced"] = st["stages"]["verify"]["unplaced"]  # map entries without a place: for the PR body
             if st["stages"]["verify"].get("unplaced_warning"):
                 out["unplaced_warning"] = st["stages"]["verify"]["unplaced_warning"]
+        if a.stage == "verify" and a.amend and (st["stages"].get("verify") or {}).get("edited"):
+            out["edited"] = st["stages"]["verify"]["edited"]  # 0.25.1: removed / not_factual go to a human (ship §5)
         if a.stage == "verify" and a.amend:  # a published diagram's SVG edited on base: warn only (08 §2.7.2)
             warn = images.svg_drift(root, cfg, a.topic, st)
             if warn:
@@ -875,6 +877,23 @@ def cmd_ahead(a):
 def cmd_sync(a):
     root, cfg = ctx(check=False)
     emit({"sync": commits.sync_base(root, cfg, allow_merge=os.environ.get("HRD_UNATTENDED") != "1")})
+
+
+def cmd_reverify(a):
+    """A re-verify after a human edit (0.25.1): `edited` previews the lines the human changed since
+    the last verified commit (`stage pass --amend` checks them itself); `keep` saves a failed
+    re-verify's delta for the next ship, `prior` shows it, `clear` drops it."""
+    from hrdlib import reverify
+
+    root, cfg = ctx()
+    if a.action == "edited":
+        emit(reverify.edited(root, cfg, a.topic))
+    elif a.action == "clear":
+        emit(reverify.clear(root, a.topic))
+    else:
+        if a.pr is None:
+            raise HeraldError("%s needs --pr" % a.action)
+        emit(reverify.keep(root, a.topic, a.pr) if a.action == "keep" else reverify.prior(root, a.topic, a.pr))
 
 
 def cmd_fetch_pr(a):
@@ -1771,6 +1790,8 @@ def build():
     p.set_defaults(fn=cmd_ledger)
     p = sp.add_parser("scope"); p.add_argument("--topic", required=True); p.add_argument("--slug")
     p.add_argument("--rev", default="HEAD"); p.set_defaults(fn=cmd_scope)
+    p = sp.add_parser("reverify"); p.add_argument("action", choices=["edited", "keep", "prior", "clear"])
+    p.add_argument("--topic", required=True); p.add_argument("--pr", type=int); p.set_defaults(fn=cmd_reverify)
     p = sp.add_parser("premerge"); p.add_argument("--topic", required=True); p.add_argument("--rev", required=True)
     p.set_defaults(fn=cmd_premerge)
     p = sp.add_parser("ahead"); p.set_defaults(fn=cmd_ahead)

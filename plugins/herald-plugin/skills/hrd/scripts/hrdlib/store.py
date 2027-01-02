@@ -1146,7 +1146,7 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
         if research_suspects(ver):
             raise HeraldError("verify.json lists research_suspects — a claim the article rests on is wrong; "
                               "`HRD loopback --cause research` first")
-        cov = verify_coverage(root, cfg, tid, st, ver)
+        cov = verify_coverage(root, cfg, tid, st, ver, amend=amend)
         if cov["problems"]:
             raise HeraldError("; ".join(cov["problems"][:4]))
         if not verify_passed(ver):
@@ -1167,6 +1167,10 @@ def stage_pass(root, cfg, tid, stage, amend=False, rerun=False):
             if len(cov["unplaced"]) > unplaced_bound(n):  # draft enforced it; a later map change only warns
                 rec["unplaced_warning"] = "%d of %d claims-map entries have no place in the article (bound %d)" \
                     % (len(cov["unplaced"]), n, unplaced_bound(n))
+        if cov.get("edited"):  # a re-verify (0.25.1): the diff base, what the edit removed, its non-factual texts
+            e = cov["edited"]
+            rec["edited"] = {"base": e["base"], "found_by": e["found_by"], "changed": e["changed"],
+                             "removed": e["removed"], "not_factual": e["not_factual"]}  # whole: a human reads them
         rec["research"] = artifact_hash(root, cfg, st, "research.md")  # the evidence it checked against
         rec["images"] = file_hash(root, work_rel(tid, "images.json"))  # the alts and their claims it judged (16 D3)
         st["verified_hash"] = bh
@@ -1405,19 +1409,27 @@ def _overlaps(spans, others):
     return any(a < y and x < b for a, b in spans for x, y in others)
 
 
+def _verdict_texts(rec):
+    return [str(v.get("text")) for v in (rec or {}).get("verdicts") or []
+            if isinstance(v, dict) and isinstance(v.get("text"), str)]
+
+
 def mapped_alts(texts, alts):
     """Map entries whose text equals or is contained in an external or scene item's alt (16 D3, review
     R3 M3): an alt is judged under verify.json `images`, never as a sentence."""
     return [t for t in texts if t and any(t == a or t in a for a in alts)]
 
 
-def coverage(text, lo, entries, rec, framings=None, where="verify.json", ignored=()):
+def coverage(text, lo, entries, rec, framings=None, where="verify.json", ignored=(), nf_ok=None):
     """D1 on one body and its claims map. `problems`: what this verify.json gets wrong (a missing
     or malformed verdict, a listed text not unique, counts). `unplaced`: map entries with no span
     of their own — not in the body (the frontmatter, a paraphrase), or only inside a longer entry —
     need no verdict, and a verdict on one is ignored (information for the PR, never a refusal).
     `spans`/`dup`/`listed`: what the trim reads (D2). `ignored`: alt entries (16 D3) — no verdict
-    needed, a verdict on one counted but not placed."""
+    needed, a verdict on one counted but not placed. `nf_ok` (a re-verify, 0.25.1): whether a text
+    lies where the human changed the body — such a text judged `not-factual`, mapped or not, is
+    recorded in `not_factual` (with every entry it marks that lies there too) for a human to confirm
+    before the merge, and needs no framing."""
     out = {"problems": [], "unplaced": [], "dup": set(), "spans": {}, "listed": {}}
     p = out["problems"]
     ignored = set(ignored)
@@ -1467,6 +1479,15 @@ def coverage(text, lo, entries, rec, framings=None, where="verify.json", ignored
             continue
         out["listed"][t] = sp
         marked = [e for e, es in own.items() if _overlaps(sp, es)]
+        human_nf = kind == "not-factual" and nf_ok is not None and nf_ok(t)
+        if human_nf:  # a changed text that states no fact, mapped or not (0.25.1): a human confirms it before the merge
+            out.setdefault("not_factual", []).append({"text": t, "why": str(v.get("why") or "")})
+            if not marked:
+                continue
+            from .translation import normalize as _nz
+            for e in marked:  # the verdict judges each whole entry it marks: the human sees every one whole
+                if nf_ok(e) and _nz(e) not in _nz(t):
+                    out["not_factual"].append({"text": e, "why": "judged through %r" % t[:80]})
         if not marked:  # outside the map: the checker found a factual text the writer did not map
             if kind != "unsupported":
                 p.append("%s: %r is in no claims-map entry — an unmapped factual text is `unsupported` (and counted "
@@ -1474,7 +1495,8 @@ def coverage(text, lo, entries, rec, framings=None, where="verify.json", ignored
             unmapped += 1
         for e in marked:
             cov.setdefault(e, []).append(kind)
-            if kind == "not-factual" and _SENT_END_RE.search(e) and e not in cover and t not in cover:
+            if kind == "not-factual" and not (human_nf and nf_ok(e)) and _SENT_END_RE.search(e) \
+                    and e not in cover and t not in cover:
                 p.append("%s: %r is a mapped sentence judged not-factual without a framing covering it — only a "
                          "label or table header (no sentence end) is, else `framings[].covers` names it" % (where, e[:80]))
     for e in sorted(own, key=lambda x: own[x][0]):
@@ -1536,7 +1558,7 @@ def map_text_warnings(root, cfg, tid, slug):
             % t[:80] for t in gone[:5]]
 
 
-def verify_coverage(root, cfg, tid, st, ver):
+def verify_coverage(root, cfg, tid, st, ver, amend=False):
     """D1 for this topic's verify.json: the source body with claims-map.json, or — in a
     translation repo with `by_lang` — each language that has a claims map. A translation repo
     matches markdown-insensitively throughout, as its draft gate does."""
@@ -1558,6 +1580,11 @@ def verify_coverage(root, cfg, tid, st, ver):
     else:
         jobs.append((None, ver, cfg.body_path(slug), "claims-map.json"))
     framings = ver.get("framings")
+    ebase = None
+    if amend:  # `--amend` re-verifies an edited body (ship §2, §5): every unit the human changed is judged (0.25.1)
+        from . import reverify
+        ebase, how = reverify.base(root, cfg, tid, slug)
+        out["edited"] = {"base": ebase, "found_by": how, "changed": 0, "removed": [], "not_factual": []}
     from .images import manifest_alts
     alts = manifest_alts(root, tid)
     for lang, rec, body_rel, map_rel in jobs:
@@ -1589,7 +1616,19 @@ def verify_coverage(root, cfg, tid, st, ver):
                 continue
         # a topic past draft whose map holds an alt (t0010 e2) is not stuck: that entry needs no verdict
         ign = mapped_alts(texts, [nz(a) for a in alts] if norm else alts) if map_rel == "claims-map.json" else []
-        part = coverage(text, lo, texts, rec, fr, where, ignored=ign)
+        ed = None
+        if ebase:  # a re-verify (0.25.1): the units the human changed in this body since the verified commit
+            ed = reverify.body_edit(root, tid, ebase, body_rel, map_rel)
+        part = coverage(text, lo, texts, rec, fr, where, ignored=ign, nf_ok=reverify.nf_check(ed) if ed else None)
+        if ed:
+            raw_rec = by.get(lang) if (norm and isinstance(by, dict)) else ver
+            bad = reverify.unjudged(ed["text"], ed["lo"], ed["regs"],
+                                    (_map_texts(root, tid, map_rel) or []) + _verdict_texts(raw_rec))
+            if bad:
+                part["problems"].append(reverify.unjudged_problem(where, body_rel, bad))
+            out["edited"]["changed"] += len(ed["regs"])
+            out["edited"]["removed"] += ed["removed"]
+            out["edited"]["not_factual"] += part.get("not_factual") or []
         out["problems"] += part["problems"]
         out["unplaced"] += part["unplaced"]
         out["parts"][lang] = part
@@ -2474,6 +2513,9 @@ def ledger_record(root, cfg, tid, sha=None, kind="verify", rev=None):
         rec["langs"] = sorted({v["role"] for v in files.values() if v["role"] not in ("src", "img", None)})
         rec["files"] = files
     append_jsonl(paths(root)["ledger"], rec)
+    if kind in ("push", "base-commit"):  # the re-verified body is recorded: a kept failed re-verify is spent (0.25.1)
+        from .reverify import clear as _clear_kept
+        _clear_kept(root, tid)
     return rec
 
 
