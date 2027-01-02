@@ -248,7 +248,8 @@ class GenerateTests(SceneCase):
             self.assertEqual((out["state"], out["running"]), ("running", ["g1", "g2"]), out)
             rid = out["run_id"]
             gen = self.state()["images"]["gen"]
-            self.assertEqual((gen["run_id"], gen["waited_s"]), (rid, 0))
+            self.assertEqual(gen["run_id"], rid)
+            self.assertLessEqual(gen["waited_s"], 2)  # a no-wait status poll: only the process start is counted
             self.assertTrue(gen["attempt"] and gen["started_at"] and gen["job_sha256"])
             job = json.load(open(os.path.join(self.root, ".limner/herald-jobs/%s.json" % TID)))
             self.assertEqual(job["model"], "qwen-image-edit-2511")
